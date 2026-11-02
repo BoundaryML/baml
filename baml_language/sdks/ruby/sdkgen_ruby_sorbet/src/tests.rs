@@ -155,6 +155,51 @@ fn ruby_names_and_container_types() {
 }
 
 #[test]
+fn stream_and_spec_types_use_runtime_handles() {
+    let names = NameTable::default();
+    let supported = BTreeSet::new();
+    let stream = Name::new("ai".into(), vec!["stream".into()], "Stream".into());
+    let spec = Name::new("ai".into(), vec![], "FunctionSpec".into());
+    assert_eq!(
+        types::ruby_input_type(
+            &Ty::Class(stream.clone(), Box::new([Ty::Float])),
+            &supported,
+            &names,
+            &SymbolPool::new(),
+            &[],
+        )
+        .as_deref(),
+        Some("::Baml::Stream[::Float]")
+    );
+    assert_eq!(
+        ruby_type(
+            &Ty::Class(stream.clone(), Box::new([Ty::String])),
+            &supported,
+            &names
+        ),
+        Some("::Baml::Stream[::String]".into())
+    );
+    assert_eq!(
+        ruby_type(&Ty::Class(spec, Box::new([Ty::String])), &supported, &names),
+        Some("::Baml::FunctionSpec".into())
+    );
+    assert_eq!(
+        ruby_type(
+            &Ty::Class(stream, Box::new([Ty::Unknown])),
+            &supported,
+            &names
+        ),
+        None
+    );
+    // Matching uses the whole BAML name, never just a class's leaf name.
+    let user = Name::new("user".into(), vec![], "Stream".into());
+    assert_eq!(
+        ruby_type(&Ty::Class(user, Box::new([Ty::String])), &supported, &names),
+        None
+    );
+}
+
+#[test]
 fn returned_closures_accept_integer_inputs_and_return_floats() {
     let closure = Ty::Function {
         params: Box::new([baml_sdkgen_types::CallableParam::required(None, Ty::Float)]),
