@@ -72,11 +72,16 @@ class BridgeEncodeTest < Minitest::Test
   end
 
   class Api
-    attr_reader :cloned, :released
+    attr_reader :cloned, :released, :completions
 
     def initialize
       @cloned = []
       @released = []
+      @completions = []
+    end
+
+    def complete_host_call(id, bytes)
+      @completions << [id, Wire::HostCallCompletion.decode(bytes)]
     end
 
     def handle_clone(key)
@@ -90,6 +95,7 @@ class BridgeEncodeTest < Minitest::Test
   end
 
   def setup
+    @host_keys = []
     @registry = Registry.new
     @registry.define(Color, "user.Color")
     @registry.define(Box, "user.Box", {
@@ -220,6 +226,54 @@ class BridgeEncodeTest < Minitest::Test
     assert_equal [1, 2, 3], api.released
     scope.close
     assert_equal [1, 2, 3], api.released
+  end
+
+  def test_host_registration_waiting_for_the_mutex_is_killable
+    registry = Baml::Bridge::HostValues
+    mutex = registry.instance_variable_get(:@mutex)
+    scope = Baml::Bridge::EncodingScope.new
+    worker = nil
+    mutex.synchronize do
+      worker = Thread.new { registry.register(Object.new, scope) }
+      Timeout.timeout(5) { Thread.pass while worker.alive? && worker.status != "sleep" }
+      assert worker.alive?
+      worker.kill
+      assert worker.join(1), "host registration could not be killed while waiting for the mutex"
+    end
+    assert_empty scope.instance_variable_get(:@handles)
+  ensure
+    worker&.kill
+    worker&.join(5)
+    scope&.close
+  end
+
+  def test_host_registration_defers_kill_until_the_scope_owns_the_key
+    registry = Baml::Bridge::HostValues
+    scope = Baml::Bridge::EncodingScope.new
+    entered, resume = Queue.new, Queue.new
+    owned = Queue.new
+    scope.define_singleton_method(:own) do |api, key|
+      entered << key
+      resume.pop
+      super(api, key)
+      owned << key
+    end
+    value = Object.new
+    worker = Thread.new { registry.register(value, scope) }
+    key = Timeout.timeout(5) { entered.pop }
+    worker.kill
+    resume << true
+    assert worker.join(5), "host registration did not finish"
+    assert_equal key, Timeout.timeout(5) { owned.pop }
+    assert_same value, registry.fetch(key)
+    scope.close
+    assert_raises(Baml::Bridge::Error) { registry.fetch(key) }
+  ensure
+    resume << true if resume
+    worker&.kill
+    worker&.join(5)
+    scope&.close
+    registry.handle_release(key) if registry && key
   end
 
   def test_untyped_binary_strings_are_bytes_even_when_valid_utf8
@@ -383,6 +437,377 @@ class BridgeEncodeTest < Minitest::Test
         end
       end
     end
+  end
+
+  def teardown
+    @host_keys.each { |key| Baml::Bridge::HostValues.handle_release(key) }
+  end
+
+  def test_each_opaque_host_send_survives_release_of_the_other_sends
+    object = StandardError.new("opaque")
+    registry = Baml::Bridge::HostValues
+    scope = Baml::Bridge::EncodingScope.new
+    original = registry.register(object, scope)
+    @host_keys << original
+    scope.submitted!
+    first_scope = Baml::Bridge::EncodingScope.new
+    second_scope = Baml::Bridge::EncodingScope.new
+    first = encode(object, [:host_value], scope: first_scope).handle
+    second = encode(object, [:host_value], scope: second_scope).handle
+    @host_keys.concat([first.key, second.key])
+    first_scope.submitted!
+    second_scope.submitted!
+    assert_equal :HOST_VALUE_OPAQUE, first.handle_type
+    assert_equal :HOST_VALUE_OPAQUE, second.handle_type
+    assert_equal 3, [original, first.key, second.key].uniq.length
+    registry.handle_release(original)
+    assert_same object, registry.fetch(first.key)
+    assert_same object, registry.fetch(second.key)
+    registry.handle_release(first.key)
+    assert_same object, registry.fetch(second.key)
+    registry.handle_release(second.key)
+    retry_scope = Baml::Bridge::EncodingScope.new
+    retry_key = encode(object, [:host_value], scope: retry_scope).handle.key
+    assert_same object, registry.fetch(retry_key)
+    retry_scope.close
+    assert_raises(Baml::Bridge::Error) { registry.fetch(retry_key) }
+  ensure
+    scope&.close
+    first_scope&.close
+    second_scope&.close
+    retry_scope&.close
+  end
+
+  def test_any_ruby_object_fills_a_host_value_slot_except_nil
+    object = Struct.new(:anything).new(1)
+    scope = Baml::Bridge::EncodingScope.new
+    sent = encode(object, [:host_value], scope: scope).handle
+    assert_equal :HOST_VALUE_OPAQUE, sent.handle_type
+    assert_same object, Baml::Bridge::HostValues.fetch(sent.key)
+    assert_equal "baml.host.Value", Encode::Slot.to_wire([:host_value]).class_ty.name
+    assert_equal [:host_value], Encode::Slot.from_wire(Encode::Slot.to_wire([:host_value]))
+    assert_raises(Encode::Refusal) { encode(nil, [:host_value], scope: scope) }
+    # The object itself goes, not the copy or conversion reading makes.
+    text = +"hello"
+    sent = encode(text, [:host_value], scope: scope).handle
+    assert_same text, Baml::Bridge::HostValues.fetch(sent.key)
+    refute_predicate text, :frozen?
+    # A callable sent once as a host value is still a callable later.
+    callable = ->(number) { number }
+    encode(callable, [:host_value], scope: scope)
+    function = [:function, [[nil, [:int], false]], [:int], [:never]]
+    assert_equal :HOST_VALUE_CALLABLE, encode(callable, function, scope: scope).handle.handle_type
+  ensure
+    scope&.close
+  end
+
+  def test_callback_inherits_invocation_state_and_restores_it_after_a_nested_failure
+    api = Api.new
+    def api.invocation_clock_ns(_id) = 100
+    states = []
+    signature = [:function, [], [:int], [:never]]
+    inner = lambda do
+      states << Protocol.encode_invocation(1, nil, api).inherited_state
+      raise "inner failure"
+    end
+    outer = lambda do
+      states << Protocol.encode_invocation(2, nil, api).inherited_state
+      complete(inner, signature, effective_state: 88)
+      options = Baml::Options.new(timeout_ms: 2)
+      invocation = Protocol.encode_invocation(3, options, api)
+      states << invocation.inherited_state
+      invocation.deadline_ns
+    end
+
+    result = complete(outer, signature, effective_state: 77)
+    assert_equal [77, 88, 77], states
+    assert_equal 2_000_100, result.returned.int_value
+    assert_equal 0, Protocol.encode_invocation(4, nil, api).inherited_state
+  end
+
+  def test_aliased_host_values_skip_traversal_for_arguments_and_callback_results
+    Protocol.define_alias("user.Payload", [:host_value])
+    Protocol.define_alias("user.Envelope", [:alias, "user.Payload"])
+    slot = [:alias, "user.Envelope"]
+    Protocol.define_function("user.keep_alias", params: [["value", slot]])
+    cyclic = []
+    cyclic << cyclic
+    scope = Baml::Bridge::EncodingScope.new
+    bytes = Protocol.encode_call(1, "user.keep_alias", { "value" => cyclic }, scope: scope)
+    handle = Wire::CallFunctionArgs.decode(bytes).kwargs.first.value.handle
+    assert_same cyclic, Baml::Bridge::HostValues.fetch(handle.key)
+
+    completion = complete(-> { cyclic }, [:function, [], slot, [:never]])
+    assert_equal :returned, completion.outcome
+    key = completion.returned.handle.key
+    @host_keys << key
+    assert_same cyclic, Baml::Bridge::HostValues.fetch(key)
+  ensure
+    scope&.close
+  end
+
+  def test_direct_host_value_argument_skips_traversal_but_structural_arguments_do_not
+    cyclic = []
+    cyclic << cyclic
+    scope = Baml::Bridge::EncodingScope.new
+    Protocol.define_function("user.keep", params: [["value", [:host_value]]])
+    send_value = ->(value) { Protocol.encode_call(1, "user.keep", { "value" => value }, scope: scope) }
+    request = Wire::CallFunctionArgs.decode(send_value.call(cyclic))
+    handle = request.kwargs.first.value.handle
+    assert_equal :HOST_VALUE_OPAQUE, handle.handle_type
+    assert_same cyclic, Baml::Bridge::HostValues.fetch(handle.key)
+    assert_raises(Encode::Refusal) { send_value.call(nil) }
+    assert_raises(Encode::Fault) { encode(cyclic, [:list, [:unknown]], scope: scope) }
+  ensure
+    scope&.close
+  end
+
+  def test_direct_host_value_callback_result_skips_traversal
+    cyclic = {}
+    cyclic["self"] = cyclic
+    signature = [:function, [], [:host_value], [:never]]
+    completion = complete(-> { cyclic }, signature)
+    assert_equal :returned, completion.outcome
+    key = completion.returned.handle.key
+    @host_keys << key
+    assert_same cyclic, Baml::Bridge::HostValues.fetch(key)
+    assert_equal :contract_violation, complete(-> { nil }, signature).outcome
+  end
+
+  def test_opaque_host_send_rollback_releases_only_its_own_key
+    object = StandardError.new("opaque")
+    registry = Baml::Bridge::HostValues
+    original_scope = Baml::Bridge::EncodingScope.new
+    original = registry.register(object, original_scope)
+    original_scope.submitted!
+    registry.handle_release(original)
+    first_scope = Baml::Bridge::EncodingScope.new
+    second_scope = Baml::Bridge::EncodingScope.new
+    first = encode(object, [:host_value], scope: first_scope).handle.key
+    second = encode(object, [:host_value], scope: second_scope).handle.key
+    @host_keys << second
+    refute_equal first, second
+    second_scope.submitted!
+    second_scope.close
+    first_scope.close
+    assert_raises(Baml::Bridge::Error) { registry.fetch(first) }
+    assert_same object, registry.fetch(second)
+  ensure
+    original_scope&.close
+    first_scope&.close
+    second_scope&.close
+  end
+
+  def test_ordinary_values_do_not_check_the_opaque_host_registry
+    Baml::Bridge::HostValues.stub(:opaque?, ->(*) { flunk "ordinary value checked the host registry" }) do
+      encode([nil, true, false, 1, 2.5, "text", "bytes".b, [], {}])
+    end
+  end
+
+  def test_callback_argument_result_failure_completes_with_a_bridge_failure
+    api = Api.new
+    frame = Wire::HostInvocation.new(callback_id: 7, application_args: "\xff".b)
+    Baml::Bridge::HostCallbacks.new(api).send(:invoke, frame)
+    assert_equal 1, api.completions.length
+    assert_equal 7, api.completions.first.first
+    assert_equal :bridge_failure, api.completions.first.last.outcome
+  end
+
+  def test_a_callable_binds_to_one_function_member_and_is_ambiguous_among_several
+    cb = ->(value) { value }
+    signature = [:function, [["value", [:int], false], [nil, [:bytes], true]], [:int], [:never]]
+    other = [:function, [["value", [:string], false]], [:string], [:never]]
+    scope = Baml::Bridge::EncodingScope.new
+    result = encode(cb, union([:unknown], signature), scope: scope)
+    assert_equal signature, Encode::Slot.from_wire(result.value_type)
+    assert_equal :HOST_VALUE_CALLABLE, result.handle.handle_type
+    assert_equal [cb, signature], Baml::Bridge::HostValues.entry(result.handle.key)
+    assert_raises(Encode::Ambiguous) { encode(cb, union(signature, other), scope: scope) }
+    throws_param = [:function, [], [:int], [:list, [:param, 0, "E"]]]
+    result = encode(cb, throws_param, scope: scope)
+    assert_equal [:function, [], [:int], [:unknown]], Encode::Slot.from_wire(result.value_type)
+    [[:function, [["x", [:param, 0, "T"], false]], [:int], [:never]],
+     [:function, [], [:param, 0, "T"], [:never]]].each do |slot|
+      assert_raises(Encode::UnboundTypeArgs) { encode(cb, slot, scope: scope) }
+    end
+  ensure
+    scope&.close
+  end
+
+  def test_equivalent_callback_aliases_keep_the_first_wire_signature
+    first = [:function, [["x", [:int], false], ["z", [:bool], true], ["a", [:string], true]], [:int], [:never]]
+    second = [:function, [["y", [:int], false], ["a", [:string], true], ["z", [:bool], true]], [:int], [:never]]
+    @registry.define_alias("user.A", first)
+    @registry.define_alias("user.B", second)
+    scope = Baml::Bridge::EncodingScope.new
+    callback = ->(value, **_) { value }
+    result = encode(callback, union([:alias, "user.A"], [:alias, "user.B"]), scope: scope)
+    assert_equal first, Encode::Slot.from_wire(result.value_type)
+    assert_equal [callback, first], Baml::Bridge::HostValues.entry(result.handle.key)
+  ensure
+    scope&.close
+  end
+
+  def test_callback_parameters_keep_required_order_and_optional_names
+    positional = [["x", [:int], false], [nil, [:string], false]]
+    signature = ->(args) { [:function, args, [:int], [:never]] }
+    refute Encode::Slot.equivalent?(signature.call(positional), signature.call(positional.reverse))
+    left = signature.call([["a", [:int], true]])
+    right = signature.call([["b", [:int], true]])
+    assert_raises(Encode::Ambiguous) { encode(->(**_) { 1 }, union(left, right)) }
+  end
+
+  def test_reordered_unions_inside_function_signatures_are_one_candidate
+    first = union([:int], [:string])
+    reordered = union([:string], [:int])
+    signature = ->(ty) { [:function, [["value", ty, false]], [:list, ty], ty] }
+    scope = Baml::Bridge::EncodingScope.new
+    result = encode(->(value) { [value] }, union(signature.call(first), signature.call(reordered)), scope: scope)
+    assert_equal signature.call(first), Encode::Slot.from_wire(result.value_type)
+  ensure
+    scope&.close
+  end
+
+  def test_a_losing_member_creates_nothing_and_a_refusal_creates_nothing
+    signature = [:function, [], [:int], [:never]]
+    cb = -> { 1 }
+    scope = Baml::Bridge::EncodingScope.new
+    registry = Baml::Bridge::HostValues
+    registrations = []
+    register = registry.method(:register)
+    registry.stub(:register, ->(*args) { key = register.call(*args); registrations << key; key }) do
+      result = encode([cb, 1], union([:list, signature], [:list, union(signature, [:int])]), scope: scope)
+      assert_equal 1, registrations.length
+      assert_same cb, registry.fetch(result.list_value.values.first.handle.key)
+      assert_raises(Encode::UntypedCallable) { encode(cb, scope: scope) }
+      Protocol.define_function("user.untyped_callback", params: [["typed", signature]])
+      assert_raises(Encode::UntypedCallable) do
+        Protocol.encode_call(1, "user.untyped_callback", { "typed" => cb, "untyped" => cb }, scope: scope)
+      end
+      assert_raises(Encode::Ambiguous) do
+        encode(cb, union(signature, [:function, [], [:string], [:never]]), scope: scope)
+      end
+      assert_equal 1, registrations.length
+    end
+    scope.close
+    assert_raises(Baml::Bridge::Error) { registry.fetch(registrations.first) }
+  ensure
+    scope&.close
+  end
+
+  def test_a_hosts_own_exception_is_raised_as_it_is
+    signature = [:function, [], [:unknown], [:string]]
+    error = ArgumentError.new("host failed")
+    completion = complete(-> { raise error }, signature)
+    assert_equal :raised, completion.outcome
+    assert_equal ["host failed", "ArgumentError", "ruby"],
+      [completion.raised.message, completion.raised.class_name, completion.raised.language]
+    assert_same error, Baml::Bridge::HostValues.fetch(completion.raised.handle)
+    refute_empty completion.raised.traceback
+
+    type = Class.new { attr_accessor :error; def value; raise error; end }
+    Protocol.define_class("user.CallbackGetter", type, fields: { "value" => [:value, [:int]] })
+    value = type.new
+    value.error = error
+    completion = complete(-> { value }, signature)
+    assert_equal :raised, completion.outcome
+    assert_same error, Baml::Bridge::HostValues.fetch(completion.raised.handle)
+    value.error = Baml::Error.new("typed throw")
+    completion = complete(-> { value }, signature)
+    assert_equal :thrown, completion.outcome
+    assert_equal "typed throw", completion.thrown.string_value
+    completion = complete(-> { raise Baml::Panic.new("panic") }, signature)
+    assert_equal :thrown, completion.outcome
+    assert_equal "panic", completion.thrown.string_value
+    completion = complete(-> { raise Baml::CancelledError.new("cancelled") }, signature)
+    assert_equal :thrown, completion.outcome
+    assert_equal "cancelled", completion.thrown.string_value
+    map = Class.new(Hash) { define_method(:each) { |&_| raise error } }.new
+    completion = complete(-> { map }, signature)
+    assert_equal :raised, completion.outcome
+    assert_same error, Baml::Bridge::HostValues.fetch(completion.raised.handle)
+  end
+
+  def test_binary_or_invalid_host_exception_text_is_scrubbed_without_losing_identity
+    error = IOError.new("café".b)
+    error.set_backtrace(["café".b + "\xff".b])
+    completion = complete(-> { raise error }, [:function, [], [:int], [:never]])
+    assert_equal :raised, completion.outcome
+    assert_equal "café", completion.raised.message
+    assert_equal "café�", completion.raised.traceback
+    assert completion.raised.message.valid_encoding?
+    assert completion.raised.traceback.valid_encoding?
+    assert_same error, Baml::Bridge::HostValues.fetch(completion.raised.handle)
+  end
+
+  def test_invalid_callback_text_is_a_contract_violation_not_a_bridge_failure
+    ["\xff".b, "\xff".b.force_encoding(Encoding::UTF_8)].each do |value|
+      completion = complete(-> { value }, [:function, [], [:string], [:never]])
+      assert_equal :contract_violation, completion.outcome
+    end
+  end
+
+  def test_a_value_the_bridge_cannot_state_is_the_bridges_failure_not_the_callables
+    [ [[], union([:list, [:int]], [:list, [:string]])],
+      [-> { 1 }, [:unknown]], [[], [:list, [:param, 0, "T"]]],
+      [60.times.reduce(1) { |value, _| [value] }, [:unknown]],
+      [[], [:list, [:other]]], [[], [:list, [:handle]]] ].each do |value, returns|
+      completion = complete(-> { value }, [:function, [], returns, [:never]])
+      assert_equal :bridge_failure, completion.outcome
+    end
+    phantom = Class.new(Struct.new(:value))
+    Protocol.define_class("user.CallbackPhantom", phantom, fields: { "value" => [:value, [:int]] }, type_params: ["T"])
+    assert_equal :bridge_failure, complete(-> { phantom.new(1) }, [:function, [], [:unknown], [:never]]).outcome
+    completion = complete(-> { "not int" }, [:function, [], [:int], [:never]])
+    assert_equal :contract_violation, completion.outcome
+    completion = complete(-> { raise Baml::Error.new(1) }, [:function, [], [:int], [:string]])
+    assert_equal :contract_violation, completion.outcome
+    null = complete(-> { nil }, [:function, [], [:null], [:never]])
+    assert_equal :returned, null.outcome
+    assert_nil null.returned.value
+  end
+
+  def test_callable_results_state_their_signature_and_wire_depth_precedes_registration
+    signature = [:function, [["x", [:float], false]], [:float], [:never]]
+    cb = ->(x) { x }
+    completion = complete(-> { cb }, [:function, [], signature, [:never]])
+    assert_equal :returned, completion.outcome
+    assert_equal signature, Encode::Slot.from_wire(completion.returned.value_type)
+    key = completion.returned.handle.key
+    @host_keys << key
+    assert_equal [cb, signature], Baml::Bridge::HostValues.entry(key)
+    deep = 49.times.reduce([:int]) { |ty, _| [:list, ty] }
+    scope = Baml::Bridge::EncodingScope.new
+    Baml::Bridge::HostValues.stub(:register, ->(*) { flunk "too-deep signature registered" }) do
+      assert_raises(Encode::Fault) { encode(cb, [:function, [], deep, [:never]], scope: scope) }
+    end
+    api = Api.new
+    frame = Wire::HostInvocation.new(host_value_key: 0, callback_id: 7)
+    Baml::Bridge::HostCallbacks.new(api).send(:invoke, frame)
+    assert_equal :bridge_failure, api.completions.first.last.outcome
+    assert_includes api.completions.first.last.bridge_failure, "Unknown BAML host-value key"
+  ensure
+    scope&.close
+  end
+
+  def test_commit_failures_roll_back_callback_results_and_are_bridge_failures
+    api = Api.new
+    handle = Baml::Handle.new(api, 41, :ADT_TAGGED_HEAP_HANDLE)
+    api.define_singleton_method(:handle_clone) { |_| raise ArgumentError, "clone failed" }
+    signature = [:function, [], [:int], [:never]]
+    registry = Baml::Bridge::HostValues
+    registrations = []
+    register = registry.method(:register)
+    registry.stub(:register, ->(*args) { key = register.call(*args); registrations << key; key }) do
+      value = [-> { 1 }, handle]
+      completion = complete(-> { value }, [:function, [], [:list, signature], [:never]])
+      assert_equal :bridge_failure, completion.outcome
+      assert_includes completion.bridge_failure, "clone failed"
+      assert_equal 2, registrations.length
+      registrations.each { |key| assert_raises(Baml::Bridge::Error) { registry.fetch(key) } }
+    end
+  ensure
+    handle&.close
   end
 
   def test_scalars_follow_the_slot_and_the_hosts_rules
@@ -633,7 +1058,9 @@ class BridgeEncodeTest < Minitest::Test
     assert_equal a, Encode::Slot.union([a, b])
     changed_name = signature.call(right)
     changed_name[1][0][0] = "other"
-    refute Encode::Slot.equivalent?(a, changed_name)
+    assert Encode::Slot.equivalent?(a, changed_name)
+    changed_name[1][0][0] = nil
+    assert Encode::Slot.equivalent?(a, changed_name)
     changed_mode = signature.call(right)
     changed_mode[1][0][2] = true
     refute Encode::Slot.equivalent?(a, changed_mode)
@@ -1337,12 +1764,30 @@ class BridgeEncodeTest < Minitest::Test
 
   private
 
+  def complete(callback, signature, effective_state: 0)
+    scope = Baml::Bridge::EncodingScope.new
+    key = Baml::Bridge::HostValues.register(callback, scope, signature)
+    scope.submitted!
+    api = Api.new
+    frame = Wire::HostInvocation.new(host_value_key: key, callback_id: 7, effective_state: effective_state,
+      application_args: Wire::BamlToHostCall.encode(Wire::BamlToHostCall.new))
+    Baml::Bridge::HostCallbacks.new(api).send(:invoke, frame)
+    id, completion = api.completions.fetch(0)
+    assert_equal 7, id
+    assert_equal 1, api.completions.length
+    @host_keys << completion.raised.handle if completion.outcome == :raised
+    completion
+  ensure
+    Baml::Bridge::HostValues.handle_release(key) if key
+    scope&.close
+  end
+
   def union(*members)
     [:union, members]
   end
 
   def encode(value, slot = [:unknown], scope: nil)
-    tree = Encode::Read.new(@registry).read(value, "argument")
+    tree = Encode::Read.new(@registry).read(value, "argument", slot: slot)
     plan = Encode::Plan.new(@registry).plan_root(tree, slot)
     Encode::Commit.check_depth!(Encode::Commit.depth(plan), "argument")
     result = Encode::Commit.commit(plan, scope: scope)

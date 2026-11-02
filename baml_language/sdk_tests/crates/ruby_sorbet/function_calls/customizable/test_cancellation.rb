@@ -34,6 +34,28 @@ class CancellationTest < Minitest::Test
     assert_cancelled(assert_raises(Baml::CancelledError) { call.wait(timeout: 5) }, start)
   end
 
+  # SDK_PARITY_LINT(skip): Ruby starts the nested async call on a callback worker.
+  def test_parent_token_cancels_nested_call_from_callback
+    token = BamlSdk::Baml::Spawn::CancelToken.baml_new
+    started = Queue.new
+    resume = Queue.new
+    callback = lambda do |value|
+      started << BamlSdk::ThrowsTest.sleep_ms_async(60_000)
+      resume.pop(timeout: 10)
+      value
+    end
+    outer = BamlSdk::HostCallableTests.call_int_callback_async(callback, 1, _baml: Baml::Options.new(cancel: token))
+    nested = started.pop(timeout: 5) or flunk "callback did not start the nested call"
+    token.cancel
+    assert_raises(Baml::CancelledError) { nested.wait(timeout: 5) }
+    resume << true
+    assert_raises(Baml::CancelledError) { outer.wait(timeout: 5) }
+  ensure
+    resume&.close
+    nested&.cancel
+    outer&.cancel
+  end
+
   def test_cancellation_async_cancel_via_task_cancel
     start = monotonic
     call = BamlSdk::ThrowsTest.sleep_ms_async(60_000)

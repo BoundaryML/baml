@@ -10,8 +10,12 @@ module Baml
       class UnboundTypeArgs < Refusal; end
       class MissingTypeArgs < Refusal; end
       class TypeArgConflict < Refusal; end
+      class Ambiguous < Refusal; end
+      class UntypedCallable < Refusal; end
 
       module Slot
+        # A value the host sent, which BAML holds but cannot read.
+        HOST_VALUE = "baml.host.Value"
         module_function
 
         def union(members, &work)
@@ -30,16 +34,20 @@ module Baml
         def unfold(slot, registry = Protocol, &work)
           return slot unless slot[0] == :alias
 
-          seen = []
+          stated_form(follow_aliases(slot, registry, &work), registry, &work)
+        end
+
+        def follow_aliases(slot, registry, &work)
+          seen = {}
           while slot[0] == :alias && !seen.include?(slot[1])
             work&.call(1)
-            seen << slot[1]
+            seen[slot[1]] = true
             definition = registry.alias_definition(slot[1])
             break unless definition
 
             slot = definition[0]
           end
-          stated_form(slot, registry, &work)
+          slot
         end
 
         # A repeated alias on one union path proves no membership. Containers
@@ -137,7 +145,17 @@ module Baml
           when :map then [:map, visit.call(slot[1]), visit.call(slot[2])]
           when :class then [:class, slot[1], (slot[2] || []).map(&visit)]
           when :function
-            [:function, slot[1].map { |name, ty, optional| [name, visit.call(ty), optional] }, visit.call(slot[2]), visit.call(slot[3])]
+            # Required arguments are positional. Optional arguments match by name.
+            required, optional = [], []
+            slot[1].each do |name, ty, keyword|
+              if keyword
+                optional << [name, visit.call(ty), true]
+              else
+                required << [nil, visit.call(ty), false]
+              end
+            end
+            optional.sort_by! { |param| param.first.to_s }
+            [:function, required + optional, visit.call(slot[2]), visit.call(slot[3])]
           else slot
           end
           # Marshal includes object references. Intern equal subtrees so sorting
@@ -238,11 +256,19 @@ module Baml
                    when :class
                      { class_ty: Wire::BamlTyClass.new(name: args[0], type_args: (args[1] || []).map { |item| to_wire(item) }) }
                    when :enum then { enum: Wire::BamlTyEnum.new(name: args[0]) }
+                   when :host_value then { class_ty: Wire::BamlTyClass.new(name: HOST_VALUE) }
                    when :interface then { interface: Wire::BamlTyInterface.new(name: args[0]) }
                    when :list then { list: Wire::BamlTyList.new(item: to_wire(args[0])) }
                    when :tuple then { tuple: Wire::BamlTyTuple.new(items: args[0].map { |item| to_wire(item) }) }
                    when :map then { map: Wire::BamlTyMap.new(key: to_wire(args[0]), value: to_wire(args[1])) }
                    when :union then { union: Wire::BamlTyUnion.new(options: args[0].map { |item| to_wire(item) }) }
+                   when :function
+                     params = args[0].map do |name, ty, optional|
+                       fields = { ty: to_wire(ty), mode: optional ? :BAML_TY_FUNCTION_PARAM_MODE_OPTIONAL : :BAML_TY_FUNCTION_PARAM_MODE_REQUIRED }
+                       fields[:name] = name if name
+                       Wire::BamlTyFunctionParam.new(**fields)
+                     end
+                     { function: Wire::BamlTyFunction.new(params: params, ret: to_wire(args[1]), throws: to_wire(args[2])) }
                    when :literal
                      literal_kind = literal_kind(slot)
                      unless %i[int bigint string bool].include?(literal_kind)
@@ -268,7 +294,15 @@ module Baml
             %i[int bigint float string bool null bytes].include?(kind) ? [kind] : [:other]
           when :unknown then [:unknown]
           when :never then [:never]
-          when :class_ty then [:class, body.name, body.type_args.map { |item| from_wire(item) }]
+          when :function
+            return [:other] unless body.generic_params.empty?
+
+            [:function, body.params.map { |param| [param.has_name? ? param.name : nil, from_wire(param.ty),
+              param.mode == :BAML_TY_FUNCTION_PARAM_MODE_OPTIONAL] }, from_wire(body.ret), from_wire(body.throws)]
+          when :class_ty
+            return [:host_value] if body.name == HOST_VALUE
+
+            [:class, body.name, body.type_args.map { |item| from_wire(item) }]
           when :enum then [:enum, body.name]
           when :enum_variant then [:enum_variant, body.name, body.variant]
           when :type_alias then body.type_args.empty? ? [:alias, body.name] : [:other]
