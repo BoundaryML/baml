@@ -3,8 +3,8 @@ require "minitest/autorun"
 require "baml_sdk"
 
 class RaisesTest < Minitest::Test
-  def doc_for(marker)
-    source = File.read(File.join(__dir__, "baml_sdk/raises_test.rb"))
+  def doc_for(marker, file: "raises_test.rb")
+    source = File.read(File.join(__dir__, "baml_sdk", file))
     assert_includes source, marker
     lines = source.split(marker, 2).first.lines
     lines.pop while lines.last && (lines.last.strip.empty? || lines.last.lstrip.start_with?("sig "))
@@ -15,6 +15,16 @@ class RaisesTest < Minitest::Test
   def test_raises_imports_symbols_reachable
     assert_kind_of Class, BamlSdk::RaisesTest::DocLoader
     %i[inferred_throw load_doc pure_len reparse].each { |name| assert_respond_to BamlSdk::RaisesTest, name }
+  end
+
+  # SDK_PARITY_LINT(skip): Ruby documents exceptions propagated from host callbacks.
+  def test_callback_exceptions_use_public_names
+    file = "host_callable_tests.rb"
+    direct = doc_for("def self.call_with_callback(", file: file)
+    assert direct.end_with?("Raises:\n    exceptions raised by callbacks"), direct
+    mixed = doc_for("def self.callback_error_rethrown_async(", file: file)
+    assert mixed.end_with?("Raises:\n    1, exceptions raised by callbacks"), mixed
+    refute_includes doc_for("def self.callback_error_caught(", file: file), "Raises:"
   end
 
   def test_raises_union_throws_lists_all_names
