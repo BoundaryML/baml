@@ -305,6 +305,7 @@ fn all_language_names() -> Vec<&'static str> {
             OutputType::Go => "go",
             OutputType::Rust => "rust",
             OutputType::Java => "java",
+            OutputType::RubySorbet => "ruby/sorbet",
             OutputType::Swift => "swift",
             OutputType::Cpp => "cpp",
             OutputType::CSharp => "csharp",
@@ -786,6 +787,20 @@ impl BridgeBuildArgs {
                     .map(|(path, content)| (path, content.into_bytes()))
                     .collect()
                 }
+                OutputType::RubySorbet => {
+                    let (files, warnings) =
+                        sdkgen_ruby_sorbet::to_source_code_with_bytecode_and_warnings(
+                            &pool,
+                            &baml_bytecode,
+                            generator.naming_convention,
+                            Some(&embedded_baml_toml),
+                        );
+                    report_skipped(reporter, "Ruby", &warnings, self.show_all_skips);
+                    files
+                        .into_iter()
+                        .map(|(path, content)| (path, content.into_bytes()))
+                        .collect()
+                }
                 OutputType::Java => sdkgen_java::to_source_code_with_bytecode_and_metadata(
                     &pool,
                     &baml_bytecode,
@@ -1155,7 +1170,7 @@ fn parse_required_language(
     table_range: TextRange,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<OutputType> {
-    let expected = r#"one of: "python", "python/pydantic", "python/pydantic/v1", "typescript", "typescript/node", "typescript/web", "swift", "go", "rust", "java", "cpp", "csharp""#;
+    let expected = r#"one of: "python", "python/pydantic", "python/pydantic/v1", "typescript", "typescript/node", "typescript/web", "swift", "go", "rust", "java", "ruby/sorbet", "cpp", "csharp""#;
     let Some(value) = value else {
         diags.push(
             Diagnostic::error(
@@ -1569,6 +1584,7 @@ naming_convention = "preserve-case"
             OutputType::Java,
             OutputType::Cpp,
             OutputType::CSharp,
+            OutputType::RubySorbet,
         ] {
             let naming_convention = output_type.naming_support().default_convention();
             let (generators, diagnostics) = discover_with_manifest(&format!(
