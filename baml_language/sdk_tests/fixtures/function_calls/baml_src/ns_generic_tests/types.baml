@@ -289,6 +289,10 @@ function consume_int_wrapper(x: GenericBox<int>) -> int {
   x.value
 }
 
+function consume_float_wrapper(x: GenericBox<float>) -> float {
+  x.value
+}
+
 // ---------------------------------------------------------------------------
 // Non-generic functions returning REIFIED generics: the return type pins the
 // class type args at the *definition* site, so there's no caller binding and no
