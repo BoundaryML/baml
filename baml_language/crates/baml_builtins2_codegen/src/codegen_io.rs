@@ -291,7 +291,8 @@ fn owned_rust_type(
             }
         }
         BamlType::Uint8Array => quote! { Vec<u8> },
-        BamlType::Generic(_)
+        BamlType::Tuple(_)
+        | BamlType::Generic(_)
         | BamlType::Media(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
@@ -556,6 +557,10 @@ fn runtime_ty_tokens(ty: &BamlType) -> TokenStream {
         // would both drop generics and fabricate a class for the placeholders,
         // so this static-`BamlType` path cannot recover a named type — the
         // complete type lives only on the runtime value's stored `element_ty`.
+        BamlType::Tuple(slots) => {
+            let slots = slots.iter().map(runtime_ty_tokens);
+            quote! { baml_type::RealizedTy::Tuple(vec![#(#slots),*].into_boxed_slice()) }
+        }
         BamlType::Named(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
@@ -669,7 +674,8 @@ fn clean_rust_type(
             }
         }
         BamlType::Uint8Array => quote! { Vec<u8> },
-        BamlType::Generic(_)
+        BamlType::Tuple(_)
+        | BamlType::Generic(_)
         | BamlType::Media(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
