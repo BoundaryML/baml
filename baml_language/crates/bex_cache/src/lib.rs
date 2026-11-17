@@ -238,7 +238,11 @@ use sha2::{Digest, Sha256};
 ///
 /// Version 30: a `ProgramPackage` carries the record of the build that
 /// produced it (BEP-088). A cached program names none.
-pub const FORMAT_VERSION: u32 = 30;
+///
+/// Version 31: `Bytecode` carries `inline_frames` and `inline_table`, the
+/// calls the optimizer inlined into a function and the PCs each one covers,
+/// which a stack trace expands back into frames.
+pub const FORMAT_VERSION: u32 = 31;
 
 const MAGIC: [u8; 4] = *b"BEXC";
 

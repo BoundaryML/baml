@@ -154,7 +154,11 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 ///
 /// Version 35: the packed dispatch envelope carries the variable its `log.*`
 /// filter is read from.
-pub const FORMAT_VERSION: u32 = 35;
+///
+/// Version 36: `Bytecode` carries `inline_frames` and `inline_table`, the
+/// calls the optimizer inlined into a function and the PCs each one covers,
+/// which a stack trace expands back into frames.
+pub const FORMAT_VERSION: u32 = 36;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.
