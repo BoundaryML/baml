@@ -2143,11 +2143,13 @@ fn prepare_call_any_argument(vm: &mut BexVm, value: Value, expected: &RealizedTy
         }
     }
 
-    if let bex_vm_types::ValueKind::Int(number) = value.kind()
+    if let Some(number) = value.as_int()
         && is_float_slot(expected)
     {
         let widened = number as f64;
-        if widened as i64 != number {
+        // Compared in a wider type: `i64::MAX` rounds up to 2^63, which a
+        // cast back to `i64` would saturate to `i64::MAX` again.
+        if widened as i128 != i128::from(number) {
             return None;
         }
         return Some(vm.float_value(widened));

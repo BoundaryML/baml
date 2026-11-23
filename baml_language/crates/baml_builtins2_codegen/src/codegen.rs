@@ -267,17 +267,8 @@ fn emit_view_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
         match &field.field_type {
             BamlType::Int => {
                 writeln!(out, "{inner}pub fn {field_name}(&self) -> i64 {{").unwrap();
-                writeln!(
-                    out,
-                    "{inner2}self.instance.load_value({}).as_int()",
-                    field.index
-                )
-                .unwrap();
-                writeln!(
-                    out,
-                    "{inner2}    .unwrap_or_else(|| panic!(\"{class_name}.{raw_name}: expected Int\"))"
-                )
-                .unwrap();
+                // An `int` field is a raw slot, which holds all 64 bits.
+                writeln!(out, "{inner2}self.instance.load_int({})", field.index).unwrap();
                 writeln!(out, "{inner}}}\n").unwrap();
             }
             BamlType::Float => {
@@ -740,16 +731,8 @@ fn copy_field_type(ty: &BamlType) -> String {
 /// Generate the expression to convert a copy struct field to a Value.
 fn copy_field_to_value(field_name: &str, ty: &BamlType) -> String {
     match ty {
-        // `to_value` has no error channel (`fn to_value(self, vm) -> Value`),
-        // so an out-of-i63 native i64 reaches this path only when caller-side
-        // Rust constructed a struct field that violates the i63 BAML
-        // contract. Fail loudly in *both* debug and release rather than
-        // truncating silently via `Value::int`'s `debug_assert`.
-        BamlType::Int => format!(
-            "bex_vm_types::Value::try_int(self.{field_name}).unwrap_or_else(|| panic!(\
-                \"`{field_name}: int` is outside BAML int range [{{}}, {{}}], got {{}}\", \
-                bex_vm_types::Value::INT_MIN, bex_vm_types::Value::INT_MAX, self.{field_name}))"
-        ),
+        // Inline when it fits, boxed otherwise.
+        BamlType::Int => format!("vm.int_value(self.{field_name})"),
         // Bigints are always heap-allocated, and allocation is fallible (the
         // value may exceed `MAX_BIGINT_BITS`). `to_value` has no error channel,
         // so — like the `int` range case above — fail loudly rather than
@@ -1648,17 +1631,31 @@ fn glue_work(trait_name: &str, method_name: &str, b: &NativeBuiltin) -> String {
 
     let fallible = is_fallible(b);
 
+    // An int result may need a heap box, which borrows the VM mutably, so the
+    // call runs in a block of its own: the container guards its arguments
+    // hold are released before the box is made.
+    let int_return = int_return_kind(&b.return_type);
+    if int_return.is_some() {
+        out.push_str("            let result = {\n");
+    }
+
     emit_arg_extractions_indented(out, b, "            ", needs_owned, arraymap_needs_owned);
 
     let call_args = call_arg_list(b, needs_owned, arraymap_needs_owned);
     let returns_null = matches!(b.return_type, BamlType::Null);
 
-    let binding = if returns_null {
+    // In the int block the call is the block's own value.
+    let binding = if returns_null || int_return.is_some() {
         "            "
     } else {
         "            let result = "
     };
-    let suffix = if fallible { "?;\n" } else { ";\n" };
+    let suffix = match (fallible, int_return.is_some()) {
+        (true, true) => "?\n",
+        (true, false) => "?;\n",
+        (false, true) => "\n",
+        (false, false) => ";\n",
+    };
 
     match b.vm_usage {
         VmUsage::MutRef | VmUsage::Ref => {
@@ -1677,7 +1674,19 @@ fn glue_work(trait_name: &str, method_name: &str, b: &NativeBuiltin) -> String {
         }
     }
 
-    emit_result_conversion_ok(out, b, "            ");
+    match int_return {
+        Some(IntReturn::Int) => {
+            out.push_str("            };\n");
+            out.push_str("            Ok(vm.int_value(result))\n");
+        }
+        Some(IntReturn::Optional) => {
+            out.push_str("            };\n");
+            out.push_str(
+                "            Ok(match result { Some(v) => vm.int_value(v), None => Value::NULL })\n",
+            );
+        }
+        None => emit_result_conversion_ok(out, b, "            "),
+    }
 
     work
 }
@@ -2305,6 +2314,23 @@ fn call_arg_needs_ref(ty: &BamlType) -> bool {
 // Result conversion
 // ============================================================================
 
+/// How a native returns an `int`, when it does.
+#[derive(Clone, Copy)]
+enum IntReturn {
+    Int,
+    Optional,
+}
+
+fn int_return_kind(ty: &BamlType) -> Option<IntReturn> {
+    match ty {
+        BamlType::Int => Some(IntReturn::Int),
+        BamlType::Optional(inner) if matches!(inner.as_ref(), BamlType::Int) => {
+            Some(IntReturn::Optional)
+        }
+        _ => None,
+    }
+}
+
 /// Emit `Ok(...)` return for the inner closure body with the given indentation.
 fn emit_result_conversion_ok(out: &mut String, b: &NativeBuiltin, indent: &str) {
     if b.receiver
@@ -2512,15 +2538,8 @@ fn result_conversion_expr(name: &str, ty: &BamlType, generics: &[String]) -> Str
     match ty {
         BamlType::String => format!("Value::object(vm.alloc_string({name}))"),
         BamlType::Uint8Array => format!("Value::object(vm.alloc_uint8array({name}))"),
-        // Surface out-of-i63 native returns as a normal VM error instead
-        // of silently truncating via the bare `Value::int` constructor's
-        // `debug_assert` (which is a no-op in release).
-        BamlType::Int => format!(
-            "Value::try_int({name}).ok_or_else(|| VmBamlError::InvalidArgument {{ \
-                message: format!(\"native int return value {{}} is outside the BAML int range [{{}}, {{}}]\", \
-                    {name}, Value::INT_MIN, Value::INT_MAX) \
-            }})?"
-        ),
+        // Inline when it fits, boxed otherwise.
+        BamlType::Int => format!("vm.int_value({name})"),
         BamlType::Bigint => format!("vm.try_alloc_bigint({name})?"),
         BamlType::Float => format!("vm.float_value({name})"),
         BamlType::Bool => format!("Value::bool({name})"),

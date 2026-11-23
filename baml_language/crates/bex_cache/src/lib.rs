@@ -242,7 +242,11 @@ use sha2::{Digest, Sha256};
 /// Version 31: `Bytecode` carries `inline_frames` and `inline_table`, the
 /// calls the optimizer inlined into a function and the PCs each one covers,
 /// which a stack trace expands back into frames.
-pub const FORMAT_VERSION: u32 = 31;
+///
+/// Version 32: `int` is 64-bit and its arithmetic wraps. An int constant may
+/// lie outside the inline range of a runtime `Value`, folded constants and
+/// compiled bodies change meaning, and `Rng.random_int` draws all 64 bits.
+pub const FORMAT_VERSION: u32 = 32;
 
 const MAGIC: [u8; 4] = *b"BEXC";
 

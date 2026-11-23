@@ -749,6 +749,7 @@ pub(crate) fn visit_refs(obj: &mut Object, visit: &mut impl FnMut(&mut HeapPtr))
         | Object::Bigint(_)
         | Object::Uint8Array(_)
         | Object::Float(_)
+        | Object::Int(_)
         | Object::Tombstone => {}
         #[cfg(feature = "heap_debug")]
         Object::Sentinel(_) => {}
