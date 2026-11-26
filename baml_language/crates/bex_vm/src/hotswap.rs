@@ -705,7 +705,6 @@ impl BexVm {
             objects: Objects::Own(Box::new([])),
             surface: ExportSurface::Compiled(artifact.interface_blob.clone()),
             init: None,
-            test_init: None,
             diagnostics: artifact.diagnostics.clone(),
             session: None,
             metadata: artifact.emitted.record.metadata.clone(),
