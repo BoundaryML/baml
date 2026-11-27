@@ -4678,9 +4678,23 @@ impl<'db> LoweringContext<'db> {
                             pkg_items
                                 .lookup_type(&pkg_info.namespace_path, cn)
                                 .map(|def| {
+                                    // The class at its own generic parameters:
+                                    // `self` in `class Plan<T, E>` is a
+                                    // `Plan<T, E>`.
+                                    let args = match def {
+                                        Definition::Class(class) => {
+                                            baml_compiler2_hir_ty::lower::class_generic_frame(
+                                                self.db, class,
+                                            )
+                                            .into_iter()
+                                            .map(Tir2Ty::TypeVar)
+                                            .collect()
+                                        }
+                                        _ => Box::default(),
+                                    };
                                     let tir_ty = Tir2Ty::Class(
                                         baml_compiler2_hir_ty::lower::qualify_def(self.db, def, cn),
-                                        Box::new([]),
+                                        args,
                                     );
                                     self.runtime().convert(&tir_ty)
                                 })
