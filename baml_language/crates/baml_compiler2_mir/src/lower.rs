@@ -4967,22 +4967,26 @@ impl<'db> LoweringContext<'db> {
 
     /// Lower a top-level let binding's initializer into a zero-arg `MirFunctionBody`.
     ///
-    /// The resulting body has arity 0, a single `_0` return place (type unknown/null),
+    /// The resulting body has arity 0, a single `_0` return place (the global's type),
     /// and evaluates the initializer expression, leaving the result in `_0`.
     /// This is used by `compile_init_function` to compile let initializers into bytecode
     /// that can then be called and have their result stored via `StoreGlobal`.
     fn lower_let_body_inner(&mut self) -> Lowered<MirFunctionBody<'db>> {
         // Return place _0: an annotated global's declared type; an unannotated
         // one's value is whatever its initializer produces.
-        let ret_ty = match self.builder.owner() {
+        let declared_ty = match self.builder.owner() {
             FunctionOwner::Let(binding) => {
                 baml_compiler2_hir_ty::lower::let_declared_type(self.db, *binding)
                     .as_ref()
                     .map(|declared| self.convert_tir_ty_for_runtime(declared))
             }
             _ => None,
-        }
-        .unwrap_or(RuntimeTy::Null);
+        };
+        let ret_ty = match (declared_ty, self.body.root_expr) {
+            (Some(declared), _) => declared,
+            (None, Some(root)) => self.expr_ty(root)?,
+            (None, None) => RuntimeTy::Null,
+        };
         let ret = self
             .builder
             .declare_local(Some(Name::new("_0")), ret_ty, None);
@@ -5682,10 +5686,17 @@ impl<'db> LoweringContext<'db> {
             arity,
         );
 
-        // Return place _0.
+        // Return place _0: the body builds a `baml.TaggedString`.
+        let tagged_string = RuntimeTy::Class(
+            layout::class_head(
+                self.db,
+                self.lang_class(baml_base::LangPackage::Baml, &[], "TaggedString"),
+            ),
+            Box::new([]),
+        );
         let ret = self
             .builder
-            .declare_local(Some(Name::new("_0")), RuntimeTy::Null, None);
+            .declare_local(Some(Name::new("_0")), tagged_string, None);
 
         // Body params _1..=_n (the tag supplies their values when it calls body).
         // Declared captured unconditionally: HIR has no binding for them to
@@ -6352,8 +6363,9 @@ impl<'db> LoweringContext<'db> {
 
     /// Lower `await expr` into a `Terminator::Await` whose destination is
     /// the awaited value.
-    fn lower_await(&mut self, _expr_id: AstExprId, future: AstExprId, dest: Place) -> Lowered<()> {
-        let future_local = self.builder.temp(RuntimeTy::Null);
+    fn lower_await(&mut self, expr_id: AstExprId, future: AstExprId, dest: Place) -> Lowered<()> {
+        let future_ty = self.expr_ty(future)?;
+        let future_local = self.builder.temp(future_ty);
         let future_place = Place::Local(future_local);
         self.lower_expr(future, future_place.clone())?;
 
@@ -6364,7 +6376,8 @@ impl<'db> LoweringContext<'db> {
         let (await_dest, projection_dest) = match dest {
             Place::Local(_) => (dest, None),
             projection => {
-                let tmp = self.builder.temp(RuntimeTy::Null);
+                let awaited_ty = self.expr_ty(expr_id)?;
+                let tmp = self.builder.temp(awaited_ty);
                 (Place::Local(tmp), Some(projection))
             }
         };
@@ -9121,7 +9134,10 @@ impl<'db> LoweringContext<'db> {
             // once the op has returned.
             let dest_local = match &dest {
                 Place::Local(l) => *l,
-                _ => self.builder.temp(RuntimeTy::Null),
+                _ => {
+                    let result_ty = self.expr_ty(expr_id)?;
+                    self.builder.temp(result_ty)
+                }
             };
             // For generic IO builtins (`$rust_io_function` with type params),
             // the compiler may inject synthetic trailing value-arg slots for
