@@ -3832,7 +3832,10 @@ impl<'db> LoweringContext<'db> {
                 let local = self.builder.temp(RuntimeTy::Type);
                 self.builder.assign(
                     Place::local(local),
-                    Rvalue::LoadType(TyTemplate::from(ty.clone())),
+                    Rvalue::LoadType {
+                        template: TyTemplate::from(ty.clone()),
+                        scoped_ty: None,
+                    },
                 );
                 operands.push(Operand::Copy(Place::local(local)));
             }
@@ -4036,8 +4039,13 @@ impl<'db> LoweringContext<'db> {
                 .map(|ty| {
                     let template = self.ty_to_template(ty, &generic_params);
                     let temp = self.builder.temp(RuntimeTy::type_type());
-                    self.builder
-                        .assign(Place::local(temp), Rvalue::LoadType(template));
+                    self.builder.assign(
+                        Place::local(temp),
+                        Rvalue::LoadType {
+                            template,
+                            scoped_ty: None,
+                        },
+                    );
                     Operand::Copy(Place::local(temp))
                 })
                 .collect()
@@ -4782,9 +4790,23 @@ impl<'db> LoweringContext<'db> {
                             pkg_items
                                 .lookup_type(&pkg_info.namespace_path, cn)
                                 .map(|def| {
+                                    // The class at its own generic parameters:
+                                    // `self` in `class Plan<T, E>` is a
+                                    // `Plan<T, E>`.
+                                    let args = match def {
+                                        Definition::Class(class) => {
+                                            baml_compiler2_hir_ty::lower::class_generic_frame(
+                                                self.db, class,
+                                            )
+                                            .into_iter()
+                                            .map(Tir2Ty::TypeVar)
+                                            .collect()
+                                        }
+                                        _ => Box::default(),
+                                    };
                                     let tir_ty = Tir2Ty::Class(
                                         baml_compiler2_hir_ty::lower::qualify_def(self.db, def, cn),
-                                        Box::new([]),
+                                        args,
                                     );
                                     self.runtime().convert(&tir_ty)
                                 })
@@ -4893,8 +4915,13 @@ impl<'db> LoweringContext<'db> {
         for ty in &plan.type_args {
             let ty = self.ty_to_template(ty, &self.enclosing_generic_params());
             let local = self.builder.temp(RuntimeTy::unknown());
-            self.builder
-                .assign(Place::local(local), Rvalue::LoadType(ty));
+            self.builder.assign(
+                Place::local(local),
+                Rvalue::LoadType {
+                    template: ty,
+                    scoped_ty: None,
+                },
+            );
             args.push(Operand::copy_local(local));
         }
         for arg in &plan.arguments {
@@ -5057,22 +5084,26 @@ impl<'db> LoweringContext<'db> {
 
     /// Lower a top-level let binding's initializer into a zero-arg `MirFunctionBody`.
     ///
-    /// The resulting body has arity 0, a single `_0` return place (type unknown/null),
+    /// The resulting body has arity 0, a single `_0` return place (the global's type),
     /// and evaluates the initializer expression, leaving the result in `_0`.
     /// This is used by `compile_init_function` to compile let initializers into bytecode
     /// that can then be called and have their result stored via `StoreGlobal`.
     fn lower_let_body_inner(&mut self) -> Lowered<MirFunctionBody<'db>> {
         // Return place _0: an annotated global's declared type; an unannotated
         // one's value is whatever its initializer produces.
-        let ret_ty = match self.builder.owner() {
+        let declared_ty = match self.builder.owner() {
             FunctionOwner::Let(binding) => {
                 baml_compiler2_hir_ty::lower::let_declared_type(self.db, *binding)
                     .as_ref()
                     .map(|declared| self.convert_tir_ty_for_runtime(declared))
             }
             _ => None,
-        }
-        .unwrap_or(RuntimeTy::Null);
+        };
+        let ret_ty = match (declared_ty, self.body.root_expr) {
+            (Some(declared), _) => declared,
+            (None, Some(root)) => self.expr_ty(root)?,
+            (None, None) => RuntimeTy::Null,
+        };
         let ret = self
             .builder
             .declare_local(Some(Name::new("_0")), ret_ty, None);
@@ -5772,10 +5803,17 @@ impl<'db> LoweringContext<'db> {
             arity,
         );
 
-        // Return place _0.
+        // Return place _0: the body builds a `baml.TaggedString`.
+        let tagged_string = RuntimeTy::Class(
+            layout::class_head(
+                self.db,
+                self.lang_class(baml_base::LangPackage::Baml, &[], "TaggedString"),
+            ),
+            Box::new([]),
+        );
         let ret = self
             .builder
-            .declare_local(Some(Name::new("_0")), RuntimeTy::Null, None);
+            .declare_local(Some(Name::new("_0")), tagged_string, None);
 
         // Body params _1..=_n (the tag supplies their values when it calls body).
         // Declared captured unconditionally: HIR has no binding for them to
@@ -6473,8 +6511,9 @@ impl<'db> LoweringContext<'db> {
 
     /// Lower `await expr` into a `Terminator::Await` whose destination is
     /// the awaited value.
-    fn lower_await(&mut self, _expr_id: AstExprId, future: AstExprId, dest: Place) -> Lowered<()> {
-        let future_local = self.builder.temp(RuntimeTy::Null);
+    fn lower_await(&mut self, expr_id: AstExprId, future: AstExprId, dest: Place) -> Lowered<()> {
+        let future_ty = self.expr_ty(future)?;
+        let future_local = self.builder.temp(future_ty);
         let future_place = Place::Local(future_local);
         self.lower_expr(future, future_place.clone())?;
 
@@ -6485,7 +6524,8 @@ impl<'db> LoweringContext<'db> {
         let (await_dest, projection_dest) = match dest {
             Place::Local(_) => (dest, None),
             projection => {
-                let tmp = self.builder.temp(RuntimeTy::Null);
+                let awaited_ty = self.expr_ty(expr_id)?;
+                let tmp = self.builder.temp(awaited_ty);
                 (Place::Local(tmp), Some(projection))
             }
         };
@@ -8996,9 +9036,15 @@ impl<'db> LoweringContext<'db> {
 
         // Check if callee is `reflect.Type.of<T>()` — a value-producing intrinsic.
         // Unlike void intrinsics (log.*), this emits an assignment
-        // of `Rvalue::LoadType(template)` to `dest` rather than a StatementKind::Intrinsic.
+        // of `Rvalue::LoadType` to `dest` rather than a StatementKind::Intrinsic.
         if let Some(template) = self.check_type_of_intrinsic(callee, expr_id) {
-            self.builder.assign(dest, Rvalue::LoadType(template));
+            self.builder.assign(
+                dest,
+                Rvalue::LoadType {
+                    template,
+                    scoped_ty: None,
+                },
+            );
             self.builder.goto(target);
             self.builder.set_current_block(target);
             return Ok(());
@@ -9129,13 +9175,7 @@ impl<'db> LoweringContext<'db> {
             let generic_params = self.enclosing_generic_params();
             owner_prefix_tys
                 .iter()
-                .map(|ty_arg| {
-                    let template = self.ty_to_template(ty_arg, &generic_params);
-                    let temp = self.builder.temp(RuntimeTy::type_type());
-                    self.builder
-                        .assign(Place::local(temp), Rvalue::LoadType(template));
-                    Operand::Copy(Place::local(temp))
-                })
+                .map(|ty_arg| self.load_type_value(ty_arg, &generic_params))
                 .collect()
         } else {
             vec![]
@@ -9243,7 +9283,10 @@ impl<'db> LoweringContext<'db> {
             // once the op has returned.
             let dest_local = match &dest {
                 Place::Local(l) => *l,
-                _ => self.builder.temp(RuntimeTy::Null),
+                _ => {
+                    let result_ty = self.expr_ty(expr_id)?;
+                    self.builder.temp(result_ty)
+                }
             };
             // For generic IO builtins (`$rust_io_function` with type params),
             // the compiler may inject synthetic trailing value-arg slots for
@@ -9867,13 +9910,7 @@ impl<'db> LoweringContext<'db> {
 
         let generic_params = self.enclosing_generic_params();
         tys.iter()
-            .map(|ty| {
-                let template = self.ty_to_template(ty, &generic_params);
-                let temp = self.builder.temp(RuntimeTy::type_type());
-                self.builder
-                    .assign(Place::local(temp), Rvalue::LoadType(template));
-                Operand::Copy(Place::local(temp))
-            })
+            .map(|ty| self.load_type_value(ty, &generic_params))
             .collect()
     }
 
@@ -10013,9 +10050,26 @@ impl<'db> LoweringContext<'db> {
     /// A `reflect.Type` value for `ty`, realized in the enclosing frame.
     fn load_type_value(&mut self, ty: &Tir2Ty, generic_params: &[ParamTy]) -> Operand<'db> {
         let template = self.ty_to_template(ty, generic_params);
+        let scoped_ty = (!template.is_fully_concrete()
+            && generic_params.iter().any(ParamTy::is_scoped))
+        .then(|| {
+            let layout = RuntimeGenericLayout::new(generic_params);
+            let frame: Vec<_> = layout
+                .params()
+                .iter()
+                .cloned()
+                .map(RuntimeTy::TypeVar)
+                .collect();
+            Box::new(template.substitute_symbolic(&frame))
+        });
         let temp = self.builder.temp(RuntimeTy::type_type());
-        self.builder
-            .assign(Place::local(temp), Rvalue::LoadType(template));
+        self.builder.assign(
+            Place::local(temp),
+            Rvalue::LoadType {
+                template,
+                scoped_ty,
+            },
+        );
         Operand::Copy(Place::local(temp))
     }
 
@@ -10095,11 +10149,7 @@ impl<'db> LoweringContext<'db> {
             let generic_params = self.enclosing_generic_params();
             let mut operands = Vec::with_capacity(plan.slots.len().min(limit));
             for slot in plan.slots.iter().take(limit) {
-                let template = self.ty_to_template(&slot.emission_ty, &generic_params);
-                let temp = self.builder.temp(RuntimeTy::type_type());
-                self.builder
-                    .assign(Place::local(temp), Rvalue::LoadType(template));
-                operands.push(Operand::Copy(Place::local(temp)));
+                operands.push(self.load_type_value(&slot.emission_ty, &generic_params));
             }
             return operands;
         }
@@ -11688,8 +11738,13 @@ impl<'db> LoweringContext<'db> {
                 if kind.native_type_arg_count() != 0 {
                     let ty = self.ty_to_template(&self_ty, &self.enclosing_generic_params());
                     let local = self.builder.temp(RuntimeTy::Type);
-                    self.builder
-                        .assign(Place::local(local), Rvalue::LoadType(ty));
+                    self.builder.assign(
+                        Place::local(local),
+                        Rvalue::LoadType {
+                            template: ty,
+                            scoped_ty: None,
+                        },
+                    );
                     args.push(Operand::Copy(Place::local(local)));
                 }
                 args.extend(value_ops);
