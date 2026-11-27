@@ -42,7 +42,26 @@ pub(crate) fn optimize_function(
     // `cfg!`, not `#[cfg]`: the verifier stays type-checked in every
     // profile and the call folds away in release.
     if cfg!(debug_assertions) {
-        verify_mir(db, body, func.arity, &func.identity.display(db));
+        let generics = enclosing_function(&func.identity).map_or_else(Vec::new, |function| {
+            baml_compiler2_hir_ty::lower::function_generic_frame(db, function)
+        });
+        verify_mir(db, body, func.arity, &generics, &func.identity.display(db));
+    }
+}
+
+/// The declared function `identity` is, or the one it was lowered inside.
+/// `None` for a lambda of a global's initializer.
+fn enclosing_function<'db>(
+    identity: &crate::MirFunctionId<'db>,
+) -> Option<baml_compiler2_hir::loc::FunctionLoc<'db>> {
+    use crate::{FunctionOwner, MirFunctionId};
+    match identity {
+        MirFunctionId::Declared(function) => Some(*function),
+        MirFunctionId::Synthetic { parent, .. } => match &**parent {
+            FunctionOwner::Function(function) => Some(*function),
+            FunctionOwner::Let(_) => None,
+            FunctionOwner::Synthetic(identity) => enclosing_function(identity),
+        },
     }
 }
 
@@ -72,7 +91,7 @@ pub(crate) fn optimize_function_body(
     optimize_body(body, 0, opt, None);
 
     if cfg!(debug_assertions) {
-        verify_mir(db, body, 0, &"$init_let._");
+        verify_mir(db, body, 0, &[], &"$init_let._");
     }
 }
 
@@ -1773,11 +1792,13 @@ pub(crate) fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl F
 ///
 /// Called only under debug assertions — catches invariant drift between
 /// lowering, optimization, and downstream consumers. Modeled after V1's
-/// `verifier.rs`. `name` is rendered only inside a failing assertion.
+/// `verifier.rs`. `generics` is the enclosing function's generic frame.
+/// `name` is rendered only inside a failing assertion.
 fn verify_mir(
     db: &dyn crate::Db,
     body: &MirFunctionBody<'_>,
     arity: usize,
+    generics: &[baml_type::ParamTy],
     name: &dyn fmt::Display,
 ) {
     let num_blocks = body.blocks.len();
@@ -2111,6 +2132,150 @@ fn verify_mir(
              among {blocks:?}",
         );
     }
+
+    // 12. Every local's declared type is spelled in this function's terms,
+    //     and none says `null` of a local that holds something else.
+    verify_local_types(body, generics, name, &|callee| {
+        let Operand::Constant(
+            crate::Constant::Function(function)
+            | crate::Constant::GenericFunction { func: function, .. },
+        ) = callee
+        else {
+            return false;
+        };
+        let declared =
+            &baml_compiler2_hir_ty::callable::callable_signature(db, *function).return_type;
+        crate::RuntimeTy::try_from(declared).is_ok_and(|declared| excludes_null(&declared))
+    });
+}
+
+/// Every local's declared type is spelled in the function's own terms, and
+/// says `null` only of a local that may hold `null`.
+///
+/// A type variable in a local's type is one of `generics`, the enclosing
+/// function's frame, or a block-scoped `let type` binding. The type
+/// parameters of a callee copied in mean nothing here.
+///
+/// `null` as a declared type has been the placeholder for a type lowering
+/// did not look up. So a local declared `null` is never a future that is
+/// launched or awaited, never a freshly built aggregate, never the value of
+/// a future whose type says it is not `null`, and never the result of a call
+/// whose callee `returns_a_value`: one declared to return a type `null` is
+/// no value of.
+fn verify_local_types(
+    body: &MirFunctionBody<'_>,
+    generics: &[baml_type::ParamTy],
+    name: &dyn fmt::Display,
+    returns_a_value: &dyn Fn(&Operand<'_>) -> bool,
+) {
+    fn foreign_type_var(
+        ty: &crate::RuntimeTy,
+        generics: &[baml_type::ParamTy],
+    ) -> Option<baml_type::ParamTy> {
+        if let crate::RuntimeTy::TypeVar(param) = ty {
+            return (!param.is_scoped() && !generics.contains(param)).then(|| param.clone());
+        }
+        let mut found = None;
+        ty.visit_children(&mut |child| {
+            if found.is_none() {
+                found = foreign_type_var(child, generics);
+            }
+        });
+        found
+    }
+    for (index, local) in body.locals.iter().enumerate() {
+        if let Some(param) = foreign_type_var(&local.ty, generics) {
+            panic!(
+                "{} is declared with type parameter `{param}`, which MIR function {name} does \
+                 not have",
+                Local(index),
+            );
+        }
+    }
+
+    let declared_null = |place: &Place| match place {
+        Place::Local(local) => matches!(body.locals[local.0].ty, crate::RuntimeTy::Null),
+        _ => false,
+    };
+    for block in &body.blocks {
+        for statement in &block.statements {
+            if let crate::StatementKind::Assign {
+                destination,
+                value: crate::Rvalue::Aggregate { .. },
+            } = &statement.kind
+            {
+                assert!(
+                    !declared_null(destination),
+                    "{destination:?} is declared `null` and holds an aggregate in {:?} of MIR \
+                     function {name}",
+                    block.id,
+                );
+            }
+        }
+        let (what, destination, holds_a_value) = match &block.terminator {
+            Some(
+                Terminator::Call {
+                    callee,
+                    destination,
+                    ..
+                }
+                | Terminator::SysOp {
+                    callee,
+                    destination,
+                    ..
+                },
+            ) => ("a call's result", destination, returns_a_value(callee)),
+            Some(Terminator::Spawn { future, .. }) => ("a launched future", future, true),
+            Some(Terminator::Await {
+                future,
+                destination,
+                ..
+            }) => {
+                assert!(
+                    !declared_null(future),
+                    "{future:?} is declared `null` and awaited in {:?} of MIR function {name}",
+                    block.id,
+                );
+                let value_excludes_null = match future {
+                    Place::Local(local) => matches!(
+                        &body.locals[local.0].ty,
+                        crate::RuntimeTy::Future(value, _) if excludes_null(value)
+                    ),
+                    _ => false,
+                };
+                ("an awaited value", destination, value_excludes_null)
+            }
+            _ => continue,
+        };
+        assert!(
+            !(holds_a_value && declared_null(destination)),
+            "{destination:?} is declared `null` and holds {what} in {:?} of MIR function {name}",
+            block.id,
+        );
+    }
+}
+
+/// Whether `null` is no value of `ty`, going by its outermost form alone.
+fn excludes_null(ty: &crate::RuntimeTy) -> bool {
+    use crate::RuntimeTy;
+    matches!(
+        ty,
+        RuntimeTy::Int
+            | RuntimeTy::Bigint
+            | RuntimeTy::Float
+            | RuntimeTy::String
+            | RuntimeTy::Bool
+            | RuntimeTy::Uint8Array
+            | RuntimeTy::Media(_)
+            | RuntimeTy::Class(..)
+            | RuntimeTy::Enum(_)
+            | RuntimeTy::EnumVariant(..)
+            | RuntimeTy::List(_)
+            | RuntimeTy::Map { .. }
+            | RuntimeTy::Tuple(_)
+            | RuntimeTy::Function { .. }
+            | RuntimeTy::Future(..)
+    )
 }
 
 /// Every read of a local is dominated by a write to it, and every read, write,
