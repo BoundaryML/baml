@@ -147,13 +147,19 @@ pub fn seed_heap_handle(slab_key: u64) -> HandleParts {
     ))
 }
 
-/// Construct an owned media handle from a URL descriptor.
+/// Construct an owned media handle from a URL descriptor. As BAML's
+/// `Pdf.from_url`, a PDF with no MIME type is `application/pdf`; the other
+/// kinds keep none.
 pub fn media_from_url(
     kind: MediaKind,
     url: &str,
     mime_type: Option<&str>,
 ) -> Result<HandleParts, HandleError> {
     validate_media_input(url, mime_type)?;
+    let mime_type = match (kind, mime_type) {
+        (MediaKind::Pdf, None) => Some("application/pdf"),
+        (_, mime_type) => mime_type,
+    };
     Ok(insert_entry(CffiHandleTableEntry::Adt(
         BexExternalAdt::Media(MediaValue::from_url(kind, url, mime_type)),
     )))

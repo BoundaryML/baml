@@ -130,6 +130,8 @@ class TestBamlPdf:
         pdf = BamlPdf.from_url("https://example.com/doc.pdf")
         assert pdf.url() == "https://example.com/doc.pdf"
         assert pdf.name() is None
+        # As BAML's `Pdf.from_url`: a PDF's MIME type defaults to application/pdf.
+        assert pdf.mime_type() == "application/pdf"
 
     def test_from_url_with_mime(self):
         pdf = BamlPdf.from_url("https://example.com/doc.pdf", mime_type="application/pdf")
