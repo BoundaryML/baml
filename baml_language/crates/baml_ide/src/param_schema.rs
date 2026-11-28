@@ -227,9 +227,6 @@ impl SchemaCx<'_, '_> {
             Ty::Bool => FieldSchema::Bool,
             Ty::Null => FieldSchema::Null,
             Ty::Bigint => FieldSchema::Bigint,
-            Ty::Media(kind) => FieldSchema::Media {
-                kind: kind.tag_str().to_string(),
-            },
             Ty::Literal(lit, _) => match literal_value(lit) {
                 Some(value) => FieldSchema::Literal { value },
                 None => self.unsupported(ty),

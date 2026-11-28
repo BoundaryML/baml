@@ -896,7 +896,6 @@ fn member_is_opaque_for_tag_proof(m: &RuntimeTy) -> bool {
         | RuntimeTy::Bool
         | RuntimeTy::Null
         | RuntimeTy::Uint8Array
-        | RuntimeTy::Media(..)
         | RuntimeTy::Class(..)
         | RuntimeTy::Enum(..)
         | RuntimeTy::EnumVariant(..)
@@ -4319,7 +4318,6 @@ impl<'db> LoweringContext<'db> {
                 | Tir2Ty::Bool
                 | Tir2Ty::Null
                 | Tir2Ty::Uint8Array
-                | Tir2Ty::Media(..)
                 | Tir2Ty::Type
                 | Tir2Ty::List(..)
                 | Tir2Ty::Map { .. }

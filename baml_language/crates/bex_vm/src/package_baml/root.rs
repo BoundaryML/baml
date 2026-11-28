@@ -817,7 +817,7 @@ pub(super) fn render_to_sink<S: StructuralRenderSink>(
                 map.len() > limit,
             )
         }
-        Object::Instance => {
+        Object::Instance => 'instance: {
             let inst = vm.get_instance(ptr).expect("an instance pointer");
             let class = inst.class_object();
             let limit = state.snapshot_child_limit(class.instance_fields().len());
@@ -826,6 +826,15 @@ pub(super) fn render_to_sink<S: StructuralRenderSink>(
             } else {
                 class.path.name.to_string()
             };
+            // A `baml.media` value shows as its class alone: the fields that
+            // hold its content are the standard library's own.
+            if class
+                .media
+                .and_then(baml_type::MediaKind::concrete)
+                .is_some()
+            {
+                break 'instance DisplaySnap::Instance(class_name, Vec::new(), false);
+            }
             let paired = class
                 .instance_fields()
                 .iter()

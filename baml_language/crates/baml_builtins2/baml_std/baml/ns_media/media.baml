@@ -105,6 +105,13 @@ interface Media requires reflect.AnyClass {
     function name(self) -> string? throws never {
         self._name
     }
+
+    /// Returns the MIME type the content has: the one set, else the one its URL
+    /// or name implies by its extension, else `application/octet-stream`. The
+    /// media classes fall back to their own default (`image/png` for an image).
+    function effective_mime_type(self) -> string throws never {
+        self._mime_type ?? mime_for(self._url ?? self._name ?? "", "application/octet-stream")
+    }
 }
 
 /// The content at `url`. A `data:` URL is decoded in place; any other URL is
@@ -215,9 +222,13 @@ function _file_name(path: string) -> string? throws never {
     base
 }
 
-/// Either both have a URL and the URLs are equal, or neither has a URL and the
-/// content is equal. Nothing is fetched; MIME type and name are not compared.
+/// The MIME types are equal, and either both have a URL and the URLs are
+/// equal, or neither has a URL and the content is equal. Nothing is fetched;
+/// the name is not compared.
 function _same(a: Media, b: Media) -> bool throws never {
+    if (a._mime_type != b._mime_type) {
+        return false;
+    }
     if let a_url: string = a._url {
         if let b_url: string = b._url {
             return a_url == b_url;
@@ -372,7 +383,11 @@ class Pdf {
     _mime_type: string?,
     _name: string?,
 
-    implements Media {}
+    implements Media {
+        function effective_mime_type(self) -> string throws never {
+            self._mime_type ?? Pdf.infer_mime_type(self._url ?? self._name ?? "")
+        }
+    }
 
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -502,7 +517,11 @@ class Audio {
     _mime_type: string?,
     _name: string?,
 
-    implements Media {}
+    implements Media {
+        function effective_mime_type(self) -> string throws never {
+            self._mime_type ?? Audio.infer_mime_type(self._url ?? self._name ?? "")
+        }
+    }
 
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -632,7 +651,11 @@ class Video {
     _mime_type: string?,
     _name: string?,
 
-    implements Media {}
+    implements Media {
+        function effective_mime_type(self) -> string throws never {
+            self._mime_type ?? Video.infer_mime_type(self._url ?? self._name ?? "")
+        }
+    }
 
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -762,7 +785,11 @@ class Image {
     _mime_type: string?,
     _name: string?,
 
-    implements Media {}
+    implements Media {
+        function effective_mime_type(self) -> string throws never {
+            self._mime_type ?? Image.infer_mime_type(self._url ?? self._name ?? "")
+        }
+    }
 
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {

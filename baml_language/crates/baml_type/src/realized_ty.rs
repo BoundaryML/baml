@@ -129,6 +129,75 @@ impl<N: Clone + crate::HeadDisplay> std::fmt::Display for RealizedTy<N> {
     }
 }
 
+impl<N: Clone> crate::RecordedTy<N> {
+    /// `string`.
+    pub fn string() -> Self {
+        crate::RecordedTy::String
+    }
+
+    /// `int`.
+    pub fn int() -> Self {
+        crate::RecordedTy::Int
+    }
+
+    /// `unknown`.
+    pub fn unknown() -> Self {
+        crate::RecordedTy::Unknown
+    }
+
+    /// `T[]`.
+    pub fn list(inner: Self) -> Self {
+        crate::RecordedTy::List(Box::new(inner))
+    }
+
+    /// `T | null`, as [`RealizedTy::optional`].
+    pub fn optional(inner: Self) -> Self {
+        match inner {
+            crate::RecordedTy::Union(members) => {
+                if members.iter().any(|m| matches!(m, crate::RecordedTy::Null)) {
+                    crate::RecordedTy::Union(members)
+                } else {
+                    let mut members = members.into_vec();
+                    members.push(crate::RecordedTy::Null);
+                    crate::RecordedTy::Union(members.into())
+                }
+            }
+            n @ crate::RecordedTy::Null => n,
+            other => crate::RecordedTy::Union(Box::new([other, crate::RecordedTy::Null])),
+        }
+    }
+}
+
+/// Renders as the media kind (`image`) for a media type, else as the
+/// realized type it is. A media leaf nested in a wider type renders by its
+/// structure.
+impl<N: Clone + crate::HeadDisplay + std::fmt::Debug> std::fmt::Display for crate::RecordedTy<N> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            crate::RecordedTy::Media(kind) => write!(f, "{kind}"),
+            other => match RealizedTy::try_from(other.clone()) {
+                Ok(realized) => realized.fmt(f),
+                Err(_) => write!(f, "{other:?}"),
+            },
+        }
+    }
+}
+
+/// As [`crate::RecordedTy`]'s rendering, for a recorded field type.
+impl<N: Clone + crate::HeadDisplay + std::fmt::Debug> std::fmt::Display
+    for crate::RecordedTemplate<N>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            crate::RecordedTemplate::Media(kind) => write!(f, "{kind}"),
+            other => match crate::TyTemplate::try_from(other.clone()) {
+                Ok(template) => template.fmt(f),
+                Err(_) => write!(f, "{other:?}"),
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{Interface, LoweringTy, Name, NotRealizedTy, RealizedTy, Ty, TypeName};

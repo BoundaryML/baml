@@ -9,8 +9,8 @@
 use std::{iter::Map, slice};
 
 use baml_type::{
-    DeclarationName, Freshness, FunctionParamMode, Literal, MediaKind, Package, RealizedTy,
-    TyTemplate,
+    DeclarationName, Freshness, FunctionParamMode, Literal, MediaKind, Package, RecordedTemplate,
+    RecordedTy,
 };
 use btel_core::cas::{
     self, DefinitionRef,
@@ -84,8 +84,8 @@ fn literal(literal: &Literal) -> encode::Literal<'_, Vec<u8>> {
 
 // A value's type.
 
-type ValueType = RealizedTy<TypeIdentity>;
-type ValueParam = baml_type::RealizedFunctionParamTy<TypeIdentity>;
+type ValueType = RecordedTy<TypeIdentity>;
+type ValueParam = baml_type::RecordedFunctionParamTy<TypeIdentity>;
 
 /// A value's type, as `btel-core` asks to have it described.
 #[derive(Clone, Copy)]
@@ -118,7 +118,7 @@ impl<'a> Describe<'a> for Value<'a> {
     type Params = Map<slice::Iter<'a, ValueParam>, fn(&'a ValueParam) -> Param<'a, Value<'a>>>;
 
     fn kind(self) -> Kind<'a, Self> {
-        use RealizedTy as T;
+        use RecordedTy as T;
         match self.0 {
             T::Int => Kind::Int,
             T::Bigint => Kind::Bigint,
@@ -188,8 +188,8 @@ impl Placement<'_> {
     }
 }
 
-type FieldTemplate<'a> = TyTemplate<Head<'a>>;
-type FieldParam<'a> = baml_type::TyTemplateFunctionParamTy<Head<'a>>;
+type FieldTemplate<'a> = RecordedTemplate<Head<'a>>;
+type FieldParam<'a> = baml_type::RecordedTemplateFunctionParamTy<Head<'a>>;
 
 /// A field type, with where its member references point.
 #[derive(Clone, Copy)]
@@ -269,7 +269,7 @@ impl<'a> Placed<'a> {
     }
     fn interface(
         self,
-        interface: &'a baml_type::TyTemplateInterface<Head<'a>>,
+        interface: &'a baml_type::RecordedTemplateInterface<Head<'a>>,
     ) -> Interface<'a, Self> {
         Interface {
             head: field_head(&interface.name, self.at),
@@ -287,7 +287,7 @@ impl<'a> Describe<'a> for Placed<'a> {
     type Params = Each<'a, FieldParam<'a>>;
 
     fn kind(self) -> Kind<'a, Self> {
-        use TyTemplate as T;
+        use RecordedTemplate as T;
         let head = |head: &'a Head<'a>| field_head(head, self.at);
         match self.ty {
             T::Int => Kind::Int,

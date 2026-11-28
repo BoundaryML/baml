@@ -2264,7 +2264,6 @@ fn excludes_null(ty: &crate::RuntimeTy) -> bool {
             | RuntimeTy::String
             | RuntimeTy::Bool
             | RuntimeTy::Uint8Array
-            | RuntimeTy::Media(_)
             | RuntimeTy::Class(..)
             | RuntimeTy::Enum(_)
             | RuntimeTy::EnumVariant(..)

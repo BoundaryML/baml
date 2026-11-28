@@ -51,30 +51,52 @@ unsafe fn recorded_media(head: &TypeHead) -> Option<baml_type::MediaKind> {
 ///
 /// # Safety
 /// As [`recorded_media`].
-pub(super) unsafe fn recorded_template(ty: &bex_vm_types::TyTemplate) -> bex_vm_types::TyTemplate {
-    if let bex_vm_types::TyTemplate::Class(head, _) = ty
+pub(super) unsafe fn recorded_template(
+    ty: &bex_vm_types::TyTemplate,
+) -> baml_type::RecordedTemplate<TypeHead> {
+    // SAFETY: inherited.
+    unsafe { media_in_template(&baml_type::RecordedTemplate::from(ty.clone())) }
+}
+
+/// # Safety
+/// As [`recorded_media`].
+unsafe fn media_in_template(
+    ty: &baml_type::RecordedTemplate<TypeHead>,
+) -> baml_type::RecordedTemplate<TypeHead> {
+    if let baml_type::RecordedTemplate::Class(head, _) = ty
         // SAFETY: inherited.
         && let Some(kind) = unsafe { recorded_media(head) }
     {
-        return bex_vm_types::TyTemplate::Media(kind);
+        return baml_type::RecordedTemplate::Media(kind);
     }
     // SAFETY: inherited.
-    ty.map_children(&mut |child| unsafe { recorded_template(child) })
+    ty.map_children(&mut |child| unsafe { media_in_template(child) })
 }
 
 /// [`recorded_template`] for a value's realized type.
 ///
 /// # Safety
 /// As [`recorded_media`].
-pub(super) unsafe fn recorded_realized(ty: &bex_vm_types::RealizedTy) -> bex_vm_types::RealizedTy {
-    if let bex_vm_types::RealizedTy::Class(head, _) = ty
+pub(super) unsafe fn recorded_realized(
+    ty: &bex_vm_types::RealizedTy,
+) -> baml_type::RecordedTy<TypeHead> {
+    // SAFETY: inherited.
+    unsafe { media_in_realized(&baml_type::RecordedTy::from(ty.clone())) }
+}
+
+/// # Safety
+/// As [`recorded_media`].
+unsafe fn media_in_realized(
+    ty: &baml_type::RecordedTy<TypeHead>,
+) -> baml_type::RecordedTy<TypeHead> {
+    if let baml_type::RecordedTy::Class(head, _) = ty
         // SAFETY: inherited.
         && let Some(kind) = unsafe { recorded_media(head) }
     {
-        return bex_vm_types::RealizedTy::Media(kind);
+        return baml_type::RecordedTy::Media(kind);
     }
     // SAFETY: inherited.
-    ty.map_children(&mut |child| unsafe { recorded_realized(child) })
+    ty.map_children(&mut |child| unsafe { media_in_realized(child) })
 }
 
 /// Where the class or enum at `ptr` keeps its definition; `None` for any
@@ -346,7 +368,7 @@ fn meta<'a>(
 fn class_definition<'a>(
     class: &'a Class,
     position: &impl Fn(HeapPtr) -> Option<u32>,
-) -> definition::Class<baml_type::TyTemplate<Head<'a>>, &'a str, DeclarationName> {
+) -> definition::Class<baml_type::RecordedTemplate<Head<'a>>, &'a str, DeclarationName> {
     definition::Class {
         name: class.name(),
         type_params: u32::try_from(class.generic_param_count).expect("bounded generics"),

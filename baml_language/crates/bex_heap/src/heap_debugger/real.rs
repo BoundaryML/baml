@@ -275,10 +275,6 @@ impl BexHeap {
                     | bex_vm_types::RustPayload::HttpServer(_)
                     | bex_vm_types::RustPayload::TlsKeys(_)
                     | bex_vm_types::RustPayload::HostValue(_)
-                    | bex_vm_types::RustPayload::Image(_)
-                    | bex_vm_types::RustPayload::Audio(_)
-                    | bex_vm_types::RustPayload::Pdf(_)
-                    | bex_vm_types::RustPayload::Video(_)
                     | bex_vm_types::RustPayload::Prompt(_) => {}
                 }
             }

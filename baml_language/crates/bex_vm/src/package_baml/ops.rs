@@ -692,15 +692,9 @@ impl EqualsDriver {
                         bex_vm_types::RustPayload::CancelToken(x),
                         bex_vm_types::RustPayload::CancelToken(y),
                     ) => step(std::sync::Arc::ptr_eq(x, y)),
-                    // Immutable data compares by value: the same media, the
-                    // same rendered prompt, the same pattern in the same
+                    // Immutable data compares by value: the same rendered
+                    // prompt, the same pattern in the same
                     // dialect, the same record read at the same place.
-                    (bex_vm_types::RustPayload::Image(x), bex_vm_types::RustPayload::Image(y))
-                    | (bex_vm_types::RustPayload::Audio(x), bex_vm_types::RustPayload::Audio(y))
-                    | (bex_vm_types::RustPayload::Pdf(x), bex_vm_types::RustPayload::Pdf(y))
-                    | (bex_vm_types::RustPayload::Video(x), bex_vm_types::RustPayload::Video(y)) => {
-                        step(x == y)
-                    }
                     (
                         bex_vm_types::RustPayload::Prompt(x),
                         bex_vm_types::RustPayload::Prompt(y),
@@ -754,10 +748,6 @@ impl EqualsDriver {
                         | bex_vm_types::RustPayload::HttpServer(_)
                         | bex_vm_types::RustPayload::TlsKeys(_)
                         | bex_vm_types::RustPayload::HostValue(_)
-                        | bex_vm_types::RustPayload::Image(_)
-                        | bex_vm_types::RustPayload::Audio(_)
-                        | bex_vm_types::RustPayload::Pdf(_)
-                        | bex_vm_types::RustPayload::Video(_)
                         | bex_vm_types::RustPayload::Prompt(_),
                         _,
                     ) => Cmp::NotEqual,

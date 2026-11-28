@@ -5332,18 +5332,6 @@ impl BexVm {
             },
             // A `@@rust_type` class's instance is the class at its realized
             // type arguments, exactly as a plain instance is.
-            // A media value is an instance of a std media class
-            // (`baml.media.{Image,Audio,Video,Pdf}`), but its concrete type is
-            // the `image`/`audio`/… primitive (`ConcreteRealizedTy::Media`) —
-            // which is how the impl registry keys `implement I for image`.
-            Object::RustInstance(bex_vm_types::RustInstance {
-                payload:
-                    bex_vm_types::RustPayload::Image(media)
-                    | bex_vm_types::RustPayload::Audio(media)
-                    | bex_vm_types::RustPayload::Pdf(media)
-                    | bex_vm_types::RustPayload::Video(media),
-                ..
-            }) => ConcreteRealizedTy::Media(media.kind.into()),
             Object::RustInstance(instance) => match self.get_object(instance.class) {
                 Object::Class(class) => {
                     debug_assert_eq!(instance.class_type_args.len(), class.generic_param_count);
@@ -7126,10 +7114,6 @@ impl BexVm {
             | bex_vm_types::RustPayload::HttpServer(_)
             | bex_vm_types::RustPayload::TlsKeys(_)
             | bex_vm_types::RustPayload::HostValue(_)
-            | bex_vm_types::RustPayload::Image(_)
-            | bex_vm_types::RustPayload::Audio(_)
-            | bex_vm_types::RustPayload::Pdf(_)
-            | bex_vm_types::RustPayload::Video(_)
             | bex_vm_types::RustPayload::Prompt(_) => Err(mismatch()),
         }
     }
@@ -7173,13 +7157,13 @@ impl BexVm {
 
     /// A media value, as an instance of its kind's wrapper class
     /// (`baml.media.Image`, …).
-    pub fn alloc_media(&mut self, media: Arc<bex_vm_types::MediaValue>) -> Value {
+    pub fn alloc_media(&mut self, media: &bex_vm_types::MediaValue) -> Value {
         let class = self.lang_object(media.kind.wrapper_class());
         let Object::Class(declared) = self.get_object(class) else {
             unreachable!("a media class is a class");
         };
         let names = crate::package_baml::media::field_names(declared);
-        let fields = crate::package_baml::media::media_fields(&names, &media, self);
+        let fields = crate::package_baml::media::media_fields(&names, media, self);
         Value::object(self.tlab.alloc_instance(class, fields))
     }
 
@@ -8725,7 +8709,6 @@ impl BexVm {
             | Concrete::Bool
             | Concrete::Null
             | Concrete::Uint8Array
-            | Concrete::Media(_)
             | Concrete::Enum(_)
             | Concrete::Tuple(_)
             | Concrete::Function { .. }

@@ -86,14 +86,6 @@ pub enum RustPayloadKind {
     TlsKeys,
     /// A `baml.host.Value`: a host's own value, held by its reference.
     HostValue,
-    /// A `baml.media.Image`'s content.
-    Image,
-    /// A `baml.media.Audio`'s content.
-    Audio,
-    /// A `baml.media.Pdf`'s content.
-    Pdf,
-    /// A `baml.media.Video`'s content.
-    Video,
     /// An `ai.Prompt`: a rendered, provider-neutral prompt.
     Prompt,
     /// An `ai.OutputFormat`: an output type's schema, ready to render.
@@ -109,7 +101,7 @@ pub enum RustPayloadKind {
 
 impl RustPayloadKind {
     /// Every kind, in declaration order.
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 39] = [
         Self::Foreign,
         Self::DefaultHasher,
         Self::Sha256,
@@ -144,10 +136,6 @@ impl RustPayloadKind {
         Self::HttpServer,
         Self::TlsKeys,
         Self::HostValue,
-        Self::Image,
-        Self::Audio,
-        Self::Pdf,
-        Self::Video,
         Self::Prompt,
         Self::OutputFormat,
         Self::Lock,
@@ -190,10 +178,6 @@ impl RustPayloadKind {
         "HttpServer",
         "TlsKeys",
         "HostValue",
-        "Image",
-        "Audio",
-        "Pdf",
-        "Video",
         "Prompt",
         "OutputFormat",
         "Lock",
@@ -240,10 +224,6 @@ impl RustPayloadKind {
             Self::HttpServer => Some("HttpServer"),
             Self::TlsKeys => Some("TlsKeys"),
             Self::HostValue => Some("HostValue"),
-            Self::Image => Some("Image"),
-            Self::Audio => Some("Audio"),
-            Self::Pdf => Some("Pdf"),
-            Self::Video => Some("Video"),
             Self::Prompt => Some("Prompt"),
             Self::OutputFormat => Some("OutputFormat"),
             Self::Lock => Some("Lock"),
@@ -580,15 +560,11 @@ mod tests {
                 RustPayloadKind::HttpServer => 31,
                 RustPayloadKind::TlsKeys => 32,
                 RustPayloadKind::HostValue => 33,
-                RustPayloadKind::Image => 34,
-                RustPayloadKind::Audio => 35,
-                RustPayloadKind::Pdf => 36,
-                RustPayloadKind::Video => 37,
-                RustPayloadKind::Prompt => 38,
-                RustPayloadKind::OutputFormat => 39,
-                RustPayloadKind::Lock => 40,
-                RustPayloadKind::Permit => 41,
-                RustPayloadKind::Ticket => 42,
+                RustPayloadKind::Prompt => 34,
+                RustPayloadKind::OutputFormat => 35,
+                RustPayloadKind::Lock => 36,
+                RustPayloadKind::Permit => 37,
+                RustPayloadKind::Ticket => 38,
             }
         }
         for (index, kind) in RustPayloadKind::ALL.into_iter().enumerate() {

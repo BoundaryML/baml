@@ -406,7 +406,7 @@ fn prompt_metadata_value(vm: &mut BexVm, metadata: serde_json::Value) -> Value {
 fn prompt_content_values(vm: &mut BexVm, content: &PromptAstSimple) -> Vec<Value> {
     match content {
         PromptAstSimple::String(text) => vec![Value::object(vm.alloc_string(text.clone()))],
-        PromptAstSimple::Media(media) => vec![vm.alloc_media(media.clone())],
+        PromptAstSimple::Media(media) => vec![vm.alloc_media(media)],
         PromptAstSimple::CacheDelimiter(args) => {
             let class = vm.lang_object(crate::lang_items::AI_CACHE_DELIMITER);
             let args = super::json::serde_to_value(vm, args);

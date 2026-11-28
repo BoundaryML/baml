@@ -50,16 +50,12 @@ impl ClassCrossing {
             .map_or(Self::Fields, BoundaryClass::crossing)
     }
 
-    /// The crossing of a `@@rust_type` class of kind `kind`: a media value
-    /// and a rendered prompt by their own value arms, a host's value as the
+    /// The crossing of a `@@rust_type` class of kind `kind`: a rendered
+    /// prompt by its own value arm, a host's value as the
     /// host's reference, and any other state as a reference to the engine's
     /// instance.
     pub const fn of_kind(kind: RustPayloadKind) -> Self {
         match kind {
-            RustPayloadKind::Image => Self::Media(ConcreteMediaKind::Image),
-            RustPayloadKind::Audio => Self::Media(ConcreteMediaKind::Audio),
-            RustPayloadKind::Pdf => Self::Media(ConcreteMediaKind::Pdf),
-            RustPayloadKind::Video => Self::Media(ConcreteMediaKind::Video),
             RustPayloadKind::Prompt => Self::Prompt,
             RustPayloadKind::HostValue => Self::HostValue,
             RustPayloadKind::Foreign

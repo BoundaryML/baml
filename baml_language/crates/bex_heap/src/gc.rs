@@ -735,10 +735,6 @@ pub(crate) fn visit_refs(obj: &mut Object, visit: &mut impl FnMut(&mut HeapPtr))
                 | RustPayload::HttpServer(_)
                 | RustPayload::TlsKeys(_)
                 | RustPayload::HostValue(_)
-                | RustPayload::Image(_)
-                | RustPayload::Audio(_)
-                | RustPayload::Pdf(_)
-                | RustPayload::Video(_)
                 | RustPayload::Prompt(_) => {}
             }
         }

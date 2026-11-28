@@ -287,12 +287,6 @@ impl Object {
                     }
                     // The value itself lives in the host.
                     crate::RustPayload::HostValue(_) => {}
-                    crate::RustPayload::Image(media)
-                    | crate::RustPayload::Audio(media)
-                    | crate::RustPayload::Pdf(media)
-                    | crate::RustPayload::Video(media) => {
-                        meter.shared(media, |meter| crate::BexRustData::measure(&**media, meter));
-                    }
                     crate::RustPayload::Prompt(prompt) => {
                         meter.shared(prompt, |meter| {
                             crate::BexRustData::measure(&**prompt, meter);

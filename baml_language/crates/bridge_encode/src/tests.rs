@@ -11,7 +11,7 @@ use baml_sdkgen_types::{
     ClassDescriptor, EnumDescriptor, FieldDescriptor, FunctionDescriptor, ParamDescriptor,
     ProgramDescriptor, Ty, TypeAliasDescriptor,
 };
-use baml_type::{ConcreteMediaKind, Freshness, FunctionParamMode, Literal, MediaKind, TypeName};
+use baml_type::{ConcreteMediaKind, Freshness, FunctionParamMode, Literal, TypeName};
 use bridge_ctypes::{
     HostKey, TableKey,
     baml_bridge::cffi::{
@@ -284,6 +284,14 @@ impl Host<Mock> for Recording {
 
 // ── The program the tests encode against ────────────────────────────────────
 
+/// The `baml.media` class `name`.
+fn media(name: &str) -> Ty {
+    Ty::Class(
+        TypeName::from_dotted_path(&format!("baml.media.{name}")),
+        Box::new([]),
+    )
+}
+
 fn class(name: &str, args: Vec<Ty>) -> Ty {
     Ty::Class(tn(name), args.into())
 }
@@ -368,8 +376,8 @@ fn descriptor() -> ProgramDescriptor {
                 param("n", union(vec![Ty::Int, Ty::Float])),
                 param("o", union(vec![Ty::Enum(tn("Mood")), Ty::String])),
                 param("p", Ty::List(Box::new(var(0, "T")))),
-                param("q", Ty::Media(MediaKind::Image)),
-                param("r", union(vec![Ty::Media(MediaKind::Pdf), Ty::Null])),
+                param("q", media("Image")),
+                param("r", union(vec![media("Pdf"), Ty::Null])),
                 param("s", Ty::List(Box::new(Ty::Int))),
                 param("t", Ty::List(Box::new(union(vec![Ty::Int, Ty::String])))),
                 param("u", union(vec![Ty::Int, int_fn()])),
@@ -391,6 +399,18 @@ fn descriptor() -> ProgramDescriptor {
             throws: Ty::Never,
         }],
         classes: vec![
+            ClassDescriptor {
+                crossing: baml_sdkgen_types::ClassCrossing::Media(ConcreteMediaKind::Image),
+                name: TypeName::from_dotted_path("baml.media.Image"),
+                generic_params: vec![],
+                fields: vec![],
+            },
+            ClassDescriptor {
+                crossing: baml_sdkgen_types::ClassCrossing::Media(ConcreteMediaKind::Pdf),
+                name: TypeName::from_dotted_path("baml.media.Pdf"),
+                generic_params: vec![],
+                fields: vec![],
+            },
             ClassDescriptor {
                 crossing: baml_sdkgen_types::ClassCrossing::Fields,
                 name: tn("Box"),
@@ -1056,7 +1076,10 @@ fn leaves_fit_their_kind_any_open_slot_and_open_union_members() {
     // Nested under `unknown`, and under `T?`.
     assert_eq!(
         stated(&f.ok(Mock::List(vec![Mock::Media(ConcreteMediaKind::Image)]), "g")),
-        Some(list_ty(StatedTy::Media(MediaKind::Image)))
+        Some(list_ty(StatedTy::Class(
+            baml_type::WireHead::Static(TypeName::from_dotted_path("baml.media.Image")),
+            Box::new([]),
+        )))
     );
     let optional_var = SlotTy::Union(Box::new([
         SlotTy::TypeVar(ParamTy::new(0, Name::new("T"))),

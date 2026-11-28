@@ -102,7 +102,6 @@ pub fn classify_type<N: Clone>(ty: &RealizedTy<N>) -> TypeKind {
         | RealizedTy::Bool
         | RealizedTy::Null
         | RealizedTy::Uint8Array
-        | RealizedTy::Media(..)
         | RealizedTy::Future(..)
         | RealizedTy::Type
         | RealizedTy::Resource

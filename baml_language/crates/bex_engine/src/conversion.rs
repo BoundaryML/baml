@@ -224,7 +224,6 @@ fn heads_match_their_kind(vm: &BexVm, ty: &bex_vm_types::RealizedTy) -> Result<(
         | Anchored::Bool
         | Anchored::Null
         | Anchored::Uint8Array
-        | Anchored::Media(_)
         | Anchored::Literal(..)
         | Anchored::List(_)
         | Anchored::Tuple(_)
@@ -771,16 +770,10 @@ impl BexEngine {
             })
         };
         let kind = match class.crossing() {
-            // A media value and a rendered prompt cross as themselves; a host
-            // builds a fresh instance around one it sends.
-            ClassCrossing::Media(kind) => {
-                return match instance.payload.as_media() {
-                    Some(media) if media.kind == kind => Ok(BexExternalValue::Adt(
-                        BexExternalAdt::Media(std::sync::Arc::clone(media)),
-                    )),
-                    _ => Err(not_its_payload()),
-                };
-            }
+            // A media value is a plain instance, never a payload-backed one.
+            ClassCrossing::Media(_) => return Err(not_its_payload()),
+            // A rendered prompt crosses as itself; a host builds a fresh
+            // instance around one it sends.
             ClassCrossing::Prompt => {
                 let bex_vm_types::RustPayload::Prompt(prompt) = &instance.payload else {
                     return Err(not_its_payload());
@@ -1269,7 +1262,6 @@ pub(crate) fn collect_live_type_var_bindings<DeclaredHead: Clone, ConcreteHead: 
             | RuntimeTy::Bool
             | RuntimeTy::Null
             | RuntimeTy::Uint8Array
-            | RuntimeTy::Media(_)
             | RuntimeTy::Literal(..)
             | RuntimeTy::Enum(_)
             | RuntimeTy::EnumVariant(..)
@@ -1689,9 +1681,6 @@ fn value_matches_type(value: &BexExternalValue, ty: &WireTy) -> bool {
             type_name_matches_external_name(enum_name, tn)
                 && variant_name == expected_variant.as_str()
         }
-        (BexExternalValue::Adt(BexExternalAdt::Media(media)), WireTy::Media(expected_kind)) => {
-            expected_kind.admits(media.kind)
-        }
         (
             BexExternalValue::Adt(BexExternalAdt::Media(_)),
             WireTy::Interface(WireHead::Static(name), ..),
@@ -1786,9 +1775,6 @@ fn runtime_ty_compatible(wire: &WireTy, expected: &WireTy) -> bool {
         | (T::Null, T::Null)
         | (T::Bigint, T::Bigint)
         | (T::Uint8Array, T::Uint8Array) => true,
-        (T::Media(wire), T::Media(expected)) => {
-            *expected == baml_type::MediaKind::Generic || wire == expected
-        }
         // Distinct primitives: a positive mismatch.
         (
             T::Int | T::String | T::Bool | T::Float | T::Null | T::Bigint | T::Uint8Array,

@@ -322,7 +322,6 @@ fn resolve_enums(ty: &mut BamlType, package: &str, scope: &str, enums: &PackageE
         | BamlType::Null
         | BamlType::Generic(_)
         | BamlType::Uint8Array
-        | BamlType::Media(_)
         | BamlType::Enum(_)
         | BamlType::StringLiteral(_) => {}
     }
@@ -1168,18 +1167,6 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
         TypeExprKind::Null => BamlType::Null,
         TypeExprKind::Never => BamlType::Null,
 
-        TypeExprKind::Media { kind, .. } => {
-            // Map MediaKind to the class name string.
-            let name = match kind {
-                baml_base::MediaKind::Image => "Image",
-                baml_base::MediaKind::Audio => "Audio",
-                baml_base::MediaKind::Video => "Video",
-                baml_base::MediaKind::Pdf => "Pdf",
-                baml_base::MediaKind::Generic => "Media",
-            };
-            BamlType::Media(name.to_string())
-        }
-
         TypeExprKind::Uint8Array => BamlType::Uint8Array,
 
         TypeExprKind::Optional { inner, .. } => {
@@ -1266,11 +1253,11 @@ mod tests {
             .find(|c| c.name == "Pdf")
             .expect("missing Pdf");
         assert_eq!(pdf.namespace_prefix, "baml.media");
-        assert!(pdf.fields().is_empty());
-        assert!(matches!(
-            pdf.body,
-            crate::types::NativeClassBody::RustType(baml_base::RustPayloadKind::Pdf)
-        ));
+        let fields = pdf.fields();
+        assert_eq!(fields.len(), 5);
+        assert_eq!(fields[0].name, "_url");
+        assert_eq!(fields[0].index, 0);
+        assert!(matches!(fields[0].field_type, BamlType::Optional(_)));
 
         assert!(
             class_defs.iter().any(|c| c.name == "Audio"),
@@ -1511,13 +1498,6 @@ mod tests {
         assert_eq!(trunc_to_int.params.len(), 1);
         assert!(matches!(trunc_to_int.params[0].ty, BamlType::Float));
 
-        let pdf_url = vm_builtins
-            .iter()
-            .find(|b| b.path == "baml.media.Pdf.url")
-            .expect("missing media.Pdf.url");
-        assert!(pdf_url.receiver.is_some());
-        assert_eq!(pdf_url.receiver.as_ref().unwrap().class_name, "Pdf");
-
         assert_eq!(deep_copy.vm_usage, VmUsage::MutRef);
 
         // `Array`/`Map` methods default to `Ref` without the directive, so a free
@@ -1528,7 +1508,6 @@ mod tests {
             .find(|b| b.path == "baml._to_string_primitive")
             .expect("missing baml._to_string_primitive");
         assert_eq!(to_string_primitive.vm_usage, VmUsage::Ref);
-        assert_eq!(pdf_url.vm_usage, VmUsage::None);
 
         assert_eq!(array_length.vm_usage, VmUsage::None);
         assert_eq!(array_push.vm_usage, VmUsage::None);

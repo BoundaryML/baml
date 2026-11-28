@@ -154,3 +154,22 @@ function _resolve_media_preview_content(
         detail: "request preview received media without inline data or a URL",
     };
 }
+
+/// (internal) What `media` is to a model, by its MIME type: `"image"`,
+/// `"audio"`, `"video"` or `"pdf"`, else `""`.
+function modality(media: baml.media.Media) -> string throws never {
+    let mime = media.effective_mime_type().to_lower_case();
+    if (mime == "application/pdf") {
+        return "pdf";
+    }
+    if (mime.starts_with("image/")) {
+        return "image";
+    }
+    if (mime.starts_with("audio/")) {
+        return "audio";
+    }
+    if (mime.starts_with("video/")) {
+        return "video";
+    }
+    ""
+}

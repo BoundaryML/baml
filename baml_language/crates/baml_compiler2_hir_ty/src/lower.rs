@@ -438,7 +438,6 @@ impl<'db> LowerCtx<'db> {
             TypeRefKind::Null => LoweringTy::null(),
             TypeRefKind::Never => LoweringTy::never(),
             TypeRefKind::Uint8Array => LoweringTy::Uint8Array,
-            TypeRefKind::Media { kind } => LoweringTy::Media(*kind),
             TypeRefKind::Unknown => LoweringTy::Unknown,
             TypeRefKind::Type => LoweringTy::Type,
             TypeRefKind::Optional { inner } => {

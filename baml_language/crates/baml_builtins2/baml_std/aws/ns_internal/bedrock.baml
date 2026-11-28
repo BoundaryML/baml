@@ -545,7 +545,7 @@ function _media_source(
     throw _reject(`Bedrock ${kind} content could not be resolved`);
 }
 
-function _image_block(image: baml.media.Image, preview: bool = false) -> ContentBlock {
+function _image_block(image: baml.media.Media, preview: bool = false) -> ContentBlock {
     let resolved = if (preview) {
         ai.wire.resolve_media_preview(image)
     } else {
@@ -557,7 +557,7 @@ function _image_block(image: baml.media.Image, preview: bool = false) -> Content
     })
 }
 
-function _video_block(video: baml.media.Video, preview: bool = false) -> ContentBlock {
+function _video_block(video: baml.media.Media, preview: bool = false) -> ContentBlock {
     // fetch_url = false: a video is far too large to inline, so Bedrock reads
     // it from S3 and a non-s3 URL is rejected below.
     let resolved = if (preview) {
@@ -571,7 +571,7 @@ function _video_block(video: baml.media.Video, preview: bool = false) -> Content
     })
 }
 
-function _document_block(pdf: baml.media.Pdf, preview: bool = false) -> ContentBlock {
+function _document_block(pdf: baml.media.Media, preview: bool = false) -> ContentBlock {
     let resolved = if (preview) {
         ai.wire.resolve_media_preview(pdf)
     } else {
@@ -591,7 +591,7 @@ function _document_block(pdf: baml.media.Pdf, preview: bool = false) -> ContentB
     })
 }
 
-function _audio_block(audio: baml.media.Audio, preview: bool = false) -> ContentBlock {
+function _audio_block(audio: baml.media.Media, preview: bool = false) -> ContentBlock {
     // `AudioSource` is `bytes | s3Location` like every other media union, so
     // audio takes exactly the image path: inline an http(s) URL, hand an
     // `s3://` one to Bedrock.
@@ -641,11 +641,11 @@ function _lower_block(block: ai.content.Block, preview: bool = false) -> Content
             }
         },
         let media: ai.content.Media => {
-            match (media.media) {
-                let image: baml.media.Image => _image_block(image, preview = preview),
-                let audio: baml.media.Audio => _audio_block(audio, preview = preview),
-                let video: baml.media.Video => _video_block(video, preview = preview),
-                let pdf: baml.media.Pdf => _document_block(pdf, preview = preview),
+            match (media.kind()) {
+                "image" => _image_block(media.media, preview = preview),
+                "audio" => _audio_block(media.media, preview = preview),
+                "video" => _video_block(media.media, preview = preview),
+                _ => _document_block(media.media, preview = preview),
             }
         },
     }

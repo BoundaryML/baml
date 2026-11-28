@@ -290,77 +290,24 @@ class ResolvedMedia {
 /// fetching is selected by the provider. A URL the provider takes as is is
 /// never fetched, and content already loaded from a URL is sent only to a
 /// provider that wants bytes.
-function resolve_media(media: root.MediaPart, fetch_url: bool) -> ResolvedMedia {
-    match (media) {
-        let image: baml.media.Image => {
-            root.internal._resolve_media_content(
-                image.url(),
-                root.internal._held_base64(image, fetch_url),
-                image.mime_type() ?? baml.media.Image.infer_mime_type(image.url() ?? ""),
-                fetch_url,
-            )
-        },
-        let audio: baml.media.Audio => {
-            root.internal._resolve_media_content(
-                audio.url(),
-                root.internal._held_base64(audio, fetch_url),
-                audio.mime_type() ?? baml.media.Audio.infer_mime_type(audio.url() ?? ""),
-                fetch_url,
-            )
-        },
-        let video: baml.media.Video => {
-            root.internal._resolve_media_content(
-                video.url(),
-                root.internal._held_base64(video, fetch_url),
-                video.mime_type() ?? baml.media.Video.infer_mime_type(video.url() ?? ""),
-                fetch_url,
-            )
-        },
-        let pdf: baml.media.Pdf => {
-            root.internal._resolve_media_content(
-                pdf.url(),
-                root.internal._held_base64(pdf, fetch_url),
-                pdf.mime_type() ?? baml.media.Pdf.infer_mime_type(pdf.url() ?? ""),
-                fetch_url,
-            )
-        },
-    }
+function resolve_media(media: baml.media.Media, fetch_url: bool) -> ResolvedMedia {
+    root.internal._resolve_media_content(
+        media.url(),
+        root.internal._held_base64(media, fetch_url),
+        media.effective_mime_type(),
+        fetch_url,
+    )
 }
 
 /// Resolve media for a request preview without fetching a URL. Existing base64
 /// and `data:` payloads are preserved; provider-specific renderers decide
 /// whether an ordinary URL is supported on their wire form.
-function resolve_media_preview(media: root.MediaPart) -> ResolvedMedia {
-    match (media) {
-        let image: baml.media.Image => {
-            root.internal._resolve_media_preview_content(
-                image.url(),
-                root.internal._held_base64(image, false),
-                image.mime_type() ?? baml.media.Image.infer_mime_type(image.url() ?? ""),
-            )
-        },
-        let audio: baml.media.Audio => {
-            root.internal._resolve_media_preview_content(
-                audio.url(),
-                root.internal._held_base64(audio, false),
-                audio.mime_type() ?? baml.media.Audio.infer_mime_type(audio.url() ?? ""),
-            )
-        },
-        let video: baml.media.Video => {
-            root.internal._resolve_media_preview_content(
-                video.url(),
-                root.internal._held_base64(video, false),
-                video.mime_type() ?? baml.media.Video.infer_mime_type(video.url() ?? ""),
-            )
-        },
-        let pdf: baml.media.Pdf => {
-            root.internal._resolve_media_preview_content(
-                pdf.url(),
-                root.internal._held_base64(pdf, false),
-                pdf.mime_type() ?? baml.media.Pdf.infer_mime_type(pdf.url() ?? ""),
-            )
-        },
-    }
+function resolve_media_preview(media: baml.media.Media) -> ResolvedMedia {
+    root.internal._resolve_media_preview_content(
+        media.url(),
+        root.internal._held_base64(media, false),
+        media.effective_mime_type(),
+    )
 }
 
 // ---------------------------------------------------------------------------

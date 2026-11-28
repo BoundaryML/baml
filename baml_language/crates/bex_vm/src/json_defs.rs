@@ -121,7 +121,6 @@ impl JsonDefs<TypeHead> for HeapDefs<'_> {
         match ty {
             _ if self.decoding => Ok(JsonStatus::Json),
             RuntimeTy::Class(..) => Ok(JsonStatus::Json),
-            RuntimeTy::Media(_) => Ok(JsonStatus::Json),
             RuntimeTy::Interface(..) => Err(OutputReject::Interface(ty.to_string())),
             _ => Err(OutputReject::Unknown(ty.to_string())),
         }
