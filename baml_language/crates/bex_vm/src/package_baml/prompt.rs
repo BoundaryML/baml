@@ -80,7 +80,11 @@ impl StructuralRenderSink for PromptContentSink {
     }
 
     fn try_push_special(&mut self, vm: &BexVm, value: Value) -> bool {
-        if let Some(media) = super::json::read_media_value(vm, value) {
+        // Media whose kind nothing names (a class of the program's own with
+        // no telling MIME type) is no prompt part; it renders as text.
+        if let Some(media) = super::json::read_media_value(vm, value)
+            && media.kind != baml_type::MediaKind::Generic
+        {
             self.parts.push(Arc::new(PromptAstSimple::Media(media)));
             return true;
         }

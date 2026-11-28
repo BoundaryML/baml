@@ -1683,6 +1683,10 @@ pub(super) fn empty_value(
             let Object::Class(declaration) = vm.get_object(class) else {
                 return Ok(None);
             };
+            // Media has no empty value, whatever its fields admit.
+            if declaration.media.is_some() {
+                return Ok(None);
+            }
             let templates: Vec<_> = declaration
                 .fields
                 .iter()

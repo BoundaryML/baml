@@ -3813,6 +3813,15 @@ impl BexVm {
             .copied()
     }
 
+    /// The media kind of the class `head` if it implements
+    /// `baml.media.Media`; `None` for any other declaration.
+    pub fn class_media(&self, head: TypeHead) -> Option<baml_type::MediaKind> {
+        match self.get_object(head.ptr()) {
+            Object::Class(class) => class.media,
+            _ => None,
+        }
+    }
+
     /// The stdlib declarations the runtime recognizes structurally.
     pub fn stdlib_heads(&self) -> &crate::package_load::StdlibHeads {
         &self.stdlib_heads

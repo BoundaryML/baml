@@ -319,19 +319,12 @@ fn children(vm: &BexVm, ptr: HeapPtr, options: WriteOptions) -> Vec<Value> {
             .map(|(_, value)| value)
             .collect(),
         Object::Instance(instance) => match vm.get_object(instance.class) {
-            Object::Class(class)
-                if vm
-                    .stdlib_heads()
-                    .media_kind(TypeHead::new(instance.class, class.type_tag))
-                    .is_none() =>
-            {
-                instance
-                    .field_values()
-                    .zip(&class.fields)
-                    .filter(|(value, field)| options.writes_field(field, *value))
-                    .map(|(value, _)| value)
-                    .collect()
-            }
+            Object::Class(class) if class.media.is_none() => instance
+                .field_values()
+                .zip(&class.fields)
+                .filter(|(value, field)| options.writes_field(field, *value))
+                .map(|(value, _)| value)
+                .collect(),
             _ => Vec::new(),
         },
         _ => Vec::new(),
@@ -915,8 +908,8 @@ impl Walker<'_, '_> {
             }
         };
         // Media instances write their tagged form, not a field map.
-        if let Some(kind) = vm.stdlib_heads().media_kind(head) {
-            return self.write_media(vm, value, kind, sink);
+        if vm.class_media(head).is_some() {
+            return self.write_media(vm, value, sink);
         }
         if let Some(plan) = plan {
             self.plans.insert(class, plan);
@@ -1001,12 +994,12 @@ impl Walker<'_, '_> {
     /// The tagged object for a media value: `{ "kind": "image"|..., "source":
     /// "url"|"base64", "value": <data>, "mime": <mime_type-or-null> }`, with
     /// `"name": <name>` when the value has one. `value` is the URL or the
-    /// base64 payload depending on `source`.
+    /// base64 payload depending on `source`. A class outside `baml.media`
+    /// writes the kind its MIME type names, else `media`.
     fn write_media(
         &mut self,
         vm: &mut BexVm,
         value: Value,
-        kind: baml_type::MediaKind,
         sink: &mut impl Sink,
     ) -> Result<(), Stopped> {
         let Some(media) = super::read_media_value(vm, value) else {
@@ -1018,7 +1011,7 @@ impl Walker<'_, '_> {
         };
         sink.begin_object(vm);
         sink.key(vm, true, Key::Text("kind"));
-        sink.text(vm, kind.tag_str());
+        sink.text(vm, media.kind.tag_str());
         sink.key(vm, false, Key::Text("source"));
         sink.text(vm, source);
         sink.key(vm, false, Key::Text("value"));

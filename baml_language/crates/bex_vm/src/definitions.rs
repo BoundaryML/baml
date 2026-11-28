@@ -81,6 +81,7 @@ pub fn parse_class(
             .collect(),
         stream_done: class.stream_done,
         unfillable,
+        media: class.media,
     }
 }
 

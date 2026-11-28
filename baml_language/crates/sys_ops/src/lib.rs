@@ -372,7 +372,9 @@ mod schema {
         };
 
         let (mut root, root_class) = match ty {
-            SapTy::Class(head, _) if llm_shape(ctx, ty).is_none() => {
+            SapTy::Class(head, _)
+                if llm_shape(ctx, ty).is_none() && class_media(ctx, head).is_none() =>
+            {
                 let id = DefId::Class(head.clone());
                 builder.building.insert(id.clone());
                 let schema = builder.definition(&id)?;
@@ -419,6 +421,7 @@ mod schema {
             }
             match ty {
                 SapTy::Media(_) => true,
+                SapTy::Class(head, _) if class_media(ctx, head).is_some() => true,
                 SapTy::Union(members) => members
                     .iter()
                     .any(|member| walk(member, ctx, analysis, seen)),
@@ -607,6 +610,9 @@ mod schema {
                         object.insert("propertyNames".to_string(), json!({ "enum": keys }));
                     }
                     Ok(schema)
+                }
+                SapTy::Class(head, _) if let Some(kind) = class_media(self.ctx, head) => {
+                    Ok(media_schema(kind))
                 }
                 SapTy::Class(head, _) => self.reference(&DefId::Class(head.clone())),
                 SapTy::TypeAlias(head) => self.reference(&DefId::Alias(head.clone())),
@@ -911,6 +917,11 @@ mod schema {
         head: &::sys_types::DefKey,
     ) -> Option<&'a sys_types::ClassDefinition> {
         ctx.class_definitions.get(head)
+    }
+
+    /// The media kind of the class `head`, if it implements `baml.media.Media`.
+    fn class_media(ctx: &SysOpContext, head: &::sys_types::DefKey) -> Option<baml_type::MediaKind> {
+        find_class_definition(ctx, head)?.media
     }
 
     /// See [`find_class_definition`] — same contract, for enums.

@@ -366,6 +366,25 @@ impl MediaKind {
         }
     }
 
+    /// The kind a MIME type names by its top-level type (`image/png` is an
+    /// image, `application/pdf` a PDF); `None` when it names none of them.
+    pub fn of_mime(mime: &str) -> Option<Self> {
+        let mime = mime.trim().to_ascii_lowercase();
+        if mime == "application/pdf" {
+            return Some(MediaKind::Pdf);
+        }
+        match mime.split_once('/')?.0 {
+            "image" => Some(MediaKind::Image),
+            "audio" => Some(MediaKind::Audio),
+            "video" => Some(MediaKind::Video),
+            _ => None,
+        }
+    }
+
+    /// How a host spells the `baml.media.Media` interface every wrapper class
+    /// implements: the type a value of any kind fits.
+    pub const INTERFACE_NAME: &'static str = "baml.media.Media";
+
     /// Inverse of [`MediaKind::wrapper_class_name`]: the media kind carried by
     /// a stdlib media wrapper class, or `None` for any other class name.
     pub fn from_wrapper_class_name(name: &str) -> Option<Self> {

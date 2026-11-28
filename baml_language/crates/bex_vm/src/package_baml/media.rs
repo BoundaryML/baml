@@ -5,9 +5,13 @@
 
 use std::sync::Arc;
 
+use baml_type::MediaKind;
 use base64::Engine as _;
 use bex_heap::TlabHolder;
 use bex_vm_types::{Class, Instance, MediaContent, MediaValue, Object, Value};
+
+/// The fields `baml.media.Media` requires, which hold a media value.
+pub const FIELDS: [&str; 5] = ["_url", "_bytes", "_base64", "_mime_type", "_name"];
 
 /// The one field a media instance is recorded with, as it was when its
 /// content was a host value; recordings keep that shape.
@@ -16,11 +20,9 @@ pub const LEGACY_DATA_FIELD: &str = "_data";
 /// The media an instance of a media class holds, or `None` when `class` is
 /// not one. A URL wins over content, and content loaded from a URL is left
 /// out, as a host or a capture has always seen it; base64 text wins over
-/// bytes.
+/// bytes. A class outside `baml.media` takes the kind its MIME type names.
 pub fn read_media(class: &Class, instance: &Instance) -> Option<Arc<MediaValue>> {
-    let baml_type::ClassCrossing::Media(kind) = class.declared_crossing else {
-        return None;
-    };
+    let declared = class.media?;
     let field = |name: &str| {
         let slot = class.fields.iter().position(|field| field.name == name)?;
         let ptr = instance.fields.get(slot)?.load().as_object_ptr()?;
@@ -34,6 +36,13 @@ pub fn read_media(class: &Class, instance: &Instance) -> Option<Arc<MediaValue>>
         _ => None,
     };
     let mime_type = text("_mime_type");
+    let kind = match declared {
+        MediaKind::Generic => mime_type
+            .as_deref()
+            .and_then(MediaKind::of_mime)
+            .unwrap_or(MediaKind::Generic),
+        kind => kind,
+    };
     if let Some(url) = text("_url") {
         return Some(MediaValue::from_url(
             kind,

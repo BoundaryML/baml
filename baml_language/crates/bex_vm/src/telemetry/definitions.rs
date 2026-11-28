@@ -311,7 +311,7 @@ fn class_definition<'a>(
         stream_done: class.stream_done,
         // A media class is defined as it was when its content was a host
         // value: one `_data` field, the shape its instances are recorded in.
-        fields: if matches!(class.declared_crossing, baml_type::ClassCrossing::Media(_)) {
+        fields: if class.media.is_some() {
             vec![Field {
                 name: crate::package_baml::media::LEGACY_DATA_FIELD,
                 ty: baml_type::TyTemplate::RustType,

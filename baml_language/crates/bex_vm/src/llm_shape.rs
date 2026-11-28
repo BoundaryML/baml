@@ -28,7 +28,7 @@ pub fn llm_shape(vm: &BexVm, ty: &RealizedTy) -> Result<Option<RealizedTy>, VmIn
         RealizedTy::Class(head, _) | RealizedTy::Enum(head) => *head,
         _ => return Ok(None),
     };
-    if vm.stdlib_heads().media_kind(head).is_some() {
+    if vm.class_media(head).is_some() {
         return Ok(None);
     }
     // Without the standard library there is no interface to implement.

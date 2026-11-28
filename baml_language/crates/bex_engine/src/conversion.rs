@@ -1624,6 +1624,10 @@ fn value_matches_type(value: &BexExternalValue, ty: &WireTy) -> bool {
         (BexExternalValue::Adt(BexExternalAdt::Media(media)), WireTy::Media(expected_kind)) => {
             *expected_kind == baml_type::MediaKind::Generic || media.kind == *expected_kind
         }
+        (
+            BexExternalValue::Adt(BexExternalAdt::Media(_)),
+            WireTy::Interface(WireHead::Static(name), ..),
+        ) => name.render_dotted(false) == baml_type::MediaKind::INTERFACE_NAME,
         (BexExternalValue::HostValue(value), WireTy::Function { .. }) => {
             value.kind == bex_external_types::HostValueKind::Callable
         }

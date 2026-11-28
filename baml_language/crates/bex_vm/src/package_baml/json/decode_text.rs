@@ -88,7 +88,7 @@ impl TextDecoder<'_, '_> {
                 self.parser.value(vm)
             }
             RealizedTy::TypeAlias(_) => self.alias(vm, ty),
-            RealizedTy::Class(head, type_args) => match vm.stdlib_heads().media_kind(*head) {
+            RealizedTy::Class(head, type_args) => match vm.class_media(*head) {
                 Some(kind) => self.media(vm, kind, *head),
                 None => self.class(vm, *head, type_args),
             },

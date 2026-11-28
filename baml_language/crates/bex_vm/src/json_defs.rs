@@ -105,9 +105,14 @@ impl JsonDefs<TypeHead> for HeapDefs<'_> {
         Ok(RuntimeTy::from(target))
     }
 
+    fn media(&self, head: &TypeHead) -> bool {
+        matches!(self.vm.get_object(head.ptr()), Object::Class(class) if class.media.is_some())
+    }
+
     fn opaque(&self, ty: &RuntimeTy) -> Result<JsonStatus, OutputReject> {
         match ty {
             _ if self.decoding => Ok(JsonStatus::Json),
+            RuntimeTy::Class(..) => Ok(JsonStatus::Json),
             RuntimeTy::Media(_) => Ok(JsonStatus::Json),
             RuntimeTy::Interface(..) => Err(OutputReject::Interface(ty.to_string())),
             _ => Err(OutputReject::Unknown(ty.to_string())),
