@@ -2347,18 +2347,11 @@ fn is_exact_type(ty: &crate::RuntimeTy, db: &dyn crate::Db) -> bool {
         | RuntimeTy::String
         | RuntimeTy::Bool
         | RuntimeTy::Uint8Array => true,
-        // A head that names a class, other than a builtin's carrier class
-        // (`baml.String` is the builtin itself, however a declaration spells
-        // it). An interface's `self` is declared with a class head naming the
-        // interface, which no value is an instance of exactly.
+        // A head that names a class. An interface's `self` is declared with a
+        // class head naming the interface, which no value is an instance of
+        // exactly.
         RuntimeTy::Class(class, args) => {
-            args.is_empty()
-                && baml_compiler2_hir_ty::layout::class_ref_of(db, class).is_some()
-                && baml_type::compiler_aliases::by_definition(
-                    baml_compiler2_hir::package::lang_roots(db),
-                    class,
-                )
-                .is_none_or(|alias| alias.class_carrier(0).is_none())
+            args.is_empty() && baml_compiler2_hir_ty::layout::class_ref_of(db, class).is_some()
         }
         _ => false,
     }
