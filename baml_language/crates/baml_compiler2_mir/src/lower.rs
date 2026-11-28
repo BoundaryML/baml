@@ -8040,6 +8040,23 @@ impl<'db> LoweringContext<'db> {
         Ok(())
     }
 
+    /// `local`, which the current block has tested is not `null`, as a local
+    /// of its type without `null`: itself when declared so already, else a
+    /// copy. The access a `?.` guards reads that one.
+    fn non_null_copy(&mut self, local: Local) -> (Local, RuntimeTy) {
+        let declared = self.builder.local_ty(local);
+        let present_ty = declared.strip_null();
+        if present_ty == declared {
+            return (local, declared);
+        }
+        let present = self.builder.temp(present_ty.clone());
+        self.builder.assign(
+            Place::local(present),
+            Rvalue::Use(Operand::Copy(Place::Local(local))),
+        );
+        (present, present_ty)
+    }
+
     /// Lower `obj?.member` — null-check obj, then access member or produce null.
     fn lower_optional_member_access(
         &mut self,
@@ -8069,12 +8086,13 @@ impl<'db> LoweringContext<'db> {
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_access);
 
             self.builder.set_current_block(bb_access);
+            let (present, _) = self.non_null_copy(base_local);
             self.lower_member_access_with_base(
                 expr_id,
                 base,
                 field,
                 dest,
-                Some(&Operand::Copy(Place::Local(base_local))),
+                Some(&Operand::Copy(Place::Local(present))),
             )?;
             // Don't create our own join — the OptionalChain handler does that
         } else {
@@ -8086,12 +8104,13 @@ impl<'db> LoweringContext<'db> {
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_access);
 
             self.builder.set_current_block(bb_access);
+            let (present, _) = self.non_null_copy(base_local);
             self.lower_member_access_with_base(
                 expr_id,
                 base,
                 field,
                 dest.clone(),
-                Some(&Operand::Copy(Place::Local(base_local))),
+                Some(&Operand::Copy(Place::Local(present))),
             )?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(bb_join);
@@ -8116,7 +8135,7 @@ impl<'db> LoweringContext<'db> {
     ) -> Lowered<()> {
         let base_ty = self.expr_ty(base)?;
         let base_op = self.lower_to_operand(base)?;
-        let base_local = self.operand_to_local(base_op, base_ty.clone());
+        let base_local = self.operand_to_local(base_op, base_ty);
 
         let is_null = Rvalue::BinaryOp {
             op: BinOp::Eq,
@@ -8133,7 +8152,8 @@ impl<'db> LoweringContext<'db> {
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_access);
 
             self.builder.set_current_block(bb_access);
-            self.lower_optional_index_access(base_local, &base_ty, index, dest, bb_null)?;
+            let (present, present_ty) = self.non_null_copy(base_local);
+            self.lower_optional_index_access(present, &present_ty, index, dest, bb_null)?;
         } else {
             let bb_null = self.builder.create_block();
             let bb_join = self.builder.create_block();
@@ -8142,7 +8162,8 @@ impl<'db> LoweringContext<'db> {
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_access);
 
             self.builder.set_current_block(bb_access);
-            self.lower_optional_index_access(base_local, &base_ty, index, dest.clone(), bb_null)?;
+            let (present, present_ty) = self.non_null_copy(base_local);
+            self.lower_optional_index_access(present, &present_ty, index, dest.clone(), bb_null)?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(bb_join);
             }
