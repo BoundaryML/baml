@@ -104,13 +104,8 @@ impl Scratch {
                 let id = if let Some(id) = self.rust_seen.get(&identity) {
                     *id
                 } else {
-                    // Media is the one host value captured by content. Others
-                    // hold keys and cipher state, and stay opaque.
-                    let object = match data.downcast_ref::<MediaValue>() {
-                        Some(value) => media(leaves, &self.rewrites, value),
-                        None => SnapshotObject::NonSnapshotableValue {},
-                    };
-                    let Some(id) = leaves.object(object) else {
+                    // Host values hold keys and cipher state, and stay opaque.
+                    let Some(id) = leaves.object(SnapshotObject::NonSnapshotableValue {}) else {
                         return SnapshotValue::Truncated(Limit::Objects);
                     };
                     self.rust_seen.insert(identity, id);
@@ -210,21 +205,42 @@ impl Scratch {
                                         .map(|ty| owned_type(&mut leaves, &mut self.carried, ty))
                                         .collect()
                                 };
-                            b.described_instance(
-                                declaration,
-                                type_arguments,
-                                (0..instance.field_len()).zip(&class.fields),
-                                |leaves, (at, field)| {
-                                    // A field declared redacted is withheld,
-                                    // its value never visited.
-                                    let value = if field.redact {
-                                        SnapshotValue::Redacted(RedactionReason::Declared)
-                                    } else {
-                                        self.add(leaves, instance.load_field(at), depth + 1)
-                                    };
-                                    (field.name.as_str().into(), value)
-                                },
-                            )
+                            // A media instance is recorded as it was when its
+                            // content was a host value: one `_data` field
+                            // holding the media, captured by content.
+                            if let Some(value) =
+                                crate::package_baml::media::read_media(class, instance)
+                            {
+                                let object = media(&mut b.leaves(), &self.rewrites, &value);
+                                let data = match b.leaves().object(object) {
+                                    Some(id) => SnapshotValue::Object(id),
+                                    None => SnapshotValue::Truncated(Limit::Objects),
+                                };
+                                b.described_instance(
+                                    declaration,
+                                    type_arguments,
+                                    std::iter::once(data),
+                                    |_, data| {
+                                        (crate::package_baml::media::LEGACY_DATA_FIELD.into(), data)
+                                    },
+                                )
+                            } else {
+                                b.described_instance(
+                                    declaration,
+                                    type_arguments,
+                                    (0..instance.field_len()).zip(&class.fields),
+                                    |leaves, (at, field)| {
+                                        // A field declared redacted is withheld,
+                                        // its value never visited.
+                                        let value = if field.redact {
+                                            SnapshotValue::Redacted(RedactionReason::Declared)
+                                        } else {
+                                            self.add(leaves, instance.load_field(at), depth + 1)
+                                        };
+                                        (field.name.as_str().into(), value)
+                                    },
+                                )
+                            }
                         }
                         SnapshotValue::Truncated(reason) => SnapshotObject::Truncated(reason),
                         _ => unreachable!("class declaration is an object"),
@@ -536,6 +552,62 @@ mod tests {
         };
         snapshot.object(id)
     }
+    /// An instance of a media class of `media`'s kind holding `media`, built
+    /// the way BAML code and the host crossing build one.
+    fn media_instance(vm: &mut crate::BexVm, media: &MediaValue) -> Value {
+        let field = |name: &str| bex_vm_types::ClassField {
+            name: name.into(),
+            field_type: baml_type::RuntimeTy::Null,
+            field_template: baml_type::TyTemplate::Null,
+            description: None,
+            alias: None,
+            docstring: None,
+            other: indexmap::IndexMap::new(),
+            skip: false,
+            stream_done: false,
+            must_exist: false,
+            runtime_type: None,
+            json_fallback: false,
+            json_flatten: false,
+            json_rename: None,
+            json_omit_null: false,
+            redact: false,
+        };
+        let class = bex_vm_types::Class {
+            declared_crossing: baml_type::ClassCrossing::Media(media.kind),
+            path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Media")),
+            fields: ["_url", "_bytes", "_base64", "_mime_type", "_name"]
+                .into_iter()
+                .map(field)
+                .collect(),
+            description: None,
+            alias: None,
+            docstring: None,
+            other: indexmap::IndexMap::new(),
+            stream_done: false,
+            type_tag: baml_type::typetag::TypeTag::from_i64(90),
+            cleanup: None,
+            generic_param_count: 0,
+            owner: bex_vm_types::types::Owner::anonymous(),
+            methods: indexmap::IndexMap::new(),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            redact: false,
+        };
+        let names = crate::package_baml::media::field_names(&class);
+        let class = vm.tlab.alloc(Object::Class(Box::new(class)));
+        let fields = crate::package_baml::media::media_fields(&names, media, vm);
+        Value::object(vm.tlab.alloc_instance(class, fields))
+    }
+    /// What a captured media instance records in its one `_data` field.
+    fn recorded_media(snapshot: &Snapshot, value: Val) -> Val {
+        let Obj::Instance { fields, .. } = captured_object(snapshot, value) else {
+            panic!("expected a media instance, got {value:?}")
+        };
+        let fields = snapshot.fields(*fields);
+        assert_eq!(fields.len(), 1, "a media instance records one field");
+        assert_eq!(fields[0].key.as_str(), "_data");
+        fields[0].value
+    }
     use std::sync::Arc;
 
     use bex_vm_types::RealizedTy;
@@ -653,7 +725,7 @@ mod tests {
             panic!("expected a heap-backed payload, got {payload:?}")
         };
         let stored = Arc::clone(stored);
-        let sources: [Arc<dyn bex_vm_types::BexRustData>; 3] = [
+        let sources = [
             // Content that was read from a file: only its name is kept.
             MediaValue::from_file_content(
                 baml_type::MediaKind::Image,
@@ -672,21 +744,19 @@ mod tests {
                 Some("audio/wav"),
             ),
         ];
-        let weak: Vec<_> = sources.iter().map(Arc::downgrade).collect();
-        // Two host wrappers of one media value are one captured object.
-        let values: Vec<_> = [&sources[0], &sources[1], &sources[2], &sources[2]]
-            .into_iter()
-            .map(|source| Value::object(vm.tlab.alloc_rust_data(Arc::clone(source))))
+        let instances: Vec<_> = sources
+            .iter()
+            .map(|source| media_instance(&mut vm, source))
             .collect();
         drop(sources);
+        // One media instance named twice is one captured object.
+        let values = [instances[0], instances[1], instances[2], instances[2]];
         let snapshot = capture(&values);
         unsafe { vm.heap.collect_garbage(&[]) };
         drop(vm);
-        assert!(weak.iter().all(|weak| weak.upgrade().is_none()));
         let roots = snapshot.roots();
         assert_eq!(roots[2], roots[3]);
-        assert_eq!(snapshot.object_count(), 3);
-        let media = |value| match captured_object(&snapshot, value) {
+        let media = |value| match captured_object(&snapshot, recorded_media(&snapshot, value)) {
             Obj::Media {
                 kind,
                 mime_type,
@@ -801,12 +871,12 @@ mod tests {
             Value::object(vm.tlab.alloc_uint8array(vec![7; length]))
         };
         let image = |vm: &mut crate::BexVm, length: usize| {
-            let media: Arc<dyn bex_vm_types::BexRustData> = MediaValue::from_base64(
+            let media = MediaValue::from_base64(
                 baml_type::MediaKind::Image,
                 bex_str::BexStr::from("A".repeat(length)),
                 None,
             );
-            Value::object(vm.tlab.alloc_rust_data(media))
+            media_instance(vm, &media)
         };
         // Each kind at the limit, then just over it.
         let values = [
@@ -843,11 +913,11 @@ mod tests {
             Obj::Uint8ArrayTruncated { original_len: 65 }
         ));
         assert!(matches!(
-            captured_object(&snapshot, roots[6]),
+            captured_object(&snapshot, recorded_media(&snapshot, roots[6])),
             Obj::Media { .. }
         ));
         assert!(matches!(
-            captured_object(&snapshot, roots[7]),
+            captured_object(&snapshot, recorded_media(&snapshot, roots[7])),
             Obj::Truncated(Limit::Bytes)
         ));
     }
@@ -1377,12 +1447,11 @@ mod tests {
         let mut vm = crate::vm::tests::test_vm(Vec::new());
         let raw = "https://example.test/report.pdf?key=secret";
         let clean = "https://example.test/report.pdf?key=sha256:0123";
-        let media: Arc<dyn bex_vm_types::BexRustData> =
-            MediaValue::from_url(baml_type::MediaKind::Pdf, raw, None);
+        let media = MediaValue::from_url(baml_type::MediaKind::Pdf, raw, None);
         let message = format!("GET {raw} failed");
         let values = [
             Value::object(vm.tlab.alloc_string(message.as_str())),
-            Value::object(vm.tlab.alloc_rust_data(media)),
+            media_instance(&mut vm, &media),
         ];
         let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default());
         let mut scratch = Scratch {
@@ -1403,7 +1472,7 @@ mod tests {
         let Obj::Media {
             source: MediaSource::Url { url, data: None },
             ..
-        } = captured_object(&snapshot, roots[1])
+        } = captured_object(&snapshot, recorded_media(&snapshot, roots[1]))
         else {
             panic!("expected a URL without content")
         };

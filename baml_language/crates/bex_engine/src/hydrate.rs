@@ -595,8 +595,9 @@ impl<H: HeapPermit<BexThread>> Hydrator<'_, H> {
                 heap_handle: handle,
                 ..
             }) => self.live(handle)?,
-            // The engine's own media and prompt payloads are values of the
-            // standard library's wrapper classes.
+            // The engine's own media values are instances of the standard
+            // library's media classes; its prompts are values of a wrapper
+            // class.
             BexExternalValue::Adt(BexExternalAdt::Media(media)) => {
                 let class = self
                     .vm()
@@ -609,7 +610,23 @@ impl<H: HeapPermit<BexThread>> Hydrator<'_, H> {
                         )
                     })?
                     .ptr();
-                self.wrapper_instance(class, media.clone())?
+                let names = {
+                    let Object::Class(declared) = self.vm().get_object(class) else {
+                        return Err(self.malformed("a media class is not a class"));
+                    };
+                    bex_vm::package_baml::media::field_names(declared)
+                };
+                let fields = bex_vm::package_baml::media::media_fields(
+                    &names,
+                    media,
+                    self.holder.holder_mut(),
+                );
+                Value::object(
+                    self.holder
+                        .holder_mut()
+                        .tlab_mut()
+                        .alloc_instance_with_type_args(class, Box::new([]), fields),
+                )
             }
             BexExternalValue::Adt(BexExternalAdt::PromptAst(prompt)) => {
                 let class = self
@@ -856,7 +873,8 @@ impl<H: HeapPermit<BexThread>> Hydrator<'_, H> {
     }
 
     /// An instance of the standard library's wrapper class `class` around
-    /// `payload`, which its one `_data` field holds as opaque data.
+    /// `payload` (a rendered prompt), which its one `_data` field holds as
+    /// opaque data.
     fn wrapper_instance(
         &mut self,
         class: HeapPtr,
@@ -864,7 +882,7 @@ impl<H: HeapPermit<BexThread>> Hydrator<'_, H> {
     ) -> Result<Value, Refusal> {
         {
             let Object::Class(declared) = self.vm().get_object(class) else {
-                return Err(self.malformed("a media or prompt wrapper is not a class"));
+                return Err(self.malformed("a prompt wrapper is not a class"));
             };
             let fields: Vec<&str> = declared.fields.iter().map(|f| f.name.as_str()).collect();
             if fields != [bex_external_types::MEDIA_WRAPPER_DATA_FIELD] {

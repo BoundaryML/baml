@@ -1,337 +1,97 @@
-use baml_type::MediaKind;
+//! Media values are instances of the `baml.media` classes, which keep their
+//! content in five fields (`_url`, `_bytes`, `_base64`, `_mime_type`,
+//! `_name`). Where Rust hands media to a host, a prompt or a capture, it reads
+//! those fields into a [`MediaValue`]; where it builds media, it writes them.
 
-use super::{
-    BamlClassMediaAudio, BamlClassMediaImage, BamlClassMediaPdf, BamlClassMediaVideo,
-    BamlNamespaceMedia, PackageBamlImpl, copy, view,
-};
-use crate::BexVm;
+use std::sync::Arc;
 
-// All media accessors and constructors live on `bex_vm_types::MediaValue`
-// itself (see `crates/bex_vm_types/src/media.rs`); the per-kind impls
-// here are thin wrappers — `_data` getter on the `view::media::*` ↔ trait
-// method on `MediaValue`, plus `from_*` constructors that wrap the
-// resulting `Arc<MediaValue>` in the kind-specific `copy::media::*` shell.
+use base64::Engine as _;
+use bex_heap::TlabHolder;
+use bex_vm_types::{Class, Instance, MediaContent, MediaValue, Object, Value};
 
-// =========================================================================
-// Pdf
-// =========================================================================
+/// The one field a media instance is recorded with, as it was when its
+/// content was a host value; recordings keep that shape.
+pub const LEGACY_DATA_FIELD: &str = "_data";
 
-#[allow(clippy::used_underscore_items)]
-impl BamlClassMediaPdf for PackageBamlImpl {
-    fn url(vm: &BexVm, pdf: &view::media::Pdf<'_>) -> Option<bex_str::BexStr> {
-        pdf._data::<bex_vm_types::MediaValue>(vm)
-            .url()
-            .map(bex_str::BexStr::from)
+/// The media an instance of a media class holds, or `None` when `class` is
+/// not one. A URL wins over content, and content loaded from a URL is left
+/// out, as a host or a capture has always seen it; base64 text wins over
+/// bytes.
+pub fn read_media(class: &Class, instance: &Instance) -> Option<Arc<MediaValue>> {
+    let baml_type::ClassCrossing::Media(kind) = class.declared_crossing else {
+        return None;
+    };
+    let field = |name: &str| {
+        let slot = class.fields.iter().position(|field| field.name == name)?;
+        let ptr = instance.fields.get(slot)?.load().as_object_ptr()?;
+        // SAFETY: the instance's fields live under the caller's heap permit.
+        #[allow(unsafe_code)]
+        let object = unsafe { ptr.get() };
+        Some(object)
+    };
+    let text = |name: &str| match field(name) {
+        Some(Object::String(text)) => Some(text.clone()),
+        _ => None,
+    };
+    let mime_type = text("_mime_type");
+    if let Some(url) = text("_url") {
+        return Some(MediaValue::from_url(
+            kind,
+            url.as_str(),
+            mime_type.as_deref(),
+        ));
     }
-
-    fn name(vm: &BexVm, pdf: &view::media::Pdf<'_>) -> Option<bex_str::BexStr> {
-        pdf._data::<bex_vm_types::MediaValue>(vm)
-            .name()
-            .map(bex_str::BexStr::from)
-    }
-
-    fn base64(vm: &BexVm, pdf: &view::media::Pdf<'_>) -> bex_str::BexStr {
-        pdf._data::<bex_vm_types::MediaValue>(vm).base64()
-    }
-
-    fn mime_type(vm: &BexVm, pdf: &view::media::Pdf<'_>) -> Option<bex_str::BexStr> {
-        pdf._data::<bex_vm_types::MediaValue>(vm)
-            .mime_type()
-            .map(bex_str::BexStr::from)
-    }
-
-    fn from_url(url: &bex_str::BexStr, mime_type: Option<&bex_str::BexStr>) -> copy::media::Pdf {
-        copy::media::Pdf {
-            _data: bex_vm_types::MediaValue::from_url(
-                MediaKind::Pdf,
-                url.as_str(),
-                mime_type.map(bex_str::BexStr::as_str),
-            ),
-        }
-    }
-
-    fn from_file_content(
-        file: &bex_str::BexStr,
-        base64: &bex_str::BexStr,
-        mime_type: Option<&bex_str::BexStr>,
-    ) -> copy::media::Pdf {
-        copy::media::Pdf {
-            _data: bex_vm_types::MediaValue::from_file_content(
-                MediaKind::Pdf,
-                file.as_str(),
-                base64.clone(),
-                mime_type.map(bex_str::BexStr::as_str),
-            ),
-        }
-    }
-
-    fn infer_mime_type(source: &bex_str::BexStr) -> bex_str::BexStr {
-        bex_vm_types::media::mime_for(source.as_str(), MediaKind::Pdf).into()
-    }
-
-    fn from_base64(
-        base64: &bex_str::BexStr,
-        mime_type: Option<&bex_str::BexStr>,
-    ) -> copy::media::Pdf {
-        copy::media::Pdf {
-            _data: bex_vm_types::MediaValue::from_base64(
-                MediaKind::Pdf,
-                base64.clone(),
-                mime_type.map(bex_str::BexStr::as_str),
-            ),
-        }
-    }
+    let base64 = text("_base64").unwrap_or_else(|| match field("_bytes") {
+        Some(Object::Uint8Array(bytes)) => base64::engine::general_purpose::STANDARD
+            .encode(&*bytes.lock())
+            .into(),
+        _ => bex_str::BexStr::empty(),
+    });
+    Some(Arc::new(MediaValue::new(
+        kind,
+        MediaContent::Base64 {
+            base64_data: base64,
+            name: text("_name").map(|name| name.as_str().to_owned()),
+        },
+        mime_type.map(|mime| mime.as_str().to_owned()),
+    )))
 }
 
-// =========================================================================
-// Audio
-// =========================================================================
-
-#[allow(clippy::used_underscore_items)]
-impl BamlClassMediaAudio for PackageBamlImpl {
-    fn url(vm: &BexVm, audio: &view::media::Audio<'_>) -> Option<bex_str::BexStr> {
-        audio
-            ._data::<bex_vm_types::MediaValue>(vm)
-            .url()
-            .map(bex_str::BexStr::from)
-    }
-
-    fn name(vm: &BexVm, audio: &view::media::Audio<'_>) -> Option<bex_str::BexStr> {
-        audio
-            ._data::<bex_vm_types::MediaValue>(vm)
-            .name()
-            .map(bex_str::BexStr::from)
-    }
-
-    fn base64(vm: &BexVm, audio: &view::media::Audio<'_>) -> bex_str::BexStr {
-        audio._data::<bex_vm_types::MediaValue>(vm).base64()
-    }
-
-    fn mime_type(vm: &BexVm, audio: &view::media::Audio<'_>) -> Option<bex_str::BexStr> {
-        audio
-            ._data::<bex_vm_types::MediaValue>(vm)
-            .mime_type()
-            .map(bex_str::BexStr::from)
-    }
-
-    fn from_url(url: &bex_str::BexStr, mime_type: Option<&bex_str::BexStr>) -> copy::media::Audio {
-        copy::media::Audio {
-            _data: bex_vm_types::MediaValue::from_url(
-                MediaKind::Audio,
-                url.as_str(),
-                mime_type.map(bex_str::BexStr::as_str),
-            ),
-        }
-    }
-
-    fn from_file_content(
-        file: &bex_str::BexStr,
-        base64: &bex_str::BexStr,
-        mime_type: Option<&bex_str::BexStr>,
-    ) -> copy::media::Audio {
-        copy::media::Audio {
-            _data: bex_vm_types::MediaValue::from_file_content(
-                MediaKind::Audio,
-                file.as_str(),
-                base64.clone(),
-                mime_type.map(bex_str::BexStr::as_str),
-            ),
-        }
-    }
-
-    fn infer_mime_type(source: &bex_str::BexStr) -> bex_str::BexStr {
-        bex_vm_types::media::mime_for(source.as_str(), MediaKind::Audio).into()
-    }
-
-    fn from_base64(
-        base64: &bex_str::BexStr,
-        mime_type: Option<&bex_str::BexStr>,
-    ) -> copy::media::Audio {
-        copy::media::Audio {
-            _data: bex_vm_types::MediaValue::from_base64(
-                MediaKind::Audio,
-                base64.clone(),
-                mime_type.map(bex_str::BexStr::as_str),
-            ),
-        }
-    }
+/// A class's field names in declared order, read before allocating.
+pub fn field_names(class: &Class) -> Vec<String> {
+    class
+        .fields
+        .iter()
+        .map(|field| field.name.clone())
+        .collect()
 }
 
-// =========================================================================
-// Video
-// =========================================================================
-
-#[allow(clippy::used_underscore_items)]
-impl BamlClassMediaVideo for PackageBamlImpl {
-    fn url(vm: &BexVm, video: &view::media::Video<'_>) -> Option<bex_str::BexStr> {
-        video
-            ._data::<bex_vm_types::MediaValue>(vm)
-            .url()
-            .map(bex_str::BexStr::from)
-    }
-
-    fn name(vm: &BexVm, video: &view::media::Video<'_>) -> Option<bex_str::BexStr> {
-        video
-            ._data::<bex_vm_types::MediaValue>(vm)
-            .name()
-            .map(bex_str::BexStr::from)
-    }
-
-    fn base64(vm: &BexVm, video: &view::media::Video<'_>) -> bex_str::BexStr {
-        video._data::<bex_vm_types::MediaValue>(vm).base64()
-    }
-
-    fn mime_type(vm: &BexVm, video: &view::media::Video<'_>) -> Option<bex_str::BexStr> {
-        video
-            ._data::<bex_vm_types::MediaValue>(vm)
-            .mime_type()
-            .map(bex_str::BexStr::from)
-    }
-
-    fn from_url(url: &bex_str::BexStr, mime_type: Option<&bex_str::BexStr>) -> copy::media::Video {
-        copy::media::Video {
-            _data: bex_vm_types::MediaValue::from_url(
-                MediaKind::Video,
-                url.as_str(),
-                mime_type.map(bex_str::BexStr::as_str),
-            ),
+/// The field values, in the order of `names` (a media class's fields, from
+/// [`field_names`]), of an instance that holds `media`. A field media does not
+/// fill is `null`.
+pub fn media_fields(
+    names: &[String],
+    media: &MediaValue,
+    alloc: &mut impl TlabHolder,
+) -> Vec<Value> {
+    let (url, base64, file_name) = media.read_content(|content| match content {
+        MediaContent::Url { url, base64_data } => (Some(url.clone()), base64_data.clone(), None),
+        MediaContent::Base64 { base64_data, name } => {
+            (None, Some(base64_data.clone()), name.clone())
         }
-    }
-
-    fn from_file_content(
-        file: &bex_str::BexStr,
-        base64: &bex_str::BexStr,
-        mime_type: Option<&bex_str::BexStr>,
-    ) -> copy::media::Video {
-        copy::media::Video {
-            _data: bex_vm_types::MediaValue::from_file_content(
-                MediaKind::Video,
-                file.as_str(),
-                base64.clone(),
-                mime_type.map(bex_str::BexStr::as_str),
-            ),
-        }
-    }
-
-    fn infer_mime_type(source: &bex_str::BexStr) -> bex_str::BexStr {
-        bex_vm_types::media::mime_for(source.as_str(), MediaKind::Video).into()
-    }
-
-    fn from_base64(
-        base64: &bex_str::BexStr,
-        mime_type: Option<&bex_str::BexStr>,
-    ) -> copy::media::Video {
-        copy::media::Video {
-            _data: bex_vm_types::MediaValue::from_base64(
-                MediaKind::Video,
-                base64.clone(),
-                mime_type.map(bex_str::BexStr::as_str),
-            ),
-        }
-    }
-}
-
-// =========================================================================
-// Image
-// =========================================================================
-
-#[allow(clippy::used_underscore_items)]
-impl BamlClassMediaImage for PackageBamlImpl {
-    fn url(vm: &BexVm, image: &view::media::Image<'_>) -> Option<bex_str::BexStr> {
-        image
-            ._data::<bex_vm_types::MediaValue>(vm)
-            .url()
-            .map(bex_str::BexStr::from)
-    }
-
-    fn name(vm: &BexVm, image: &view::media::Image<'_>) -> Option<bex_str::BexStr> {
-        image
-            ._data::<bex_vm_types::MediaValue>(vm)
-            .name()
-            .map(bex_str::BexStr::from)
-    }
-
-    fn base64(vm: &BexVm, image: &view::media::Image<'_>) -> bex_str::BexStr {
-        image._data::<bex_vm_types::MediaValue>(vm).base64()
-    }
-
-    fn mime_type(vm: &BexVm, image: &view::media::Image<'_>) -> Option<bex_str::BexStr> {
-        image
-            ._data::<bex_vm_types::MediaValue>(vm)
-            .mime_type()
-            .map(bex_str::BexStr::from)
-    }
-
-    fn from_url(url: &bex_str::BexStr, mime_type: Option<&bex_str::BexStr>) -> copy::media::Image {
-        copy::media::Image {
-            _data: bex_vm_types::MediaValue::from_url(
-                MediaKind::Image,
-                url.as_str(),
-                mime_type.map(bex_str::BexStr::as_str),
-            ),
-        }
-    }
-
-    fn from_file_content(
-        file: &bex_str::BexStr,
-        base64: &bex_str::BexStr,
-        mime_type: Option<&bex_str::BexStr>,
-    ) -> copy::media::Image {
-        copy::media::Image {
-            _data: bex_vm_types::MediaValue::from_file_content(
-                MediaKind::Image,
-                file.as_str(),
-                base64.clone(),
-                mime_type.map(bex_str::BexStr::as_str),
-            ),
-        }
-    }
-
-    fn infer_mime_type(source: &bex_str::BexStr) -> bex_str::BexStr {
-        bex_vm_types::media::mime_for(source.as_str(), MediaKind::Image).into()
-    }
-
-    fn from_base64(
-        base64: &bex_str::BexStr,
-        mime_type: Option<&bex_str::BexStr>,
-    ) -> copy::media::Image {
-        copy::media::Image {
-            _data: bex_vm_types::MediaValue::from_base64(
-                MediaKind::Image,
-                base64.clone(),
-                mime_type.map(bex_str::BexStr::as_str),
-            ),
-        }
-    }
-}
-
-// Namespace aggregator (only default dispatch methods, no required methods)
-impl BamlNamespaceMedia for PackageBamlImpl {}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use bex_str::BexStr;
-
-    use super::*;
-
-    #[test]
-    fn from_base64_shares_the_callers_payload() {
-        // Longer than the inline capacity, so the payload is heap-backed.
-        let payload = BexStr::from("QUJD".repeat(64));
-        let BexStr::Flat(source) = &payload else {
-            panic!("expected a heap-backed payload, got {payload:?}")
-        };
-        let image = <PackageBamlImpl as BamlClassMediaImage>::from_base64(&payload, None);
-        let stored = image
-            ._data
-            .downcast_ref::<bex_vm_types::MediaValue>()
-            .expect("media wrapper holds a MediaValue")
-            .base64();
-        let BexStr::Flat(stored) = &stored else {
-            panic!("expected a heap-backed payload, got {stored:?}")
-        };
-        assert!(Arc::ptr_eq(source, stored));
-    }
+    });
+    let mime_type = media.mime_type();
+    names
+        .iter()
+        .map(|field| {
+            let text: Option<bex_str::BexStr> = match field.as_str() {
+                "_url" => url.clone().map(Into::into),
+                "_base64" => base64.clone(),
+                "_mime_type" => mime_type.clone().map(Into::into),
+                "_name" => file_name.clone().map(Into::into),
+                _ => None,
+            };
+            text.map_or(Value::NULL, |text| Value::object(alloc.alloc_string(text)))
+        })
+        .collect()
 }

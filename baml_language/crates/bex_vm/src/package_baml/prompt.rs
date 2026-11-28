@@ -406,8 +406,12 @@ fn prompt_content_values(vm: &mut BexVm, content: &PromptAstSimple) -> Vec<Value
                 .wrapper_class()
                 .unwrap_or_else(|| panic!("generic media cannot inhabit a concrete prompt part"));
             let class = vm.lang_object(wrapper);
-            let data = Value::object(vm.alloc_rust_data(media.clone()));
-            vec![Value::object(vm.alloc_instance(class, vec![data]))]
+            let Object::Class(declared) = vm.get_object(class) else {
+                panic!("a media class is not a class");
+            };
+            let names = super::media::field_names(declared);
+            let fields = super::media::media_fields(&names, media, vm);
+            vec![Value::object(vm.alloc_instance(class, fields))]
         }
         PromptAstSimple::CacheDelimiter(args) => {
             let class = vm.lang_object(crate::lang_items::AI_CACHE_DELIMITER);

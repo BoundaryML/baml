@@ -563,20 +563,48 @@ fn render_supported_class(
         ClassCrossing::Opaque => render_opaque_class(class, key, &methods),
         ClassCrossing::Fields => Ok(render_class(class, key, &fields, &methods, None)),
         ClassCrossing::Media(kind) => {
-            // A media wrapper is the media type itself on the wire: it holds
-            // exactly its `$rust_type` payload.
-            let [data] = fields.as_slice() else {
-                return Err("a media class must hold exactly its `$rust_type` payload".into());
+            // A media value is the media type itself on the wire: its Swift
+            // type holds the handle a host keeps, whatever fields the BAML
+            // class declares.
+            let data = RenderedField {
+                name: "_data".to_string(),
+                ty: translate_ty(&Ty::RustType, ctx)
+                    .ok_or("a media handle is not representable in Swift")?,
+                boxed: false,
+                doc: None,
+                is_rust: true,
+                slot: slot_expr(&Ty::RustType, ctx, &class_argument)
+                    .ok_or("a media handle is not representable in Swift")?,
+                equal_slot: None,
             };
-            if !data.is_rust {
-                return Err("a media class must hold exactly its `$rust_type` payload".into());
+            let fields = [data];
+            // `url()`, `name()` and `mime_type()` read the host's handle, as
+            // every SDK's media accessors do.
+            for (method, accessor, doc) in [
+                (
+                    "url",
+                    "url",
+                    "The URL this value refers to, if it was built from one.",
+                ),
+                (
+                    "name",
+                    "name",
+                    "The base name of the file the content was read from, if any.",
+                ),
+                ("mime_type", "mimeType", "The MIME type, if set."),
+            ] {
+                for (suffix, effects) in [("_sync", "throws"), ("", "async throws")] {
+                    methods.push(format!(
+                        "/// {doc}\npublic func {method}{suffix}(baml: Baml.BamlOptions = .init()) {effects} -> Swift.String? {{\n\ttry BamlMedia.{accessor}(of: _data)\n}}\n"
+                    ));
+                }
             }
             Ok(render_class(
                 class,
                 key,
                 &fields,
                 &methods,
-                Some((kind, data)),
+                Some((kind, &fields[0])),
             ))
         }
         ClassCrossing::Stream | ClassCrossing::FunctionSpec | ClassCrossing::Prompt => {
@@ -590,11 +618,11 @@ fn render_supported_class(
 /// the engine's instance, whose fields are the runtime's own.
 fn stored_fields(class: &Class) -> &[ClassProperty] {
     match class.crossing {
-        ClassCrossing::Opaque => &[],
+        // A media class's Swift type stores the host's handle instead.
+        ClassCrossing::Opaque | ClassCrossing::Media(_) => &[],
         ClassCrossing::Fields
         | ClassCrossing::Stream
         | ClassCrossing::FunctionSpec
-        | ClassCrossing::Media(_)
         | ClassCrossing::Prompt => &class.properties,
     }
 }

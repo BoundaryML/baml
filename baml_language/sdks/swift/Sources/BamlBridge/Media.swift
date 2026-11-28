@@ -1,11 +1,11 @@
 import CBamlBridge
 import Foundation
 
-/// Media constructors over the C ABI. The generated media structs
-/// (`Baml.baml.media.Image`, …) hold a single `_data: BamlHandle?`;
-/// their accessors (`mime_type()`, `base64()`, …) and `from_file`, which
-/// reads a file, are generated engine calls. Building a value from a URL
-/// or from content needs no engine, and is what these do.
+/// Media constructors and accessors over the C ABI. The generated media
+/// structs (`Baml.baml.media.Image`, …) hold a single `_data: BamlHandle?`;
+/// their constructors are generated engine calls, and their `url()`,
+/// `name()` and `mime_type()` read the handle here. Building a value from a
+/// URL or from content needs no engine, and is what these do.
 public enum BamlMedia {
     /// Raw values are `BamlCffiMediaKind` — the canonical V1 ABI values
     /// (shared with the protobuf `MediaTypeEnum`; zero is reserved).
@@ -124,6 +124,45 @@ public enum BamlMedia {
         mimeType: String?
     ) throws -> BamlHandle {
         try construct(kind, .base64(base64), mimeType: mimeType)
+    }
+
+    /// The URL a media value refers to, if it was built from one. Read from
+    /// the handle; the engine is not asked.
+    public static func url(of handle: BamlHandle?) throws -> String? {
+        try field(.url, of: handle)
+    }
+
+    /// The base name of the file a media value's content was read from, if
+    /// any. Read from the handle; the engine is not asked.
+    public static func name(of handle: BamlHandle?) throws -> String? {
+        try field(.name, of: handle)
+    }
+
+    /// A media value's MIME type, if set. Read from the handle; the engine is
+    /// not asked.
+    public static func mimeType(of handle: BamlHandle?) throws -> String? {
+        try field(.mimeType, of: handle)
+    }
+
+    private static func field(_ field: Field, of handle: BamlHandle?) throws -> String? {
+        guard let handle else {
+            throw BamlDecodeError.typeMismatch(expected: "media handle", got: "nil")
+        }
+        guard let media = handle.portableMedia else {
+            return try read(field, key: handle.key, handleType: handle.handleType)
+        }
+        switch field {
+        case .url:
+            if case .url(let url)? = media.value { return url }
+            return nil
+        case .name:
+            if case .fileContent(let content)? = media.value { return content.name }
+            return nil
+        case .mimeType:
+            return media.hasMimeType ? media.mimeType : nil
+        case .base64:
+            return try read(.base64, key: handle.key, handleType: handle.handleType)
+        }
     }
 
     static func isPortableHandle(_ type: BamlBridge_Cffi_V1_BamlHandleType) -> Bool {

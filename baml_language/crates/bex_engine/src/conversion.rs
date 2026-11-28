@@ -621,10 +621,25 @@ impl BexEngine {
                             heap_handle: self.heap.create_handle(ptr),
                         }))
                     }
-                    // A media value and a rendered prompt cross as the
-                    // payload their wrapper holds; a host builds a fresh
-                    // wrapper around it.
-                    form @ (ClassCrossing::Media(_) | ClassCrossing::Prompt) => {
+                    // A media value crosses as the content its fields hold;
+                    // a host keeps it as a value of its own.
+                    ClassCrossing::Media(_) => {
+                        bex_vm::package_baml::media::read_media(class, instance)
+                            .map(|media| BexExternalValue::Adt(BexExternalAdt::Media(media)))
+                            .ok_or_else(|| {
+                                EngineError::VmInternalError(
+                                    bex_vm::errors::VmInternalError::BridgeFailure {
+                                        message: format!(
+                                            "an instance of `{}` is not a media value",
+                                            class.name()
+                                        ),
+                                    },
+                                )
+                            })
+                    }
+                    // A rendered prompt crosses as the payload its wrapper
+                    // holds; a host builds a fresh wrapper around it.
+                    ClassCrossing::Prompt => {
                         let payload = class
                             .fields
                             .iter()
@@ -638,17 +653,10 @@ impl BexEngine {
                                 }
                                 _ => None,
                             });
-                        match (form, payload) {
-                            (
-                                ClassCrossing::Media(kind),
-                                Some(BexExternalValue::Adt(BexExternalAdt::Media(media))),
-                            ) if media.kind == kind => {
-                                Ok(BexExternalValue::Adt(BexExternalAdt::Media(media)))
+                        match payload {
+                            Some(BexExternalValue::Adt(BexExternalAdt::PromptAst(prompt))) => {
+                                Ok(BexExternalValue::Adt(BexExternalAdt::PromptAst(prompt)))
                             }
-                            (
-                                ClassCrossing::Prompt,
-                                Some(BexExternalValue::Adt(BexExternalAdt::PromptAst(prompt))),
-                            ) => Ok(BexExternalValue::Adt(BexExternalAdt::PromptAst(prompt))),
                             _ => Err(EngineError::VmInternalError(
                                 bex_vm::errors::VmInternalError::BridgeFailure {
                                     message: format!(

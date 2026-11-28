@@ -309,25 +309,43 @@ fn class_definition<'a>(
             &class.other,
         ),
         stream_done: class.stream_done,
-        fields: class
-            .fields
-            .iter()
-            .map(|field| Field {
-                name: field.name.as_str(),
-                ty: field
-                    .field_template
-                    .map_heads(&mut |head: &TypeHead| group_head(head, position)),
-                meta: meta(
-                    field.description.as_ref(),
-                    field.alias.as_ref(),
-                    field.docstring.as_ref(),
-                    &field.other,
-                ),
-                skip: field.skip,
-                stream_done: field.stream_done,
-                must_exist: field.must_exist,
-            })
-            .collect(),
+        // A media class is defined as it was when its content was a host
+        // value: one `_data` field, the shape its instances are recorded in.
+        fields: if matches!(class.declared_crossing, baml_type::ClassCrossing::Media(_)) {
+            vec![Field {
+                name: crate::package_baml::media::LEGACY_DATA_FIELD,
+                ty: baml_type::TyTemplate::RustType,
+                meta: Meta {
+                    description: None,
+                    alias: None,
+                    docstring: None,
+                    attributes: Vec::new(),
+                },
+                skip: false,
+                stream_done: false,
+                must_exist: false,
+            }]
+        } else {
+            class
+                .fields
+                .iter()
+                .map(|field| Field {
+                    name: field.name.as_str(),
+                    ty: field
+                        .field_template
+                        .map_heads(&mut |head: &TypeHead| group_head(head, position)),
+                    meta: meta(
+                        field.description.as_ref(),
+                        field.alias.as_ref(),
+                        field.docstring.as_ref(),
+                        &field.other,
+                    ),
+                    skip: field.skip,
+                    stream_done: field.stream_done,
+                    must_exist: field.must_exist,
+                })
+                .collect()
+        },
     }
 }
 

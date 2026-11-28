@@ -36,7 +36,7 @@ mod hashing;
 mod int;
 pub mod json;
 mod map;
-mod media;
+pub mod media;
 mod ops;
 pub(crate) use ops::{EnumEqualsMemo, equals_without_driver};
 mod ops_bitwise;

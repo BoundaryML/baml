@@ -712,32 +712,22 @@ fn build_media(
             ));
         }
     };
-    let data = Value::object(vm.alloc_rust_data(media));
-    Ok(Value::object(vm.alloc_instance(head.ptr(), vec![data])))
+    let Object::Class(class) = vm.get_object(head.ptr()) else {
+        return Err("a media class is not a class".to_owned());
+    };
+    let names = super::media::field_names(class);
+    let fields = super::media::media_fields(&names, &media, vm);
+    Ok(Value::object(vm.alloc_instance(head.ptr(), fields)))
 }
 
 pub(crate) fn read_media_value(vm: &BexVm, value: Value) -> Option<Arc<bex_vm_types::MediaValue>> {
-    let ptr = value.as_object_ptr()?;
-    let (class, data_value) = match vm.get_object(ptr) {
-        Object::Instance(inst) => (inst.class, inst.fields.first()?.load()),
-        _ => return None,
+    let Object::Instance(instance) = vm.get_object(value.as_object_ptr()?) else {
+        return None;
     };
-    let class_head = match vm.get_object(class) {
-        Object::Class(c) => TypeHead::new(class, c.type_tag),
-        _ => return None,
+    let Object::Class(class) = vm.get_object(instance.class) else {
+        return None;
     };
-    vm.stdlib_heads().media_kind(class_head)?;
-
-    let data_ptr = data_value.as_object_ptr()?;
-    match vm.get_object(data_ptr) {
-        Object::RustData(arc) => {
-            use bex_vm_types::RustDataArc as _;
-            arc.clone()
-                .downcast_payload::<bex_vm_types::MediaValue>()
-                .ok()
-        }
-        _ => None,
-    }
+    super::media::read_media(class, instance)
 }
 
 // ─── Error throwers ───────────────────────────────────────────────────────────

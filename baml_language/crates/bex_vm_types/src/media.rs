@@ -186,7 +186,9 @@ pub enum MediaContent {
 
 /// The MIME type that `source`, a file name or URL, implies for media of
 /// `kind`: by its extension, or the kind's usual type when the extension says
-/// nothing. The one table of its kind: hosts and BAML code both ask here.
+/// nothing. Host media constructors, which run without the engine, ask here;
+/// BAML code asks `baml.media.mime_for` (`baml_std/baml/ns_media/media.baml`),
+/// a copy of this table. Change both.
 pub fn mime_for(source: &str, kind: MediaKind) -> &'static str {
     // Containers that hold audio as well as video go by the kind.
     let audio = matches!(kind, MediaKind::Audio);

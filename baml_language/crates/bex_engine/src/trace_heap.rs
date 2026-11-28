@@ -413,10 +413,17 @@ impl TraceSnapshotBuilder {
                 let class_object = unsafe { instance.class.get() };
                 if let Object::Class(class) = class_object {
                     let mut fields = Self::vec_with_capacity(class.fields.len())?;
-                    for (field, slot) in class.fields.iter().zip(instance.fields.iter()) {
-                        let name = Self::copy_str(&field.name)?;
-                        let value = self.copy_value(heap, permit, slot.load())?;
-                        fields.push((name, value));
+                    // A media instance is traced as it was when its content
+                    // was a host value: one `_data` field holding the media.
+                    if let Some(media) = bex_vm::package_baml::media::read_media(class, instance) {
+                        let name = Self::copy_str(bex_vm::package_baml::media::LEGACY_DATA_FIELD)?;
+                        fields.push((name, self.copy_media(&media)?));
+                    } else {
+                        for (field, slot) in class.fields.iter().zip(instance.fields.iter()) {
+                            let name = Self::copy_str(&field.name)?;
+                            let value = self.copy_value(heap, permit, slot.load())?;
+                            fields.push((name, value));
+                        }
                     }
                     let mut type_args = Self::vec_with_capacity(instance.class_type_args.len())?;
                     for type_arg in &instance.class_type_args {

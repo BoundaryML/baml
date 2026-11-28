@@ -1031,19 +1031,13 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
                     BamlType::Named(name.to_string())
                 }
             } else {
-                // Multi-segment path (e.g. `baml.errors.Io`) — treat as Named,
-                // except the media classes `image` and the rest name.
+                // Multi-segment path (e.g. `baml.errors.Io`) — treat as Named.
                 let name = path
                     .iter()
                     .map(|s| s.as_str())
                     .collect::<Vec<_>>()
                     .join(".");
-                match name.strip_prefix("baml.media.") {
-                    Some(class @ ("Image" | "Audio" | "Video" | "Pdf")) => {
-                        BamlType::Media(class.to_string())
-                    }
-                    _ => BamlType::Named(name),
-                }
+                BamlType::Named(name)
             }
         }
 
