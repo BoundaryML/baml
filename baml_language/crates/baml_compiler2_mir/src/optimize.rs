@@ -957,12 +957,7 @@ fn propagate_copies(body: &mut MirFunctionBody, arity: usize) {
                             && src.0 <= arity
                             && defs[src.0] == 0
                             && !place_bound.contains(dest)
-                            // A copy that narrows the parameter to an array
-                            // is the only local typed as one, which is what
-                            // array iteration is recognised by
-                            // (`escape::array_walks`).
-                            && (!matches!(body.locals[dest.0].ty, crate::RuntimeTy::List(_))
-                                || matches!(body.locals[src.0].ty, crate::RuntimeTy::List(_))) =>
+                            && same_declared_type(&body.locals, *dest, *src) =>
                     {
                         // A bare captured parameter would be its cell pointer,
                         // which no `Use` reads.
@@ -1065,6 +1060,7 @@ fn propagate_block_param_copies(body: &mut MirFunctionBody<'_>, arity: usize) {
                 && (1..=arity).contains(&source.0)
                 && defs[source.0] > 0
                 && body.locals[destination.0].name.is_none()
+                && same_declared_type(&body.locals, destination, *source)
             {
                 debug_assert!(
                     !body.locals[destination.0].is_captured && !body.locals[source.0].is_captured,
@@ -1077,6 +1073,15 @@ fn propagate_block_param_copies(body: &mut MirFunctionBody<'_>, arity: usize) {
             apply_subst_to_terminator(terminator, &copies);
         }
     }
+}
+
+/// Whether `a` and `b` are declared the same type, so a read of one can
+/// stand for a read of the other. A copy into a local of another type is a
+/// narrowing (a read of a variable at the type a test proved, a parameter
+/// copied into the array local iteration is recognised by): the copy is
+/// where the value takes the narrower type, so it stays.
+fn same_declared_type(locals: &[crate::LocalDecl], a: Local, b: Local) -> bool {
+    locals[a.0].ty == locals[b.0].ty
 }
 
 fn apply_subst_to_operand<'db>(op: &mut Operand<'db>, subst: &HashMap<Local, Operand<'db>>) {
