@@ -63,7 +63,16 @@ enum SwitchOtherwise {
         error_local: Local,
         context_local: Local,
         wildcard_skips_panics: bool,
+        bindings: CatchBindings,
     },
+}
+
+/// The bindings a catch clause names, each by the pattern that binds it:
+/// `e` and `trace` of `catch (e, trace)`. Every arm creates them anew.
+#[derive(Clone, Copy)]
+struct CatchBindings {
+    error: Option<AstPatId>,
+    stack_trace: Option<AstPatId>,
 }
 
 struct LoopContext {
@@ -13227,8 +13236,10 @@ impl<'db> LoweringContext<'db> {
 
                 self.builder.set_current_block(bb_body);
                 let (pattern, body, _) = arms[arm_idx];
+                let rethrow_mark = self.enter_switch_arm(otherwise, pattern)?;
                 self.bind_pattern(scrutinee, pattern, DefinitionSite::PatternBinding(pattern))?;
                 self.lower_expr(body, dest.clone())?;
+                self.catch_rethrow_locals.truncate(rethrow_mark);
                 if !self.builder.is_current_terminated() {
                     self.builder.goto(join);
                 }
@@ -13287,6 +13298,7 @@ impl<'db> LoweringContext<'db> {
                 error_local,
                 context_local,
                 wildcard_skips_panics: true,
+                ..
             } = otherwise
             {
                 // The wildcard is the switch's last resort, so a panic that
@@ -13300,8 +13312,10 @@ impl<'db> LoweringContext<'db> {
                 self.builder.set_current_block(bb_wildcard_body);
             }
             let (pattern, body, _) = arms[idx];
+            let rethrow_mark = self.enter_switch_arm(otherwise, pattern)?;
             self.bind_pattern(scrutinee, pattern, DefinitionSite::PatternBinding(pattern))?;
             self.lower_expr(body, dest)?;
+            self.catch_rethrow_locals.truncate(rethrow_mark);
             if !self.builder.is_current_terminated() {
                 self.builder.goto(join);
             }
@@ -15176,51 +15190,6 @@ impl LoweringContext<'_> {
         clause: &baml_compiler2_ast::CatchClause,
         dest: &Place,
     ) -> Lowered<()> {
-        /// A clause's own bindings — `catch (e)` / `catch (e, trace)` — by
-        /// name and the pattern HIR registered each under.
-        struct ClauseBindings {
-            error: Option<(Name, AstPatId)>,
-            stack_trace: Option<(Name, AstPatId)>,
-        }
-
-        /// Create one clause binding on entry to a handler arm. The runtime
-        /// wrote its value into `source`; an uncaptured binding is that slot
-        /// itself, a captured one gets a celled local of its own, copied from
-        /// it. Returns that own local.
-        fn install_binding(
-            ctx: &mut LoweringContext<'_>,
-            binding: Option<&(Name, AstPatId)>,
-            source: Option<Local>,
-        ) -> Lowered<Option<Local>> {
-            let (Some((name, pattern)), Some(source)) = (binding, source) else {
-                return Ok(None);
-            };
-            let site = DefinitionSite::CatchBinding(*pattern);
-            if !ctx.pattern_binding_is_captured(*pattern, site, name) {
-                ctx.bind_existing_local(*pattern, site, name, source)?;
-                return Ok(None);
-            }
-            let local = ctx.declare_binding(*pattern, site, name, RuntimeTy::Unknown)?;
-            let value = ctx.value_place(local);
-            ctx.builder
-                .assign(value, Rvalue::Use(Operand::Copy(Place::Local(source))));
-            Ok(Some(local))
-        }
-
-        /// Create a clause's bindings on entry to one of its arms, returning
-        /// the error binding's own local when it has one, so a `rethrow` in
-        /// the arm treats it as the caught error too.
-        fn install_clause_bindings(
-            ctx: &mut LoweringContext<'_>,
-            error_local: Local,
-            context_local: Local,
-            clause: &ClauseBindings,
-        ) -> Lowered<Option<Local>> {
-            let error_copy = install_binding(ctx, clause.error.as_ref(), Some(error_local))?;
-            install_binding(ctx, clause.stack_trace.as_ref(), Some(context_local))?;
-            Ok(error_copy)
-        }
-
         let bb_join = self.builder.create_block();
 
         let binding_name = self.body.patterns[clause.binding]
@@ -15233,14 +15202,17 @@ impl LoweringContext<'_> {
                     name,
                 )
             });
-        let error_local = self
-            .builder
-            .declare_local(binding_name, RuntimeTy::Unknown, None);
+        let landing_ty = self.catch_landing_ty(clause.binding);
+        let error_local = self.builder.declare_local(binding_name, landing_ty, None);
 
         // Every landing receives the caught error's context, bound or not: a
         // rethrow from an arm carries it, and a throw during an arm takes it
         // as its cause.
-        let context_local = self.builder.declare_local(None, RuntimeTy::Unknown, None);
+        let context_ty = clause
+            .stack_trace_binding
+            .and_then(|binding| self.tir_pat_type(binding))
+            .map_or(RuntimeTy::Unknown, |ty| self.convert_tir_ty_for_runtime(ty));
+        let context_local = self.builder.declare_local(None, context_ty, None);
 
         // The handler block: the VM lands in it with the error and context
         // locals. Created under the outer handler, like `bb_join`, so neither
@@ -15250,15 +15222,15 @@ impl LoweringContext<'_> {
             context_local,
         });
 
-        let name_of = |pattern: AstPatId| {
+        let binds = |pattern: AstPatId| {
             self.body.patterns[pattern]
                 .binding_name(&self.body.patterns)
-                .cloned()
-                .map(|name| (name, pattern))
+                .is_some()
+                .then_some(pattern)
         };
-        let clause_bindings = ClauseBindings {
-            error: name_of(clause.binding),
-            stack_trace: clause.stack_trace_binding.and_then(name_of),
+        let clause_bindings = CatchBindings {
+            error: binds(clause.binding),
+            stack_trace: clause.stack_trace_binding.and_then(binds),
         };
         let arms: Vec<_> = clause
             .arms
@@ -15296,12 +15268,6 @@ impl LoweringContext<'_> {
         let arms_out_of_line =
             self.builder
                 .begin_out_of_line(bb_handler, outer_unwind, Some(bb_handler));
-        let switch_rethrow_mark = self.catch_rethrow_locals.len();
-        let error_copy =
-            install_clause_bindings(self, error_local, context_local, &clause_bindings)?;
-        self.catch_rethrow_locals.push((error_local, context_local));
-        self.catch_rethrow_locals
-            .extend(error_copy.map(|copy| (copy, context_local)));
         let lowered_as_switch = self.try_lower_as_switch(
             error_local,
             &switch_arms,
@@ -15311,10 +15277,10 @@ impl LoweringContext<'_> {
                 error_local,
                 context_local,
                 wildcard_skips_panics: arms.iter().any(|(_, skips)| *skips),
+                bindings: clause_bindings,
             },
             None,
         )?;
-        self.catch_rethrow_locals.truncate(switch_rethrow_mark);
         if lowered_as_switch {
             self.builder.end_out_of_line(arms_out_of_line);
             self.builder.set_current_block(bb_join);
@@ -15352,17 +15318,13 @@ impl LoweringContext<'_> {
         // Lower each arm body.
         for &(ref arm, body_block, _) in &arms_with_blocks {
             self.builder.set_current_block(body_block);
-            let error_copy =
-                install_clause_bindings(self, error_local, context_local, &clause_bindings)?;
+            let rethrow_mark =
+                self.enter_catch_arm(error_local, context_local, clause_bindings, arm.pattern)?;
             self.bind_pattern(
                 error_local,
                 arm.pattern,
                 DefinitionSite::PatternBinding(arm.pattern),
             )?;
-            let rethrow_mark = self.catch_rethrow_locals.len();
-            self.catch_rethrow_locals.push((error_local, context_local));
-            self.catch_rethrow_locals
-                .extend(error_copy.map(|copy| (copy, context_local)));
             self.lower_expr(arm.body, dest.clone())?;
             self.catch_rethrow_locals.truncate(rethrow_mark);
             if !self.builder.is_current_terminated() {
@@ -15374,6 +15336,105 @@ impl LoweringContext<'_> {
         self.builder.set_current_block(bb_join);
         Ok(())
     }
+
+    /// The type a catch's landing local is declared: every error the checker
+    /// says reaches the handler (the type it gives the clause binding), and
+    /// every panic, which reaches a handler at run time whatever the `throws`
+    /// contracts say.
+    fn catch_landing_ty(&self, binding: AstPatId) -> RuntimeTy {
+        let Some(errors) = self.tir_pat_type(binding) else {
+            return RuntimeTy::Unknown;
+        };
+        let mut members = vec![self.convert_tir_ty_for_runtime(errors)];
+        if let Some(baml) = self.lang().get(baml_base::LangPackage::Baml) {
+            let panic = DeclName::in_root(baml, vec![Name::new("panics")], Name::new("Panic"));
+            members.push(RuntimeLowering::of(self.db, baml).convert(&Tir2Ty::TypeAlias(panic)));
+        }
+        crate::ir::union_of(members)
+    }
+
+    /// Create a catch clause's bindings on entry to the arm `pattern` heads,
+    /// and register the locals a `throw` of the caught error rethrows from.
+    /// Returns the mark to truncate [`Self::catch_rethrow_locals`] to after
+    /// the arm.
+    ///
+    /// The runtime wrote the caught error into `error_local` and its context
+    /// into `context_local`. In the arm, `e` is the caught error at the type
+    /// the arm's pattern matched, so it is a local of that type copied from
+    /// the landing, unless the landing is declared that type already and
+    /// nothing captures `e`; a captured binding always gets a celled local of
+    /// its own.
+    fn enter_catch_arm(
+        &mut self,
+        error_local: Local,
+        context_local: Local,
+        bindings: CatchBindings,
+        pattern: AstPatId,
+    ) -> Lowered<usize> {
+        let mark = self.catch_rethrow_locals.len();
+        let arm_ty = self
+            .tir_pat_type(pattern)
+            .map(|ty| self.convert_tir_ty_for_runtime(ty))
+            .filter(|ty| !matches!(ty, RuntimeTy::Unknown | RuntimeTy::Never));
+        let error_copy = self.install_catch_binding(bindings.error, error_local, arm_ty)?;
+        self.install_catch_binding(bindings.stack_trace, context_local, None)?;
+        self.catch_rethrow_locals.push((error_local, context_local));
+        self.catch_rethrow_locals
+            .extend(error_copy.map(|copy| (copy, context_local)));
+        Ok(mark)
+    }
+
+    /// [`Self::enter_catch_arm`] for an arm of a switch: a catch's arm enters
+    /// its clause's bindings; a match's has none. The mark is the current one
+    /// for a match.
+    fn enter_switch_arm(
+        &mut self,
+        otherwise: SwitchOtherwise,
+        pattern: AstPatId,
+    ) -> Lowered<usize> {
+        match otherwise {
+            SwitchOtherwise::Catch {
+                error_local,
+                context_local,
+                bindings,
+                ..
+            } => self.enter_catch_arm(error_local, context_local, bindings, pattern),
+            SwitchOtherwise::Match { .. } => Ok(self.catch_rethrow_locals.len()),
+        }
+    }
+
+    /// Create one clause binding on entry to a catch arm, holding the value
+    /// the runtime wrote into `source`, at `ty` when the arm narrows it.
+    /// Returns the binding's own local when it has one.
+    fn install_catch_binding(
+        &mut self,
+        pattern: Option<AstPatId>,
+        source: Local,
+        ty: Option<RuntimeTy>,
+    ) -> Lowered<Option<Local>> {
+        let Some(pattern) = pattern else {
+            return Ok(None);
+        };
+        let Some(name) = self.body.patterns[pattern]
+            .binding_name(&self.body.patterns)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let site = DefinitionSite::CatchBinding(pattern);
+        let ty = ty.filter(|ty| *ty != self.builder.local_ty(source));
+        if !self.pattern_binding_is_captured(pattern, site, &name) && ty.is_none() {
+            self.bind_existing_local(pattern, site, &name, source)?;
+            return Ok(None);
+        }
+        let ty = ty.unwrap_or_else(|| self.builder.local_ty(source));
+        let local = self.declare_binding(pattern, site, &name, ty)?;
+        let value = self.value_place(local);
+        self.builder
+            .assign(value, Rvalue::Use(Operand::Copy(Place::Local(source))));
+        Ok(Some(local))
+    }
+
     /// Enter a catch arm that may not receive panics: when `skips_panics`, a
     /// caught panic branches to `panic_target` and the current block becomes
     /// the arm's (non-panic) entry. A wildcard arm of a clause that does not

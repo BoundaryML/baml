@@ -24,6 +24,25 @@ pub type TyTemplate = baml_type::TyTemplate<DeclName>;
 pub type TyTemplateInterface = baml_type::TyTemplateInterface<DeclName>;
 use subenum::subenum;
 
+/// The union of `members` as one type: nested unions spliced in, repeats
+/// and `never` dropped, a single member standing for itself, and no members
+/// `never`. The checker spells every union it decides this way, so a type
+/// MIR builds from parts compares equal to the one the checker would give.
+pub(crate) fn union_of(members: impl IntoIterator<Item = RuntimeTy>) -> RuntimeTy {
+    match RuntimeTy::union(members).flatten_union() {
+        RuntimeTy::Union(members) => baml_type::flat_union(
+            members
+                .into_vec()
+                .into_iter()
+                .filter(|member| !matches!(member, RuntimeTy::Never)),
+            Err,
+            RuntimeTy::Never,
+            RuntimeTy::Union,
+        ),
+        ty => ty,
+    }
+}
+
 // ============================================================================
 // Optimization Level
 // ============================================================================
