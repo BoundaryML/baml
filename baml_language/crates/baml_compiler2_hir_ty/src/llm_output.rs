@@ -160,6 +160,18 @@ impl JsonDefs<DeclName> for CompilerDefs<'_> {
             _ => Err(()),
         }
     }
+
+    /// A `baml.media` class is read as media, not by its fields.
+    fn shape(&self, ty: &RuntimeTy<DeclName>) -> Result<Option<RuntimeTy<DeclName>>, ()> {
+        Ok(match ty {
+            RuntimeTy::Class(head, _) => baml_type::compiler_aliases::media_class(
+                baml_compiler2_hir::package::lang_roots(self.db),
+                head,
+            )
+            .map(RuntimeTy::Media),
+            _ => None,
+        })
+    }
 }
 
 struct Walk<'a, 'db> {
@@ -249,7 +261,7 @@ impl Walk<'_, '_> {
                 }
             }
             RuntimeTy::Class(head, args) => {
-                if !seen.insert(ty.clone()) {
+                if !seen.insert(ty.clone()) || matches!(self.defs.shape(ty), Ok(Some(_))) {
                     return;
                 }
                 let Ok(class) = self.defs.class(head, args) else {

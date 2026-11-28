@@ -353,10 +353,6 @@ impl<N: Clone + PartialEq> Ty<N> {
             PrimitiveType::Bool => Ty::Bool,
             PrimitiveType::Null => Ty::Null,
             PrimitiveType::Uint8Array => Ty::Uint8Array,
-            PrimitiveType::Image => Ty::Media(MediaKind::Image),
-            PrimitiveType::Audio => Ty::Media(MediaKind::Audio),
-            PrimitiveType::Video => Ty::Media(MediaKind::Video),
-            PrimitiveType::Pdf => Ty::Media(MediaKind::Pdf),
         }
     }
 
@@ -1245,10 +1241,6 @@ mod tests {
             PrimitiveType::Bool,
             PrimitiveType::Null,
             PrimitiveType::Uint8Array,
-            PrimitiveType::Image,
-            PrimitiveType::Audio,
-            PrimitiveType::Video,
-            PrimitiveType::Pdf,
         ] {
             assert_eq!(
                 Ty::<TypeName>::from_primitive(primitive).to_string(),

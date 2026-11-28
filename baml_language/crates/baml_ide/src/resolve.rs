@@ -684,11 +684,13 @@ pub fn type_qualifier_at<'db>(
     // A lowercase alias is the SOURCE spelling of a companion class; the
     // language's own table says which (`PrimitiveType::builtin_class_path`).
     if let [only] = segments
-        && let Some(baml_type::BuiltinTypeName::Primitive(primitive)) =
-            baml_type::BuiltinTypeName::from_alias(only.as_str())
+        && let Some(
+            builtin @ (baml_type::BuiltinTypeName::Primitive(_)
+            | baml_type::BuiltinTypeName::Media(_)),
+        ) = baml_type::BuiltinTypeName::from_alias(only.as_str())
     {
-        let path: Vec<Name> = primitive
-            .builtin_class_path()
+        let path: Vec<Name> = builtin
+            .builtin_definition_path()?
             .iter()
             .map(Name::new)
             .collect();

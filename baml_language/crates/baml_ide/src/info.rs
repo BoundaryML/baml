@@ -833,7 +833,7 @@ fn literal_type_info(token: &TokenRef, index: &TreeIndex) -> Option<TypeInfo> {
 fn builtin_type_info(db: &dyn baml_compiler2_hir::Db, token: &TokenRef) -> Option<TypeInfo> {
     let builtin = BuiltinTypeName::from_alias(token.text())?;
     let detail = match builtin {
-        BuiltinTypeName::Primitive(_) => {
+        BuiltinTypeName::Primitive(_) | BuiltinTypeName::Media(_) => {
             let crate::listing::ResolvedTarget::Item(Definition::Class(class_loc)) =
                 crate::listing::resolve_builtin_type_target(db, builtin.alias())?
             else {

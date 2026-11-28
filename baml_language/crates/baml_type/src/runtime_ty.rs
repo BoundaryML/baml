@@ -311,6 +311,9 @@ impl<N: Clone + crate::HeadDisplay> std::fmt::Display for RuntimeTy<N> {
 pub struct ResolvedAliases<N: Head = DeclName> {
     pub aliases: HashMap<N, Ty<N>>,
     pub recursive: HashSet<N>,
+    /// The `baml.media` classes by head. The runtime knows a media value's
+    /// type as `RuntimeTy::Media`, so a class here crosses as its kind.
+    pub media: HashMap<N, crate::MediaKind>,
 }
 
 impl<N: Head> Default for ResolvedAliases<N> {
@@ -318,7 +321,25 @@ impl<N: Head> Default for ResolvedAliases<N> {
         Self {
             aliases: HashMap::new(),
             recursive: HashSet::new(),
+            media: HashMap::new(),
         }
+    }
+}
+
+impl ResolvedAliases<DeclName> {
+    /// This environment with the `baml.media` classes of `lang` crossing as
+    /// media types.
+    pub fn with_media_classes(mut self, lang: baml_base::LangRoots) -> Self {
+        self.media = crate::compiler_aliases::ALL
+            .iter()
+            .filter_map(|alias| match alias.target {
+                crate::compiler_aliases::AliasTarget::Media(kind) => {
+                    Some((alias.definition?.decl_name(lang)?, kind))
+                }
+                _ => None,
+            })
+            .collect();
+        self
     }
 }
 
@@ -335,7 +356,11 @@ impl<N: Head> ResolvedAliases<N> {
                 recursive.insert(name.clone());
             }
         }
-        ResolvedAliases { aliases, recursive }
+        ResolvedAliases {
+            aliases,
+            recursive,
+            media: HashMap::new(),
+        }
     }
 
     /// Lower a [`Ty`] into a [`RuntimeTy`] using this alias environment.
@@ -381,6 +406,7 @@ pub fn lower_to_runtime<N: Head>(
         Ty::Media(kind) => RuntimeTy::Media(*kind),
 
         // Named types
+        Ty::Class(qtn, _) if let Some(kind) = resolved.media.get(qtn) => RuntimeTy::Media(*kind),
         Ty::Class(qtn, type_args) => RuntimeTy::Class(qtn.clone(), lower_vec(type_args, resolved)?),
         Ty::Interface(qtn, type_args, associated_bindings) => {
             let resolved_args = lower_vec(type_args, resolved)?;
