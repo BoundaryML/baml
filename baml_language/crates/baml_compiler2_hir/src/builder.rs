@@ -1969,7 +1969,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             | ast::TypeExprKind::Null
             | ast::TypeExprKind::Never
             | ast::TypeExprKind::Uint8Array
-            | ast::TypeExprKind::Media { .. }
             | ast::TypeExprKind::Literal { .. }
             | ast::TypeExprKind::Unknown
             | ast::TypeExprKind::Type
@@ -2077,7 +2076,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             ast::TypeExprKind::Null => "null".to_string(),
             ast::TypeExprKind::Never => "never".to_string(),
             ast::TypeExprKind::Uint8Array => "uint8array".to_string(),
-            ast::TypeExprKind::Media { kind, .. } => kind.to_string(),
             ast::TypeExprKind::Optional { inner, .. } => {
                 format!("{}?", Self::render_type_expr(inner))
             }

@@ -171,7 +171,6 @@ fn is_abstract_head(head: &InferTy) -> bool {
         | InferTy::Bool
         | InferTy::Null
         | InferTy::Uint8Array
-        | InferTy::Media(..)
         | InferTy::Class(..)
         | InferTy::Enum(..)
         | InferTy::List(..)

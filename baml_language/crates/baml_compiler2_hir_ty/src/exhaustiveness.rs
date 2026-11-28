@@ -388,9 +388,6 @@ fn write_ty_identity<N: baml_type::Head + CtorHead>(out: &mut String, ty: &Ty<N>
         Ty::Bool => out.push_str("P:Bool"),
         Ty::Null => out.push_str("P:Null"),
         Ty::Uint8Array => out.push_str("P:Uint8Array"),
-        Ty::Media(kind) => {
-            let _ = write!(out, "P:{kind:?}");
-        }
         Ty::Tuple(elements) => {
             out.push_str("T:(");
             for (i, e) in elements.iter().enumerate() {
@@ -849,7 +846,6 @@ fn write_member_ty_witness(f: &mut String, vp: &Viewpoint<'_>, ty: &Ty) -> fmt::
         Ty::Bool => write!(f, "{}", PrimitiveType::Bool),
         Ty::Null => write!(f, "{}", PrimitiveType::Null),
         Ty::Uint8Array => write!(f, "{}", PrimitiveType::Uint8Array),
-        Ty::Media(kind) => write!(f, "{kind}"),
         // Interfaces are open-world, so a union-member witness names the
         // uncovered interface (`Animal`, `Slot<int>`) rather than collapsing to
         // a bare `_`. Rendered user-facing (no `user.` package prefix).

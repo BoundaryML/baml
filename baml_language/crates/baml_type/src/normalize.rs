@@ -35,8 +35,8 @@ use std::{cell::RefCell, collections::HashSet};
 use rustc_hash::FxHashMap;
 
 use crate::{
-    DeclName, FunctionParamMode, FunctionParamTy, Head, Interface, Literal, MediaKind, Name,
-    ParamTy, Ty, TypeName,
+    DeclName, FunctionParamMode, FunctionParamTy, Head, Interface, Literal, Name, ParamTy, Ty,
+    TypeName,
 };
 
 /// The declarations the algebra special-cases by identity. Each is a
@@ -778,7 +778,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Bool
             | NormalTy::Null
             | NormalTy::Uint8Array
-            | NormalTy::Media(_)
             | NormalTy::RustType
             | NormalTy::Type
             | NormalTy::Resource
@@ -813,7 +812,6 @@ enum Category {
     Bool,
     Null,
     Uint8Array,
-    Media(MediaKind),
     RustType,
     Type,
     Resource,
@@ -840,7 +838,6 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Bool | NormalTy::Literal(Literal::Bool(_)) => Category::Bool,
             NormalTy::Null => Category::Null,
             NormalTy::Uint8Array => Category::Uint8Array,
-            NormalTy::Media(kind) => Category::Media(*kind),
             NormalTy::RustType => Category::RustType,
             NormalTy::Type => Category::Type,
             NormalTy::Resource => Category::Resource,
@@ -895,7 +892,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Bool
             | NormalTy::Null
             | NormalTy::Uint8Array
-            | NormalTy::Media(_)
             | NormalTy::RustType
             | NormalTy::Type
             | NormalTy::Resource
@@ -1065,7 +1061,6 @@ macro_rules! family_head_category {
             $($member)::+::Literal(lit, _) => Category::of_literal(lit),
             $($member)::+::Null => Category::Null,
             $($member)::+::Uint8Array => Category::Uint8Array,
-            $($member)::+::Media(kind) => Category::Media(*kind),
             $($member)::+::RustType => Category::RustType,
             $($member)::+::Type => Category::Type,
             $($member)::+::Resource => Category::Resource,
@@ -1182,7 +1177,6 @@ enum NormalTy<H: Head = DeclName, P: MuPhase<H> = Canonical> {
     Bool,
     Null,
     Uint8Array,
-    Media(MediaKind),
     // Nominal opaque leaves — each compatible only with itself.
     RustType,
     Type,
@@ -1327,7 +1321,6 @@ impl<H: Head> NormalTy<H, Named> {
             Ty::Bool => NormalTy::Bool,
             Ty::Null => NormalTy::Null,
             Ty::Uint8Array => NormalTy::Uint8Array,
-            Ty::Media(kind) => NormalTy::Media(*kind),
             Ty::RustType => NormalTy::RustType,
             Ty::Type => NormalTy::Type,
             Ty::Resource => NormalTy::Resource,
@@ -1494,7 +1487,6 @@ impl<H: Head> NormalTy<H, Named> {
             | NormalTy::Bool
             | NormalTy::Null
             | NormalTy::Uint8Array
-            | NormalTy::Media(_)
             | NormalTy::RustType
             | NormalTy::Type
             | NormalTy::Resource
@@ -1527,7 +1519,6 @@ impl<H: Head> NormalTy<H, Named> {
             NormalTy::Bool => Ty::Bool,
             NormalTy::Null => Ty::Null,
             NormalTy::Uint8Array => Ty::Uint8Array,
-            NormalTy::Media(kind) => Ty::Media(*kind),
             NormalTy::RustType => Ty::RustType,
             NormalTy::Type => Ty::Type,
             NormalTy::Resource => Ty::Resource,
@@ -1727,7 +1718,6 @@ impl<H: Head> NormalTy<H, Named> {
             NormalTy::Bool => NormalTy::Bool,
             NormalTy::Null => NormalTy::Null,
             NormalTy::Uint8Array => NormalTy::Uint8Array,
-            NormalTy::Media(kind) => NormalTy::Media(kind),
             NormalTy::RustType => NormalTy::RustType,
             NormalTy::Type => NormalTy::Type,
             NormalTy::Resource => NormalTy::Resource,
@@ -1865,7 +1855,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Bool
             | NormalTy::Null
             | NormalTy::Uint8Array
-            | NormalTy::Media(_)
             | NormalTy::RustType
             | NormalTy::Type
             | NormalTy::Resource
@@ -2259,7 +2248,6 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Bool => Ty::Bool,
             NormalTy::Null => Ty::Null,
             NormalTy::Uint8Array => Ty::Uint8Array,
-            NormalTy::Media(kind) => Ty::Media(kind),
             NormalTy::RustType => Ty::RustType,
             NormalTy::Type => Ty::Type,
             NormalTy::Resource => Ty::Resource,
@@ -2545,7 +2533,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Bool
             | NormalTy::Null
             | NormalTy::Uint8Array
-            | NormalTy::Media(_)
             | NormalTy::RustType
             | NormalTy::Type
             | NormalTy::Resource
@@ -2708,7 +2695,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Bool
             | NormalTy::Null
             | NormalTy::Uint8Array
-            | NormalTy::Media(_)
             | NormalTy::RustType
             | NormalTy::Type
             | NormalTy::Resource
@@ -2806,7 +2792,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Bool
             | NormalTy::Null
             | NormalTy::Uint8Array
-            | NormalTy::Media(_)
             | NormalTy::RustType
             | NormalTy::Type
             | NormalTy::Resource
@@ -3038,7 +3023,6 @@ impl NormalTy {
             NormalTy::Bool => K::Bool,
             NormalTy::Null => K::Null,
             NormalTy::Uint8Array => K::Uint8Array,
-            NormalTy::Media(kind) => K::Media(kind),
             NormalTy::RustType => K::RustType,
             NormalTy::Type => K::Type,
             NormalTy::Resource => K::Resource,
@@ -3163,7 +3147,6 @@ impl NormalTy<DeclName, Named> {
             K::Bool => NormalTy::Bool,
             K::Null => NormalTy::Null,
             K::Uint8Array => NormalTy::Uint8Array,
-            K::Media(kind) => NormalTy::Media(*kind),
             K::RustType => NormalTy::RustType,
             K::Type => NormalTy::Type,
             K::Resource => NormalTy::Resource,

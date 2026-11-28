@@ -7803,7 +7803,6 @@ impl BexVm {
             | Concrete::Bool
             | Concrete::Null
             | Concrete::Uint8Array
-            | Concrete::Media(_)
             | Concrete::Enum(_)
             | Concrete::Tuple(_)
             | Concrete::Function { .. }

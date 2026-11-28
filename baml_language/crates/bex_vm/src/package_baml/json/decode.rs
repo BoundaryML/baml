@@ -1636,19 +1636,6 @@ impl<'p> Structural<'p> {
             RealizedTy::Interface(head, type_args, _) => self.class(vm, &node, *head, type_args),
             RealizedTy::Enum(head) => self.enumeration(vm, &node, *head),
             RealizedTy::EnumVariant(head, name) => self.enum_variant(vm, &node, *head, name),
-            RealizedTy::Media(kind) => {
-                let Some(wrapper) = kind.wrapper_class() else {
-                    return Err(self.fail(vm, || {
-                        "cannot deserialize generic media - type must be concrete \
-                         (image|audio|video|pdf)"
-                            .into()
-                    }));
-                };
-                match vm.lang_head(wrapper) {
-                    Some(head) => self.media(vm, &node, *kind, head),
-                    None => Err(self.fail(vm, || format!("media class `{wrapper}` not found"))),
-                }
-            }
             RealizedTy::Uint8Array => Err(self.fail(vm, || {
                 "uint8array requires explicit encoding (use from_base64() or from_hex())".into()
             })),

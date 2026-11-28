@@ -224,7 +224,6 @@ impl Restricted {
                 | Ty::Bool
                 | Ty::Null
                 | Ty::Uint8Array
-                | Ty::Media(_)
                 | Ty::Class(..)
                 | Ty::Enum(_)
                 | Ty::EnumVariant(..)
@@ -297,7 +296,6 @@ fn mentions_literal(vm: &BexVm, ty: &Ty, seen: &mut Vec<HeapPtr>) -> bool {
         | Ty::Bool
         | Ty::Null
         | Ty::Uint8Array
-        | Ty::Media(_)
         | Ty::Class(..)
         | Ty::Interface(..)
         | Ty::Enum(_)

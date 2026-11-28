@@ -922,7 +922,6 @@ fn ty_could_be_int(ty: &RuntimeTy) -> bool {
         | RuntimeTy::String
         | RuntimeTy::Bool
         | RuntimeTy::Null
-        | RuntimeTy::Media(..)
         | RuntimeTy::Class(..)
         | RuntimeTy::Enum(..)
         | RuntimeTy::EnumVariant(..)

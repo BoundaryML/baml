@@ -1507,8 +1507,6 @@ fn kind_corpus() -> (Ctx, Vec<Ty>) {
         Ty::bool(),
         Ty::null(),
         Ty::Uint8Array,
-        Ty::Media(MediaKind::Image),
-        Ty::Media(MediaKind::Generic),
         Ty::RustType,
         Ty::Type,
         Ty::Resource,

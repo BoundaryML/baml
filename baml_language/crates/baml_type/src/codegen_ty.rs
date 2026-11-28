@@ -123,9 +123,48 @@ fn push_canonical_member(canonical: &mut Vec<CodegenTy>, member: CodegenTy) {
     }
 }
 
+/// `ty` with each media leaf as a class named by its kind (`image`), which is
+/// how a codegen type reads in the compiler's members, none of which carry
+/// media.
+fn without_media(ty: &CodegenTy) -> CodegenTy {
+    match ty {
+        CodegenTy::Media(kind) => CodegenTy::Class(
+            crate::TypeName::local(crate::Name::new(kind.to_string())),
+            Box::new([]),
+        ),
+        _ => ty.map_children(&mut without_media),
+    }
+}
+
+/// `ty` read as another member. Every member writes the master's
+/// discriminants and payloads, so a codegen type with no media leaf reads
+/// back as the same type of any wider member.
+fn reinterpret<T: borsh::BorshDeserialize>(ty: &CodegenTy) -> T {
+    let bytes = borsh::to_vec(&without_media(ty)).expect("a type serializes");
+    T::try_from_slice(&bytes).expect("a codegen type without media is a type of every wider member")
+}
+
+impl From<&CodegenTy> for Ty<crate::TypeName> {
+    fn from(ty: &CodegenTy) -> Self {
+        reinterpret(ty)
+    }
+}
+
+impl From<CodegenTy> for Ty<crate::TypeName> {
+    fn from(ty: CodegenTy) -> Self {
+        reinterpret(&ty)
+    }
+}
+
+impl From<&CodegenTy> for crate::RuntimeTy<crate::TypeName> {
+    fn from(ty: &CodegenTy) -> Self {
+        reinterpret(ty)
+    }
+}
+
 impl fmt::Display for CodegenTy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Ty::from(self).fmt(f)
+        Ty::<crate::TypeName>::from(self).fmt(f)
     }
 }
 

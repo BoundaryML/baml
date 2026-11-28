@@ -1,4 +1,4 @@
-use baml_type::{DeclarationName, RealizedTy, TypeName, typetag::TypeTag};
+use baml_type::{DeclarationName, RecordedTy, TypeName, typetag::TypeTag};
 
 use super::*;
 use crate::{
@@ -30,7 +30,7 @@ fn object(b: &mut Builder, object: O) -> V {
 }
 
 fn list_of(b: &mut Builder, items: &[V]) -> O {
-    let element_type = b.leaves().ty(RealizedTy::Unknown);
+    let element_type = b.leaves().ty(RecordedTy::Unknown);
     b.list(element_type, items.iter(), |_, item| *item)
 }
 
@@ -40,8 +40,8 @@ fn list(b: &mut Builder, items: &[V]) -> V {
 }
 
 fn map(b: &mut Builder, entries: &[(&str, V)]) -> V {
-    let key_type = b.leaves().ty(RealizedTy::String);
-    let value_type = b.leaves().ty(RealizedTy::Unknown);
+    let key_type = b.leaves().ty(RecordedTy::String);
+    let value_type = b.leaves().ty(RecordedTy::Unknown);
     let map = b.map(
         key_type,
         value_type,
@@ -52,7 +52,7 @@ fn map(b: &mut Builder, entries: &[(&str, V)]) -> V {
 }
 
 fn value_map(b: &mut Builder, entries: &[(V, V)]) -> V {
-    let ty = b.leaves().ty(RealizedTy::Unknown);
+    let ty = b.leaves().ty(RecordedTy::Unknown);
     let map = b.map(ty, ty, entries.iter().copied(), |_, entry| entry);
     object(b, map)
 }
@@ -63,7 +63,7 @@ fn map_keys_are_graph_edges_for_cycles_aliases_and_external_blobs() {
         let snapshot = capture(&mut shaper, |b| {
             let slot = b.leaves().reserve().unwrap();
             let cycle = V::Object(slot.id());
-            let ty = b.leaves().ty(RealizedTy::Unknown);
+            let ty = b.leaves().ty(RecordedTy::Unknown);
             let map = b.map(ty, ty, [(cycle, cycle)].into_iter(), |_, entry| entry);
             b.fill(slot, map);
             let key = list(b, &[V::Int(42)]);
@@ -132,7 +132,7 @@ fn map_keys_count_toward_capture_and_decode_value_limits() {
         ..Limits::default()
     });
     let mut b = pool.try_acquire().unwrap();
-    let ty = b.leaves().ty(RealizedTy::Unknown);
+    let ty = b.leaves().ty(RecordedTy::Unknown);
     let map = b.map(
         ty,
         ty,

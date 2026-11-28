@@ -422,7 +422,6 @@ mod schema {
                 return seen.insert(DefId::Shaped(ty.clone())) && walk(shape, ctx, analysis, seen);
             }
             match ty {
-                SapTy::Media(_) => true,
                 SapTy::Class(head, _) if class_media(ctx, head).is_some() => true,
                 SapTy::Union(members) => members
                     .iter()
@@ -663,7 +662,6 @@ mod schema {
                         ),
                     }))
                 }
-                SapTy::Media(kind) => Ok(media_schema(*kind)),
                 _ => unreachable!("`{ty}` has no JSON form, so it is never emitted"),
             }
         }

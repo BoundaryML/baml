@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use baml_type::RealizedTy;
+use baml_type::RecordedTy;
 use btel_snapshot::{
     BlobError, BlobScratch, Builder, DecodeLimits, Limits, ShapePolicy, Shaper, Snapshot,
     SnapshotObject as O, SnapshotPool, SnapshotValue as V, decode_blob,
@@ -65,7 +65,7 @@ fn object(b: &mut Builder, object: O) -> V {
 }
 
 fn list_of(b: &mut Builder, items: &[V]) -> O {
-    let element_type = b.leaves().ty(RealizedTy::Unknown);
+    let element_type = b.leaves().ty(RecordedTy::Unknown);
     b.list(element_type, items.iter(), |_, item| *item)
 }
 
@@ -75,8 +75,8 @@ fn list(b: &mut Builder, items: &[V]) -> V {
 }
 
 fn map(b: &mut Builder, entries: &[(&str, V)]) -> V {
-    let key_type = b.leaves().ty(RealizedTy::String);
-    let value_type = b.leaves().ty(RealizedTy::Unknown);
+    let key_type = b.leaves().ty(RecordedTy::String);
+    let value_type = b.leaves().ty(RecordedTy::Unknown);
     let map = b.map(
         key_type,
         value_type,

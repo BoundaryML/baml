@@ -14,7 +14,7 @@
 //! recorded definition's field types use the same vocabulary, with
 //! `{"type": "typeParam", "index": N}` for generic parameter `N`.
 
-use baml_type::{Literal, TyTemplate};
+use baml_type::{Literal, RecordedTemplate};
 use btel_snapshot::{
     CasId, DecodedDefinition, DefinitionHead, DefinitionRef, OwnedType, TypeIdentity,
     definition::DefinitionType,
@@ -88,7 +88,7 @@ pub(super) fn json(ty: &OwnedType) -> Json {
 
 /// A captured type rendered into a cell.
 pub(super) fn json_in(ty: &OwnedType, cx: &mut impl Definitions) -> Json {
-    let ty = TyTemplate::from(ty.map_heads(&mut |head| match head {
+    let ty = RecordedTemplate::from(ty.map_heads(&mut |head| match head {
         TypeIdentity::Resolved(head) => Head {
             name: Some(head.name().to_string()),
             definition: None,
@@ -135,7 +135,7 @@ pub(super) fn field_json(
     template(&ty, cx)
 }
 
-fn template(ty: &TyTemplate<Head>, cx: &mut impl Definitions) -> Json {
+fn template(ty: &RecordedTemplate<Head>, cx: &mut impl Definitions) -> Json {
     if !cx.enter() {
         return cx.cut();
     }
@@ -145,25 +145,27 @@ fn template(ty: &TyTemplate<Head>, cx: &mut impl Definitions) -> Json {
 }
 
 /// One level of a type, its parts one level deeper.
-fn level(ty: &TyTemplate<Head>, cx: &mut impl Definitions) -> Json {
+fn level(ty: &RecordedTemplate<Head>, cx: &mut impl Definitions) -> Json {
     match ty {
-        TyTemplate::Int => leaf("int"),
-        TyTemplate::Bigint => leaf("bigint"),
-        TyTemplate::Float => leaf("float"),
-        TyTemplate::String => leaf("string"),
-        TyTemplate::Bool => leaf("bool"),
-        TyTemplate::Null => leaf("null"),
-        TyTemplate::Uint8Array => leaf("uint8Array"),
-        TyTemplate::Media(kind) => node("media", [("kind", Json::from(kind.tag_str()))]),
-        TyTemplate::Literal(literal, _) => node("literal", [("value", literal_value(literal))]),
-        TyTemplate::Class(head, args) => {
+        RecordedTemplate::Int => leaf("int"),
+        RecordedTemplate::Bigint => leaf("bigint"),
+        RecordedTemplate::Float => leaf("float"),
+        RecordedTemplate::String => leaf("string"),
+        RecordedTemplate::Bool => leaf("bool"),
+        RecordedTemplate::Null => leaf("null"),
+        RecordedTemplate::Uint8Array => leaf("uint8Array"),
+        RecordedTemplate::Media(kind) => node("media", [("kind", Json::from(kind.tag_str()))]),
+        RecordedTemplate::Literal(literal, _) => {
+            node("literal", [("value", literal_value(literal))])
+        }
+        RecordedTemplate::Class(head, args) => {
             let mut class = named("class", head, cx);
             if !args.is_empty() {
                 class.insert("args".into(), list(args, cx));
             }
             defined(class, head, cx)
         }
-        TyTemplate::Interface(head, args, associated) => {
+        RecordedTemplate::Interface(head, args, associated) => {
             let mut interface = named("interface", head, cx);
             if !args.is_empty() {
                 interface.insert("args".into(), list(args, cx));
@@ -177,21 +179,21 @@ fn level(ty: &TyTemplate<Head>, cx: &mut impl Definitions) -> Json {
             }
             Json::Object(interface)
         }
-        TyTemplate::Enum(head) => defined(named("enum", head, cx), head, cx),
-        TyTemplate::EnumVariant(head, variant) => {
+        RecordedTemplate::Enum(head) => defined(named("enum", head, cx), head, cx),
+        RecordedTemplate::EnumVariant(head, variant) => {
             let mut variant_ty = named("enumVariant", head, cx);
             variant_ty.insert("value".into(), Json::from(variant.as_str()));
             defined(variant_ty, head, cx)
         }
-        TyTemplate::TypeAlias(head) => Json::Object(named("alias", head, cx)),
-        TyTemplate::List(item) => node("list", [("item", template(item, cx))]),
-        TyTemplate::Tuple(elements) => node("tuple", [("elements", list(elements, cx))]),
-        TyTemplate::Map { key, value } => node(
+        RecordedTemplate::TypeAlias(head) => Json::Object(named("alias", head, cx)),
+        RecordedTemplate::List(item) => node("list", [("item", template(item, cx))]),
+        RecordedTemplate::Tuple(elements) => node("tuple", [("elements", list(elements, cx))]),
+        RecordedTemplate::Map { key, value } => node(
             "map",
             [("key", template(key, cx)), ("value", template(value, cx))],
         ),
-        TyTemplate::Union(members) => {
-            let is_null = |ty: &TyTemplate<Head>| matches!(ty, TyTemplate::Null);
+        RecordedTemplate::Union(members) => {
+            let is_null = |ty: &RecordedTemplate<Head>| matches!(ty, RecordedTemplate::Null);
             if !members.iter().any(is_null) {
                 return node("union", [("variants", list(members, cx))]);
             }
@@ -200,7 +202,7 @@ fn level(ty: &TyTemplate<Head>, cx: &mut impl Definitions) -> Json {
                 [] => leaf("null"),
                 // `(A | null) | null`: the inner union is the optional
                 // already. Field types are not flattened as captured ones are.
-                [inner @ TyTemplate::Union(nested)] if nested.iter().any(is_null) => {
+                [inner @ RecordedTemplate::Union(nested)] if nested.iter().any(is_null) => {
                     template(inner, cx)
                 }
                 [inner] => node("optional", [("inner", template(inner, cx))]),
@@ -211,7 +213,7 @@ fn level(ty: &TyTemplate<Head>, cx: &mut impl Definitions) -> Json {
                 }
             }
         }
-        TyTemplate::Function {
+        RecordedTemplate::Function {
             params,
             ret,
             throws,
@@ -243,21 +245,21 @@ fn level(ty: &TyTemplate<Head>, cx: &mut impl Definitions) -> Json {
                 ],
             )
         }
-        TyTemplate::Future(value, error) => node(
+        RecordedTemplate::Future(value, error) => node(
             "future",
             [
                 ("value", template(value, cx)),
                 ("error", template(error, cx)),
             ],
         ),
-        TyTemplate::RustType => leaf("rustType"),
-        TyTemplate::Type => leaf("type"),
-        TyTemplate::Resource => leaf("resource"),
-        TyTemplate::PromptAst => leaf("promptAst"),
-        TyTemplate::Unknown => leaf("unknown"),
-        TyTemplate::Never => leaf("never"),
-        TyTemplate::TypeArgRef(index) => node("typeParam", [("index", Json::from(*index))]),
-        TyTemplate::AssociatedTypeProjection {
+        RecordedTemplate::RustType => leaf("rustType"),
+        RecordedTemplate::Type => leaf("type"),
+        RecordedTemplate::Resource => leaf("resource"),
+        RecordedTemplate::PromptAst => leaf("promptAst"),
+        RecordedTemplate::Unknown => leaf("unknown"),
+        RecordedTemplate::Never => leaf("never"),
+        RecordedTemplate::TypeArgRef(index) => node("typeParam", [("index", Json::from(*index))]),
+        RecordedTemplate::AssociatedTypeProjection {
             base,
             interface,
             member,
@@ -315,7 +317,7 @@ fn named(name: &str, head: &Head, cx: &mut impl Definitions) -> Map<String, Json
     map
 }
 
-fn list(types: &[TyTemplate<Head>], cx: &mut impl Definitions) -> Json {
+fn list(types: &[RecordedTemplate<Head>], cx: &mut impl Definitions) -> Json {
     Json::Array(types.iter().map(|ty| template(ty, cx)).collect())
 }
 

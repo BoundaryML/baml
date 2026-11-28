@@ -589,7 +589,6 @@ impl ReachWalk<'_> {
             | RealizedTy::String
             | RealizedTy::Uint8Array
             | RealizedTy::Literal(..)
-            | RealizedTy::Media(_)
             | RealizedTy::Function { .. }
             | RealizedTy::Future(..)
             | RealizedTy::RustType
@@ -1722,8 +1721,7 @@ pub(super) fn empty_value(
             within.pop();
             return Ok(value);
         }
-        RealizedTy::Media(_)
-        | RealizedTy::Function { .. }
+        RealizedTy::Function { .. }
         | RealizedTy::Future(..)
         | RealizedTy::Interface(..)
         | RealizedTy::RustType

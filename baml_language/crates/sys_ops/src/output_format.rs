@@ -223,7 +223,6 @@ impl OutputFormatContent {
     /// The media kind of `ty`: a media class the target reaches, or media.
     fn media_kind(&self, ty: &SapTy) -> Option<baml_base::MediaKind> {
         match ty {
-            SapTy::Media(kind) => Some(*kind),
             SapTy::Class(head, _) => self.media.get(head).copied(),
             _ => None,
         }
@@ -985,7 +984,6 @@ impl OutputFormatContent {
             SapTy::Uint8Array => {
                 Err(RenderError::UnsupportedType("uint8array".to_string()))
             }
-            SapTy::Media(kind) => Ok(Some(kind.to_string())),
 
             SapTy::Literal(lit, _) => Ok(Some(render_literal(lit))),
 
@@ -2131,14 +2129,23 @@ mod tests {
 
     #[test]
     fn test_render_media_output_instructions() {
-        let image = RuntimeTy::Media(baml_base::MediaKind::Image);
+        let head = key(&TypeName::local(baml_type::Name::new("Image")));
+        let image = RuntimeTy::Class(head.clone(), Box::new([]));
+        // The target reaches `image`, a class that implements `baml.media.Media`.
+        let content = |target: RuntimeTy| {
+            let mut content = OutputFormatContent::new(target);
+            content
+                .media
+                .insert(head.clone(), baml_base::MediaKind::Image);
+            content
+        };
 
-        let rendered = OutputFormatContent::new(image.clone())
+        let rendered = content(image.clone())
             .render(&RenderOptions::default())
             .unwrap();
         assert_eq!(rendered, Some("Return an image output.".to_string()));
 
-        let rendered = OutputFormatContent::new(RuntimeTy::List(Box::new(image.clone())))
+        let rendered = content(RuntimeTy::List(Box::new(image.clone())))
             .render(&RenderOptions::default())
             .unwrap();
         assert_eq!(
@@ -2148,7 +2155,7 @@ mod tests {
 
         let text_or_image = RuntimeTy::Union(Box::new([RuntimeTy::String, image.clone()]));
 
-        let rendered = OutputFormatContent::new(text_or_image.clone())
+        let rendered = content(text_or_image.clone())
             .render(&RenderOptions::default())
             .unwrap();
         assert_eq!(
@@ -2156,7 +2163,7 @@ mod tests {
             Some("Return either text or an image output.".to_string())
         );
 
-        let rendered = OutputFormatContent::new(RuntimeTy::List(Box::new(text_or_image)))
+        let rendered = content(RuntimeTy::List(Box::new(text_or_image)))
             .render(&RenderOptions::default())
             .unwrap();
         assert_eq!(
@@ -2164,7 +2171,7 @@ mod tests {
             Some("Return an ordered sequence of text and image outputs.".to_string())
         );
 
-        let rendered = OutputFormatContent::new(RuntimeTy::optional(image.clone()))
+        let rendered = content(RuntimeTy::optional(image.clone()))
             .render(&RenderOptions::default())
             .unwrap();
         assert_eq!(
@@ -2172,7 +2179,7 @@ mod tests {
             Some("Return an image output or null.".to_string())
         );
 
-        let rendered = OutputFormatContent::new(RuntimeTy::optional(image.clone()))
+        let rendered = content(RuntimeTy::optional(image.clone()))
             .render(&RenderOptions {
                 render_null_as: RenderSetting::Always("omit".to_string()),
                 ..RenderOptions::default()
@@ -2183,10 +2190,9 @@ mod tests {
             Some("Return an image output or omit.".to_string())
         );
 
-        let rendered =
-            OutputFormatContent::new(RuntimeTy::Union(Box::new([image, RuntimeTy::Null])))
-                .render(&RenderOptions::default())
-                .unwrap();
+        let rendered = content(RuntimeTy::Union(Box::new([image, RuntimeTy::Null])))
+            .render(&RenderOptions::default())
+            .unwrap();
         assert_eq!(
             rendered,
             Some("Return an image output or null.".to_string())

@@ -254,7 +254,6 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::Bool
             | Ty::Null
             | Ty::Uint8Array
-            | Ty::Media(..)
             | Ty::Class(..)
             | Ty::Enum(..)
             | Ty::List(..)
@@ -316,7 +315,6 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::Bool
             | Ty::Null
             | Ty::Uint8Array
-            | Ty::Media(..)
             | Ty::Class(..)
             | Ty::Enum(..)
             | Ty::List(..)
@@ -684,7 +682,6 @@ impl<N: Clone> LoweringTy<N> {
             | LoweringTy::Bool
             | LoweringTy::Null
             | LoweringTy::Uint8Array
-            | LoweringTy::Media(..)
             | LoweringTy::Literal(..)
             | LoweringTy::Enum(..)
             | LoweringTy::EnumVariant(..)
@@ -912,7 +909,6 @@ impl<N: Clone> LoweringTy<N> {
             LoweringTy::Bool => PrimitiveType::Bool.to_string(),
             LoweringTy::Null => PrimitiveType::Null.to_string(),
             LoweringTy::Uint8Array => PrimitiveType::Uint8Array.to_string(),
-            LoweringTy::Media(kind) => kind.to_string(),
             LoweringTy::List(inner) => format!("{}[]", inner.render_as_postfix_base(s)),
             LoweringTy::Map {
                 key: k, value: v, ..
@@ -1096,7 +1092,6 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
             LoweringTy::Bool => write!(f, "bool"),
             LoweringTy::Null => write!(f, "null"),
             LoweringTy::Uint8Array => write!(f, "uint8array"),
-            LoweringTy::Media(kind) => write!(f, "{kind}"),
             LoweringTy::Literal(lit, _) => match lit {
                 Literal::Int(i) => write!(f, "{i}"),
                 Literal::Bigint(n) => write!(f, "{n}n"),

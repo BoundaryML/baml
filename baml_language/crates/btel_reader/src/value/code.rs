@@ -20,7 +20,7 @@ use std::{
     fmt::Write as _,
 };
 
-use baml_type::{DeclarationName, HeadDisplay, TyTemplate};
+use baml_type::{DeclarationName, HeadDisplay, RecordedTemplate};
 use btel_snapshot::{
     CasId, DecodedDefinition, DecodedRoot, DefinitionHead, DefinitionRef, OwnedType, TypeIdentity,
     definition::{Declaration, DefinitionType, Meta},
@@ -72,9 +72,9 @@ pub(super) fn render(span: &Span, start: &Start<'_>) -> Option<String> {
         } => {
             let head = definition.map_or_else(|| Ref::Name(source_name(name)), Ref::Definition);
             if *is_enum {
-                TyTemplate::Enum(head)
+                RecordedTemplate::Enum(head)
             } else {
-                TyTemplate::Class(head, arguments.iter().map(|ty| from_owned(ty)).collect())
+                RecordedTemplate::Class(head, arguments.iter().map(|ty| from_owned(ty)).collect())
             }
         }
     };
@@ -358,7 +358,7 @@ impl Code<'_> {
     /// the member, or lists, optionals and unions of it.
     fn pending(&self, group: CasId, ty: &DefinitionType) -> Option<String> {
         match ty {
-            TyTemplate::Class(DefinitionHead::Member(member), arguments)
+            RecordedTemplate::Class(DefinitionHead::Member(member), arguments)
                 if arguments.is_empty() =>
             {
                 let name = self.names.get(&DefinitionRef {
@@ -367,19 +367,19 @@ impl Code<'_> {
                 })?;
                 Some(format!("{name}_builder.type()"))
             }
-            TyTemplate::List(item) if names_member(item) => {
+            RecordedTemplate::List(item) if names_member(item) => {
                 Some(format!("{}.array()", self.pending(group, item)?))
             }
             // A union's arms are hashed in order, and `union` puts its
             // receiver first and `optional` puts null last: only a union
             // whose first arm names a member keeps its order.
-            TyTemplate::Union(parts) if names_member(ty) => {
+            RecordedTemplate::Union(parts) if names_member(ty) => {
                 let (first, rest) = parts.split_first()?;
                 if !names_member(first) {
                     return None;
                 }
                 let first = self.pending(group, first)?;
-                if let [TyTemplate::Null] = rest {
+                if let [RecordedTemplate::Null] = rest {
                     return Some(format!("{first}.optional()"));
                 }
                 let rest = rest
@@ -400,7 +400,7 @@ impl Code<'_> {
 
     /// `ty` in BAML type syntax, each definition by the name the code gives
     /// it.
-    fn spell(&self, ty: &TyTemplate<Ref>) -> Option<String> {
+    fn spell(&self, ty: &RecordedTemplate<Ref>) -> Option<String> {
         let mut missing = false;
         let spelled = ty.map_heads(&mut |head| match head {
             Ref::Name(name) => Spelled(name.clone()),
@@ -457,15 +457,15 @@ fn names_member(ty: &DefinitionType) -> bool {
     found
 }
 
-fn from_owned(ty: &OwnedType) -> TyTemplate<Ref> {
-    TyTemplate::from(ty.map_heads(&mut |head| match head {
+fn from_owned(ty: &OwnedType) -> RecordedTemplate<Ref> {
+    RecordedTemplate::from(ty.map_heads(&mut |head| match head {
         TypeIdentity::Resolved(head) => Ref::Name(source_name(head.name())),
         TypeIdentity::Unresolved(_) => Ref::Name("unknown".into()),
         TypeIdentity::Defined(definition) => Ref::Definition(*definition),
     }))
 }
 
-fn from_field(ty: &DefinitionType, group: CasId) -> TyTemplate<Ref> {
+fn from_field(ty: &DefinitionType, group: CasId) -> RecordedTemplate<Ref> {
     ty.map_heads(&mut |head| match head {
         DefinitionHead::Member(member) => Ref::Definition(DefinitionRef {
             group,
@@ -590,22 +590,22 @@ mod tests {
             taken: HashSet::new(),
             unnamed: Vec::new(),
         };
-        let node = || TyTemplate::Class(DefinitionHead::Member(0), Box::new([]));
-        let union = |parts: Vec<DefinitionType>| TyTemplate::Union(parts.into_boxed_slice());
+        let node = || RecordedTemplate::Class(DefinitionHead::Member(0), Box::new([]));
+        let union = |parts: Vec<DefinitionType>| RecordedTemplate::Union(parts.into_boxed_slice());
         assert_eq!(
-            code.pending(group, &union(vec![node(), TyTemplate::String])),
+            code.pending(group, &union(vec![node(), RecordedTemplate::String])),
             Some("Node_builder.type().union([reflect.Type.of<string>()])".to_owned())
         );
         assert_eq!(
-            code.pending(group, &union(vec![node(), TyTemplate::Null])),
+            code.pending(group, &union(vec![node(), RecordedTemplate::Null])),
             Some("Node_builder.type().optional()".to_owned())
         );
         assert_eq!(
-            code.pending(group, &union(vec![TyTemplate::String, node()])),
+            code.pending(group, &union(vec![RecordedTemplate::String, node()])),
             None
         );
         assert_eq!(
-            code.pending(group, &union(vec![TyTemplate::Null, node()])),
+            code.pending(group, &union(vec![RecordedTemplate::Null, node()])),
             None
         );
     }

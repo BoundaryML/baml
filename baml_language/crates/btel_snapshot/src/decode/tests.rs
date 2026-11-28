@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use baml_type::{DeclarationName, RealizedTy, TypeName, typetag::TypeTag};
+use baml_type::{DeclarationName, RecordedTy, TypeName, typetag::TypeTag};
 use num_bigint::BigInt;
 
 use super::*;
@@ -10,7 +10,7 @@ use crate::{
 };
 
 fn int_type() -> OwnedType {
-    RealizedTy::Int
+    RecordedTy::Int
 }
 fn customer() -> DeclarationName {
     DeclarationName::Declared(TypeName::from_dotted_path("user.Customer"))
@@ -56,7 +56,7 @@ fn rich_snapshot(pool: &SnapshotPool) -> Snapshot {
     // The list contains itself: a cycle through a container.
     let list_slot = b.leaves().reserve().unwrap();
     let list = list_slot.id();
-    let element_type = b.leaves().ty(RealizedTy::List(Box::new(int_type())));
+    let element_type = b.leaves().ty(RecordedTy::List(Box::new(int_type())));
     let items = [
         V::Int(-7),
         V::Float(f64::from_bits(0x7ff8_0000_0000_1234)),
@@ -74,7 +74,7 @@ fn rich_snapshot(pool: &SnapshotPool) -> Snapshot {
     let cell = cell_slot.id();
     b.fill(cell_slot, O::Cell(V::Object(cell)));
 
-    let key = b.leaves().ty(RealizedTy::String);
+    let key = b.leaves().ty(RecordedTy::String);
     let value = b.leaves().ty(int_type());
     let text = b.leaves().string(&"hello λ".into()).unwrap();
     let entries = [("greeting", V::String(text)), ("list", V::Object(list))];
@@ -327,7 +327,7 @@ fn limits_are_enforced_before_allocation() {
 fn nested_list(depth: usize) -> OwnedType {
     let mut ty = int_type();
     for _ in 0..depth {
-        ty = RealizedTy::List(Box::new(ty));
+        ty = RecordedTy::List(Box::new(ty));
     }
     ty
 }
@@ -439,10 +439,10 @@ fn long_shallow_types_decode_whole() {
         .iter()
         .map(|defined| {
             let definition = b.leaves().define(defined, &mut carried);
-            RealizedTy::Class(TypeIdentity::Defined(definition), Box::new([]))
+            RecordedTy::Class(TypeIdentity::Defined(definition), Box::new([]))
         })
         .collect();
-    let ty = RealizedTy::Union(members);
+    let ty = RecordedTy::Union(members);
     assert!(borsh::to_vec(&ty).unwrap().len() > SHALLOW_TYPE_BYTES);
     let id = b.leaves().ty(ty.clone());
     let snapshot = b.finish(V::Type(id), &mut Shaper::default());
@@ -925,11 +925,11 @@ fn decoded_tuple(decoded: &DecodedSnapshot) -> (Vec<OwnedType>, &[DecodedValue],
 
 #[test]
 fn a_tuple_round_trips_its_carried_slot_types() {
-    let inner = RealizedTy::Tuple(Box::new([
-        RealizedTy::optional(int_type()),
-        RealizedTy::String,
+    let inner = RecordedTy::Tuple(Box::new([
+        RecordedTy::optional(int_type()),
+        RecordedTy::String,
     ]));
-    let types = vec![inner, RealizedTy::optional(RealizedTy::Bool)];
+    let types = vec![inner, RecordedTy::optional(RecordedTy::Bool)];
     let (_, decoded) = tuple_snapshot(Limits::default(), types.clone(), vec![V::Int(1), V::Null]);
     let (element_types, items, original_len) = decoded_tuple(&decoded);
     assert_eq!(element_types, types);
@@ -941,8 +941,8 @@ fn a_tuple_round_trips_its_carried_slot_types() {
 fn a_truncated_tuple_keeps_its_arity_and_every_slot_type() {
     let types = vec![
         int_type(),
-        RealizedTy::String,
-        RealizedTy::optional(RealizedTy::Bool),
+        RecordedTy::String,
+        RecordedTy::optional(RecordedTy::Bool),
     ];
     let (_, decoded) = tuple_snapshot(
         Limits {
@@ -963,7 +963,7 @@ fn equal_contents_carrying_different_slot_types_have_different_ids() {
     let (exact, _) = tuple_snapshot(Limits::default(), vec![int_type()], vec![V::Int(1)]);
     let (optional, _) = tuple_snapshot(
         Limits::default(),
-        vec![RealizedTy::optional(int_type())],
+        vec![RecordedTy::optional(int_type())],
         vec![V::Int(1)],
     );
     let (again, _) = tuple_snapshot(Limits::default(), vec![int_type()], vec![V::Int(1)]);
@@ -998,7 +998,7 @@ fn a_tuple_object_round_trips() {
     let pool = SnapshotPool::new(1, Limits::default());
     let mut b = pool.try_acquire().unwrap();
     let tuple = b.tuple(
-        [int_type(), RealizedTy::Bool],
+        [int_type(), RecordedTy::Bool],
         [V::Int(1), V::Bool(true)].into_iter(),
         |_, item| item,
     );

@@ -525,7 +525,6 @@ impl Builder {
             | NormalTy::Bool
             | NormalTy::Null
             | NormalTy::Uint8Array
-            | NormalTy::Media(_)
             | NormalTy::RustType
             | NormalTy::Type
             | NormalTy::Resource

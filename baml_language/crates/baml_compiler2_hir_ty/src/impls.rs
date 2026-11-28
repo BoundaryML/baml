@@ -599,7 +599,6 @@ pub(crate) fn is_concrete_receiver(ty: &Ty) -> bool {
             | InferTy::Bool
             | InferTy::Null
             | InferTy::Uint8Array
-            | InferTy::Media(..)
             | InferTy::List(..)
             | InferTy::Map { .. }
             | InferTy::Future(..)
@@ -2039,7 +2038,6 @@ fn collect_packages(lang: baml_base::LangRoots, ty: &Ty, out: &mut Vec<baml_base
             | InferTy::Bool
             | InferTy::Null
             | InferTy::Uint8Array
-            | InferTy::Media(..)
             | InferTy::List(..)
             | InferTy::Map { .. }
             | InferTy::Future(..)

@@ -1070,7 +1070,7 @@ mod tests {
         else {
             panic!()
         };
-        let Some(baml_type::RealizedTy::Class(head, ..)) =
+        let Some(baml_type::RecordedTy::Class(head, ..)) =
             snapshot.type_arguments(*type_arguments).next()
         else {
             panic!("lost class type argument");

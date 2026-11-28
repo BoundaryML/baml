@@ -326,7 +326,6 @@ pub fn var_under_union(param: &ParamTy, ty: &Ty) -> bool {
             | Ty::Bool
             | Ty::Null
             | Ty::Uint8Array
-            | Ty::Media(..)
             | Ty::Literal(..)
             | Ty::Enum(..)
             | Ty::EnumVariant(..)
@@ -725,7 +724,6 @@ fn unify_into_at(
             | Ty::Bool
             | Ty::Null
             | Ty::Uint8Array
-            | Ty::Media(..)
             | Ty::Literal(..)
             | Ty::Enum(..)
             | Ty::EnumVariant(..)
@@ -1304,7 +1302,6 @@ fn occurs_in(n: &ParamTy, t: &Ty, vars: &[ParamTy], bindings: &TypeBindings) -> 
         | Ty::Bool
         | Ty::Null
         | Ty::Uint8Array
-        | Ty::Media(..)
         | Ty::Literal(..)
         | Ty::Enum(..)
         | Ty::EnumVariant(..)

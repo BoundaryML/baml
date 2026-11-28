@@ -107,11 +107,6 @@ impl JsonDefs<DefKey> for ContextDefs<'_> {
         }
         match ty {
             SapTy::Class(..) => Ok(JsonStatus::Json),
-            SapTy::Media(baml_type::MediaKind::Generic) => Err(format!(
-                "json_schema: `{ty}` does not say which kind of media it is; \
-                 a JSON media value is one of image, audio, video or pdf"
-            )),
-            SapTy::Media(_) => Ok(JsonStatus::Json),
             SapTy::Unknown => Err(
                 "json_schema: `unknown` admits every value, which no schema describes".to_string(),
             ),

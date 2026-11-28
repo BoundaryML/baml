@@ -45,7 +45,7 @@ use std::{
     thread::{Scope, ScopedJoinHandle},
 };
 
-use baml_type::{DeclarationName, MediaKind, TaggedTypeName, TyTemplate, typetag::TypeTag};
+use baml_type::{DeclarationName, MediaKind, RecordedTemplate, TaggedTypeName, typetag::TypeTag};
 use borsh::BorshDeserialize;
 use num_bigint::{BigInt, BigUint, Sign};
 
@@ -583,21 +583,21 @@ enum Shallow {
 }
 
 /// How deeply a type nests: one for a leaf.
-fn depth<N: Clone>(ty: &TyTemplate<N>) -> usize {
+fn depth<N: Clone>(ty: &RecordedTemplate<N>) -> usize {
     let deepest =
-        |types: &mut dyn Iterator<Item = &TyTemplate<N>>| types.map(depth).max().unwrap_or(0);
+        |types: &mut dyn Iterator<Item = &RecordedTemplate<N>>| types.map(depth).max().unwrap_or(0);
     1 + match ty {
-        TyTemplate::Class(_, args) | TyTemplate::Union(args) | TyTemplate::Tuple(args) => {
-            deepest(&mut args.iter())
-        }
-        TyTemplate::Interface(_, args, associated) => {
+        RecordedTemplate::Class(_, args)
+        | RecordedTemplate::Union(args)
+        | RecordedTemplate::Tuple(args) => deepest(&mut args.iter()),
+        RecordedTemplate::Interface(_, args, associated) => {
             deepest(&mut args.iter().chain(associated.iter().map(|(_, ty)| ty)))
         }
-        TyTemplate::List(item) => depth(item),
-        TyTemplate::Map { key, value } | TyTemplate::Future(key, value) => {
+        RecordedTemplate::List(item) => depth(item),
+        RecordedTemplate::Map { key, value } | RecordedTemplate::Future(key, value) => {
             depth(key).max(depth(value))
         }
-        TyTemplate::Function {
+        RecordedTemplate::Function {
             params,
             ret,
             throws,
@@ -607,7 +607,7 @@ fn depth<N: Clone>(ty: &TyTemplate<N>) -> usize {
                 .map(|param| &param.ty)
                 .chain([&**ret, &**throws]),
         ),
-        TyTemplate::AssociatedTypeProjection {
+        RecordedTemplate::AssociatedTypeProjection {
             base, interface, ..
         } => depth(base).max(deepest(
             &mut interface
@@ -615,25 +615,25 @@ fn depth<N: Clone>(ty: &TyTemplate<N>) -> usize {
                 .iter()
                 .chain(interface.associated_types.iter().map(|(_, ty)| ty)),
         )),
-        TyTemplate::Int
-        | TyTemplate::Bigint
-        | TyTemplate::Float
-        | TyTemplate::String
-        | TyTemplate::Bool
-        | TyTemplate::Null
-        | TyTemplate::Uint8Array
-        | TyTemplate::Media(_)
-        | TyTemplate::Literal(..)
-        | TyTemplate::Enum(_)
-        | TyTemplate::EnumVariant(..)
-        | TyTemplate::RustType
-        | TyTemplate::Type
-        | TyTemplate::Resource
-        | TyTemplate::PromptAst
-        | TyTemplate::TypeAlias(_)
-        | TyTemplate::Unknown
-        | TyTemplate::Never
-        | TyTemplate::TypeArgRef(_) => 0,
+        RecordedTemplate::Int
+        | RecordedTemplate::Bigint
+        | RecordedTemplate::Float
+        | RecordedTemplate::String
+        | RecordedTemplate::Bool
+        | RecordedTemplate::Null
+        | RecordedTemplate::Uint8Array
+        | RecordedTemplate::Media(_)
+        | RecordedTemplate::Literal(..)
+        | RecordedTemplate::Enum(_)
+        | RecordedTemplate::EnumVariant(..)
+        | RecordedTemplate::RustType
+        | RecordedTemplate::Type
+        | RecordedTemplate::Resource
+        | RecordedTemplate::PromptAst
+        | RecordedTemplate::TypeAlias(_)
+        | RecordedTemplate::Unknown
+        | RecordedTemplate::Never
+        | RecordedTemplate::TypeArgRef(_) => 0,
     }
 }
 
@@ -720,7 +720,7 @@ fn measure_type(bytes: &[u8], limited: bool, described: Described) -> Result<Mea
     let decoded = match described {
         Described::Value => OwnedType::deserialize_reader(&mut window).map(|ty| {
             value_heads(&ty, &mut found);
-            if depth(&TyTemplate::from(ty.clone())) <= SHALLOW_TYPE_BYTES {
+            if depth(&RecordedTemplate::from(ty.clone())) <= SHALLOW_TYPE_BYTES {
                 found.shallow = Some(Shallow::Value(Box::new(ty)));
             }
         }),

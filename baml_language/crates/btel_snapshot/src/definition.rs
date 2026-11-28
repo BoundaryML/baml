@@ -40,7 +40,7 @@
 //! fields, for an enum its variants, each sequence with a u32 count.
 //! Metadata is a Borsh `Option<String>` each for the description, alias and
 //! docstring, then a u32 count of `(key, value)` attribute strings. A field
-//! is its name, its type as Borsh `TyTemplate<DefinitionHead>`, its metadata,
+//! is its name, its type as Borsh `RecordedTemplate<DefinitionHead>`, its metadata,
 //! then `skip`, `@stream.done` and `@stream.must_exist` bytes; a variant its
 //! name, metadata and `skip` byte. Strings are a u32 length and UTF-8. A head
 //! is tag 0 and a u32 member position, tag 1, a `DeclarationName`, a 16-byte
@@ -53,7 +53,7 @@ use std::{
     sync::Arc,
 };
 
-use baml_type::{DeclarationName, TyTemplate};
+use baml_type::{DeclarationName, RecordedTemplate};
 use borsh::{BorshDeserialize, BorshSerialize};
 use btel_types::{Definition, DefinitionBlob};
 
@@ -186,7 +186,7 @@ impl BorshDeserialize for DefinitionHead {
 }
 
 /// A field type as recorded.
-pub type DefinitionType = TyTemplate<DefinitionHead>;
+pub type DefinitionType = RecordedTemplate<DefinitionHead>;
 
 /// A head in a field type, as the runtime hands a group over, borrowed from
 /// the declarations it names.
@@ -316,7 +316,7 @@ impl<T: PartialEq> PartialEq for Declaration<T> {
 }
 
 /// A group member as the runtime hands it over.
-pub type Member<'a, S, N> = Declaration<TyTemplate<Head<'a>>, S, N>;
+pub type Member<'a, S, N> = Declaration<RecordedTemplate<Head<'a>>, S, N>;
 
 /// What a group's content starts out holding: room for a small one.
 const CONTENT_CAPACITY: usize = 256;

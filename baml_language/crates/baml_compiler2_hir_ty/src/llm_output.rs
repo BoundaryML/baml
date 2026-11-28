@@ -154,23 +154,20 @@ impl JsonDefs<DeclName> for CompilerDefs<'_> {
         RuntimeTy::try_from(&crate::layout::alias_value(self.db, alias)).map_err(|_| ())
     }
 
-    fn opaque(&self, ty: &RuntimeTy<DeclName>) -> Result<JsonStatus, ()> {
-        match ty {
-            RuntimeTy::Media(_) => Ok(JsonStatus::Json),
-            _ => Err(()),
-        }
+    /// A `baml.media` class is media, whose JSON form is its own.
+    fn media(&self, head: &DeclName) -> bool {
+        baml_type::compiler_aliases::media_class(
+            baml_compiler2_hir::package::lang_roots(self.db),
+            head,
+        )
+        .is_some()
     }
 
-    /// A `baml.media` class is read as media, not by its fields.
-    fn shape(&self, ty: &RuntimeTy<DeclName>) -> Result<Option<RuntimeTy<DeclName>>, ()> {
-        Ok(match ty {
-            RuntimeTy::Class(head, _) => baml_type::compiler_aliases::media_class(
-                baml_compiler2_hir::package::lang_roots(self.db),
-                head,
-            )
-            .map(RuntimeTy::Media),
-            _ => None,
-        })
+    fn opaque(&self, ty: &RuntimeTy<DeclName>) -> Result<JsonStatus, ()> {
+        match ty {
+            RuntimeTy::Class(..) => Ok(JsonStatus::Json),
+            _ => Err(()),
+        }
     }
 }
 

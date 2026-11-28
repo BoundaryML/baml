@@ -1,6 +1,6 @@
 //! Context uses ordinary map snapshots and the existing CAS hash/codec.
 
-use baml_type::RealizedTy;
+use baml_type::RecordedTy;
 use btel_types::context::{Context, ContextValue};
 
 use crate::{Builder, Leaves, Limit, Shaper, Snapshot, SnapshotPool, SnapshotValue};
@@ -22,8 +22,8 @@ pub fn capture_with_builder(
     if builder.limits().max_depth.is_some_and(|depth| depth < 2) {
         return None;
     }
-    let key_type = builder.leaves().ty(RealizedTy::String);
-    let value_type = builder.leaves().ty(RealizedTy::Unknown);
+    let key_type = builder.leaves().ty(RecordedTy::String);
+    let value_type = builder.leaves().ty(RecordedTy::Unknown);
     let mut cut = false;
     let mut text = |leaves: &mut Leaves<'_>, text: &str| match leaves.string(&text.into()) {
         Some(id) => SnapshotValue::String(id),

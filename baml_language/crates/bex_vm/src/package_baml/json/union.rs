@@ -372,10 +372,9 @@ fn fit(vm: &BexVm, member: &RealizedTy, kind: Kind) -> Option<Fit> {
         }
         RealizedTy::List(_) => rank(kind == Kind::Array, 0),
         RealizedTy::Tuple(_) => rank(kind == Kind::Array, 1),
-        RealizedTy::Map { .. }
-        | RealizedTy::Class(..)
-        | RealizedTy::Interface(..)
-        | RealizedTy::Media(_) => (kind == Kind::Object).then_some(Fit::Keys),
+        RealizedTy::Map { .. } | RealizedTy::Class(..) | RealizedTy::Interface(..) => {
+            (kind == Kind::Object).then_some(Fit::Keys)
+        }
         RealizedTy::Union(_) | RealizedTy::TypeAlias(_) => {
             let mut inner = Vec::new();
             super::alias_members(vm, member, &mut Vec::new(), &mut inner);
@@ -418,7 +417,6 @@ fn is_any(vm: &BexVm, ty: &RealizedTy) -> bool {
 fn used_keys(vm: &BexVm, member: &RealizedTy, keys: &Keys<'_>, plans: &mut Plans) -> usize {
     match member {
         RealizedTy::Map { .. } => keys.len(vm),
-        RealizedTy::Media(_) => media_keys(vm, keys),
         RealizedTy::Class(head, _) if super::json_media(vm, *head).is_some() => {
             media_keys(vm, keys)
         }

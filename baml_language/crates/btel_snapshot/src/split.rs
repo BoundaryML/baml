@@ -228,7 +228,7 @@ mod tests {
     fn capture(pool: &SnapshotPool, texts: &[BexStr; 3]) -> Snapshot {
         let [first, second, content] = texts;
         let mut b = pool.try_acquire().unwrap();
-        let ty = b.leaves().ty(baml_type::RealizedTy::Unknown);
+        let ty = b.leaves().ty(baml_type::RecordedTy::Unknown);
         let again = BexStr::from(first.as_str().to_owned());
         let big = b
             .leaves()

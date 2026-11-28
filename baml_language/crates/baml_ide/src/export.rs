@@ -130,7 +130,6 @@ fn ty_head(db: &Db, viewer: SourceRoot, ty: &Ty) -> Option<TyHead> {
         Ty::Uint8Array => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Uint8Array))),
         // Media values are instances of the `baml.media` classes, headed by
         // their class; this structural form has no head of its own.
-        Ty::Media(_) => None,
         Ty::Literal(lit, _) => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::from_literal(
             lit,
         )))),

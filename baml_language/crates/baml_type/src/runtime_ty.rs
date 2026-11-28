@@ -156,7 +156,6 @@ impl<N: Clone> RuntimeTy<N> {
             | RuntimeTy::String
             | RuntimeTy::Bool
             | RuntimeTy::Uint8Array
-            | RuntimeTy::Media(..)
             | RuntimeTy::Literal(..)
             | RuntimeTy::Class(..)
             | RuntimeTy::Interface(..)
@@ -191,7 +190,6 @@ impl<N: Clone> RuntimeTy<N> {
             | RuntimeTy::String
             | RuntimeTy::Bool
             | RuntimeTy::Uint8Array
-            | RuntimeTy::Media(..)
             | RuntimeTy::Literal(..)
             | RuntimeTy::Class(..)
             | RuntimeTy::Interface(..)
@@ -378,7 +376,6 @@ pub fn lower_to_runtime<N: Head>(
         Ty::Bool => RuntimeTy::Bool,
         Ty::Null => RuntimeTy::Null,
         Ty::Uint8Array => RuntimeTy::Uint8Array,
-        Ty::Media(kind) => RuntimeTy::Media(*kind),
 
         // Named types
         Ty::Class(qtn, type_args) => RuntimeTy::Class(qtn.clone(), lower_vec(type_args, resolved)?),
@@ -586,7 +583,6 @@ fn ty_has_cycle<N: Head>(
         | Ty::Bool
         | Ty::Null
         | Ty::Uint8Array
-        | Ty::Media(..)
         | Ty::Literal(..)
         | Ty::Enum(..)
         | Ty::EnumVariant(..)

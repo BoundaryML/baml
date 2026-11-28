@@ -547,7 +547,7 @@ fn scalar_projection_keeps_leaf_kinds() {
 mod definitions {
     use std::sync::Arc;
 
-    use baml_type::{DeclarationName, Name, RealizedTy, TyTemplate};
+    use baml_type::{DeclarationName, Name, RecordedTemplate, RecordedTy};
     use btel_snapshot::{
         DecodeLimits, Limits, OwnedType, Shaper, SnapshotPool, SnapshotValue, TypeIdentity,
         definition::{self, Class, Declaration, Field, Head, Meta},
@@ -558,8 +558,8 @@ mod definitions {
 
     fn class<'a>(
         name: &str,
-        fields: Vec<(&str, TyTemplate<Head<'a>>)>,
-    ) -> Declaration<TyTemplate<Head<'a>>> {
+        fields: Vec<(&str, RecordedTemplate<Head<'a>>)>,
+    ) -> Declaration<RecordedTemplate<Head<'a>>> {
         Declaration::Class(Class {
             name: DeclarationName::Anonymous(Name::new(name)),
             type_params: 0,
@@ -579,8 +579,8 @@ mod definitions {
         })
     }
 
-    fn lists<N: Clone>(levels: usize, inner: TyTemplate<N>) -> TyTemplate<N> {
-        (0..levels).fold(inner, |ty, _| TyTemplate::List(Box::new(ty)))
+    fn lists<N: Clone>(levels: usize, inner: RecordedTemplate<N>) -> RecordedTemplate<N> {
+        (0..levels).fold(inner, |ty, _| RecordedTemplate::List(Box::new(ty)))
     }
 
     fn decode(bytes: &[u8]) -> Arc<DecodedSnapshot> {
@@ -614,7 +614,7 @@ mod definitions {
     }
 
     fn defined(definition: &Definition) -> OwnedType {
-        RealizedTy::Class(
+        RecordedTy::Class(
             TypeIdentity::Defined(btel_snapshot::DefinitionRef::of(definition)),
             Box::new([]),
         )
@@ -625,21 +625,32 @@ mod definitions {
     /// flattened as captured types are.
     #[test]
     fn a_nested_nullable_field_type_keeps_its_members() {
-        let nullable = |members: Vec<TyTemplate<Head<'static>>>| {
-            TyTemplate::Union(members.into_iter().chain([TyTemplate::Null]).collect())
+        let nullable = |members: Vec<RecordedTemplate<Head<'static>>>| {
+            RecordedTemplate::Union(
+                members
+                    .into_iter()
+                    .chain([RecordedTemplate::Null])
+                    .collect(),
+            )
         };
         let made = definition::group(&[class(
             "Holder",
             vec![
-                ("plain", nullable(vec![TyTemplate::Int])),
-                ("twice", nullable(vec![nullable(vec![TyTemplate::Int])])),
+                ("plain", nullable(vec![RecordedTemplate::Int])),
+                (
+                    "twice",
+                    nullable(vec![nullable(vec![RecordedTemplate::Int])]),
+                ),
                 (
                     "plain_pair",
-                    nullable(vec![TyTemplate::Int, TyTemplate::String]),
+                    nullable(vec![RecordedTemplate::Int, RecordedTemplate::String]),
                 ),
                 (
                     "twice_pair",
-                    nullable(vec![nullable(vec![TyTemplate::Int, TyTemplate::String])]),
+                    nullable(vec![nullable(vec![
+                        RecordedTemplate::Int,
+                        RecordedTemplate::String,
+                    ])]),
                 ),
                 ("nulls", nullable(vec![nullable(vec![])])),
             ],
@@ -670,9 +681,12 @@ mod definitions {
                     let next = match chain.last() {
                         Some(next) => lists(
                             100,
-                            TyTemplate::Class(Head::Defined(link.clone(), next), Box::new([])),
+                            RecordedTemplate::Class(
+                                Head::Defined(link.clone(), next),
+                                Box::new([]),
+                            ),
                         ),
-                        None => TyTemplate::Int,
+                        None => RecordedTemplate::Int,
                     };
                     let made =
                         definition::group(&[class(&format!("Link{n}"), vec![("next", next)])]);
@@ -705,15 +719,17 @@ mod definitions {
         std::thread::Builder::new()
             .stack_size(64 << 20)
             .spawn(|| {
-                let deep =
-                    definition::group(&[class("Deep", vec![("bad", lists(200, TyTemplate::Int))])]);
+                let deep = definition::group(&[class(
+                    "Deep",
+                    vec![("bad", lists(200, RecordedTemplate::Int))],
+                )]);
                 let mut blobs = Blobs::default();
                 store(&mut blobs, &[&deep[0]]);
                 // The first variant reaches the class at the bound; the second
                 // names it at the top.
                 let deep_list =
-                    (0..126).fold(defined(&deep[0]), |ty, _| RealizedTy::List(Box::new(ty)));
-                let ty = RealizedTy::Union(Box::new([deep_list, defined(&deep[0])]));
+                    (0..126).fold(defined(&deep[0]), |ty, _| RecordedTy::List(Box::new(ty)));
+                let ty = RecordedTy::Union(Box::new([deep_list, defined(&deep[0])]));
                 let rendered = render_type(&blobs, ty);
                 let variants = &rendered.json["$type"]["variants"];
                 let mut innermost = &variants[0];

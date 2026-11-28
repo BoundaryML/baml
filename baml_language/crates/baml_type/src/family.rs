@@ -39,7 +39,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use crate::{DeclName, Freshness, FunctionParamMode, Literal, MediaKind, Name, ParamTy, TypeName};
 
 ty_family! {
-    axes { concrete, abstract, literal, never, typevar, projection, lower, infer, error, special, frame }
+    axes { concrete, abstract, literal, never, typevar, projection, lower, infer, error, special, frame, media }
 
     // The FINALIZED compiler type: what type checking hands downstream (TIR
     // facts, throw-facts persistence, the normalize oracle, MIR input). It can
@@ -59,8 +59,13 @@ ty_family! {
     // excludes unresolved associated-type projections; unlike `RealizedTy`, it
     // retains named type variables for generic declarations. Type aliases are
     // deliberately retained as nominal references at public use sites.
-    type CodegenTy          { includes: [concrete, abstract, literal, never, typevar, special],                  child: Self }
+    type CodegenTy          { includes: [concrete, abstract, literal, never, typevar, special, media],           child: Self }
     type RealizedTy         { includes: [concrete, abstract, literal, never, special],                           child: Self }
+    // What a recording describes a value's type as: `RealizedTy` plus the
+    // `media` axis, the type recordings have always written for a
+    // `baml.media` class. Recorded bytes keep that form, so old recordings
+    // decode and new ones are written the same.
+    type RecordedTy         { includes: [concrete, abstract, literal, never, special, media],                    child: Self }
     type ConcreteTy         { includes: [concrete, never],                                                       child: RuntimeTy }
     type ConcreteRealizedTy { includes: [concrete, never],                                                       child: RealizedTy }
     // A *complete* `Ty`-shaped template: every leaf is either realized or a
@@ -72,6 +77,9 @@ ty_family! {
     // `RealizedTy` is a valid `TyTemplate`; narrowing back proves no template
     // leaf survives), giving the "is fully realized" check for free.
     type TyTemplate         { includes: [concrete, abstract, literal, never, projection, special, frame],        child: Self }
+    // What a recording describes a declaration's field type as: `TyTemplate`
+    // plus the `media` axis, as [`RecordedTy`] is to `RealizedTy`.
+    type RecordedTemplate   { includes: [concrete, abstract, literal, never, projection, special, frame, media], child: Self }
     // The INTERNED member: the hash-cons pool's kind (see `crate::interned`).
     // Children are pool handles, so this is the one-level-deep structural
     // layer a handle dereferences to. It is the inference engine's working
@@ -192,7 +200,10 @@ ty_family! {
         Null = 5,
         #[axis(concrete)]
         Uint8Array = 6,
-        #[axis(concrete)]
+        /// A host media value of a kind, as the SDK generators and recordings
+        /// describe it. Only `CodegenTy` and the recorded members carry it:
+        /// to the compiler and the runtime, media is the `baml.media` classes.
+        #[axis(media)]
         Media(MediaKind) = 7,
         /// A literal type — a single value (`1`, `"hi"`, `true`) as a type. The
         /// [`Freshness`] flag is compiler-only (fresh literals widen at mutable
@@ -366,8 +377,7 @@ mod tests {
 
     use crate::{
         CodegenTy, ConcreteRealizedTy, ConcreteTy, FunctionParamTy, LoweringTy, MediaKind, Name,
-        NotCodegenTy, NotRealizedTy, NotRuntimeTy, NotTy, RealizedTy, RuntimeTy, Ty, TyTemplate,
-        TypeName,
+        NotRealizedTy, NotRuntimeTy, NotTy, RealizedTy, RuntimeTy, Ty, TyTemplate, TypeName,
     };
 
     fn qtn(s: &str) -> TypeName {
@@ -653,7 +663,7 @@ mod tests {
     fn conversion_matrix_round_trips() {
         let t = deep_concrete();
         let rt = RuntimeTy::try_from(&t).unwrap();
-        let cg = CodegenTy::try_from(&t).unwrap();
+        let cg = CodegenTy::from(&RealizedTy::try_from(&t).unwrap());
         let rz = RealizedTy::try_from(&t).unwrap();
         let ct = ConcreteTy::try_from(&rt).unwrap();
         let crz = ConcreteRealizedTy::try_from(&rz).unwrap();
@@ -661,9 +671,7 @@ mod tests {
         // RealizedTy<TypeName> ≤ RuntimeTy<TypeName> ≤ Ty<TypeName> (deep), by ref + owned move.
         assert_eq!(Ty::from(&rt), t);
         assert_eq!(Ty::from(rt.clone()), t);
-        assert_eq!(RuntimeTy::from(&cg), rt);
-        assert_eq!(RuntimeTy::from(cg.clone()), rt);
-        assert_eq!(CodegenTy::try_from(&rt).unwrap(), cg);
+        assert_eq!(RealizedTy::try_from(&cg).unwrap(), rz);
         assert_eq!(Ty::from(&rz), t);
         assert_eq!(RuntimeTy::from(&rz), rt);
         assert_eq!(RuntimeTy::from(rz.clone()), rt);
@@ -717,29 +725,15 @@ mod tests {
         );
     }
 
-    /// Codegen types retain generic parameters but require associated
-    /// projections to have been resolved at the compiler boundary.
+    /// Codegen types carry media, which no compiler or runtime member does:
+    /// read as one of those, a media leaf is a class named by its kind.
     #[test]
-    fn codegen_accepts_type_variables_and_rejects_projections() {
-        let typevar = with_typevar();
-        let runtime = RuntimeTy::try_from(&typevar).unwrap();
-        let codegen = CodegenTy::try_from(&runtime).unwrap();
-        assert_eq!(RuntimeTy::from(&codegen), runtime);
-
-        let projection = Ty::AssociatedTypeProjection {
-            base: Box::new(Ty::type_var("T")),
-            interface: Box::new(crate::Interface::new(
-                qtn("Iterator"),
-                Box::new([]),
-                Box::new([]),
-            )),
-            member: Name::new("Item"),
-        };
+    fn codegen_media_reads_as_a_named_class() {
+        let codegen = CodegenTy::List(Box::new(CodegenTy::Media(MediaKind::Image)));
+        assert_eq!(codegen.to_string(), "image[]");
         assert_eq!(
-            CodegenTy::try_from(&projection),
-            Err(NotCodegenTy {
-                variant: "AssociatedTypeProjection"
-            })
+            RuntimeTy::from(&codegen),
+            RuntimeTy::List(Box::new(RuntimeTy::Class(qtn("image"), Box::new([]))))
         );
     }
 
@@ -748,7 +742,7 @@ mod tests {
     fn borsh_round_trips() {
         let t = deep_concrete();
         let rt = RuntimeTy::try_from(&t).unwrap();
-        let cg = CodegenTy::try_from(&t).unwrap();
+        let cg = CodegenTy::from(&RealizedTy::try_from(&t).unwrap());
         let rz = RealizedTy::try_from(&t).unwrap();
         let ct = ConcreteTy::try_from(&rt).unwrap();
         let crz = ConcreteRealizedTy::try_from(&rz).unwrap();
@@ -791,7 +785,14 @@ mod tests {
     #[test]
     fn borsh_uses_explicit_discriminants() {
         assert_eq!(tag::<Ty<TypeName>>(Ty::Int), 0);
-        assert_eq!(tag::<Ty<TypeName>>(Ty::Media(MediaKind::Image)), 7);
+        assert_eq!(
+            tag::<CodegenTy<TypeName>>(CodegenTy::Media(MediaKind::Image)),
+            7
+        );
+        // Tag 7 stays reserved in the members without media: bytes that carry
+        // it do not decode as one of them.
+        let media = borsh::to_vec(&CodegenTy::<TypeName>::Media(MediaKind::Image)).unwrap();
+        assert!(RuntimeTy::<TypeName>::try_from_slice(&media).is_err());
         assert_eq!(tag::<Ty<TypeName>>(Ty::List(Box::new(Ty::Bool))), 13);
         assert_eq!(tag::<LoweringTy<TypeName>>(LoweringTy::Infer), 33);
         assert_eq!(
@@ -866,20 +867,17 @@ mod tests {
     fn borrowed_upcast_matches_owned_widening() {
         let t = deep_concrete();
         let rt = RuntimeTy::try_from(&t).unwrap();
-        let cg = CodegenTy::try_from(&t).unwrap();
+        let cg = CodegenTy::from(&RealizedTy::try_from(&t).unwrap());
         let rz = RealizedTy::try_from(&t).unwrap();
 
         // Reinterpreting the narrower value yields the wider value by reference.
         assert_eq!(rt.as_ty(), &t);
-        assert_eq!(cg.as_ty(), &t);
-        assert_eq!(cg.as_runtime_ty(), &rt);
         assert_eq!(rz.as_ty(), &t);
         assert_eq!(rz.as_codegen_ty(), &cg);
         assert_eq!(rz.as_runtime_ty(), &rt);
 
         // And it agrees with the owned `From` (also a transmute) on equal input.
         assert_eq!(rt.as_ty(), &Ty::from(rt.clone()));
-        assert_eq!(cg.as_runtime_ty(), &RuntimeTy::from(cg.clone()));
         assert_eq!(rz.as_runtime_ty(), &RuntimeTy::from(rz.clone()));
     }
 
@@ -891,20 +889,17 @@ mod tests {
     fn downcast_validates_then_reinterprets() {
         let t = deep_concrete();
         let rt = RuntimeTy::try_from(&t).unwrap();
-        let cg = CodegenTy::try_from(&t).unwrap();
+        let cg = CodegenTy::from(&RealizedTy::try_from(&t).unwrap());
         let rz = RealizedTy::try_from(&t).unwrap();
 
         // Borrow-to-borrow narrowing yields `Ok(&narrower)` at every depth.
         assert_eq!(<&RuntimeTy<TypeName>>::try_from(&t), Ok(&rt));
-        assert_eq!(<&CodegenTy<TypeName>>::try_from(&t), Ok(&cg));
-        assert_eq!(<&CodegenTy<TypeName>>::try_from(&rt), Ok(&cg));
+        assert_eq!(<&RealizedTy<TypeName>>::try_from(&cg), Ok(&rz));
         assert_eq!(<&RealizedTy<TypeName>>::try_from(&t), Ok(&rz));
         assert_eq!(<&RealizedTy<TypeName>>::try_from(&rt), Ok(&rz));
 
         // Owned `TryFrom` (validate + move-transmute, no rebuild) agrees.
         assert_eq!(RuntimeTy::try_from(t.clone()).unwrap(), rt);
-        assert_eq!(CodegenTy::try_from(t.clone()).unwrap(), cg);
-        assert_eq!(CodegenTy::try_from(rt.clone()).unwrap(), cg);
         assert_eq!(RealizedTy::try_from(t.clone()).unwrap(), rz);
         assert_eq!(RealizedTy::try_from(rt.clone()).unwrap(), rz);
     }
@@ -936,10 +931,6 @@ mod tests {
         assert_eq!(
             <&RuntimeTy<TypeName>>::try_from(&bad),
             Err(NotRuntimeTy { variant: "Error" })
-        );
-        assert_eq!(
-            <&CodegenTy<TypeName>>::try_from(&bad),
-            Err(NotCodegenTy { variant: "Error" })
         );
         assert_eq!(
             <&RealizedTy<TypeName>>::try_from(&bad),

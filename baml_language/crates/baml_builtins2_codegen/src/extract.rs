@@ -994,18 +994,6 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
         TypeExprKind::Null => BamlType::Null,
         TypeExprKind::Never => BamlType::Null,
 
-        TypeExprKind::Media { kind, .. } => {
-            // Map MediaKind to the class name string.
-            let name = match kind {
-                baml_base::MediaKind::Image => "Image",
-                baml_base::MediaKind::Audio => "Audio",
-                baml_base::MediaKind::Video => "Video",
-                baml_base::MediaKind::Pdf => "Pdf",
-                baml_base::MediaKind::Generic => "Media",
-            };
-            BamlType::Media(name.to_string())
-        }
-
         TypeExprKind::Uint8Array => BamlType::Uint8Array,
 
         TypeExprKind::Optional { inner, .. } => {

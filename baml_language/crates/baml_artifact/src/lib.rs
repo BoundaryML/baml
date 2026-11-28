@@ -162,7 +162,10 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 ///
 /// Version 38: a `Class` carries `media`, whether it implements
 /// `baml.media.Media`.
-pub const FORMAT_VERSION: u32 = 38;
+///
+/// Version 39: compiler and runtime types have no media variant (tag 7 is
+/// reserved): media is the `baml.media` classes.
+pub const FORMAT_VERSION: u32 = 39;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

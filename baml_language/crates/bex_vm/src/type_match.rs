@@ -92,8 +92,7 @@ fn primitive_member(vm: &BexVm, value: Value, ty: &Ty) -> Option<bool> {
         Ty::Bool => Primitive::Bool,
         Ty::Null => Primitive::Null,
         Ty::Uint8Array => Primitive::Uint8Array,
-        Ty::Media(_)
-        | Ty::Literal(..)
+        Ty::Literal(..)
         | Ty::Class(..)
         | Ty::Interface(..)
         | Ty::Enum(_)

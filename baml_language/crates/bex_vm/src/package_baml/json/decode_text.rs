@@ -106,13 +106,6 @@ impl TextDecoder<'_, '_> {
                     .ok_or(Stop)?;
                 Ok(Value::object(vm.alloc_variant(head.ptr(), index)))
             }
-            RealizedTy::Media(kind) => {
-                let head = kind
-                    .wrapper_class()
-                    .and_then(|wrapper| vm.lang_head(wrapper))
-                    .ok_or(Stop)?;
-                self.media(vm, *kind, head)
-            }
             RealizedTy::Union(members) => self.union(vm, members),
             RealizedTy::Literal(literal, _) => self.literal(vm, literal),
             // Every JSON value is a value of `unknown`.

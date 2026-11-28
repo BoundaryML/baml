@@ -697,7 +697,6 @@ fn convert_tir_leaf(
         TirTy::Bool => cg::Ty::Bool,
         TirTy::Null => cg::Ty::Null,
         TirTy::Uint8Array => cg::Ty::Uint8Array,
-        TirTy::Media(kind) => cg::Ty::Media(*kind),
         TirTy::Literal(literal, _) => cg::Ty::Literal(literal.clone(), Freshness::Regular),
         // A host knows a `baml.media` class's values as media.
         TirTy::Class(qtn, _)

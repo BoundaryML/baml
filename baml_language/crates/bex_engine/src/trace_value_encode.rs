@@ -670,9 +670,6 @@ fn runtime_ty_to_variant(ty: &RuntimeTy) -> BamlTyVariant {
             }
         }
         RuntimeTy::Literal(lit, _) => BamlTyVariant::Literal(literal_to_proto(lit)),
-        RuntimeTy::Media(kind) => BamlTyVariant::Media(BamlTyMedia {
-            kind: media_kind_to_proto_ty(*kind) as i32,
-        }),
         RuntimeTy::Interface(name, args, bindings) => interface_to_proto_ty(name, args, bindings)
             .ty
             .unwrap_or_else(|| unreachable!("interface helper always sets ty")),

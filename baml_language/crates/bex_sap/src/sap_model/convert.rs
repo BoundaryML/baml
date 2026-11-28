@@ -746,7 +746,6 @@ impl TypeCtx {
             ParseTy::String => Ty::Resolved(TyResolved::String(StringTy)),
             ParseTy::Bool => Ty::Resolved(TyResolved::Bool(BoolTy)),
             ParseTy::Null => Ty::Resolved(TyResolved::Null(NullTy)),
-            ParseTy::Media(media_kind) => Ty::Resolved(TyResolved::Media(media_ty(*media_kind)?)),
             ParseTy::Class(head, _) if let Some(kind) = self.class_media(head) => {
                 Ty::Resolved(TyResolved::Media(media_ty(kind)?))
             }
@@ -1006,10 +1005,8 @@ impl JsonDefs<DefKey> for TypeCtx {
             }
             // A media class: as `RuntimeTy::Media` below.
             RuntimeTy::Class(..) => Ok(JsonStatus::Json),
-            RuntimeTy::Media(baml_type::MediaKind::Generic) => Err(ConvertError::UnknownMediaKind),
             // A parsed value is never media, but the type keeps its place:
             // `image?` parses as `null` and `image[]` as `[]`.
-            RuntimeTy::Media(_) => Ok(JsonStatus::Json),
             // A parse has no implementor to build.
             RuntimeTy::Interface(..) => Ok(JsonStatus::Empty),
             _ => Err(match ParseTy::try_from(ty) {

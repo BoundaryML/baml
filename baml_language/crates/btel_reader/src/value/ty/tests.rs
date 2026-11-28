@@ -1,5 +1,5 @@
 use baml_type::{
-    DeclarationName, Literal, MediaKind, Name, RealizedFunctionParamTy, RealizedTy, TaggedTypeName,
+    DeclarationName, Literal, MediaKind, Name, RecordedFunctionParamTy, RecordedTy, TaggedTypeName,
     TypeName, typetag::TypeTag,
 };
 use btel_snapshot::{OwnedType, TypeIdentity};
@@ -16,19 +16,19 @@ fn user(name: &str) -> TypeIdentity {
 }
 
 fn class(name: &str, args: Vec<OwnedType>) -> OwnedType {
-    RealizedTy::Class(user(name), args.into())
+    RecordedTy::Class(user(name), args.into())
 }
 
 #[test]
 fn data_types_use_the_playground_vocabulary() {
     // map<string, Resume[]>?
-    let ty = RealizedTy::Union(
+    let ty = RecordedTy::Union(
         [
-            RealizedTy::Map {
-                key: Box::new(RealizedTy::String),
-                value: Box::new(RealizedTy::List(Box::new(class("Resume", vec![])))),
+            RecordedTy::Map {
+                key: Box::new(RecordedTy::String),
+                value: Box::new(RecordedTy::List(Box::new(class("Resume", vec![])))),
             },
-            RealizedTy::Null,
+            RecordedTy::Null,
         ]
         .into(),
     );
@@ -41,21 +41,21 @@ fn data_types_use_the_playground_vocabulary() {
         }})
     );
     assert_eq!(
-        ty_json(&RealizedTy::Union(
-            [RealizedTy::Int, RealizedTy::String, RealizedTy::Null].into()
+        ty_json(&RecordedTy::Union(
+            [RecordedTy::Int, RecordedTy::String, RecordedTy::Null].into()
         )),
         json!({"type": "optional", "inner": {"type": "union", "variants": [
             {"type": "int"}, {"type": "string"},
         ]}})
     );
     assert_eq!(
-        ty_json(&RealizedTy::Union(
-            [RealizedTy::Int, RealizedTy::Bool].into()
+        ty_json(&RecordedTy::Union(
+            [RecordedTy::Int, RecordedTy::Bool].into()
         )),
         json!({"type": "union", "variants": [{"type": "int"}, {"type": "bool"}]})
     );
     assert_eq!(
-        ty_json(&RealizedTy::Media(MediaKind::Image)),
+        ty_json(&RecordedTy::Media(MediaKind::Image)),
         json!({"type": "media", "kind": "image"})
     );
 }
@@ -63,7 +63,7 @@ fn data_types_use_the_playground_vocabulary() {
 #[test]
 fn a_generic_class_keeps_its_arguments() {
     assert_eq!(
-        ty_json(&class("Box", vec![RealizedTy::Int])),
+        ty_json(&class("Box", vec![RecordedTy::Int])),
         json!({"type": "class", "name": "user.Box", "args": [{"type": "int"}]})
     );
 }
@@ -78,24 +78,24 @@ fn named_types_have_their_full_names() {
         Name::new("Json"),
     )));
     assert_eq!(
-        ty_json(&RealizedTy::TypeAlias(dependency)),
+        ty_json(&RecordedTy::TypeAlias(dependency)),
         json!({"type": "alias", "name": "baml.json.Json"})
     );
     assert_eq!(
-        ty_json(&RealizedTy::Class(
+        ty_json(&RecordedTy::Class(
             head(DeclarationName::Anonymous(Name::new("Person"))),
             Box::default()
         )),
         json!({"type": "class", "name": "Person"})
     );
     assert_eq!(
-        ty_json(&RealizedTy::Enum(TypeIdentity::Unresolved(
+        ty_json(&RecordedTy::Enum(TypeIdentity::Unresolved(
             TypeTag::from_i64(101)
         ))),
         json!({"type": "enum", "name": null})
     );
     assert_eq!(
-        ty_json(&RealizedTy::EnumVariant(
+        ty_json(&RecordedTy::EnumVariant(
             user("Status"),
             Name::new("Active")
         )),
@@ -105,7 +105,7 @@ fn named_types_have_their_full_names() {
 
 #[test]
 fn literals_hold_their_values() {
-    let literal = |literal| ty_json(&RealizedTy::Literal(literal, baml_type::Freshness::Regular));
+    let literal = |literal| ty_json(&RecordedTy::Literal(literal, baml_type::Freshness::Regular));
     assert_eq!(
         literal(Literal::String("hi".into())),
         json!({"type": "literal", "value": "hi"})
@@ -132,16 +132,16 @@ fn literals_hold_their_values() {
 #[test]
 fn runtime_only_types_have_their_own_kinds() {
     // (x: int, label?: string) -> Future<Box<int>, never> throws Oops
-    let function = RealizedTy::Function {
+    let function = RecordedTy::Function {
         params: [
-            RealizedFunctionParamTy::required(Some(Name::new("x")), RealizedTy::Int),
-            RealizedFunctionParamTy::optional(Some(Name::new("label")), RealizedTy::String),
-            RealizedFunctionParamTy::required(None, RealizedTy::Bool),
+            RecordedFunctionParamTy::required(Some(Name::new("x")), RecordedTy::Int),
+            RecordedFunctionParamTy::optional(Some(Name::new("label")), RecordedTy::String),
+            RecordedFunctionParamTy::required(None, RecordedTy::Bool),
         ]
         .into(),
-        ret: Box::new(RealizedTy::Future(
-            Box::new(class("Box", vec![RealizedTy::Int])),
-            Box::new(RealizedTy::Never),
+        ret: Box::new(RecordedTy::Future(
+            Box::new(class("Box", vec![RecordedTy::Int])),
+            Box::new(RecordedTy::Never),
         )),
         throws: Box::new(class("Oops", vec![])),
     };
@@ -162,10 +162,10 @@ fn runtime_only_types_have_their_own_kinds() {
             "throws": {"type": "class", "name": "user.Oops"},
         })
     );
-    let interface = RealizedTy::Interface(
+    let interface = RecordedTy::Interface(
         user("Iterator"),
-        [RealizedTy::Int].into(),
-        [(Name::new("Item"), RealizedTy::String)].into(),
+        [RecordedTy::Int].into(),
+        [(Name::new("Item"), RecordedTy::String)].into(),
     );
     assert_eq!(
         ty_json(&interface),
@@ -177,10 +177,10 @@ fn runtime_only_types_have_their_own_kinds() {
         })
     );
     for (ty, kind) in [
-        (RealizedTy::Type, "type"),
-        (RealizedTy::Unknown, "unknown"),
-        (RealizedTy::Uint8Array, "uint8Array"),
-        (RealizedTy::PromptAst, "promptAst"),
+        (RecordedTy::Type, "type"),
+        (RecordedTy::Unknown, "unknown"),
+        (RecordedTy::Uint8Array, "uint8Array"),
+        (RecordedTy::PromptAst, "promptAst"),
     ] {
         assert_eq!(ty_json(&ty), json!({ "type": kind }));
     }

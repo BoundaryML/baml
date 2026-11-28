@@ -375,7 +375,6 @@ pub fn display_type_ref(store: &TypeRefStore, id: TypeRefId) -> String {
         K::Bool => "bool".to_string(),
         K::Null => "null".to_string(),
         K::Uint8Array => "uint8array".to_string(),
-        K::Media { kind } => format!("{kind:?}").to_lowercase(),
         K::Optional { inner } => format!("{}?", display_type_ref_as_postfix_base(store, *inner)),
         K::List { inner } => format!("{}[]", display_type_ref_as_postfix_base(store, *inner)),
         K::Map { key, value } => format!(

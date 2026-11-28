@@ -120,7 +120,7 @@ fn type_bytes(root: &OwnedType) -> usize {
     let mut add = |more: usize| bytes = bytes.saturating_add(more);
     let mut pending = vec![root];
     while let Some(ty) = pending.pop() {
-        use baml_type::RealizedTy::{
+        use baml_type::RecordedTy::{
             Bigint, Bool, Class, Enum, EnumVariant, Float, Function, Future, Int, Interface, List,
             Literal, Map, Media, Never, Null, PromptAst, Resource, RustType, String, Tuple, Type,
             TypeAlias, Uint8Array, Union, Unknown,

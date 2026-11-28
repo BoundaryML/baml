@@ -324,7 +324,6 @@ mod tests {
                 ret: Box::new(strip_spans(ret)),
                 throws: throws.as_ref().map(|throws| Box::new(strip_spans(throws))),
             },
-            TypeExprKind::Media { kind } => TypeExprKind::Media { kind: *kind },
             TypeExprKind::Unknown => TypeExprKind::Unknown,
             TypeExprKind::Type => TypeExprKind::Type,
             TypeExprKind::Error => TypeExprKind::Error,

@@ -453,8 +453,7 @@ impl<H: Head> JsonInhabitance<H> {
             RuntimeTy::Unknown
             | RuntimeTy::Interface(..)
             | RuntimeTy::TypeVar(..)
-            | RuntimeTy::AssociatedTypeProjection { .. }
-            | RuntimeTy::Media(_) => {
+            | RuntimeTy::AssociatedTypeProjection { .. } => {
                 if !self.opaque.contains_key(ty) {
                     let status = defs.opaque(ty).map_err(located(path))?;
                     self.opaque.insert(ty.clone(), status);
@@ -686,8 +685,7 @@ impl<H: Head> JsonInhabitance<H> {
             RuntimeTy::Unknown
             | RuntimeTy::Interface(..)
             | RuntimeTy::TypeVar(..)
-            | RuntimeTy::AssociatedTypeProjection { .. }
-            | RuntimeTy::Media(_) => match self.opaque.get(ty) {
+            | RuntimeTy::AssociatedTypeProjection { .. } => match self.opaque.get(ty) {
                 Some(JsonStatus::NoJson) => Node::NoJson,
                 Some(JsonStatus::Empty) => Node::Never,
                 Some(JsonStatus::Json) | None => Node::Leaf,
@@ -931,8 +929,7 @@ fn has_empty_value_within<H: Head, D: JsonDefs<H>>(
             within.pop();
             has
         }
-        RuntimeTy::Media(_)
-        | RuntimeTy::Function { .. }
+        RuntimeTy::Function { .. }
         | RuntimeTy::Future(..)
         | RuntimeTy::Interface(..)
         | RuntimeTy::RustType
@@ -1023,10 +1020,7 @@ mod tests {
         }
 
         fn opaque(&self, ty: &RuntimeTy) -> Result<JsonStatus, String> {
-            match ty {
-                RuntimeTy::Media(_) => Ok(JsonStatus::Json),
-                _ => Err(format!("`{ty}` has no schema")),
-            }
+            Err(format!("`{ty}` has no schema"))
         }
     }
 
@@ -1057,7 +1051,6 @@ mod tests {
             (RuntimeTy::string(), JsonStatus::Json),
             (RuntimeTy::uint8array(), JsonStatus::NoJson),
             (RuntimeTy::Never, JsonStatus::Empty),
-            (RuntimeTy::Media(crate::MediaKind::Image), JsonStatus::Json),
         ];
         for (ty, expected) in cases {
             assert_eq!(status(&defs, &ty, JsonNaming::Aliased), expected, "{ty}");
