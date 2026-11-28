@@ -2338,7 +2338,7 @@ fn verify_projection(
 /// scalar, or a class with no type arguments. A copy or a call argument
 /// between two different ones is a value at a type its declaration rules
 /// out.
-fn is_exact_type(ty: &crate::RuntimeTy, db: &dyn crate::Db) -> bool {
+fn is_exact_type(ty: &crate::RuntimeTy) -> bool {
     use crate::RuntimeTy;
     match ty {
         RuntimeTy::Int
@@ -2347,12 +2347,7 @@ fn is_exact_type(ty: &crate::RuntimeTy, db: &dyn crate::Db) -> bool {
         | RuntimeTy::String
         | RuntimeTy::Bool
         | RuntimeTy::Uint8Array => true,
-        // A head that names a class. An interface's `self` is declared with a
-        // class head naming the interface, which no value is an instance of
-        // exactly.
-        RuntimeTy::Class(class, args) => {
-            args.is_empty() && baml_compiler2_hir_ty::layout::class_ref_of(db, class).is_some()
-        }
+        RuntimeTy::Class(_, args) => args.is_empty(),
         _ => false,
     }
 }
@@ -2361,16 +2356,12 @@ fn is_exact_type(ty: &crate::RuntimeTy, db: &dyn crate::Db) -> bool {
 /// judged only between [exact types](is_exact_type): `None` when either is
 /// not one, or `held` is a literal or `never`, whose values the rule does
 /// not look at.
-fn exact_type_fits(
-    wanted: &crate::RuntimeTy,
-    held: &crate::RuntimeTy,
-    db: &dyn crate::Db,
-) -> Option<bool> {
+fn exact_type_fits(wanted: &crate::RuntimeTy, held: &crate::RuntimeTy) -> Option<bool> {
     use crate::RuntimeTy;
     if matches!(held, RuntimeTy::Literal(..) | RuntimeTy::Never) {
         return None;
     }
-    (is_exact_type(wanted, db) && is_exact_type(held, db)).then(|| wanted == held)
+    (is_exact_type(wanted) && is_exact_type(held)).then(|| wanted == held)
 }
 
 /// A copy between locals, a constant stored in a local, and an argument of
@@ -2404,7 +2395,7 @@ fn verify_operand_types(db: &dyn crate::Db, body: &MirFunctionBody<'_>, name: &d
                 value: Rvalue::Use(operand),
             } = &statement.kind
                 && let Some(held) = local_ty(operand)
-                && exact_type_fits(&body.locals[destination.0].ty, &held, db) == Some(false)
+                && exact_type_fits(&body.locals[destination.0].ty, &held) == Some(false)
             {
                 panic!(
                     "{destination}, declared `{:?}`, is assigned {operand:?}, a `{held:?}`, in {:?} \
@@ -2440,7 +2431,7 @@ fn verify_operand_types(db: &dyn crate::Db, body: &MirFunctionBody<'_>, name: &d
                 continue;
             };
             if let Some(held) = local_ty(argument)
-                && exact_type_fits(&wanted, &held, db) == Some(false)
+                && exact_type_fits(&wanted, &held) == Some(false)
             {
                 panic!(
                     "argument {index} of the call in {:?} of MIR function {name} is \
