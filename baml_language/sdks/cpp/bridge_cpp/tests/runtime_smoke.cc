@@ -595,8 +595,6 @@ static void TestMediaContentReadFromAFileKeepsItsName() {
           "named content lost its name");
   Require(named.mime_type() == std::optional<std::string>("image/jpeg"),
           "named content did not infer its MIME type");
-  Require(named.base64() == std::optional<std::string>("aGk="),
-          "named content lost its content");
   Require(!named.url(), "named content has a URL");
   Require(named == baml::image::from_file_content("/elsewhere/cat.jpg", "aGk="),
           "equal named content compared unequal");

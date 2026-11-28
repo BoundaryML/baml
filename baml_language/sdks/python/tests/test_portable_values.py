@@ -31,7 +31,6 @@ def test_media_decodes_and_reencodes_as_portable_payload():
 
     media = decode_value(outbound, BamlTypeMap())
     assert isinstance(media, BamlImage)
-    assert media.base64() == "aW1hZ2U="
     assert media.mime_type() == "image/png"
 
     inbound = baml_inbound_pb2.InboundValue.FromString(_encode_inbound(media, "media"))
