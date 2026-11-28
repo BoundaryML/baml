@@ -1381,7 +1381,9 @@ fn local_types_in_caller(
 }
 
 /// `ty` with each of `params` replaced by the type `args` holds for its
-/// slot, and `unknown` for a type parameter with none.
+/// slot, and `unknown` for a type parameter with none. A union is spelled as
+/// the checker spells one after the substitution, so `T | E` at `T = never`
+/// is `E`, and at `T = E` is `E` too.
 fn type_in_caller(
     ty: &RuntimeTy,
     params: &[baml_type::ParamTy],
@@ -1393,6 +1395,11 @@ fn type_in_caller(
             .position(|candidate| candidate == param)
             .and_then(|slot| args[slot].clone())
             .unwrap_or(RuntimeTy::Unknown),
+        RuntimeTy::Union(members) => crate::ir::union_of(
+            members
+                .iter()
+                .map(|member| type_in_caller(member, params, args)),
+        ),
         _ => ty.map_children(&mut |child| type_in_caller(child, params, args)),
     }
 }
