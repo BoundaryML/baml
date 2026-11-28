@@ -491,10 +491,7 @@ mod alias_tests {
             baml_qtn(&[], "String").builtin_primitive(),
             Some(PrimitiveType::String)
         );
-        assert_eq!(
-            baml_qtn(&["media"], "Image").builtin_primitive(),
-            Some(PrimitiveType::Image)
-        );
+        assert_eq!(baml_qtn(&["media"], "Image").builtin_primitive(), None);
         assert_eq!(baml_qtn(&["json"], "json").builtin_primitive(), None);
     }
 

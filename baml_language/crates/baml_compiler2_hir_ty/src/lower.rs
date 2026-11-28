@@ -1770,8 +1770,15 @@ pub fn class_lowering_ty(lang: LangRoots, qtn: DeclName, mut args: Vec<LoweringT
             LoweringTy::from(&baml_type::Ty::from_primitive(primitive))
         }
         Some(AliasTarget::Type) => LoweringTy::Type,
-        // Json expands through the alias resolver; intrinsics have no class.
-        Some(AliasTarget::Json | AliasTarget::Void | AliasTarget::Never | AliasTarget::Unknown)
+        // Json expands through the alias resolver; intrinsics have no class;
+        // a media class is a class.
+        Some(
+            AliasTarget::Media(_)
+            | AliasTarget::Json
+            | AliasTarget::Void
+            | AliasTarget::Never
+            | AliasTarget::Unknown,
+        )
         | None => LoweringTy::Class(qtn, args.into()),
     }
 }
@@ -3625,12 +3632,11 @@ mod compiler_alias_tests {
     fn compiler_aliases_stay_nominal_without_the_language_root() {
         // A carrier spelled in a package that is not the installed `baml`
         // root is an ordinary class: identity is the root, not the name.
-        let name =
-            compiler_aliases::by_target(AliasTarget::Primitive(baml_type::PrimitiveType::Image))
-                .definition
-                .unwrap()
-                .decl_name(test_heads::lang())
-                .unwrap();
+        let name = compiler_aliases::by_target(AliasTarget::Media(baml_type::MediaKind::Image))
+            .definition
+            .unwrap()
+            .decl_name(test_heads::lang())
+            .unwrap();
         assert!(matches!(
             class_ty(LangRoots::default(), name.clone(), vec![]).kind(),
             InferTy::Class(actual, _) if actual == &name

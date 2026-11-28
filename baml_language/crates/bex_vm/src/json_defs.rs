@@ -109,9 +109,18 @@ impl JsonDefs<TypeHead> for HeapDefs<'_> {
         Ok(RuntimeTy::from(target))
     }
 
+    /// Decoding reads the JSON media object only for a `baml.media` class;
+    /// another implementer decodes by its fields.
+    fn media(&self, head: &TypeHead) -> bool {
+        self.vm
+            .class_media(*head)
+            .is_some_and(|kind| !self.decoding || kind != baml_type::MediaKind::Generic)
+    }
+
     fn opaque(&self, ty: &RuntimeTy) -> Result<JsonStatus, OutputReject> {
         match ty {
             _ if self.decoding => Ok(JsonStatus::Json),
+            RuntimeTy::Class(..) => Ok(JsonStatus::Json),
             RuntimeTy::Media(_) => Ok(JsonStatus::Json),
             RuntimeTy::Interface(..) => Err(OutputReject::Interface(ty.to_string())),
             _ => Err(OutputReject::Unknown(ty.to_string())),

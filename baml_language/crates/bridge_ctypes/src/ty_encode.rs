@@ -116,8 +116,17 @@ fn variant<N: Clone>(ty: &RealizedTy<N>, head: &mut impl FnMut(&N) -> ProtoHead)
 
         RealizedTy::Class(name, args) => {
             use crate::baml_bridge::cffi::baml_ty_class::Head as H;
+            let name = head(name);
+            // A `baml.media` class goes out as the media type a host knows.
+            if let ProtoHead::Name(spelled) = &name
+                && let Some(kind) = baml_type::ConcreteMediaKind::from_wrapper_class_name(spelled)
+            {
+                return TyVariant::Media(crate::baml_bridge::cffi::BamlTyMedia {
+                    kind: media_kind_to_proto(kind.into()) as i32,
+                });
+            }
             TyVariant::ClassTy(BamlTyClass {
-                head: Some(match head(name) {
+                head: Some(match name {
                     ProtoHead::Name(name) => H::Name(name),
                     ProtoHead::Live(key) => H::Live(key),
                     ProtoHead::Label(label) => H::AnonymousLabel(label),

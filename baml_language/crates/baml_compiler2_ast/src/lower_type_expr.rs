@@ -49,15 +49,6 @@ pub(crate) fn lower_from_type_name_with_generic_args(
                 P::Bool => TypeExprKind::Bool,
                 P::Null => TypeExprKind::Null,
                 P::Uint8Array => TypeExprKind::Uint8Array,
-                P::Image | P::Audio | P::Video | P::Pdf => TypeExprKind::Media {
-                    kind: match primitive {
-                        P::Image => baml_base::MediaKind::Image,
-                        P::Audio => baml_base::MediaKind::Audio,
-                        P::Video => baml_base::MediaKind::Video,
-                        P::Pdf => baml_base::MediaKind::Pdf,
-                        _ => unreachable!("media primitive"),
-                    },
-                },
             },
             AliasTarget::Never => TypeExprKind::Never,
             // `void` is the unit type's second spelling: it denotes `null` in
@@ -73,8 +64,10 @@ pub(crate) fn lower_from_type_name_with_generic_args(
                     value: Box::new(value),
                 }
             }
-            AliasTarget::Json => {
-                let definition = alias.definition.expect("json has an alias declaration");
+            // `json` names its alias and `image` its class, each by the
+            // declaration's path in the language package.
+            AliasTarget::Json | AliasTarget::Media(_) => {
+                let definition = alias.definition.expect("json and media have declarations");
                 TypeExprKind::Path {
                     path: definition.source_path(),
                     generic_args,

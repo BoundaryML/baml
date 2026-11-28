@@ -699,6 +699,15 @@ fn convert_tir_leaf(
         TirTy::Uint8Array => cg::Ty::Uint8Array,
         TirTy::Media(kind) => cg::Ty::Media(*kind),
         TirTy::Literal(literal, _) => cg::Ty::Literal(literal.clone(), Freshness::Regular),
+        // A host knows a `baml.media` class's values as media.
+        TirTy::Class(qtn, _)
+            if let Some(kind) = baml_type::compiler_aliases::media_class(
+                baml_compiler2_hir::package::lang_roots(db),
+                qtn,
+            ) =>
+        {
+            cg::Ty::Media(kind)
+        }
         TirTy::Class(qtn, type_args) => cg::Ty::Class(
             name_from_qtn(db, viewer, qtn),
             type_args.iter().map(convert).collect(),

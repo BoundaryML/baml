@@ -857,6 +857,7 @@ pub(crate) mod tests {
             .collect();
         Object::Class(Box::new(Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("Resource")),
             body: bex_vm_types::ClassBody::Fields(vec![]),
             description: None,
@@ -1982,6 +1983,7 @@ pub(crate) mod tests {
         let tag = baml_type::typetag::TypeTag::fresh_dynamic();
         let class_ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("LiveArg")),
             body: bex_vm_types::ClassBody::Fields(Vec::new()),
             description: None,
@@ -2038,6 +2040,7 @@ pub(crate) mod tests {
         let tag = baml_type::typetag::TypeTag::fresh_dynamic();
         let class_ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(
                 Vec::new(),
                 baml_type::Name::new("PendingNativeArg"),
@@ -4293,6 +4296,15 @@ impl BexVm {
             .get(&local)
             .or_else(|| package.enums.get(&local))
             .copied()
+    }
+
+    /// The media kind of the class `head` if it implements
+    /// `baml.media.Media`; `None` for any other declaration.
+    pub fn class_media(&self, head: TypeHead) -> Option<baml_type::MediaKind> {
+        match self.get_object(head.ptr()) {
+            Object::Class(class) => class.media,
+            _ => None,
+        }
     }
 
     /// The stdlib declarations the runtime recognizes structurally.
@@ -7167,13 +7179,14 @@ impl BexVm {
 
     /// A media value, as an instance of its kind's wrapper class
     /// (`baml.media.Image`, …).
-    pub fn alloc_media(&mut self, media: bex_vm_types::payload::Media) -> Value {
+    pub fn alloc_media(&mut self, media: Arc<bex_vm_types::MediaValue>) -> Value {
         let class = self.lang_object(media.kind.wrapper_class());
-        self.alloc_rust_instance(
-            class,
-            bex_vm_types::ThinVec::new(),
-            bex_vm_types::RustPayload::media(media),
-        )
+        let Object::Class(declared) = self.get_object(class) else {
+            unreachable!("a media class is a class");
+        };
+        let names = crate::package_baml::media::field_names(declared);
+        let fields = crate::package_baml::media::media_fields(&names, &media, self);
+        Value::object(self.tlab.alloc_instance(class, fields))
     }
 
     /// A rendered prompt, as an `ai.Prompt`.

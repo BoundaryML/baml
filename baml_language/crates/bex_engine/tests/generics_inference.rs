@@ -832,7 +832,7 @@ async fn infer_identity_media_binds_concrete_media_type() {
     );
     let arg = BEV::Adt(BexExternalAdt::Media(media));
     let out = call_infer(IDENTITY, "identity", vec![arg]).await.unwrap();
-    assert_eq!(out, BEV::String("image".into()));
+    assert_eq!(out, BEV::String("baml.media.Image".into()));
 }
 
 #[tokio::test]

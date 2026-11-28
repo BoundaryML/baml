@@ -610,6 +610,20 @@ fn runtime_ty_to_variant(ty: &RuntimeTy) -> BamlTyVariant {
         RuntimeTy::Null => primitive(BamlTyPrimitiveKind::Null),
         RuntimeTy::Uint8Array => primitive(BamlTyPrimitiveKind::Bytes),
         RuntimeTy::Bigint => primitive(BamlTyPrimitiveKind::Bigint),
+        // A `baml.media` class is recorded as the media type, as it always was.
+        RuntimeTy::Class(name, _)
+            if baml_type::ConcreteMediaKind::from_wrapper_class_name(
+                &name.render_dotted(false),
+            )
+            .is_some() =>
+        {
+            let kind =
+                baml_type::ConcreteMediaKind::from_wrapper_class_name(&name.render_dotted(false))
+                    .expect("the guard named a media class");
+            BamlTyVariant::Media(BamlTyMedia {
+                kind: media_kind_to_proto_ty(kind.into()) as i32,
+            })
+        }
         RuntimeTy::Class(name, args) => BamlTyVariant::ClassTy(BamlTyClass {
             name: name.render_dotted(false),
             type_args: args.iter().map(runtime_ty_to_proto_ty).collect(),

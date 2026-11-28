@@ -652,6 +652,14 @@ fn variant_written_as(
 
 // ─── Media ───────────────────────────────────────────────────────────────────
 
+/// The kind of `head` if it is a `baml.media` class. Its `baml.ToJson` and
+/// `baml.FromJson` give its JSON form; a structural read, such as a union's
+/// probe of its members, calls no `from_json` and reads that form here.
+fn json_media(vm: &BexVm, head: TypeHead) -> Option<ConcreteMediaKind> {
+    vm.class_media(head)
+        .and_then(baml_type::MediaKind::concrete)
+}
+
 /// The string fields of a tagged media object; a field that is absent or not
 /// a string is `None`.
 #[derive(Default)]
@@ -713,17 +721,14 @@ fn build_media(
         }
     };
     debug_assert!(
-        vm.stdlib_heads().media_kind(head) == Some(media.kind),
+        json_media(vm, head) == Some(media.kind),
         "the decoded media is of its wrapper's kind"
     );
     Ok(vm.alloc_media(media))
 }
 
 pub(crate) fn read_media_value(vm: &BexVm, value: Value) -> Option<Arc<bex_vm_types::MediaValue>> {
-    match vm.get_object(value.as_object_ptr()?) {
-        Object::RustInstance(instance) => instance.payload.as_media().cloned(),
-        _ => None,
-    }
+    super::media::read_media(vm.get_instance(value.as_object_ptr()?)?)
 }
 
 // ─── Error throwers ───────────────────────────────────────────────────────────

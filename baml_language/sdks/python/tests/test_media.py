@@ -1,7 +1,7 @@
 """Media type tests for BamlImage, BamlAudio, BamlVideo, BamlPdf.
 
 Tests the PyO3 media constructors (from_url, from_file, from_base64)
-and accessors (url(), name(), base64(), mime_type()). A media value built
+and accessors (url(), name(), mime_type()). A media value built
 from a file holds the file's content, read when it is built, and its base
 name; never its path.
 """
@@ -43,7 +43,6 @@ class TestBamlImage:
         img = BamlImage.from_file(str(path))
         # The file can go: the value holds its content.
         path.unlink()
-        assert img.base64() == "aGVsbG8="
         assert img.name() == "cat.png"
         assert img.mime_type() == "image/png"
         assert img.url() is None
@@ -62,7 +61,6 @@ class TestBamlImage:
 
     def test_from_base64(self):
         img = BamlImage.from_base64("aGVsbG8=")
-        assert img.base64() == "aGVsbG8="
         assert img.url() is None
         assert img.name() is None
 
@@ -70,11 +68,9 @@ class TestBamlImage:
         img = BamlImage.from_file_content("/nowhere/cat.jpg", "aGVsbG8=")
         assert img.name() == "cat.jpg"
         assert img.mime_type() == "image/jpeg"
-        assert img.base64() == "aGVsbG8="
 
     def test_from_base64_with_mime(self):
         img = BamlImage.from_base64("aGVsbG8=", mime_type="image/jpeg")
-        assert img.base64() == "aGVsbG8="
         assert img.mime_type() == "image/jpeg"
 
 
@@ -93,14 +89,12 @@ class TestBamlAudio:
         path = tmp_path / "song.mp3"
         path.write_bytes(b"audio")
         audio = BamlAudio.from_file(str(path))
-        assert audio.base64() == "YXVkaW8="
         assert audio.name() == "song.mp3"
         assert audio.mime_type() == "audio/mpeg"
         assert audio.url() is None
 
     def test_from_base64(self):
         audio = BamlAudio.from_base64("YXVkaW8=", mime_type="audio/mpeg")
-        assert audio.base64() == "YXVkaW8="
         assert audio.mime_type() == "audio/mpeg"
 
 
@@ -123,7 +117,6 @@ class TestBamlVideo:
 
     def test_from_base64(self):
         video = BamlVideo.from_base64("dmlkZW8=", mime_type="video/mp4")
-        assert video.base64() == "dmlkZW8="
         assert video.mime_type() == "video/mp4"
 
 
@@ -137,6 +130,8 @@ class TestBamlPdf:
         pdf = BamlPdf.from_url("https://example.com/doc.pdf")
         assert pdf.url() == "https://example.com/doc.pdf"
         assert pdf.name() is None
+        # As BAML's `Pdf.from_url`: a PDF's MIME type defaults to application/pdf.
+        assert pdf.mime_type() == "application/pdf"
 
     def test_from_url_with_mime(self):
         pdf = BamlPdf.from_url("https://example.com/doc.pdf", mime_type="application/pdf")
@@ -146,12 +141,10 @@ class TestBamlPdf:
         path = tmp_path / "doc.pdf"
         path.write_bytes(b"%PDF-1.7")
         pdf = BamlPdf.from_file(str(path))
-        assert pdf.base64() == "JVBERi0xLjc="
         assert pdf.name() == "doc.pdf"
         assert pdf.mime_type() == "application/pdf"
         assert pdf.url() is None
 
     def test_from_base64(self):
         pdf = BamlPdf.from_base64("cGRm", mime_type="application/pdf")
-        assert pdf.base64() == "cGRm"
         assert pdf.mime_type() == "application/pdf"
