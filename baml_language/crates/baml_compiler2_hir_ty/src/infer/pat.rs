@@ -437,7 +437,7 @@ impl<'db> InferenceContext<'db> {
                         .map(|_| self.table.new_var_ty())
                         .collect(),
                 };
-                Some(Ty::intern(InferTy::Class(qtn, args.into())))
+                Some(crate::lower::class_ty(self.lang(), qtn, args))
             }
             Pattern::Or(alts) => {
                 let alts = alts.clone();

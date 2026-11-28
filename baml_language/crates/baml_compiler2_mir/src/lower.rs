@@ -4683,26 +4683,23 @@ impl<'db> LoweringContext<'db> {
             .file_scope_id(self.db);
         let func_scope = &index.scopes[func_scope_id.index() as usize];
         let method_owner = baml_compiler2_hir::item_data::method_owner(self.db, func_loc);
-        let enclosing_class_name: Option<Name> = match method_owner {
-            // Methods declared inside an `implements` block are owned by the
-            // class, but their lexical scope is the block rather than the
-            // class scope. Use the item-tree owner so an unannotated `self`
-            // parameter gets the concrete class type (and virtual calls keep
-            // their receiver type) instead of falling back to `Any`.
-            Some(baml_compiler2_hir::item_data::MethodOwner::Class(class_loc)) => Some(
-                baml_compiler2_hir::item_data::class_data(self.db, class_loc)
-                    .name
-                    .clone(),
-            ),
-            _ => func_scope.parent.and_then(|parent_idx| {
+        // A method no declaration owns but that sits in a class's scope.
+        let scope_class = func_scope
+            .parent
+            .and_then(|parent_idx| {
                 let parent = &index.scopes[parent_idx.index() as usize];
                 if matches!(parent.kind, baml_compiler2_hir::scope::ScopeKind::Class) {
-                    parent.name.clone()
+                    parent.name.as_ref()
                 } else {
                     None
                 }
-            }),
-        };
+            })
+            .and_then(
+                |name| match pkg_items.lookup_type(&pkg_info.namespace_path, name) {
+                    Some(Definition::Class(class)) => Some(class),
+                    _ => None,
+                },
+            );
         let enclosing_impl = match method_owner {
             Some(baml_compiler2_hir::item_data::MethodOwner::Impl(impl_loc)) => Some(
                 baml_compiler2_hir::item_data::impl_block_data(self.db, impl_loc),
@@ -4731,35 +4728,33 @@ impl<'db> LoweringContext<'db> {
                         None,
                     );
                     self.convert_tir_ty_for_runtime(&tir_ty)
-                } else {
-                    enclosing_class_name
-                        .as_ref()
-                        .and_then(|cn| {
-                            pkg_items
-                                .lookup_type(&pkg_info.namespace_path, cn)
-                                .map(|def| {
-                                    // The class at its own generic parameters:
-                                    // `self` in `class Plan<T, E>` is a
-                                    // `Plan<T, E>`.
-                                    let args = match def {
-                                        Definition::Class(class) => {
-                                            baml_compiler2_hir_ty::lower::class_generic_frame(
-                                                self.db, class,
-                                            )
-                                            .into_iter()
-                                            .map(Tir2Ty::TypeVar)
-                                            .collect()
-                                        }
-                                        _ => Box::default(),
-                                    };
-                                    let tir_ty = Tir2Ty::Class(
-                                        baml_compiler2_hir_ty::lower::qualify_def(self.db, def, cn),
-                                        args,
-                                    );
-                                    self.runtime().convert(&tir_ty)
-                                })
+                } else if matches!(
+                    method_owner,
+                    Some(
+                        baml_compiler2_hir::item_data::MethodOwner::Class(_)
+                            | baml_compiler2_hir::item_data::MethodOwner::Interface(_)
+                    )
+                ) {
+                    // The checker's own type for `self`, from the item-tree
+                    // owner (an `implements` block's methods sit in the
+                    // block's scope, not the class's). In a class it is the
+                    // class at its own generic parameters, a builtin's
+                    // carrier being the builtin (`self` in `class Float` is
+                    // a `float`, in `class Array<T>` a `T[]`); in an
+                    // interface's default method it is the method's `Self`
+                    // parameter, bound by each call.
+                    baml_compiler2_hir_ty::lower::function_signature(self.db, func_loc)
+                        .params
+                        .iter()
+                        .find(|checked| checked.name.as_str() == "self")
+                        .map_or(RuntimeTy::Null, |checked| {
+                            self.convert_tir_ty_for_runtime(&checked.ty)
                         })
-                        .unwrap_or(RuntimeTy::Null)
+                } else {
+                    scope_class.map_or(RuntimeTy::Null, |class| {
+                        self.runtime()
+                            .convert(&baml_compiler2_hir_ty::lower::class_self_ty(self.db, class))
+                    })
                 }
             } else {
                 self.lower_signature_runtime_ty(&param.ty, pkg_items, &pkg_info.namespace_path)

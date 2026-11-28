@@ -45,7 +45,25 @@ pub(crate) fn optimize_function(
         let generics = enclosing_function(&func.identity).map_or_else(Vec::new, |function| {
             baml_compiler2_hir_ty::lower::function_generic_frame(db, function)
         });
-        verify_mir(db, body, func.arity, &generics, &func.identity.display(db));
+        // The checker's type for a declared method's `self`.
+        let checked_self = match &func.identity {
+            crate::MirFunctionId::Declared(function) => {
+                baml_compiler2_hir_ty::lower::function_signature(db, *function)
+                    .params
+                    .iter()
+                    .find(|param| param.name.as_str() == "self")
+                    .map(|param| param.ty.clone())
+            }
+            crate::MirFunctionId::Synthetic { .. } => None,
+        };
+        verify_mir(
+            db,
+            body,
+            func.arity,
+            &generics,
+            checked_self.as_ref(),
+            &func.identity.display(db),
+        );
     }
 }
 
@@ -91,7 +109,7 @@ pub(crate) fn optimize_function_body(
     optimize_body(body, 0, opt, None);
 
     if cfg!(debug_assertions) {
-        verify_mir(db, body, 0, &[], &"$init_let._");
+        verify_mir(db, body, 0, &[], None, &"$init_let._");
     }
 }
 
@@ -1797,13 +1815,15 @@ pub(crate) fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl F
 ///
 /// Called only under debug assertions — catches invariant drift between
 /// lowering, optimization, and downstream consumers. Modeled after V1's
-/// `verifier.rs`. `generics` is the enclosing function's generic frame.
+/// `verifier.rs`. `generics` is the enclosing function's generic frame, and
+/// `checked_self` the type checker's type for its `self` parameter, if any.
 /// `name` is rendered only inside a failing assertion.
 fn verify_mir(
     db: &dyn crate::Db,
     body: &MirFunctionBody<'_>,
     arity: usize,
     generics: &[baml_type::ParamTy],
+    checked_self: Option<&baml_type::Ty>,
     name: &dyn fmt::Display,
 ) {
     let num_blocks = body.blocks.len();
@@ -2156,9 +2176,89 @@ fn verify_mir(
         crate::RuntimeTy::try_from(declared).is_ok_and(|declared| excludes_null(&declared))
     });
 
-    // 13. A value is copied, and passed to a direct call, only at a type its
+    // 13. No local is typed as a builtin's carrier class.
+    let viewpoint = baml_compiler2_hir_ty::render::Viewpoint::canonical(db);
+    verify_no_carrier_classes(
+        body,
+        baml_compiler2_hir::package::lang_roots(db),
+        &|ty| baml_type::Ty::from(ty).render_with(&viewpoint),
+        name,
+    );
+
+    // 14. A `self` parameter is declared `null` only when the checker says
+    //     it is (`implements Equals for null`), never as a placeholder.
+    if let Some(checked) = checked_self
+        && !matches!(checked, baml_type::Ty::Null)
+    {
+        for (index, local) in body.locals.iter().enumerate().skip(1).take(arity) {
+            assert!(
+                !(local
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.as_str() == "self")
+                    && matches!(local.ty, crate::RuntimeTy::Null)),
+                "{} is the `self` parameter of MIR function {name}, of type `{}`, and is \
+                 declared `null`",
+                Local(index),
+                checked.render_with(&viewpoint),
+            );
+        }
+    }
+
+    // 15. A value is copied, and passed to a direct call, only at a type its
     //     declaration allows.
     verify_operand_types(db, body, name);
+}
+
+/// No local's declared type, at any depth, is a class the compiler alias
+/// table says IS a builtin type (`baml.Float` is `float`, `baml.Array<T>` is
+/// `T[]`). The carrier class only anchors the builtin's methods; a value is
+/// never of it. A user's own `class Array<T>` is nominal and passes.
+/// `render` spells a type in the failure message.
+fn verify_no_carrier_classes(
+    body: &MirFunctionBody<'_>,
+    lang: baml_base::LangRoots,
+    render: &dyn Fn(&crate::RuntimeTy) -> String,
+    name: &dyn fmt::Display,
+) {
+    fn find_carrier(
+        ty: &crate::RuntimeTy,
+        lang: baml_base::LangRoots,
+    ) -> Option<&'static baml_type::compiler_aliases::CompilerAlias> {
+        if let crate::RuntimeTy::Class(class, args) = ty
+            && let Some(alias) = baml_type::compiler_aliases::by_definition(lang, class)
+            && alias.class_carrier(args.len()).is_some()
+        {
+            return Some(alias);
+        }
+        let mut found = None;
+        ty.visit_children(&mut |child| {
+            if found.is_none() {
+                found = find_carrier(child, lang);
+            }
+        });
+        found
+    }
+    let violations: Vec<String> = body
+        .locals
+        .iter()
+        .enumerate()
+        .filter_map(|(index, local)| {
+            find_carrier(&local.ty, lang).map(|alias| {
+                format!(
+                    "{} is declared `{}`, which names the carrier class of `{}`",
+                    Local(index),
+                    render(&local.ty),
+                    alias.display_name(),
+                )
+            })
+        })
+        .collect();
+    assert!(
+        violations.is_empty(),
+        "MIR function {name} types locals as builtin carrier classes:\n  {}",
+        violations.join("\n  "),
+    );
 }
 
 /// A field is projected only from a value declared to have it: a local, or
@@ -3038,6 +3138,67 @@ fn reorder_blocks_rpo(body: &mut MirFunctionBody) {
 mod tests {
     use super::*;
     use crate::{Constant, LocalDecl, Rvalue, Statement, StatementKind};
+
+    /// A body whose only local (the return place) is declared `ty`.
+    fn body_of(ty: crate::RuntimeTy) -> MirFunctionBody<'static> {
+        let mut block = BasicBlock::new(BlockId(0));
+        block.terminator = Some(Terminator::Return);
+        MirFunctionBody {
+            blocks: vec![block],
+            entry: BlockId(0),
+            locals: vec![LocalDecl {
+                name: None,
+                ty,
+                span: None,
+                scope_span: None,
+                is_captured: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn carrier_classes_are_no_local_types() {
+        let db = salsa::DatabaseImpl::default();
+        let root = |name: &str, kind| {
+            baml_base::SourceRoot::new(
+                &db,
+                std::path::PathBuf::from(format!("<test>/{name}")),
+                kind,
+                Some(baml_base::Name::new(name)),
+                Vec::new(),
+                None,
+                Vec::new(),
+            )
+        };
+        let baml = root("baml", baml_base::SourceRootKind::Stdlib);
+        let user = root("user", baml_base::SourceRootKind::Workspace);
+        let lang = baml_base::LangRoots::default().with(baml_base::LangPackage::Baml, baml);
+        let class = |root, name: &str, args: Vec<crate::RuntimeTy>| {
+            crate::RuntimeTy::Class(
+                baml_type::DeclName::in_root(root, Vec::new(), baml_base::Name::new(name)),
+                args.into(),
+            )
+        };
+        let verify = |ty| {
+            std::panic::catch_unwind(|| {
+                verify_no_carrier_classes(&body_of(ty), lang, &|ty| format!("{ty:?}"), &"f");
+            })
+            .is_ok()
+        };
+
+        // `baml.Float` IS `float`, and `baml.Array<T>` IS `T[]`, however deep.
+        assert!(!verify(class(baml, "Float", vec![])));
+        assert!(!verify(crate::RuntimeTy::List(Box::new(class(
+            baml,
+            "Array",
+            vec![crate::RuntimeTy::Int],
+        )))));
+        // A user's own `class Array<T>` is nominal, and so is the carrier
+        // applied at another arity, which the checker has already refused.
+        assert!(verify(class(user, "Array", vec![crate::RuntimeTy::Int])));
+        assert!(verify(class(baml, "Array", vec![])));
+        assert!(verify(crate::RuntimeTy::Float));
+    }
 
     #[test]
     fn reassigned_parameter_copies_stop_at_source_or_destination_writes() {

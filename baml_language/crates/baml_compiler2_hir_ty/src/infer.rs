@@ -6409,10 +6409,11 @@ impl<'db> InferenceContext<'db> {
                         .get(baml_base::LangPackage::Trace)
                         .map_or_else(Ty::error, |root| {
                             syntactic_union(&["Options", "ReservedSpan"].map(|name| {
-                                Ty::intern(InferTy::Class(
+                                crate::lower::class_ty(
+                                    self.lang(),
                                     baml_type::DeclName::in_root(root, vec![], Name::new(name)),
-                                    Box::new([]),
-                                ))
+                                    Vec::new(),
+                                )
                             }))
                         });
                 self.check_expr(body, arg.expr, &expected);
@@ -9828,7 +9829,7 @@ impl<'db> InferenceContext<'db> {
             fields,
             !spreads.is_empty(),
         );
-        let object_ty = Ty::intern(InferTy::Class(object_head, instantiation.into()));
+        let object_ty = crate::lower::class_ty(self.lang(), object_head, instantiation);
         // A spread source must BE the constructed class at the same
         // arguments (fields are invariant slots): checking against the
         // object's own type both enforces that and lets `Left {
@@ -10010,7 +10011,7 @@ impl<'db> InferenceContext<'db> {
             fields,
             !spreads.is_empty(),
         );
-        let object_ty = Ty::intern(InferTy::Class(class_name, instantiation.into_boxed_slice()));
+        let object_ty = crate::lower::class_ty(self.lang(), class_name, instantiation);
         for spread in spreads {
             self.check_expr(body, spread.expr, &object_ty);
         }
@@ -11596,7 +11597,7 @@ impl<'db> InferenceContext<'db> {
                         Some(baml_compiler2_hir::contributions::Definition::Class(_))
                     ) || mounted_class_loc(self.db, context).is_some()
                 }) {
-                Some(context) => Ty::intern(InferTy::Class(context, Box::new([]))),
+                Some(context) => crate::lower::class_ty(self.lang(), context, Vec::new()),
                 None => Ty::error(),
             };
             self.result.type_of_pat.insert(context, context_ty);
