@@ -1353,7 +1353,8 @@ fn local_types_in_caller(
     args.resize(params.len(), None);
     // A method's receiver also says what its owner's parameters are: called
     // on a `Plan<int, never>`, the `self: Plan<T, E>` of the callee gives
-    // `T` and `E`.
+    // `T` and `E`, on an `int[]` the `self: T[]` of an array method gives
+    // `T`, and on a `Point` the `self: Self` of a default method gives `Self`.
     if let Some(receiver) = callee.locals.get(1)
         && receiver
             .name
@@ -1361,23 +1362,63 @@ fn local_types_in_caller(
             .is_some_and(|name| name.as_str() == "self")
         && let Some(Operand::Copy(Place::Local(passed)) | Operand::Move(Place::Local(passed))) =
             first_argument
-        && let RuntimeTy::Class(owner, owner_params) = &receiver.ty
-        && let RuntimeTy::Class(class, class_args) = &body.locals[passed.0].ty
-        && owner == class
-        && owner_params.len() == class_args.len()
     {
-        for (param, arg) in owner_params.iter().zip(class_args) {
-            if let RuntimeTy::TypeVar(param) = param
-                && let Some(slot) = params.iter().position(|candidate| candidate == param)
-                && args[slot].is_none()
-            {
-                args[slot] = Some(arg.clone());
-            }
-        }
+        bind_type_params(&receiver.ty, &body.locals[passed.0].ty, params, &mut args);
     }
     declared
         .map(|ty| type_in_caller(ty, params, &args))
         .collect()
+}
+
+/// Fill each empty slot of `args` whose parameter `declared` names with what
+/// `actual`, a type of the same value, holds in its place. Two types line up
+/// when they have the same owner: a class by its head, a builtin by the
+/// declaration the compiler alias table says carries its members, so `T[]`
+/// against `int[]` gives `T` and `map<K, V>` against `map<string, int>`
+/// gives `K` and `V`.
+fn bind_type_params(
+    declared: &RuntimeTy,
+    actual: &RuntimeTy,
+    params: &[baml_type::ParamTy],
+    args: &mut [Option<RuntimeTy>],
+) {
+    #[derive(PartialEq)]
+    enum Owner {
+        Class(baml_type::DeclName),
+        Builtin(baml_type::compiler_aliases::Definition),
+    }
+    fn owner(ty: &RuntimeTy) -> Option<(Owner, Vec<RuntimeTy>)> {
+        if let RuntimeTy::Class(class, args) = ty {
+            return Some((Owner::Class(class.clone()), args.to_vec()));
+        }
+        let interned = baml_type::interned::Ty::from_plain(&baml_type::Ty::from(ty));
+        let (definition, args) = baml_type::compiler_aliases::member_owner(&interned)?;
+        let args = args
+            .iter()
+            .map(|arg| {
+                let closed = baml_type::interned::ClosedTy::try_from(arg).ok()?;
+                RuntimeTy::try_from(&closed.to_plain()).ok()
+            })
+            .collect::<Option<_>>()?;
+        Some((Owner::Builtin(definition), args))
+    }
+    if let RuntimeTy::TypeVar(param) = declared {
+        if let Some(slot) = params.iter().position(|candidate| candidate == param)
+            && args[slot].is_none()
+        {
+            args[slot] = Some(actual.clone());
+        }
+        return;
+    }
+    if let (Some((declared_owner, declared_args)), Some((actual_owner, actual_args))) =
+        (owner(declared), owner(actual))
+        && declared_owner == actual_owner
+        && declared_args.len() == actual_args.len()
+    {
+        for (declared, actual) in declared_args.iter().zip(&actual_args) {
+            bind_type_params(declared, actual, params, args);
+        }
+    }
 }
 
 /// `ty` with each of `params` replaced by the type `args` holds for its
