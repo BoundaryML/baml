@@ -321,10 +321,7 @@ class Float {
     /// float.nan().exp()     // NaN
     /// ```
     function exp(self) -> float throws never {
-        // `self * 1.0` coerces `Float` to `float`: `pow` takes a `float`
-        // exponent, and `self` is not one inside the class body. The multiply
-        // is exact for every input, NaN and ±0.0 included.
-        float.e().pow(self * 1.0)
+        float.e().pow(self)
     }
 
     /// Returns the natural logarithm (base `e`) of `self`.
