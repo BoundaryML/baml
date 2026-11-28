@@ -372,16 +372,16 @@ function _lower_block(
             }
         },
         let media: ai.content.Media => {
-            let block_type = match (media.media) {
-                let image: baml.media.Image => "image",
-                let pdf: baml.media.Pdf => "document",
-                let audio: baml.media.Audio => {
+            let block_type = match (media.kind()) {
+                "image" => "image",
+                "pdf" => "document",
+                "audio" => {
                     throw _reject(
                         "Anthropic does not support audio prompt input: the Messages API has no audio content block",
                     )
                 },
-                let video: baml.media.Video => {
-                    throw _reject("Anthropic does not support video prompt input")
+                _ => {
+                    throw _reject(`Anthropic does not support ${media.kind()} prompt input`)
                 },
             };
             if (position != "user" && position != "tool_result") {

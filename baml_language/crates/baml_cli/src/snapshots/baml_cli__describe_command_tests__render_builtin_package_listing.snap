@@ -174,11 +174,11 @@ function         baml.json.path                   <builtin>/baml/ns_json/json.ba
 function         baml.json.path_or                <builtin>/baml/ns_json/json.baml:420
 function         baml.json.schema                 <builtin>/baml/ns_json/json.baml:501
 interface        baml.media.Media                 <builtin>/baml/ns_media/media.baml:10
-function         baml.media.mime_for              <builtin>/baml/ns_media/media.baml:135
-class            baml.media.Pdf                   <builtin>/baml/ns_media/media.baml:338
-class            baml.media.Audio                 <builtin>/baml/ns_media/media.baml:453
-class            baml.media.Video                 <builtin>/baml/ns_media/media.baml:562
-class            baml.media.Image                 <builtin>/baml/ns_media/media.baml:671
+function         baml.media.mime_for              <builtin>/baml/ns_media/media.baml:142
+class            baml.media.Pdf                   <builtin>/baml/ns_media/media.baml:345
+class            baml.media.Audio                 <builtin>/baml/ns_media/media.baml:464
+class            baml.media.Video                 <builtin>/baml/ns_media/media.baml:577
+class            baml.media.Image                 <builtin>/baml/ns_media/media.baml:690
 class            baml.net.TcpStream               <builtin>/baml/ns_net/net.baml:5
 class            baml.net.TcpListener             <builtin>/baml/ns_net/net.baml:69
 class            baml.net.UdpSocket               <builtin>/baml/ns_net/net.baml:91

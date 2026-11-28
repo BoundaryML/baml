@@ -97,6 +97,13 @@ interface Media requires reflect.AnyClass {
     function name(self) -> string? throws never {
         self._name
     }
+
+    /// Returns the MIME type the content has: the one set, else the one its URL
+    /// or name implies by its extension, else `application/octet-stream`. The
+    /// media classes fall back to their own default (`image/png` for an image).
+    function effective_mime_type(self) -> string throws never {
+        self._mime_type ?? mime_for(self._url ?? self._name ?? "", "application/octet-stream")
+    }
 }
 
 /// The content at `url`. A `data:` URL is decoded in place; any other URL is
@@ -342,7 +349,11 @@ class Pdf {
     _mime_type: string?,
     _name: string?,
 
-    implements Media {}
+    implements Media {
+        function effective_mime_type(self) -> string throws never {
+            self._mime_type ?? Pdf.infer_mime_type(self._url ?? self._name ?? "")
+        }
+    }
 
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -457,7 +468,11 @@ class Audio {
     _mime_type: string?,
     _name: string?,
 
-    implements Media {}
+    implements Media {
+        function effective_mime_type(self) -> string throws never {
+            self._mime_type ?? Audio.infer_mime_type(self._url ?? self._name ?? "")
+        }
+    }
 
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -566,7 +581,11 @@ class Video {
     _mime_type: string?,
     _name: string?,
 
-    implements Media {}
+    implements Media {
+        function effective_mime_type(self) -> string throws never {
+            self._mime_type ?? Video.infer_mime_type(self._url ?? self._name ?? "")
+        }
+    }
 
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -675,7 +694,11 @@ class Image {
     _mime_type: string?,
     _name: string?,
 
-    implements Media {}
+    implements Media {
+        function effective_mime_type(self) -> string throws never {
+            self._mime_type ?? Image.infer_mime_type(self._url ?? self._name ?? "")
+        }
+    }
 
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {

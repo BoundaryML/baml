@@ -63,14 +63,12 @@ function _push_text(blocks: json[], text: string) -> void {
 /// has no audio or video input, so those are a typed error, never a silent
 /// placeholder.
 function _media_block(media: ai.MediaPart) -> json {
-    let block_type = match (media) {
-        let image: baml.media.Image => "image",
-        let pdf: baml.media.Pdf => "document",
-        let audio: baml.media.Audio => {
-            throw _reject("claude-code does not support audio prompt input")
-        },
-        let video: baml.media.Video => {
-            throw _reject("claude-code does not support video prompt input")
+    let modality = ai.internal.modality(media);
+    let block_type = match (modality) {
+        "image" => "image",
+        "pdf" => "document",
+        _ => {
+            throw _reject(`claude-code does not support ${modality} prompt input`)
         },
     };
     let resolved = ai.wire.resolve_media(media, false);

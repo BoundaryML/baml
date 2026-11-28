@@ -37,21 +37,13 @@ class Media {
     // (OpenAI image generation reports this).
     revised_prompt: string?,
 
-    /// The payload's media kind: "image", "audio", "video", or "pdf".
+    /// The payload's media kind by its MIME type: "image", "audio", "video",
+    /// or "pdf" ("" for a MIME type that names none of them).
     function kind(self) -> string {
-        match (self.media) {
-            let image: baml.media.Image => "image",
-            let audio: baml.media.Audio => "audio",
-            let video: baml.media.Video => "video",
-            let pdf: baml.media.Pdf => "pdf",
-        }
+        root.internal.modality(self.media)
     }
 
     /// Wrap a media value a client just built from a provider payload.
-    /// `baml.media.Image.from_base64` and its siblings return the `image` /
-    /// `audio` / `video` / `pdf` primitives, and `baml.media.Image` is the
-    /// declaration that carries `image`'s members rather than a second
-    /// nominal type, so the value already is a `MediaPart` member.
     function new(
         value: image | audio | video | pdf,
         provider_id: string? = null,

@@ -172,9 +172,9 @@ function _gw_images_collect(
                 null
             },
             let media: ai.content.Media => {
-                match (media.media) {
-                    let image: baml.media.Image => {
-                        files.push(_gw_images_file(image, preview = preview));
+                match (media.kind()) {
+                    "image" => {
+                        files.push(_gw_images_file(media.media, preview = preview));
                         null
                     },
                     _ => {
