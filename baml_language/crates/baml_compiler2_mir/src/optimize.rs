@@ -45,7 +45,25 @@ pub(crate) fn optimize_function(
         let generics = enclosing_function(&func.identity).map_or_else(Vec::new, |function| {
             baml_compiler2_hir_ty::lower::function_generic_frame(db, function)
         });
-        verify_mir(db, body, func.arity, &generics, &func.identity.display(db));
+        // The checker's type for a declared method's `self`.
+        let checked_self = match &func.identity {
+            crate::MirFunctionId::Declared(function) => {
+                baml_compiler2_hir_ty::lower::function_signature(db, *function)
+                    .params
+                    .iter()
+                    .find(|param| param.name.as_str() == "self")
+                    .map(|param| param.ty.clone())
+            }
+            crate::MirFunctionId::Synthetic { .. } => None,
+        };
+        verify_mir(
+            db,
+            body,
+            func.arity,
+            &generics,
+            checked_self.as_ref(),
+            &func.identity.display(db),
+        );
     }
 }
 
@@ -91,7 +109,7 @@ pub(crate) fn optimize_function_body(
     optimize_body(body, 0, opt, None);
 
     if cfg!(debug_assertions) {
-        verify_mir(db, body, 0, &[], &"$init_let._");
+        verify_mir(db, body, 0, &[], None, &"$init_let._");
     }
 }
 
@@ -1792,13 +1810,15 @@ pub(crate) fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl F
 ///
 /// Called only under debug assertions — catches invariant drift between
 /// lowering, optimization, and downstream consumers. Modeled after V1's
-/// `verifier.rs`. `generics` is the enclosing function's generic frame.
+/// `verifier.rs`. `generics` is the enclosing function's generic frame, and
+/// `checked_self` the type checker's type for its `self` parameter, if any.
 /// `name` is rendered only inside a failing assertion.
 fn verify_mir(
     db: &dyn crate::Db,
     body: &MirFunctionBody<'_>,
     arity: usize,
     generics: &[baml_type::ParamTy],
+    checked_self: Option<&baml_type::Ty>,
     name: &dyn fmt::Display,
 ) {
     let num_blocks = body.blocks.len();
@@ -2156,6 +2176,26 @@ fn verify_mir(
         &|ty| baml_type::Ty::from(ty).render_with(&viewpoint),
         name,
     );
+
+    // 14. A `self` parameter is declared `null` only when the checker says
+    //     it is (`implements Equals for null`), never as a placeholder.
+    if let Some(checked) = checked_self
+        && !matches!(checked, baml_type::Ty::Null)
+    {
+        for (index, local) in body.locals.iter().enumerate().skip(1).take(arity) {
+            assert!(
+                !(local
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.as_str() == "self")
+                    && matches!(local.ty, crate::RuntimeTy::Null)),
+                "{} is the `self` parameter of MIR function {name}, of type `{}`, and is \
+                 declared `null`",
+                Local(index),
+                checked.render_with(&viewpoint),
+            );
+        }
+    }
 }
 
 /// No local's declared type, at any depth, is a class the compiler alias
