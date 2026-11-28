@@ -2828,16 +2828,28 @@ impl<'db> LoweringContext<'db> {
     /// for the root expression. When TIR knows a more specific type than the
     /// local's `Unknown` declaration, the declaration is refined too, so the
     /// emitter can resolve field names for display (`load_field .index`).
-    fn refined_root_local_ty(&mut self, expr_id: AstExprId, local: Local) -> RuntimeTy {
-        let Some(tir_root) = self.path_root_ty(expr_id) else {
-            return self.builder.local_ty(local);
+    /// `root`, the place a path's root binding is held in, as the read at
+    /// `expr_id` sees it: `root` itself when its local is declared the type
+    /// the checker decided for this read, else a temp of that type holding a
+    /// copy of it. A read of a narrowed binding (`x` after `x is Foo`, a catch
+    /// binding in an arm) is a read at the narrowed type, which the binding's
+    /// own declaration is not; whatever projects from or calls on the root
+    /// then sees a local of the type it relies on. A root in a capture's cell
+    /// has no declaration here and is returned as it is.
+    fn root_at_read_type(&mut self, expr_id: AstExprId, root: Place) -> Place {
+        let (Place::Local(local) | Place::Deref(CellId::Local(local))) = root else {
+            return root;
         };
-        if matches!(self.builder.local_ty(local), RuntimeTy::Unknown)
-            && !matches!(tir_root, RuntimeTy::Unknown)
-        {
-            self.builder.set_local_ty(local, tir_root.clone());
+        let Some(read_ty) = self.path_root_ty(expr_id) else {
+            return root;
+        };
+        if matches!(read_ty, RuntimeTy::Unknown) || read_ty == self.builder.local_ty(local) {
+            return root;
         }
-        tir_root
+        let narrowed = self.builder.temp(read_ty);
+        self.builder
+            .assign(Place::local(narrowed), Rvalue::Use(Operand::Copy(root)));
+        Place::local(narrowed)
     }
 
     /// The place holding the value of the binding `name` resolves to at
@@ -6912,13 +6924,15 @@ impl<'db> LoweringContext<'db> {
         segments: &[Name],
         dest: Place,
     ) -> Lowered<()> {
-        let root_place = self.place_for_path(expr_id, &segments[0]);
+        let root_place = self
+            .place_for_path(expr_id, &segments[0])
+            .map(|root| self.root_at_read_type(expr_id, root));
         let (mut current_place, mut current_ty) = if let Some(place) = root_place {
             let ty = match place {
-                // The local itself, or the value in its cell: either way the
-                // root's type is the local's, refined by TIR.
+                // The local itself, or the value in its cell, at the type of
+                // this read.
                 Place::Local(root_local) | Place::Deref(CellId::Local(root_local)) => {
-                    self.refined_root_local_ty(expr_id, root_local)
+                    self.builder.local_ty(root_local)
                 }
                 Place::Deref(CellId::Capture(_)) => {
                     self.path_root_ty(expr_id).ok_or_else(|| {
@@ -11533,7 +11547,7 @@ impl<'db> LoweringContext<'db> {
 
     fn path_receiver_root(&mut self, expr_id: AstExprId, name: &Name) -> Option<Place> {
         match self.place_for_path(expr_id, name) {
-            Some(place) => Some(place),
+            Some(place) => Some(self.root_at_read_type(expr_id, place)),
             None => self.load_top_level_let_root(expr_id).map(Place::local),
         }
     }
@@ -12605,46 +12619,47 @@ impl LoweringContext<'_> {
             AstExpr::Path(segments) if segments.len() >= 2 => {
                 // Multi-segment path lvalue: `a.b` or `a.b.c`.
                 // Chain field projections from the root local or capture.
-                let (mut current_place, mut current_ty) =
-                    if let Some(place) = self.place_for_path(expr_id, &segments[0]) {
-                        let ty = match place {
-                            Place::Local(local) => self
-                                .path_root_ty(expr_id)
-                                .unwrap_or_else(|| self.builder.local_ty(local)),
-                            Place::Deref(CellId::Local(local)) => self
-                                .path_root_ty(expr_id)
-                                .unwrap_or_else(|| self.builder.local_ty(local)),
-                            Place::Deref(CellId::Capture(_)) => {
-                                self.path_root_ty(expr_id).ok_or_else(|| {
-                                    self.internal_error(
-                                        "the checker recorded no type for a captured path root",
-                                        expr_id,
-                                    )
-                                })?
-                            }
-                            Place::Capture(_) | Place::Field { .. } | Place::Index { .. } => {
-                                unreachable!("path roots are locals or the values in cells")
-                            }
-                        };
-                        (place, ty)
-                    } else if let Some(root_local) = self.load_top_level_let_root(expr_id) {
-                        // `g.f = v` on a global: the binding is immutable
-                        // (the checker refuses `g = v`), but what it holds is
-                        // an ordinary heap object. Load the global's value and
-                        // store through it, so the write lands in the shared
-                        // object every reader sees.
-                        let ty = self.builder.local_ty(root_local);
-                        (Place::Local(root_local), ty)
-                    } else {
-                        return Err(self.internal_error(
-                            &format!(
-                                "MIR failed to resolve the root `{}` of an assignment target \
-                                 (TIR should have rejected this program)",
-                                segments[0]
-                            ),
-                            expr_id,
-                        ));
+                // The root is read, not written: a store lands in the object
+                // it holds, read at the type of this access.
+                let (mut current_place, mut current_ty) = if let Some(place) = self
+                    .place_for_path(expr_id, &segments[0])
+                    .map(|root| self.root_at_read_type(expr_id, root))
+                {
+                    let ty = match place {
+                        Place::Local(local) | Place::Deref(CellId::Local(local)) => {
+                            self.builder.local_ty(local)
+                        }
+                        Place::Deref(CellId::Capture(_)) => {
+                            self.path_root_ty(expr_id).ok_or_else(|| {
+                                self.internal_error(
+                                    "the checker recorded no type for a captured path root",
+                                    expr_id,
+                                )
+                            })?
+                        }
+                        Place::Capture(_) | Place::Field { .. } | Place::Index { .. } => {
+                            unreachable!("path roots are locals or the values in cells")
+                        }
                     };
+                    (place, ty)
+                } else if let Some(root_local) = self.load_top_level_let_root(expr_id) {
+                    // `g.f = v` on a global: the binding is immutable
+                    // (the checker refuses `g = v`), but what it holds is
+                    // an ordinary heap object. Load the global's value and
+                    // store through it, so the write lands in the shared
+                    // object every reader sees.
+                    let ty = self.builder.local_ty(root_local);
+                    (Place::Local(root_local), ty)
+                } else {
+                    return Err(self.internal_error(
+                        &format!(
+                            "MIR failed to resolve the root `{}` of an assignment target \
+                                 (TIR should have rejected this program)",
+                            segments[0]
+                        ),
+                        expr_id,
+                    ));
+                };
 
                 for (offset, seg) in segments[1..].iter().enumerate() {
                     let seg_idx = offset + 1;
