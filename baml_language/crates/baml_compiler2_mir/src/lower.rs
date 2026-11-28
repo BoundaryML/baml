@@ -1663,6 +1663,17 @@ struct VirtualFieldTarget {
     field_index: u32,
 }
 
+/// A class field as one receiver type sees it.
+struct FieldSlot {
+    /// The field's position in the class's layout.
+    index: usize,
+    /// The declared type with the receiver's class arguments substituted.
+    ty: RuntimeTy,
+    /// Whether the declaration names a type parameter of the class, so the
+    /// class declares the slot as something other than `ty`.
+    generic: bool,
+}
+
 /// Lower the generic arguments of an interface target held as a `TypeRefId` in
 /// `store` (e.g. the `<int>` in `implements Slot<int>`). Non-`Path` targets
 /// contribute no arguments.
@@ -2114,16 +2125,46 @@ impl<'db> LoweringContext<'db> {
         class: ClassRef<'db>,
         field: &Name,
         class_type_args: &[RuntimeTy],
-    ) -> Option<(usize, RuntimeTy)> {
+    ) -> Option<FieldSlot> {
         let index = layout::class_field_index(self.db, class, field)?;
         let declared = layout::class_field_ty(self.db, class, field)
             .unwrap_or_else(|| unreachable!("the field just indexed is declared"));
         let class_generic_params = layout::class_generic_params(self.db, class);
         let template = tir2_to_template(&declared, &self.runtime(), &class_generic_params);
-        Some((
-            usize::try_from(index).expect("u32 fits usize"),
-            template.substitute_symbolic(class_type_args),
-        ))
+        Some(FieldSlot {
+            index: usize::try_from(index).expect("u32 fits usize"),
+            ty: template.substitute_symbolic(class_type_args),
+            generic: !template.is_fully_concrete(),
+        })
+    }
+
+    /// Project `slot` out of `base` for a field chain that goes on past it:
+    /// the projected place when the class declares the slot as `ty`, the
+    /// type of this read, else a temp of `ty` holding a copy of it. A slot
+    /// declared through a type parameter (`value: T`), or one the checker
+    /// narrowed along the path (`x.inner` after `x.inner is Inner`), is
+    /// declared otherwise, and what projects from it next must see a local
+    /// of the type it relies on.
+    fn project_field_slot(
+        &mut self,
+        base: Place,
+        slot: &FieldSlot,
+        ty: Option<RuntimeTy>,
+    ) -> (Place, RuntimeTy) {
+        let place = Place::Field {
+            base: Box::new(base),
+            field: slot.index,
+        };
+        let ty = ty
+            .filter(|ty| !matches!(ty, RuntimeTy::Unknown))
+            .unwrap_or_else(|| slot.ty.clone());
+        if !slot.generic && ty == slot.ty {
+            return (place, ty);
+        }
+        let temp = self.builder.temp(ty.clone());
+        self.builder
+            .assign(Place::local(temp), Rvalue::Use(Operand::Copy(place)));
+        (Place::local(temp), ty)
     }
 
     /// The viewpoint a function's DISPLAY fields (`display_param_types`,
@@ -7001,24 +7042,28 @@ impl<'db> LoweringContext<'db> {
                 // runtime metadata. Without this, the next iteration falls
                 // through to the dynamic map-key path below and the VM hits
                 // `expected Map, got Instance`.
-                if let Some((idx, next_ty)) = self.class_field_slot(class, seg, &class_type_args) {
-                    current_place = Place::Field {
-                        base: Box::new(current_place),
-                        field: idx,
-                    };
-                    current_ty = next_ty;
+                if let Some(slot) = self.class_field_slot(class, seg, &class_type_args) {
+                    if is_last {
+                        current_place = Place::Field {
+                            base: Box::new(current_place),
+                            field: slot.index,
+                        };
+                        current_ty = slot.ty;
+                    } else {
+                        let read_ty = self.path_segment_ty(expr_id, seg_idx);
+                        (current_place, current_ty) =
+                            self.project_field_slot(current_place, &slot, read_ty);
+                    }
                     continue;
                 }
                 if !is_last {
                     let qualified = Name::new(format!("{}.{}", seg, segments[seg_idx + 1]));
-                    if let Some((idx, next_ty)) =
-                        self.class_field_slot(class, &qualified, &class_type_args)
-                    {
+                    if let Some(slot) = self.class_field_slot(class, &qualified, &class_type_args) {
                         current_place = Place::Field {
                             base: Box::new(current_place),
-                            field: idx,
+                            field: slot.index,
                         };
-                        current_ty = next_ty;
+                        current_ty = slot.ty;
                         skip_next_segment = true;
                         continue;
                     }
@@ -12676,14 +12721,19 @@ impl LoweringContext<'_> {
                         self.class_receiver_for_path_prefix(expr_id, seg_idx - 1, &current_ty)
                     {
                         let class = self.class_ref_of(&tn)?;
-                        if let Some((idx, next_ty)) =
-                            self.class_field_slot(class, seg, &class_type_args)
-                        {
-                            current_place = Place::Field {
-                                base: Box::new(current_place),
-                                field: idx,
-                            };
-                            current_ty = next_ty;
+                        if let Some(slot) = self.class_field_slot(class, seg, &class_type_args) {
+                            if seg_idx + 1 == segments.len() {
+                                current_place = Place::Field {
+                                    base: Box::new(current_place),
+                                    field: slot.index,
+                                };
+                                current_ty = slot.ty;
+                            } else {
+                                // A prefix of the target is read, not written.
+                                let read_ty = self.path_segment_ty(expr_id, seg_idx);
+                                (current_place, current_ty) =
+                                    self.project_field_slot(current_place, &slot, read_ty);
+                            }
                             continue;
                         }
                         return Err(self.internal_error(
