@@ -29,6 +29,54 @@ use rustc_hash::FxHashMap;
 
 static MAKING: Mutex<()> = Mutex::new(());
 
+/// The kind of `head` if it is a `baml.media` class: a recording keeps such
+/// a class as the media type it has always recorded.
+///
+/// # Safety
+/// The caller holds the heap permit.
+unsafe fn recorded_media(head: &TypeHead) -> Option<baml_type::MediaKind> {
+    if !head.is_resolved() {
+        return None;
+    }
+    // SAFETY: the caller's permit keeps the resolved head's declaration live.
+    match unsafe { head.ptr().get() } {
+        Object::Class(class) => class
+            .media
+            .filter(|kind| *kind != baml_type::MediaKind::Generic),
+        _ => None,
+    }
+}
+
+/// `ty` as a recording writes it: each `baml.media` class as its media type.
+///
+/// # Safety
+/// As [`recorded_media`].
+pub(super) unsafe fn recorded_template(ty: &bex_vm_types::TyTemplate) -> bex_vm_types::TyTemplate {
+    if let bex_vm_types::TyTemplate::Class(head, _) = ty
+        // SAFETY: inherited.
+        && let Some(kind) = unsafe { recorded_media(head) }
+    {
+        return bex_vm_types::TyTemplate::Media(kind);
+    }
+    // SAFETY: inherited.
+    ty.map_children(&mut |child| unsafe { recorded_template(child) })
+}
+
+/// [`recorded_template`] for a value's realized type.
+///
+/// # Safety
+/// As [`recorded_media`].
+pub(super) unsafe fn recorded_realized(ty: &bex_vm_types::RealizedTy) -> bex_vm_types::RealizedTy {
+    if let bex_vm_types::RealizedTy::Class(head, _) = ty
+        // SAFETY: inherited.
+        && let Some(kind) = unsafe { recorded_media(head) }
+    {
+        return bex_vm_types::RealizedTy::Media(kind);
+    }
+    // SAFETY: inherited.
+    ty.map_children(&mut |child| unsafe { recorded_realized(child) })
+}
+
 /// Where the class or enum at `ptr` keeps its definition; `None` for any
 /// other object.
 ///
@@ -309,25 +357,35 @@ fn class_definition<'a>(
             &class.other,
         ),
         stream_done: class.stream_done,
-        fields: class
-            .declared_fields()
-            .iter()
-            .map(|field| Field {
-                name: field.name.as_str(),
-                ty: field
-                    .field_template
-                    .map_heads(&mut |head: &TypeHead| group_head(head, position)),
-                meta: meta(
-                    field.description.as_ref(),
-                    field.alias.as_ref(),
-                    field.docstring.as_ref(),
-                    &field.other,
-                ),
-                skip: field.skip,
-                stream_done: field.stream_done,
-                must_exist: field.must_exist,
-            })
-            .collect(),
+        // A `baml.media` class is recorded as its media type, and its
+        // instances as media values: its fields are no part of a recording.
+        fields: if class
+            .media
+            .and_then(baml_type::MediaKind::concrete)
+            .is_some()
+        {
+            Vec::new()
+        } else {
+            class
+                .declared_fields()
+                .iter()
+                .map(|field| Field {
+                    name: field.name.as_str(),
+                    // SAFETY: a definition is made under the capture's heap permit.
+                    ty: unsafe { recorded_template(&field.field_template) }
+                        .map_heads(&mut |head: &TypeHead| group_head(head, position)),
+                    meta: meta(
+                        field.description.as_ref(),
+                        field.alias.as_ref(),
+                        field.docstring.as_ref(),
+                        &field.other,
+                    ),
+                    skip: field.skip,
+                    stream_done: field.stream_done,
+                    must_exist: field.must_exist,
+                })
+                .collect()
+        },
     }
 }
 
@@ -398,6 +456,7 @@ mod tests {
     fn class(name: &str, tag: i64) -> Object {
         Object::Class(Box::new(Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new(name)),
             body: bex_vm_types::ClassBody::Fields(Vec::new()),
             description: None,

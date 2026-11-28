@@ -393,8 +393,12 @@ impl TraceSnapshotBuilder {
                     self.alloc(TraceValue::Map(entries))
                 }
             }
-            Object::Instance => {
+            Object::Instance => 'instance: {
                 let instance = unsafe { InstanceRef::of(ptr) }.expect("an instance pointer");
+                // Media is traced as the value it is, not as its fields.
+                if let Some(media) = bex_vm::package_baml::media::read_media(instance) {
+                    break 'instance self.copy_media(&media);
+                }
                 let class = instance.class_object();
                 let mut fields = Self::vec_with_capacity(class.instance_fields().len())?;
                 for (field, value) in class.instance_fields().iter().zip(instance.fields()) {
@@ -842,6 +846,7 @@ mod tests {
         let class = permit
             .tlab_mut()
             .alloc(Object::Class(Box::new(bex_vm_types::Class {
+                media: None,
                 declared_crossing: baml_type::ClassCrossing::HostValue,
                 path: bex_vm_types::types::LocalName::new(
                     Vec::new(),
@@ -915,6 +920,7 @@ mod tests {
         let class = permit
             .tlab_mut()
             .alloc(Object::Class(Box::new(bex_vm_types::Class {
+                media: None,
                 declared_crossing: baml_type::ClassCrossing::Media(ConcreteMediaKind::Image),
                 path: bex_vm_types::types::LocalName::new(
                     Vec::new(),

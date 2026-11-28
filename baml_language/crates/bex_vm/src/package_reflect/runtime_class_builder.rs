@@ -981,6 +981,7 @@ fn build_group(
             // the builder's metadata surface has no slot for it.
             stream_done: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag,
             cleanup: None,
             methods: IndexMap::new(),

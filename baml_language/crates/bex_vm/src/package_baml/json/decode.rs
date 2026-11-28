@@ -484,7 +484,7 @@ impl Lookups {
                     .collect(),
             ),
             RealizedTy::Class(head, _) | RealizedTy::Interface(head, _, _)
-                if vm.stdlib_heads().media_kind(*head).is_some() =>
+                if super::json_media(vm, *head).is_some() =>
             {
                 (false, Vec::new())
             }
@@ -953,7 +953,7 @@ fn decode_one(
         RealizedTy::Tuple(slots) => open_tuple(vm, json, slots, path).map(Decoded::Open),
         RealizedTy::Map { key, value } => open_map(vm, json, key, value, path).map(Decoded::Open),
         RealizedTy::Class(head, _) | RealizedTy::Interface(head, _, _)
-            if vm.stdlib_heads().media_kind(*head).is_some() =>
+            if super::json_media(vm, *head).is_some() =>
         {
             decode_leaf(vm, json, ty, lookups, path).map(Decoded::Value)
         }
@@ -1627,7 +1627,7 @@ impl<'p> Structural<'p> {
             }
             RealizedTy::TypeAlias(_) => self.alias(vm, json, ty),
             RealizedTy::Class(head, type_args) => {
-                if let Some(kind) = vm.stdlib_heads().media_kind(*head) {
+                if let Some(kind) = super::json_media(vm, *head) {
                     return self.media(vm, &node, kind, *head);
                 }
                 self.class(vm, &node, *head, type_args)

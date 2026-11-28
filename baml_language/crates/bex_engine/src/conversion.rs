@@ -607,20 +607,33 @@ impl BexEngine {
                         bex_external_types::TaggedHeapHandleKind::FunctionSpec,
                         ty()?,
                     )),
-                    // A media value, a rendered prompt and a host's value are
-                    // `@@rust_type` classes, whose instances are
-                    // `RustInstance`s.
-                    crossing @ (ClassCrossing::Media(_)
-                    | ClassCrossing::Prompt
-                    | ClassCrossing::HostValue) => Err(EngineError::VmInternalError(
-                        bex_vm::errors::VmInternalError::BridgeFailure {
-                            message: format!(
-                                "`{}` crosses as {crossing:?} but is a plain instance, \
+                    // A media value crosses as the content its fields hold;
+                    // a host keeps it as a value of its own.
+                    ClassCrossing::Media(_) => bex_vm::package_baml::media::read_media(instance)
+                        .map(|media| BexExternalValue::Adt(BexExternalAdt::Media(media)))
+                        .ok_or_else(|| {
+                            EngineError::VmInternalError(
+                                bex_vm::errors::VmInternalError::BridgeFailure {
+                                    message: format!(
+                                        "an instance of `{}` is not a media value",
+                                        class.name()
+                                    ),
+                                },
+                            )
+                        }),
+                    // A rendered prompt and a host's value are `@@rust_type`
+                    // classes, whose instances are `RustInstance`s.
+                    crossing @ (ClassCrossing::Prompt | ClassCrossing::HostValue) => {
+                        Err(EngineError::VmInternalError(
+                            bex_vm::errors::VmInternalError::BridgeFailure {
+                                message: format!(
+                                    "`{}` crosses as {crossing:?} but is a plain instance, \
                                  not a payload-backed one",
-                                class.name()
-                            ),
-                        },
-                    )),
+                                    class.name()
+                                ),
+                            },
+                        ))
+                    }
                 }
             }
 
@@ -1679,6 +1692,10 @@ fn value_matches_type(value: &BexExternalValue, ty: &WireTy) -> bool {
         (BexExternalValue::Adt(BexExternalAdt::Media(media)), WireTy::Media(expected_kind)) => {
             expected_kind.admits(media.kind)
         }
+        (
+            BexExternalValue::Adt(BexExternalAdt::Media(_)),
+            WireTy::Interface(WireHead::Static(name), ..),
+        ) => name.render_dotted(false) == baml_type::MediaKind::INTERFACE_NAME,
         (BexExternalValue::HostValue(value), WireTy::Function { .. }) => {
             value.kind == bex_external_types::HostValueKind::Callable
         }
@@ -2331,6 +2348,7 @@ mod outbound_selection_tests {
         ) -> bex_vm_types::HeapPtr {
             tlab.alloc(Object::Class(Box::new(Class {
                 declared_crossing: baml_type::ClassCrossing::Fields,
+                media: None,
                 path,
                 body: bex_vm_types::ClassBody::Fields(Vec::new()),
                 description: None,
