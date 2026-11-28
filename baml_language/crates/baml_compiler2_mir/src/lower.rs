@@ -14031,11 +14031,28 @@ impl<'db> LoweringContext<'db> {
             Some(field_ty) => field_ty,
             None => self.pat_ty(field_pat_id)?,
         };
+        // The pattern's type test passed, so the scrutinee is the matched
+        // class: read the field from a local of that type.
+        let matched_ty = self
+            .tir_pat_type(class_pat_id)
+            .map(|ty| self.convert_tir_ty_for_runtime(ty))
+            .filter(|ty| *ty != self.builder.local_ty(scrutinee));
+        let object = match matched_ty {
+            Some(ty) => {
+                let object = self.builder.temp(ty);
+                self.builder.assign(
+                    Place::local(object),
+                    Rvalue::Use(Operand::Copy(Place::Local(scrutinee))),
+                );
+                object
+            }
+            None => scrutinee,
+        };
         let field_local = self.builder.temp(field_ty);
         self.builder.assign(
             Place::local(field_local),
             Rvalue::Use(Operand::Copy(Place::Field {
-                base: Box::new(Place::Local(scrutinee)),
+                base: Box::new(Place::Local(object)),
                 field: field_idx,
             })),
         );
