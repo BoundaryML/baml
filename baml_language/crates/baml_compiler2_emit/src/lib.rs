@@ -1190,6 +1190,7 @@ fn compile_lambdas<'db>(
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::{HashMap, HashSet},
         path::PathBuf,
         sync::atomic::{AtomicU32, Ordering},
     };
@@ -1392,7 +1393,10 @@ mod tests {
             .expect("test file declares `f`");
         let parameter_defaults =
             baml_compiler2_hir::signature::function_parameter_defaults(&db, func_loc);
-        let aliases = baml_compiler2_mir::ResolvedAliases::default();
+        let aliases = baml_compiler2_mir::ResolvedAliases {
+            aliases: HashMap::new(),
+            recursive: HashSet::new(),
+        };
         let cache = RuntimeLowering {
             aliases: &aliases,
             db: &db,
@@ -1420,7 +1424,10 @@ mod tests {
                     == name
             })
             .expect("test file declares the interface");
-        let aliases = baml_compiler2_mir::ResolvedAliases::default();
+        let aliases = baml_compiler2_mir::ResolvedAliases {
+            aliases: HashMap::new(),
+            recursive: HashSet::new(),
+        };
         let cache = RuntimeLowering {
             aliases: &aliases,
             db: &db,

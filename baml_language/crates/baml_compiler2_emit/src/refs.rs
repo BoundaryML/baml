@@ -392,6 +392,8 @@ pub(crate) struct PackageRefs<'w, 'db> {
     /// Declaration → the unit-convention head it anchored to: a memo keyed
     /// by identity.
     heads: HashMap<DeclName, TypeHead>,
+    /// The `baml.media` classes, which the interpreter knows as media types.
+    media: Vec<(DeclName, baml_base::MediaKind)>,
 }
 
 impl<'w, 'db> PackageRefs<'w, 'db> {
@@ -420,6 +422,9 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
             deps,
             imports,
             heads: HashMap::new(),
+            media: baml_type::compiler_aliases::media_classes(
+                baml_compiler2_hir::package::lang_roots(db),
+            ),
         }
     }
 
@@ -652,32 +657,94 @@ impl<'db> PackageRefs<'_, 'db> {
     // runtime type emit produces goes through one of these, by the
     // declaration's identity, so no type carries a head the linker or
     // grafter cannot bind and none is ever resolved from a spelling.
+    //
+    // It is also where a `baml.media` class, an ordinary class to MIR,
+    // becomes the media type the interpreter knows it as.
 
     pub(crate) fn anchor_template(
         &mut self,
         ty: &baml_compiler2_mir::TyTemplate,
     ) -> bex_vm_types::TyTemplate {
-        ty.map_heads(&mut |decl: &DeclName| self.head(decl))
+        media_template(&self.media, ty).map_heads(&mut |decl: &DeclName| self.head(decl))
     }
 
     pub(crate) fn anchor_runtime_ty(
         &mut self,
         ty: &baml_compiler2_mir::RuntimeTy,
     ) -> bex_vm_types::RuntimeTy {
-        ty.map_heads(&mut |decl: &DeclName| self.head(decl))
+        media_runtime_ty(&self.media, ty).map_heads(&mut |decl: &DeclName| self.head(decl))
     }
 
     pub(crate) fn anchor_realized(
         &mut self,
         ty: &baml_compiler2_mir::RealizedTy,
     ) -> bex_vm_types::RealizedTy {
-        ty.map_heads(&mut |decl: &DeclName| self.head(decl))
+        media_realized(&self.media, ty).map_heads(&mut |decl: &DeclName| self.head(decl))
     }
 
     pub(crate) fn anchor_interface(
         &mut self,
         interface: &baml_type::RuntimeInterface<DeclName>,
     ) -> bex_vm_types::RuntimeInterface {
-        interface.map_heads(&mut |decl: &DeclName| self.head(decl))
+        let media = &self.media;
+        interface
+            .map_children(&mut |ty| media_runtime_ty(media, ty))
+            .map_heads(&mut |decl: &DeclName| self.head(decl))
+    }
+}
+
+/// The kind of the media class `head`, if it is one of `media`.
+fn media_kind(
+    media: &[(DeclName, baml_base::MediaKind)],
+    head: &DeclName,
+) -> Option<baml_base::MediaKind> {
+    media
+        .iter()
+        .find(|(class, _)| class == head)
+        .map(|(_, kind)| *kind)
+}
+
+/// `ty` with each `baml.media` class in it as its media type.
+fn media_template(
+    media: &[(DeclName, baml_base::MediaKind)],
+    ty: &baml_compiler2_mir::TyTemplate,
+) -> baml_compiler2_mir::TyTemplate {
+    match ty {
+        baml_compiler2_mir::TyTemplate::Class(head, _)
+            if let Some(kind) = media_kind(media, head) =>
+        {
+            baml_compiler2_mir::TyTemplate::Media(kind)
+        }
+        _ => ty.map_children(&mut |child| media_template(media, child)),
+    }
+}
+
+/// [`media_template`] for a runtime type.
+fn media_runtime_ty(
+    media: &[(DeclName, baml_base::MediaKind)],
+    ty: &baml_compiler2_mir::RuntimeTy,
+) -> baml_compiler2_mir::RuntimeTy {
+    match ty {
+        baml_compiler2_mir::RuntimeTy::Class(head, _)
+            if let Some(kind) = media_kind(media, head) =>
+        {
+            baml_compiler2_mir::RuntimeTy::Media(kind)
+        }
+        _ => ty.map_children(&mut |child| media_runtime_ty(media, child)),
+    }
+}
+
+/// [`media_template`] for a realized type.
+fn media_realized(
+    media: &[(DeclName, baml_base::MediaKind)],
+    ty: &baml_compiler2_mir::RealizedTy,
+) -> baml_compiler2_mir::RealizedTy {
+    match ty {
+        baml_compiler2_mir::RealizedTy::Class(head, _)
+            if let Some(kind) = media_kind(media, head) =>
+        {
+            baml_compiler2_mir::RealizedTy::Media(kind)
+        }
+        _ => ty.map_children(&mut |child| media_realized(media, child)),
     }
 }

@@ -107,12 +107,9 @@ pub fn resolved_aliases_for_package(
     db: &dyn crate::Db,
     pkg_id: baml_base::SourceRoot,
 ) -> PackageAliases {
-    PackageAliases(
-        ResolvedAliases::from_aliases(
-            baml_compiler2_hir_ty::interfaces::package_resolved_aliases(db, pkg_id).clone(),
-        )
-        .with_media_classes(baml_compiler2_hir::package::lang_roots(db)),
-    )
+    PackageAliases(ResolvedAliases::from_aliases(
+        baml_compiler2_hir_ty::interfaces::package_resolved_aliases(db, pkg_id).clone(),
+    ))
 }
 
 /// A package's memoized alias environment ([`resolved_aliases_for_package`]).
@@ -487,9 +484,6 @@ fn lower_tir_template(
                 .collect::<Option<Vec<_>>>()?
                 .into(),
         )),
-        Tir2Ty::Class(qtn, _) if let Some(kind) = resolved.aliases.media.get(qtn) => {
-            Some(realized_leaf_template(&RuntimeTy::Media(*kind)))
-        }
         Tir2Ty::Class(qtn, type_args) => {
             if mode == TemplateMode::Pattern || type_args.iter().any(tir_contains_symbolic) {
                 Some(TyTemplate::class(
@@ -2080,22 +2074,6 @@ impl<'db> LoweringContext<'db> {
     /// The declaration a class head names, wherever it lives. TIR admits a
     /// class type only by resolving its declaration, so a head that names
     /// none here is an internal inconsistency, never a state to fall open on.
-    /// The class a value of `ty` is an instance of, with its type arguments:
-    /// a class type's own class, or for a media type its `baml.media` class
-    /// (which the runtime knows as the media type).
-    fn instance_class(&self, ty: &RuntimeTy) -> Option<(DeclName, Vec<RuntimeTy>)> {
-        match ty {
-            RuntimeTy::Class(head, args) => Some((head.clone(), args.to_vec())),
-            RuntimeTy::Media(kind) => self
-                .resolved_aliases
-                .media
-                .iter()
-                .find(|(_, media)| *media == kind)
-                .map(|(head, _)| (head.clone(), Vec::new())),
-            _ => None,
-        }
-    }
-
     fn class_ref_of(&self, head: &DeclName) -> Lowered<ClassRef<'db>> {
         layout::class_ref_of(self.db, head).ok_or_else(|| {
             self.internal_error_here(&format!(
@@ -10546,13 +10524,13 @@ impl<'db> LoweringContext<'db> {
         // lowering — so a literal with no class behind its type is a compiler
         // bug, never a source-order guess.
         let ty = self.expr_ty(expr_id)?;
-        let Some((head, _)) = self.instance_class(&ty) else {
+        let RuntimeTy::Class(head, _) = &ty else {
             return Err(self.internal_error_here(&format!(
                 "object literal typed `{}`, which is not a class",
                 self.spelled(&ty)
             )));
         };
-        let class = self.class_ref_of(&head)?;
+        let class = self.class_ref_of(head)?;
         // TIR admitted every written field against this declaration, so a
         // field the layout does not know is a compiler bug, never a value
         // silently dropped on the floor.
@@ -10843,10 +10821,12 @@ impl<'db> LoweringContext<'db> {
         // The field's slot in the receiver class's layout, if the receiver is a
         // class that declares it (an interface-typed receiver takes the
         // virtual road below).
-        let field_idx = match self.instance_class(&unwrapped_ty) {
-            Some((tn, _)) => layout::class_field_index(self.db, self.class_ref_of(&tn)?, field)
-                .map(|index| usize::try_from(index).expect("u32 fits usize")),
-            None => None,
+        let field_idx = match &unwrapped_ty {
+            RuntimeTy::Class(tn, _) => {
+                layout::class_field_index(self.db, self.class_ref_of(tn)?, field)
+                    .map(|index| usize::try_from(index).expect("u32 fits usize"))
+            }
+            _ => None,
         };
 
         let base_local = self.operand_to_local(base_op, base_ty);
@@ -10886,7 +10866,7 @@ impl<'db> LoweringContext<'db> {
             if handled_interface_field {
                 return Ok(());
             }
-            if let Some((tn, _)) = self.instance_class(&unwrapped_ty) {
+            if let RuntimeTy::Class(tn, _) = &unwrapped_ty {
                 return Err(self.internal_error(
                     &format!(
                         "MIR failed to resolve field access .{field_str} against class \
@@ -10989,7 +10969,10 @@ impl<'db> LoweringContext<'db> {
             return Some(target);
         }
 
-        self.instance_class(current_ty)
+        match current_ty {
+            RuntimeTy::Class(tn, type_args) => Some((tn.clone(), type_args.to_vec())),
+            _ => None,
+        }
     }
 
     fn lower_index(&mut self, base: AstExprId, index: AstExprId, dest: Place) -> Lowered<()> {
@@ -12708,9 +12691,9 @@ impl LoweringContext<'_> {
                 let base_ty = self.expr_ty(base_id)?;
                 let base_op = self.lower_to_operand(base_id)?;
                 let base_place = Place::local(self.operand_to_local(base_op, base_ty.clone()));
-                if let Some((tn, _)) = self.instance_class(&base_ty) {
+                if let RuntimeTy::Class(ref tn, _) = base_ty {
                     if let Some(idx) =
-                        layout::class_field_index(self.db, self.class_ref_of(&tn)?, &member_name)
+                        layout::class_field_index(self.db, self.class_ref_of(tn)?, &member_name)
                     {
                         return Ok(Place::Field {
                             base: Box::new(base_place),
@@ -12789,9 +12772,9 @@ impl LoweringContext<'_> {
                 let base_place = Place::Local(base_local);
                 // Unwrap Optional — we've already null-checked, so use the inner type.
                 let unwrapped_ty = base_ty.strip_null();
-                if let Some((tn, _)) = self.instance_class(&unwrapped_ty) {
+                if let RuntimeTy::Class(tn, _) = &unwrapped_ty {
                     if let Some(idx) =
-                        layout::class_field_index(self.db, self.class_ref_of(&tn)?, &member_name)
+                        layout::class_field_index(self.db, self.class_ref_of(tn)?, &member_name)
                     {
                         return Ok(Place::Field {
                             base: Box::new(base_place),
