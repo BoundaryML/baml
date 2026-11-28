@@ -830,7 +830,7 @@ async fn infer_tag_or_value_match_roundtrips_int() {
 #[tokio::test]
 async fn infer_identity_media_binds_concrete_media_type() {
     // Regression: a media argument is a concrete leaf BAML type, so
-    // identity<T>(image) must bind T = image (not the host-only rust_type that
+    // identity<T>(image) must bind T = the `baml.media.Image` class (not the host-only rust_type that
     // the Adt(_) catch-all previously synthesized).
     use bex_external_types::{BexExternalAdt, MediaKind};
     let media = bex_vm_types::MediaValue::from_url(
@@ -840,7 +840,7 @@ async fn infer_identity_media_binds_concrete_media_type() {
     );
     let arg = BEV::Adt(BexExternalAdt::Media(media));
     let out = call_infer(IDENTITY, "identity", vec![arg]).await.unwrap();
-    assert_eq!(out, BEV::String("image".into()));
+    assert_eq!(out, BEV::String("baml.media.Image".into()));
 }
 
 #[tokio::test]

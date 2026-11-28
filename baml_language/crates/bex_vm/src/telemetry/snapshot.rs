@@ -428,6 +428,8 @@ fn owned_type(
     ty: &bex_vm_types::RealizedTy,
 ) -> (OwnedType, bool) {
     let mut defined = false;
+    // SAFETY: the capture holds the heap permit.
+    let ty = unsafe { definitions::recorded_realized(ty) };
     let ty = ty.map_heads(&mut |head| {
         let identity = identity(leaves, carried, head);
         defined |= matches!(identity, TypeIdentity::Defined(_));

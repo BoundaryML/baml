@@ -360,7 +360,9 @@ async fn media_lands_as_its_kind() {
     )));
     let message = refusal(call(source, "width", vec![clip]).await);
     assert!(
-        message.contains("Value of type 'audio' does not match the declared type `image`"),
+        message.contains(
+            "Value of type 'baml.media.Audio' does not match the declared type `baml.media.Image`"
+        ),
         "{message}"
     );
 }

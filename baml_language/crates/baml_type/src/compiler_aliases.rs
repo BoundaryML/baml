@@ -440,17 +440,6 @@ pub fn media_class(lang: LangRoots, name: &DeclName) -> Option<MediaKind> {
     }
 }
 
-/// The four `baml.media` classes under `lang`, each with its kind: the
-/// classes the interpreter knows as media types.
-pub fn media_classes(lang: LangRoots) -> Vec<(DeclName, MediaKind)> {
-    ALL.iter()
-        .filter_map(|alias| match alias.target {
-            AliasTarget::Media(kind) => Some((alias.definition?.decl_name(lang)?, kind)),
-            _ => None,
-        })
-        .collect()
-}
-
 /// [`by_definition`] for a wire name.
 pub fn by_type_name(name: &TypeName) -> Option<&'static CompilerAlias> {
     ALL.iter().find(|entry| {

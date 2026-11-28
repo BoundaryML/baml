@@ -757,12 +757,7 @@ fn value_concrete_ty(vm: &BexVm, ptr: HeapPtr) -> Option<RealizedTy> {
             match vm.get_object(class_ptr) {
                 Object::Class(class) => {
                     let head = bex_vm_types::TypeHead::new(class_ptr, class.type_tag);
-                    // A media class's instances have the media type, which
-                    // its implementations are keyed by.
-                    Some(match vm.stdlib_heads().media_kind(head) {
-                        Some(kind) => RealizedTy::Media(kind),
-                        None => RealizedTy::Class(head, type_args.into()),
-                    })
+                    Some(RealizedTy::Class(head, type_args.into()))
                 }
                 _ => None,
             }

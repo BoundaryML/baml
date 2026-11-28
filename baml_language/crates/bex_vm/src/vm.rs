@@ -4810,26 +4810,14 @@ impl BexVm {
             Object::Uint8Array(_) => ConcreteRealizedTy::Uint8Array,
             Object::Instance(inst) => match self.get_object(inst.class) {
                 Object::Class(class) => {
-                    // Media values are `Object::Instance`s of the std media classes
-                    // (`baml.media.{Image,Audio,Video,Pdf}`), but their concrete
-                    // type is the `image`/`audio`/… primitive
-                    // (`ConcreteRealizedTy::Media`) — which is how the impl registry
-                    // keys `implement I for image`. Return that, not the class.
-                    if let Some(kind) = self
-                        .stdlib_heads
-                        .media_kind(bex_vm_types::TypeHead::new(inst.class, class.type_tag))
-                    {
-                        ConcreteRealizedTy::Media(kind)
-                    } else {
-                        debug_assert_eq!(inst.class_type_args.len(), class.generic_param_count);
-                        // A generic instance's stored `class_type_args` are already
-                        // realized (`Box<int>` ⇒ `T = int`), so they are exactly the
-                        // `ConcreteRealizedTy::Class` argument list.
-                        ConcreteRealizedTy::Class(
-                            bex_vm_types::TypeHead::new(inst.class, class.type_tag),
-                            inst.class_type_args.clone(),
-                        )
-                    }
+                    debug_assert_eq!(inst.class_type_args.len(), class.generic_param_count);
+                    // A generic instance's stored `class_type_args` are already
+                    // realized (`Box<int>` ⇒ `T = int`), so they are exactly the
+                    // `ConcreteRealizedTy::Class` argument list.
+                    ConcreteRealizedTy::Class(
+                        bex_vm_types::TypeHead::new(inst.class, class.type_tag),
+                        inst.class_type_args.clone(),
+                    )
                 }
                 other => unreachable!(
                     "Instance.class must point to a Class, found {:?}",
