@@ -1076,10 +1076,10 @@ mod tests {
             .find(|c| c.name == "Pdf")
             .expect("missing Pdf");
         assert_eq!(pdf.namespace_prefix, "baml.media");
-        assert_eq!(pdf.fields.len(), 1);
-        assert_eq!(pdf.fields[0].name, "_data");
+        assert_eq!(pdf.fields.len(), 5);
+        assert_eq!(pdf.fields[0].name, "_url");
         assert_eq!(pdf.fields[0].index, 0);
-        assert!(matches!(pdf.fields[0].field_type, BamlType::RustType));
+        assert!(matches!(pdf.fields[0].field_type, BamlType::Optional(_)));
 
         assert!(
             class_defs.iter().any(|c| c.name == "Audio"),
@@ -1309,19 +1309,7 @@ mod tests {
         assert_eq!(trunc_to_int.params.len(), 1);
         assert!(matches!(trunc_to_int.params[0].ty, BamlType::Float));
 
-        let pdf_url = vm_builtins
-            .iter()
-            .find(|b| b.path == "baml.media.Pdf.url")
-            .expect("missing media.Pdf.url");
-        assert!(pdf_url.receiver.is_some());
-        assert_eq!(pdf_url.receiver.as_ref().unwrap().class_name, "Pdf");
-
         assert_eq!(deep_copy.vm_usage, VmUsage::MutRef);
-
-        // `//baml:vm` on a non-container receiver: `Array`/`Map` methods default to
-        // `Ref` without the directive, so a media method is what actually pins the
-        // directive being read.
-        assert_eq!(pdf_url.vm_usage, VmUsage::Ref);
 
         assert_eq!(array_length.vm_usage, VmUsage::None);
         assert_eq!(array_push.vm_usage, VmUsage::None);

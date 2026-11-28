@@ -8,12 +8,9 @@
 //! A media value is a URL or base64 content. A file is read before its value
 //! is built: nothing holds a path to read later, and nothing here reads one.
 
-use std::{
-    cell::UnsafeCell,
-    sync::{
-        Arc, RwLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use baml_base::MediaKind;
@@ -24,20 +21,9 @@ use bex_str::BexStr;
 pub struct MediaValue {
     pub random_id: usize,
     pub kind: MediaKind,
-    mime_type: RwLock<Option<String>>,
-    // `UnsafeCell` because `MediaContent` is mutated through
-    // `write_content`. Access is guarded by `content_rw_lock`; the
-    // `unsafe Sync` impl below promises that.
-    content: UnsafeCell<MediaContent>,
-    content_rw_lock: RwLock<()>,
+    mime_type: Option<String>,
+    content: MediaContent,
 }
-
-// `UnsafeCell` is not `Sync`; we make `MediaValue` `Sync` manually
-// because every access to `content` goes through the explicit
-// `read_content` / `write_content` methods, which serialize via
-// `content_rw_lock`.
-#[allow(unsafe_code)]
-unsafe impl Sync for MediaValue {}
 
 impl PartialEq for MediaValue {
     fn eq(&self, other: &Self) -> bool {
@@ -58,11 +44,10 @@ static GLOBAL_MEDIA_VALUE_ID: AtomicUsize = AtomicUsize::new(0);
 impl MediaValue {
     pub fn new(kind: MediaKind, content: MediaContent, mime_type: Option<String>) -> Self {
         Self {
-            content_rw_lock: RwLock::new(()),
             random_id: GLOBAL_MEDIA_VALUE_ID.fetch_add(1, Ordering::Relaxed),
             kind,
-            content: UnsafeCell::new(content),
-            mime_type: RwLock::new(mime_type),
+            content,
+            mime_type,
         }
     }
 
@@ -122,17 +107,11 @@ impl MediaValue {
 
     /// Get the MIME type, if set.
     pub fn mime_type(&self) -> Option<String> {
-        self.mime_type.read().unwrap().clone()
+        self.mime_type.clone()
     }
 
     pub fn read_mime_type<R>(&self, read: impl FnOnce(Option<&str>) -> R) -> R {
-        let mime_type = self.mime_type.read().unwrap();
-        read(mime_type.as_deref())
-    }
-
-    /// Set the MIME type. Used by media resolution to store inferred MIME types.
-    pub fn set_mime_type(&self, mime: String) {
-        *self.mime_type.write().unwrap() = Some(mime);
+        read(self.mime_type.as_deref())
     }
 
     /// Original URL, if this media was sourced from one. `None` for
@@ -156,17 +135,7 @@ impl MediaValue {
     }
 
     pub fn read_content<T>(&self, f: impl FnOnce(&MediaContent) -> T) -> T {
-        let _guard = self.content_rw_lock.read().unwrap();
-        #[allow(unsafe_code)]
-        let content = unsafe { &*self.content.get() };
-        f(content)
-    }
-
-    pub fn write_content<T>(&self, f: impl FnOnce(&mut MediaContent) -> T) -> T {
-        let _guard = self.content_rw_lock.write().unwrap();
-        #[allow(unsafe_code)]
-        let content = unsafe { &mut *self.content.get() };
-        f(content)
+        f(&self.content)
     }
 }
 
@@ -317,24 +286,6 @@ impl crate::BexRustData for MediaValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_media_value_mime_type_roundtrip() {
-        let media = MediaValue::new(
-            MediaKind::Image,
-            MediaContent::Base64 {
-                base64_data: "abc".into(),
-                name: None,
-            },
-            None,
-        );
-        assert_eq!(media.mime_type(), None);
-        media.set_mime_type("image/png".to_string());
-        assert_eq!(media.mime_type().as_deref(), Some("image/png"));
-        // Overwrite
-        media.set_mime_type("image/jpeg".to_string());
-        assert_eq!(media.mime_type().as_deref(), Some("image/jpeg"));
-    }
 
     #[test]
     fn test_media_content_base64_data() {

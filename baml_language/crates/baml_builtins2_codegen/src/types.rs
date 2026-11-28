@@ -169,8 +169,6 @@ pub enum BamlType {
     Generic(String),
     /// `Uint8Array` (binary data) type.
     Uint8Array,
-    /// A named media class: `"Pdf"`, `"Audio"`, `"Image"`, `"Video"`.
-    Media(String),
     /// Some other named type (class reference, path type).
     Named(String),
     /// A `$rust_type` field — opaque Rust-managed state.

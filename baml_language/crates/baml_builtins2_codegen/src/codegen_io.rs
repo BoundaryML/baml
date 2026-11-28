@@ -283,7 +283,7 @@ fn owned_rust_type(
             }
         }
         BamlType::Uint8Array => quote! { Vec<u8> },
-        BamlType::Generic(_) | BamlType::Media(_) => quote! { BexExternalValue },
+        BamlType::Generic(_) => quote! { BexExternalValue },
     }
 }
 
@@ -546,10 +546,6 @@ fn runtime_ty_tokens(ty: &BamlType) -> TokenStream {
             let inner = runtime_ty_tokens(inner);
             quote! { baml_type::RealizedTy::optional(#inner) }
         }
-        BamlType::Media(kind) => {
-            let kind = media_kind_tokens(kind);
-            quote! { baml_type::RealizedTy::Media(#kind) }
-        }
         BamlType::RustType => {
             quote! { baml_type::RealizedTy::RustType }
         }
@@ -563,18 +559,6 @@ fn runtime_ty_tokens(ty: &BamlType) -> TokenStream {
         BamlType::Named(_) | BamlType::Generic(_) => {
             quote! { baml_type::RealizedTy::unknown() }
         }
-    }
-}
-
-/// The `baml_base::MediaKind` token for a `Media(name)` BAML type. Unknown names
-/// degrade to the catch-all `Generic` media kind (never an erased type).
-fn media_kind_tokens(name: &str) -> TokenStream {
-    match name {
-        "Image" => quote! { baml_base::MediaKind::Image },
-        "Audio" => quote! { baml_base::MediaKind::Audio },
-        "Video" => quote! { baml_base::MediaKind::Video },
-        "Pdf" => quote! { baml_base::MediaKind::Pdf },
-        _ => quote! { baml_base::MediaKind::Generic },
     }
 }
 
@@ -671,7 +655,7 @@ fn clean_rust_type(
             }
         }
         BamlType::Uint8Array => quote! { Vec<u8> },
-        BamlType::Generic(_) | BamlType::Media(_) => quote! { BexExternalValue },
+        BamlType::Generic(_) => quote! { BexExternalValue },
     }
 }
 

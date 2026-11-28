@@ -757,14 +757,6 @@ impl StdlibHeads {
             .map(|(_, head)| *head)
     }
 
-    /// Which media wrapper class `head` is, if any.
-    pub fn media_kind(&self, head: TypeHead) -> Option<MediaKind> {
-        self.media
-            .iter()
-            .find(|(_, h)| *h == head)
-            .map(|(kind, _)| *kind)
-    }
-
     /// The recursive `baml.json.json` alias, if the program loads it.
     pub fn json_alias(&self) -> Option<TypeHead> {
         self.json
