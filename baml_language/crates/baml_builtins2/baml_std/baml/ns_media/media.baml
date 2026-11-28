@@ -247,6 +247,90 @@ function _held_bytes(m: Media) -> uint8array? throws never {
     null
 }
 
+/// The JSON form of `m`, a media value of `kind` (`image`, `audio`, `video` or
+/// `pdf`): `{"kind", "source", "value", "mime"}`, and `"name"` when it has one.
+/// `source` is `url` when it has a URL, whose text is `value`; else `base64`,
+/// with the content as base64 text (empty when it holds none).
+function _to_json(m: Media, kind: string) -> root.json.json throws never {
+    let out: map<string, root.json.json> = map {};
+    out["kind"] = kind;
+    if let url: string = m._url {
+        out["source"] = "url";
+        out["value"] = url;
+    } else {
+        out["source"] = "base64";
+        out["value"] = if let text: string = m._base64 {
+            text
+        } else if let bytes: uint8array = m._bytes {
+            bytes.to_base64()
+        } else {
+            ""
+        };
+    }
+    out["mime"] = m._mime_type;
+    if let name: string = m._name {
+        out["name"] = name;
+    }
+    out
+}
+
+/// What a JSON media object of `kind` holds. `name` is kept only for base64
+/// content: a URL is not a file.
+class _Envelope {
+    url: string?,
+    base64: string?,
+    mime: string?,
+    name: string?,
+}
+
+/// Reads the JSON form `_to_json` writes, for a value of `kind`. `inline` is
+/// another spelling of the `base64` source; a `file` source is refused, since
+/// reading a path out of data would let any JSON name a file to read. A key
+/// that is not a string reads as absent.
+function _from_json(j: root.json.json, kind: string) -> _Envelope throws root.json.DecodeError {
+    let object = match (j) {
+        let object: map<string, root.json.json> => object,
+        _ => {
+            throw root.json.DecodeError {
+                message: "expected tagged media object {kind, source, value, mime}",
+                path: "",
+            }
+        },
+    };
+    let text = (key: string) -> string? throws never {
+        if let value: string = object.get(key) {
+            return value;
+        }
+        null
+    };
+    let tagged = text("kind") ?? throw root.json.DecodeError { message: "media object missing `kind`", path: "" };
+    if (tagged != kind) {
+        throw root.json.DecodeError {
+            message: "media kind mismatch: expected `" + kind + "`, got `" + tagged + "`",
+            path: "",
+        }
+    }
+    let source = text("source") ?? throw root.json.DecodeError { message: "media object missing `source`", path: "" };
+    let value = text("value") ?? throw root.json.DecodeError { message: "media object missing `value`", path: "" };
+    let mime = text("mime");
+    match (source) {
+        "url" => _Envelope { url: value, base64: null, mime: mime, name: null },
+        "base64" | "inline" => _Envelope { url: null, base64: value, mime: mime, name: text("name") },
+        "file" => {
+            throw root.json.DecodeError {
+                message: "media source `file` is not supported: a file is read when the value is built (use `from_file`), so JSON carries its content as `base64`",
+                path: "",
+            }
+        },
+        _ => {
+            throw root.json.DecodeError {
+                message: "unknown media source `" + source + "` (expected url|base64)",
+                path: "",
+            }
+        },
+    }
+}
+
 /// A PDF document value.
 ///
 /// Backed by a URL or by base64-encoded content. A file is read when the
@@ -269,6 +353,22 @@ class Pdf {
     implements root.Hash {
         function hash(self, state: root.hash.Hasher) -> void throws never {
             _hash(self, state)
+        }
+    }
+
+    implements root.ToJson {
+        function to_json(self) -> root.json.json throws root.json.SerializationError {
+            _to_json(self, "pdf")
+        }
+    }
+
+    implements root.FromJson {
+        function from_json(j: root.json.json) -> Self throws root.json.DecodeError {
+            let read = _from_json(j, "pdf");
+            if let name: string = read.name {
+                return Pdf.from_file_content(name, read.base64 ?? "", read.mime);
+            }
+            Pdf { _url: read.url, _bytes: null, _base64: read.base64, _mime_type: read.mime, _name: null }
         }
     }
 
@@ -371,6 +471,22 @@ class Audio {
         }
     }
 
+    implements root.ToJson {
+        function to_json(self) -> root.json.json throws root.json.SerializationError {
+            _to_json(self, "audio")
+        }
+    }
+
+    implements root.FromJson {
+        function from_json(j: root.json.json) -> Self throws root.json.DecodeError {
+            let read = _from_json(j, "audio");
+            if let name: string = read.name {
+                return Audio.from_file_content(name, read.base64 ?? "", read.mime);
+            }
+            Audio { _url: read.url, _bytes: null, _base64: read.base64, _mime_type: read.mime, _name: null }
+        }
+    }
+
     /// Creates an `Audio` value that refers to `url`; nothing is fetched until
     /// the content is asked for.
     function from_url(url: string, mime_type: string?) -> audio throws never {
@@ -464,6 +580,22 @@ class Video {
         }
     }
 
+    implements root.ToJson {
+        function to_json(self) -> root.json.json throws root.json.SerializationError {
+            _to_json(self, "video")
+        }
+    }
+
+    implements root.FromJson {
+        function from_json(j: root.json.json) -> Self throws root.json.DecodeError {
+            let read = _from_json(j, "video");
+            if let name: string = read.name {
+                return Video.from_file_content(name, read.base64 ?? "", read.mime);
+            }
+            Video { _url: read.url, _bytes: null, _base64: read.base64, _mime_type: read.mime, _name: null }
+        }
+    }
+
     /// Creates a `Video` value that refers to `url`; nothing is fetched until
     /// the content is asked for.
     function from_url(url: string, mime_type: string?) -> video throws never {
@@ -554,6 +686,22 @@ class Image {
     implements root.Hash {
         function hash(self, state: root.hash.Hasher) -> void throws never {
             _hash(self, state)
+        }
+    }
+
+    implements root.ToJson {
+        function to_json(self) -> root.json.json throws root.json.SerializationError {
+            _to_json(self, "image")
+        }
+    }
+
+    implements root.FromJson {
+        function from_json(j: root.json.json) -> Self throws root.json.DecodeError {
+            let read = _from_json(j, "image");
+            if let name: string = read.name {
+                return Image.from_file_content(name, read.base64 ?? "", read.mime);
+            }
+            Image { _url: read.url, _bytes: null, _base64: read.base64, _mime_type: read.mime, _name: null }
         }
     }
 

@@ -10,9 +10,6 @@ use base64::Engine as _;
 use bex_heap::TlabHolder;
 use bex_vm_types::{Class, Instance, MediaContent, MediaValue, Object, Value};
 
-/// The fields `baml.media.Media` requires, which hold a media value.
-pub const FIELDS: [&str; 5] = ["_url", "_bytes", "_base64", "_mime_type", "_name"];
-
 /// The one field a media instance is recorded with, as it was when its
 /// content was a host value; recordings keep that shape.
 pub const LEGACY_DATA_FIELD: &str = "_data";

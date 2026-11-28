@@ -373,7 +373,9 @@ mod schema {
 
         let (mut root, root_class) = match ty {
             SapTy::Class(head, _)
-                if llm_shape(ctx, ty).is_none() && class_media(ctx, head).is_none() =>
+                if llm_shape(ctx, ty).is_none()
+                    && class_media(ctx, head)
+                        .is_none_or(|kind| kind == baml_type::MediaKind::Generic) =>
             {
                 let id = DefId::Class(head.clone());
                 builder.building.insert(id.clone());
@@ -611,7 +613,10 @@ mod schema {
                     }
                     Ok(schema)
                 }
-                SapTy::Class(head, _) if let Some(kind) = class_media(self.ctx, head) => {
+                SapTy::Class(head, _)
+                    if let Some(kind) = class_media(self.ctx, head)
+                        && kind != baml_type::MediaKind::Generic =>
+                {
                     Ok(media_schema(kind))
                 }
                 SapTy::Class(head, _) => self.reference(&DefId::Class(head.clone())),

@@ -93,7 +93,12 @@ impl JsonDefs<DefKey> for ContextDefs<'_> {
         self.ctx
             .class_definitions
             .get(head)
-            .is_some_and(|class| class.media.is_some())
+            .and_then(|class| class.media)
+            // The schema describes another implementer by its fields, which
+            // is how `baml.json` writes it.
+            .is_some_and(|kind| {
+                self.reader == Reader::Render || kind != baml_type::MediaKind::Generic
+            })
     }
 
     fn opaque(&self, ty: &SapTy) -> Result<JsonStatus, String> {

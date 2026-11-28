@@ -652,6 +652,14 @@ fn variant_written_as(
 
 // ─── Media ───────────────────────────────────────────────────────────────────
 
+/// The kind of `head` if it is a `baml.media` class. Its `baml.ToJson` and
+/// `baml.FromJson` give its JSON form; a structural read, such as a union's
+/// probe of its members, calls no `from_json` and reads that form here.
+fn json_media(vm: &BexVm, head: TypeHead) -> Option<MediaKind> {
+    vm.class_media(head)
+        .filter(|kind| *kind != MediaKind::Generic)
+}
+
 /// The string fields of a tagged media object; a field that is absent or not
 /// a string is `None`.
 #[derive(Default)]
@@ -675,8 +683,7 @@ fn build_media(
         .kind
         .as_deref()
         .ok_or("media object missing `kind`")?;
-    // A class outside `baml.media` takes media of any kind.
-    if kind != MediaKind::Generic && tagged_kind != kind.tag_str() {
+    if tagged_kind != kind.tag_str() {
         return Err(format!(
             "media kind mismatch: expected `{}`, got `{tagged_kind}`",
             kind.tag_str()
@@ -716,17 +723,6 @@ fn build_media(
     let Object::Class(class) = vm.get_object(head.ptr()) else {
         return Err("a media class is not a class".to_owned());
     };
-    if let Some(extra) = class
-        .fields
-        .iter()
-        .find(|field| !super::media::FIELDS.contains(&field.name.as_str()))
-    {
-        return Err(format!(
-            "`{}` declares the field `{}`, which a JSON media object does not hold",
-            class.name().display_name(),
-            extra.name
-        ));
-    }
     let names = super::media::field_names(class);
     let fields = super::media::media_fields(&names, &media, vm);
     Ok(Value::object(vm.alloc_instance(head.ptr(), fields)))

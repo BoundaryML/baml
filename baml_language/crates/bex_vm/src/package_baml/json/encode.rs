@@ -319,7 +319,7 @@ fn children(vm: &BexVm, ptr: HeapPtr, options: WriteOptions) -> Vec<Value> {
             .map(|(_, value)| value)
             .collect(),
         Object::Instance(instance) => match vm.get_object(instance.class) {
-            Object::Class(class) if class.media.is_none() => instance
+            Object::Class(class) => instance
                 .field_values()
                 .zip(&class.fields)
                 .filter(|(value, field)| options.writes_field(field, *value))
@@ -455,8 +455,6 @@ enum Key<'k> {
         index: usize,
         text: &'k str,
     },
-    /// A key the walk spells itself.
-    Text(&'static str),
 }
 
 /// A container the walk is inside.
@@ -698,7 +696,7 @@ impl Walker<'_, '_> {
             Shape::Bigint => sink.bigint(vm, value),
             Shape::Array(values) => self.open_array(vm, ptr, values, false, sink)?,
             Shape::Map => self.open_map(vm, ptr, false, sink)?,
-            Shape::Instance(class) => self.open_instance(vm, value, ptr, class, sink)?,
+            Shape::Instance(class) => self.open_instance(vm, ptr, class, sink)?,
             Shape::Variant(enm, index) => {
                 let name = match vm.get_object(enm) {
                     Object::Enum(e) => match e.variants.get(index) {
@@ -866,14 +864,12 @@ impl Walker<'_, '_> {
     fn open_instance(
         &mut self,
         vm: &mut BexVm,
-        value: Value,
         ptr: HeapPtr,
         class: HeapPtr,
         sink: &mut impl Sink,
     ) -> Result<(), Stopped> {
-        let (head, plan) = match vm.get_object(class) {
-            Object::Class(declaration) => (
-                TypeHead::new(class, declaration.type_tag),
+        let plan = match vm.get_object(class) {
+            Object::Class(declaration) => {
                 (!self.plans.contains_key(&class)).then(|| {
                     let keys: Vec<String> = declaration
                         .fields
@@ -901,16 +897,12 @@ impl Walker<'_, '_> {
                                 .any(|(j, other)| keyed(other) && keys[i] == keys[j])
                     });
                     WritePlan { keys, shared_keys }
-                }),
-            ),
+                })
+            }
             _ => {
                 return Err(self.refuse(vm, "instance class pointer is not a class", "class"));
             }
         };
-        // Media instances write their tagged form, not a field map.
-        if vm.class_media(head).is_some() {
-            return self.write_media(vm, value, sink);
-        }
         if let Some(plan) = plan {
             self.plans.insert(class, plan);
         }
@@ -988,44 +980,6 @@ impl Walker<'_, '_> {
         }
         self.push(vm, ptr, FrameKind::Object, children, false)?;
         sink.begin_object(vm);
-        Ok(())
-    }
-
-    /// The tagged object for a media value: `{ "kind": "image"|..., "source":
-    /// "url"|"base64", "value": <data>, "mime": <mime_type-or-null> }`, with
-    /// `"name": <name>` when the value has one. `value` is the URL or the
-    /// base64 payload depending on `source`. A class outside `baml.media`
-    /// writes the kind its MIME type names, else `media`.
-    fn write_media(
-        &mut self,
-        vm: &mut BexVm,
-        value: Value,
-        sink: &mut impl Sink,
-    ) -> Result<(), Stopped> {
-        let Some(media) = super::read_media_value(vm, value) else {
-            return Err(self.refuse(vm, "expected media instance", "media"));
-        };
-        let (source, payload) = match media.url() {
-            Some(url) => ("url", url),
-            None => ("base64", media.base64().as_str().to_owned()),
-        };
-        sink.begin_object(vm);
-        sink.key(vm, true, Key::Text("kind"));
-        sink.text(vm, media.kind.tag_str());
-        sink.key(vm, false, Key::Text("source"));
-        sink.text(vm, source);
-        sink.key(vm, false, Key::Text("value"));
-        sink.text(vm, &payload);
-        sink.key(vm, false, Key::Text("mime"));
-        match media.mime_type() {
-            Some(mime) => sink.text(vm, &mime),
-            None => sink.null(vm),
-        }
-        if let Some(name) = media.name() {
-            sink.key(vm, false, Key::Text("name"));
-            sink.text(vm, &name);
-        }
-        sink.end_object(vm, false);
         Ok(())
     }
 }
@@ -1143,7 +1097,6 @@ impl Sink for TextSink<'_> {
         match key {
             Key::Value(value) => self.string(vm, value),
             Key::Field { text, .. } => write_escaped(&mut self.out, text),
-            Key::Text(text) => write_escaped(&mut self.out, text),
         }
         self.out
             .extend_from_slice(if self.indent.is_empty() { b":" } else { b": " });
@@ -1310,10 +1263,6 @@ impl Sink for ValueSink {
                     .or_insert_with(|| Value::object(vm.alloc_string(text)));
                 (bex_vm_types::map_string_hash(text), value)
             }
-            Key::Text(text) => (
-                bex_vm_types::map_string_hash(text),
-                Value::object(vm.alloc_string(text)),
-            ),
         };
         if let Some(Building::Object(_, next)) = self.building.last_mut() {
             *next = Some((hash, key));
