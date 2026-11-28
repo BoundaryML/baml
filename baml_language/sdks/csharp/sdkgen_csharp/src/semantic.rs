@@ -6949,7 +6949,7 @@ mod tests {
                 .unwrap_err();
         assert_eq!(
             generic_media.to_string(),
-            "C# generation does not yet support type `image | audio | video | pdf` at test.location",
+            "C# generation does not yet support type `baml.media.Media` at test.location",
         );
     }
 

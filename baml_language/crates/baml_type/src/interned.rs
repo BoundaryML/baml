@@ -354,7 +354,6 @@ pub fn for_each_child(kind: &InferTy, mut visit: impl FnMut(&Ty)) {
         | InferTy::Bool
         | InferTy::Null
         | InferTy::Uint8Array
-        | InferTy::Media(..)
         | InferTy::Literal(..)
         | InferTy::Enum(..)
         | InferTy::EnumVariant(..)
@@ -420,7 +419,6 @@ impl InferTy {
             | InferTy::Bool
             | InferTy::Null
             | InferTy::Uint8Array
-            | InferTy::Media(..)
             | InferTy::Literal(..)
             | InferTy::Enum(..)
             | InferTy::EnumVariant(..)
@@ -520,7 +518,6 @@ impl Ty {
             crate::Ty::Bool => InferTy::Bool,
             crate::Ty::Null => InferTy::Null,
             crate::Ty::Uint8Array => InferTy::Uint8Array,
-            crate::Ty::Media(kind) => InferTy::Media(*kind),
             crate::Ty::Literal(lit, freshness) => InferTy::Literal(lit.clone(), *freshness),
             crate::Ty::Class(name, args) => InferTy::Class(name.clone(), interned_all(args)),
             crate::Ty::Interface(name, args, assoc) => InferTy::Interface(
@@ -612,7 +609,6 @@ impl Ty {
             InferTy::Bool => crate::Ty::Bool,
             InferTy::Null => crate::Ty::Null,
             InferTy::Uint8Array => crate::Ty::Uint8Array,
-            InferTy::Media(kind) => crate::Ty::Media(*kind),
             InferTy::Literal(lit, freshness) => crate::Ty::Literal(lit.clone(), *freshness),
             InferTy::Class(name, args) => crate::Ty::Class(name.clone(), plain_all(args)),
             InferTy::Interface(name, args, assoc) => crate::Ty::Interface(

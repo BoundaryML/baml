@@ -321,23 +321,22 @@ pub fn class_crossing<'db>(
 /// The media kind of `class` if it implements `baml.media.Media`: the kind of
 /// a `baml.media` class, `Generic` for any other class. The runtime reads an
 /// instance of such a class as media (prompts, JSON, recordings).
+///
+/// Asked of a class in source only: each package's emitted class records the
+/// answer, which is what the runtime and a package that mounts it read.
 pub fn class_media<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    class: ClassRef<'db>,
+    class: baml_compiler2_hir::loc::ClassLoc<'db>,
 ) -> Option<baml_type::MediaKind> {
-    if let baml_type::ClassCrossing::Media(kind) = class_crossing(db, class) {
+    if let baml_type::ClassCrossing::Media(kind) = class_crossing(db, DeclRef::Source(class)) {
         return Some(kind.into());
     }
     let lang = baml_compiler2_hir::package::lang_roots(db);
     let media = DeclName::of_lang_item(lang, baml_base::lang_item!(Baml: media.Media))?;
-    let this = match class {
-        DeclRef::Source(class) => crate::lower::class_self_ty(db, class),
-        DeclRef::External(_) => Ty::Class(class_head(db, class), Box::new([])),
-    };
     let media = Interface::new(media, Box::new([]), Box::new([]));
     baml_type::normalize::TypeContext::implements_interface(
         &crate::facts::Facts::new(db),
-        &this,
+        &crate::lower::class_self_ty(db, class),
         &media,
     )
     .then_some(baml_type::MediaKind::Generic)

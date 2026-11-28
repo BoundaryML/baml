@@ -2683,7 +2683,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             TyTemplate::List(..)
             | TyTemplate::Map { .. }
             | TyTemplate::Future(..)
-            | TyTemplate::Media(..)
             | TyTemplate::TypeArgRef(_)
             | TyTemplate::Interface(..)
             | TyTemplate::AssociatedTypeProjection { .. }
@@ -4369,8 +4368,7 @@ fn realized_type_tag(ty: &RealizedTy) -> Option<i64> {
         // leaving a wrong one for the next caller to find.
         RealizedTy::Literal(..) => None,
         RealizedTy::Tuple(..) => None,
-        RealizedTy::Media(..)
-        | RealizedTy::Class(..)
+        RealizedTy::Class(..)
         | RealizedTy::Interface(..)
         | RealizedTy::Union(..)
         | RealizedTy::Future(..)

@@ -379,13 +379,8 @@ function _gm_generation_config(
 // Prompt lowering.
 
 /// (internal) The URL a media part was built from, if it was built from one at all.
-function _gm_media_url(media: ai.MediaPart) -> string? {
-    match (media) {
-        let image: baml.media.Image => image.url(),
-        let audio: baml.media.Audio => audio.url(),
-        let video: baml.media.Video => video.url(),
-        let pdf: baml.media.Pdf => pdf.url(),
-    }
+function _gm_media_url(media: baml.media.Media) -> string? {
+    media.url()
 }
 
 /// (internal) URLs the API resolves SERVER-SIDE and that must therefore never be fetched

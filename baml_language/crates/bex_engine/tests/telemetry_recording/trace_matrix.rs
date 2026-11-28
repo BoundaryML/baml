@@ -824,7 +824,7 @@ fn enum_named<'p>(
 }
 
 fn graph_snapshot(program: &Program, scenario: &str, args: bool, value: i64) -> Snapshot {
-    use baml_type::RealizedTy;
+    use baml_type::RecordedTy as RealizedTy;
 
     let pool = SnapshotPool::unbounded(Limits::default());
     let mut b = pool.try_acquire().unwrap();
@@ -1224,15 +1224,17 @@ fn recorded(program: &Program, tag: baml_type::typetag::TypeTag) -> btel_types::
                 .iter()
                 .map(|field| Field {
                     name: field.name.clone(),
-                    ty: field.field_template.map_heads(&mut |head| {
-                        if head.tag() == tag {
-                            return Head::Member(0);
-                        }
-                        let name = declared_name(program, head.tag());
-                        let (_, definition) =
-                            named.iter().find(|(seen, _)| *seen == head.tag()).unwrap();
-                        Head::Defined(name, definition)
-                    }),
+                    ty: baml_type::RecordedTemplate::from(field.field_template.clone()).map_heads(
+                        &mut |head| {
+                            if head.tag() == tag {
+                                return Head::Member(0);
+                            }
+                            let name = declared_name(program, head.tag());
+                            let (_, definition) =
+                                named.iter().find(|(seen, _)| *seen == head.tag()).unwrap();
+                            Head::Defined(name, definition)
+                        },
+                    ),
                     meta: meta(
                         &field.description,
                         &field.alias,

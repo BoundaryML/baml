@@ -250,10 +250,6 @@ impl TraceControl {
             | RustPayload::HttpServer(_)
             | RustPayload::TlsKeys(_)
             | RustPayload::HostValue(_)
-            | RustPayload::Image(_)
-            | RustPayload::Audio(_)
-            | RustPayload::Pdf(_)
-            | RustPayload::Video(_)
             | RustPayload::Prompt(_)
             | RustPayload::OutputFormat(_)
             | RustPayload::Lock(_) => None,
@@ -988,12 +984,6 @@ impl AsBexExternalValue for Vec<u8> {
 pub fn payload_value(payload: &bex_vm_types::RustPayload) -> Option<BexExternalValue> {
     use bex_vm_types::RustPayload;
     match payload {
-        RustPayload::Image(media)
-        | RustPayload::Audio(media)
-        | RustPayload::Pdf(media)
-        | RustPayload::Video(media) => Some(BexExternalValue::Adt(BexExternalAdt::Media(
-            std::sync::Arc::clone(media),
-        ))),
         RustPayload::Prompt(prompt) => Some(BexExternalValue::Adt(BexExternalAdt::PromptAst(
             std::sync::Arc::clone(prompt),
         ))),

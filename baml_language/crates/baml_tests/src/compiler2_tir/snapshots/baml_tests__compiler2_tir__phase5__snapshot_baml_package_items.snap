@@ -246,10 +246,20 @@ namespace baml.json:
   function stringify
   function to<T>
 namespace baml.media:
-  class Audio { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
-  class Image { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
-  class Pdf { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
-  class Video { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
+  class Audio { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  class Image { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  type Media
+  class Pdf { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  class Video { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  class _Envelope { methods: [] }
+  function _fetch
+  function _file_name
+  function _from_json
+  function _hash
+  function _held_bytes
+  function _same
+  function _to_json
+  function mime_for
 namespace baml.net:
   class Datagram { methods: [] }
   class TcpListener { methods: [bind, accept, close] }

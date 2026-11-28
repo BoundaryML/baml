@@ -555,11 +555,7 @@ impl TypeCtx {
             if self.status(&name.to_ty()) != JsonStatus::Json || self.shapes.contains_key(name) {
                 continue;
             }
-            add(
-                &mut types,
-                name.clone(),
-                TyResolved::Class(self.convert_class(name, cls)?),
-            )?;
+            add(&mut types, name.clone(), self.resolve_class(name, cls)?)?;
         }
         for (name, enum_def) in &self.enum_definitions {
             if self
@@ -718,12 +714,10 @@ impl TypeCtx {
                         .map(TyResolved::Shaped);
                 }
                 let found = match inner_name.kind() {
-                    NamedTyKind::Class(..) => {
-                        self.class_definitions.get(&inner_name).map(|class_ty| {
-                            self.convert_class(&inner_name, class_ty)
-                                .map(TyResolved::Class)
-                        })
-                    }
+                    NamedTyKind::Class(..) => self
+                        .class_definitions
+                        .get(&inner_name)
+                        .map(|class_ty| self.resolve_class(&inner_name, class_ty)),
                     NamedTyKind::Enum(decl) => self
                         .enum_definitions
                         .get(decl)
@@ -744,6 +738,23 @@ impl TypeCtx {
             }
         };
         Ok(resolved)
+    }
+
+    /// What the class `name` resolves to: the parser's media target for a
+    /// class that implements `baml.media.Media`, which no parse builds, or the
+    /// class by its fields. Either way the class is named, so a type that
+    /// holds it converts back to the class itself.
+    fn resolve_class<'a>(
+        &'a self,
+        name: &NamedTy,
+        class: &'a ParseClass,
+    ) -> Result<TyResolved<'a, NamedTy>, ConvertError> {
+        if let ParseClass::Fields(fields) = class
+            && let Some(kind) = fields.media
+        {
+            return Ok(TyResolved::Media(media_ty(kind)?));
+        }
+        self.convert_class(name, class).map(TyResolved::Class)
     }
 
     /// The media kind of the class `head`, if it implements `baml.media.Media`.
@@ -772,13 +783,6 @@ impl TypeCtx {
             ParseTy::String => Ty::Resolved(TyResolved::String(StringTy)),
             ParseTy::Bool => Ty::Resolved(TyResolved::Bool(BoolTy)),
             ParseTy::Null => Ty::Resolved(TyResolved::Null(NullTy)),
-            ParseTy::Media(media_kind) => Ty::Resolved(TyResolved::Media(media_ty(*media_kind)?)),
-            ParseTy::Class(head, _) if self.class_media(head).is_some() => {
-                let kind = self
-                    .class_media(head)
-                    .expect("the guard found a media class");
-                Ty::Resolved(TyResolved::Media(media_ty(kind)?))
-            }
             ParseTy::Literal(baml_type::Literal::Int(i), _) => {
                 Ty::Resolved(TyResolved::LiteralInt(IntLiteralTy(*i)))
             }
@@ -1038,10 +1042,8 @@ impl JsonDefs<DefKey> for TypeCtx {
             }
             // A media class: as `RuntimeTy::Media` below.
             RuntimeTy::Class(..) => Ok(JsonStatus::Json),
-            RuntimeTy::Media(baml_type::MediaKind::Generic) => Err(ConvertError::UnknownMediaKind),
             // A parsed value is never media, but the type keeps its place:
             // `image?` parses as `null` and `image[]` as `[]`.
-            RuntimeTy::Media(_) => Ok(JsonStatus::Json),
             // A parse has no implementor to build.
             RuntimeTy::Interface(..) => Ok(JsonStatus::Empty),
             _ => Err(match ParseTy::try_from(ty) {

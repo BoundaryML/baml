@@ -172,7 +172,9 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// that compiled it at run time (BEP-088).
 ///
 /// Version 40: a `Class` carries `media`, whether it implements
-/// `baml.media.Media`.
+/// `baml.media.Media`, and compiler and runtime types have no media variant
+/// (tag 7 is reserved): media is the `baml.media` classes. `RustPayloadKind`
+/// loses its four media kinds, and the kinds after them move up.
 pub const FORMAT_VERSION: u32 = 40;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's

@@ -346,7 +346,7 @@ fn tag_error(
                 }
             }
             // Each reads any object, with nothing to match on.
-            Ty::Map { .. } | Ty::Unknown | Ty::Interface(..) | Ty::Media(_) | Ty::TypeVar(_) => {
+            Ty::Map { .. } | Ty::Unknown | Ty::Interface(..) | Ty::TypeVar(_) => {
                 untagged.push(member);
             }
             member if is_json(db, member) => untagged.push(member),

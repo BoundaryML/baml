@@ -724,7 +724,7 @@ fn build_media(
         json_media(vm, head) == Some(media.kind),
         "the decoded media is of its wrapper's kind"
     );
-    Ok(vm.alloc_media(media))
+    Ok(vm.alloc_media(&media))
 }
 
 pub(crate) fn read_media_value(vm: &BexVm, value: Value) -> Option<Arc<bex_vm_types::MediaValue>> {

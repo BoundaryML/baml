@@ -21,6 +21,19 @@ pub const LEGACY_DATA_FIELD: &str = "_data";
 /// loaded from a URL is left out, as a host or a capture has always seen it;
 /// base64 text wins over bytes.
 pub fn read_media(instance: InstanceRef) -> Option<Arc<MediaValue>> {
+    read_media_within(instance, usize::MAX).and_then(Result::ok)
+}
+
+/// Content held as bytes whose base64 text is longer than a reader takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverLimit;
+
+/// [`read_media`] for a reader that takes at most `max_text_bytes` of base64
+/// text: content held as bytes that encode to more is not encoded.
+pub fn read_media_within(
+    instance: InstanceRef,
+    max_text_bytes: usize,
+) -> Option<Result<Arc<MediaValue>, OverLimit>> {
     let class = instance.class_object();
     let declared = class.media?;
     let fields = class.instance_fields();
@@ -42,22 +55,29 @@ pub fn read_media(instance: InstanceRef) -> Option<Arc<MediaValue>> {
         .concrete()
         .or_else(|| ConcreteMediaKind::of_mime(mime?))?;
     if let Some(url) = text("_url") {
-        return Some(MediaValue::from_url(kind, url.as_str(), mime));
+        return Some(Ok(MediaValue::from_url(kind, url.as_str(), mime)));
     }
-    let base64 = text("_base64").unwrap_or_else(|| match field("_bytes") {
-        Some(Object::Uint8Array(bytes)) => base64::engine::general_purpose::STANDARD
-            .encode(&*bytes.lock())
-            .into(),
-        _ => bex_str::BexStr::empty(),
-    });
-    Some(Arc::new(MediaValue::new(
+    let base64 = match (text("_base64"), field("_bytes")) {
+        (Some(text), _) => text,
+        (None, Some(Object::Uint8Array(bytes))) => {
+            let bytes = bytes.lock();
+            if base64::encoded_len(bytes.len(), true).is_none_or(|len| len > max_text_bytes) {
+                return Some(Err(OverLimit));
+            }
+            base64::engine::general_purpose::STANDARD
+                .encode(&*bytes)
+                .into()
+        }
+        (None, _) => bex_str::BexStr::empty(),
+    };
+    Some(Ok(Arc::new(MediaValue::new(
         kind,
         MediaContent::Base64 {
             base64_data: base64,
             name: text("_name").map(|name| name.as_str().to_owned()),
         },
         mime.map(str::to_owned),
-    )))
+    ))))
 }
 
 /// A class's field names in declared order, read before allocating.

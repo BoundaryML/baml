@@ -62,21 +62,21 @@ public enum BamlMedia {
         }
         var portable = BamlBridge_Cffi_V1_BamlValueMedia()
         portable.media = BamlBridge_Cffi_V1_MediaTypeEnum(rawValue: Int(kind.rawValue))!
-        switch source {
-        case .url(let url):
-            if let mimeType { portable.mimeType = mimeType }
-            portable.url = url
-        case .base64(let base64):
-            if let mimeType { portable.mimeType = mimeType }
-            portable.base64 = base64
-        case .fileContent(_, let base64):
-            // The runtime named the content and, with no MIME type given,
-            // inferred one: read both back. Nothing owns the handle yet, so a
-            // failed read has to let it go.
-            do {
-                if let mimeType = try read(.mimeType, key: key, handleType: wireType) {
-                    portable.mimeType = mimeType
-                }
+        // The runtime decides the MIME type a value is built with: the one
+        // given, else what the file name implies, else the kind's own default
+        // (a PDF built from a URL). It also names content read from a file.
+        // Read both back. Nothing owns the handle yet, so a failed read has
+        // to let it go.
+        do {
+            if let mimeType = try read(.mimeType, key: key, handleType: wireType) {
+                portable.mimeType = mimeType
+            }
+            switch source {
+            case .url(let url):
+                portable.url = url
+            case .base64(let base64):
+                portable.base64 = base64
+            case .fileContent(_, let base64):
                 if let name = try read(.name, key: key, handleType: wireType) {
                     portable.fileContent = .with {
                         $0.name = name
@@ -85,10 +85,10 @@ public enum BamlMedia {
                 } else {
                     portable.base64 = base64
                 }
-            } catch {
-                _ = BamlApi.handleRelease(key)
-                throw error
             }
+        } catch {
+            _ = BamlApi.handleRelease(key)
+            throw error
         }
         return BamlHandle(key: key, handleType: wireType, portableMedia: portable)
     }

@@ -16226,7 +16226,6 @@ fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -
         | Plain::Bool
         | Plain::Null
         | Plain::Uint8Array
-        | Plain::Media(..)
         | Plain::Literal(..)
         | Plain::Enum(..)
         | Plain::EnumVariant(..)
@@ -16580,7 +16579,6 @@ fn may_become_unit(ty: &Ty) -> bool {
         | InferTy::Bool
         | InferTy::Null
         | InferTy::Uint8Array
-        | InferTy::Media(..)
         | InferTy::Literal(..)
         | InferTy::Class(..)
         | InferTy::Interface(..)

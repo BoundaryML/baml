@@ -268,7 +268,6 @@ fn walk_template<N: Clone>(
         | TyTemplate::Bool
         | TyTemplate::Null
         | TyTemplate::Uint8Array
-        | TyTemplate::Media(..)
         | TyTemplate::Literal(..)
         | TyTemplate::Enum(..)
         | TyTemplate::EnumVariant(..)
@@ -334,7 +333,6 @@ fn visit_template<N: Clone>(template: &TyTemplate<N>, visitor: &mut impl FnMut(&
         | TyTemplate::Bool
         | TyTemplate::Null
         | TyTemplate::Uint8Array
-        | TyTemplate::Media(..)
         | TyTemplate::Literal(..)
         | TyTemplate::Enum(..)
         | TyTemplate::EnumVariant(..)

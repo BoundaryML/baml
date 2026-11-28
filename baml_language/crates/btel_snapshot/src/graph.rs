@@ -108,7 +108,7 @@ impl baml_type::HeadDisplay for TypeIdentity {
         }
     }
 }
-pub type OwnedType = baml_type::RealizedTy<TypeIdentity>;
+pub type OwnedType = baml_type::RecordedTy<TypeIdentity>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limit {
     Values,

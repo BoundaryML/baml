@@ -20,7 +20,8 @@ interface Media requires reflect.AnyClass {
     _name: string?,
 
     /// Returns the raw content: the held bytes, else the base64 text decoded,
-    /// else the content fetched from the URL. The result is kept.
+    /// else the content fetched from the URL. The content is kept, and each
+    /// call returns its own copy.
     ///
     /// # Throws
     ///
@@ -31,7 +32,7 @@ interface Media requires reflect.AnyClass {
     function bytes(self) -> uint8array
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
-        root.sync.atomic(
+        let kept = root.sync.atomic(
             self,
             () -> uint8array
                 throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
@@ -47,7 +48,9 @@ interface Media requires reflect.AnyClass {
                 self._bytes = made;
                 made
             },
-        )
+        );
+        // The kept array stays the value's own.
+        kept.slice(0, kept.length())
     }
 
     /// Returns the content as base64 text: the held text, else `bytes()`
@@ -104,6 +107,13 @@ interface Media requires reflect.AnyClass {
     /// named by the file's base name.
     function name(self) -> string? throws never {
         self._name
+    }
+
+    /// Returns the MIME type the content has: the one set, else the one its URL
+    /// or name implies by its extension, else `application/octet-stream`. The
+    /// media classes fall back to their own default (`image/png` for an image).
+    function effective_mime_type(self) -> string throws never {
+        self._mime_type ?? mime_for(self._url ?? self._name ?? "", "application/octet-stream")
     }
 }
 
@@ -215,9 +225,13 @@ function _file_name(path: string) -> string? throws never {
     base
 }
 
-/// Either both have a URL and the URLs are equal, or neither has a URL and the
-/// content is equal. Nothing is fetched; MIME type and name are not compared.
+/// The MIME types are equal, and either both have a URL and the URLs are
+/// equal, or neither has a URL and the content is equal. Nothing is fetched;
+/// the name is not compared.
 function _same(a: Media, b: Media) -> bool throws never {
+    if (a._mime_type != b._mime_type) {
+        return false;
+    }
     if let a_url: string = a._url {
         if let b_url: string = b._url {
             return a_url == b_url;
@@ -227,7 +241,12 @@ function _same(a: Media, b: Media) -> bool throws never {
     if (b._url != null) {
         return false;
     }
-    _held_bytes(a) == _held_bytes(b)
+    let a_bytes = _held_bytes(a);
+    if (a_bytes == null && _held_bytes(b) == null) {
+        // Neither decodes: base64 text that is not valid is compared as text.
+        return a._base64 == b._base64;
+    }
+    a_bytes == _held_bytes(b)
 }
 
 /// Hashes what `_same` compares: the URL if there is one, else the content.
@@ -238,6 +257,8 @@ function _hash(m: Media, state: root.hash.Hasher) -> void throws never {
     }
     if let content: uint8array = _held_bytes(m) {
         state.write(content);
+    } else if let text: string = m._base64 {
+        state.write(text.to_utf8());
     }
 }
 
@@ -372,7 +393,11 @@ class Pdf {
     _mime_type: string?,
     _name: string?,
 
-    implements Media {}
+    implements Media {
+        function effective_mime_type(self) -> string throws never {
+            self._mime_type ?? Pdf.infer_mime_type(self._url ?? self._name ?? "")
+        }
+    }
 
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -436,7 +461,7 @@ class Pdf {
     function from_bytes(bytes: uint8array, mime_type: string?) -> pdf throws never {
         Pdf {
             _url: null,
-            _bytes: bytes,
+            _bytes: bytes.slice(0, bytes.length()),
             _base64: null,
             _mime_type: mime_type,
             _name: null,
@@ -502,7 +527,11 @@ class Audio {
     _mime_type: string?,
     _name: string?,
 
-    implements Media {}
+    implements Media {
+        function effective_mime_type(self) -> string throws never {
+            self._mime_type ?? Audio.infer_mime_type(self._url ?? self._name ?? "")
+        }
+    }
 
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -566,7 +595,7 @@ class Audio {
     function from_bytes(bytes: uint8array, mime_type: string?) -> audio throws never {
         Audio {
             _url: null,
-            _bytes: bytes,
+            _bytes: bytes.slice(0, bytes.length()),
             _base64: null,
             _mime_type: mime_type,
             _name: null,
@@ -632,7 +661,11 @@ class Video {
     _mime_type: string?,
     _name: string?,
 
-    implements Media {}
+    implements Media {
+        function effective_mime_type(self) -> string throws never {
+            self._mime_type ?? Video.infer_mime_type(self._url ?? self._name ?? "")
+        }
+    }
 
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -696,7 +729,7 @@ class Video {
     function from_bytes(bytes: uint8array, mime_type: string?) -> video throws never {
         Video {
             _url: null,
-            _bytes: bytes,
+            _bytes: bytes.slice(0, bytes.length()),
             _base64: null,
             _mime_type: mime_type,
             _name: null,
@@ -762,7 +795,11 @@ class Image {
     _mime_type: string?,
     _name: string?,
 
-    implements Media {}
+    implements Media {
+        function effective_mime_type(self) -> string throws never {
+            self._mime_type ?? Image.infer_mime_type(self._url ?? self._name ?? "")
+        }
+    }
 
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -826,7 +863,7 @@ class Image {
     function from_bytes(bytes: uint8array, mime_type: string?) -> image throws never {
         Image {
             _url: null,
-            _bytes: bytes,
+            _bytes: bytes.slice(0, bytes.length()),
             _base64: null,
             _mime_type: mime_type,
             _name: null,

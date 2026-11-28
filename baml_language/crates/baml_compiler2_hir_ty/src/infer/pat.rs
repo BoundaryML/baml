@@ -2255,7 +2255,6 @@ fn list_holding(ty: &Ty) -> Option<ListHolding> {
         | InferTy::Bool
         | InferTy::Null
         | InferTy::Uint8Array
-        | InferTy::Media(_)
         | InferTy::Literal(..)
         | InferTy::Class(..)
         | InferTy::Enum(_)

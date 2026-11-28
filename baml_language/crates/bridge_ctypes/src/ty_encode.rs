@@ -200,11 +200,18 @@ fn variant<N: Clone>(ty: &RealizedTy<N>, head: &mut impl FnMut(&N) -> ProtoHead)
         }),
 
         RealizedTy::Literal(lit, _) => TyVariant::Literal(literal_to_proto(lit)),
-        RealizedTy::Media(kind) => TyVariant::Media(crate::baml_bridge::cffi::BamlTyMedia {
-            kind: media_kind_to_proto(*kind) as i32,
-        }),
         RealizedTy::Interface(name, args, bindings) => {
-            TyVariant::Interface(interface_to_proto(name, args, bindings, head))
+            let proto = interface_to_proto(name, args, bindings, head);
+            // `baml.media.Media` goes out as the generic media type a host knows.
+            if let Some(crate::baml_bridge::cffi::baml_ty_interface::Head::Name(spelled)) =
+                &proto.head
+                && spelled == MediaKind::INTERFACE_NAME
+            {
+                return TyVariant::Media(crate::baml_bridge::cffi::BamlTyMedia {
+                    kind: media_kind_to_proto(MediaKind::Generic) as i32,
+                });
+            }
+            TyVariant::Interface(proto)
         }
 
         // A function type: the arrow shape — params, return, throws — as a
