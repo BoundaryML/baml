@@ -1878,7 +1878,10 @@ fn verify_mir(
                     }
                     break;
                 }
-                Place::Field { base, .. } => cur = base,
+                Place::Field { base, field } => {
+                    verify_projection(db, body, base, *field, ctx, name);
+                    cur = base;
+                }
                 Place::Index { base, index, .. } => {
                     check_local(*index, ctx);
                     cur = base;
@@ -2152,6 +2155,208 @@ fn verify_mir(
             &baml_compiler2_hir_ty::callable::callable_signature(db, *function).return_type;
         crate::RuntimeTy::try_from(declared).is_ok_and(|declared| excludes_null(&declared))
     });
+
+    // 13. A value is copied, and passed to a direct call, only at a type its
+    //     declaration allows.
+    verify_operand_types(db, body, name);
+}
+
+/// A field is projected only from a value declared to have it: a local, or
+/// the value in its cell, declared a class or a tuple; or a field its class
+/// declares as one, without naming a type parameter of the class. A field
+/// declared `T` holds whatever `T` is at the receiver, which no declaration
+/// in this function says, so a chain does not project on through it: it
+/// copies the field into a local of the type first.
+///
+/// Fields reached through an index, a capture, or a tuple element are not
+/// judged.
+fn verify_projection(
+    db: &dyn crate::Db,
+    body: &MirFunctionBody<'_>,
+    base: &Place,
+    field: usize,
+    ctx: &str,
+    name: &dyn fmt::Display,
+) {
+    use baml_compiler2_hir_ty::layout;
+
+    use crate::RuntimeTy;
+    let base_ty = match base {
+        Place::Local(local) | Place::Deref(CellId::Local(local)) => body.locals[local.0].ty.clone(),
+        Place::Field {
+            base: outer,
+            field: slot,
+        } => {
+            let outer_ty = match &**outer {
+                Place::Local(local) | Place::Deref(CellId::Local(local)) => {
+                    &body.locals[local.0].ty
+                }
+                _ => return,
+            };
+            let RuntimeTy::Class(class, _) = outer_ty else {
+                return;
+            };
+            let Some(class) = layout::class_ref_of(db, class) else {
+                return;
+            };
+            let Some((field_name, declared)) =
+                layout::class_fields(db, class).into_iter().nth(*slot)
+            else {
+                return;
+            };
+            let generics = layout::class_generic_params(db, class);
+            let through_parameter = baml_type::contains_ty_where(
+                &declared,
+                &|ty| matches!(ty, baml_type::Ty::TypeVar(param) if generics.contains(param)),
+            );
+            assert!(
+                !through_parameter,
+                "{base:?} is the field `{field_name}`, declared through a type parameter, and is \
+                 projected in {ctx} of MIR function {name}",
+            );
+            match RuntimeTy::try_from(&declared) {
+                Ok(ty) => ty,
+                Err(_) => return,
+            }
+        }
+        Place::Index { .. } | Place::Capture(_) | Place::Deref(CellId::Capture(_)) => return,
+    };
+    let has_field = match &base_ty {
+        RuntimeTy::Class(class, _) => layout::class_ref_of(db, class)
+            .is_none_or(|class| field < layout::class_field_count(db, class)),
+        RuntimeTy::Tuple(elements) => field < elements.len(),
+        _ => false,
+    };
+    assert!(
+        has_field,
+        "field {field} is projected from {base:?}, declared `{base_ty:?}`, in {ctx} of MIR \
+         function {name}",
+    );
+}
+
+/// Whether `ty` is a type a value of any other such type never is: a
+/// scalar, or a class with no type arguments. A copy or a call argument
+/// between two different ones is a value at a type its declaration rules
+/// out.
+fn is_exact_type(ty: &crate::RuntimeTy, db: &dyn crate::Db) -> bool {
+    use crate::RuntimeTy;
+    match ty {
+        RuntimeTy::Int
+        | RuntimeTy::Bigint
+        | RuntimeTy::Float
+        | RuntimeTy::String
+        | RuntimeTy::Bool
+        | RuntimeTy::Uint8Array => true,
+        // A head that names a class, other than a builtin's carrier class
+        // (`baml.String` is the builtin itself, however a declaration spells
+        // it). An interface's `self` is declared with a class head naming the
+        // interface, which no value is an instance of exactly.
+        RuntimeTy::Class(class, args) => {
+            args.is_empty()
+                && baml_compiler2_hir_ty::layout::class_ref_of(db, class).is_some()
+                && baml_type::compiler_aliases::by_definition(
+                    baml_compiler2_hir::package::lang_roots(db),
+                    class,
+                )
+                .is_none_or(|alias| alias.class_carrier(0).is_none())
+        }
+        _ => false,
+    }
+}
+
+/// Whether a value declared `held` may be used where `wanted` is declared,
+/// judged only between [exact types](is_exact_type): `None` when either is
+/// not one, or `held` is a literal or `never`, whose values the rule does
+/// not look at.
+fn exact_type_fits(
+    wanted: &crate::RuntimeTy,
+    held: &crate::RuntimeTy,
+    db: &dyn crate::Db,
+) -> Option<bool> {
+    use crate::RuntimeTy;
+    if matches!(held, RuntimeTy::Literal(..) | RuntimeTy::Never) {
+        return None;
+    }
+    (is_exact_type(wanted, db) && is_exact_type(held, db)).then(|| wanted == held)
+}
+
+/// A copy between locals, a constant stored in a local, and an argument of
+/// a direct call to a function that takes no type arguments each hold a
+/// value at a type the destination's declaration allows, as far as
+/// [`exact_type_fits`] judges.
+///
+/// A copy from a union, `unknown`, or a type parameter into one of its
+/// members is how MIR narrows (after a type test), and widening is free, so
+/// neither is judged; a call whose arguments are laid out by name, or
+/// passes optional ones, is not judged either.
+fn verify_operand_types(db: &dyn crate::Db, body: &MirFunctionBody<'_>, name: &dyn fmt::Display) {
+    use crate::{Constant, RuntimeTy, Rvalue, StatementKind};
+    let local_ty = |operand: &Operand<'_>| match operand {
+        Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => {
+            Some(body.locals[local.0].ty.clone())
+        }
+        Operand::Constant(constant) => match constant {
+            Constant::Int(_) => Some(RuntimeTy::Int),
+            Constant::Float(_) => Some(RuntimeTy::Float),
+            Constant::Bool(_) => Some(RuntimeTy::Bool),
+            Constant::String(_) => Some(RuntimeTy::String),
+            _ => None,
+        },
+        _ => None,
+    };
+    for block in &body.blocks {
+        for statement in &block.statements {
+            if let StatementKind::Assign {
+                destination: Place::Local(destination),
+                value: Rvalue::Use(operand),
+            } = &statement.kind
+                && let Some(held) = local_ty(operand)
+                && exact_type_fits(&body.locals[destination.0].ty, &held, db) == Some(false)
+            {
+                panic!(
+                    "{destination}, declared `{:?}`, is assigned {operand:?}, a `{held:?}`, in {:?} \
+                     of MIR function {name}",
+                    body.locals[destination.0].ty, block.id,
+                );
+            }
+        }
+        let Some(Terminator::Call {
+            has_trace,
+            argument_layout,
+            callee: Operand::Constant(Constant::Function(function)),
+            args,
+            ntypeargs: 0,
+            ..
+        }) = &block.terminator
+        else {
+            continue;
+        };
+        if argument_layout
+            .as_ref()
+            .is_some_and(|layout| layout.0.iter().any(Option::is_some))
+        {
+            continue;
+        }
+        let signature = baml_compiler2_hir_ty::callable::callable_signature(db, *function);
+        let values = &args[..args.len() - usize::from(*has_trace)];
+        if !signature.generic_params.is_empty() || values.len() != signature.params.len() {
+            continue;
+        }
+        for (index, (param, argument)) in signature.params.iter().zip(values).enumerate() {
+            let Ok(wanted) = RuntimeTy::try_from(&param.ty) else {
+                continue;
+            };
+            if let Some(held) = local_ty(argument)
+                && exact_type_fits(&wanted, &held, db) == Some(false)
+            {
+                panic!(
+                    "argument {index} of the call in {:?} of MIR function {name} is \
+                     {argument:?}, a `{held:?}`, where the callee declares `{wanted:?}`",
+                    block.id,
+                );
+            }
+        }
+    }
 }
 
 /// Every local's declared type is spelled in the function's own terms, and
