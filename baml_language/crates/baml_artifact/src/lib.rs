@@ -159,7 +159,10 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// Version 37: `Rng.random_int` draws all 64 bits, and the stdlib's
 /// `int.random` and `float.random` read draws that way; a stdlib compiled
 /// earlier would misread them.
-pub const FORMAT_VERSION: u32 = 37;
+///
+/// Version 38: a `Class` carries `media`, whether it implements
+/// `baml.media.Media`.
+pub const FORMAT_VERSION: u32 = 38;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

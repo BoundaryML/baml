@@ -26,6 +26,7 @@ pub fn class_definition(class: &Class) -> ClassDefinition {
         docstring: class.docstring.clone(),
         alias: class.alias.clone(),
         stream_done: class.stream_done,
+        media: class.media,
         fields: class
             .fields
             .iter()
@@ -189,6 +190,7 @@ mod tests {
     fn class_definition_keeps_skipped_fields_flagged() {
         let class = Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: LocalName::new(Vec::new(), Name::new("Person")),
             fields: vec![
                 field("name", RuntimeTy::String, TyTemplate::String, false),

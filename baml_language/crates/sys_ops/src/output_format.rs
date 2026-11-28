@@ -2767,6 +2767,7 @@ mod tests {
             alias: None,
             fields,
             stream_done: false,
+            media: None,
         }
     }
 

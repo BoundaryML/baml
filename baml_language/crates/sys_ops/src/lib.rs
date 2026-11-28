@@ -998,6 +998,7 @@ mod schema {
                 alias: None,
                 fields,
                 stream_done: false,
+                media: None,
             }
         }
 

@@ -8324,6 +8324,7 @@ mod type_identity_tests {
             .tlab_mut()
             .alloc(Object::Class(Box::new(bex_vm_types::types::Class {
                 declared_crossing: baml_type::ClassCrossing::Fields,
+                media: None,
                 path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Foo")),
                 fields: Vec::new(),
                 description: None,
@@ -8507,6 +8508,7 @@ mod type_identity_tests {
                 .tlab_mut()
                 .alloc(Object::Class(Box::new(bex_vm_types::types::Class {
                     declared_crossing: baml_type::ClassCrossing::Fields,
+                    media: None,
                     path: bex_vm_types::types::LocalName::new(
                         Vec::new(),
                         baml_type::Name::new("Foo"),

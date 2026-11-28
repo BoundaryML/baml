@@ -2261,6 +2261,7 @@ mod outbound_selection_tests {
         ) -> bex_vm_types::HeapPtr {
             tlab.alloc(Object::Class(Box::new(Class {
                 declared_crossing: baml_type::ClassCrossing::Fields,
+                media: None,
                 path,
                 fields: Vec::new(),
                 description: None,

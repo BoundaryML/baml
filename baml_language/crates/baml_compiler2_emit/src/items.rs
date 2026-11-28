@@ -162,6 +162,7 @@ pub(crate) fn build_class_object<'db>(
         stream_done: class.attrs.stream_done,
         redact: class.attrs.redact,
         declared_crossing: layout::class_crossing(db, DeclRef::Source(class_loc)),
+        media: layout::class_media(db, DeclRef::Source(class_loc)),
         type_tag,
         cleanup: None,
         methods: indexmap::IndexMap::new(),

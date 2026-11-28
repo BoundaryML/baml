@@ -575,6 +575,7 @@ mod tests {
         };
         let class = bex_vm_types::Class {
             declared_crossing: baml_type::ClassCrossing::Media(media.kind),
+            media: Some(media.kind),
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Media")),
             fields: ["_url", "_bytes", "_base64", "_mime_type", "_name"]
                 .into_iter()
@@ -926,6 +927,7 @@ mod tests {
         let mut vm = crate::vm::tests::test_vm(Vec::new());
         let class_ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(
                 Vec::new(),
                 baml_type::Name::new("TestClass"),
@@ -1134,6 +1136,7 @@ mod tests {
             .collect();
         vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new(name)),
             fields,
             description: None,
