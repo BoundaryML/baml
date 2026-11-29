@@ -63,7 +63,16 @@ enum SwitchOtherwise {
         error_local: Local,
         context_local: Local,
         wildcard_skips_panics: bool,
+        bindings: CatchBindings,
     },
+}
+
+/// The bindings a catch clause names, each by the pattern that binds it:
+/// `e` and `trace` of `catch (e, trace)`. Every arm creates them anew.
+#[derive(Clone, Copy)]
+struct CatchBindings {
+    error: Option<AstPatId>,
+    stack_trace: Option<AstPatId>,
 }
 
 struct LoopContext {
@@ -1654,6 +1663,17 @@ struct VirtualFieldTarget {
     field_index: u32,
 }
 
+/// A class field as one receiver type sees it.
+struct FieldSlot {
+    /// The field's position in the class's layout.
+    index: usize,
+    /// The declared type with the receiver's class arguments substituted.
+    ty: RuntimeTy,
+    /// Whether the declaration names a type parameter of the class, so the
+    /// class declares the slot as something other than `ty`.
+    generic: bool,
+}
+
 /// Lower the generic arguments of an interface target held as a `TypeRefId` in
 /// `store` (e.g. the `<int>` in `implements Slot<int>`). Non-`Path` targets
 /// contribute no arguments.
@@ -2105,16 +2125,46 @@ impl<'db> LoweringContext<'db> {
         class: ClassRef<'db>,
         field: &Name,
         class_type_args: &[RuntimeTy],
-    ) -> Option<(usize, RuntimeTy)> {
+    ) -> Option<FieldSlot> {
         let index = layout::class_field_index(self.db, class, field)?;
         let declared = layout::class_field_ty(self.db, class, field)
             .unwrap_or_else(|| unreachable!("the field just indexed is declared"));
         let class_generic_params = layout::class_generic_params(self.db, class);
         let template = tir2_to_template(&declared, &self.runtime(), &class_generic_params);
-        Some((
-            usize::try_from(index).expect("u32 fits usize"),
-            template.substitute_symbolic(class_type_args),
-        ))
+        Some(FieldSlot {
+            index: usize::try_from(index).expect("u32 fits usize"),
+            ty: template.substitute_symbolic(class_type_args),
+            generic: !template.is_fully_concrete(),
+        })
+    }
+
+    /// Project `slot` out of `base` for a field chain that goes on past it:
+    /// the projected place when the class declares the slot as `ty`, the
+    /// type of this read, else a temp of `ty` holding a copy of it. A slot
+    /// declared through a type parameter (`value: T`), or one the checker
+    /// narrowed along the path (`x.inner` after `x.inner is Inner`), is
+    /// declared otherwise, and what projects from it next must see a local
+    /// of the type it relies on.
+    fn project_field_slot(
+        &mut self,
+        base: Place,
+        slot: &FieldSlot,
+        ty: Option<RuntimeTy>,
+    ) -> (Place, RuntimeTy) {
+        let place = Place::Field {
+            base: Box::new(base),
+            field: slot.index,
+        };
+        let ty = ty
+            .filter(|ty| !matches!(ty, RuntimeTy::Unknown))
+            .unwrap_or_else(|| slot.ty.clone());
+        if !slot.generic && ty == slot.ty {
+            return (place, ty);
+        }
+        let temp = self.builder.temp(ty.clone());
+        self.builder
+            .assign(Place::local(temp), Rvalue::Use(Operand::Copy(place)));
+        (Place::local(temp), ty)
     }
 
     /// The viewpoint a function's DISPLAY fields (`display_param_types`,
@@ -2921,16 +2971,28 @@ impl<'db> LoweringContext<'db> {
     /// for the root expression. When TIR knows a more specific type than the
     /// local's `Unknown` declaration, the declaration is refined too, so the
     /// emitter can resolve field names for display (`load_field .index`).
-    fn refined_root_local_ty(&mut self, expr_id: AstExprId, local: Local) -> RuntimeTy {
-        let Some(tir_root) = self.path_root_ty(expr_id) else {
-            return self.builder.local_ty(local);
+    /// `root`, the place a path's root binding is held in, as the read at
+    /// `expr_id` sees it: `root` itself when its local is declared the type
+    /// the checker decided for this read, else a temp of that type holding a
+    /// copy of it. A read of a narrowed binding (`x` after `x is Foo`, a catch
+    /// binding in an arm) is a read at the narrowed type, which the binding's
+    /// own declaration is not; whatever projects from or calls on the root
+    /// then sees a local of the type it relies on. A root in a capture's cell
+    /// has no declaration here and is returned as it is.
+    fn root_at_read_type(&mut self, expr_id: AstExprId, root: Place) -> Place {
+        let (Place::Local(local) | Place::Deref(CellId::Local(local))) = root else {
+            return root;
         };
-        if matches!(self.builder.local_ty(local), RuntimeTy::Unknown)
-            && !matches!(tir_root, RuntimeTy::Unknown)
-        {
-            self.builder.set_local_ty(local, tir_root.clone());
+        let Some(read_ty) = self.path_root_ty(expr_id) else {
+            return root;
+        };
+        if matches!(read_ty, RuntimeTy::Unknown) || read_ty == self.builder.local_ty(local) {
+            return root;
         }
-        tir_root
+        let narrowed = self.builder.temp(read_ty);
+        self.builder
+            .assign(Place::local(narrowed), Rvalue::Use(Operand::Copy(root)));
+        Place::local(narrowed)
     }
 
     /// The place holding the value of the binding `name` resolves to at
@@ -4733,26 +4795,23 @@ impl<'db> LoweringContext<'db> {
             .file_scope_id(self.db);
         let func_scope = &index.scopes[func_scope_id.index() as usize];
         let method_owner = baml_compiler2_hir::item_data::method_owner(self.db, func_loc);
-        let enclosing_class_name: Option<Name> = match method_owner {
-            // Methods declared inside an `implements` block are owned by the
-            // class, but their lexical scope is the block rather than the
-            // class scope. Use the item-tree owner so an unannotated `self`
-            // parameter gets the concrete class type (and virtual calls keep
-            // their receiver type) instead of falling back to `Any`.
-            Some(baml_compiler2_hir::item_data::MethodOwner::Class(class_loc)) => Some(
-                baml_compiler2_hir::item_data::class_data(self.db, class_loc)
-                    .name
-                    .clone(),
-            ),
-            _ => func_scope.parent.and_then(|parent_idx| {
+        // A method no declaration owns but that sits in a class's scope.
+        let scope_class = func_scope
+            .parent
+            .and_then(|parent_idx| {
                 let parent = &index.scopes[parent_idx.index() as usize];
                 if matches!(parent.kind, baml_compiler2_hir::scope::ScopeKind::Class) {
-                    parent.name.clone()
+                    parent.name.as_ref()
                 } else {
                     None
                 }
-            }),
-        };
+            })
+            .and_then(
+                |name| match pkg_items.lookup_type(&pkg_info.namespace_path, name) {
+                    Some(Definition::Class(class)) => Some(class),
+                    _ => None,
+                },
+            );
         let enclosing_impl = match method_owner {
             Some(baml_compiler2_hir::item_data::MethodOwner::Impl(impl_loc)) => Some(
                 baml_compiler2_hir::item_data::impl_block_data(self.db, impl_loc),
@@ -4781,35 +4840,33 @@ impl<'db> LoweringContext<'db> {
                         None,
                     );
                     self.convert_tir_ty_for_runtime(&tir_ty)
-                } else {
-                    enclosing_class_name
-                        .as_ref()
-                        .and_then(|cn| {
-                            pkg_items
-                                .lookup_type(&pkg_info.namespace_path, cn)
-                                .map(|def| {
-                                    // The class at its own generic parameters:
-                                    // `self` in `class Plan<T, E>` is a
-                                    // `Plan<T, E>`.
-                                    let args = match def {
-                                        Definition::Class(class) => {
-                                            baml_compiler2_hir_ty::lower::class_generic_frame(
-                                                self.db, class,
-                                            )
-                                            .into_iter()
-                                            .map(Tir2Ty::TypeVar)
-                                            .collect()
-                                        }
-                                        _ => Box::default(),
-                                    };
-                                    let tir_ty = Tir2Ty::Class(
-                                        baml_compiler2_hir_ty::lower::qualify_def(self.db, def, cn),
-                                        args,
-                                    );
-                                    self.runtime().convert(&tir_ty)
-                                })
+                } else if matches!(
+                    method_owner,
+                    Some(
+                        baml_compiler2_hir::item_data::MethodOwner::Class(_)
+                            | baml_compiler2_hir::item_data::MethodOwner::Interface(_)
+                    )
+                ) {
+                    // The checker's own type for `self`, from the item-tree
+                    // owner (an `implements` block's methods sit in the
+                    // block's scope, not the class's). In a class it is the
+                    // class at its own generic parameters, a builtin's
+                    // carrier being the builtin (`self` in `class Float` is
+                    // a `float`, in `class Array<T>` a `T[]`); in an
+                    // interface's default method it is the method's `Self`
+                    // parameter, bound by each call.
+                    baml_compiler2_hir_ty::lower::function_signature(self.db, func_loc)
+                        .params
+                        .iter()
+                        .find(|checked| checked.name.as_str() == "self")
+                        .map_or(RuntimeTy::Null, |checked| {
+                            self.convert_tir_ty_for_runtime(&checked.ty)
                         })
-                        .unwrap_or(RuntimeTy::Null)
+                } else {
+                    scope_class.map_or(RuntimeTy::Null, |class| {
+                        self.runtime()
+                            .convert(&baml_compiler2_hir_ty::lower::class_self_ty(self.db, class))
+                    })
                 }
             } else {
                 self.lower_signature_runtime_ty(&param.ty, pkg_items, &pkg_info.namespace_path)
@@ -7060,13 +7117,15 @@ impl<'db> LoweringContext<'db> {
         segments: &[Name],
         dest: Place,
     ) -> Lowered<()> {
-        let root_place = self.place_for_path(expr_id, &segments[0]);
+        let root_place = self
+            .place_for_path(expr_id, &segments[0])
+            .map(|root| self.root_at_read_type(expr_id, root));
         let (mut current_place, mut current_ty) = if let Some(place) = root_place {
             let ty = match place {
-                // The local itself, or the value in its cell: either way the
-                // root's type is the local's, refined by TIR.
+                // The local itself, or the value in its cell, at the type of
+                // this read.
                 Place::Local(root_local) | Place::Deref(CellId::Local(root_local)) => {
-                    self.refined_root_local_ty(expr_id, root_local)
+                    self.builder.local_ty(root_local)
                 }
                 Place::Deref(CellId::Capture(_)) => {
                     self.path_root_ty(expr_id).ok_or_else(|| {
@@ -7126,24 +7185,28 @@ impl<'db> LoweringContext<'db> {
                 // runtime metadata. Without this, the next iteration falls
                 // through to the dynamic map-key path below and the VM hits
                 // `expected Map, got Instance`.
-                if let Some((idx, next_ty)) = self.class_field_slot(class, seg, &class_type_args) {
-                    current_place = Place::Field {
-                        base: Box::new(current_place),
-                        field: idx,
-                    };
-                    current_ty = next_ty;
+                if let Some(slot) = self.class_field_slot(class, seg, &class_type_args) {
+                    if is_last {
+                        current_place = Place::Field {
+                            base: Box::new(current_place),
+                            field: slot.index,
+                        };
+                        current_ty = slot.ty;
+                    } else {
+                        let read_ty = self.path_segment_ty(expr_id, seg_idx);
+                        (current_place, current_ty) =
+                            self.project_field_slot(current_place, &slot, read_ty);
+                    }
                     continue;
                 }
                 if !is_last {
                     let qualified = Name::new(format!("{}.{}", seg, segments[seg_idx + 1]));
-                    if let Some((idx, next_ty)) =
-                        self.class_field_slot(class, &qualified, &class_type_args)
-                    {
+                    if let Some(slot) = self.class_field_slot(class, &qualified, &class_type_args) {
                         current_place = Place::Field {
                             base: Box::new(current_place),
-                            field: idx,
+                            field: slot.index,
                         };
-                        current_ty = next_ty;
+                        current_ty = slot.ty;
                         skip_next_segment = true;
                         continue;
                     }
@@ -7903,18 +7966,22 @@ impl<'db> LoweringContext<'db> {
         );
 
         self.builder.set_current_block(bb_rhs);
-        self.lower_expr(rhs, sc_dest.clone())?;
         // The stored result must be the COERCED bool (`a && b` is
         // bool-typed even when its operands are not), so a truthy-marked
-        // rhs re-assigns through the coercion in place.
+        // rhs is evaluated at its own type and stored through the coercion.
         if self.tir_truthy_condition(rhs) {
+            let rhs_ty = self.expr_ty(rhs)?;
+            let value = Place::Local(self.builder.temp(rhs_ty));
+            self.lower_expr(rhs, value.clone())?;
             self.builder.assign(
                 sc_dest.clone(),
                 Rvalue::UnaryOp {
                     op: crate::UnaryOp::Truthy,
-                    operand: Operand::Copy(sc_dest.clone()),
+                    operand: Operand::Copy(value),
                 },
             );
+        } else {
+            self.lower_expr(rhs, sc_dest.clone())?;
         }
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
@@ -8120,6 +8187,23 @@ impl<'db> LoweringContext<'db> {
         Ok(())
     }
 
+    /// `local`, which the current block has tested is not `null`, as a local
+    /// of its type without `null`: itself when declared so already, else a
+    /// copy. The access a `?.` guards reads that one.
+    fn non_null_copy(&mut self, local: Local) -> (Local, RuntimeTy) {
+        let declared = self.builder.local_ty(local);
+        let present_ty = declared.strip_null();
+        if present_ty == declared {
+            return (local, declared);
+        }
+        let present = self.builder.temp(present_ty.clone());
+        self.builder.assign(
+            Place::local(present),
+            Rvalue::Use(Operand::Copy(Place::Local(local))),
+        );
+        (present, present_ty)
+    }
+
     /// Lower `obj?.member` — null-check obj, then access member or produce null.
     fn lower_optional_member_access(
         &mut self,
@@ -8149,12 +8233,13 @@ impl<'db> LoweringContext<'db> {
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_access);
 
             self.builder.set_current_block(bb_access);
+            let (present, _) = self.non_null_copy(base_local);
             self.lower_member_access_with_base(
                 expr_id,
                 base,
                 field,
                 dest,
-                Some(&Operand::Copy(Place::Local(base_local))),
+                Some(&Operand::Copy(Place::Local(present))),
             )?;
             // Don't create our own join — the OptionalChain handler does that
         } else {
@@ -8166,12 +8251,13 @@ impl<'db> LoweringContext<'db> {
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_access);
 
             self.builder.set_current_block(bb_access);
+            let (present, _) = self.non_null_copy(base_local);
             self.lower_member_access_with_base(
                 expr_id,
                 base,
                 field,
                 dest.clone(),
-                Some(&Operand::Copy(Place::Local(base_local))),
+                Some(&Operand::Copy(Place::Local(present))),
             )?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(bb_join);
@@ -8196,7 +8282,7 @@ impl<'db> LoweringContext<'db> {
     ) -> Lowered<()> {
         let base_ty = self.expr_ty(base)?;
         let base_op = self.lower_to_operand(base)?;
-        let base_local = self.operand_to_local(base_op, base_ty.clone());
+        let base_local = self.operand_to_local(base_op, base_ty);
 
         let is_null = Rvalue::BinaryOp {
             op: BinOp::Eq,
@@ -8213,7 +8299,8 @@ impl<'db> LoweringContext<'db> {
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_access);
 
             self.builder.set_current_block(bb_access);
-            self.lower_optional_index_access(base_local, &base_ty, index, dest, bb_null)?;
+            let (present, present_ty) = self.non_null_copy(base_local);
+            self.lower_optional_index_access(present, &present_ty, index, dest, bb_null)?;
         } else {
             let bb_null = self.builder.create_block();
             let bb_join = self.builder.create_block();
@@ -8222,7 +8309,8 @@ impl<'db> LoweringContext<'db> {
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_access);
 
             self.builder.set_current_block(bb_access);
-            self.lower_optional_index_access(base_local, &base_ty, index, dest.clone(), bb_null)?;
+            let (present, present_ty) = self.non_null_copy(base_local);
+            self.lower_optional_index_access(present, &present_ty, index, dest.clone(), bb_null)?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(bb_join);
             }
@@ -11950,7 +12038,7 @@ impl<'db> LoweringContext<'db> {
 
     fn path_receiver_root(&mut self, expr_id: AstExprId, name: &Name) -> Option<Place> {
         match self.place_for_path(expr_id, name) {
-            Some(place) => Some(place),
+            Some(place) => Some(self.root_at_read_type(expr_id, place)),
             None => self.load_top_level_let_root(expr_id).map(Place::local),
         }
     }
@@ -13025,46 +13113,47 @@ impl LoweringContext<'_> {
             AstExpr::Path(segments) if segments.len() >= 2 => {
                 // Multi-segment path lvalue: `a.b` or `a.b.c`.
                 // Chain field projections from the root local or capture.
-                let (mut current_place, mut current_ty) =
-                    if let Some(place) = self.place_for_path(expr_id, &segments[0]) {
-                        let ty = match place {
-                            Place::Local(local) => self
-                                .path_root_ty(expr_id)
-                                .unwrap_or_else(|| self.builder.local_ty(local)),
-                            Place::Deref(CellId::Local(local)) => self
-                                .path_root_ty(expr_id)
-                                .unwrap_or_else(|| self.builder.local_ty(local)),
-                            Place::Deref(CellId::Capture(_)) => {
-                                self.path_root_ty(expr_id).ok_or_else(|| {
-                                    self.internal_error(
-                                        "the checker recorded no type for a captured path root",
-                                        expr_id,
-                                    )
-                                })?
-                            }
-                            Place::Capture(_) | Place::Field { .. } | Place::Index { .. } => {
-                                unreachable!("path roots are locals or the values in cells")
-                            }
-                        };
-                        (place, ty)
-                    } else if let Some(root_local) = self.load_top_level_let_root(expr_id) {
-                        // `g.f = v` on a global: the binding is immutable
-                        // (the checker refuses `g = v`), but what it holds is
-                        // an ordinary heap object. Load the global's value and
-                        // store through it, so the write lands in the shared
-                        // object every reader sees.
-                        let ty = self.builder.local_ty(root_local);
-                        (Place::Local(root_local), ty)
-                    } else {
-                        return Err(self.internal_error(
-                            &format!(
-                                "MIR failed to resolve the root `{}` of an assignment target \
-                                 (TIR should have rejected this program)",
-                                segments[0]
-                            ),
-                            expr_id,
-                        ));
+                // The root is read, not written: a store lands in the object
+                // it holds, read at the type of this access.
+                let (mut current_place, mut current_ty) = if let Some(place) = self
+                    .place_for_path(expr_id, &segments[0])
+                    .map(|root| self.root_at_read_type(expr_id, root))
+                {
+                    let ty = match place {
+                        Place::Local(local) | Place::Deref(CellId::Local(local)) => {
+                            self.builder.local_ty(local)
+                        }
+                        Place::Deref(CellId::Capture(_)) => {
+                            self.path_root_ty(expr_id).ok_or_else(|| {
+                                self.internal_error(
+                                    "the checker recorded no type for a captured path root",
+                                    expr_id,
+                                )
+                            })?
+                        }
+                        Place::Capture(_) | Place::Field { .. } | Place::Index { .. } => {
+                            unreachable!("path roots are locals or the values in cells")
+                        }
                     };
+                    (place, ty)
+                } else if let Some(root_local) = self.load_top_level_let_root(expr_id) {
+                    // `g.f = v` on a global: the binding is immutable
+                    // (the checker refuses `g = v`), but what it holds is
+                    // an ordinary heap object. Load the global's value and
+                    // store through it, so the write lands in the shared
+                    // object every reader sees.
+                    let ty = self.builder.local_ty(root_local);
+                    (Place::Local(root_local), ty)
+                } else {
+                    return Err(self.internal_error(
+                        &format!(
+                            "MIR failed to resolve the root `{}` of an assignment target \
+                                 (TIR should have rejected this program)",
+                            segments[0]
+                        ),
+                        expr_id,
+                    ));
+                };
 
                 for (offset, seg) in segments[1..].iter().enumerate() {
                     let seg_idx = offset + 1;
@@ -13072,14 +13161,19 @@ impl LoweringContext<'_> {
                         self.class_receiver_for_path_prefix(expr_id, seg_idx - 1, &current_ty)
                     {
                         let class = self.class_ref_of(&tn)?;
-                        if let Some((idx, next_ty)) =
-                            self.class_field_slot(class, seg, &class_type_args)
-                        {
-                            current_place = Place::Field {
-                                base: Box::new(current_place),
-                                field: idx,
-                            };
-                            current_ty = next_ty;
+                        if let Some(slot) = self.class_field_slot(class, seg, &class_type_args) {
+                            if seg_idx + 1 == segments.len() {
+                                current_place = Place::Field {
+                                    base: Box::new(current_place),
+                                    field: slot.index,
+                                };
+                                current_ty = slot.ty;
+                            } else {
+                                // A prefix of the target is read, not written.
+                                let read_ty = self.path_segment_ty(expr_id, seg_idx);
+                                (current_place, current_ty) =
+                                    self.project_field_slot(current_place, &slot, read_ty);
+                            }
                             continue;
                         }
                         return Err(self.internal_error(
@@ -13186,10 +13280,10 @@ impl LoweringContext<'_> {
 
                 self.builder.set_current_block(bb_continue);
 
-                // Project member from the same temp local — no second evaluation
-                let base_place = Place::Local(base_local);
-                // Unwrap Optional — we've already null-checked, so use the inner type.
-                let unwrapped_ty = base_ty.strip_null();
+                // Project member from the same value, no second evaluation,
+                // read at its type without the `null` just tested for.
+                let (present, unwrapped_ty) = self.non_null_copy(base_local);
+                let base_place = Place::Local(present);
                 if let RuntimeTy::Class(tn, _) = &unwrapped_ty {
                     if let Some(idx) =
                         layout::class_field_index(self.db, self.class_ref_of(tn)?, &member_name)
@@ -13632,8 +13726,10 @@ impl<'db> LoweringContext<'db> {
 
                 self.builder.set_current_block(bb_body);
                 let (pattern, body, _) = arms[arm_idx];
+                let rethrow_mark = self.enter_switch_arm(otherwise, pattern)?;
                 self.bind_pattern(scrutinee, pattern, DefinitionSite::PatternBinding(pattern))?;
                 self.lower_expr(body, dest.clone())?;
+                self.catch_rethrow_locals.truncate(rethrow_mark);
                 if !self.builder.is_current_terminated() {
                     self.builder.goto(join);
                 }
@@ -13692,6 +13788,7 @@ impl<'db> LoweringContext<'db> {
                 error_local,
                 context_local,
                 wildcard_skips_panics: true,
+                ..
             } = otherwise
             {
                 // The wildcard is the switch's last resort, so a panic that
@@ -13705,8 +13802,10 @@ impl<'db> LoweringContext<'db> {
                 self.builder.set_current_block(bb_wildcard_body);
             }
             let (pattern, body, _) = arms[idx];
+            let rethrow_mark = self.enter_switch_arm(otherwise, pattern)?;
             self.bind_pattern(scrutinee, pattern, DefinitionSite::PatternBinding(pattern))?;
             self.lower_expr(body, dest)?;
+            self.catch_rethrow_locals.truncate(rethrow_mark);
             if !self.builder.is_current_terminated() {
                 self.builder.goto(join);
             }
@@ -14372,11 +14471,28 @@ impl<'db> LoweringContext<'db> {
             Some(field_ty) => field_ty,
             None => self.pat_ty(field_pat_id)?,
         };
+        // The pattern's type test passed, so the scrutinee is the matched
+        // class: read the field from a local of that type.
+        let matched_ty = self
+            .tir_pat_type(class_pat_id)
+            .map(|ty| self.convert_tir_ty_for_runtime(ty))
+            .filter(|ty| *ty != self.builder.local_ty(scrutinee));
+        let object = match matched_ty {
+            Some(ty) => {
+                let object = self.builder.temp(ty);
+                self.builder.assign(
+                    Place::local(object),
+                    Rvalue::Use(Operand::Copy(Place::Local(scrutinee))),
+                );
+                object
+            }
+            None => scrutinee,
+        };
         let field_local = self.builder.temp(field_ty);
         self.builder.assign(
             Place::local(field_local),
             Rvalue::Use(Operand::Copy(Place::Field {
-                base: Box::new(Place::Local(scrutinee)),
+                base: Box::new(Place::Local(object)),
                 field: field_idx,
             })),
         );
@@ -15581,51 +15697,6 @@ impl LoweringContext<'_> {
         clause: &baml_compiler2_ast::CatchClause,
         dest: &Place,
     ) -> Lowered<()> {
-        /// A clause's own bindings — `catch (e)` / `catch (e, trace)` — by
-        /// name and the pattern HIR registered each under.
-        struct ClauseBindings {
-            error: Option<(Name, AstPatId)>,
-            stack_trace: Option<(Name, AstPatId)>,
-        }
-
-        /// Create one clause binding on entry to a handler arm. The runtime
-        /// wrote its value into `source`; an uncaptured binding is that slot
-        /// itself, a captured one gets a celled local of its own, copied from
-        /// it. Returns that own local.
-        fn install_binding(
-            ctx: &mut LoweringContext<'_>,
-            binding: Option<&(Name, AstPatId)>,
-            source: Option<Local>,
-        ) -> Lowered<Option<Local>> {
-            let (Some((name, pattern)), Some(source)) = (binding, source) else {
-                return Ok(None);
-            };
-            let site = DefinitionSite::CatchBinding(*pattern);
-            if !ctx.pattern_binding_is_captured(*pattern, site, name) {
-                ctx.bind_existing_local(*pattern, site, name, source)?;
-                return Ok(None);
-            }
-            let local = ctx.declare_binding(*pattern, site, name, RuntimeTy::Unknown)?;
-            let value = ctx.value_place(local);
-            ctx.builder
-                .assign(value, Rvalue::Use(Operand::Copy(Place::Local(source))));
-            Ok(Some(local))
-        }
-
-        /// Create a clause's bindings on entry to one of its arms, returning
-        /// the error binding's own local when it has one, so a `rethrow` in
-        /// the arm treats it as the caught error too.
-        fn install_clause_bindings(
-            ctx: &mut LoweringContext<'_>,
-            error_local: Local,
-            context_local: Local,
-            clause: &ClauseBindings,
-        ) -> Lowered<Option<Local>> {
-            let error_copy = install_binding(ctx, clause.error.as_ref(), Some(error_local))?;
-            install_binding(ctx, clause.stack_trace.as_ref(), Some(context_local))?;
-            Ok(error_copy)
-        }
-
         let bb_join = self.builder.create_block();
 
         let binding_name = self.body.patterns[clause.binding]
@@ -15638,14 +15709,17 @@ impl LoweringContext<'_> {
                     name,
                 )
             });
-        let error_local = self
-            .builder
-            .declare_local(binding_name, RuntimeTy::Unknown, None);
+        let landing_ty = self.catch_landing_ty(clause.binding);
+        let error_local = self.builder.declare_local(binding_name, landing_ty, None);
 
         // Every landing receives the caught error's context, bound or not: a
         // rethrow from an arm carries it, and a throw during an arm takes it
         // as its cause.
-        let context_local = self.builder.declare_local(None, RuntimeTy::Unknown, None);
+        let context_ty = clause
+            .stack_trace_binding
+            .and_then(|binding| self.tir_pat_type(binding))
+            .map_or(RuntimeTy::Unknown, |ty| self.convert_tir_ty_for_runtime(ty));
+        let context_local = self.builder.declare_local(None, context_ty, None);
 
         // The handler block: the VM lands in it with the error and context
         // locals. Created under the outer handler, like `bb_join`, so neither
@@ -15655,15 +15729,15 @@ impl LoweringContext<'_> {
             context_local,
         });
 
-        let name_of = |pattern: AstPatId| {
+        let binds = |pattern: AstPatId| {
             self.body.patterns[pattern]
                 .binding_name(&self.body.patterns)
-                .cloned()
-                .map(|name| (name, pattern))
+                .is_some()
+                .then_some(pattern)
         };
-        let clause_bindings = ClauseBindings {
-            error: name_of(clause.binding),
-            stack_trace: clause.stack_trace_binding.and_then(name_of),
+        let clause_bindings = CatchBindings {
+            error: binds(clause.binding),
+            stack_trace: clause.stack_trace_binding.and_then(binds),
         };
         let arms: Vec<_> = clause
             .arms
@@ -15701,12 +15775,6 @@ impl LoweringContext<'_> {
         let arms_out_of_line =
             self.builder
                 .begin_out_of_line(bb_handler, outer_unwind, Some(bb_handler));
-        let switch_rethrow_mark = self.catch_rethrow_locals.len();
-        let error_copy =
-            install_clause_bindings(self, error_local, context_local, &clause_bindings)?;
-        self.catch_rethrow_locals.push((error_local, context_local));
-        self.catch_rethrow_locals
-            .extend(error_copy.map(|copy| (copy, context_local)));
         let lowered_as_switch = self.try_lower_as_switch(
             error_local,
             &switch_arms,
@@ -15716,10 +15784,10 @@ impl LoweringContext<'_> {
                 error_local,
                 context_local,
                 wildcard_skips_panics: arms.iter().any(|(_, skips)| *skips),
+                bindings: clause_bindings,
             },
             None,
         )?;
-        self.catch_rethrow_locals.truncate(switch_rethrow_mark);
         if lowered_as_switch {
             self.builder.end_out_of_line(arms_out_of_line);
             self.builder.set_current_block(bb_join);
@@ -15757,17 +15825,13 @@ impl LoweringContext<'_> {
         // Lower each arm body.
         for &(ref arm, body_block, _) in &arms_with_blocks {
             self.builder.set_current_block(body_block);
-            let error_copy =
-                install_clause_bindings(self, error_local, context_local, &clause_bindings)?;
+            let rethrow_mark =
+                self.enter_catch_arm(error_local, context_local, clause_bindings, arm.pattern)?;
             self.bind_pattern(
                 error_local,
                 arm.pattern,
                 DefinitionSite::PatternBinding(arm.pattern),
             )?;
-            let rethrow_mark = self.catch_rethrow_locals.len();
-            self.catch_rethrow_locals.push((error_local, context_local));
-            self.catch_rethrow_locals
-                .extend(error_copy.map(|copy| (copy, context_local)));
             self.lower_expr(arm.body, dest.clone())?;
             self.catch_rethrow_locals.truncate(rethrow_mark);
             if !self.builder.is_current_terminated() {
@@ -15779,6 +15843,105 @@ impl LoweringContext<'_> {
         self.builder.set_current_block(bb_join);
         Ok(())
     }
+
+    /// The type a catch's landing local is declared: every error the checker
+    /// says reaches the handler (the type it gives the clause binding), and
+    /// every panic, which reaches a handler at run time whatever the `throws`
+    /// contracts say.
+    fn catch_landing_ty(&self, binding: AstPatId) -> RuntimeTy {
+        let Some(errors) = self.tir_pat_type(binding) else {
+            return RuntimeTy::Unknown;
+        };
+        let mut members = vec![self.convert_tir_ty_for_runtime(errors)];
+        if let Some(baml) = self.lang().get(baml_base::LangPackage::Baml) {
+            let panic = DeclName::in_root(baml, vec![Name::new("panics")], Name::new("Panic"));
+            members.push(RuntimeLowering::of(self.db, baml).convert(&Tir2Ty::TypeAlias(panic)));
+        }
+        crate::ir::union_of(members)
+    }
+
+    /// Create a catch clause's bindings on entry to the arm `pattern` heads,
+    /// and register the locals a `throw` of the caught error rethrows from.
+    /// Returns the mark to truncate [`Self::catch_rethrow_locals`] to after
+    /// the arm.
+    ///
+    /// The runtime wrote the caught error into `error_local` and its context
+    /// into `context_local`. In the arm, `e` is the caught error at the type
+    /// the arm's pattern matched, so it is a local of that type copied from
+    /// the landing, unless the landing is declared that type already and
+    /// nothing captures `e`; a captured binding always gets a celled local of
+    /// its own.
+    fn enter_catch_arm(
+        &mut self,
+        error_local: Local,
+        context_local: Local,
+        bindings: CatchBindings,
+        pattern: AstPatId,
+    ) -> Lowered<usize> {
+        let mark = self.catch_rethrow_locals.len();
+        let arm_ty = self
+            .tir_pat_type(pattern)
+            .map(|ty| self.convert_tir_ty_for_runtime(ty))
+            .filter(|ty| !matches!(ty, RuntimeTy::Unknown | RuntimeTy::Never));
+        let error_copy = self.install_catch_binding(bindings.error, error_local, arm_ty)?;
+        self.install_catch_binding(bindings.stack_trace, context_local, None)?;
+        self.catch_rethrow_locals.push((error_local, context_local));
+        self.catch_rethrow_locals
+            .extend(error_copy.map(|copy| (copy, context_local)));
+        Ok(mark)
+    }
+
+    /// [`Self::enter_catch_arm`] for an arm of a switch: a catch's arm enters
+    /// its clause's bindings; a match's has none. The mark is the current one
+    /// for a match.
+    fn enter_switch_arm(
+        &mut self,
+        otherwise: SwitchOtherwise,
+        pattern: AstPatId,
+    ) -> Lowered<usize> {
+        match otherwise {
+            SwitchOtherwise::Catch {
+                error_local,
+                context_local,
+                bindings,
+                ..
+            } => self.enter_catch_arm(error_local, context_local, bindings, pattern),
+            SwitchOtherwise::Match { .. } => Ok(self.catch_rethrow_locals.len()),
+        }
+    }
+
+    /// Create one clause binding on entry to a catch arm, holding the value
+    /// the runtime wrote into `source`, at `ty` when the arm narrows it.
+    /// Returns the binding's own local when it has one.
+    fn install_catch_binding(
+        &mut self,
+        pattern: Option<AstPatId>,
+        source: Local,
+        ty: Option<RuntimeTy>,
+    ) -> Lowered<Option<Local>> {
+        let Some(pattern) = pattern else {
+            return Ok(None);
+        };
+        let Some(name) = self.body.patterns[pattern]
+            .binding_name(&self.body.patterns)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let site = DefinitionSite::CatchBinding(pattern);
+        let ty = ty.filter(|ty| *ty != self.builder.local_ty(source));
+        if !self.pattern_binding_is_captured(pattern, site, &name) && ty.is_none() {
+            self.bind_existing_local(pattern, site, &name, source)?;
+            return Ok(None);
+        }
+        let ty = ty.unwrap_or_else(|| self.builder.local_ty(source));
+        let local = self.declare_binding(pattern, site, &name, ty)?;
+        let value = self.value_place(local);
+        self.builder
+            .assign(value, Rvalue::Use(Operand::Copy(Place::Local(source))));
+        Ok(Some(local))
+    }
+
     /// Enter a catch arm that may not receive panics: when `skips_panics`, a
     /// caught panic branches to `panic_target` and the current block becomes
     /// the arm's (non-panic) entry. A wildcard arm of a clause that does not

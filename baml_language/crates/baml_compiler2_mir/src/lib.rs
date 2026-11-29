@@ -1,5 +1,6 @@
 mod builder;
 pub mod escape;
+mod impl_rules;
 mod inference_provider;
 mod ir;
 pub mod iteration;
@@ -8,8 +9,10 @@ pub mod memory;
 mod optimize;
 pub mod pretty;
 mod reducible;
+mod signature;
 
 pub use baml_type::ResolvedAliases;
+pub use impl_rules::{ImplRule, bound_sort_key, impl_rule};
 pub use ir::*;
 pub use lower::{
     LoweredLetBody, RuntimeLowering, class_display_name, definition_display_name,
@@ -17,6 +20,13 @@ pub use lower::{
     interface_body_link_bounds_suffix, is_model_invoke, lower_function, lower_let_body,
     native_key_for, resolved_aliases_for_package, tir2_to_template,
 };
+pub use optimize::{
+    contract::{
+        OperandKind, Report, Rule, Site, Subject, Violation, count_violations, operand_kind,
+    },
+    verify,
+};
+pub use signature::runtime_signature;
 
 /// Database trait for compiler2 MIR queries.
 #[salsa::db]

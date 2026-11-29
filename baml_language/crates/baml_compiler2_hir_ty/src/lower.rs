@@ -3641,4 +3641,54 @@ mod compiler_alias_tests {
             InferTy::Class(actual, _) if actual == &name
         ));
     }
+
+    /// Inference mints a class type only through [`class_ty`], so a builtin's
+    /// carrier class (`baml.Float`) always becomes the builtin (`float`). A
+    /// textual check, so it sees the two spellings a construction takes, an
+    /// interned class head and a match arm producing one; a match arm that
+    /// rebuilds a class it was given keeps that class's head and is listed.
+    #[test]
+    fn class_types_are_minted_only_through_class_ty() {
+        // (file, constructions), sorted: the ingestion of a lowered class
+        // whose head `class_lowering_ty` has decided, and `class_ty` itself.
+        const ALLOWED: &[(&str, usize)] = &[("infer.rs", 1), ("lower.rs", 1)];
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        let mut pending = vec![src.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|ext| ext != "rs") || path.ends_with("test_heads.rs")
+                {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                // Test modules sit at the end of a file and build fixtures.
+                let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+                let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+                let count = ["intern(InferTy::Class(", "=>InferTy::Class("]
+                    .iter()
+                    .map(|spelling| code.matches(spelling).count())
+                    .sum::<usize>();
+                if count > 0 {
+                    let file = path.strip_prefix(&src).unwrap().display().to_string();
+                    found.push((file, count));
+                }
+            }
+        }
+        found.sort();
+        let allowed: Vec<(String, usize)> = ALLOWED
+            .iter()
+            .map(|(file, count)| ((*file).to_string(), *count))
+            .collect();
+        assert_eq!(
+            found, allowed,
+            "a class type is minted outside `class_ty`; build it with `class_ty` so the \
+             compiler alias table decides whether it is a builtin"
+        );
+    }
 }

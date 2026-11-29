@@ -31,7 +31,7 @@ use baml_compiler2_hir_ty::{
     lower::qualify_def,
     package_interface::interface_digest,
 };
-use baml_compiler2_mir::RuntimeLowering;
+use baml_compiler2_mir::impl_rule;
 use baml_linker_types::{DeclKey, ImportEntry, Locator, import_operand};
 use baml_type::DeclName;
 use bex_vm_types::{
@@ -39,7 +39,7 @@ use bex_vm_types::{
     bytecode::SwitchKey, types::LocalName,
 };
 
-use crate::items::{impl_rule_target, owns_no_slot};
+use crate::items::{coherence_key, owns_no_slot};
 
 // ── Declaration coordinates ──────────────────────────────────────────────────
 
@@ -125,12 +125,13 @@ pub fn function_path<'db>(
         }),
         Some(MethodOwner::Impl(block)) => {
             let body_root = file_package(db, block.file(db)).root;
-            let lowering = RuntimeLowering::of(db, body_root);
-            // A block that cannot be baked is a diagnosed program, which
-            // never reaches emit.
-            let target = impl_rule_target(db, block, &lowering)
-                .unwrap_or_else(|| unreachable!("an accepted `implements` block bakes to a rule"));
-            let interface = interface_head(db, target.interface);
+            // The rule is `None` when its target fails to resolve or the
+            // block's field table is partial; both are diagnosed programs,
+            // which never reach emit.
+            let rule = impl_rule(db, block)
+                .as_ref()
+                .unwrap_or_else(|| unreachable!("an accepted `implements` block has a rule"));
+            let interface = interface_head(db, rule.interface);
             DeclPath::InterfaceBody(BodyKey::ImplMethod(Box::new(ImplBodyKey {
                 // Located from the body's package by edge path: the interface
                 // may be one a dependency re-exports, whose own package no
@@ -139,7 +140,7 @@ pub fn function_path<'db>(
                     package: edge_spelling(db, body_root, interface.root()),
                     path: item_path(&interface),
                 },
-                coherence: target.coherence_key(db, body_root),
+                coherence: coherence_key(db, rule, body_root),
                 method: name,
             })))
         }

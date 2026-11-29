@@ -18,14 +18,36 @@ fn scalar(constant: &Constant<'_>) -> bool {
 
 /// Propagate immutable scalar definitions, including named bindings. Keeping the
 /// definitions until ordinary DCE preserves locals used in projection positions.
+///
+/// A copy into a local of another declared type is a narrowing, guarded by a
+/// type test: it takes a constant only of exactly its type. The constant need
+/// not be a value of the narrower type (an argument an inlined callee tests,
+/// in the arm the test rules out), and the local would then hold one it is
+/// not declared to.
 pub(super) fn fold_constants(body: &mut MirFunctionBody<'_>, arity: usize) {
     let defs = super::count_local_defs(body);
-    let mut constants = HashMap::new();
+    let mut constants: HashMap<_, Operand<'_>> = HashMap::new();
     loop {
         let previous = constants.len();
         for block in &mut body.blocks {
             for statement in &mut block.statements {
-                super::apply_subst_to_statement(statement, &constants);
+                let refused = match &statement.kind {
+                    StatementKind::Assign {
+                        destination: Place::Local(destination),
+                        value: Rvalue::Use(Operand::Copy(Place::Local(source))),
+                    } if !super::same_declared_type(&body.locals, *destination, *source) => {
+                        !matches!(
+                            constants.get(source),
+                            Some(Operand::Constant(constant))
+                                if constant_type(constant).as_ref()
+                                    == Some(&body.locals[destination.0].ty)
+                        )
+                    }
+                    _ => false,
+                };
+                if !refused {
+                    super::apply_subst_to_statement(statement, &constants);
+                }
                 if let StatementKind::Assign { destination, value } = &mut statement.kind {
                     fold_concat_parts(value);
                     if let Some(constant) = fold(value) {

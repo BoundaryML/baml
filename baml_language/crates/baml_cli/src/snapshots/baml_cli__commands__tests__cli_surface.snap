@@ -129,4 +129,13 @@ baml help
   <command>
 baml lsp
   --workspace <PATH>
+baml mir (hidden)
+  --all-packages [default: false]
+  --function <NAME>
+  --opt <OPT> [default: O2]
+  --package <NAME>
+  --stats [default: false]
+  --verify [default: false]
+  -e, --expression <EXPRESSION>
+  <path>
 baml __flush-telemetry (hidden)
