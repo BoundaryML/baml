@@ -1772,7 +1772,7 @@ impl io::IoClassSysWritePipe for NativeSysOps {
 }
 
 impl io::IoClassSysSubprocess for NativeSysOps {
-    fn wait(
+    fn _wait(
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,

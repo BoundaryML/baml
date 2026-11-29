@@ -1307,18 +1307,6 @@ fn emit_single_extraction_indented(
     arraymap_needs_owned: bool,
 ) {
     let name = rust_field_ident(&param.name).to_string();
-    if param.empty_map_default {
-        assert!(
-            matches!(param.ty, BamlType::Map(_, _)),
-            "empty map default needs a map parameter"
-        );
-        writeln!(
-            out,
-            "{indent}let {name} = if args[{idx}].is_omitted() {{ indexmap::IndexMap::new() }} else {{ vm.as_string_map(&args[{idx}])? }};"
-        )
-        .unwrap();
-        return;
-    }
     let rhs = extraction_expr(
         &format!("&args[{idx}]"),
         &param.ty,
@@ -1647,11 +1635,8 @@ fn extraction_expr(
                 extraction_expr("other", inner, false, needs_owned, arraymap_needs_owned);
             // Bind `other` so `.is_null()` (Value method) resolves through
             // the `&Value` without triggering `clippy::needless_borrow`.
-            // An omitted optional argument arrives as the `OmittedArg`
-            // sentinel; treat it the same as an explicit `null` (→ `None`) so
-            // the inner extraction (e.g. `as_bool`) never runs on it.
             format!(
-                "{{ let other = {val}; if other.is_null() || other.is_omitted() {{ None }} else {{ Some({inner_expr}) }} }}"
+                "{{ let other = {val}; if other.is_null() {{ None }} else {{ Some({inner_expr}) }} }}"
             )
         }
         BamlType::Uint8Array => {

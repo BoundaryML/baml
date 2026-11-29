@@ -935,7 +935,7 @@ impl BamlClassClass for PackageReflectImpl {
     }
 }
 impl BamlClassEnum for PackageReflectImpl {
-    fn value(
+    fn _value(
         vm: &mut BexVm,
         name: &bex_str::BexStr,
         alias: Option<&bex_str::BexStr>,
@@ -1147,7 +1147,7 @@ impl BamlNamespaceClass for PackageReflectImpl {}
 impl BamlNamespaceInterface for PackageReflectImpl {}
 
 impl BamlClassInterfaceImplementation for PackageReflectImpl {
-    fn field(
+    fn _field(
         vm: &mut BexVm,
         implementation: &Value,
         interface_field: &bex_str::BexStr,

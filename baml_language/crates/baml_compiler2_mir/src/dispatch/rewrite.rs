@@ -12,24 +12,19 @@ use crate::{
 };
 
 /// The value arguments of a call laid out as `layout` (positional when
-/// `None`), placed in `func`'s own parameter order, and the layout the call
-/// to `func` then has. A defaulted parameter the call does not supply, such
-/// as one an implementation declares beyond its interface's method, is passed
-/// `<omitted>`. A traced call's trailing trace attachment stays last, and the
-/// call keeps a layout so its trace is still told apart.
+/// `None`), placed in `func`'s own layout ([`crate::function_layout`]): what
+/// a direct call to `func` passes. A defaulted parameter the call does not
+/// supply, such as one an implementation declares beyond its interface's
+/// method, is passed `<omitted>`. A traced call's trailing trace attachment
+/// stays last. The one place a call whose callee is known is padded.
 pub(crate) fn arguments_for_callee<'db>(
     db: &'db dyn crate::Db,
     func: FunctionRef<'db>,
     values: &[Operand<'db>],
     layout: Option<&baml_type::CallLayout>,
     has_trace: bool,
-) -> (Vec<Operand<'db>>, Option<baml_type::CallLayout>) {
-    let native = baml_type::CallLayout::from_modes(
-        baml_compiler2_hir_ty::callable::callable_signature(db, func)
-            .params
-            .iter()
-            .map(|param| (param.name.clone(), param.mode)),
-    );
+) -> Vec<Operand<'db>> {
+    let native = crate::function_layout(db, func);
     let (values, trace) = if has_trace {
         let (trace, values) = values
             .split_last()
@@ -56,7 +51,7 @@ pub(crate) fn arguments_for_callee<'db>(
         })
         .collect();
     arguments.extend(trace.cloned());
-    (arguments, trace.is_some().then_some(native))
+    arguments
 }
 
 /// What a rewrite reads a body's types in: the frame its type variables are
@@ -310,7 +305,7 @@ pub(crate) fn direct_call<'db>(
 ) -> Terminator<'db> {
     let Terminator::VirtualCall {
         has_trace,
-        argument_layout,
+        layout,
         args,
         ntypeargs,
         self_arg,
@@ -337,18 +332,17 @@ pub(crate) fn direct_call<'db>(
         })
         .collect();
     operands.extend(args[..ntypeargs].iter().cloned());
-    let (values, layout) = arguments_for_callee(
+    let values = arguments_for_callee(
         db,
         resolved.func,
         &args[ntypeargs..],
-        argument_layout.as_ref(),
+        Some(&layout),
         has_trace,
     );
     debug_assert!(self_arg < values.len(), "the receiver is a value argument");
     operands.extend(values);
     Terminator::Call {
         has_trace,
-        argument_layout: layout,
         callee: Operand::Constant(Constant::Function(resolved.func)),
         args: operands,
         ntypeargs: resolved.frame.len() + ntypeargs,
@@ -482,6 +476,7 @@ fn push_local(body: &mut MirFunctionBody<'_>, ty: RuntimeTy) -> Local {
         span: None,
         scope_span: None,
         is_captured: false,
+        maybe_omitted: false,
     });
     local
 }

@@ -188,7 +188,7 @@ impl io::IoClassSysWritePipe for WasmSys {
 }
 
 impl io::IoClassSysSubprocess for WasmSys {
-    fn wait(
+    fn _wait(
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,

@@ -7,7 +7,7 @@ use std::{
 };
 
 use baml_compiler2_mir::{
-    CellId, Constant, IntrinsicOp, Local, MirFunctionBody, Operand, Place, RuntimeTy, Rvalue,
+    Constant, IntrinsicOp, Local, MirFunctionBody, Operand, Place, RuntimeTy, Rvalue,
     StatementKind, Terminator, TyTemplate, UnaryOp,
     memory::{Resources, place_reads, walk_operand_places, walk_rvalue_places},
 };
@@ -309,6 +309,11 @@ pub(crate) fn continuation<'a>(
             target,
             ..
         }
+        | Terminator::CallValue {
+            destination,
+            target,
+            ..
+        }
         | Terminator::VirtualCall {
             destination,
             target,
@@ -393,13 +398,19 @@ fn read_only_after_load(
     true
 }
 
-/// Defaulted parameters must preserve `OmittedArg`; in-place bool coercions
-/// must preserve the uncoerced value. Both require `Value` slots.
+/// A parameter that may hold "omitted" and an in-place bool coercion's
+/// local, which must keep its uncoerced value, both need `Value` slots.
 pub(crate) fn value_reprs(body: &MirFunctionBody<'_>) -> Vec<Repr> {
     let mut values: Vec<Repr> = body
         .locals
         .iter()
-        .map(|local| Repr::of(&local.ty))
+        .map(|local| {
+            if local.maybe_omitted {
+                Repr::Value
+            } else {
+                Repr::of(&local.ty)
+            }
+        })
         .collect();
     for block in &body.blocks {
         for statement in &block.statements {
@@ -416,23 +427,6 @@ pub(crate) fn value_reprs(body: &MirFunctionBody<'_>) -> Vec<Repr> {
                 && values[destination.0] == Repr::Bool
             {
                 values[destination.0] = Repr::Value;
-            }
-            let StatementKind::Assign {
-                value: Rvalue::BinaryOp { left, right, .. },
-                ..
-            } = &statement.kind
-            else {
-                continue;
-            };
-            for (this, other) in [(left, right), (right, left)] {
-                if let (
-                    Operand::Copy(place) | Operand::Move(place),
-                    Operand::Constant(Constant::OmittedArg),
-                ) = (this, other)
-                    && let Place::Local(local) | Place::Deref(CellId::Local(local)) = place
-                {
-                    values[local.0] = Repr::Value;
-                }
             }
         }
     }
@@ -510,6 +504,7 @@ fn flow_of(terminator: &Terminator<'_>) -> Flow {
             else_block: eval_rhs.0,
         },
         Terminator::Call { target, .. }
+        | Terminator::CallValue { target, .. }
         | Terminator::VirtualCall { target, .. }
         | Terminator::Await { target, .. }
         | Terminator::AwaitAny { target, .. } => Flow::Goto(target.0),
@@ -528,6 +523,8 @@ pub(crate) fn suspends_directly<'db>(
 ) -> bool {
     match terminator {
         Terminator::Spawn { .. } | Terminator::Await { .. } | Terminator::AwaitAny { .. } => true,
+        // A function value's body is not known here.
+        Terminator::CallValue { .. } => true,
         // Trace attachments require the VM's call path.
         Terminator::Call {
             has_trace: true, ..

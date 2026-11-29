@@ -134,7 +134,18 @@ impl<'db> MirBuilder<'db> {
             span,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
         });
+        id
+    }
+
+    /// Declare a defaulted parameter, which the caller may have passed
+    /// nothing for ([`LocalDecl::maybe_omitted`]). It carries no name: the
+    /// value the body reads by the parameter's name is another local, which
+    /// the default prologue writes.
+    pub(crate) fn declare_maybe_omitted(&mut self, ty: RuntimeTy) -> Local {
+        let id = self.declare_local(None, ty, None);
+        self.locals[id.0].maybe_omitted = true;
         id
     }
 
@@ -159,6 +170,7 @@ impl<'db> MirBuilder<'db> {
             span,
             scope_span: None,
             is_captured: true,
+            maybe_omitted: false,
         });
         if local.0 > self.arity {
             self.push_statement(
@@ -542,7 +554,8 @@ impl<'db> MirBuilder<'db> {
         self.set_terminator(Terminator::Return);
     }
 
-    /// Emit a function call.
+    /// Emit a call to a function constant whose value arguments are already
+    /// in the callee's own layout.
     pub(crate) fn call(
         &mut self,
         callee: Operand<'db>,
@@ -550,16 +563,18 @@ impl<'db> MirBuilder<'db> {
         destination: Place,
         target: BlockId,
     ) {
-        self.call_with_type_args(callee, args, 0, destination, target);
+        self.call_with_type_args(callee, args, 0, false, destination, target);
     }
 
-    /// Emit a call whose leading `ntypeargs` operands are runtime types,
-    /// followed by the ordinary value arguments.
+    /// Emit a call to a function constant whose leading `ntypeargs` operands
+    /// are runtime types, followed by the value arguments in the callee's
+    /// own layout, and the trace attachment last when `has_trace`.
     pub(crate) fn call_with_type_args(
         &mut self,
         callee: Operand<'db>,
         args: Vec<Operand<'db>>,
         ntypeargs: usize,
+        has_trace: bool,
         destination: Place,
         target: BlockId,
     ) {
@@ -568,8 +583,7 @@ impl<'db> MirBuilder<'db> {
             "Call destination must be a local place"
         );
         self.set_terminator(Terminator::Call {
-            has_trace: false,
-            argument_layout: None,
+            has_trace,
             callee,
             args,
             ntypeargs,
@@ -579,34 +593,31 @@ impl<'db> MirBuilder<'db> {
         });
     }
 
-    /// Attach the checked argument layout to the call terminator just emitted.
-    /// The layout describes only callee parameters; one extra trailing operand
-    /// is the invocation's trace attachment.
-    pub(crate) fn set_call_layout(&mut self, layout: Option<baml_type::CallLayout>) {
-        match &mut self.current_block_mut().terminator {
-            Some(
-                Terminator::Call {
-                    argument_layout,
-                    args,
-                    ntypeargs,
-                    has_trace,
-                    ..
-                }
-                | Terminator::VirtualCall {
-                    argument_layout,
-                    args,
-                    ntypeargs,
-                    has_trace,
-                    ..
-                },
-            ) => {
-                *has_trace = layout
-                    .as_ref()
-                    .is_some_and(|layout| args.len() == *ntypeargs + layout.len() + 1);
-                *argument_layout = layout;
-            }
-            _ => unreachable!("call layout requires a call terminator"),
-        }
+    /// Emit a call through a function value, its value arguments in
+    /// `layout`, the slots of the function type the site was checked
+    /// against, and the trace attachment last when `has_trace`.
+    pub(crate) fn call_value(
+        &mut self,
+        callee: Operand<'db>,
+        args: Vec<Operand<'db>>,
+        layout: baml_type::CallLayout,
+        has_trace: bool,
+        destination: Place,
+        target: BlockId,
+    ) {
+        debug_assert!(
+            matches!(destination, Place::Local(_)),
+            "Call destination must be a local place"
+        );
+        self.set_terminator(Terminator::CallValue {
+            has_trace,
+            layout,
+            callee,
+            args,
+            destination,
+            target,
+            unwind: self.current_unwind,
+        });
     }
 
     /// Resolve an interface method from the receiver's concrete type at runtime.
@@ -618,6 +629,7 @@ impl<'db> MirBuilder<'db> {
         args: Vec<Operand<'db>>,
         ntypeargs: usize,
         self_arg: usize,
+        (layout, has_trace): (baml_type::CallLayout, bool),
         destination: Place,
         target: BlockId,
     ) {
@@ -633,8 +645,8 @@ impl<'db> MirBuilder<'db> {
             args.len()
         );
         self.set_terminator(Terminator::VirtualCall {
-            has_trace: false,
-            argument_layout: None,
+            has_trace,
+            layout,
             iface,
             method,
             args,
@@ -727,7 +739,7 @@ impl<'db> MirBuilder<'db> {
     /// Panics if:
     /// - No blocks were created
     /// - Any block is unterminated
-    pub(crate) fn build(self) -> MirFunction<'db> {
+    pub(crate) fn build(self, layout: baml_type::CallLayout) -> MirFunction<'db> {
         assert!(!self.blocks.is_empty(), "function has no blocks");
         self.assert_regions_closed();
 
@@ -744,6 +756,7 @@ impl<'db> MirBuilder<'db> {
                 entry: BlockId(0),
                 locals: self.locals,
             }),
+            layout,
             lambdas: vec![],
             signature: None,
         }

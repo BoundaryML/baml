@@ -466,6 +466,9 @@ pub enum DiagnosticId {
     /// `baml.FromJson` override, on the wrong field, or on a union whose
     /// `@json.fallback` member another member would shadow.
     InvalidJsonAttribute,
+    /// A function written in Rust (`$rust_function`, `$rust_io_function`)
+    /// declaring a default for a parameter: only a BAML body can compute one.
+    RustFunctionDefault,
 }
 
 impl DiagnosticId {
@@ -688,6 +691,7 @@ impl DiagnosticId {
             DiagnosticId::LlmOutputMemberDropped => "E0184",
             DiagnosticId::LlmOutputFieldAlwaysNull => "E0185",
             DiagnosticId::InvalidJsonAttribute => "E0186",
+            DiagnosticId::RustFunctionDefault => "E0187",
         }
     }
 }

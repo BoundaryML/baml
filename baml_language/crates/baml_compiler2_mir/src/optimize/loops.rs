@@ -132,7 +132,11 @@ fn find_rotation(body: &MirFunctionBody<'_>) -> Option<Rotation> {
                 // A call the test makes is copied with it, and counts as a
                 // statement of it. Its handler, if it has one, is entered
                 // from the copy as it is from the original.
-                Some(Terminator::Call { target, .. } | Terminator::VirtualCall { target, .. }) => {
+                Some(
+                    Terminator::Call { target, .. }
+                    | Terminator::CallValue { target, .. }
+                    | Terminator::VirtualCall { target, .. },
+                ) => {
                     statements += 1;
                     target
                 }
@@ -257,6 +261,10 @@ fn rotate(body: &mut MirFunctionBody<'_>, arity: usize, rotation: &Rotation) {
         // result only the test reads then gets its own local in the copy, and
         // each of the two calls still hands its result straight to its branch.
         if let Terminator::Call {
+            destination: Place::Local(local),
+            ..
+        }
+        | Terminator::CallValue {
             destination: Place::Local(local),
             ..
         }
@@ -657,6 +665,7 @@ mod tests {
                     span: None,
                     scope_span: None,
                     is_captured: false,
+                    maybe_omitted: false,
                 })
                 .collect(),
         }
@@ -698,12 +707,11 @@ mod tests {
     }
 
     fn call(destination: usize, target: usize) -> Terminator<'static> {
-        Terminator::Call {
+        Terminator::CallValue {
             has_trace: false,
-            argument_layout: None,
+            layout: baml_type::CallLayout::default(),
             callee: Operand::copy_local(Local(1)),
             args: Vec::new(),
-            ntypeargs: 0,
             destination: Place::Local(Local(destination)),
             target: BlockId(target),
             unwind: None,
@@ -876,7 +884,7 @@ mod tests {
 
     fn call_destination(block: &BasicBlock<'static>) -> Local {
         match &block.terminator {
-            Some(Terminator::Call {
+            Some(Terminator::CallValue {
                 destination: Place::Local(local),
                 ..
             }) => *local,
@@ -892,7 +900,7 @@ mod tests {
         // Entry still calls and tests through the original two blocks.
         assert!(matches!(
             body.blocks[1].terminator,
-            Some(Terminator::Call { target, .. }) if target.0 == 4
+            Some(Terminator::CallValue { target, .. }) if target.0 == 4
         ));
         // The latch enters the copied call, which returns to the copied test.
         assert_eq!(body.blocks.len(), 7);
@@ -902,7 +910,7 @@ mod tests {
         ));
         assert!(matches!(
             body.blocks[5].terminator,
-            Some(Terminator::Call { target, .. }) if target.0 == 6
+            Some(Terminator::CallValue { target, .. }) if target.0 == 6
         ));
         assert!(matches!(
             body.blocks[6].terminator,

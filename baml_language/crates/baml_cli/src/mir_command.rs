@@ -695,6 +695,8 @@ impl Stats {
             | Rvalue::Discriminant(_)
             | Rvalue::TypeTag(_)
             | Rvalue::Len(_)
+            | Rvalue::IsOmitted(_)
+            | Rvalue::Take(_)
             | Rvalue::MakeGenericFunction { .. }
             | Rvalue::LoadType(_)
             | Rvalue::CurrentPackage => {}
@@ -715,7 +717,7 @@ impl Stats {
                 *self.virtual_calls.entry(kind).or_default() += 1;
                 self.operands(args);
             }
-            Terminator::Call { callee, args, .. } => {
+            Terminator::Call { callee, args, .. } | Terminator::CallValue { callee, args, .. } => {
                 self.operands([callee]);
                 self.operands(args);
             }

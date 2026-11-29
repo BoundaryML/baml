@@ -593,29 +593,36 @@ impl<'db> Generator<'_, 'db> {
                 callee,
                 args,
                 ntypeargs,
-                argument_layout,
                 has_trace,
                 ..
             } => {
                 let (type_args, args) = args.split_at((*ntypeargs).min(args.len()));
                 let types = self.type_operands("call", type_args)?;
-                let plain = types.is_empty() && !*has_trace;
                 self.call_types = types;
-                let named = argument_layout
-                    .as_ref()
-                    .is_some_and(|layout| layout.0.iter().any(Option::is_some));
-                if let Operand::Constant(Constant::Function(func)) = callee {
-                    let args = self.trace_attachment(block, args, *has_trace)?;
-                    self.callee_ptr(block, callee, None)?;
-                    let name = function_display_name(self.db, *func);
-                    let Some((_, info)) = self.index.function(self.db, *func) else {
-                        return unsupported(format!("callee `{name}` not found in the program"));
-                    };
-                    let values =
-                        self.laid_out_args(block, &name, info, argument_layout.as_ref(), args)?;
-                    let step = format!("Step::Call {{ callee, argc: {} }}", values.len());
-                    return Ok(self.suspend_expr(block, &step, &values));
-                }
+                let Operand::Constant(Constant::Function(func)) = callee else {
+                    return unsupported("call of a constant that is not a function");
+                };
+                let args = self.trace_attachment(block, args, *has_trace)?;
+                self.callee_ptr(block, callee, None)?;
+                let name = function_display_name(self.db, *func);
+                let Some((_, info)) = self.index.function(self.db, *func) else {
+                    return unsupported(format!("callee `{name}` not found in the program"));
+                };
+                // The arguments are in the callee's own slots.
+                let values = self.laid_out_args(block, &name, info, args)?;
+                let step = format!("Step::Call {{ callee, argc: {} }}", values.len());
+                self.suspend_expr(block, &step, &values)
+            }
+            Terminator::CallValue {
+                callee,
+                args,
+                layout,
+                has_trace,
+                ..
+            } => {
+                let plain = !*has_trace;
+                self.call_types = Vec::new();
+                let named = layout.0.iter().any(Option::is_some);
                 let (args, trace) = if *has_trace {
                     let Some((trace, args)) = args.split_last() else {
                         return Err(Rejection::Invalid(
@@ -624,14 +631,13 @@ impl<'db> Generator<'_, 'db> {
                     };
                     (args, Some(trace))
                 } else {
-                    (args, None)
+                    (args.as_slice(), None)
                 };
                 // Bytecode pushes the arguments before loading an indirect callee.
                 let values = self.arg_values(block, args)?;
                 self.callee_ptr(block, callee, trace)?;
                 // Function values need their named arguments mapped at runtime.
                 if named {
-                    let layout = argument_layout.as_ref().expect("checked");
                     let slots = call::named_arg_slots(layout);
                     self.emit_statement(&format!(
                         "let argc = vm.push_indirect_args(callee, &[{}], &[{}])?;",
@@ -661,20 +667,13 @@ impl<'db> Generator<'_, 'db> {
                 args,
                 ntypeargs,
                 self_arg,
-                argument_layout,
+                layout,
                 has_trace,
                 ..
             } => {
                 let args = self.trace_attachment(block, args, *has_trace)?;
                 self.virtual_request(
-                    block,
-                    iface,
-                    method,
-                    args,
-                    *has_trace,
-                    *ntypeargs,
-                    *self_arg,
-                    argument_layout.as_ref(),
+                    block, iface, method, args, *has_trace, *ntypeargs, *self_arg, layout,
                 )?
             }
             Terminator::Await { future, .. } => {

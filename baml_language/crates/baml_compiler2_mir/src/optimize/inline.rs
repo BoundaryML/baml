@@ -31,7 +31,7 @@ use baml_compiler2_hir::{
 
 use super::devirtualize;
 use crate::{
-    BasicBlock, BinOp, BlockId, CellId, Constant, InlineScope, Local, LocalDecl, MirFunction,
+    BasicBlock, BlockId, CellId, Constant, InlineScope, Local, LocalDecl, MirFunction,
     MirFunctionBody, MirFunctionId, MirFunctionKind, Operand, OptLevel, Place, RuntimeTy, Rvalue,
     Statement, StatementKind, Terminator, TyTemplate, TypeTest, memory,
 };
@@ -218,6 +218,7 @@ fn read_known_fields<'db>(
                     span: None,
                     scope_span: None,
                     is_captured: false,
+                    maybe_omitted: false,
                 });
                 let statements = &mut body.blocks[site.0].statements;
                 let span = statements[index].span;
@@ -376,15 +377,21 @@ fn callee_of<'a, 'db: 'a>(
     opt: OptLevel,
 ) -> Option<Callee<'a, 'db>> {
     let block = &body.blocks[site.0];
-    let Some(Terminator::Call {
-        has_trace: false,
-        callee,
-        args,
-        ntypeargs,
-        ..
-    }) = &block.terminator
-    else {
-        return None;
+    let (callee, args, ntypeargs) = match &block.terminator {
+        Some(Terminator::Call {
+            has_trace: false,
+            callee,
+            args,
+            ntypeargs,
+            ..
+        }) => (callee, args, ntypeargs),
+        Some(Terminator::CallValue {
+            has_trace: false,
+            callee,
+            args,
+            ..
+        }) => (callee, args, &0),
+        _ => return None,
     };
     let package = root.file(db).source_root(db);
     let callee = match callee {
@@ -568,12 +575,7 @@ fn declared_callee<'db>(
         identity: MirFunctionId::Declared(function),
         body,
         arity: mir.arity,
-        declared: baml_type::CallLayout::from_modes(
-            baml_compiler2_hir_ty::callable::callable_signature(db, DeclRef::Source(function))
-                .params
-                .iter()
-                .map(|param| (param.name.clone(), param.mode)),
-        ),
+        declared: mir.layout.clone(),
         type_params: Some(crate::dispatch::frame_params(db, Some(function))),
         type_args: type_arguments
             .iter()
@@ -606,7 +608,6 @@ fn closure_callee<'a, 'db>(
     if !lambda.lambdas.is_empty() || body.locals.iter().any(|local| local.is_captured) {
         return None;
     }
-    let signature = lambda.signature.as_ref()?;
     let (cost, reads_frame_types) = body_cost(db, None, body)?;
     // Its frame is the type arguments captured where it was made, which the
     // enclosing frame may have rebound since.
@@ -617,14 +618,7 @@ fn closure_callee<'a, 'db>(
         identity: lambda.identity.clone(),
         body,
         arity: lambda.arity,
-        declared: baml_type::CallLayout(
-            signature
-                .param_names
-                .iter()
-                .zip(&signature.param_has_default)
-                .map(|(name, has_default)| has_default.then(|| baml_type::Name::new(name)))
-                .collect(),
-        ),
+        declared: lambda.layout.clone(),
         frame: Vec::new(),
         type_params: None,
         type_args: Vec::new(),
@@ -1043,6 +1037,9 @@ fn body_cost<'db>(
             Terminator::Call {
                 has_trace: true, ..
             }
+            | Terminator::CallValue {
+                has_trace: true, ..
+            }
             | Terminator::VirtualCall {
                 has_trace: true, ..
             } => return None,
@@ -1061,7 +1058,21 @@ fn body_cost<'db>(
             _ => {}
         }
         memory::walk_terminator_type_slots(terminator, &mut |_| reads_frame_types = true);
-        cost += block.statements.len() + 1;
+        // A defaulted parameter's passed arm, `take` and a jump, is a copy of
+        // the bound argument in the copy, and its block merges away.
+        let takes_only = !block.statements.is_empty()
+            && block.statements.iter().all(|statement| {
+                matches!(
+                    statement.kind,
+                    StatementKind::Assign {
+                        value: Rvalue::Take(_),
+                        ..
+                    }
+                )
+            });
+        if !takes_only {
+            cost += block.statements.len() + 1;
+        }
     }
     Some((cost, reads_frame_types))
 }
@@ -1073,29 +1084,28 @@ struct Binding<'db> {
 
 struct Argument<'db> {
     /// The operand of the call that fills the parameter, or `None` for an
-    /// optional the call left out.
+    /// optional the call left out (`<omitted>` included).
     operand: Option<Operand<'db>>,
     /// Whether the parameter has a default, which the callee's entry applies
-    /// by testing the parameter for the omission sentinel.
+    /// after testing the parameter with `is_omitted`.
     optional: bool,
 }
 
 /// Lay the call's value slots over the callee's parameters, as dispatch does
 /// at run time. `None` when they do not line up.
 fn bind_arguments<'db>(callee: &Callee<'_, 'db>, block: &BasicBlock<'db>) -> Option<Binding<'db>> {
-    let Some(Terminator::Call {
-        argument_layout,
-        args,
-        ntypeargs,
-        ..
-    }) = &block.terminator
-    else {
-        return None;
+    // A direct call is in its callee's own layout; a call through a value is
+    // in the layout of the type it was checked against.
+    let (args, mut argument_layout) = match &block.terminator {
+        Some(Terminator::Call {
+            args, ntypeargs, ..
+        }) => (args[*ntypeargs..].to_vec(), None),
+        Some(Terminator::CallValue { args, layout, .. }) => (args.clone(), Some(layout.clone())),
+        _ => return None,
     };
     // A bound method's receiver is its first argument, ahead of the slots
     // the call was checked against.
-    let mut args: Vec<Operand<'db>> = args[*ntypeargs..].to_vec();
-    let mut argument_layout = argument_layout.clone();
+    let mut args: Vec<Operand<'db>> = args;
     if let Some(receiver) = &callee.receiver {
         args.insert(0, receiver.clone());
         if let Some(layout) = &mut argument_layout {
@@ -1122,7 +1132,9 @@ fn bind_arguments<'db>(callee: &Callee<'_, 'db>, block: &BasicBlock<'db>) -> Opt
         .into_iter()
         .zip(&declared.0)
         .map(|(slot, declared)| Argument {
-            operand: slot.map(|slot| args[slot].clone()),
+            operand: slot
+                .map(|slot| args[slot].clone())
+                .filter(|operand| !matches!(operand, Operand::Constant(Constant::OmittedArg))),
             optional: declared.is_some(),
         })
         .collect();
@@ -1138,11 +1150,18 @@ fn splice<'db>(
 ) {
     let callee_body = callee.body;
     let call_block = &body.blocks[site.0];
-    let Some(Terminator::Call {
-        destination,
-        target,
-        ..
-    }) = call_block.terminator.clone()
+    let Some(
+        Terminator::Call {
+            destination,
+            target,
+            ..
+        }
+        | Terminator::CallValue {
+            destination,
+            target,
+            ..
+        },
+    ) = call_block.terminator.clone()
     else {
         unreachable!("an inlined site ends in a call")
     };
@@ -1196,18 +1215,20 @@ fn splice<'db>(
             // The debugger resolves scopes in the enclosing function's source.
             scope_span: None,
             is_captured: decl.is_captured,
+            // The copy is told whether the argument was passed (below), so
+            // its parameter holds only what was.
+            maybe_omitted: false,
         });
         local_map.push(Some(local));
-        if let Some(argument) = parameter {
+        if let Some(Argument {
+            operand: Some(operand),
+            ..
+        }) = parameter
+        {
             binds.push(Statement {
                 kind: StatementKind::Assign {
                     destination: Place::Local(local),
-                    value: Rvalue::Use(
-                        argument
-                            .operand
-                            .clone()
-                            .unwrap_or(Operand::Constant(Constant::OmittedArg)),
-                    ),
+                    value: Rvalue::Use(operand.clone()),
                 },
                 span: call_span,
             });
@@ -1244,6 +1265,24 @@ fn splice<'db>(
         block.shielded = shielded;
         block.inline = Some(scope.clone());
         for statement in &mut block.statements {
+            // Whether each defaulted parameter was passed is known here: its
+            // test is a constant, and its value a plain copy.
+            if let StatementKind::Assign { value, .. } = &mut statement.kind {
+                match value {
+                    Rvalue::IsOmitted(Place::Local(parameter)) => {
+                        let omitted = parameter
+                            .0
+                            .checked_sub(1)
+                            .and_then(|index| binding.parameters.get(index))
+                            .is_none_or(|argument| argument.operand.is_none());
+                        *value = Rvalue::Use(Operand::Constant(Constant::Bool(omitted)));
+                    }
+                    Rvalue::Take(place) => {
+                        *value = Rvalue::Use(Operand::Copy(place.clone()));
+                    }
+                    _ => {}
+                }
+            }
             super::rewrite_locals_in_statement(statement, &local_map);
             if !callee.cells.is_empty() {
                 super::for_each_place_in_statement(statement, &mut |place| {
@@ -1301,6 +1340,7 @@ fn splice<'db>(
                 }
                 super::rewrite_block_ids_in_terminator(terminator, &block_map);
                 if let Terminator::Call { unwind: edge, .. }
+                | Terminator::CallValue { unwind: edge, .. }
                 | Terminator::VirtualCall { unwind: edge, .. }
                 | Terminator::Await { unwind: edge, .. }
                 | Terminator::AwaitAny { unwind: edge, .. } = terminator
@@ -1311,28 +1351,6 @@ fn splice<'db>(
             None => unreachable!("a lowered block is terminated"),
         }
         body.blocks.push(block);
-    }
-
-    for (parameter, argument) in binding.parameters.iter().enumerate() {
-        let omitted = match &argument.operand {
-            None | Some(Operand::Constant(Constant::OmittedArg)) => true,
-            Some(Operand::Constant(_)) => false,
-            // A value computed at run time is tested at run time.
-            Some(Operand::Copy(_) | Operand::Move(_)) => continue,
-        };
-        for (block, statement) in omission_tests(callee_body, Local(parameter + 1)) {
-            let StatementKind::Assign { value, .. } =
-                &mut body.blocks[base + block.0].statements[statement].kind
-            else {
-                unreachable!("an omission test is an assignment")
-            };
-            let Rvalue::BinaryOp { op, .. } = value else {
-                unreachable!("an omission test is a comparison")
-            };
-            *value = Rvalue::Use(Operand::Constant(Constant::Bool(
-                omitted == (*op == BinOp::Eq),
-            )));
-        }
     }
 
     let call_block = &mut body.blocks[site.0];
@@ -1525,6 +1543,7 @@ pub(super) fn terminator_defines(terminator: &Terminator<'_>, local: Local) -> b
     match terminator {
         Terminator::NarrowBind { destination, .. } => *destination == local,
         Terminator::Call { destination, .. }
+        | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
         | Terminator::Await { destination, .. }
         | Terminator::AwaitAny { destination, .. }
@@ -1541,80 +1560,6 @@ pub(super) fn terminator_defines(terminator: &Terminator<'_>, local: Local) -> b
         | Terminator::Throw { .. }
         | Terminator::Rethrow { .. } => false,
     }
-}
-
-/// The statements of `body` that compare `parameter` with the omission
-/// sentinel while it still holds the value it was called with: no path from
-/// the entry to the comparison writes it. A function's entry tests each
-/// defaulted parameter this way before filling in its default.
-fn omission_tests(body: &MirFunctionBody<'_>, parameter: Local) -> Vec<(BlockId, usize)> {
-    let is_test = |kind: &StatementKind<'_>| {
-        let StatementKind::Assign {
-            value:
-                Rvalue::BinaryOp {
-                    op: BinOp::Eq | BinOp::Ne,
-                    left,
-                    right,
-                },
-            ..
-        } = kind
-        else {
-            return false;
-        };
-        [(left, right), (right, left)].into_iter().any(|pair| {
-            matches!(
-                pair,
-                (
-                    Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)),
-                    Operand::Constant(Constant::OmittedArg),
-                ) if *local == parameter
-            )
-        })
-    };
-    let mut predecessors: Vec<Vec<BlockId>> = vec![Vec::new(); body.blocks.len()];
-    for block in &body.blocks {
-        for successor in block.terminator.iter().flat_map(Terminator::successors) {
-            predecessors[successor.0].push(block.id);
-        }
-    }
-    let writes = |block: &BasicBlock<'_>| {
-        block
-            .statements
-            .iter()
-            .any(|statement| defines(&statement.kind, parameter))
-            || block
-                .terminator
-                .as_ref()
-                .is_some_and(|terminator| terminator_defines(terminator, parameter))
-    };
-    let mut tests = Vec::new();
-    for block in &body.blocks {
-        for (index, statement) in block.statements.iter().enumerate() {
-            if !is_test(&statement.kind) {
-                continue;
-            }
-            // Every block some path runs before this one, itself included
-            // when it is in a loop.
-            let mut earlier: Vec<BlockId> = Vec::new();
-            let mut pending = predecessors[block.id.0].clone();
-            while let Some(next) = pending.pop() {
-                if !earlier.contains(&next) {
-                    earlier.push(next);
-                    pending.extend(&predecessors[next.0]);
-                }
-            }
-            let written = earlier
-                .iter()
-                .any(|earlier| writes(&body.blocks[earlier.0]))
-                || block.statements[..index]
-                    .iter()
-                    .any(|statement| defines(&statement.kind, parameter));
-            if !written {
-                tests.push((block.id, index));
-            }
-        }
-    }
-    tests
 }
 
 #[cfg(test)]
@@ -1661,14 +1606,13 @@ mod tests {
         }
     }
 
-    /// `_0 = call _2() -> next`.
+    /// `_0 = call_value _2() -> next`.
     fn call(next: usize) -> Terminator<'static> {
-        Terminator::Call {
+        Terminator::CallValue {
             has_trace: false,
-            argument_layout: Some(baml_type::CallLayout::default()),
+            layout: baml_type::CallLayout::default(),
             callee: Operand::copy_local(Local(2)),
             args: Vec::new(),
-            ntypeargs: 0,
             destination: Place::Local(Local(0)),
             target: BlockId(next),
             unwind: None,
@@ -1686,6 +1630,7 @@ mod tests {
                     span: None,
                     scope_span: None,
                     is_captured: index == 1,
+                    maybe_omitted: false,
                 })
                 .collect(),
         }

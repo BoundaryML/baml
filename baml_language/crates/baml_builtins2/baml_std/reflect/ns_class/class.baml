@@ -155,13 +155,24 @@ class PendingType {
 
     /// Pair this pending reference with schema metadata, mirroring `reflect.Type.meta`.
     /// Only `Builder.field` accepts the result.
-    //baml:mut_vm
     function meta(
         self,
         alias: string? = null,
         description: string? = null,
         docstring: string? = null,
         other: map<string, string>? = null,
+    ) -> root.WithMeta<PendingType> throws never {
+        self._meta(alias, description, docstring, other)
+    }
+
+    /// (internal) The native backing `meta`; every argument is materialized.
+    //baml:mut_vm
+    function _meta(
+        self,
+        alias: string?,
+        description: string?,
+        docstring: string?,
+        other: map<string, string>?,
     ) -> root.WithMeta<PendingType> throws never {
         $rust_function
     }

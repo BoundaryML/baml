@@ -26,12 +26,19 @@ pub enum Rule {
     /// A dispatched call or method value names its implementation by a
     /// dispatch operand of an open type.
     DispatchOperand,
-    /// `<omitted>` is only ever a call argument.
+    /// `<omitted>` is only ever a call argument, in a slot its layout names.
     OmittedOutsideCallArgument,
     /// Nothing compares against `<omitted>`.
     OmittedCompare,
     /// A function written in Rust has no defaulted parameter.
     RustFunctionDefault,
+    /// Only a defaulted parameter may hold "omitted", and only `is_omitted`
+    /// and `take` read it.
+    MaybeOmitted,
+    /// A call passes one value per slot of its layout: a direct call its
+    /// callee's, a call through a value or an interface the site's, and an
+    /// interface call's is the interface method's.
+    CallLayout,
     /// A call that cannot return writes a `never` local and continues
     /// nowhere.
     NeverCall,
@@ -64,11 +71,13 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order a report lists them.
-    pub const ALL: [Rule; 17] = [
+    pub const ALL: [Rule; 19] = [
         Rule::DispatchOperand,
         Rule::OmittedOutsideCallArgument,
         Rule::OmittedCompare,
         Rule::RustFunctionDefault,
+        Rule::MaybeOmitted,
+        Rule::CallLayout,
         Rule::NeverCall,
         Rule::NeverRead,
         Rule::RetypingCopy,
@@ -87,13 +96,13 @@ impl Rule {
     /// Whether the verifier asserts this rule. A rule is asserted once MIR
     /// obeys it everywhere: move it to the `true` arm.
     ///
-    /// Two rules cannot be asserted this way, because the optimizer's
-    /// verifier runs never reach them: `rust-function-default` only looks at
-    /// builtin function declarations, and the optimizer never hands one to
-    /// the verifier; `initializer-type` is skipped unless the global is
-    /// attached to the initializer, and the optimizer's debug-mode call never
-    /// attaches it. Asserting either also needs a verifier call that passes
-    /// what it looks at.
+    /// `rust-function-default` looks only at builtin function declarations,
+    /// which the optimizer never sees: lowering verifies each one where it
+    /// makes it, under debug assertions, and the checker rejects such a
+    /// default before that. `initializer-type` cannot be asserted this way:
+    /// it is skipped unless the global is attached to the initializer, and
+    /// the optimizer's debug-mode call never attaches it; asserting it also
+    /// needs a verifier call that passes the global.
     pub const fn is_asserted(self) -> bool {
         match self {
             Rule::DispatchOperand
@@ -103,11 +112,13 @@ impl Rule {
             | Rule::NeverRead
             | Rule::IntrinsicOmitted
             | Rule::InlinedIntrinsic
-            | Rule::IntrinsicSignature => true,
-            Rule::OmittedOutsideCallArgument
+            | Rule::IntrinsicSignature
+            | Rule::OmittedOutsideCallArgument
             | Rule::OmittedCompare
             | Rule::RustFunctionDefault
-            | Rule::RetypingCopy
+            | Rule::MaybeOmitted
+            | Rule::CallLayout => true,
+            Rule::RetypingCopy
             | Rule::UnknownTemporary
             | Rule::ShortCircuit
             | Rule::OperandKind
@@ -123,6 +134,8 @@ impl Rule {
             Rule::OmittedOutsideCallArgument => "omitted-outside-call",
             Rule::OmittedCompare => "omitted-compare",
             Rule::RustFunctionDefault => "rust-function-default",
+            Rule::MaybeOmitted => "maybe-omitted",
+            Rule::CallLayout => "call-layout",
             Rule::NeverCall => "never-call",
             Rule::NeverRead => "never-read",
             Rule::RetypingCopy => "retyping-copy",
@@ -147,10 +160,19 @@ impl Rule {
                  decision names a function for or splits over a union"
             }
             Rule::OmittedOutsideCallArgument => {
-                "an `<omitted>` operand that is not a call argument"
+                "an `<omitted>` operand that is not a call argument in a slot its layout names"
             }
             Rule::OmittedCompare => "a `==` or `!=` against `<omitted>`",
             Rule::RustFunctionDefault => "a function written in Rust with a defaulted parameter",
+            Rule::MaybeOmitted => {
+                "a `maybe omitted` local that is not a defaulted parameter, is captured, or is \
+                 used other than by `is_omitted` or `take`, or a defaulted parameter without it"
+            }
+            Rule::CallLayout => {
+                "a call whose value arguments are not one per slot of its layout, a direct call \
+                 to something that is not a plain function constant, or an interface call whose \
+                 layout is not its interface method's"
+            }
             Rule::NeverCall => {
                 "a call to a function returning `never` that writes a local of another type or \
                  continues to a block that is not `unreachable`"
@@ -417,6 +439,7 @@ impl<'a> Checker<'a> {
                     super::enclosing_function(&function.identity),
                 );
                 self.function_declaration(function);
+                self.omittable_parameters(function);
             }
             Subject::Initializer {
                 body,
@@ -456,6 +479,38 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A parameter is `maybe omitted` exactly when its slot in the
+    /// function's layout is a defaulted one.
+    fn omittable_parameters(&mut self, function: &MirFunction<'_>) {
+        let MirFunctionKind::Bytecode(body) = &function.kind else {
+            return;
+        };
+        if !self.wants(Rule::MaybeOmitted) {
+            return;
+        }
+        for (index, slot) in function.layout.0.iter().enumerate() {
+            let Some(local) = body.locals.get(index + 1) else {
+                continue;
+            };
+            if local.maybe_omitted != slot.is_some() {
+                self.report(
+                    Rule::MaybeOmitted,
+                    Site::Local(Local(index + 1)),
+                    format!(
+                        "parameter {} is {}`maybe omitted` and its slot is {}",
+                        index + 1,
+                        if local.maybe_omitted { "" } else { "not " },
+                        if slot.is_some() {
+                            "defaulted"
+                        } else {
+                            "required"
+                        },
+                    ),
+                );
+            }
+        }
+    }
+
     fn initializer_type(&mut self, body: &MirFunctionBody<'_>, binding: LetLoc<'_>) {
         if !self.wants(Rule::InitializerType) {
             return;
@@ -490,6 +545,21 @@ impl<'a> Checker<'a> {
     }
 
     fn body(&mut self, body: &MirFunctionBody<'_>, arity: usize) {
+        if self.wants(Rule::MaybeOmitted) {
+            for (index, local) in body.locals.iter().enumerate() {
+                if local.maybe_omitted && (index == 0 || index > arity || local.is_captured) {
+                    self.report(
+                        Rule::MaybeOmitted,
+                        Site::Local(Local(index)),
+                        if local.is_captured {
+                            "declared `maybe omitted` and captured".to_string()
+                        } else {
+                            "declared `maybe omitted` and not a parameter".to_string()
+                        },
+                    );
+                }
+            }
+        }
         if self.wants(Rule::UnknownTemporary) {
             for (index, local) in body.locals.iter().enumerate().skip(arity + 1) {
                 if local.name.is_none() && matches!(local.ty, RuntimeTy::Unknown) {
@@ -523,9 +593,20 @@ impl<'a> Checker<'a> {
         inlined: bool,
         statement: &StatementKind<'_>,
     ) {
+        // An `<omitted>` operand of an intrinsic or of a compare is the more
+        // specific rule's site: `intrinsic-omitted` or `omitted-compare`.
+        let specific = match statement {
+            StatementKind::Intrinsic { .. } => true,
+            StatementKind::Assign {
+                value: Rvalue::BinaryOp { op, .. },
+                ..
+            } => matches!(op, crate::BinOp::Eq | crate::BinOp::Ne),
+            _ => false,
+        };
         for_each_statement_operand(statement, &mut |operand| {
-            self.read(body, site, operand, false);
+            self.read(body, site, operand, specific);
         });
+        self.omittable_uses(body, site, statement);
         match statement {
             StatementKind::Assign { destination, value } => {
                 self.assign(body, site, inlined, destination, value);
@@ -553,6 +634,54 @@ impl<'a> Checker<'a> {
             | StatementKind::Drop(_)
             | StatementKind::FreshCell { .. }
             | StatementKind::Nop => {}
+        }
+    }
+
+    /// A `maybe omitted` local is read only whole, by `is_omitted` and
+    /// `take`, and nothing writes it. Operands are [`Self::read`]'s.
+    fn omittable_uses(
+        &mut self,
+        body: &MirFunctionBody<'_>,
+        site: Site,
+        statement: &StatementKind<'_>,
+    ) {
+        if !self.wants(Rule::MaybeOmitted) {
+            return;
+        }
+        let flagged = |place: &Place| {
+            place
+                .base_local()
+                .is_some_and(|local| body.local(local).maybe_omitted)
+        };
+        let mut uses = Vec::new();
+        match statement {
+            StatementKind::Assign { destination, value } => {
+                if flagged(destination) {
+                    uses.push(format!("{destination} is written"));
+                }
+                match value {
+                    Rvalue::IsOmitted(place) | Rvalue::Take(place) => match place {
+                        Place::Local(local) if body.local(*local).maybe_omitted => {}
+                        _ => uses.push(format!("is_omitted or take of {place}")),
+                    },
+                    Rvalue::Discriminant(place) | Rvalue::TypeTag(place) | Rvalue::Len(place)
+                        if flagged(place) =>
+                    {
+                        uses.push(format!("{place} is read"));
+                    }
+                    _ => {}
+                }
+            }
+            StatementKind::Drop(place) if flagged(place) => {
+                uses.push(format!("{place} is dropped"));
+            }
+            StatementKind::FreshCell { local, .. } if body.local(*local).maybe_omitted => {
+                uses.push(format!("{local} is celled"));
+            }
+            _ => {}
+        }
+        for detail in uses {
+            self.report(Rule::MaybeOmitted, site, detail);
         }
     }
 
@@ -725,7 +854,9 @@ impl<'a> Checker<'a> {
 
     fn terminator(&mut self, body: &MirFunctionBody<'_>, site: Site, terminator: &Terminator<'_>) {
         let call_args = match terminator {
-            Terminator::Call { args, .. } | Terminator::VirtualCall { args, .. } => args.as_slice(),
+            Terminator::Call { args, .. }
+            | Terminator::CallValue { args, .. }
+            | Terminator::VirtualCall { args, .. } => args.as_slice(),
             _ => &[],
         };
         for argument in call_args {
@@ -734,7 +865,14 @@ impl<'a> Checker<'a> {
         for_each_terminator_operand(terminator, &mut |operand| {
             self.read(body, site, operand, false);
         });
+        self.call_layout(body, site, terminator);
         match terminator {
+            Terminator::CallValue {
+                callee,
+                destination,
+                target,
+                ..
+            } => self.never_call(body, site, callee, destination, *target),
             Terminator::Call {
                 callee,
                 ntypeargs,
@@ -806,7 +944,140 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// An operand read at `site`; `call_argument` when it is a call's.
+    /// A call's value arguments against the slots of its layout: one value
+    /// per slot ([`Rule::CallLayout`]), `<omitted>` only in a defaulted slot
+    /// ([`Rule::OmittedOutsideCallArgument`]), and no result written into a
+    /// `maybe omitted` local ([`Rule::MaybeOmitted`]).
+    fn call_layout(&mut self, body: &MirFunctionBody<'_>, site: Site, terminator: &Terminator<'_>) {
+        let (args, ntypeargs, has_trace, destination) = match terminator {
+            Terminator::Call {
+                args,
+                ntypeargs,
+                has_trace,
+                destination,
+                ..
+            }
+            | Terminator::VirtualCall {
+                args,
+                ntypeargs,
+                has_trace,
+                destination,
+                ..
+            } => (args, *ntypeargs, *has_trace, destination),
+            Terminator::CallValue {
+                args,
+                has_trace,
+                destination,
+                ..
+            } => (args, 0, *has_trace, destination),
+            _ => return,
+        };
+        if self.wants(Rule::MaybeOmitted)
+            && destination
+                .base_local()
+                .is_some_and(|local| body.local(local).maybe_omitted)
+        {
+            self.report(
+                Rule::MaybeOmitted,
+                site,
+                format!("{destination} is written by a call"),
+            );
+        }
+        // The slots this call's value arguments are in, and how many operands
+        // after them are not value arguments (an I/O function's trailing type
+        // arguments).
+        let (layout, trailing) = match terminator {
+            Terminator::Call { callee, .. } => match callee {
+                // A function with its type arguments baked in is called as a
+                // value, or directly with them as operands.
+                Operand::Constant(Constant::Function(function)) => (
+                    crate::function_layout(self.db, *function),
+                    match function {
+                        baml_compiler2_hir::loc::DeclRef::Source(function) => {
+                            crate::lower::io_type_slots(self.db, *function)
+                        }
+                        baml_compiler2_hir::loc::DeclRef::External(_) => 0,
+                    },
+                ),
+                other => {
+                    if self.wants(Rule::CallLayout) {
+                        self.report(
+                            Rule::CallLayout,
+                            site,
+                            format!("a direct call of {}", operand_text(other)),
+                        );
+                    }
+                    return;
+                }
+            },
+            Terminator::CallValue { layout, .. } => (layout.clone(), 0),
+            Terminator::VirtualCall {
+                layout,
+                iface,
+                method,
+                ..
+            } => {
+                if self.wants(Rule::CallLayout) {
+                    match crate::signature::interface_method(self.db, iface, method) {
+                        Some(function) if crate::function_layout(self.db, function) != *layout => {
+                            self.report(
+                                Rule::CallLayout,
+                                site,
+                                format!(
+                                    "virtual_call {method} is laid out as {layout:?}, the \
+                                     interface method as {:?}",
+                                    crate::function_layout(self.db, function)
+                                ),
+                            );
+                        }
+                        Some(_) => {}
+                        None => self.cannot_judge(
+                            Rule::CallLayout,
+                            site,
+                            format!("virtual_call {method}: no interface method found"),
+                        ),
+                    }
+                }
+                (layout.clone(), 0)
+            }
+            _ => return,
+        };
+        let values = args
+            .len()
+            .saturating_sub(ntypeargs + usize::from(has_trace));
+        if self.wants(Rule::CallLayout) && values != layout.len() + trailing {
+            self.report(
+                Rule::CallLayout,
+                site,
+                format!(
+                    "{values} value arguments for {} slots{}",
+                    layout.len(),
+                    if trailing > 0 {
+                        format!(" and {trailing} trailing type arguments")
+                    } else {
+                        String::new()
+                    }
+                ),
+            );
+        }
+        if self.wants(Rule::OmittedOutsideCallArgument) {
+            for (index, argument) in args.iter().enumerate() {
+                let slot = index
+                    .checked_sub(ntypeargs)
+                    .and_then(|value| layout.0.get(value));
+                if is_omitted(argument) && !matches!(slot, Some(Some(_))) {
+                    self.report(
+                        Rule::OmittedOutsideCallArgument,
+                        site,
+                        format!("`<omitted>` operand {index} of a call is in no defaulted slot"),
+                    );
+                }
+            }
+        }
+    }
+
+    /// An operand read at `site`; `call_argument` when it is a call's, or an
+    /// operand a more specific rule judges `<omitted>` in.
     fn read(
         &mut self,
         body: &MirFunctionBody<'_>,
@@ -825,6 +1096,16 @@ impl<'a> Checker<'a> {
                 }
             }
             Operand::Copy(place) | Operand::Move(place) => {
+                if let Some(local) = place.base_local()
+                    && body.local(local).maybe_omitted
+                    && self.wants(Rule::MaybeOmitted)
+                {
+                    self.report(
+                        Rule::MaybeOmitted,
+                        site,
+                        format!("{place} is read other than by `is_omitted` or `take`"),
+                    );
+                }
                 if let Some(local) = place.base_local()
                     && matches!(body.local(local).ty, RuntimeTy::Never)
                     && self.wants(Rule::NeverRead)
@@ -1017,29 +1298,7 @@ impl<'a> Checker<'a> {
     /// Whether the method `method` of the interface `iface` is declared to
     /// return `never`.
     fn method_returns_never(&self, iface: &crate::TyTemplateInterface, method: &str) -> bool {
-        use baml_compiler2_hir::loc::DeclRef;
-        let Some(interface) = baml_compiler2_hir_ty::layout::interface_ref_of(self.db, &iface.name)
-        else {
-            return false;
-        };
-        let function = match interface {
-            DeclRef::Source(interface) => {
-                use baml_compiler2_hir::item_data::{function_data, interface_data};
-                interface_data(self.db, interface)
-                    .methods
-                    .iter()
-                    .copied()
-                    .find(|&function| function_data(self.db, function).name.as_str() == method)
-                    .map(DeclRef::Source)
-            }
-            DeclRef::External(_) => baml_compiler2_hir_ty::extern_loc::extern_interface_method(
-                self.db,
-                &iface.name,
-                &baml_base::Name::new(method),
-            )
-            .map(DeclRef::External),
-        };
-        function.is_some_and(|function| {
+        crate::signature::interface_method(self.db, iface, method).is_some_and(|function| {
             self.is_never(
                 &baml_compiler2_hir_ty::callable::callable_signature(self.db, function).return_type,
             )
@@ -1133,7 +1392,7 @@ fn operand_text(operand: &Operand<'_>) -> String {
             Constant::String(value) => format!("const {value:?}"),
             Constant::Bool(value) => format!("const {value}"),
             Constant::Null => "const null".to_string(),
-            Constant::OmittedArg => "const <omitted>".to_string(),
+            Constant::OmittedArg => "<omitted>".to_string(),
             Constant::Function(_) | Constant::GenericFunction { .. } => "a function".to_string(),
             Constant::GlobalItem(_) => "a global".to_string(),
             Constant::EnumVariant { .. } => "an enum variant".to_string(),
@@ -1190,6 +1449,8 @@ fn for_each_statement_operand<'o, 'db>(
             | Rvalue::Discriminant(_)
             | Rvalue::TypeTag(_)
             | Rvalue::Len(_)
+            | Rvalue::IsOmitted(_)
+            | Rvalue::Take(_)
             | Rvalue::MakeGenericFunction { .. }
             | Rvalue::LoadType(_)
             | Rvalue::CurrentPackage => {}
@@ -1211,7 +1472,7 @@ fn for_each_terminator_operand<'o, 'db>(
     f: &mut impl FnMut(&'o Operand<'db>),
 ) {
     match terminator {
-        Terminator::Call { callee, .. } => f(callee),
+        Terminator::Call { callee, .. } | Terminator::CallValue { callee, .. } => f(callee),
         Terminator::Branch {
             condition: operand, ..
         }
@@ -1273,6 +1534,7 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
         }
     }
 
@@ -1313,12 +1575,11 @@ mod tests {
                     },
                     span: None,
                 }],
-                Terminator::Call {
+                Terminator::CallValue {
                     has_trace: false,
-                    argument_layout: None,
+                    layout: baml_type::CallLayout::default(),
                     callee: Operand::copy_local(Local(1)),
                     args: Vec::new(),
-                    ntypeargs: 0,
                     destination: Place::Local(Local(destination)),
                     target: BlockId(1),
                     unwind: None,
@@ -1410,6 +1671,138 @@ mod tests {
         };
         assert_eq!(judge(&body, Rule::NeverRead), (1, true));
     }
+
+    /// `_1 = make_closure lambda[0]()` and `_0 = call_value copy _1(args)` in
+    /// slots `layout`, then `return`.
+    fn calls_value(
+        layout: baml_type::CallLayout,
+        args: Vec<Operand<'static>>,
+    ) -> MirFunctionBody<'static> {
+        MirFunctionBody {
+            blocks: vec![
+                block(
+                    0,
+                    vec![Statement {
+                        kind: StatementKind::Assign {
+                            destination: Place::Local(Local(1)),
+                            value: Rvalue::MakeClosure {
+                                lambda_idx: 0,
+                                captures: Vec::new(),
+                                type_arg_templates: Vec::new(),
+                            },
+                        },
+                        span: None,
+                    }],
+                    Terminator::CallValue {
+                        has_trace: false,
+                        layout,
+                        callee: Operand::copy_local(Local(1)),
+                        args,
+                        destination: Place::Local(Local(0)),
+                        target: BlockId(1),
+                        unwind: None,
+                    },
+                ),
+                block(1, Vec::new(), Terminator::Return),
+            ],
+            entry: BlockId(0),
+            locals: vec![
+                local(RuntimeTy::Int),
+                local(RuntimeTy::Function {
+                    params: Box::new([]),
+                    ret: Box::new(RuntimeTy::Int),
+                    throws: Box::new(RuntimeTy::Never),
+                }),
+            ],
+        }
+    }
+
+    fn named(name: &str) -> baml_type::CallLayout {
+        baml_type::CallLayout(vec![Some(baml_type::Name::new(name))])
+    }
+
+    const OMITTED: Operand<'static> = Operand::Constant(Constant::OmittedArg);
+
+    #[test]
+    fn an_omitted_argument_outside_a_defaulted_slot_is_rejected() {
+        let required = calls_value(baml_type::CallLayout::positional(1), vec![OMITTED]);
+        assert_eq!(
+            judge(&required, Rule::OmittedOutsideCallArgument),
+            (1, true)
+        );
+        let defaulted = calls_value(named("b"), vec![OMITTED]);
+        assert_eq!(
+            judge(&defaulted, Rule::OmittedOutsideCallArgument),
+            (0, false)
+        );
+        let mut stored = calls_value(named("b"), vec![OMITTED]);
+        stored.blocks[1].statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::Use(OMITTED),
+            },
+            span: None,
+        });
+        assert_eq!(judge(&stored, Rule::OmittedOutsideCallArgument), (1, true));
+    }
+
+    #[test]
+    fn a_compare_against_omitted_is_rejected() {
+        let mut body = calls_value(named("b"), vec![OMITTED]);
+        body.locals.push(local(RuntimeTy::Bool));
+        body.blocks[1].statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(2)),
+                value: Rvalue::BinaryOp {
+                    op: crate::BinOp::Eq,
+                    left: Operand::copy_local(Local(0)),
+                    right: OMITTED,
+                },
+            },
+            span: None,
+        });
+        assert_eq!(judge(&body, Rule::OmittedCompare), (1, true));
+    }
+
+    #[test]
+    fn a_call_off_its_layout_is_rejected() {
+        let int = Operand::Constant(Constant::Int(1));
+        let short = calls_value(named("b"), Vec::new());
+        assert_eq!(judge(&short, Rule::CallLayout), (1, true));
+        let long = calls_value(named("b"), vec![int.clone(), int.clone()]);
+        assert_eq!(judge(&long, Rule::CallLayout), (1, true));
+        let right = calls_value(named("b"), vec![int]);
+        assert_eq!(judge(&right, Rule::CallLayout), (0, false));
+    }
+
+    #[test]
+    fn a_maybe_omitted_local_that_is_no_parameter_is_rejected() {
+        // An initializer has no parameters: a flagged local in it breaks the
+        // rule, and so does each write and each read of it as a value.
+        let mut body = calls_value(named("b"), vec![OMITTED]);
+        body.locals.push(LocalDecl {
+            maybe_omitted: true,
+            ..local(RuntimeTy::Int)
+        });
+        assert_eq!(judge(&body, Rule::MaybeOmitted), (1, true));
+        body.blocks[1].statements.extend([
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(2)),
+                    value: Rvalue::Use(Operand::Constant(Constant::Int(1))),
+                },
+                span: None,
+            },
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(0)),
+                    value: Rvalue::Use(Operand::copy_local(Local(2))),
+                },
+                span: None,
+            },
+        ]);
+        assert_eq!(judge(&body, Rule::MaybeOmitted), (3, true));
+    }
 }
 
 #[cfg(test)]
@@ -1438,6 +1831,7 @@ mod intrinsic_tests {
                 span: None,
                 scope_span: None,
                 is_captured: false,
+                maybe_omitted: false,
             }],
         }
     }

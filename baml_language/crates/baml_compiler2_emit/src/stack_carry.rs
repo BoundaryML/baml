@@ -226,6 +226,11 @@ fn is_stack_carry_use_safe(
                             target,
                             ..
                         }
+                        | Terminator::CallValue {
+                            destination,
+                            target,
+                            ..
+                        }
                         | Terminator::VirtualCall {
                             destination,
                             target,
@@ -373,6 +378,7 @@ fn is_stack_carry_use_safe(
         let next_block = match term {
             Terminator::Goto { target } => *target,
             Terminator::Call { target, .. }
+            | Terminator::CallValue { target, .. }
             | Terminator::VirtualCall { target, .. }
             | Terminator::Await { target, .. }
             | Terminator::AwaitAny { target, .. }
@@ -641,17 +647,27 @@ fn simulate_terminator_stack<'db>(
 
             destination,
             ..
+        }
+        | Terminator::CallValue {
+            has_trace,
+            callee,
+            args,
+            destination,
+            ..
         } => {
             if *has_trace {
                 return false;
             }
-            if args.iter().any(|arg| is_operand_local(arg, carried_local)) {
-                let direct = pull_semantics::resolve_constant_function_item(
-                    callee,
-                    classifications,
-                    def_use,
+            // A call whose callee is a function constant pushes only its
+            // arguments; any other pushes the callee after them.
+            let direct = matches!(
+                (term, callee),
+                (
+                    Terminator::Call { .. },
+                    Operand::Constant(Constant::Function(_))
                 )
-                .is_some();
+            );
+            if args.iter().any(|arg| is_operand_local(arg, carried_local)) {
                 let values = args.iter().collect::<Vec<_>>();
                 let mut trailing = Vec::new();
                 if !direct {
@@ -671,10 +687,7 @@ fn simulate_terminator_stack<'db>(
                     def_use,
                 ) && simulate_store_place_stack(destination, sim, classifications);
             }
-            let direct_call =
-                pull_semantics::resolve_constant_function_item(callee, classifications, def_use)
-                    .is_some();
-            if direct_call {
+            if direct {
                 let mut sink = StackCarryPullSink {
                     sim,
                     carried_local,
@@ -1743,6 +1756,7 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
         }
     }
 
@@ -1792,7 +1806,6 @@ mod tests {
         });
         body.blocks[0].terminator = Some(Terminator::Call {
             has_trace: false,
-            argument_layout: None,
             callee: Operand::Constant(Constant::Null),
             args: vec![],
             ntypeargs: 0,

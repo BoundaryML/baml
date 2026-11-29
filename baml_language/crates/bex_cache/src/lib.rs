@@ -257,7 +257,14 @@ use sha2::{Digest, Sha256};
 /// Version 36: the `ArrayIterNext` and `ArrayIterNextLocal` instructions are
 /// gone: `for` over an array runs the iterator protocol. Every opcode declared
 /// after them shifted down by two.
-pub const FORMAT_VERSION: u32 = 36;
+///
+/// Version 37: no function written in Rust has a defaulted parameter: the
+/// standard library's defaults moved into BAML wrappers (`Subprocess.wait`
+/// calls `_wait`, `trace.start_span` calls `_start_span`, ...), and the
+/// natives no longer read the omission sentinel. A direct call records no
+/// argument layout, and a defaulted parameter is read through a local of its
+/// own.
+pub const FORMAT_VERSION: u32 = 37;
 
 const MAGIC: [u8; 4] = *b"BEXC";
 

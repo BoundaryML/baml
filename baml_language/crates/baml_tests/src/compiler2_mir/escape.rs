@@ -665,7 +665,6 @@ fn escape_coverage() {
                     .filter_map(|block| match &block.terminator {
                         Some(Terminator::Call {
                             has_trace: false,
-                            argument_layout,
                             callee:
                                 Operand::Constant(
                                     Constant::Function(DeclRef::Source(callee))
@@ -677,10 +676,7 @@ fn escape_coverage() {
                             args,
                             ntypeargs,
                             ..
-                        }) if argument_layout
-                            .as_ref()
-                            .is_none_or(|layout| layout.0.iter().all(Option::is_none)) =>
-                        {
+                        }) => {
                             let values = args.get(*ntypeargs..).unwrap_or_default();
                             Some((
                                 *callee,

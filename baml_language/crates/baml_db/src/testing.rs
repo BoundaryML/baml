@@ -443,7 +443,8 @@ impl TestDbExt for ProjectDatabase {
 mod contract_rules {
     use baml_compiler2_hir::contributions::Definition;
     use baml_compiler2_mir::{
-        MirFunction, MirFunctionKind, Operand, Place, Rule, RuntimeTy, Subject, Terminator,
+        MirFunction, MirFunctionKind, Operand, Place, Rule, RuntimeTy, Rvalue, StatementKind,
+        Subject, Terminator,
     };
 
     use super::*;
@@ -681,5 +682,72 @@ mod contract_rules {
             body.locals[result.0].ty = RuntimeTy::Unknown;
             assert!(rejects(db, &mir, Rule::NextUnknown));
         });
+    }
+
+    #[test]
+    fn a_defaulted_parameter_read_as_a_value_is_rejected() {
+        let source = "function f(a: int, b: int = a * 2) -> int { a + b }
+";
+        with_lowered(source, "f", |db, mut mir| {
+            assert!(!rejects(db, &mir, Rule::MaybeOmitted));
+            // The prologue's `take(_2)` read as a plain copy, so the body
+            // could see "omitted" as an int.
+            let MirFunctionKind::Bytecode(body) = &mut mir.kind else {
+                panic!("`f` has a body")
+            };
+            let take = body
+                .blocks
+                .iter_mut()
+                .flat_map(|block| &mut block.statements)
+                .find_map(|statement| match &mut statement.kind {
+                    StatementKind::Assign { value, .. } if matches!(value, Rvalue::Take(_)) => {
+                        Some(value)
+                    }
+                    _ => None,
+                })
+                .expect("the prologue takes `b`");
+            let Rvalue::Take(place) = take.clone() else {
+                unreachable!("found a take")
+            };
+            *take = Rvalue::Use(Operand::Copy(place));
+            assert!(rejects(db, &mir, Rule::MaybeOmitted));
+        });
+    }
+
+    #[test]
+    fn a_rust_function_with_a_default_is_rejected() {
+        // A Rust-written declaration is never optimized, so its MIR is
+        // verified where lowering makes it. Here `f`'s declaration, with its
+        // default, stands as one.
+        let source = "function f(a: int, b: int = 1) -> int { a + b }
+";
+        with_lowered(source, "f", |db, mut mir| {
+            assert!(!rejects(db, &mir, Rule::RustFunctionDefault));
+            mir.kind = MirFunctionKind::Builtin(baml_compiler2_ast::BuiltinKind::Vm);
+            assert!(rejects(db, &mir, Rule::RustFunctionDefault));
+        });
+    }
+
+    #[test]
+    fn a_rust_function_with_a_default_is_a_checker_error() {
+        // Only a builtin package may write `$rust_function`: one is added
+        // under `<builtin>/`, without touching the standard library.
+        let (mut db, _) = workspace_db();
+        db.dependency("natives");
+        let file = db.file(
+            "<builtin>/natives/lib.baml",
+            "function f(a: int, b: int = 1) -> int {\n  $rust_function\n}\n\
+             function g(a: int, b: int) -> int {\n  $rust_function\n}\n",
+        );
+        let codes: Vec<String> = db
+            .check_file(file)
+            .iter()
+            .map(|diagnostic| diagnostic.code().to_string())
+            .collect();
+        assert_eq!(
+            codes.iter().filter(|code| code.as_str() == "E0187").count(),
+            1,
+            "{codes:?}"
+        );
     }
 }

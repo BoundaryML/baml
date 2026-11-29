@@ -170,17 +170,11 @@ pub fn analyze<'db>(
         .map(|block| match &block.terminator {
             Some(Terminator::Call {
                 has_trace: false,
-                argument_layout,
                 callee,
                 args,
                 ntypeargs,
                 ..
-            }) if argument_layout
-                .as_ref()
-                .is_none_or(|layout| layout.0.iter().all(Option::is_none)) =>
-            {
-                Some((callee, args.get(*ntypeargs..).unwrap_or_default()))
-            }
+            }) => Some((callee, args.get(*ntypeargs..).unwrap_or_default())),
             _ => None,
         })
         .collect();
@@ -711,6 +705,12 @@ fn terminator_places<'a, 'db>(
             args,
             destination,
             ..
+        }
+        | Terminator::CallValue {
+            callee,
+            args,
+            destination,
+            ..
         } => (
             std::iter::once(callee).chain(args).collect(),
             vec![destination],
@@ -777,15 +777,17 @@ fn describe<'db>(
         None => "a function value".into(),
     };
     match block.terminator.as_ref() {
-        Some(Terminator::Call { callee, .. }) => match static_callee(callee) {
-            Some(func) if crate::is_io_function(db, func) => format!("sys-op {}", name(callee)),
-            Some(DeclRef::Source(loc))
-                if can_summarize(db, root, loc) && escape_summary(db, loc, opt).is_some() =>
-            {
-                format!("leaked by {}", name(callee))
+        Some(Terminator::Call { callee, .. } | Terminator::CallValue { callee, .. }) => {
+            match static_callee(callee) {
+                Some(func) if crate::is_io_function(db, func) => format!("sys-op {}", name(callee)),
+                Some(DeclRef::Source(loc))
+                    if can_summarize(db, root, loc) && escape_summary(db, loc, opt).is_some() =>
+                {
+                    format!("leaked by {}", name(callee))
+                }
+                _ => format!("opaque call {}", name(callee)),
             }
-            _ => format!("opaque call {}", name(callee)),
-        },
+        }
         Some(Terminator::VirtualCall { method, .. }) => format!("virtual call .{method}"),
         Some(Terminator::Spawn { .. }) => "spawn".into(),
         Some(Terminator::Await { .. } | Terminator::AwaitAny { .. }) => "await".into(),
@@ -997,7 +999,6 @@ impl<'a, 'db> Walker<'a, 'db> {
             }
             Terminator::Call {
                 has_trace,
-                argument_layout,
                 callee,
                 args,
                 ntypeargs,
@@ -1005,10 +1006,7 @@ impl<'a, 'db> Walker<'a, 'db> {
                 ..
             } => {
                 // Value arguments in parameter order, or the call is opaque.
-                let positional = !has_trace
-                    && argument_layout
-                        .as_ref()
-                        .is_none_or(|layout| layout.0.iter().all(Option::is_none));
+                let positional = !has_trace;
                 let values = args.get(*ntypeargs..).unwrap_or_default();
                 if positional && self.compares_against_immutable(callee, values) {
                     // Reads both operands; the result is a bool.
@@ -1039,6 +1037,12 @@ impl<'a, 'db> Walker<'a, 'db> {
                     graph.unknown(args, destination, Some(callee));
                 }
             }
+            Terminator::CallValue {
+                callee,
+                args,
+                destination,
+                ..
+            } => graph.unknown(args, destination, Some(callee)),
             Terminator::VirtualCall {
                 args, destination, ..
             } => graph.unknown(args, destination, None),
@@ -1762,6 +1766,8 @@ impl<'a, 'db> Graph<'a, 'db> {
     fn rvalue(&mut self, rvalue: &Rvalue<'_>) -> Option<usize> {
         match rvalue {
             Rvalue::Use(operand) => self.operand(operand),
+            // The value the caller passed, when it passed one.
+            Rvalue::Take(place) => self.operand(&Operand::Copy(place.clone())),
             Rvalue::Array(_, elements) => {
                 let array = self.fresh();
                 let contents = Some(self.contents_of(Some(array)));
@@ -1831,6 +1837,7 @@ impl<'a, 'db> Graph<'a, 'db> {
             | Rvalue::Len(_)
             | Rvalue::IsType { .. }
             | Rvalue::IsTypeTag { .. }
+            | Rvalue::IsOmitted(_)
             | Rvalue::ConcatStrings(_)
             | Rvalue::SatisfiesBound { .. } => None,
         }

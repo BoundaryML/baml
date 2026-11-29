@@ -27,4 +27,6 @@ pub(crate) use decide::{
     Decision, decide, decide_dispatch, decide_type_keyed, frame_params, operand_ty, place_ty,
     structural_default,
 };
-pub(crate) use rewrite::{Frame, direct_call, resolve_block, resolve_dispatches};
+pub(crate) use rewrite::{
+    Frame, arguments_for_callee, direct_call, resolve_block, resolve_dispatches,
+};

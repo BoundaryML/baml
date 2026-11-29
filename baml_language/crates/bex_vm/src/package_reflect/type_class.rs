@@ -63,7 +63,7 @@ impl BamlClassType for PackageReflectImpl {
         )))
     }
 
-    fn meta(
+    fn _meta(
         vm: &mut BexVm,
         self_value: &Value,
         alias: Option<&bex_str::BexStr>,

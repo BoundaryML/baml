@@ -53,11 +53,21 @@ class Options {
     _handle: $rust_type,
 
     /// Compose a shallow patch without reading ambient context.
-    //baml:mut_vm
+    //baml:trace_passthrough
     function context(
         self,
         metadata: map<string, string | int | float | bool | null> = {},
         distinct_id: string? = null,
+    ) -> Options throws never {
+        self._context(metadata, distinct_id)
+    }
+
+    /// (internal) The native backing `context`; every argument is materialized.
+    //baml:mut_vm
+    function _context(
+        self,
+        metadata: map<string, string | int | float | bool | null>,
+        distinct_id: string?,
     ) -> Options throws never {
         $rust_function
     }
@@ -183,10 +193,19 @@ function current_span_id() -> SpanId? throws never {
 ///     log.info("Processing payment")
 /// })($trace = trace.context(metadata = { "phase": "payment" }))
 /// ```
-//baml:mut_vm
+//baml:trace_passthrough
 function context(
     metadata: map<string, string | int | float | bool | null> = {},
     distinct_id: string? = null,
+) -> Options throws never {
+    _context(metadata, distinct_id)
+}
+
+/// (internal) The native backing `context`; every argument is materialized.
+//baml:mut_vm
+function _context(
+    metadata: map<string, string | int | float | bool | null>,
+    distinct_id: string?,
 ) -> Options throws never {
     $rust_function
 }
@@ -271,13 +290,27 @@ class Span {
 
 /// Start an operation associated with a name or an existing function value.
 /// Creating it does not invoke the function or change the caller's active span.
-//baml:mut_vm
+//baml:trace_passthrough
 function start_span(
     target: string | reflect.AnyFunction,
     inputs: map<string, unknown>? = null,
     parent: Span? = null,
     metadata: map<string, string | int | float | bool | null> = {},
     distinct_id: string? = null,
+) -> Span throws SpanError {
+    _start_span(target, inputs, parent, metadata, distinct_id)
+}
+
+/// (internal) The native backing `start_span`; every argument is
+/// materialized. The pass-through wrapper adds no span of its own, so the
+/// operation nests under the caller's active span, in the caller's context.
+//baml:mut_vm
+function _start_span(
+    target: string | reflect.AnyFunction,
+    inputs: map<string, unknown>?,
+    parent: Span?,
+    metadata: map<string, string | int | float | bool | null>,
+    distinct_id: string?,
 ) -> Span throws SpanError {
     $rust_function
 }

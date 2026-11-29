@@ -2520,7 +2520,7 @@ impl io::IoNamespaceIo for DefaultIoOps {
 }
 
 impl io::IoClassSysSubprocess for DefaultIoOps {
-    fn wait(
+    fn _wait(
         &self,
         _h: &Arc<BexHeap>,
         _c: CallId,
@@ -3538,10 +3538,10 @@ impl IoSysOpsBuilder {
         mut self,
         instance: Arc<dyn io::IoNamespaceSys + Send + Sync + 'static>,
     ) -> Self {
-        self.inner.baml_sys_subprocess_wait = {
+        self.inner.baml_sys_subprocess__wait = {
             let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_sys_subprocess_wait(heap, permit, args, ctx, call_id)
+                t.__glue_baml_sys_subprocess__wait(heap, permit, args, ctx, call_id)
             })
         };
         self.inner.baml_sys_subprocess_kill = {

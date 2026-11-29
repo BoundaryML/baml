@@ -14,11 +14,20 @@ class Implementation {
     ///
     /// - `reflect.errors.CompilationError` if the interface declares no such
     ///   field, or the link is not well typed.
-    //baml:mut_vm
     function field(
         self,
         interface_field: string,
         class_field: string? = null,
+    ) -> Implementation throws root.errors.CompilationError {
+        self._field(interface_field, class_field)
+    }
+
+    /// (internal) The native backing `field`; every argument is materialized.
+    //baml:mut_vm
+    function _field(
+        self,
+        interface_field: string,
+        class_field: string?,
     ) -> Implementation throws root.errors.CompilationError {
         $rust_function
     }

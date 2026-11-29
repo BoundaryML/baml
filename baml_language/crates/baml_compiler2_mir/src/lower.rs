@@ -4220,22 +4220,29 @@ impl<'db> LoweringContext<'db> {
         let target = self.builder.create_block();
         match dest {
             Place::Local(_) => {
-                self.builder
-                    .call_with_type_args(callee_op, arg_operands, 0, dest.clone(), target);
-                self.builder.set_call_layout(argument_layout);
+                self.emit_call(
+                    callee_op,
+                    arg_operands,
+                    0,
+                    argument_layout,
+                    self.call_trace_arg(expr_id).is_some(),
+                    dest.clone(),
+                    target,
+                )?;
                 self.builder.set_current_block(target);
             }
             _ => {
                 let call_ty = self.expr_ty(expr_id)?;
                 let tmp = self.builder.temp(call_ty);
-                self.builder.call_with_type_args(
+                self.emit_call(
                     callee_op,
                     arg_operands,
                     0,
+                    argument_layout,
+                    self.call_trace_arg(expr_id).is_some(),
                     Place::local(tmp),
                     target,
-                );
-                self.builder.set_call_layout(argument_layout);
+                )?;
                 self.builder.set_current_block(target);
                 self.builder
                     .assign(dest.clone(), Rvalue::Use(Operand::Copy(Place::local(tmp))));
@@ -4824,6 +4831,9 @@ impl<'db> LoweringContext<'db> {
             _ => None,
         };
 
+        let parameter_defaults =
+            baml_compiler2_hir::signature::function_parameter_defaults(self.db, func_loc);
+
         // Parameter locals _1..=_n
         // For `self` with no annotation, use the active rule receiver pattern
         // for out-of-body implementations, otherwise the enclosing class type.
@@ -4876,7 +4886,15 @@ impl<'db> LoweringContext<'db> {
             } else {
                 self.lower_signature_runtime_ty(&param.ty, pkg_items, &pkg_info.namespace_path)
             };
-            self.declare_parameter(param_idx, &param.name, param_ty);
+            if parameter_defaults.param_default(param_idx).is_some() {
+                // The caller may pass nothing here: the prologue binds the
+                // parameter's name to a local of its own.
+                let local = self.builder.declare_maybe_omitted(param_ty);
+                self.binding_locals
+                    .insert(BindingId::parameter(self.current_scope, param_idx), local);
+            } else {
+                self.declare_parameter(param_idx, &param.name, param_ty);
+            }
             if param.name.as_str() == "self" {
                 self.self_binding = Some(BindingId::parameter(self.current_scope, param_idx));
             }
@@ -4888,8 +4906,6 @@ impl<'db> LoweringContext<'db> {
         self.exit_block = exit;
         self.builder.set_current_block(entry);
 
-        let parameter_defaults =
-            baml_compiler2_hir::signature::function_parameter_defaults(self.db, func_loc);
         self.lower_default_parameter_prologue(func_data, &parameter_defaults)?;
         self.lower_trace_hook_prologue(func_loc);
 
@@ -4918,7 +4934,7 @@ impl<'db> LoweringContext<'db> {
         // Take the builder out of self to call `build()` which consumes it
         let dummy = MirBuilder::new(self.builder.owner().clone(), 0);
         let builder = std::mem::replace(&mut self.builder, dummy);
-        let mut mir = builder.build();
+        let mut mir = builder.build(crate::function_layout(self.db, DeclRef::Source(func_loc)));
         optimize::optimize_function(self.db, &mut mir, self.opt);
 
         // Drain any lambda functions lowered during this function's body into the
@@ -4997,6 +5013,7 @@ impl<'db> LoweringContext<'db> {
             Operand::Constant(Constant::Function(plan.function)),
             args,
             plan.type_args.len(),
+            false,
             Place::local(result),
             finish,
         );
@@ -5060,6 +5077,9 @@ impl<'db> LoweringContext<'db> {
         }
     }
 
+    /// For each defaulted parameter, in order: the local the body reads the
+    /// parameter's name as, holding what the caller passed or else the
+    /// default, evaluated here. A default may read the parameters before it.
     fn lower_default_parameter_prologue(
         &mut self,
         func_data: &baml_compiler2_hir::item_data::FunctionData,
@@ -5070,41 +5090,53 @@ impl<'db> LoweringContext<'db> {
                 continue;
             };
 
-            let Some(&param_local) = self
-                .binding_locals
-                .get(&BindingId::parameter(self.current_scope, index))
-            else {
+            let binding = BindingId::parameter(self.current_scope, index);
+            let Some(&param_local) = self.binding_locals.get(&binding) else {
                 unreachable!("every parameter is declared before the prologue")
             };
+            let param = &func_data.params[index];
+            let ty = self.builder.local_ty(param_local);
+            // A closure capturing the parameter captures this local, which is
+            // celled here, before either arm writes it.
+            let value = if self.binding_is_captured(binding) {
+                self.builder
+                    .declare_captured_local(Some(param.name.clone()), ty, None)
+            } else {
+                self.builder
+                    .declare_local(Some(param.name.clone()), ty, None)
+            };
+            self.binding_locals.insert(binding, value);
 
             let test_local = self.builder.temp(RuntimeTy::Bool);
             self.builder.assign(
                 Place::local(test_local),
-                Rvalue::BinaryOp {
-                    op: BinOp::Eq,
-                    left: Operand::Copy(self.value_place(param_local)),
-                    right: Operand::Constant(Constant::OmittedArg),
-                },
+                Rvalue::IsOmitted(Place::local(param_local)),
             );
 
             let default_block = self.builder.create_block();
+            let passed_block = self.builder.create_block();
             let next_block = self.builder.create_block();
             self.builder.branch(
                 Operand::Copy(Place::local(test_local)),
                 default_block,
-                next_block,
+                passed_block,
             );
 
             self.builder.set_current_block(default_block);
-            let param_value = self.value_place(param_local);
+            let value_place = self.value_place(value);
             self.lower_default_expr(
                 default_ref.expr.expr(),
                 &parameter_defaults.defaults,
-                param_value,
+                value_place.clone(),
             )?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(next_block);
             }
+
+            self.builder.set_current_block(passed_block);
+            self.builder
+                .assign(value_place, Rvalue::Take(Place::local(param_local)));
+            self.builder.goto(next_block);
 
             self.builder.set_current_block(next_block);
         }
@@ -5417,7 +5449,8 @@ impl<'db> LoweringContext<'db> {
 
         let dummy = MirBuilder::new(self.builder.owner().clone(), 0);
         let lambda_builder = std::mem::replace(&mut self.builder, dummy);
-        let mut lambda_mir = lambda_builder.build();
+        // A lambda cannot declare a default.
+        let mut lambda_mir = lambda_builder.build(baml_type::CallLayout::positional(arity));
         optimize::optimize_function(self.db, &mut lambda_mir, self.opt);
         // Attach nested lambdas as direct children.
         lambda_mir.lambdas = nested_lambdas;
@@ -5749,7 +5782,7 @@ impl<'db> LoweringContext<'db> {
         match &dest {
             Place::Local(_) => {
                 self.builder
-                    .call_with_type_args(callee, args, ntypeargs, dest, target);
+                    .call_with_type_args(callee, args, ntypeargs, false, dest, target);
                 self.builder.set_current_block(target);
             }
             _ => {
@@ -5759,6 +5792,7 @@ impl<'db> LoweringContext<'db> {
                     callee,
                     args,
                     ntypeargs,
+                    false,
                     Place::local(tmp),
                     target,
                 );
@@ -6028,7 +6062,8 @@ impl<'db> LoweringContext<'db> {
         let nested_lambdas = std::mem::take(&mut self.pending_lambdas);
         let dummy = MirBuilder::new(self.builder.owner().clone(), 0);
         let lambda_builder = std::mem::replace(&mut self.builder, dummy);
-        let mut lambda_mir = lambda_builder.build();
+        // A lambda cannot declare a default.
+        let mut lambda_mir = lambda_builder.build(baml_type::CallLayout::positional(arity));
         optimize::optimize_function(self.db, &mut lambda_mir, self.opt);
         lambda_mir.lambdas = nested_lambdas;
 
@@ -7577,7 +7612,7 @@ impl<'db> LoweringContext<'db> {
                 false,
                 bool_ty,
                 result.clone(),
-            );
+            )?;
             if matches!(op, AstBinaryOp::Ne) {
                 self.builder.assign(
                     dest,
@@ -7934,10 +7969,10 @@ impl<'db> LoweringContext<'db> {
             /* ntypeargs */ 0,
             /* self_arg */ 0,
             /* argument_layout */ None,
+            /* has_trace */ false,
             bool_ty,
             dest,
-        );
-        Ok(())
+        )
     }
 
     /// Whether the negation operand is [`Self::arith_primitive`] (the `Neg`
@@ -8501,27 +8536,6 @@ impl<'db> LoweringContext<'db> {
                 .collect::<Lowered<Vec<_>>>();
         };
 
-        // If this call targets a sys_op (`$rust_io_function`), an omitted
-        // defaulted param must be materialized to its declared default HERE:
-        // sys_ops have no bytecode body, so they never run the default-parameter
-        // prologue that a regular callee would. Leaving `OmittedArg` for a
-        // sys_op would reach the engine and panic in `vm_arg_to_bex_value`.
-        let callee_expr = match &self.body.exprs[expr_id] {
-            AstExpr::Call { callee, .. } => Some(*callee),
-            _ => None,
-        };
-        let sysop_callee = callee_expr.and_then(|callee| self.io_callee(callee));
-        // A method-convention sys-op call (e.g. `output_format._render(...)`) has
-        // a receiver-relative `param_index` — TIR strips `self` via
-        // `skip_self_param` when building the call plan — but the callee's default
-        // arena (`function_parameter_defaults`) is indexed self-inclusive. Shift
-        // omitted-default indices by one to skip `self`; free-function sys-ops have
-        // no `self`, so no shift.
-        let sysop_self_offset = match (sysop_callee, callee_expr) {
-            (Some(_), Some(callee)) if self.callee_uses_method_convention(callee) => 1,
-            _ => 0,
-        };
-
         // Pre-lower each provided arg in source order (the order `args` appear
         // in the call expression). This preserves the original evaluation
         // order, which matters for side effects.
@@ -8546,13 +8560,10 @@ impl<'db> LoweringContext<'db> {
                         )
                     })
                 }
-                crate::inference_provider::ParamBinding::OmittedDefault { param_index, .. } => {
-                    Ok(match sysop_callee {
-                        Some(callee_loc) => {
-                            self.sysop_default_operand(callee_loc, param_index + sysop_self_offset)
-                        }
-                        None => Operand::Constant(Constant::OmittedArg),
-                    })
+                // The callee computes the default: a function written in
+                // Rust declares none.
+                crate::inference_provider::ParamBinding::OmittedDefault { .. } => {
+                    Ok(Operand::Constant(Constant::OmittedArg))
                 }
             })
             .collect::<Lowered<Vec<_>>>()?;
@@ -8564,32 +8575,6 @@ impl<'db> LoweringContext<'db> {
             );
         }
         Ok(operands)
-    }
-
-    /// Materialize a sys-op parameter's omitted default as a constant operand.
-    /// `$rust_io_function` callees have no bytecode body — and thus no
-    /// default-parameter prologue — so their omitted defaults must be folded at
-    /// the call site. The default is read from the CALLEE's own defaults arena
-    /// (correct cross-file/cross-package, where the caller's TIR tables don't
-    /// cover the callee). Sys-op defaults are constant literals today; a
-    /// non-constant default falls back to `OmittedArg` rather than mis-evaluate.
-    fn sysop_default_operand(
-        &self,
-        callee_loc: FunctionLoc<'db>,
-        param_index: usize,
-    ) -> Operand<'db> {
-        let defaults =
-            baml_compiler2_hir::signature::function_parameter_defaults(self.db, callee_loc);
-        let constant = defaults
-            .param_default(param_index)
-            .map(|d| d.expr.expr())
-            .map(|id| match &defaults.defaults.exprs.exprs[id] {
-                AstExpr::Null => Constant::Null,
-                AstExpr::Literal(lit) => Self::lower_literal(lit),
-                _ => Constant::OmittedArg,
-            })
-            .unwrap_or(Constant::OmittedArg);
-        Operand::Constant(constant)
     }
 
     /// Lower a call expression. `x?.m(...)` enters through
@@ -8689,6 +8674,7 @@ impl<'db> LoweringContext<'db> {
     /// the member access itself instead.
     fn lower_normalized_callee_operand(
         &mut self,
+        call: AstExprId,
         callee: AstExprId,
         callee_expr: &AstExpr,
     ) -> Lowered<Operand<'db>> {
@@ -8703,6 +8689,41 @@ impl<'db> LoweringContext<'db> {
             let member = member.clone();
             self.lower_member_access(callee, *base, &member, Place::local(tmp))?;
             return Ok(Operand::Copy(Place::local(tmp)));
+        }
+        self.lower_callee_operand(call, callee)
+    }
+
+    /// The callee of `call`: the function constant when the checker resolved
+    /// the callee expression to a declared function that the call may name
+    /// directly ([`crate::signature::may_call_directly`]), else the callee
+    /// lowered as a value.
+    fn lower_callee_operand(
+        &mut self,
+        call: AstExprId,
+        callee: AstExprId,
+    ) -> Lowered<Operand<'db>> {
+        use crate::inference_provider::MemberResolution;
+        let named = match self
+            .tir_tables()
+            .and_then(|tables| tables.callee_resolution(callee))
+        {
+            Some(
+                MemberResolution::Free { func }
+                | MemberResolution::Method {
+                    callee: MethodCallee::Inherent(func),
+                    receiver: Receiver::Unbound,
+                },
+            ) => Some(*func),
+            _ => None,
+        };
+        if let Some(func) = named
+            && crate::signature::may_call_directly(
+                self.db,
+                func,
+                self.call_trace_arg(call).is_some(),
+            )
+        {
+            return Ok(Operand::Constant(Constant::Function(func)));
         }
         self.lower_to_operand(callee)
     }
@@ -8768,9 +8789,15 @@ impl<'db> LoweringContext<'db> {
             all_args.extend(self.lower_call_arg_operands(expr_id, args)?);
             let argument_layout = self.call_argument_layout(expr_id, all_args.len() - ntypeargs)?;
             let target = self.builder.create_block();
-            self.builder
-                .call_with_type_args(callee_op, all_args, ntypeargs, dest, target);
-            self.builder.set_call_layout(argument_layout);
+            self.emit_call(
+                callee_op,
+                all_args,
+                ntypeargs,
+                argument_layout,
+                self.call_trace_arg(expr_id).is_some(),
+                dest,
+                target,
+            )?;
             self.builder.set_current_block(target);
             return Ok(());
         }
@@ -8986,7 +9013,9 @@ impl<'db> LoweringContext<'db> {
                         let resolution = self.tir_resolution(callee).cloned();
                         match resolution.as_ref().and_then(|r| r.callable(self.db)) {
                             Some(item) => Operand::Constant(Constant::Function(item)),
-                            None => self.lower_normalized_callee_operand(callee, callee_expr)?,
+                            None => {
+                                self.lower_normalized_callee_operand(expr_id, callee, callee_expr)?
+                            }
                         }
                     };
                     let mut all_args = vec![receiver_op];
@@ -9009,7 +9038,9 @@ impl<'db> LoweringContext<'db> {
                         let resolution = self.tir_resolution(callee).cloned();
                         match resolution.as_ref().and_then(|r| r.callable(self.db)) {
                             Some(item) => Operand::Constant(Constant::Function(item)),
-                            None => self.lower_normalized_callee_operand(callee, callee_expr)?,
+                            None => {
+                                self.lower_normalized_callee_operand(expr_id, callee, callee_expr)?
+                            }
                         }
                     };
                     (callee_op, self.lower_call_arg_operands(expr_id, args)?)
@@ -9025,7 +9056,8 @@ impl<'db> LoweringContext<'db> {
                         callee,
                     ));
                 }
-                let callee_op = self.lower_normalized_callee_operand(callee, callee_expr)?;
+                let callee_op =
+                    self.lower_normalized_callee_operand(expr_id, callee, callee_expr)?;
                 (callee_op, self.lower_call_arg_operands(expr_id, args)?)
             }
         } else if let AstExpr::Path(segments) = callee_expr {
@@ -9055,7 +9087,7 @@ impl<'db> LoweringContext<'db> {
                 let method_resolution = self.tir_path_final_resolution(callee).cloned();
                 let callee_op = match method_resolution.as_ref().and_then(|r| r.callable(self.db)) {
                     Some(item) => Operand::Constant(Constant::Function(item)),
-                    None => self.lower_to_operand(callee)?,
+                    None => self.lower_callee_operand(expr_id, callee)?,
                 };
                 let method_takes_self = method_resolution.as_ref().is_some_and(|r| match r {
                     MemberResolution::Method {
@@ -9119,7 +9151,7 @@ impl<'db> LoweringContext<'db> {
                 let flat_resolution = self.tir_resolution(callee).cloned();
                 let callee_op = match flat_resolution.as_ref().and_then(|r| r.callable(self.db)) {
                     Some(item) => Operand::Constant(Constant::Function(item)),
-                    None => self.lower_to_operand(callee)?,
+                    None => self.lower_callee_operand(expr_id, callee)?,
                 };
                 let receiver_op = self
                     .path_receiver_root(callee, &segments[0])
@@ -9132,11 +9164,11 @@ impl<'db> LoweringContext<'db> {
                     (callee_op, self.lower_call_arg_operands(expr_id, args)?)
                 }
             } else {
-                let callee_op = self.lower_to_operand(callee)?;
+                let callee_op = self.lower_callee_operand(expr_id, callee)?;
                 (callee_op, self.lower_call_arg_operands(expr_id, args)?)
             }
         } else {
-            let callee_op = self.lower_to_operand(callee)?;
+            let callee_op = self.lower_callee_operand(expr_id, callee)?;
             (callee_op, self.lower_call_arg_operands(expr_id, args)?)
         };
 
@@ -9304,19 +9336,16 @@ impl<'db> LoweringContext<'db> {
         } else {
             call_type_arg_operands
         };
-        let ntypeargs = type_arg_operands.len();
 
         let argument_layout = self.call_argument_layout(expr_id, arg_operands.len())?;
-        // Prepend type-arg operands before the value-arg operands.
-        // (For regular BAML calls, type args are leading so the callee's frame
-        // can pop them into `frame.type_args` before reading value args.)
-        let all_arg_operands_for_call = if ntypeargs > 0 {
-            let mut combined = type_arg_operands.clone();
-            combined.extend(arg_operands.iter().cloned());
-            combined
-        } else {
-            arg_operands.clone()
-        };
+        // Type-arg operands lead the value-arg operands, so the callee's frame
+        // can pop them into `frame.type_args` before reading value args.
+        let (call_operands, call_ntypeargs) = crate::signature::direct_call_operands(
+            self.db,
+            &callee_operand,
+            type_arg_operands,
+            arg_operands.clone(),
+        );
 
         // BEP-034 `baml.future.__await_any(futures)` lowers to a dedicated
         // `Terminator::AwaitAny` suspend point (like `await`), not a call.
@@ -9383,7 +9412,9 @@ impl<'db> LoweringContext<'db> {
             return Ok(());
         }
 
-        if is_io_call {
+        // A traced call of an I/O function is lowered through its value
+        // (`may_call_directly`).
+        if is_io_call && matches!(callee_operand, Operand::Constant(Constant::Function(_))) {
             // A call to an I/O function is an ordinary call whose operands
             // are the function's own layout: no checked layout, defaults
             // already materialized, and type arguments trailing. The emitter
@@ -9397,22 +9428,13 @@ impl<'db> LoweringContext<'db> {
                     self.builder.temp(result_ty)
                 }
             };
-            // For generic IO builtins (`$rust_io_function` with type params),
-            // the compiler may inject synthetic trailing value-arg slots for
-            // runtime `baml_type::RuntimeTy` descriptors. The Rust glue reads them
-            // positionally after the regular value args, so append them here
-            // instead of prepending them like regular BAML frame type args.
-            let io_arg_operands = if ntypeargs > 0 {
-                let mut combined = arg_operands;
-                combined.extend(type_arg_operands);
-                combined
-            } else {
-                arg_operands
-            };
+            // A generic I/O builtin's type arguments trail its value
+            // arguments (`direct_call_operands`).
             self.builder.call_with_type_args(
                 callee_operand,
-                io_arg_operands,
-                0,
+                call_operands,
+                call_ntypeargs,
+                false,
                 Place::Local(dest_local),
                 target,
             );
@@ -9431,26 +9453,28 @@ impl<'db> LoweringContext<'db> {
             // first, then assign from the temp to the real destination.
             match &dest {
                 Place::Local(_) => {
-                    self.builder.call_with_type_args(
+                    self.emit_call(
                         callee_operand,
-                        all_arg_operands_for_call,
-                        ntypeargs,
+                        call_operands,
+                        call_ntypeargs,
+                        argument_layout,
+                        self.call_trace_arg(expr_id).is_some(),
                         dest,
                         target,
-                    );
-                    self.builder.set_call_layout(argument_layout);
+                    )?;
                 }
                 _ => {
                     let call_ty = self.expr_ty(expr_id)?;
                     let tmp = self.builder.temp(call_ty);
-                    self.builder.call_with_type_args(
+                    self.emit_call(
                         callee_operand,
-                        all_arg_operands_for_call,
-                        ntypeargs,
+                        call_operands,
+                        call_ntypeargs,
+                        argument_layout,
+                        self.call_trace_arg(expr_id).is_some(),
                         Place::local(tmp),
                         target,
-                    );
-                    self.builder.set_call_layout(argument_layout);
+                    )?;
                     self.builder.set_current_block(target);
                     let after = self.builder.create_block();
                     self.builder
@@ -9464,26 +9488,6 @@ impl<'db> LoweringContext<'db> {
 
         self.builder.set_current_block(target);
         Ok(())
-    }
-
-    /// Whether `callee` resolves to a BOUND method access — i.e. the call uses
-    /// method convention (`self` passed implicitly via the receiver). Mirrors TIR's
-    /// `callee_uses_method_call_convention`, which strips `self` so the call
-    /// plan's `param_index` becomes receiver-relative.
-    fn callee_uses_method_convention(&self, callee: AstExprId) -> bool {
-        use crate::inference_provider::MemberResolution;
-        // A bound access IS the method convention, whatever it calls; an
-        // unbound one passes its receiver, if any, as a written argument.
-        let uses = |res: Option<&MemberResolution<'db>>| {
-            matches!(
-                res,
-                Some(MemberResolution::Method {
-                    receiver: Receiver::Bound,
-                    ..
-                })
-            )
-        };
-        uses(self.tir_resolution(callee)) || uses(self.tir_path_final_resolution(callee))
     }
 
     /// The I/O function (`$rust_io_function`) `callee` names, if it names one.
@@ -10084,9 +10088,10 @@ impl<'db> LoweringContext<'db> {
             /* ntypeargs */ 0,
             /* self_arg */ 0,
             /* argument_layout */ None,
+            /* has_trace */ false,
             RuntimeTy::type_type(),
             Place::local(converted),
-        );
+        )?;
         Ok(Operand::Copy(Place::local(converted)))
     }
 
@@ -10397,8 +10402,7 @@ impl<'db> LoweringContext<'db> {
             self.call_trace_arg(expr_id).is_some(),
             self.expr_ty(expr_id)?,
             dest.clone(),
-        );
-        Ok(())
+        )
     }
 
     /// `dest = receiver.m` where `m` resolved to `func`, a method an impl
@@ -11478,7 +11482,7 @@ impl<'db> LoweringContext<'db> {
                                 return Err(self.internal_error_here("an index key with no type"));
                             }
                             [only] => {
-                                self.emit_index_dispatch(receiver, key, only.clone(), dest);
+                                self.emit_index_dispatch(receiver, key, only.clone(), dest)?;
                                 return Ok(());
                             }
                             _ => {}
@@ -11517,7 +11521,7 @@ impl<'db> LoweringContext<'db> {
                                 Operand::Copy(Place::Local(narrowed)),
                                 idx,
                                 dest.clone(),
-                            );
+                            )?;
                             if !self.builder.is_current_terminated() {
                                 self.builder.goto(join);
                             }
@@ -11540,7 +11544,7 @@ impl<'db> LoweringContext<'db> {
         key: Operand<'db>,
         idx: Tir2Ty,
         dest: Place,
-    ) {
+    ) -> Lowered<()> {
         let generic_params = self.enclosing_generic_params();
         let iface = tir2_interface_to_template(
             &self.baml_decl("ops", "Index"),
@@ -11559,9 +11563,10 @@ impl<'db> LoweringContext<'db> {
             0,
             0,
             None,
+            false,
             result_ty,
             dest,
-        );
+        )
     }
 
     /// `dest = baml.Map.index(args..)`, or `dest = baml.Map.set(args.., value)`
@@ -11586,7 +11591,7 @@ impl<'db> LoweringContext<'db> {
         };
         let resume = self.builder.create_block();
         self.builder
-            .call_with_type_args(callee, args, 2, call_dest.clone(), resume);
+            .call_with_type_args(callee, args, 2, false, call_dest.clone(), resume);
         self.builder.set_current_block(resume);
         if call_dest != dest {
             self.builder
@@ -11686,8 +11691,8 @@ impl<'db> LoweringContext<'db> {
 
     /// `dest = func(args)`, a direct call with `ntypeargs` leading type
     /// arguments, and a trailing trace attachment when `has_trace`. `layout`
-    /// describes the value arguments; it is left out when it is `func`'s own
-    /// and the call carries no trace attachment.
+    /// describes the value arguments; `None` when they are already `func`'s
+    /// own.
     #[expect(clippy::too_many_arguments)]
     fn emit_direct_call(
         &mut self,
@@ -11698,33 +11703,81 @@ impl<'db> LoweringContext<'db> {
         has_trace: bool,
         result_ty: RuntimeTy,
         dest: Place,
-    ) {
-        let native_layout = baml_type::CallLayout::from_modes(
-            baml_compiler2_hir_ty::callable::callable_signature(self.db, func)
-                .params
-                .iter()
-                .map(|param| (param.name.clone(), param.mode)),
-        );
-        let layout = layout.filter(|layout| layout != &native_layout || has_trace);
+    ) -> Lowered<()> {
         let call_dest = if matches!(dest, Place::Local(_)) {
             dest.clone()
         } else {
             Place::local(self.builder.temp(result_ty))
         };
         let resume = self.builder.create_block();
-        self.builder.call_with_type_args(
+        self.emit_call(
             Operand::Constant(Constant::Function(func)),
             args,
             ntypeargs,
+            layout,
+            has_trace,
             call_dest.clone(),
             resume,
-        );
-        self.builder.set_call_layout(layout);
+        )?;
         self.builder.set_current_block(resume);
         if call_dest != dest {
             self.builder
                 .assign(dest, Rvalue::Use(Operand::Copy(call_dest)));
         }
+        Ok(())
+    }
+
+    /// The call terminator for `call_dest = callee(args)`, continuing at
+    /// `target`. `args` are `ntypeargs` type arguments, the value arguments
+    /// in `layout` (the slots the site was checked against; `None` when the
+    /// compiler made the call in the callee's own slots), then the trace
+    /// attachment when `has_trace`. A function constant is called directly,
+    /// its value arguments padded to its own layout; anything else, a
+    /// function with its type arguments baked in included, is a call through
+    /// a value, which needs the site's layout (the optimizer makes a known
+    /// one direct, `call_known_functions`).
+    #[expect(clippy::too_many_arguments)]
+    fn emit_call(
+        &mut self,
+        callee: Operand<'db>,
+        args: Vec<Operand<'db>>,
+        ntypeargs: usize,
+        layout: Option<baml_type::CallLayout>,
+        has_trace: bool,
+        call_dest: Place,
+        target: BlockId,
+    ) -> Lowered<()> {
+        let function = match &callee {
+            Operand::Constant(Constant::Function(func)) => Some(*func),
+            _ => None,
+        };
+        if let Some(func) = function {
+            let mut operands = args;
+            if layout.is_some() {
+                let values = operands.split_off(ntypeargs);
+                operands.extend(crate::dispatch::arguments_for_callee(
+                    self.db,
+                    func,
+                    &values,
+                    layout.as_ref(),
+                    has_trace,
+                ));
+            }
+            self.builder
+                .call_with_type_args(callee, operands, ntypeargs, has_trace, call_dest, target);
+            return Ok(());
+        }
+        // A value carries its complete frame: a type argument here could only
+        // be stranded.
+        let Some(layout) = layout.filter(|_| ntypeargs == 0) else {
+            return Err(self.internal_error_here(
+                "MIR lowered a call through a value that TIR recorded no call plan for, or that \
+                 passes type arguments",
+            ));
+        };
+        self.builder
+            .call_value(callee, args, layout, has_trace, call_dest, target);
+        Ok(())
     }
 
     /// The type of the receiver `base` of the member access `access`, as the
@@ -11872,9 +11925,10 @@ impl<'db> LoweringContext<'db> {
             ntypeargs,
             self_arg,
             argument_layout,
+            self.call_trace_arg(expr_id).is_some(),
             result_ty,
             dest.clone(),
-        );
+        )?;
         Ok(true)
     }
 
@@ -11910,9 +11964,20 @@ impl<'db> LoweringContext<'db> {
         ntypeargs: usize,
         self_arg: usize,
         argument_layout: Option<baml_type::CallLayout>,
+        has_trace: bool,
         result_ty: RuntimeTy,
         dest: Place,
-    ) {
+    ) -> Lowered<()> {
+        let layout = match argument_layout {
+            Some(layout) => layout,
+            None => crate::signature::interface_method(self.db, &iface, method)
+                .map(|function| crate::function_layout(self.db, function))
+                .ok_or_else(|| {
+                    self.internal_error_here(&format!(
+                        "a call of `{method}` on an interface that does not declare it"
+                    ))
+                })?,
+        };
         let resume = self.builder.create_block();
         let (call_dest, projection_dest) = match dest {
             Place::Local(_) => (dest, None),
@@ -11927,15 +11992,16 @@ impl<'db> LoweringContext<'db> {
             args,
             ntypeargs,
             self_arg,
+            (layout, has_trace),
             call_dest.clone(),
             resume,
         );
-        self.builder.set_call_layout(argument_layout);
         self.builder.set_current_block(resume);
         if let Some(projection) = projection_dest {
             self.builder
                 .assign(projection, Rvalue::Use(Operand::Copy(call_dest)));
         }
+        Ok(())
     }
 
     /// Emit an [`Rvalue::MakeVirtualBoundMethod`] binding `method` of the interface
@@ -14531,6 +14597,7 @@ impl<'db> LoweringContext<'db> {
             ))),
             args,
             1,
+            false,
             Place::local(rest_local),
             target,
         );
@@ -15886,45 +15953,10 @@ fn lower_let_body_impl<'db>(
                 LoweringContext::new_for_let(db, let_loc, expr_body.clone(), source_map, opt);
             let mir_body = ctx.lower_let_body_inner()?;
             let lambdas = std::mem::take(&mut ctx.pending_lambdas);
-            check_indirect_call_layouts(&mir_body)?;
-            lambdas.iter().try_for_each(check_function_call_layouts)?;
             Ok(Some((mir_body, lambdas)))
         }
         LetBody::Missing => Ok(None),
     }
-}
-
-/// An indirect call pushes slots the runtime callee cannot describe, so its
-/// layout must come from the checked call plan. Only compiler-synthesized
-/// DIRECT calls go without one; an indirect call without a layout means TIR
-/// recorded no plan for the call it checked (B-1788), and emit could only
-/// guess what the call pushed.
-fn check_indirect_call_layouts(body: &MirFunctionBody<'_>) -> Result<(), MirInternalError> {
-    for block in &body.blocks {
-        if let Some(Terminator::Call {
-            callee,
-            argument_layout: None,
-            ..
-        }) = &block.terminator
-            && !matches!(callee, Operand::Constant(Constant::Function(_)))
-        {
-            return Err(MirInternalError {
-                message: "MIR lowered an indirect call TIR recorded no call plan for".to_string(),
-                span: block.terminator_span.or(block.span),
-            });
-        }
-    }
-    Ok(())
-}
-
-fn check_function_call_layouts(function: &MirFunction<'_>) -> Result<(), MirInternalError> {
-    if let MirFunctionKind::Bytecode(body) = &function.kind {
-        check_indirect_call_layouts(body)?;
-    }
-    function
-        .lambdas
-        .iter()
-        .try_for_each(check_function_call_layouts)
 }
 
 /// Lower one function to MIR, with the calls the optimizer inlines replaced
@@ -16014,6 +16046,28 @@ pub fn is_model_invoke<'db>(db: &'db dyn crate::Db, func_loc: FunctionLoc<'db>) 
     }
 }
 
+/// The synthetic trailing value slots a call to the I/O function
+/// `func_loc` passes after its declared parameters, one per generic type
+/// parameter the call threads; 0 for any other function. That is the
+/// function's own generics *plus*, for a method on a generic class, the
+/// enclosing class's: the call path prepends the receiver's class type args
+/// (see `receiver_class_type_arg_operands`), so they occupy real operand
+/// slots and count in its arity, or `ScheduleFuture` drains the wrong window
+/// off the stack.
+///
+/// Must stay in lockstep with `baml_builtins2_codegen`'s
+/// `fn_only_generic_count`, which decides how many type-arg slots the
+/// generated glue reads back.
+pub(crate) fn io_type_slots<'db>(db: &'db dyn crate::Db, func_loc: FunctionLoc<'db>) -> usize {
+    if !is_io_function(db, DeclRef::Source(func_loc)) {
+        return 0;
+    }
+    baml_compiler2_hir::item_data::function_data(db, func_loc)
+        .generic_params
+        .len()
+        + baml_compiler2_hir::item_data::enclosing_type_generic_param_count(db, func_loc)
+}
+
 fn lower_function_impl<'db>(
     db: &'db dyn crate::Db,
     func_loc: FunctionLoc<'db>,
@@ -16027,83 +16081,66 @@ fn lower_function_impl<'db>(
     match body.as_ref() {
         FunctionBody::Expr(expr_body) => {
             let mut ctx = LoweringContext::new(db, func_loc, expr_body.clone(), source_map, opt);
-            let mir = ctx.lower_function_body()?;
-            check_function_call_layouts(&mir)?;
-            Ok(mir)
+            ctx.lower_function_body()
         }
         FunctionBody::Builtin(kind) => {
-            use baml_compiler2_ast::BuiltinKind;
-            // For IO builtins (`$rust_io_function`), the compiler injects one
-            // synthetic trailing value-arg slot for each generic type parameter
-            // (e.g. `parse<T>` gets one extra `baml_type::RuntimeTy` slot after the
-            // regular params).  We must include those synthetic slots in the
-            // arity so that `ScheduleFuture` pops the correct number of args
-            // from the stack.
-            let extra_arity = if matches!(kind, BuiltinKind::Io) {
-                // For IO builtins (`$rust_io_function`), the compiler injects
-                // one synthetic trailing value-arg slot per generic type
-                // parameter the call site threads. That is the function's own
-                // generics *plus*, for a method on a generic class, the
-                // enclosing class's: the call path prepends the receiver's
-                // class type args (see `receiver_class_type_arg_operands`), so
-                // they occupy real operand slots and must be counted here or
-                // `ScheduleFuture` drains the wrong window off the stack.
-                //
-                // Must stay in lockstep with `baml_builtins2_codegen`'s
-                // `fn_only_generic_count`, which decides how many type-arg
-                // slots the generated glue reads back.
-                baml_compiler2_hir::item_data::function_data(db, func_loc)
-                    .generic_params
-                    .len()
-                    + baml_compiler2_hir::item_data::enclosing_type_generic_param_count(
-                        db, func_loc,
-                    )
-            } else {
-                0
-            };
-            Ok(MirFunction {
-                arity: arity + extra_arity,
+            let mir = MirFunction {
+                arity: arity + io_type_slots(db, func_loc),
                 span: None,
                 identity: MirFunctionId::Declared(func_loc),
                 kind: MirFunctionKind::Builtin(*kind),
+                layout: crate::function_layout(db, DeclRef::Source(func_loc)),
+                lambdas: vec![],
+                signature: None,
+            };
+            // A declaration written in Rust is never optimized, which is where
+            // a body is verified; this is where its declaration is.
+            if cfg!(debug_assertions) {
+                optimize::verify(db, crate::Subject::Function(&mir));
+            }
+            Ok(mir)
+        }
+        FunctionBody::Missing => {
+            let layout = crate::function_layout(db, DeclRef::Source(func_loc));
+            Ok(MirFunction {
+                arity,
+                span: None,
+                identity: MirFunctionId::Declared(func_loc),
+                kind: MirFunctionKind::Bytecode(MirFunctionBody {
+                    blocks: vec![BasicBlock {
+                        id: BlockId(0),
+                        statements: vec![],
+                        terminator: Some(Terminator::Unreachable),
+                        span: None,
+                        terminator_span: None,
+                        unwind: None,
+                        handling: None,
+                        landing: None,
+                        shielded: false,
+                        inline: None,
+                    }],
+                    entry: BlockId(0),
+                    // The body is a lone `Unreachable`: control never enters it,
+                    // so no slot of its frame ever holds a value. `never` says
+                    // exactly that of each of them.
+                    locals: (0..=arity)
+                        .map(|index| LocalDecl {
+                            name: None,
+                            ty: crate::RuntimeTy::Never,
+                            is_captured: false,
+                            maybe_omitted: index.checked_sub(1).is_some_and(|param| {
+                                layout.0.get(param).is_some_and(Option::is_some)
+                            }),
+                            span: None,
+                            scope_span: None,
+                        })
+                        .collect(),
+                }),
+                layout,
                 lambdas: vec![],
                 signature: None,
             })
         }
-        FunctionBody::Missing => Ok(MirFunction {
-            arity,
-            span: None,
-            identity: MirFunctionId::Declared(func_loc),
-            kind: MirFunctionKind::Bytecode(MirFunctionBody {
-                blocks: vec![BasicBlock {
-                    id: BlockId(0),
-                    statements: vec![],
-                    terminator: Some(Terminator::Unreachable),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                }],
-                entry: BlockId(0),
-                // The body is a lone `Unreachable`: control never enters it,
-                // so no slot of its frame ever holds a value. `never` says
-                // exactly that of each of them.
-                locals: (0..=arity)
-                    .map(|_| LocalDecl {
-                        name: None,
-                        ty: crate::RuntimeTy::Never,
-                        is_captured: false,
-                        span: None,
-                        scope_span: None,
-                    })
-                    .collect(),
-            }),
-            lambdas: vec![],
-            signature: None,
-        }),
     }
 }
 
@@ -16127,61 +16164,5 @@ fn is_tuple_runtime_ty(ty: &RuntimeTy) -> bool {
                     .all(|member| matches!(member, RuntimeTy::Tuple(_)))
         }
         _ => false,
-    }
-}
-
-#[cfg(test)]
-mod indirect_call_layout_tests {
-    use super::*;
-    use crate::LocalDecl;
-
-    /// `_0 = call copy _1()`: a call through a function VALUE, the shape the
-    /// value road builds for a method call TIR left unresolved (B-1788).
-    fn indirect_call_body(
-        argument_layout: Option<baml_type::CallLayout>,
-    ) -> MirFunctionBody<'static> {
-        let mut call = BasicBlock::new(BlockId(0));
-        call.terminator = Some(Terminator::Call {
-            has_trace: false,
-            argument_layout,
-            callee: Operand::copy_local(Local(1)),
-            args: vec![],
-            ntypeargs: 0,
-            destination: Place::Local(Local(0)),
-            target: BlockId(1),
-            unwind: None,
-        });
-        let mut done = BasicBlock::new(BlockId(1));
-        done.terminator = Some(Terminator::Return);
-        MirFunctionBody {
-            blocks: vec![call, done],
-            entry: BlockId(0),
-            locals: (0..2)
-                .map(|_| LocalDecl {
-                    name: None,
-                    ty: crate::RuntimeTy::unknown(),
-                    span: None,
-                    scope_span: None,
-                    is_captured: false,
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn indirect_call_without_a_checked_layout_is_an_internal_error() {
-        let error = check_indirect_call_layouts(&indirect_call_body(None))
-            .expect_err("an indirect call with no call plan must not reach emit");
-        assert!(
-            error.message.contains("no call plan"),
-            "unexpected message: {}",
-            error.message
-        );
-    }
-
-    #[test]
-    fn indirect_call_with_a_checked_layout_lowers() {
-        let layout = baml_type::CallLayout::default();
-        assert!(check_indirect_call_layouts(&indirect_call_body(Some(layout))).is_ok());
     }
 }

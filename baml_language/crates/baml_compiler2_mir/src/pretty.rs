@@ -122,7 +122,14 @@ fn write_bytecode_function(
         // Guard against missing locals in error recovery cases
         if i < body.locals.len() {
             let local = &body.locals[i];
-            write_local_decl_inline(f, db, Local(i), local)?;
+            // A defaulted parameter's name is its slot's; the body reads it
+            // from another local.
+            match func.layout.0.get(i - 1) {
+                Some(Some(name)) if local.name.is_none() => {
+                    write!(f, "{name}: {}", Names::of(db).ty(&local.ty))?;
+                }
+                _ => write_local_decl_inline(f, db, Local(i), local)?,
+            }
         } else {
             write!(f, "_{i}: <missing>")?;
         }
@@ -166,6 +173,9 @@ fn write_body(
     writeln!(f, "    // Locals:")?;
     for (i, local) in body.locals.iter().enumerate() {
         write!(f, "    let _{i}: {}", Names::of(db).ty(&local.ty))?;
+        if local.maybe_omitted {
+            write!(f, " [maybe omitted]")?;
+        }
         if let Some(name) = &local.name {
             write!(f, " // {name}")?;
         }
@@ -410,16 +420,32 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
                 }
                 write!(f, ">")?;
             }
-            write!(f, "(")?;
-            let mut wrote_arg = false;
-            for arg in args.iter().skip(*ntypeargs) {
-                if wrote_arg {
-                    write!(f, ", ")?;
-                }
-                write_operand(f, db, arg)?;
-                wrote_arg = true;
+            let layout = match callee {
+                Operand::Constant(
+                    Constant::Function(func) | Constant::GenericFunction { func, .. },
+                ) => crate::function_layout(db, *func),
+                _ => baml_type::CallLayout::default(),
+            };
+            write_value_args(f, db, &args[*ntypeargs..], &layout)?;
+            write!(f, " -> [{target}")?;
+            if let Some(u) = unwind {
+                write!(f, ", unwind: {u}")?;
             }
-            write!(f, ") -> [{target}")?;
+            write!(f, "];")
+        }
+        Terminator::CallValue {
+            layout,
+            callee,
+            args,
+            destination,
+            target,
+            unwind,
+            ..
+        } => {
+            write!(f, "{destination} = call_value ")?;
+            write_operand(f, db, callee)?;
+            write_value_args(f, db, args, layout)?;
+            write!(f, " -> [{target}")?;
             if let Some(u) = unwind {
                 write!(f, ", unwind: {u}")?;
             }
@@ -434,6 +460,7 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
             destination,
             target,
             unwind,
+            layout,
             ..
         } => {
             write!(
@@ -451,16 +478,7 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
                 }
                 write!(f, ">")?;
             }
-            write!(f, "(")?;
-            let mut wrote_arg = false;
-            for arg in args.iter().skip(*ntypeargs) {
-                if wrote_arg {
-                    write!(f, ", ")?;
-                }
-                write_operand(f, db, arg)?;
-                wrote_arg = true;
-            }
-            write!(f, ")")?;
+            write_value_args(f, db, &args[*ntypeargs..], layout)?;
             // The receiver position is the norm; only a dispatch elsewhere
             // is worth a word.
             if *self_arg != 0 {
@@ -541,12 +559,36 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
     }
 }
 
+/// A call's value arguments in parentheses, each one in a named slot of
+/// `layout` written `name: value`. Operands past the layout (a trace
+/// attachment, an I/O function's trailing type arguments) are positional.
+fn write_value_args(
+    f: &mut impl Write,
+    db: &dyn crate::Db,
+    values: &[Operand<'_>],
+    layout: &baml_type::CallLayout,
+) -> fmt::Result {
+    write!(f, "(")?;
+    for (index, value) in values.iter().enumerate() {
+        if index > 0 {
+            write!(f, ", ")?;
+        }
+        if let Some(Some(name)) = layout.0.get(index) {
+            write!(f, "{name}: ")?;
+        }
+        write_operand(f, db, value)?;
+    }
+    write!(f, ")")
+}
+
 fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> fmt::Result {
     match rvalue {
         Rvalue::TraceHookSettings { with_settings } => {
             write!(f, "trace_hook_settings({with_settings})")
         }
         Rvalue::Use(operand) => write_operand(f, db, operand),
+        Rvalue::IsOmitted(place) => write!(f, "is_omitted({place})"),
+        Rvalue::Take(place) => write!(f, "take({place})"),
         Rvalue::VirtualFieldAccess {
             iface,
             receiver,
@@ -805,7 +847,7 @@ fn write_constant(f: &mut impl Write, db: &dyn crate::Db, constant: &Constant<'_
         Constant::String(s) => write!(f, "const {s:?}"),
         Constant::Bool(b) => write!(f, "const {b}"),
         Constant::Null => write!(f, "const null"),
-        Constant::OmittedArg => write!(f, "const <omitted>"),
+        Constant::OmittedArg => write!(f, "<omitted>"),
         Constant::Function(func) => {
             write!(
                 f,

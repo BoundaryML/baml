@@ -238,7 +238,7 @@ fn compose_context(mut options: TraceOptionsData, patch: ContextPatch) -> TraceO
 }
 
 impl BamlPackageTrace for PackageTraceImpl {
-    fn start_span(
+    fn _start_span(
         vm: &mut BexVm,
         target: &Value,
         inputs: Option<&IndexMap<bex_str::BexStr, Value>>,
@@ -291,7 +291,7 @@ impl BamlPackageTrace for PackageTraceImpl {
         )
     }
 
-    fn context(
+    fn _context(
         vm: &mut BexVm,
         metadata: &IndexMap<bex_str::BexStr, Value>,
         distinct_id: Option<&bex_str::BexStr>,
@@ -364,7 +364,7 @@ impl BamlPackageTrace for PackageTraceImpl {
     reason = "the native _span method implements the BAML internal builder API"
 )]
 impl BamlClassOptions for PackageTraceImpl {
-    fn context(
+    fn _context(
         vm: &mut BexVm,
         options: &Value,
         metadata: &IndexMap<bex_str::BexStr, Value>,

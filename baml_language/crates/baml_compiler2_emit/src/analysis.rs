@@ -907,6 +907,12 @@ fn collect_uses_in_terminator<'db>(
             args,
             destination,
             ..
+        }
+        | Terminator::CallValue {
+            callee,
+            args,
+            destination,
+            ..
         } => {
             collect_uses_in_operand(callee, block, StatementRef::Terminator, def_use);
             for arg in args {
@@ -1702,6 +1708,12 @@ fn call_result_carried_into(terminator: Option<&Terminator<'_>>, block: BlockId)
         unwind,
         ..
     }
+    | Terminator::CallValue {
+        destination,
+        target,
+        unwind,
+        ..
+    }
     | Terminator::VirtualCall {
         destination,
         target,
@@ -1820,7 +1832,9 @@ fn is_return_phi(
             StatementRef::Terminator => {
                 // For terminator definitions, check if the continuation leads to return safely
                 let continuation = match &block.terminator {
-                    Some(Terminator::Call { target, .. }) => Some(*target),
+                    Some(
+                        Terminator::Call { target, .. } | Terminator::CallValue { target, .. },
+                    ) => Some(*target),
                     Some(Terminator::Await { target, .. }) => Some(*target),
                     Some(Terminator::AwaitAny { target, .. }) => Some(*target),
                     _ => None,
@@ -1944,7 +1958,9 @@ fn is_call_result_immediate(local: Local, du: &LocalDefUse, body: &MirFunctionBo
     let def_block = body.block(def.block);
     match &def_block.terminator {
         Some(
-            Terminator::Call { destination, .. } | Terminator::VirtualCall { destination, .. },
+            Terminator::Call { destination, .. }
+            | Terminator::CallValue { destination, .. }
+            | Terminator::VirtualCall { destination, .. },
         ) => {
             matches!(destination, Place::Local(l) if *l == local)
         }
@@ -2022,9 +2038,9 @@ pub(crate) fn stack_prefix_operands<'a, 'db>(
             _ => None,
         },
         StatementRef::Terminator => match block.terminator.as_ref()? {
-            Terminator::Call { args, .. } | Terminator::VirtualCall { args, .. } => {
-                Some(args.iter().collect())
-            }
+            Terminator::Call { args, .. }
+            | Terminator::CallValue { args, .. }
+            | Terminator::VirtualCall { args, .. } => Some(args.iter().collect()),
             _ => None,
         },
     }
@@ -2103,6 +2119,7 @@ fn is_call_like_result_local(local: Local, du: &LocalDefUse, body: &MirFunctionB
     match &def_block.terminator {
         Some(
             Terminator::Call { destination, .. }
+            | Terminator::CallValue { destination, .. }
             | Terminator::VirtualCall { destination, .. }
             | Terminator::Await { destination, .. },
             // `AwaitAny` deliberately excluded — see the note in the sibling
@@ -2162,7 +2179,6 @@ mod tests {
                     id: BlockId(0),
                     statements: vec![],
                     terminator: Some(Terminator::Call {
-                        argument_layout: None,
                         callee: Operand::Constant(Constant::Null),
                         args: vec![],
                         ntypeargs: 0,
@@ -2240,7 +2256,6 @@ mod tests {
                     id: BlockId(0),
                     statements: vec![],
                     terminator: Some(Terminator::Call {
-                        argument_layout: None,
                         callee: Operand::Constant(Constant::Null),
                         args: vec![],
                         ntypeargs: 0,
@@ -2316,6 +2331,7 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
         }
     }
 
@@ -2326,6 +2342,7 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
         }
     }
 
@@ -2413,6 +2430,7 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
         }
     }
 
@@ -2666,6 +2684,7 @@ mod tests {
     fn captured_int_local_decl(name: Option<&str>) -> LocalDecl {
         LocalDecl {
             is_captured: true,
+            maybe_omitted: false,
             ..int_local_decl(name)
         }
     }
@@ -2673,7 +2692,6 @@ mod tests {
     fn call_into_dest(destination: Local, target: usize) -> Terminator<'static> {
         Terminator::Call {
             has_trace: false,
-            argument_layout: None,
             callee: Operand::Constant(Constant::Null),
             args: vec![],
             ntypeargs: 0,
@@ -2926,6 +2944,7 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
         });
         body.blocks[handler].landing = Some(Landing {
             error_local,
@@ -3218,7 +3237,6 @@ mod tests {
     fn call_into(target: BlockId, unwind: Option<BlockId>) -> Terminator<'static> {
         Terminator::Call {
             has_trace: false,
-            argument_layout: None,
             callee: Operand::Constant(Constant::Null),
             args: vec![],
             ntypeargs: 0,
@@ -3248,7 +3266,7 @@ mod tests {
     fn virtual_call_into(target: BlockId) -> Terminator<'static> {
         Terminator::VirtualCall {
             has_trace: false,
-            argument_layout: None,
+            layout: baml_type::CallLayout::default(),
             iface: equals_interface(),
             method: "eq".to_string(),
             args: vec![],
@@ -3528,7 +3546,6 @@ mod tests {
                     id: BlockId(1),
                     statements: vec![],
                     terminator: Some(Terminator::Call {
-                        argument_layout: None,
                         callee: Operand::Constant(Constant::Null),
                         args: vec![Operand::copy_local(array)],
                         ntypeargs: 0,

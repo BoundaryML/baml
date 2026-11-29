@@ -57,6 +57,8 @@ fn walk_rvalue_operands<'a, 'db>(value: &'a Rvalue<'db>, f: &mut impl FnMut(&'a 
         | Rvalue::Discriminant(_)
         | Rvalue::TypeTag(_)
         | Rvalue::Len(_)
+        | Rvalue::IsOmitted(_)
+        | Rvalue::Take(_)
         | Rvalue::LoadType(_)
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::CurrentPackage => {}
@@ -68,7 +70,7 @@ pub(crate) fn walk_terminator_operands<'a, 'db>(
     f: &mut impl FnMut(&'a Operand<'db>),
 ) {
     match terminator {
-        Terminator::Call { callee, args, .. } => {
+        Terminator::Call { callee, args, .. } | Terminator::CallValue { callee, args, .. } => {
             f(callee);
             args.iter().for_each(f);
         }

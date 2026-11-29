@@ -1849,6 +1849,27 @@ impl<'db> SemanticIndexBuilder<'db> {
                 return;
             }
 
+            // Only a body can compute a default the caller left out, and a
+            // call through a value does not know which function it reaches,
+            // so it cannot compute it either.
+            if matches!(kind, ast::BuiltinKind::Vm | ast::BuiltinKind::Io) {
+                for param in function
+                    .params
+                    .iter()
+                    .filter(|param| param.default.is_some())
+                {
+                    self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
+                        diagnostic_id: DiagnosticId::RustFunctionDefault,
+                        message: format!(
+                            "`{}` is written in Rust and cannot give `{}` a default: declare \
+                             the default on a BAML function that calls it",
+                            function.name, param.name
+                        ),
+                        span: param.span,
+                    });
+                }
+            }
+
             if let Some(throws) = &function.throws {
                 let mut invalid = Vec::new();
                 let generic_param_names: Vec<Name> = function

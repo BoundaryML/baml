@@ -155,7 +155,11 @@ pub fn walk_rvalue_places<'a>(rvalue: &'a Rvalue<'_>, f: &mut impl FnMut(&'a Pla
                 walk_operand_places(field, f);
             }
         }
-        Rvalue::Discriminant(place) | Rvalue::TypeTag(place) | Rvalue::Len(place) => f(place),
+        Rvalue::Discriminant(place)
+        | Rvalue::TypeTag(place)
+        | Rvalue::Len(place)
+        | Rvalue::IsOmitted(place)
+        | Rvalue::Take(place) => f(place),
         Rvalue::IsType { operand, .. }
         | Rvalue::IsTypeTag { operand, .. }
         | Rvalue::SatisfiesBound { ty: operand, .. } => {
@@ -253,6 +257,8 @@ pub fn walk_rvalue_type_slots(rvalue: &Rvalue<'_>, f: &mut impl FnMut(u32)) {
         | Rvalue::Discriminant(_)
         | Rvalue::TypeTag(_)
         | Rvalue::IsTypeTag { .. }
+        | Rvalue::IsOmitted(_)
+        | Rvalue::Take(_)
         | Rvalue::TraceHookSettings { .. }
         | Rvalue::CurrentPackage => {}
         Rvalue::MakeBoundMethod { frame, .. } => match frame {
@@ -318,6 +324,8 @@ pub fn for_each_rvalue_template_mut(rvalue: &mut Rvalue<'_>, f: &mut impl FnMut(
         | Rvalue::Discriminant(_)
         | Rvalue::TypeTag(_)
         | Rvalue::IsTypeTag { .. }
+        | Rvalue::IsOmitted(_)
+        | Rvalue::Take(_)
         | Rvalue::TraceHookSettings { .. }
         | Rvalue::CurrentPackage => {}
         Rvalue::MakeBoundMethod { frame, .. } => match frame {
@@ -357,6 +365,7 @@ pub fn for_each_terminator_template_mut(
         | Terminator::Switch { .. }
         | Terminator::Return
         | Terminator::Call { .. }
+        | Terminator::CallValue { .. }
         | Terminator::Unreachable
         | Terminator::Await { .. }
         | Terminator::AwaitAny { .. }
@@ -391,6 +400,7 @@ pub fn walk_terminator_type_slots(terminator: &Terminator<'_>, f: &mut impl FnMu
         | Terminator::Switch { .. }
         | Terminator::Return
         | Terminator::Call { .. }
+        | Terminator::CallValue { .. }
         | Terminator::Unreachable
         | Terminator::Await { .. }
         | Terminator::AwaitAny { .. }
@@ -502,6 +512,11 @@ pub fn spawn_shared_cells<'a, 'db>(body: &'a MirFunctionBody<'db>) -> HashSet<Ce
     for block in &body.blocks {
         if let Some(
             Terminator::Call {
+                args,
+                destination: Place::Local(local),
+                ..
+            }
+            | Terminator::CallValue {
                 args,
                 destination: Place::Local(local),
                 ..
@@ -621,6 +636,8 @@ pub fn rvalue_reads(
         | Rvalue::TypeTag(_)
         | Rvalue::IsType { .. }
         | Rvalue::IsTypeTag { .. }
+        | Rvalue::IsOmitted(_)
+        | Rvalue::Take(_)
         | Rvalue::MakeClosure { .. }
         | Rvalue::MakeBoundMethod { .. }
         | Rvalue::MakeVirtualBoundMethod { .. }
@@ -735,6 +752,7 @@ pub fn terminator_clobbers(model: ClobberModel, terminator: &Terminator<'_>) -> 
         }
         Terminator::ShortCircuit { destination, .. } => place_writes(destination, &mut out),
         Terminator::Call { destination, .. }
+        | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
         | Terminator::Await { destination, .. }
         | Terminator::AwaitAny { destination, .. } => {
@@ -790,6 +808,8 @@ pub fn rvalue_allocates_identity(rvalue: &Rvalue<'_>) -> bool {
         | Rvalue::TraceHookSettings { .. } => true,
         // A string has no identity: two joins of the same parts are equal.
         Rvalue::Use(_)
+        | Rvalue::IsOmitted(_)
+        | Rvalue::Take(_)
         | Rvalue::BinaryOp { .. }
         | Rvalue::UnaryOp { .. }
         | Rvalue::ConcatStrings(_)
@@ -874,6 +894,8 @@ pub fn rvalue_can_trap<'db>(body: &MirFunctionBody<'db>, rvalue: &Rvalue<'db>) -
         | Rvalue::MakeGenericFunctionFromValue { .. }
         | Rvalue::MakeVirtualFunction { .. }
         | Rvalue::LoadType(_)
+        | Rvalue::IsOmitted(_)
+        | Rvalue::Take(_)
         | Rvalue::CurrentPackage => false,
     }
 }

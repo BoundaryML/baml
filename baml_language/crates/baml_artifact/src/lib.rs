@@ -169,7 +169,14 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// Version 40: the `ArrayIterNext` and `ArrayIterNextLocal` instructions are
 /// gone: `for` over an array runs the iterator protocol. Every opcode declared
 /// after them shifted down by two.
-pub const FORMAT_VERSION: u32 = 40;
+///
+/// Version 41: no function written in Rust has a defaulted parameter: the
+/// standard library's defaults moved into BAML wrappers (`Subprocess.wait`
+/// calls `_wait`, `trace.start_span` calls `_start_span`, ...), and the
+/// natives no longer read the omission sentinel. A direct call records no
+/// argument layout, and a defaulted parameter is read through a local of its
+/// own.
+pub const FORMAT_VERSION: u32 = 41;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

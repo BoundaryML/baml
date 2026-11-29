@@ -93,15 +93,15 @@ class SpecCtx {
         render_null_as: string | null | OutputFormatDefault = OutputFormatDefault.Auto,
     ) -> string throws never {
         self._output_format._render(
-            prefix = prefix,
-            or_splitter = or_splitter,
-            enum_value_prefix = enum_value_prefix,
-            hoisted_class_prefix = hoisted_class_prefix,
-            always_hoist_enums = always_hoist_enums,
-            quote_class_fields = quote_class_fields,
-            hoist_classes = hoist_classes,
-            map_style = map_style,
-            render_null_as = render_null_as,
+            prefix,
+            or_splitter,
+            enum_value_prefix,
+            hoisted_class_prefix,
+            always_hoist_enums,
+            quote_class_fields,
+            hoist_classes,
+            map_style,
+            render_null_as,
         )
     }
 }

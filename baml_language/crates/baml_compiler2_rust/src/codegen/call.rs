@@ -19,7 +19,6 @@ impl<'db> Generator<'_, 'db> {
         callee: &Operand<'db>,
         args: &[Operand<'db>],
         ntypeargs: usize,
-        layout: Option<&baml_type::CallLayout>,
     ) -> Gen<Expr> {
         let Operand::Constant(Constant::Function(func)) = callee else {
             return Err(Rejection::Invalid(
@@ -37,9 +36,9 @@ impl<'db> Generator<'_, 'db> {
         let (type_args, args) = args.split_at(ntypeargs.min(args.len()));
         let types = self.type_operands("call", type_args)?;
         if let (FunctionKind::Bytecode, Some(symbol)) = (info.kind, self.symbols.get(&object)) {
-            return self.compiled_call(block, object, symbol, &name, info, layout, args, &types);
+            return self.compiled_call(block, object, symbol, &name, info, args, &types);
         }
-        let values = self.laid_out_args(block, &name, info, layout, args)?;
+        let values = self.laid_out_args(block, &name, info, args)?;
         let args = format!("&[{}]", values.join(", "));
         match info.kind {
             FunctionKind::Bytecode => Err(Rejection::Invalid(format!(
@@ -95,7 +94,6 @@ impl<'db> Generator<'_, 'db> {
         symbol: &str,
         name: &str,
         info: &Function,
-        layout: Option<&baml_type::CallLayout>,
         args: &[Operand<'db>],
         types: &[String],
     ) -> Gen<Expr> {
@@ -115,7 +113,7 @@ impl<'db> Generator<'_, 'db> {
             ));
             format!("&{name}")
         };
-        let slots = self.laid_out_operands(block, name, info, layout, args)?;
+        let slots = self.laid_out_operands(block, name, info, args)?;
         let typed = self.signatures.get(&object).filter(|signature| {
             !self.framed.contains(&object)
                 && signature.params.len() == slots.len()
@@ -231,21 +229,22 @@ impl<'db> Generator<'_, 'db> {
         }
     }
 
-    /// The operands of a call in callee slot order; `None` for a slot left to
-    /// its default.
+    /// The operands of a direct call, which are in its callee's slot order;
+    /// `None` for a slot left to its default.
     fn laid_out_operands(
         &mut self,
         block: BlockId,
         name: &str,
         info: &Function,
-        layout: Option<&baml_type::CallLayout>,
         args: &[Operand<'db>],
     ) -> Gen<Vec<Option<Expr>>> {
-        let exprs = args
-            .iter()
-            .map(|arg| self.operand(block, arg))
-            .collect::<Gen<Vec<_>>>()?;
-        layout_args(name, info, layout, exprs)
+        callee_arity(name, info, args.len())?;
+        args.iter()
+            .map(|arg| match arg {
+                Operand::Constant(Constant::OmittedArg) => Ok(None),
+                arg => self.operand(block, arg).map(Some),
+            })
+            .collect()
     }
 
     /// `x == null` as a bit test. The `==` driver answers a pair with a
@@ -310,20 +309,17 @@ impl<'db> Generator<'_, 'db> {
         Ok(())
     }
 
-    /// Lay out arguments in callee slot order, filling defaults with `OMITTED_ARG`.
+    /// The values of a direct call's arguments, which are in its callee's
+    /// slot order.
     pub(super) fn laid_out_args(
         &mut self,
         block: BlockId,
         name: &str,
         info: &Function,
-        layout: Option<&baml_type::CallLayout>,
         args: &[Operand<'db>],
     ) -> Gen<Vec<String>> {
-        let values = self.arg_values(block, args)?;
-        Ok(layout_args(name, info, layout, values)?
-            .into_iter()
-            .map(|slot| slot.unwrap_or_else(|| "Value::OMITTED_ARG".to_string()))
-            .collect())
+        callee_arity(name, info, args.len())?;
+        self.arg_values(block, args)
     }
 
     pub(super) fn arg_values(&mut self, block: BlockId, args: &[Operand<'db>]) -> Gen<Vec<String>> {
@@ -371,7 +367,7 @@ impl<'db> Generator<'_, 'db> {
         traced: bool,
         ntypeargs: usize,
         self_arg: usize,
-        layout: Option<&baml_type::CallLayout>,
+        layout: &baml_type::CallLayout,
     ) -> Gen<String> {
         let (iface, iface_args) = self.interface_operands(iface)?;
         let (type_args, args) = args.split_at(ntypeargs.min(args.len()));
@@ -384,11 +380,8 @@ impl<'db> Generator<'_, 'db> {
             )));
         };
         // Implementations may add optional parameters, so only matching arities run inline.
-        let named = layout.is_some_and(|layout| layout.0.iter().any(Option::is_some));
-        let layout = layout.map_or_else(
-            || "None".to_string(),
-            |layout| format!("Some(&[{}])", named_arg_slots(layout)),
-        );
+        let named = layout.0.iter().any(Option::is_some);
+        let layout = format!("Some(&[{}])", named_arg_slots(layout));
         // A known site shares the interpreter's cache for its `VirtualCall`.
         let cache_site = self
             .positions
@@ -425,35 +418,16 @@ impl<'db> Generator<'_, 'db> {
     }
 }
 
-/// Named arguments in callee slot order; positional calls keep their original order.
-fn layout_args<T>(
-    name: &str,
-    info: &Function,
-    layout: Option<&baml_type::CallLayout>,
-    args: Vec<T>,
-) -> Gen<Vec<Option<T>>> {
-    let slots = layout
-        .filter(|layout| layout.0.iter().any(Option::is_some))
-        .map(|layout| layout.map_to(&info.argument_layout()))
-        .transpose()
-        .map_err(|mismatch| {
-            Rejection::Invalid(format!("call to `{name}` does not fit it: {mismatch:?}"))
-        })?;
-    let arity = slots.as_ref().map_or(args.len(), Vec::len);
-    if arity != info.arity {
-        return Err(Rejection::Invalid(format!(
+/// A direct call passes one value per slot of its callee.
+fn callee_arity(name: &str, info: &Function, arity: usize) -> Gen<()> {
+    if arity == info.arity {
+        Ok(())
+    } else {
+        Err(Rejection::Invalid(format!(
             "`{name}` called with {arity} of {} arguments",
             info.arity
-        )));
+        )))
     }
-    let mut args: Vec<_> = args.into_iter().map(Some).collect();
-    Ok(match slots {
-        Some(slots) => slots
-            .into_iter()
-            .map(|slot| slot.and_then(|i| args[i].take()))
-            .collect(),
-        None => args,
-    })
 }
 
 pub(super) fn named_arg_slots(layout: &baml_type::CallLayout) -> String {

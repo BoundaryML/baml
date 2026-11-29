@@ -126,6 +126,14 @@ class Subprocess {
         self,
         timeout: root.time.Duration? = null,
     ) -> ProcessExit throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
+        self._wait(timeout)
+    }
+
+    /// (internal) The native backing `wait`; the timeout has been resolved.
+    function _wait(
+        self,
+        timeout: root.time.Duration?,
+    ) -> ProcessExit throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
         $rust_io_function
     }
 

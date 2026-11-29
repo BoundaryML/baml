@@ -221,19 +221,6 @@ fn fold<'db>(value: &Rvalue<'db>) -> Option<Constant<'db>> {
                 BinOp::Ne => Some(Constant::Bool(false)),
                 _ => None,
             },
-            // A defaulted parameter's entry test, once inlining has put a
-            // call's argument in the parameter's place: only the omission
-            // sentinel equals itself.
-            (Constant::OmittedArg, other) | (other, Constant::OmittedArg)
-                if scalar(other) || matches!(other, Constant::OmittedArg) =>
-            {
-                let omitted = matches!(other, Constant::OmittedArg);
-                match op {
-                    BinOp::Eq => Some(Constant::Bool(omitted)),
-                    BinOp::Ne => Some(Constant::Bool(!omitted)),
-                    _ => None,
-                }
-            }
             _ => None,
         },
         _ => None,
@@ -414,6 +401,11 @@ fn live_out<const PRECISE: bool>(
                 unwind,
                 ..
             }
+            | Terminator::CallValue {
+                destination,
+                unwind,
+                ..
+            }
             | Terminator::VirtualCall {
                 destination,
                 unwind,
@@ -530,6 +522,10 @@ pub(super) fn materialize_operand_prefixes(body: &mut MirFunctionBody<'_>) {
                 destination: Place::Local(local),
                 ..
             }
+            | Terminator::CallValue {
+                destination: Place::Local(local),
+                ..
+            }
             | Terminator::VirtualCall {
                 destination: Place::Local(local),
                 ..
@@ -580,6 +576,7 @@ pub(super) fn materialize_operand_prefixes(body: &mut MirFunctionBody<'_>) {
                     span: None,
                     scope_span: None,
                     is_captured: false,
+                    maybe_omitted: false,
                 });
                 body.blocks[def_block.0].statements.push(Statement {
                     kind: StatementKind::Assign {
@@ -601,9 +598,11 @@ fn prefix_operands<'a, 'db>(
 ) -> Vec<&'a mut Operand<'db>> {
     if index == block.statements.len() {
         return match &mut block.terminator {
-            Some(Terminator::Call { args, .. } | Terminator::VirtualCall { args, .. }) => {
-                args.iter_mut().collect()
-            }
+            Some(
+                Terminator::Call { args, .. }
+                | Terminator::CallValue { args, .. }
+                | Terminator::VirtualCall { args, .. },
+            ) => args.iter_mut().collect(),
             _ => Vec::new(),
         };
     }
@@ -785,6 +784,7 @@ mod tests {
                     span: None,
                     scope_span: None,
                     is_captured: false,
+                    maybe_omitted: false,
                 })
                 .collect(),
         };

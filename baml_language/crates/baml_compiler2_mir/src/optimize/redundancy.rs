@@ -768,6 +768,7 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
         }
     }
 
@@ -840,12 +841,11 @@ mod tests {
     }
 
     fn call(target: usize) -> Terminator<'static> {
-        Terminator::Call {
+        Terminator::CallValue {
             has_trace: false,
-            argument_layout: None,
+            layout: baml_type::CallLayout::default(),
             callee: Operand::copy_local(Local(1)),
             args: Vec::new(),
-            ntypeargs: 0,
             destination: Place::Local(Local(0)),
             target: BlockId(target),
             unwind: None,

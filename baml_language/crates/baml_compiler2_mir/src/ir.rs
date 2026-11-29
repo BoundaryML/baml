@@ -230,6 +230,10 @@ pub struct MirFunction<'db> {
     /// Indexed by `lambda_idx` in `Rvalue::MakeClosure`.
     /// Empty until lambda lowering is implemented.
     pub lambdas: Vec<MirFunction<'db>>,
+    /// The value slots the function reads, one per declared parameter
+    /// ([`crate::function_layout`] for a declaration; a lambda's are all
+    /// required). A defaulted parameter's slot is named.
+    pub layout: baml_type::CallLayout,
     /// Runtime signature metadata, populated by `lower_lambda` for lambda
     /// functions only. A top-level function's is the
     /// [`runtime_signature`](crate::runtime_signature) query; `None` there
@@ -294,6 +298,11 @@ pub struct LocalDecl {
     /// this). Set when the local is declared, from HIR's capture analysis;
     /// nothing flips it afterwards.
     pub is_captured: bool,
+    /// The caller may have passed nothing here. Only a parameter with a
+    /// default has this, and it is read only by [`Rvalue::IsOmitted`] and
+    /// [`Rvalue::Take`]: its declared type holds only once the caller passed
+    /// something. Never captured.
+    pub maybe_omitted: bool,
 }
 
 // ============================================================================
@@ -663,23 +672,21 @@ pub enum Terminator<'db> {
     /// The return value should already be stored in `_0` (the return place).
     Return,
 
-    /// Call a function.
+    /// Call a function known here.
     ///
     /// A call to an I/O function written in Rust (a `$rust_io_function`, see
     /// [`is_io_function`](crate::is_io_function)) is a suspension point: the engine runs
-    /// the operation and the caller resumes at `target`. Its operands are the
-    /// callee's own layout: defaulted arguments are passed, and the type
-    /// arguments the operation reads come after the value arguments, so
-    /// `ntypeargs` is 0.
+    /// the operation and the caller resumes at `target`. The type arguments
+    /// the operation reads come after its value arguments, so `ntypeargs` is 0.
     Call {
         /// Whether the final `args` operand is an invocation trace attachment,
         /// rather than a callee parameter.
         has_trace: bool,
-        /// The value slots this site was checked against, leading type
-        /// arguments excluded. `None` only for compiler-synthesized calls,
-        /// whose operands are already in the callee's own layout.
-        argument_layout: Option<baml_type::CallLayout>,
-        /// The function to call.
+        /// The function to call: a [`Constant::Function`] (a function with
+        /// type arguments baked in is called through its value, or directly
+        /// with them as operands). The value arguments are in ITS layout ([`crate::function_layout`]), one per
+        /// slot, a defaulted parameter the call does not pass getting
+        /// `<omitted>`.
         callee: Operand<'db>,
         /// Arguments to pass.
         ///
@@ -701,6 +708,29 @@ pub enum Terminator<'db> {
         unwind: Option<BlockId>,
     },
 
+    /// Call a function value: a local, a capture, a field read into a
+    /// local, or a global (`const item`). Which function runs, and so its
+    /// layout, is known only at run time, which reconciles `layout` with the
+    /// callee's own ([`baml_type::CallLayout::map_to`]). The value carries
+    /// its complete frame, so no type arguments are passed.
+    CallValue {
+        /// Whether the final `args` operand is an invocation trace attachment.
+        has_trace: bool,
+        /// The slots `args` are in: those of the function TYPE the site was
+        /// checked against.
+        layout: baml_type::CallLayout,
+        /// The function value to call.
+        callee: Operand<'db>,
+        /// One value per slot of `layout`, then the trace attachment when
+        /// `has_trace`.
+        args: Vec<Operand<'db>>,
+        destination: Place,
+        /// Block to jump to after the call returns normally.
+        target: BlockId,
+        /// Block to jump to if the call throws (for catch).
+        unwind: Option<BlockId>,
+    },
+
     /// Open-world virtual interface-method dispatch.
     ///
     /// Used when `Self`'s concrete type is not statically known — a bounded
@@ -715,9 +745,10 @@ pub enum Terminator<'db> {
     VirtualCall {
         /// Whether the final `args` operand is an invocation trace attachment.
         has_trace: bool,
-        /// The value slots this site was checked against (receiver included,
-        /// type arguments excluded); see [`Terminator::Call::argument_layout`].
-        argument_layout: Option<baml_type::CallLayout>,
+        /// The slots the value arguments are in: those of the INTERFACE
+        /// method (receiver included, type arguments excluded). At run time
+        /// they are reconciled with the implementation's.
+        layout: baml_type::CallLayout,
         /// The interface to resolve against, as a template the emitter pushes
         /// with `LoadType`. Non-generic today (`baml.ops.Equals`/`Compare`); a
         /// parameterized interface bakes its arguments into the template.
@@ -868,6 +899,7 @@ impl Terminator<'_> {
             Terminator::Unreachable => vec![],
             Terminator::Spawn { resume, .. } => vec![*resume],
             Terminator::Call { target, unwind, .. }
+            | Terminator::CallValue { target, unwind, .. }
             | Terminator::VirtualCall { target, unwind, .. }
             | Terminator::Await { target, unwind, .. }
             | Terminator::AwaitAny { target, unwind, .. } => {
@@ -1019,6 +1051,17 @@ pub enum Rvalue<'db> {
     },
     /// Use an operand directly.
     Use(Operand<'db>),
+
+    /// Whether the caller passed nothing for a
+    /// [`maybe_omitted`](LocalDecl::maybe_omitted) parameter: `is_omitted(_1)`.
+    /// The place is always that parameter's local; it is a place so that
+    /// every walk over the places an rvalue reads sees it.
+    IsOmitted(Place),
+
+    /// The value of a [`maybe_omitted`](LocalDecl::maybe_omitted) parameter
+    /// the caller passed: `take(_1)`. The place is always that parameter's
+    /// local.
+    Take(Place),
 
     /// Binary operation: `_1 + _2`
     BinaryOp {
@@ -1338,6 +1381,8 @@ impl<'db> Rvalue<'db> {
             Self::LoadType(_)
             | Self::CurrentPackage
             | Self::Uint8Array(_)
+            | Self::IsOmitted(_)
+            | Self::Take(_)
             | Self::MakeGenericFunction { .. } => true,
             // An instance with a finalizer is observed when it is collected.
             Self::Aggregate {
@@ -1444,10 +1489,10 @@ pub enum Constant<'db> {
     String(String),
     Bool(bool),
     Null,
-    /// Internal sentinel used for omitted defaulted function parameters.
-    ///
-    /// User BAML code cannot construct this value. Callee-entry default
-    /// prologues replace it before user body code observes the parameter.
+    /// "The caller passed nothing here": only ever a value argument of a
+    /// call, in a slot its layout names. The callee reads it only through
+    /// [`Rvalue::IsOmitted`] on a [`maybe_omitted`](LocalDecl::maybe_omitted)
+    /// parameter. User BAML code cannot construct this value.
     OmittedArg,
     /// A function reference with structured item identification.
     ///

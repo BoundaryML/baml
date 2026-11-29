@@ -26,7 +26,7 @@ pub use optimize::{
     },
     live_in_precise, resolve_dispatches, verify,
 };
-pub use signature::runtime_signature;
+pub use signature::{function_layout, runtime_signature};
 
 /// Database trait for compiler2 MIR queries.
 #[salsa::db]

@@ -459,6 +459,7 @@ impl<'db> Groups<'db> {
                     span: body.locals[root].span,
                     scope_span: None,
                     is_captured: false,
+                    maybe_omitted: false,
                 });
             }
         }
@@ -597,6 +598,7 @@ enum Access {
 fn terminator_destination<'a>(terminator: &'a Terminator<'_>) -> Option<&'a Place> {
     match terminator {
         Terminator::Call { destination, .. }
+        | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
         | Terminator::Await { destination, .. }
         | Terminator::AwaitAny { destination, .. }
@@ -665,7 +667,11 @@ fn visit_rvalue(value: &mut Rvalue<'_>, f: &mut impl FnMut(&mut Place, Access)) 
                 visit_operand(value, f);
             }
         }
-        Rvalue::Discriminant(place) | Rvalue::TypeTag(place) | Rvalue::Len(place) => {
+        Rvalue::Discriminant(place)
+        | Rvalue::TypeTag(place)
+        | Rvalue::Len(place)
+        | Rvalue::IsOmitted(place)
+        | Rvalue::Take(place) => {
             f(place, Access::Read);
         }
         Rvalue::TraceHookSettings { .. }
@@ -719,6 +725,12 @@ fn visit_terminator(terminator: &mut Terminator<'_>, f: &mut impl FnMut(&mut Pla
             f(&mut Place::Local(*destination), Access::Write);
         }
         Terminator::Call {
+            callee,
+            args,
+            destination,
+            ..
+        }
+        | Terminator::CallValue {
             callee,
             args,
             destination,

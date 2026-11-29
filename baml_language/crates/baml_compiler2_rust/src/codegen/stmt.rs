@@ -303,16 +303,15 @@ impl<'db> Generator<'_, 'db> {
             terminator @ Terminator::Call { .. } if self.call_suspends(terminator) => {
                 self.suspension(id)?;
             }
-            Terminator::VirtualCall { .. } => self.suspension(id)?,
+            Terminator::VirtualCall { .. } | Terminator::CallValue { .. } => self.suspension(id)?,
             Terminator::Call {
                 callee,
                 args,
                 ntypeargs,
-                argument_layout,
                 destination,
                 ..
             } => {
-                let call = self.call(id, callee, args, *ntypeargs, argument_layout.as_ref())?;
+                let call = self.call(id, callee, args, *ntypeargs)?;
                 let code = self.store(id, destination, &call)?;
                 self.emit_statement(&code);
             }

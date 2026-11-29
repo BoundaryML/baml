@@ -1,7 +1,7 @@
 //! Rvalues: operators, type tests, and aggregates.
 
 use baml_compiler2_mir::{
-    AggregateKind, BinOp, BlockId, BoundFrame, Rvalue, TyTemplate, TypeTest, UnaryOp,
+    AggregateKind, BinOp, BlockId, BoundFrame, Operand, Rvalue, TyTemplate, TypeTest, UnaryOp,
     class_display_name, enum_display_name, function_display_name,
 };
 use baml_type::typetag;
@@ -18,6 +18,12 @@ impl<'db> Generator<'_, 'db> {
     pub(super) fn rvalue(&mut self, block: BlockId, rvalue: &Rvalue<'db>) -> Gen<Expr> {
         let code = match rvalue {
             Rvalue::Use(operand) => return self.operand(block, operand),
+            Rvalue::IsOmitted(place) => {
+                let value = self.load(block, place)?;
+                let value = self.value_arg(&value);
+                return Ok(Expr::new(format!("({value}).is_omitted()"), Repr::Bool));
+            }
+            Rvalue::Take(place) => return self.operand(block, &Operand::Copy(place.clone())),
             Rvalue::BinaryOp { op, left, right } => {
                 if let Some((tested, negate)) = rvalue.null_test() {
                     let value = self.value_operand(block, tested)?;

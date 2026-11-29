@@ -96,6 +96,7 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
         }
     }
 

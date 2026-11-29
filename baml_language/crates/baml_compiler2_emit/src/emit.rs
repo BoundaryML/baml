@@ -686,9 +686,11 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 self.operand_reads_spawn_captured_local(key, seen)
                     || self.operand_reads_spawn_captured_local(value, seen)
             }),
-            Rvalue::Discriminant(place) | Rvalue::TypeTag(place) | Rvalue::Len(place) => {
-                self.place_reads_spawn_captured_local(place, seen)
-            }
+            Rvalue::Discriminant(place)
+            | Rvalue::TypeTag(place)
+            | Rvalue::Len(place)
+            | Rvalue::IsOmitted(place)
+            | Rvalue::Take(place) => self.place_reads_spawn_captured_local(place, seen),
             Rvalue::IsType { operand, .. }
             | Rvalue::IsTypeTag { operand, .. }
             | Rvalue::SatisfiesBound { ty: operand, .. }
@@ -1491,11 +1493,10 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         self.bytecode.meta[index].operand = Some(operand);
     }
 
-    /// Record the checked argument layout of an already-emitted call.
-    fn record_call_layout(&mut self, index: usize, layout: Option<&baml_type::CallLayout>) {
-        if let Some(layout) = layout {
-            self.bytecode.call_layouts.insert(index, layout.clone());
-        }
+    /// Record the slots an already-emitted call through a value or an
+    /// interface pushed, which the run time reconciles with its callee's.
+    fn record_call_layout(&mut self, index: usize, layout: &baml_type::CallLayout) {
+        self.bytecode.call_layouts.insert(index, layout.clone());
     }
 
     /// Set `OperandMeta::Var` for an instruction if the slot has a name.
@@ -2802,7 +2803,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
             Terminator::Call {
                 has_trace,
-                argument_layout,
                 callee,
                 args,
                 ntypeargs,
@@ -2814,11 +2814,10 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 let ntypeargs = u16::try_from(*ntypeargs)
                     .unwrap_or_else(|_| unreachable!("a call's type-argument count fits in u16"));
                 let call_span = self.current_debug_span;
-                let callee_item = pull_semantics::resolve_constant_function_item(
-                    callee,
-                    &self.analysis.classifications,
-                    &self.analysis.def_use,
-                );
+                let callee_item = match callee {
+                    Operand::Constant(Constant::Function(func)) => Some(*func),
+                    _ => None,
+                };
                 let global_callee = callee_item
                     .and_then(|func| self.try_function_global_index(func))
                     .map(GlobalIndex::from_raw);
@@ -2865,7 +2864,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                         }
                     } else if !*has_trace
                         && ntypeargs == 0
-                        && argument_layout.is_none()
                         && args.len() == 2
                         && callee_item.is_some_and(|func| self.is_equals_driver(func))
                     {
@@ -2891,7 +2889,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                     self.set_debug_span(call_span, false);
                     let inst = self.emit(instruction);
                     self.terminator_pc = Some(inst);
-                    self.record_call_layout(inst, argument_layout.as_ref());
                     if let Some(func) = callee_item {
                         self.set_operand(
                             inst,
@@ -2903,31 +2900,50 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                     self.emit_store_place(destination);
                     self.emit_jump_unless_fallthrough(*target);
                 } else {
-                    // The runtime callee's parameter list is unknown here, so
-                    // every lowered indirect call must say what it pushed.
-                    assert!(
-                        argument_layout.is_some(),
-                        "indirect calls require an explicit caller layout"
-                    );
+                    // A function constant with no global slot here is called
+                    // as a value, its arguments already in its own slots.
                     unwrap_infallible(pull_semantics::walk_call_indirect_operands(
                         self, callee, args, *has_trace,
                     ));
                     if *has_trace {
                         self.emit(Instruction::SetCallTrace);
                     }
-                    let instruction = Instruction::CallIndirect;
                     self.set_debug_span(call_span, false);
-                    let inst = self.emit(instruction);
+                    let inst = self.emit(Instruction::CallIndirect);
                     self.terminator_pc = Some(inst);
-                    self.record_call_layout(inst, argument_layout.as_ref());
                     self.emit_store_place(destination);
                     self.emit_jump_unless_fallthrough(*target);
                 }
             }
 
+            Terminator::CallValue {
+                has_trace,
+                layout,
+                callee,
+                args,
+                destination,
+                target,
+                unwind: _,
+            } => {
+                let call_span = self.current_debug_span;
+                unwrap_infallible(pull_semantics::walk_call_indirect_operands(
+                    self, callee, args, *has_trace,
+                ));
+                if *has_trace {
+                    self.emit(Instruction::SetCallTrace);
+                }
+                self.set_debug_span(call_span, false);
+                let inst = self.emit(Instruction::CallIndirect);
+                self.terminator_pc = Some(inst);
+                // The run time reconciles these slots with the callee's.
+                self.record_call_layout(inst, layout);
+                self.emit_store_place(destination);
+                self.emit_jump_unless_fallthrough(*target);
+            }
+
             Terminator::VirtualCall {
                 has_trace,
-                argument_layout,
+                layout,
                 iface,
                 method,
                 args,
@@ -2972,7 +2988,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 };
                 let inst = self.emit(instruction);
                 self.terminator_pc = Some(inst);
-                self.record_call_layout(inst, argument_layout.as_ref());
+                self.record_call_layout(inst, layout);
                 self.set_operand(inst, OperandMeta::Callable(method.clone()));
                 self.emit_store_place(destination);
                 self.emit_jump_unless_fallthrough(*target);
@@ -4271,7 +4287,6 @@ fn is_io_call<'db>(db: &'db dyn baml_compiler2_mir::Db, term: &Terminator<'db>) 
         term,
         Terminator::Call {
             has_trace: false,
-            argument_layout: None,
             callee: Operand::Constant(Constant::Function(func)),
             ntypeargs: 0,
             ..
@@ -4330,6 +4345,7 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
         }
     }
 
