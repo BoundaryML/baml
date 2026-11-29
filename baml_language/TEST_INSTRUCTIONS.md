@@ -82,8 +82,8 @@ dead code.
 
 One thing deliberately *not* done: mounting the stdlib as a source-less
 precompiled package (what runtime `reflect.Package.compile` does) is faster
-again, but without stdlib bodies a direct sysop call lowers to `call` instead of
-`sys_op`, and checks that walk stdlib bodies or declaration sites (E0153, E0163)
+again, but without stdlib bodies a direct sysop call is emitted as `Call` instead
+of `SysOp`, and checks that walk stdlib bodies or declaration sites (E0153, E0163)
 go silent. Speed there would mean testing a different artifact than we ship.
 
 ## Test Suites

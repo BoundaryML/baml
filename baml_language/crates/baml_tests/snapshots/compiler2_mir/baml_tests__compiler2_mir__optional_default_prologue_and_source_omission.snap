@@ -5,21 +5,27 @@ fn user.add(base: int, amount: int) -> int {
     // Locals:
     let _0: int // _0 // return
     let _1: int // base // param
-    let _2: int // amount // param
-    let _3: bool
+    let _2: int [maybe omitted] // param
+    let _3: int // amount
+    let _4: bool
 
     bb0: {
-        _3 = copy _2 == const <omitted>;
-        branch copy _3 -> [bb1, bb2];
+        _4 = is_omitted(_2);
+        branch copy _4 -> [bb2, bb1];
     }
 
     bb1: {
-        _2 = copy _1 + const 2_i64;
-        goto -> bb2;
+        _3 = take(_2);
+        goto -> bb3;
     }
 
     bb2: {
-        _0 = copy _1 + copy _2;
+        _3 = int_add copy _1, const 2_i64;
+        goto -> bb3;
+    }
+
+    bb3: {
+        _0 = int_add copy _1, copy _3;
         return;
     }
 }

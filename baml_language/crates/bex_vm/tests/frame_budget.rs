@@ -190,8 +190,11 @@ fn exact_and_general_calls_execute_to_the_measured_budget() {
 fn larger_frames_consume_more_of_the_shared_budget() {
     let mut source = SOURCE.to_string();
     source.push_str("function wide_depth(n: int) -> int { ");
+    // A division can fail, so each one is evaluated where it is written,
+    // in front of the call, and its result is live across it. An addition
+    // cannot, and would be evaluated after the call instead.
     for index in 0..64 {
-        write!(source, "let local{index} = n + {index}; ").unwrap();
+        write!(source, "let local{index} = n / {}; ", index + 1).unwrap();
     }
     source.push_str("if (n == 0) { 0 } else { wide_depth(n - 1)");
     for index in 0..64 {

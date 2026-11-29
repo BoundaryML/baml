@@ -8,8 +8,8 @@ dep @3 $0 via @1
 dep @4 baml prelude
 import object @2 enum Level
 import object @3 class Minted
-import object @4 interface ToString
+import global @4 default body ToString.to_string
 export object function level_name = Code(2)
-export object function render = Code(6)
+export object function render = Code(5)
 export global function level_name = 0
 export global function render = 1

@@ -14,6 +14,86 @@ use baml_type::ParamTy;
 
 use crate::{RuntimeLowering, RuntimeSignature};
 
+/// The value slots `func` reads, one per declared parameter (`self`
+/// included), a defaulted one named: what a direct call's value arguments
+/// are laid out as, and what a call through a value or an interface is
+/// reconciled with at run time. The one definition of a function's layout.
+pub fn function_layout<'db>(
+    db: &'db dyn crate::Db,
+    func: baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>,
+) -> baml_type::CallLayout {
+    baml_type::CallLayout::from_modes(
+        baml_compiler2_hir_ty::callable::callable_signature(db, func)
+            .params
+            .iter()
+            .map(|param| (param.name.clone(), param.mode)),
+    )
+}
+
+/// Whether a call of `func` may name it directly. A traced call of an I/O
+/// function stays a call through a value, which applies its trace attachment
+/// the way the run time does for a function value; the operation's own call
+/// carries none. Lowering and the optimizer's value-call rewrite both ask.
+pub(crate) fn may_call_directly<'db>(
+    db: &'db dyn crate::Db,
+    func: baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>,
+    has_trace: bool,
+) -> bool {
+    !(has_trace && crate::is_io_function(db, func))
+}
+
+/// The operands of a direct call of `callee` with `type_args`: ahead of
+/// `values`, as the call's leading type arguments, or, for an I/O function
+/// written in Rust, after them, where its operation reads them. With the
+/// call's leading type-argument count. A trace attachment, if any, comes
+/// last in `values`; an I/O call carries none.
+pub(crate) fn direct_call_operands<'db>(
+    db: &'db dyn crate::Db,
+    callee: &crate::Operand<'db>,
+    type_args: Vec<crate::Operand<'db>>,
+    values: Vec<crate::Operand<'db>>,
+) -> (Vec<crate::Operand<'db>>, usize) {
+    let io = matches!(
+        callee,
+        crate::Operand::Constant(crate::Constant::Function(function))
+            if crate::is_io_function(db, *function)
+    );
+    if io {
+        let mut operands = values;
+        operands.extend(type_args);
+        (operands, 0)
+    } else {
+        let ntypeargs = type_args.len();
+        let mut operands = type_args;
+        operands.extend(values);
+        (operands, ntypeargs)
+    }
+}
+
+/// The method `method` of the interface `iface` declares: what a
+/// `virtual_call` on it was checked against.
+pub(crate) fn interface_method<'db>(
+    db: &'db dyn crate::Db,
+    iface: &crate::TyTemplateInterface,
+    method: &str,
+) -> Option<baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>> {
+    use baml_compiler2_hir::loc::DeclRef;
+    match baml_compiler2_hir_ty::layout::interface_ref_of(db, &iface.name)? {
+        DeclRef::Source(interface) => interface_data(db, interface)
+            .methods
+            .iter()
+            .copied()
+            .find(|&function| function_data(db, function).name.as_str() == method)
+            .map(DeclRef::Source),
+        DeclRef::External(_) => baml_compiler2_hir_ty::extern_loc::extern_interface_method(
+            db,
+            &iface.name,
+            &Name::new(method),
+        )
+        .map(DeclRef::External),
+    }
+}
+
 /// A declared function's run-time signature ([`RuntimeSignature`]), with its
 /// types converted through its own package's alias environment. A lambda's
 /// is recorded by lowering on its `MirFunction` instead.

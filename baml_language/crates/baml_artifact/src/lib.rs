@@ -176,7 +176,17 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// Version 40: `reflect.Session` is gone. The generated `SysOp` enum, which a
 /// pooled function's kind stores, loses `ReflectSessionCompile`, so the tags
 /// after it move up.
-pub const FORMAT_VERSION: u32 = 40;
+///
+/// Version 41: the instruction and opcode sets changed. `ArrayIterNext`,
+/// `ArrayIterNextLocal`, `JumpIfFalseOrPop`, `JumpIfTrueOrPop`,
+/// `JumpIfNotNullOrPop` and `IsNotNull` are gone and `IntToFloat` is new, so
+/// every opcode declared after them moved: `for` over an array runs the
+/// iterator protocol, `&&`, `||` and `??` are plain branches, and an operator
+/// on two primitives is the specialized instruction its kind names (the
+/// `baml.ops` bitwise drivers are gone). No function written in Rust has a
+/// defaulted parameter: a direct call records no argument layout, and a
+/// defaulted parameter is read through a local of its own.
+pub const FORMAT_VERSION: u32 = 41;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

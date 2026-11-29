@@ -282,10 +282,15 @@ namespace baml.ops:
   type ShiftRight
   type Subtract
   function __union_add
+  function __union_bit_and
+  function __union_bit_or
+  function __union_bit_xor
   function __union_div
   function __union_mul
   function __union_neg
   function __union_rem
+  function __union_shl
+  function __union_shr
   function __union_sub
   function equals_equals
 namespace baml.panics:

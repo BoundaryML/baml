@@ -1567,6 +1567,12 @@ pub struct InferenceResult<'db, T = baml_type::Ty> {
     /// Coercion steps per expression (r-a's `expr_adjustments` shape).
     /// S16: MIR synthesizes the recorded coercions instead of re-deciding.
     pub expr_adjustments: FxHashMap<ExprId, Box<[Adjustment<T>]>>,
+    /// The type a null test leaves, keyed by the expression that tests:
+    /// for each optional link (`a?.b`, `a?.[i]`, `f?.(..)`, `a?.m(..)`'s
+    /// callee) the type of the value it reads past the test, and for
+    /// `a ?? b` the type of `a` without `null`. MIR declares the local the
+    /// value moves into after the test with it.
+    pub present_types: FxHashMap<ExprId, T>,
 }
 
 /// The working instantiation: the engine records in its native interned
@@ -1592,6 +1598,7 @@ impl<T> InferenceResult<'_, T> {
             call_plans: FxHashMap::default(),
             type_bindings: FxHashMap::default(),
             expr_adjustments: FxHashMap::default(),
+            present_types: FxHashMap::default(),
         }
     }
 }
@@ -3604,7 +3611,7 @@ impl<'db> InferenceContext<'db> {
             Expr::OptionalMemberAccess { base, member } => {
                 let base_ty = self.infer_expr(body, *base, &Expectation::None);
                 self.check_needless_chain(body, expr, *base, &base_ty);
-                let nonnull = self.peel_chain_null(&base_ty);
+                let nonnull = self.peel_chain_null(expr, &base_ty);
                 self.field_access(expr, &nonnull, member)
             }
             Expr::OptionalCall { callee, args } => {
@@ -3613,7 +3620,7 @@ impl<'db> InferenceContext<'db> {
                 });
                 self.report_mounted_reserved_call(expr, *callee);
                 self.check_needless_chain(body, expr, *callee, &callee_ty);
-                let nonnull = self.peel_chain_null(&callee_ty);
+                let nonnull = self.peel_chain_null(expr, &callee_ty);
                 let args = args.clone();
                 self.check_call_args(body, expr, *callee, &nonnull, false, &args)
             }
@@ -4713,8 +4720,12 @@ impl<'db> InferenceContext<'db> {
                 // value, so it dispatches on the peeled type (the
                 // corpus pins the skip semantics).
                 let lhs = if matches!(body.exprs[target], Expr::OptionalChain { .. }) {
+                    // Outside the chain's own frame, so the null is removed
+                    // here; MIR reads the place at this type.
                     let resolved = self.structurally_resolve(&lhs);
-                    self.remove_null(&resolved)
+                    let present = self.remove_null(&resolved);
+                    self.result.present_types.insert(target, present.clone());
+                    present
                 } else {
                     lhs
                 };
@@ -5744,6 +5755,7 @@ impl<'db> InferenceContext<'db> {
                 // gives the fallback no shape: `cb ?? (x) -> { x }`
                 // returned as `unknown` still types `x` from `cb`.
                 let inner = self.remove_null(&lhs_ty);
+                self.result.present_types.insert(expr, inner.clone());
                 let rhs_expectation = match expected.adjust_for_branches(&mut self.table) {
                     enclosing @ Expectation::HasType(_)
                         if self.expectation_shapes(body, rhs, &enclosing) =>
@@ -5897,7 +5909,7 @@ impl<'db> InferenceContext<'db> {
         let subject = if optional {
             // Chain semantics: the base's null peels here and the
             // enclosing OptionalChain boundary re-unions it.
-            self.peel_chain_null(&base_ty)
+            self.peel_chain_null(expr, &base_ty)
         } else {
             base_ty
         };
@@ -6236,7 +6248,7 @@ impl<'db> InferenceContext<'db> {
     /// the non-null part - TS short-circuit semantics. The rest of the
     /// chain is skipped when the base is null, so the chain's first `?.`
     /// link sets the point the boundary rejoins from.
-    fn peel_chain_null(&mut self, ty: &Ty) -> Ty {
+    fn peel_chain_null(&mut self, link: ExprId, ty: &Ty) -> Ty {
         let resolved = self.structurally_resolve(ty);
         let nonnull = self.remove_null(&resolved);
         let chain = self
@@ -6251,6 +6263,7 @@ impl<'db> InferenceContext<'db> {
             let skip = self.skip_point();
             self.chains[chain].skip = Some(skip);
         }
+        self.result.present_types.insert(link, nonnull.clone());
         nonnull
     }
 
@@ -7152,7 +7165,7 @@ impl<'db> InferenceContext<'db> {
                 let member = member.clone();
 
                 let receiver = self.infer_expr(body, *base, &Expectation::None);
-                let nonnull = self.peel_chain_null(&receiver);
+                let nonnull = self.peel_chain_null(callee, &receiver);
                 let (ty, bound, resolution) = self.member_callee(call, callee, &nonnull, &member);
                 self.result.type_of_expr.insert(callee, ty.clone());
                 if let Some(resolution) = resolution {
@@ -10872,9 +10885,14 @@ impl<'db> InferenceContext<'db> {
             }),
             MemberDeclarer::ImplMethod { func, .. } => match func {
                 DeclRef::Source(func) => self.declaring_interface_of_method(*func),
-                // A served package's row does not carry its declaring
-                // interface, so the message stays the general one.
-                DeclRef::External(_) => None,
+                // A served row's dispatch slot names its interface.
+                DeclRef::External(func) => match func.slot(self.db) {
+                    crate::callable::ExternalCallTarget::Interface { interface, .. } => {
+                        Some(interface.name().clone())
+                    }
+                    crate::callable::ExternalCallTarget::Free { .. }
+                    | crate::callable::ExternalCallTarget::Method { .. } => None,
+                },
             },
             // FIELD declarers cannot reach here — the only caller has already
             // required `member.is_method`.
@@ -13336,6 +13354,7 @@ impl<'db> InferenceContext<'db> {
             .type_of_expr
             .values_mut()
             .chain(result.type_of_pat.values_mut())
+            .chain(result.present_types.values_mut())
         {
             *ty = self.finalize_ty(ty).into_ty();
         }
@@ -14948,6 +14967,10 @@ impl<'db> InferenceContext<'db> {
     /// and `implements` blocks on classes both answer). A projection the
     /// oracle cannot determine stays the error sentinel: iteration over
     /// a type with no `Iterable` evidence has no element type.
+    ///
+    /// The loop calls `iter` and `next`, so it throws what they throw: the
+    /// projection `(coll as baml.iter.Iterable).Error`, recorded at the
+    /// collection as a call records its callee's throws.
     fn iteration_item(&mut self, collection: &Ty, at: ExprId) -> Ty {
         let Some(iterable_decl) =
             self.lang_decl(baml_base::LangPackage::Baml, &["iter"], "Iterable")
@@ -14970,6 +14993,11 @@ impl<'db> InferenceContext<'db> {
             obligations::GoalPurpose::Coercion,
         ));
         let existential = iterable.existential();
+        let error = Ty::intern(InferTy::AssociatedTypeProjection {
+            base: collection.clone(),
+            interface: iterable.clone(),
+            member: baml_type::Name::new("Error"),
+        });
         let projection = Ty::intern(InferTy::AssociatedTypeProjection {
             base: collection.clone(),
             interface: iterable,
@@ -15000,6 +15028,8 @@ impl<'db> InferenceContext<'db> {
                 }
             }
         }
+        let error = self.structurally_resolve(&error);
+        self.record_throw(at, &error);
         reduced
     }
 
@@ -16307,6 +16337,7 @@ impl<'db> InferenceContext<'db> {
             call_plans,
             type_bindings,
             expr_adjustments,
+            present_types,
         } = working;
         InferenceResult {
             type_of_expr: type_of_expr
@@ -16373,6 +16404,10 @@ impl<'db> InferenceContext<'db> {
                             .collect(),
                     )
                 })
+                .collect(),
+            present_types: present_types
+                .into_iter()
+                .map(|(expr, ty)| (expr, self.materialize_ty(&ty)))
                 .collect(),
         }
     }
@@ -16724,7 +16759,7 @@ pub(crate) fn literal_base(literal: &Literal) -> InferTy {
 /// An operand's union alternatives for operator dispatch, literals widened
 /// to their bases regardless of freshness (dispatch is by base type; every
 /// alternative must support the operator).
-fn operand_members(lang: baml_base::LangRoots, ty: &Ty) -> Vec<Ty> {
+pub fn operand_members(lang: baml_base::LangRoots, ty: &Ty) -> Vec<Ty> {
     fn widen(lang: baml_base::LangRoots, ty: &Ty) -> Ty {
         match ty.kind() {
             InferTy::Literal(literal, _) => Ty::intern(literal_base(literal)),

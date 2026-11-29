@@ -20,13 +20,11 @@ use baml_db::{
     baml_compiler2_hir_ty::render::Viewpoint,
     baml_compiler2_mir::{
         BinOp, CellId, Constant, IntrinsicOp, MirFunction, MirFunctionBody, MirFunctionKind,
-        Operand, OptLevel, Place, Rule, RuntimeTy, Rvalue, ShortCircuitKind, StatementKind,
-        Subject, Terminator, Violation, count_violations, definition_display_name, lower_function,
-        lower_let_body,
-        pretty::{display_body, display_function},
+        Operand, OptLevel, Place, Rule, RuntimeTy, Rvalue, StatementKind, Subject, Terminator,
+        Violation, count_violations, definition_display_name, lower_function,
+        lower_global_initializer, lower_package_init, pretty::display_function,
     },
 };
-use baml_type::Literal;
 use clap::{Args, ValueEnum};
 
 use crate::{
@@ -209,6 +207,7 @@ impl MirArgs {
                     }
                 }
             }
+            printer.package_init(root, &|name| self.selects(name));
         }
         if !self.functions.is_empty() && printer.matched == 0 {
             crate::usage_bail!(
@@ -358,53 +357,62 @@ impl Printer<'_> {
         let db = self.db;
         let opt = self.opt;
         let lowered =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                match lower_let_body(db, binding, opt) {
-                    Ok(Some((body, lambdas))) => {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || match lower_global_initializer(db, binding, opt) {
+                    Ok(mir) => {
                         if let Some(verification) = &mut self.verification {
-                            verification.check(
-                                db,
-                                Subject::Initializer {
-                                    body: &body,
-                                    binding: Some(binding),
-                                },
-                            );
-                            for lambda in &lambdas {
-                                verification.function_tree(db, lambda);
-                            }
-                            return Ok(());
-                        }
-                        match &mut self.stats {
-                            Some(stats) => {
-                                stats.initializers += 1;
-                                stats.body(&body, 0);
-                                for lambda in &lambdas {
-                                    stats.function_tree(lambda, true);
-                                }
-                            }
-                            None => {
-                                let _ = writeln!(self.text, "global {name} {{");
-                                self.text.push_str(&display_body(db, &body, 0));
-                                self.text.push_str("}\n");
-                                for (index, lambda) in lambdas.iter().enumerate() {
-                                    let _ = writeln!(self.text, "\n// lambda[{index}]");
-                                    self.text.push_str(&display_function(db, lambda));
-                                }
-                                self.text.push('\n');
-                            }
-                        }
-                        Ok(())
-                    }
-                    Ok(None) => {
-                        if self.stats.is_none() && self.verification.is_none() {
-                            let _ = writeln!(self.text, "global {name} (no initializer)\n");
+                            verification.function_tree(db, mir);
+                        } else if let Some(stats) = &mut self.stats {
+                            stats.initializers += 1;
+                            stats.function_tree(mir, false);
+                        } else {
+                            self.text.push_str(&display_function(db, mir));
+                            self.text.push('\n');
                         }
                         Ok(())
                     }
                     Err(error) => Err(error.to_string()),
-                }
-            }));
+                },
+            ));
         self.report(name, lowered);
+    }
+
+    /// The package's `$init`, when it has globals and `selects` lets its
+    /// name through.
+    fn package_init(&mut self, root: SourceRoot, selects: &dyn Fn(&str) -> bool) {
+        let db = self.db;
+        let lowered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            lower_package_init(db, root)
+        }));
+        let init = match lowered {
+            Ok(Ok(None)) => return,
+            Ok(Ok(Some(init))) => init,
+            failed => {
+                let name = format!("{}.$init", Viewpoint::canonical(db).display_package(root));
+                if selects(&name) {
+                    self.matched += 1;
+                    let failed = failed
+                        .map(|lowered| lowered.as_ref().map(|_| ()).map_err(ToString::to_string));
+                    self.report(&name, failed);
+                }
+                return;
+            }
+        };
+        let name = init.identity.display_name(db);
+        if !selects(&name) {
+            return;
+        }
+        self.matched += 1;
+        if let Some(verification) = &mut self.verification {
+            verification.function_tree(db, init);
+        } else if let Some(stats) = &mut self.stats {
+            stats.package_inits += 1;
+            stats.function_tree(init, false);
+        } else {
+            self.text.push_str(&display_function(db, init));
+            self.text.push('\n');
+        }
+        self.report(&name, Ok(Ok(())));
     }
 
     /// Records a body lowering refused or panicked on. Lowering runs only
@@ -478,10 +486,8 @@ impl Verification {
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             baml_db::baml_compiler2_mir::verify(db, subject);
         })) {
-            let name = match subject {
-                Subject::Function(function) => function.identity.display_name(db),
-                Subject::Initializer { .. } => "a global initializer".to_string(),
-            };
+            let Subject::Function(function) = subject;
+            let name = function.identity.display_name(db);
             self.structural.push((
                 name,
                 panic_message(&*panic).unwrap_or_else(|| "panicked".to_string()),
@@ -558,11 +564,10 @@ struct Stats {
     functions: usize,
     lambdas: usize,
     initializers: usize,
+    package_inits: usize,
     lowering_failures: usize,
     virtual_calls: BTreeMap<&'static str, usize>,
     make_virtual_function: usize,
-    sys_ops: usize,
-    short_circuits: BTreeMap<&'static str, usize>,
     omitted: usize,
     omitted_compares: usize,
     intrinsics: BTreeMap<&'static str, usize>,
@@ -571,9 +576,12 @@ struct Stats {
     unknown_named: usize,
     unknown_temporaries: usize,
     literal_locals: usize,
-    retyping_copies: usize,
-    binary_ops: BTreeMap<(String, &'static str, &'static str), usize>,
-    unary_ops: BTreeMap<(String, &'static str), usize>,
+    narrows: usize,
+    widens: usize,
+    binary_ops: BTreeMap<String, usize>,
+    unary_ops: BTreeMap<String, usize>,
+    conversions: BTreeMap<String, usize>,
+    null_tests: usize,
 }
 
 impl Stats {
@@ -604,9 +612,7 @@ impl Stats {
         for block in &body.blocks {
             for statement in &block.statements {
                 match &statement.kind {
-                    StatementKind::Assign { destination, value } => {
-                        self.rvalue(body, destination, value);
-                    }
+                    StatementKind::Assign { value, .. } => self.rvalue(value),
                     StatementKind::Intrinsic { op, args } => {
                         *self.intrinsics.entry(intrinsic_name(*op)).or_default() += 1;
                         let omitted = args.iter().filter(|arg| is_omitted(arg)).count();
@@ -618,6 +624,7 @@ impl Stats {
                     StatementKind::VirtualFieldStore {
                         receiver, value, ..
                     } => self.operands([receiver, value]),
+                    StatementKind::StoreGlobal { value, .. } => self.operands([value]),
                     StatementKind::Drop(_)
                     | StatementKind::FreshCell { .. }
                     | StatementKind::Nop => {}
@@ -629,37 +636,45 @@ impl Stats {
         }
     }
 
-    fn rvalue(&mut self, body: &MirFunctionBody<'_>, destination: &Place, value: &Rvalue<'_>) {
+    fn rvalue(&mut self, value: &Rvalue<'_>) {
         match value {
-            Rvalue::Use(operand) => {
-                if let (
-                    Place::Local(to),
-                    Operand::Copy(Place::Local(from)) | Operand::Move(Place::Local(from)),
-                ) = (destination, operand)
-                    && body.local(*to).ty != body.local(*from).ty
-                {
-                    self.retyping_copies += 1;
-                }
+            Rvalue::Use(operand) => self.operands([operand]),
+            Rvalue::Narrow(operand) => {
+                self.narrows += 1;
                 self.operands([operand]);
             }
-            Rvalue::BinaryOp { op, left, right } => {
+            Rvalue::Widen(operand) => {
+                self.widens += 1;
+                self.operands([operand]);
+            }
+            Rvalue::BinaryOp {
+                op,
+                kind,
+                left,
+                right,
+            } => {
                 if matches!(op, BinOp::Eq | BinOp::Ne) && (is_omitted(left) || is_omitted(right)) {
                     self.omitted_compares += 1;
                 }
-                let key = (
-                    op.to_string(),
-                    operand_kind(body, left),
-                    operand_kind(body, right),
-                );
-                *self.binary_ops.entry(key).or_default() += 1;
+                let name = op
+                    .typed_name(*kind)
+                    .map_or_else(|| format!("{kind} {op}"), str::to_string);
+                *self.binary_ops.entry(name).or_default() += 1;
                 self.operands([left, right]);
             }
             Rvalue::UnaryOp { op, operand } => {
-                let key = (
-                    op.to_string().trim().to_string(),
-                    operand_kind(body, operand),
-                );
-                *self.unary_ops.entry(key).or_default() += 1;
+                *self.unary_ops.entry(op.to_string()).or_default() += 1;
+                self.operands([operand]);
+            }
+            Rvalue::Convert { from, to, operand } => {
+                *self
+                    .conversions
+                    .entry(format!("{from}_to_{to}"))
+                    .or_default() += 1;
+                self.operands([operand]);
+            }
+            Rvalue::IsType { operand, .. } if value.null_test().is_some() => {
+                self.null_tests += 1;
                 self.operands([operand]);
             }
             Rvalue::ConcatStrings(operands) | Rvalue::Array(_, operands) => {
@@ -696,6 +711,8 @@ impl Stats {
             | Rvalue::Discriminant(_)
             | Rvalue::TypeTag(_)
             | Rvalue::Len(_)
+            | Rvalue::IsOmitted(_)
+            | Rvalue::Take(_)
             | Rvalue::MakeGenericFunction { .. }
             | Rvalue::LoadType { .. }
             | Rvalue::CurrentPackage => {}
@@ -716,21 +733,9 @@ impl Stats {
                 *self.virtual_calls.entry(kind).or_default() += 1;
                 self.operands(args);
             }
-            Terminator::Call { callee, args, .. } | Terminator::SysOp { callee, args, .. } => {
-                if matches!(terminator, Terminator::SysOp { .. }) {
-                    self.sys_ops += 1;
-                }
+            Terminator::Call { callee, args, .. } | Terminator::CallValue { callee, args, .. } => {
                 self.operands([callee]);
                 self.operands(args);
-            }
-            Terminator::ShortCircuit { operand, kind, .. } => {
-                let kind = match kind {
-                    ShortCircuitKind::And => "&&",
-                    ShortCircuitKind::Or => "||",
-                    ShortCircuitKind::Coalesce => "??",
-                };
-                *self.short_circuits.entry(kind).or_default() += 1;
-                self.operands([operand]);
             }
             Terminator::Branch {
                 condition: operand, ..
@@ -768,6 +773,7 @@ impl Stats {
         row("functions", self.functions);
         row("lambdas", self.lambdas);
         row("global initializers", self.initializers);
+        row("package $init functions", self.package_inits);
         row("lowering failures", self.lowering_failures);
         row("virtual_call", self.virtual_calls.values().sum());
         for kind in DISPATCH_KINDS {
@@ -777,14 +783,6 @@ impl Stats {
             );
         }
         row("make_virtual_function", self.make_virtual_function);
-        row("sys_op", self.sys_ops);
-        row("short_circuit", self.short_circuits.values().sum());
-        for kind in ["&&", "||", "??"] {
-            row(
-                &format!("  {kind}"),
-                self.short_circuits.get(kind).copied().unwrap_or(0),
-            );
-        }
         row("<omitted> operands", self.omitted);
         row("  in == or != compares", self.omitted_compares);
         row("intrinsic statements", self.intrinsics.values().sum());
@@ -800,18 +798,21 @@ impl Stats {
         row("  parameters and named locals", self.unknown_named);
         row("  compiler temporaries", self.unknown_temporaries);
         row("literal-typed locals", self.literal_locals);
-        row(
-            "copies between differently typed locals",
-            self.retyping_copies,
-        );
+        row("narrow", self.narrows);
+        row("widen", self.widens);
         row("binary operators", self.binary_ops.values().sum());
-        for ((op, left, right), count) in sorted_by_count(&self.binary_ops) {
-            row(&format!("  {left} {op} {right}"), count);
+        for (name, count) in sorted_by_count(&self.binary_ops) {
+            row(&format!("  {name}"), count);
         }
         row("unary operators", self.unary_ops.values().sum());
-        for ((op, operand), count) in sorted_by_count(&self.unary_ops) {
-            row(&format!("  {op} {operand}"), count);
+        for (name, count) in sorted_by_count(&self.unary_ops) {
+            row(&format!("  {name}"), count);
         }
+        row("conversions", self.conversions.values().sum());
+        for (name, count) in sorted_by_count(&self.conversions) {
+            row(&format!("  {name}"), count);
+        }
+        row("is_type(_, null)", self.null_tests);
 
         let width = rows.iter().map(|(label, _)| label.len()).max().unwrap_or(0);
         let mut text = String::new();
@@ -905,60 +906,6 @@ fn dispatch_kind(body: &MirFunctionBody<'_>, operand: &Operand<'_>) -> &'static 
     }
 }
 
-/// The kind of value an operator's operand is: its constant's, or its local's
-/// declared type's.
-fn operand_kind(body: &MirFunctionBody<'_>, operand: &Operand<'_>) -> &'static str {
-    if let Operand::Constant(constant) = operand {
-        return match constant {
-            Constant::Int(_) => "int",
-            Constant::Bigint(_) => "bigint",
-            Constant::Float(_) => "float",
-            Constant::String(_) => "string",
-            Constant::Bool(_) => "bool",
-            Constant::Null => "null",
-            Constant::OmittedArg => "<omitted>",
-            Constant::EnumVariant { .. } => "enum variant",
-            Constant::Function(_) | Constant::GenericFunction { .. } => "function",
-            Constant::GlobalItem(_) => "global",
-        };
-    }
-    let Some(ty) = operand_ty(body, operand) else {
-        return "place";
-    };
-    match ty {
-        RuntimeTy::Int => "int",
-        RuntimeTy::Bigint => "bigint",
-        RuntimeTy::Float => "float",
-        RuntimeTy::String => "string",
-        RuntimeTy::Bool => "bool",
-        RuntimeTy::Null => "null",
-        RuntimeTy::Uint8Array => "uint8array",
-        RuntimeTy::Literal(literal, _) => match literal {
-            Literal::Int(_) => "int literal",
-            Literal::Bigint(_) => "bigint literal",
-            Literal::Float(_) => "float literal",
-            Literal::String(_) => "string literal",
-            Literal::Bool(_) => "bool literal",
-        },
-        RuntimeTy::Class(..) => "class",
-        RuntimeTy::Interface(..) => "interface",
-        RuntimeTy::Enum(_) => "enum",
-        RuntimeTy::EnumVariant(..) => "enum variant",
-        RuntimeTy::List(_) => "array",
-        RuntimeTy::Map { .. } => "map",
-        RuntimeTy::Union(_) => "union",
-        RuntimeTy::Tuple(_) => "tuple",
-        RuntimeTy::Function { .. } => "function",
-        RuntimeTy::Future(..) => "future",
-        RuntimeTy::TypeVar(_) => "type parameter",
-        RuntimeTy::AssociatedTypeProjection { .. } => "projection",
-        RuntimeTy::Unknown => "unknown",
-        RuntimeTy::Never => "never",
-        RuntimeTy::TypeAlias(_) => "alias",
-        RuntimeTy::Type | RuntimeTy::Resource | RuntimeTy::PromptAst => "opaque",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1003,7 +950,7 @@ mod tests {
             &["add"],
             false,
         ));
-        insta::assert_snapshot!(text, @r"
+        insta::assert_snapshot!(text, @"
         fn user.add(a: int, b: int) -> int {
             // Locals:
             let _0: int // _0 // return
@@ -1011,7 +958,7 @@ mod tests {
             let _2: int // b // param
 
             bb0: {
-                _0 = copy _1 + copy _2;
+                _0 = int_add copy _1, copy _2;
                 goto -> bb1;
             }
 
@@ -1058,10 +1005,11 @@ mod tests {
             &[],
             true,
         ));
-        insta::assert_snapshot!(text, @r"
+        insta::assert_snapshot!(text, @"
         functions                                         1
         lambdas                                           0
         global initializers                               0
+        package $init functions                           0
         lowering failures                                 0
         virtual_call                                      0
           dispatch operand declared class                 0
@@ -1073,11 +1021,6 @@ mod tests {
           dispatch operand declared unknown               0
           dispatch operand declared other                 0
         make_virtual_function                             0
-        sys_op                                            0
-        short_circuit                                     1
-          &&                                              1
-          ||                                              0
-          ??                                              0
         <omitted> operands                                0
           in == or != compares                            0
         intrinsic statements                              0
@@ -1087,11 +1030,14 @@ mod tests {
           parameters and named locals                     0
           compiler temporaries                            0
         literal-typed locals                              0
-        copies between differently typed locals           0
+        narrow                                            0
+        widen                                             0
         binary operators                                  2
-          int < int                                       1
-          int == int                                      1
+          int_eq                                          1
+          int_lt                                          1
         unary operators                                   0
+        conversions                                       0
+        is_type(_, null)                                  0
         ");
     }
 
@@ -1110,11 +1056,10 @@ mod tests {
                 .and_then(|count| count.parse::<usize>().ok())
                 .unwrap_or_else(|| panic!("no row for {}:\n{text}", rule.name()))
         };
-        assert_eq!(row(Rule::ShortCircuit), 1, "{text}");
-        assert_eq!(row(Rule::SysOp), 0, "{text}");
-        assert!(
-            text.contains("user.f bb0 terminator: short_circuit(Coalesce)"),
-            "{text}"
-        );
+        // `a ?? b` tests `a` with `is_type(_, null)`, never `== null`: every
+        // rule has its row, and none has a site.
+        for rule in Rule::ALL {
+            assert_eq!(row(rule), 0, "{text}");
+        }
     }
 }

@@ -481,6 +481,9 @@ pub enum DiagnosticId {
     /// any other member and `unknown` are all rejected: nothing is spread
     /// dynamically.
     InvalidSpreadOperand,
+    /// A function written in Rust (`$rust_function`, `$rust_io_function`)
+    /// declaring a default for a parameter: only a BAML body can compute one.
+    RustFunctionDefault,
 }
 
 impl DiagnosticId {
@@ -707,6 +710,7 @@ impl DiagnosticId {
             DiagnosticId::LoopControlInLoopHeader => "E0188",
             DiagnosticId::RustTypeClassHasFields => "E0189",
             DiagnosticId::InvalidSpreadOperand => "E0190",
+            DiagnosticId::RustFunctionDefault => "E0191",
         }
     }
 }

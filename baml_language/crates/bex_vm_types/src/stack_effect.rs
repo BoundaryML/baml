@@ -172,9 +172,6 @@ enum Flow {
     Jump(isize),
     /// The next instruction or the target, after the same effect.
     Branch(isize),
-    /// The target with the tested value kept, or the next instruction with
-    /// it popped (see `taken` in [`Bytecode::stack_effect`]).
-    BranchOrPop(isize),
     /// A jump table's targets and its default.
     Table(usize),
     /// Nowhere in this frame.
@@ -234,10 +231,9 @@ impl Walk {
 impl Bytecode {
     /// The values instruction `index` pops from the operand stack, then
     /// pushes, counted when its frame continues (a call's result, a
-    /// suspension's resumed value), and the depth it reads. `taken` says
-    /// whether a conditional branch jumps; only the `*OrPop` branches differ,
-    /// keeping their tested value when they jump. Counts from operands
-    /// saturate, so an absurd one asks for more operands than any stack holds.
+    /// suspension's resumed value), and the depth it reads. Counts from
+    /// operands saturate, so an absurd one asks for more operands than any
+    /// stack holds.
     ///
     /// This is the VM's one model of stack effects: the load-time check and
     /// the debug-build depth assertion in the dispatch loop both rest on it.
@@ -247,7 +243,6 @@ impl Bytecode {
     pub fn stack_effect(
         &self,
         index: usize,
-        taken: bool,
         ctx: &StackContext<'_>,
     ) -> Result<StackEffect, StackError> {
         use Instruction as I;
@@ -270,8 +265,6 @@ impl Bytecode {
             | I::CaptureRef(_)
             | I::LoadVarField(..)
             | I::LoadVarFieldLocal(..)
-            | I::ArrayIterNext { .. }
-            | I::ArrayIterNextLocal { .. }
             | I::LoadVariant { .. }
             | I::BeginTraceHook(_) => effect(0, 1),
             // Copies the value `n` below the top.
@@ -289,9 +282,6 @@ impl Bytecode {
             | I::JumpIfLocalsCmp { .. }
             | I::JumpIfLocalConstCmp { .. }
             | I::Unreachable => effect(0, 0),
-            I::JumpIfFalseOrPop(_) | I::JumpIfTrueOrPop(_) | I::JumpIfNotNullOrPop(_) => {
-                reading(StackEffect::new(usize::from(!taken), 0), 1)
-            }
             // Pops the source, then copies into the destination below it.
             I::InitSpread(_) => reading(StackEffect::new(1, 0), 2),
             I::StoreVar(_)
@@ -326,7 +316,7 @@ impl Bytecode {
             | I::ContainerLen
             | I::ContainerLenLocal
             | I::IsNull
-            | I::IsNotNull
+            | I::IntToFloat
             | I::MakeCell
             | I::MakeBoundMethod(_)
             | I::AllocVariant(_)
@@ -425,9 +415,6 @@ impl Bytecode {
             | I::JumpIfFalse(offset)
             | I::JumpIfLocalsCmp { offset, .. }
             | I::JumpIfLocalConstCmp { offset, .. } => Flow::Branch(offset),
-            I::JumpIfFalseOrPop(offset)
-            | I::JumpIfTrueOrPop(offset)
-            | I::JumpIfNotNullOrPop(offset) => Flow::BranchOrPop(offset),
             I::JumpTable(table) => Flow::Table(table),
             I::Return | I::Throw | I::Rethrow | I::Unreachable => Flow::Stop,
             _ => Flow::Next,
@@ -466,12 +453,12 @@ impl Bytecode {
 
         while let Some(index) = walk.pending.pop() {
             let depth = walk.depths[index].expect("queued instructions have a depth") as usize;
-            let after = |taken: bool| -> Result<usize, StackError> {
+            let after = || -> Result<usize, StackError> {
                 let StackEffect {
                     pops,
                     pushes,
                     reads,
-                } = self.stack_effect(index, taken, ctx)?;
+                } = self.stack_effect(index, ctx)?;
                 let needs = reads.max(pops);
                 if depth < needs {
                     return Err(StackError::Underflow {
@@ -491,14 +478,15 @@ impl Bytecode {
             };
             let target = |offset: isize| at(index).saturating_add(offset);
             match self.flow(index) {
-                Flow::Next => walk.reach(index, next()?, after(false)?)?,
-                Flow::Jump(offset) => walk.reach(index, target(offset), after(true)?)?,
-                Flow::Branch(offset) | Flow::BranchOrPop(offset) => {
-                    walk.reach(index, next()?, after(false)?)?;
-                    walk.reach(index, target(offset), after(true)?)?;
+                Flow::Next => walk.reach(index, next()?, after()?)?,
+                Flow::Jump(offset) => walk.reach(index, target(offset), after()?)?,
+                Flow::Branch(offset) => {
+                    let after = after()?;
+                    walk.reach(index, next()?, after)?;
+                    walk.reach(index, target(offset), after)?;
                 }
                 Flow::Table(table) => {
-                    let after = after(false)?;
+                    let after = after()?;
                     let table = self
                         .jump_tables
                         .get(table)
@@ -508,7 +496,7 @@ impl Bytecode {
                     }
                 }
                 Flow::Stop => {
-                    after(false)?;
+                    after()?;
                 }
             }
         }
@@ -615,7 +603,7 @@ mod tests {
                 offset: 11,
             },
             /* 1 */ Instruction::LoadVar(3),
-            /* 2 */ Instruction::JumpIfTrueOrPop(2),
+            /* 2 */ Instruction::PopJumpIfTrue(3),
             /* 3 */ Instruction::LoadVar(4),
             /* 4 */ Instruction::PopJumpIfFalse(5),
             /* 5 */ Instruction::LoadVar(5),
@@ -629,9 +617,10 @@ mod tests {
         ]);
         let layout = verify(&bc).unwrap();
         assert_eq!(layout.max, 2);
-        // The `or` keeps its value when it jumps and pops it when it falls.
+        // The `or` pops its left operand whether it jumps or falls.
         assert_eq!(layout.depths[4], Some(1));
         assert_eq!(layout.depths[3], Some(0));
+        assert_eq!(layout.depths[5], Some(0));
     }
 
     #[test]

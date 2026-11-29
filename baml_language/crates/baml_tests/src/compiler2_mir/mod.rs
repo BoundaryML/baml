@@ -275,10 +275,21 @@ function mixed(v: int | string) -> string { v.to_string() }
         4,
         "{output}"
     );
-    for name in ["generic", "structural", "mixed"] {
+    let mir = function_mir(&output, "generic");
+    assert!(!mir.contains("_to_string_primitive"), "{mir}");
+    assert!(mir.contains("to_string as baml.ToString"), "{mir}");
+    // A class has one run-time type, and the orphan rule keeps every impl of
+    // `baml.ToString` for it in its own package: the default is decided here.
+    // A union of the two renderings is one such decision per member.
+    for (name, calls) in [("structural", 1), ("mixed", 2)] {
         let mir = function_mir(&output, name);
         assert!(!mir.contains("_to_string_primitive"), "{mir}");
-        assert!(mir.contains("to_string as baml.ToString"), "{mir}");
+        assert!(!mir.contains("as baml.ToString"), "{mir}");
+        assert_eq!(
+            mir.matches("baml._to_string_default").count(),
+            calls,
+            "{mir}"
+        );
     }
 }
 
@@ -320,18 +331,23 @@ function ints(a: int, b: int, c: int) -> int { a + b + c }
         );
     }
     // Every `+` of the chain is gone; the right operand of `grouped` is not
-    // on the chain and stays a `+`.
+    // on the chain and stays a two-operand `string_concat`.
     for name in ["template", "plus", "structural"] {
-        assert!(!function_mir(&output, name).contains(" + "), "{output}");
+        assert!(
+            !function_mir(&output, name).contains("string_concat "),
+            "{output}"
+        );
     }
     assert_eq!(
-        function_mir(&output, "grouped").matches(" + ").count(),
+        function_mir(&output, "grouped")
+            .matches("string_concat ")
+            .count(),
         1,
         "{output}"
     );
     // `"x" + "y"` folds to one constant, so `folded` joins two parts.
     assert!(
-        function_mir(&output, "folded").contains("\"xy\" + "),
+        function_mir(&output, "folded").contains("string_concat const \"xy\", "),
         "{output}"
     );
 }
@@ -414,7 +430,7 @@ function erased(value: unknown) -> string {
 }
 
 #[test]
-fn structural_defaults_keep_nominal_receivers_virtual() {
+fn structural_defaults_are_direct_for_nominal_receivers() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -436,17 +452,19 @@ function map_key(value: map<Record, int>) -> string { value.to_string() }
     );
     assert_no_diagnostic_errors(&db);
     let output = render_mir(&db, file);
-    assert!(output.contains("virtual_call"), "{output}");
-    assert!(output.contains("make_virtual_function"), "{output}");
+    // The orphan rule keeps every impl of a structural interface for these
+    // types in the package that declares them, so no later load adds one.
+    assert!(!output.contains("virtual_call"), "{output}");
+    assert!(!output.contains("make_virtual_function"), "{output}");
     for native in [
         "_to_json_default",
         "_from_json_structural_default",
         "_to_string_default",
         "_hash_structural_default",
-        "_equals_structural_default",
     ] {
-        assert!(!output.contains(native), "unexpected {native}:\n{output}");
+        assert!(output.contains(native), "missing {native}:\n{output}");
     }
+    assert_eq!(output.matches("_to_string_default").count(), 6, "{output}");
 }
 
 #[test]
