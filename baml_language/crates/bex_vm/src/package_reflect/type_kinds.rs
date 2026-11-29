@@ -1706,19 +1706,6 @@ pub(crate) fn check_kind_invariant(
     Ok(ty_value)
 }
 
-/// If `value` is an instance of one of the nine kind views, its `_ty` value
-/// (no kind check — callers that accept `reflect.TypeView` accept any kind).
-pub(crate) fn as_view_type_value(vm: &BexVm, value: Value) -> Option<Value> {
-    let ptr = value.as_object_ptr()?;
-    let Object::Instance(instance) = vm.get_object(ptr) else {
-        return None;
-    };
-    let is_view = baml_type::type_kind::TypeKind::ALL
-        .iter()
-        .any(|kind| vm.lang_declaration(kind.class()) == Some(instance.class));
-    is_view.then(|| instance.fields[0].load())
-}
-
 /// The `Object::Type` value a kind-view instance wraps (`_ty`, its sole
 /// declared field), after enforcing the kind invariant.
 pub(crate) fn view_type_value(

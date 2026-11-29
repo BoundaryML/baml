@@ -3354,14 +3354,12 @@ impl BexVm {
     }
 
     /// The `type` value a type-operand position received. Every such
-    /// position's contract is `reflect.Type | reflect.TypeView`: a kind view
-    /// converts to the `type` it wraps, and any other view has already been
-    /// through its own `as_type()` in BAML. Shared by the call type-argument
-    /// lane and `BindType`, so the two boundaries cannot drift on what a type
-    /// operand may be. It never throws.
+    /// position receives a `type` value: a call's type arguments are loaded
+    /// types, and a `let type` operand that is not statically a `type` has
+    /// been through its own `as_type()` in BAML. Shared by the call
+    /// type-argument lane and `BindType`, so the two boundaries cannot drift
+    /// on what a type operand may be. It never throws.
     fn type_operand_value(&mut self, value: Value) -> Result<TypeValue, VmError> {
-        let value =
-            crate::package_reflect::type_kinds::as_view_type_value(self, value).unwrap_or(value);
         let direct = value.as_object_ptr().and_then(|ptr| {
             let Object::Type(type_value) = self.get_object(ptr) else {
                 return None;
@@ -3371,8 +3369,8 @@ impl BexVm {
         if let Some(type_value) = direct {
             return Ok(type_value);
         }
-        // Static checking admits only `reflect.Type | reflect.TypeView` here,
-        // so any other value is a compiler bug, not a program error.
+        // MIR passes only `type` values here, so any other value is a
+        // compiler bug, not a program error.
         Err(VmInternalError::TypeError {
             expected: Type::Object(ObjectType::Type),
             got: self.type_of(&value),
@@ -3454,22 +3452,6 @@ impl BexVm {
         if count == 0 {
             return Ok(TakenTypeArgs::default());
         }
-        // Every type-operand position's contract is
-        // `reflect.Type | reflect.TypeView`; a kind view converts to the
-        // `type` value it wraps, so everything downstream sees `Object::Type`
-        // only. This is the same conversion `type_operand_value` applies (and
-        // is idempotent with it): normalizing the slots up front is what lets
-        // the all-static scan below read them without a fallible call, and
-        // what keeps a view from reaching the fast path's `Object::Type`
-        // assumption.
-        for slot in start..end {
-            let value = self.stack[StackIndex::from_raw(slot)];
-            if let Some(ty_value) =
-                crate::package_reflect::type_kinds::as_view_type_value(self, value)
-            {
-                self.stack[StackIndex::from_raw(slot)] = ty_value;
-            }
-        }
         let mut type_args = TakenTypeArgs {
             tys: Vec::with_capacity(count),
         };
@@ -3503,7 +3485,7 @@ impl BexVm {
     /// Take the `count` type operands below the top `value_count` values when
     /// every one is an `Object::Type` built only from compiled declarations:
     /// the case [`Self::take_type_args`] serves without a per-frame carrier.
-    /// Anything else (a kind view, a type naming a runtime declaration)
+    /// Anything else (a type naming a runtime declaration)
     /// returns `None` and leaves the stack untouched, so the caller can take
     /// the general path. Kept out of line so the non-generic exact call stays
     /// as small as it was.
@@ -4256,9 +4238,6 @@ impl BexVm {
     /// `Spawn`) consume them this way.
     fn ensure_pop_type(&mut self) -> Result<bex_vm_types::RealizedTy, VmInternalError> {
         let value = self.stack.ensure_pop();
-        // A kind view converts to the `type` value it wraps at this boundary.
-        let value =
-            crate::package_reflect::type_kinds::as_view_type_value(self, value).unwrap_or(value);
         let ptr = self.as_object_ptr(value, ObjectType::Type)?;
         match self.get_object(ptr) {
             Object::Type(type_value) => Ok(type_value.ty.clone()),

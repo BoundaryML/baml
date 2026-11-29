@@ -9220,13 +9220,20 @@ impl<'db> LoweringContext<'db> {
         // Intrinsics are void side effects — emit as a statement, not a call,
         // and write the call's `null` result: `dest` may be the return place.
         if let Some(op) = self.check_intrinsic(callee) {
-            self.builder.push_statement(
-                StatementKind::Intrinsic {
-                    op,
-                    args: arg_operands,
-                },
-                None,
-            );
+            // A log's only defaulted operand, `event_name`, defaults to
+            // `null`, and an intrinsic has no `<omitted>` operand: write the
+            // default.
+            let args = arg_operands
+                .into_iter()
+                .map(|operand| match (op, operand) {
+                    (IntrinsicOp::Log(_), Operand::Constant(Constant::OmittedArg)) => {
+                        Operand::Constant(Constant::Null)
+                    }
+                    (_, operand) => operand,
+                })
+                .collect();
+            self.builder
+                .push_statement(StatementKind::Intrinsic { op, args }, None);
             self.builder
                 .assign(dest, Rvalue::Use(Operand::Constant(Constant::Null)));
             self.builder.goto(target);
@@ -10086,31 +10093,25 @@ impl<'db> LoweringContext<'db> {
     }
 
     /// Whether a `let type` operand of static type `ty` needs its own
-    /// `as_type()` before the VM binds it. The VM's type-operand boundary
-    /// unwraps `reflect.Type` and the nine kind views itself; every other
-    /// `reflect.TypeView` (a class of the user's own, the interface, a type
-    /// parameter bounded by it) does not reach it as a `type` value
-    /// otherwise. The checker admits only `reflect.Type | reflect.TypeView`,
-    /// so an operand that needs the call holds a `reflect.TypeView` whatever
-    /// its value.
-    fn type_operand_needs_as_type(&self, ty: &Tir2Ty) -> bool {
-        let lang = self.lang();
-        let unwrapped_by_vm = |member: &Tir2Ty| match member {
-            Tir2Ty::Type | Tir2Ty::Never => true,
-            Tir2Ty::Class(name, _) => baml_type::type_kind::TypeKind::ALL.iter().any(|kind| {
-                DeclName::of_lang_item(lang, kind.class()).is_some_and(|decl| decl == *name)
-            }),
-            _ => false,
-        };
+    /// `as_type()` before it is bound: every operand that is not statically
+    /// a `type` value does. The checker admits only `reflect.Type |
+    /// reflect.TypeView`, so such an operand holds a `reflect.TypeView`
+    /// (a kind view such as `reflect.Class`, a class of the user's own, the
+    /// interface, a type parameter bounded by it, or a union with one of
+    /// those) whatever its value.
+    fn type_operand_needs_as_type(ty: &Tir2Ty) -> bool {
+        let is_type = |member: &Tir2Ty| matches!(member, Tir2Ty::Type | Tir2Ty::Never);
         match ty {
-            Tir2Ty::Union(members) => !members.iter().all(unwrapped_by_vm),
-            other => !unwrapped_by_vm(other),
+            Tir2Ty::Union(members) => !members.iter().all(is_type),
+            other => !is_type(other),
         }
     }
 
-    /// The `let type` operand `value` as the VM's type-operand boundary takes
-    /// it: a `reflect.TypeView` the VM does not unwrap itself goes through its
-    /// own `as_type()` ([`Self::type_operand_needs_as_type`]).
+    /// The `let type` operand `value` as a `type` value: an operand that is
+    /// not statically one goes through its `as_type()`
+    /// ([`Self::type_operand_needs_as_type`]). The call is a dispatch on
+    /// `reflect.TypeView`; the dispatch rewrite makes it a direct call on a
+    /// class and one call per member on a union.
     fn type_operand_as_type(
         &mut self,
         operand: AstExprId,
@@ -10118,7 +10119,7 @@ impl<'db> LoweringContext<'db> {
     ) -> Lowered<Operand<'db>> {
         if !self
             .tir_expr_type(operand)
-            .is_some_and(|ty| self.type_operand_needs_as_type(ty))
+            .is_some_and(Self::type_operand_needs_as_type)
         {
             return Ok(value);
         }

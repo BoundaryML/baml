@@ -51,6 +51,8 @@ pub enum Rule {
     IntrinsicOmitted,
     /// No inlined block holds what acts on the running frame.
     InlinedIntrinsic,
+    /// An intrinsic statement's operands are its op's signature.
+    IntrinsicSignature,
     /// The result of `Iterator.next` is never declared `unknown`.
     NextUnknown,
     /// A global's initializer returns the global's value type.
@@ -64,7 +66,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order a report lists them.
-    pub const ALL: [Rule; 17] = [
+    pub const ALL: [Rule; 18] = [
         Rule::DispatchOperand,
         Rule::OmittedOutsideCallArgument,
         Rule::OmittedCompare,
@@ -78,6 +80,7 @@ impl Rule {
         Rule::NullCompare,
         Rule::IntrinsicOmitted,
         Rule::InlinedIntrinsic,
+        Rule::IntrinsicSignature,
         Rule::NextUnknown,
         Rule::InitializerType,
         Rule::SysOp,
@@ -100,7 +103,10 @@ impl Rule {
             | Rule::TypeArguments
             | Rule::NextUnknown
             | Rule::NeverCall
-            | Rule::NeverRead => true,
+            | Rule::NeverRead
+            | Rule::IntrinsicOmitted
+            | Rule::InlinedIntrinsic
+            | Rule::IntrinsicSignature => true,
             Rule::OmittedOutsideCallArgument
             | Rule::OmittedCompare
             | Rule::RustFunctionDefault
@@ -109,8 +115,6 @@ impl Rule {
             | Rule::ShortCircuit
             | Rule::OperandKind
             | Rule::NullCompare
-            | Rule::IntrinsicOmitted
-            | Rule::InlinedIntrinsic
             | Rule::InitializerType
             | Rule::SysOp => false,
         }
@@ -132,6 +136,7 @@ impl Rule {
             Rule::NullCompare => "null-compare",
             Rule::IntrinsicOmitted => "intrinsic-omitted",
             Rule::InlinedIntrinsic => "inlined-intrinsic",
+            Rule::IntrinsicSignature => "intrinsic-signature",
             Rule::NextUnknown => "next-unknown",
             Rule::InitializerType => "initializer-type",
             Rule::SysOp => "sys-op",
@@ -168,6 +173,10 @@ impl Rule {
             Rule::InlinedIntrinsic => {
                 "an inlined block holding an intrinsic statement, `TraceHookSettings` or \
                  `CurrentPackage`"
+            }
+            Rule::IntrinsicSignature => {
+                "an intrinsic statement whose operand count or operand types are not its op's \
+                 signature"
             }
             Rule::NextUnknown => "an `Iterator.next` result declared `unknown`",
             Rule::InitializerType => {
@@ -542,6 +551,9 @@ impl<'a> Checker<'a> {
                         format!("intrinsic {op:?} in an inlined block"),
                     );
                 }
+                if self.wants(Rule::IntrinsicSignature) {
+                    self.intrinsic_signature(body, site, *op, args);
+                }
             }
             StatementKind::VirtualFieldStore { .. }
             | StatementKind::Drop(_)
@@ -895,6 +907,62 @@ impl<'a> Checker<'a> {
         );
     }
 
+    /// An intrinsic's operands against [`crate::IntrinsicOp::signature`]. An
+    /// `<omitted>` operand is [`Rule::IntrinsicOmitted`]'s.
+    fn intrinsic_signature(
+        &mut self,
+        body: &MirFunctionBody<'_>,
+        site: Site,
+        op: crate::IntrinsicOp,
+        args: &[Operand<'_>],
+    ) {
+        let params = op.signature();
+        if args.len() != params.len() {
+            self.report(
+                Rule::IntrinsicSignature,
+                site,
+                format!(
+                    "intrinsic {op:?} takes {} operands, has {}",
+                    params.len(),
+                    args.len()
+                ),
+            );
+            return;
+        }
+        for (param, operand) in params.iter().zip(args) {
+            // Every value is an `unknown`, typed or not.
+            if is_omitted(operand) || matches!(param.ty, RuntimeTy::Unknown) {
+                continue;
+            }
+            match crate::dispatch::operand_ty(
+                self.db,
+                &|local| body.local(local).ty.clone(),
+                operand,
+            ) {
+                Some(ty) if fits(&param.ty, &ty) => {}
+                Some(ty) => self.report(
+                    Rule::IntrinsicSignature,
+                    site,
+                    format!(
+                        "intrinsic {op:?} takes `{}: {}`, {} is `{}`",
+                        param.name,
+                        self.render(&param.ty),
+                        operand_text(operand),
+                        self.render(&ty)
+                    ),
+                ),
+                None => self.cannot_judge(
+                    Rule::IntrinsicSignature,
+                    site,
+                    format!(
+                        "intrinsic {op:?}: operand `{}` has no declared type",
+                        param.name
+                    ),
+                ),
+            }
+        }
+    }
+
     /// A direct call's leading type arguments against its callee's frame.
     /// Judged only for a `call` whose callee is a function constant. Not
     /// judged: a `sys_op`, which passes its type arguments last and is to
@@ -1047,6 +1115,19 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// Whether every value of `ty` is a value of `param`, for the types
+/// [`crate::IntrinsicOp::signature`] states: `unknown`, unions, and a primitive
+/// holding its literals. `never` has no values, so it fits anything.
+fn fits(param: &RuntimeTy, ty: &RuntimeTy) -> bool {
+    match (param, ty) {
+        (RuntimeTy::Unknown, _) | (_, RuntimeTy::Never) => true,
+        (_, RuntimeTy::Union(members)) => members.iter().all(|member| fits(param, member)),
+        (RuntimeTy::Union(members), _) => members.iter().any(|member| fits(member, ty)),
+        (RuntimeTy::String, RuntimeTy::Literal(Literal::String(_), _)) => true,
+        _ => param == ty,
+    }
+}
+
 fn is_omitted(operand: &Operand<'_>) -> bool {
     matches!(operand, Operand::Constant(Constant::OmittedArg))
 }
@@ -1174,11 +1255,11 @@ mod tests {
     use super::*;
     use crate::{BasicBlock, LocalDecl, Statement};
 
-    /// A database for bodies that name no declaration: the never rules
-    /// read no package.
+    /// A database for bodies that name no package: the rules these tests
+    /// judge read none. Shared with `intrinsic_tests`.
     #[salsa::db]
     #[derive(Clone, Default)]
-    struct TestDb {
+    pub(super) struct TestDb {
         storage: salsa::Storage<Self>,
     }
 
@@ -1338,5 +1419,124 @@ mod tests {
             ],
         };
         assert_eq!(judge(&body, Rule::NeverRead), (1, true));
+    }
+}
+
+#[cfg(test)]
+mod intrinsic_tests {
+    use std::{path::PathBuf, sync::Arc};
+
+    use baml_base::{FileId, SourceFile, SourceRoot, SourceRootKind};
+
+    use super::{tests::TestDb, *};
+    use crate::{BasicBlock, InlineScope, IntrinsicOp, LocalDecl, LogLevel, Statement};
+
+    /// A body whose one block holds `statement` and returns.
+    fn body_with(statement: StatementKind<'static>) -> MirFunctionBody<'static> {
+        let mut block = BasicBlock::new(BlockId(0));
+        block.statements = vec![Statement {
+            kind: statement,
+            span: None,
+        }];
+        block.terminator = Some(Terminator::Return);
+        MirFunctionBody {
+            blocks: vec![block],
+            entry: BlockId(0),
+            locals: vec![LocalDecl {
+                name: None,
+                ty: RuntimeTy::Null,
+                span: None,
+                scope_span: None,
+                is_captured: false,
+            }],
+        }
+    }
+
+    fn log(args: Vec<Operand<'static>>) -> StatementKind<'static> {
+        StatementKind::Intrinsic {
+            op: IntrinsicOp::Log(LogLevel::Info),
+            args,
+        }
+    }
+
+    fn text(value: &str) -> Operand<'static> {
+        Operand::Constant(Constant::String(value.into()))
+    }
+
+    /// The sites `rule` finds in `body`, and whether the verifier rejects it.
+    fn judge(db: &TestDb, body: &MirFunctionBody<'_>, rule: Rule) -> (usize, bool) {
+        let subject = Subject::Initializer {
+            body,
+            binding: None,
+        };
+        let sites = count_violations(db, subject)
+            .violations
+            .iter()
+            .filter(|violation| violation.rule == rule)
+            .count();
+        let rejected = std::panic::catch_unwind(|| assert_rules(db, subject)).is_err_and(|panic| {
+            panic
+                .downcast_ref::<String>()
+                .is_some_and(|message| message.starts_with(rule.statement()))
+        });
+        (sites, rejected)
+    }
+
+    #[test]
+    fn an_omitted_intrinsic_operand_is_rejected() {
+        let db = TestDb::default();
+        let omitted = body_with(log(vec![
+            text("x"),
+            Operand::Constant(Constant::OmittedArg),
+        ]));
+        assert_eq!(judge(&db, &omitted, Rule::IntrinsicOmitted), (1, true));
+        let null = body_with(log(vec![text("x"), Operand::Constant(Constant::Null)]));
+        assert_eq!(judge(&db, &null, Rule::IntrinsicOmitted), (0, false));
+    }
+
+    #[test]
+    fn an_intrinsic_off_its_signature_is_rejected() {
+        let db = TestDb::default();
+        let short = body_with(log(vec![text("x")]));
+        assert_eq!(judge(&db, &short, Rule::IntrinsicSignature), (1, true));
+        let int_name = body_with(log(vec![text("x"), Operand::Constant(Constant::Int(1))]));
+        assert_eq!(judge(&db, &int_name, Rule::IntrinsicSignature), (1, true));
+        let named = body_with(log(vec![text("x"), text("event")]));
+        assert_eq!(judge(&db, &named, Rule::IntrinsicSignature), (0, false));
+    }
+
+    #[test]
+    fn an_intrinsic_in_an_inlined_block_is_rejected() {
+        let db = TestDb::default();
+        let root = SourceRoot::new(
+            &db,
+            PathBuf::from("."),
+            SourceRootKind::Workspace,
+            None,
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        let file = SourceFile::new(
+            &db,
+            String::new(),
+            PathBuf::from("f.baml"),
+            FileId::new(0),
+            root,
+        );
+        let callee = MirFunctionId::Declared(baml_compiler2_hir::loc::FunctionLoc::new(
+            &db,
+            file,
+            baml_compiler2_hir::ids::LocalItemId::new(0, 0),
+        ));
+        let mut body = body_with(log(vec![text("x"), Operand::Constant(Constant::Null)]));
+        assert_eq!(judge(&db, &body, Rule::InlinedIntrinsic), (0, false));
+        body.blocks[0].inline = Some(Arc::new(InlineScope {
+            callee,
+            call_span: None,
+            parent: None,
+            native: false,
+        }));
+        assert_eq!(judge(&db, &body, Rule::InlinedIntrinsic), (1, true));
     }
 }

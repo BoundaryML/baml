@@ -437,6 +437,47 @@ pub enum IntrinsicOp {
     BuiltinTraceHook(BuiltinTraceHook),
 }
 
+/// One operand an intrinsic takes: its name and the type of every value it
+/// may be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntrinsicParam {
+    pub name: &'static str,
+    pub ty: RuntimeTy,
+}
+
+impl IntrinsicOp {
+    /// The operands this intrinsic takes, in order: the one statement of
+    /// them. No operand is ever `<omitted>`; a log's omitted `event_name` is
+    /// `null`. A log's level and a `BindType` slot or trace mode are part of
+    /// the op, not operands.
+    ///
+    /// What a backend and the optimizer may assume of every intrinsic:
+    /// - It does not throw, so it has no unwind edge, and it is not a
+    ///   cancellation point.
+    /// - It has a side effect: it is never removed, merged with another, or
+    ///   reordered across another side effect. A log delivers its level,
+    ///   `data`, `event_name` and site in program order, with `data` read at
+    ///   the moment of the log; how a backend delivers it is its own.
+    /// - It acts on the running frame: a body holding an intrinsic
+    ///   statement, `TraceHookSettings` or `CurrentPackage` is never inlined,
+    ///   so its site is the function being compiled: the package is that
+    ///   function's and the span is the statement's.
+    /// - It is not a value: nothing passes, stores or dispatches it.
+    pub fn signature(self) -> Vec<IntrinsicParam> {
+        let param = |name, ty| IntrinsicParam { name, ty };
+        match self {
+            IntrinsicOp::Log(_) => vec![
+                param("data", RuntimeTy::Unknown),
+                param("event_name", RuntimeTy::optional(RuntimeTy::String)),
+            ],
+            // Lowering converts any other type view with its `as_type()`.
+            IntrinsicOp::BindType(_) => vec![param("type", RuntimeTy::Type)],
+            IntrinsicOp::ApplyTraceHook => vec![param("hook_result", RuntimeTy::Unknown)],
+            IntrinsicOp::BuiltinTraceHook(_) => Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinTraceHook {
     Hidden,
