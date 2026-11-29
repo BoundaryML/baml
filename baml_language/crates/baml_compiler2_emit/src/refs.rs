@@ -22,7 +22,7 @@ use baml_compiler2_hir::{
         MethodOwner, class_data, enum_data, function_data, interface_data, let_data, method_owner,
     },
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
-    package::{DependencyTable, edge_spelling, located_head},
+    package::{DependencyTable, edge_spelling, located_head, owns_no_slot},
 };
 use baml_compiler2_hir_ty::{
     callable::ExternalCallTarget,
@@ -45,7 +45,7 @@ use bex_vm_types::{
     ObjectIndex, TypeHead, bytecode::SwitchKey, types::LocalName,
 };
 
-use crate::items::{located_bound, owns_no_slot};
+use crate::items::located_bound;
 
 // ── Declaration coordinates ──────────────────────────────────────────────────
 
@@ -56,8 +56,9 @@ pub(crate) fn unit_tag(operand: u32) -> baml_type::typetag::TypeTag {
     TypeHead::unresolved_operand(ObjectIndex::from_raw(operand as usize)).tag()
 }
 
-/// A declaration's item path within its package.
-pub(crate) fn item_path(head: &DeclName) -> LocalName {
+/// A declaration's item path within its package: what every export path is
+/// built from.
+pub fn item_path(head: &DeclName) -> LocalName {
     LocalName {
         namespace: head.namespace().clone(),
         name: head.name().clone(),
@@ -279,8 +280,8 @@ pub fn function_identity<'db>(
 
 /// The root that declares a served callable row and the path the row is
 /// exported under.
-fn extern_function_coords<'db>(
-    db: &'db dyn crate::Db,
+pub fn extern_function_coords<'db>(
+    db: &'db dyn baml_compiler2_mir::Db,
     row: ExternFunctionLoc<'db>,
 ) -> (SourceRoot, DeclPath) {
     match row.addr(db) {

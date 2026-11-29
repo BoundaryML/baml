@@ -12,14 +12,12 @@ use std::collections::HashSet;
 
 use baml_base::{Name, SourceRoot};
 use baml_compiler2_hir::{
-    body::{FunctionBody, function_body},
     contributions::Definition,
     item_data::{
-        ClassData, FieldData, class_data, enum_data, function_data, interface_data,
-        is_required_interface_method, type_alias_data,
+        ClassData, FieldData, class_data, enum_data, function_data, interface_data, type_alias_data,
     },
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, LetLoc, TypeAliasLoc},
-    package::located_head,
+    package::{located_head, owns_no_slot},
 };
 use baml_compiler2_hir_ty::{layout, lower::qualify_def};
 use baml_compiler2_mir::{
@@ -36,27 +34,6 @@ use crate::{
     ClassFieldSnapshot, LoweringError, MirCodegenContext, OptLevel, emit::compile_mir_function,
     refs::PackageRefs,
 };
-
-// ── The slot law ─────────────────────────────────────────────────────────────
-
-/// Whether `func` owns neither a global slot nor a pooled object. A required
-/// interface method is signature-only; a `$compiler_intrinsic` /
-/// `$await_any` body is never called (its call sites lower to an intrinsic
-/// statement / an await-any terminator). Every pass that enumerates
-/// functions skips exactly this set — slot assignment, the stdlib splice
-/// replay, the reuse gate, rule baking — so their orders agree by
-/// construction instead of by four copies of one test.
-///
-/// The body kind is read from the span-free `function_body` firewall query,
-/// not from `lower_function(..).kind`: fully lowering every function just to
-/// inspect that one field would double the lowering work.
-pub fn owns_no_slot<'db>(db: &'db dyn baml_compiler2_hir::Db, func: FunctionLoc<'db>) -> bool {
-    is_required_interface_method(db, func)
-        || matches!(
-            function_body(db, func).as_ref(),
-            FunctionBody::Builtin(kind) if kind.lowers_at_call_site()
-        )
-}
 
 // ── Declarations → pooled objects ────────────────────────────────────────────
 

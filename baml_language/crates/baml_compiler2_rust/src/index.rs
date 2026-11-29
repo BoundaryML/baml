@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque, hash_map::Entry};
 
 use baml_base::SourceRoot;
-use baml_compiler2_emit::function_identity;
+use baml_compiler2_emit::{function_identity, item_path};
 use baml_compiler2_hir::{
     file_package::file_package,
     loc::{DeclRef, FunctionLoc, LetLoc},
@@ -19,7 +19,7 @@ use bex_vm_types::{
 
 use crate::coords::{
     DeclCoords, class_coords, class_head_coords, declared_function_coords, enum_coords,
-    enum_head_coords, function_coords, interface_head_coords, item_path, let_coords,
+    enum_head_coords, function_coords, interface_head_coords, let_coords,
 };
 
 pub(crate) struct ProgramIndex<'p> {

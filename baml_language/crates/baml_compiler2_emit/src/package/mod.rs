@@ -26,11 +26,11 @@ use baml_base::{SourceFile, SourceRoot};
 use baml_compiler2_hir::{
     contributions::Definition,
     item_data::{
-        class_data, enum_data, file_classes, file_enums, file_functions, file_interfaces,
-        file_lets, file_type_aliases, interface_data, let_data, type_alias_data,
+        class_data, enum_data, file_classes, file_enums, file_interfaces, file_lets,
+        file_type_aliases, interface_data, let_data, type_alias_data,
     },
     loc::FunctionLoc,
-    package::visible_packages,
+    package::{package_functions, visible_packages},
 };
 use baml_compiler2_hir_ty::{layout, lower::qualify_def};
 use baml_compiler2_mir::RuntimeLowering;
@@ -39,10 +39,7 @@ use bex_vm_types::{DeclPath, Object};
 
 use crate::{
     ClassFieldSnapshot, LoweringError, OptLevel,
-    items::{
-        build_alias_object, build_class_object, build_enum_object, build_interface_def,
-        owns_no_slot,
-    },
+    items::{build_alias_object, build_class_object, build_enum_object, build_interface_def},
     refs::{LocalTables, Own, PackageRefs, function_path, item_path, unit_tag},
 };
 
@@ -130,17 +127,12 @@ fn type_pass(
     // Pass 1: slots. Functions and interface bodies first, then `let`s, each
     // in file order — the partition the export table records.
     let mut slotted = Vec::new();
-    for &file in &files {
-        for &function in file_functions(db, file) {
-            if owns_no_slot(db, function) {
-                continue;
-            }
-            let slot = u32::try_from(slotted.len()).expect("slots fit u32");
-            let path = function_path(db, function);
-            tables.function_slots.insert(function, slot);
-            exports.globals.push((path.clone(), slot));
-            slotted.push((function, path));
-        }
+    for &function in package_functions(db, root) {
+        let slot = u32::try_from(slotted.len()).expect("slots fit u32");
+        let path = function_path(db, function);
+        tables.function_slots.insert(function, slot);
+        exports.globals.push((path.clone(), slot));
+        slotted.push((function, path));
     }
     let mut lets = Vec::new();
     for &file in &files {
