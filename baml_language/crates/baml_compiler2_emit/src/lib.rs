@@ -31,7 +31,7 @@ use bex_vm_types::{
 pub(crate) use emit::compile_mir_function;
 pub use items::owns_no_slot;
 pub use package::emit_package;
-pub use refs::{function_identity, function_path};
+pub use refs::{function_identity, function_path, impl_body_path};
 
 /// The wire origin of an emitted function: every function of a stdlib file
 /// is a builtin, whatever its metadata says; otherwise the metadata's.

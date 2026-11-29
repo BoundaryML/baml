@@ -15,11 +15,10 @@
 //! own tables, kind-directed. Nothing is looked up by a rendered spelling.
 //!
 //! An interface body has no name in any table. Within its own package it is
-//! addressed through the package-private slot entry — the tail reaching a
-//! body the package pooled. From a
-//! dependency, a default body is the function its interface binds, and a
-//! provided body is not addressable at all: it is dispatched through its
-//! rule, as the static linker also insists.
+//! addressed through the package's slot entry — the tail reaching a body the
+//! package pooled. From a dependency, a default body is the function its
+//! interface binds, and a provided body is the function in the dependency's
+//! cell for its path, exactly as a free function is.
 //!
 //! # The image
 //!
@@ -920,7 +919,7 @@ fn resolve_object(
                     _ => None,
                 })
         }
-        DeclPath::InterfaceBody(body) => match resolve_body(vm, tables, &key.path, body)? {
+        DeclPath::InterfaceBody(body) => match resolve_body(vm, tables, &key.path, body) {
             Some(BoundBody::Own(cell)) => tables
                 .cell(vm, cell)
                 .and_then(|value| value.as_object_ptr()),
@@ -946,7 +945,8 @@ fn resolve_object(
 enum BoundBody {
     /// The package's own: the cell holding it, as an ordinal into its slots.
     Own(u32),
-    /// A dependency's default body: the function its interface binds.
+    /// A dependency's body: the function its interface binds for a default,
+    /// the function in its cell for a provided body.
     Function(HeapPtr),
 }
 
@@ -962,20 +962,20 @@ pub(super) fn cell_value(vm: &BexVm, package: &Package, ordinal: u32) -> Option<
 }
 
 /// The body `key` names in `tables`. Within its own package a body is
-/// addressed through its package-private slot entry; from a dependency a
-/// default body is the function its interface object binds, and a provided
-/// body is refused — it is dispatched through its rule, never addressed.
+/// addressed through its slot entry; from a dependency a default body is the
+/// function its interface object binds, and a provided body is the function
+/// in the dependency's cell for its path, read as a free function's is.
 fn resolve_body(
     vm: &BexVm,
     tables: Tables<'_>,
     path: &DeclPath,
     key: &BodyKey,
-) -> Result<Option<BoundBody>, LinkError> {
+) -> Option<BoundBody> {
     if let Tables::Own(image) = tables {
-        return Ok(image.globals.get(path).copied().map(BoundBody::Own));
+        return image.globals.get(path).copied().map(BoundBody::Own);
     }
     match key {
-        BodyKey::Default { interface, method } => Ok(tables
+        BodyKey::Default { interface, method } => tables
             .interface(interface)
             .and_then(|interface_ptr| match vm.get_object(interface_ptr) {
                 Object::Interface(interface) => interface
@@ -985,11 +985,12 @@ fn resolve_body(
                     .and_then(|row| live(row.default_fn)),
                 _ => None,
             })
-            .map(BoundBody::Function)),
-        BodyKey::ImplMethod(_) => Err(link_error(format!(
-            "`{path}` is an impl-provided body of another package, which is dispatched through \
-             its rule, never referenced directly"
-        ))),
+            .map(BoundBody::Function),
+        BodyKey::ImplMethod(_) => tables
+            .slot(path)
+            .and_then(|cell| tables.cell(vm, cell))
+            .and_then(|value| value.as_object_ptr())
+            .map(BoundBody::Function),
     }
 }
 
@@ -1020,7 +1021,7 @@ fn resolve_global(
         }
     };
     if let DeclPath::InterfaceBody(body) = &key.path {
-        return match resolve_body(vm, tables, &key.path, body)? {
+        return match resolve_body(vm, tables, &key.path, body) {
             Some(BoundBody::Own(cell)) => Ok(GlobalBinding::Slot(cell as usize)),
             Some(BoundBody::Function(function)) => {
                 Ok(GlobalBinding::Value(Value::object(function)))
@@ -1404,5 +1405,165 @@ impl UnitObjects for CompilationUnit {
             LocalRef::TypeAlias(k) => classes + enums + interfaces + k as usize,
             LocalRef::Code(k) => classes + enums + interfaces + aliases + k as usize,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    use baml_base::{LangPackage, Name};
+    use baml_linker_types::PackageRecord;
+    use bex_vm_types::types::{Edge, EdgeKind};
+
+    use super::*;
+
+    fn package(vm: &BexVm, ptr: HeapPtr) -> &Package {
+        let Object::Package(package) = vm.get_object(ptr) else {
+            unreachable!("a package pointer names a package")
+        };
+        package
+    }
+
+    /// The function in `owner`'s cell for `path`.
+    fn exported(vm: &BexVm, owner: HeapPtr, path: &DeclPath) -> HeapPtr {
+        let owner = package(vm, owner);
+        let ordinal = *owner
+            .globals
+            .get(path)
+            .expect("the package exports the path");
+        cell_value(vm, owner, ordinal)
+            .and_then(|value| value.as_object_ptr())
+            .expect("the cell holds a function")
+    }
+
+    /// The path of the body `method` that one of `owner`'s `implements`
+    /// blocks provides, chosen by `pick` among the blocks providing one.
+    fn impl_body(
+        vm: &BexVm,
+        owner: HeapPtr,
+        method: &str,
+        pick: impl Fn(&bex_vm_types::ImplBodyKey) -> bool,
+    ) -> DeclPath {
+        package(vm, owner)
+            .globals
+            .keys()
+            .find(|path| {
+                matches!(path, DeclPath::InterfaceBody(BodyKey::ImplMethod(key))
+                    if key.method.as_str() == method && pick(key))
+            })
+            .cloned()
+            .expect("the package exports the body")
+    }
+
+    /// A package loaded at run time binds a dependency's impl-provided body
+    /// as it binds the dependency's free function: the function the
+    /// dependency's cell holds under the path. One dependency is the host's
+    /// root, reached through an edge; the other is the language package
+    /// `baml`, reached by identity, whose array `iter` is the body every
+    /// `for` over an array runs.
+    #[test]
+    fn a_runtime_package_binds_a_dependencys_impl_body() {
+        let mut vm = BexVm::from_program(
+            baml_test_support::compile_source(
+                r#"
+interface Greeter {
+  function greet(self) -> int throws never
+}
+class Dog {}
+implements Greeter for Dog {
+  function greet(self) -> int throws never { 7 }
+}
+function control() -> int { 1 }
+"#,
+            ),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let host = vm.packages.root();
+        let baml = vm
+            .packages
+            .lang_package(LangPackage::Baml)
+            .expect("the language package is loaded");
+        let greet = impl_body(&vm, host, "greet", |_| true);
+        let control = DeclPath::Function(FnPath::Free(LocalName::new(
+            Vec::new(),
+            Name::new("control"),
+        )));
+        let iter = impl_body(&vm, baml, "iter", |key| {
+            matches!(key.coherence.for_ty_pattern, baml_type::TyTemplate::List(_))
+        });
+        let runtime = vm.alloc(Object::Package(Box::new(Package {
+            name: Name::new("runtime"),
+            kind: PackageKind::Ordinary,
+            edges: IndexMap::from([(
+                Name::new("host"),
+                Edge {
+                    target: host,
+                    kind: EdgeKind::Dependency,
+                },
+            )]),
+            metadata: None,
+            classes: IndexMap::new(),
+            enums: IndexMap::new(),
+            interfaces: IndexMap::new(),
+            impl_rules: IndexMap::new(),
+            type_aliases: IndexMap::new(),
+            globals: IndexMap::new(),
+            slots: Slots::Own {
+                cells: Box::new([]),
+                initialized: false,
+            },
+            objects: Objects::Own(Box::new([])),
+            surface: ExportSurface::Projected,
+            init: None,
+            diagnostics: Vec::new(),
+        })));
+        let import = |dep: u32, path: &DeclPath| ImportEntry {
+            key: DeclKey {
+                dep: DepSlot(dep),
+                path: path.clone(),
+            },
+        };
+        let emitted = EmittedPackage {
+            unit: CompilationUnit {
+                dependencies: vec![
+                    Locator::Transitive {
+                        via: DepSlot::SELF,
+                        edge: Name::new("host"),
+                    },
+                    Locator::Prelude(LangPackage::Baml),
+                ],
+                global_imports: vec![import(1, &greet), import(1, &control), import(2, &iter)],
+                ..CompilationUnit::default()
+            },
+            record: PackageRecord {
+                interface_blob: Vec::new(),
+                metadata: None,
+            },
+            tail: None,
+        };
+        if let Err(error) = load_package(&mut vm, runtime, &emitted) {
+            match error {
+                LinkError::Link(message) => panic!("{message}"),
+                LinkError::Internal(error) => panic!("{error:?}"),
+            }
+        }
+        // The unit has no slots of its own: its cells are its imports, in order.
+        let bound: Vec<HeapPtr> = (0..3)
+            .map(|ordinal| {
+                cell_value(&vm, package(&vm, runtime), ordinal)
+                    .and_then(|value| value.as_object_ptr())
+                    .expect("an imported cell holds a function")
+            })
+            .collect();
+        assert_eq!(
+            bound,
+            vec![
+                exported(&vm, host, &greet),
+                exported(&vm, host, &control),
+                exported(&vm, baml, &iter),
+            ]
+        );
     }
 }

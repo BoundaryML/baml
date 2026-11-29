@@ -1013,22 +1013,13 @@ fn a_unit_that_states_a_switch_by_values_is_refused() {
     );
 }
 
+/// A dependency's impl-provided body is imported like any other function:
+/// the import names the body's path in the dependency, and the call binds the
+/// slot the dependency exports under it, just as the call to the dependency's
+/// free function beside it binds that function's slot.
 #[test]
-fn impl_body_import_from_a_dependency_is_refused() {
+fn impl_body_import_from_a_dependency_binds_its_slot() {
     let record = interface_record(b"iface");
-    let provider = CompilationUnit::default();
-    let mut unit = unit_with_fn(
-        "user.f",
-        vec![
-            Instruction::Call {
-                callee: GlobalIndex::from_raw(import_operand(0)),
-                ntypeargs: 0,
-            },
-            Instruction::Return,
-        ],
-    );
-    unit.dependencies
-        .push(direct("app", fingerprint_of(&record)));
     let body = DeclPath::InterfaceBody(BodyKey::ImplMethod(Box::new(ImplBodyKey {
         interface: InterfaceKey {
             package: baml_type::wire::EdgePath::own(),
@@ -1041,18 +1032,50 @@ fn impl_body_import_from_a_dependency_is_refused() {
         },
         method: Name::new("greet"),
     })));
-    unit.global_imports.push(import(1, body));
+    let DeclPath::InterfaceBody(key) = &body else {
+        unreachable!()
+    };
+    // The provider pools a free function, then the body, and exports both.
+    let mut provider = unit_with_fn("app.f", vec![Instruction::Return]);
+    let mut greet = func("app.greet", vec![Instruction::Return]);
+    let Object::Function(greet_fn) = &mut greet else {
+        unreachable!()
+    };
+    greet_fn.identity = bex_vm_types::types::FunctionIdentity::InterfaceBody(key.clone());
+    provider.code.push(greet);
+    provider
+        .exports
+        .objects
+        .push((body.clone(), LocalRef::Code(1)));
+    provider.exports.globals.push((body.clone(), 1));
+    let call = |ordinal| Instruction::Call {
+        callee: GlobalIndex::from_raw(import_operand(ordinal)),
+        ntypeargs: 0,
+    };
+    let mut consumer = unit_with_fn("user.g", vec![call(0), call(1), Instruction::Return]);
+    consumer
+        .dependencies
+        .push(direct("app", fingerprint_of(&record)));
+    consumer.global_imports.push(import(1, body.clone()));
+    consumer.global_imports.push(import(1, free_fn("f")));
     let set = LinkSet {
         root: LinkPackageId(1),
         packages: vec![
             package("app", vec![], &provider, &record),
-            package("user", vec![("app", 0)], &unit, &record),
+            package("user", vec![("app", 0)], &consumer, &record),
         ],
     };
-    assert!(matches!(
-        link(&set),
-        Err(LinkError::InvalidUnit(message)) if message.contains("own package")
-    ));
+    let program = linked(&set);
+    let app = package_named(&program, "app");
+    let slot = |path: &DeclPath| app.global_slot(path).expect("the provider exports it");
+    let callee = |instruction: &Instruction| match instruction {
+        Instruction::Call { callee, .. } => *callee,
+        other => panic!("expected a call, found {other:?}"),
+    };
+    let instructions = &function(&program, 2).bytecode.instructions;
+    assert_eq!(callee(&instructions[0]), slot(&body));
+    assert_eq!(callee(&instructions[1]), slot(&free_fn("f")));
+    assert_ne!(slot(&body), slot(&free_fn("f")));
 }
 
 #[test]

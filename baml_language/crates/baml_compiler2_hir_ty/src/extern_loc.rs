@@ -506,6 +506,42 @@ pub struct ImplIdentity {
     pub bounds: Vec<Vec<ClosedInterface>>,
 }
 
+impl ImplIdentity {
+    /// The impl frame the identity's types are written over: one parameter
+    /// per frame slot, spelled as the canonicalization spells it, so a
+    /// consumer lowering those types maps each type variable to its slot.
+    pub fn frame(&self) -> Vec<ParamTy> {
+        // An impl frame's parameters are its declared generics, numbered
+        // `0..n` (`ParamTy::extend_frame`); every type variable the identity
+        // carries is one of them.
+        if cfg!(debug_assertions) {
+            let arity = self.bounds.len();
+            let check = |ty: &baml_type::Ty| {
+                baml_type::unify::rewrite_ty(ty, &mut |ty| {
+                    if let baml_type::Ty::TypeVar(param) = ty {
+                        debug_assert!(
+                            (param.index() as usize) < arity,
+                            "impl frame parameter {param} has index {} outside 0..{arity}",
+                            param.index()
+                        );
+                    }
+                    None
+                });
+            };
+            check(&self.for_ty_pattern.to_plain());
+            for ty in &self.interface_args {
+                check(&ty.to_plain());
+            }
+            for bound in self.bounds.iter().flatten() {
+                check(&bound.to_plain().to_ty());
+            }
+        }
+        (0..self.bounds.len())
+            .map(|index| canonical_param(u32::try_from(index).expect("impl frames fit u32")))
+            .collect()
+    }
+}
+
 /// The identity of a resolved impl, from whichever lane its facts came.
 pub fn impl_identity(facts: &ResolvedImplFacts<'_>) -> ImplIdentity {
     impl_identity_of(
@@ -562,13 +598,15 @@ fn impl_identity_of(
 
 /// A frame parameter spelled by its slot alone (`#N`, the display
 /// convention for frame indices), so identity never sees the written name.
-fn canonical_param(param: &ParamTy) -> ParamTy {
-    ParamTy::new(param.index(), Name::new(format!("#{}", param.index())))
+fn canonical_param(index: u32) -> ParamTy {
+    ParamTy::new(index, Name::new(format!("#{index}")))
 }
 
 fn canonical_plain(ty: &baml_type::Ty) -> baml_type::Ty {
     baml_type::unify::rewrite_ty(ty, &mut |ty| match ty {
-        baml_type::Ty::TypeVar(param) => Some(baml_type::Ty::TypeVar(canonical_param(param))),
+        baml_type::Ty::TypeVar(param) => {
+            Some(baml_type::Ty::TypeVar(canonical_param(param.index())))
+        }
         _ => None,
     })
 }

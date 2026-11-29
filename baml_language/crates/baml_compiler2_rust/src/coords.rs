@@ -1,5 +1,5 @@
 use baml_base::SourceRoot;
-use baml_compiler2_emit::{function_path, owns_no_slot};
+use baml_compiler2_emit::{function_path, impl_body_path, owns_no_slot};
 use baml_compiler2_hir::{
     contributions::Definition,
     file_package::file_package,
@@ -25,8 +25,8 @@ pub(crate) fn item_path(head: &DeclName) -> LocalName {
 fn extern_function_coords<'db>(
     db: &'db dyn baml_compiler2_mir::Db,
     row: ExternFunctionLoc<'db>,
-) -> Option<DeclCoords> {
-    Some(match row.addr(db) {
+) -> DeclCoords {
+    match row.addr(db) {
         ExternRowAddr::Declared(target) => match target {
             ExternalCallTarget::Free { function } => (
                 function.root(),
@@ -47,24 +47,30 @@ fn extern_function_coords<'db>(
                 }),
             ),
         },
-        ExternRowAddr::ImplProvided { .. } => return None,
-    })
+        ExternRowAddr::ImplProvided {
+            package,
+            identity,
+            method,
+        } => (
+            *package,
+            impl_body_path(db, *package, identity, method.clone()),
+        ),
+    }
 }
 
 /// Package root and declaration path: the identity used by linked package tables.
 pub(crate) type DeclCoords = (SourceRoot, DeclPath);
 
 /// The coordinates of a callable, wherever it is declared. `None` for a
-/// function that owns no cell — a required interface method, a builtin that
-/// lowers at its call site — and for an impl-provided row, a body no call
-/// names directly.
+/// function that owns no cell: a required interface method, a builtin that
+/// lowers at its call site.
 pub(crate) fn function_coords<'db>(
     db: &'db dyn baml_compiler2_mir::Db,
     function: FunctionRef<'db>,
 ) -> Option<DeclCoords> {
     match function {
         DeclRef::Source(function) => declared_function_coords(db, function),
-        DeclRef::External(row) => extern_function_coords(db, row),
+        DeclRef::External(row) => Some(extern_function_coords(db, row)),
     }
 }
 

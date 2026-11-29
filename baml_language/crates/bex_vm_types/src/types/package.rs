@@ -152,11 +152,10 @@ pub struct Package {
     /// [`Self::slots`]: every named function (free or method), every `let`,
     /// and every interface body under its structural key. A function's or
     /// body's cell holds its object, so this is also how a consumer reaches
-    /// one without a rendered spelling; an intrinsic owns no cell. A body's
-    /// entry is package-private: the package's tail reaches a body through
-    /// it, while across packages a default
-    /// body is reached through its interface's bound default, and a provided
-    /// body is dispatched through its rule, never addressed.
+    /// one without a rendered spelling; an intrinsic owns no cell. The
+    /// package's tail reaches a body through its entry, and so does another
+    /// package that imports a provided body; across packages a default body
+    /// is reached through its interface's bound default.
     pub globals: IndexMap<DeclPath, u32>,
     /// Where the package's cells live.
     pub slots: Slots,
