@@ -3,7 +3,7 @@ use baml_tests::{
     stdlib_prefix::compile_source_with_opt,
 };
 use bex_external_types::BexExternalValue;
-use bex_vm_types::{Instruction, Object};
+use bex_vm_types::Object;
 use indexmap::IndexMap;
 
 const SOURCE: &str = include_str!("../baml_src/ns_optimizer_stack/optimizer_stack.baml");
@@ -20,9 +20,9 @@ async fn optimizer_preserves_behavior_at_each_level() {
 fn optimized_instruction_and_local_counts() {
     let program = compile_source_with_opt(SOURCE, OptLevel::Two);
     for (name, instructions, locals) in [
-        ("and_value", 6, 0),
-        ("or_value", 6, 0),
-        ("coalesce", 4, 0),
+        ("and_value", 10, 0),
+        ("or_value", 10, 0),
+        ("coalesce", 7, 0),
         // Its two calls are inlined, leaving three constants.
         ("array_mixed", 6, 0),
         ("virtual_result", 5, 0),
@@ -41,17 +41,4 @@ fn optimized_instruction_and_local_counts() {
         );
         assert_eq!(function.real_local_count, locals, "{name}");
     }
-    let index = baml_tests::engine::function_index(&program, "user.and_value").unwrap();
-    let Some(Object::Function(function)) = program.objects.get(index) else {
-        panic!("expected function")
-    };
-    assert_eq!(
-        function
-            .bytecode
-            .instructions
-            .iter()
-            .filter(|instruction| matches!(instruction, Instruction::JumpIfFalseOrPop(_)))
-            .count(),
-        2
-    );
 }

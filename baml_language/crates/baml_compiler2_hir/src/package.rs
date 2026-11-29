@@ -18,7 +18,10 @@ use baml_type::{
 use indexmap::IndexMap;
 
 use crate::{
+    body::{FunctionBody, function_body},
     contributions::Definition,
+    item_data::{file_functions, is_required_interface_method},
+    loc::FunctionLoc,
     namespace::{NameConflict, NamespaceId, NamespaceItems, namespace_items},
 };
 
@@ -339,6 +342,75 @@ pub fn package_dependency_closure(db: &dyn crate::Db, root: SourceRoot) -> Vec<S
         );
     }
     order
+}
+
+/// Where each of `packages` sits in `root`'s program — a function of the
+/// world graph alone, so one world links to one executable however its
+/// packages were installed: the stdlib packages first, in the order given
+/// (the stdlib's user-independent prefix of every index space), then `root`
+/// and every package it reaches, breadth-first, a package's edges
+/// ([`edge_table`]) in name order. A package the walk does not reach (one
+/// behind a dependency missing from `packages`) follows in the order given.
+/// The rule is [`baml_base::package_order::placement_order`].
+pub fn program_order(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    packages: &[SourceRoot],
+) -> Vec<SourceRoot> {
+    let position = |target: SourceRoot| packages.iter().position(|&package| package == target);
+    let edges: Vec<Vec<usize>> = packages
+        .iter()
+        .map(|&package| {
+            let mut edges: Vec<&(Name, SourceRoot)> = edge_table(db, package)
+                .iter()
+                .filter(|(_, target)| target.kind(db) != SourceRootKind::Stdlib)
+                .collect();
+            edges.sort_by(|(left, _), (right, _)| left.cmp(right));
+            edges
+                .into_iter()
+                .filter_map(|&(_, target)| position(target))
+                .collect()
+        })
+        .collect();
+    baml_base::package_order::placement_order(
+        &edges,
+        |index| packages[index].kind(db) == SourceRootKind::Stdlib,
+        position(root),
+    )
+    .into_iter()
+    .map(|index| packages[index])
+    .collect()
+}
+
+/// Whether `function` owns neither a global slot nor a pooled object. A
+/// required interface method is signature-only; a `$compiler_intrinsic` /
+/// `$await_any` body is never called (its call sites lower to an intrinsic
+/// statement / an await-any terminator). Every pass that enumerates
+/// functions skips exactly this set — slot assignment, the stdlib splice
+/// replay, the reuse gate, rule baking — so their orders agree by
+/// construction instead of by four copies of one test.
+///
+/// The body kind is read from the span-free `function_body` firewall query,
+/// not from a lowered body's kind: fully lowering every function just to
+/// inspect that one field would double the lowering work.
+pub fn owns_no_slot<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
+    is_required_interface_method(db, function)
+        || matches!(
+            function_body(db, function).as_ref(),
+            FunctionBody::Builtin(kind) if kind.lowers_at_call_site()
+        )
+}
+
+/// Every function of `root` that owns a slot ([`owns_no_slot`] is false),
+/// in slot order: file order, each file's functions in source order. A
+/// lambda is not here: it belongs to the function it is written in.
+#[salsa::tracked(returns(ref))]
+pub fn package_functions(db: &dyn crate::Db, root: SourceRoot) -> Vec<FunctionLoc<'_>> {
+    root.files(db)
+        .iter()
+        .flat_map(|&file| file_functions(db, file).iter().copied())
+        .filter(|&function| !owns_no_slot(db, function))
+        .collect()
 }
 
 /// Whether `root` is served from its serialized compiler interface rather

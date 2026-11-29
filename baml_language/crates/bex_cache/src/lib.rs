@@ -260,7 +260,17 @@ use sha2::{Digest, Sha256};
 ///
 /// Version 36: `reflect.Session` is gone, and the generated `SysOp` enum
 /// loses `ReflectSessionCompile`.
-pub const FORMAT_VERSION: u32 = 36;
+///
+/// Version 37: the instruction and opcode sets changed. `ArrayIterNext`,
+/// `ArrayIterNextLocal`, `JumpIfFalseOrPop`, `JumpIfTrueOrPop`,
+/// `JumpIfNotNullOrPop` and `IsNotNull` are gone and `IntToFloat` is new, so
+/// every opcode declared after them moved: `for` over an array runs the
+/// iterator protocol, `&&`, `||` and `??` are plain branches, and an operator
+/// on two primitives is the specialized instruction its kind names (the
+/// `baml.ops` bitwise drivers are gone). No function written in Rust has a
+/// defaulted parameter: a direct call records no argument layout, and a
+/// defaulted parameter is read through a local of its own.
+pub const FORMAT_VERSION: u32 = 37;
 
 const MAGIC: [u8; 4] = *b"BEXC";
 

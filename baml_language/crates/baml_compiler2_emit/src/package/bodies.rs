@@ -77,13 +77,11 @@ fn compile_body<'db>(
     source_file: &str,
     opt: OptLevel,
 ) -> Function {
-    let empty_capture_types = Vec::new();
     let empty_spawn_capture_indices = HashSet::new();
     let lambda_info = compile_lambdas(
         db,
         &mir.lambdas,
         Some(body),
-        &empty_capture_types,
         &empty_spawn_capture_indices,
         line_starts,
         source_file,
@@ -103,7 +101,6 @@ fn compile_body<'db>(
         objects_base,
         lambda_object_indices: &lambda_object_indices,
         lambda_names: &lambda_names,
-        capture_types: &empty_capture_types,
         spawn_capture_indices: &empty_spawn_capture_indices,
     };
     let mut function = compile_mir_function(

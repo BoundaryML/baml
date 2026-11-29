@@ -34,6 +34,14 @@ const OPCODES_RUN_ELSEWHERE: &[&str] = &[
     "LtEq",
     "GtEq",
     "CmpBigintNotEq",
+    // Chosen for an operand read straight from a cell a spawned closure can
+    // write; lowering copies such a read into a local first, and arithmetic
+    // on any other operand takes the typed instruction.
+    "Sub",
+    "Mul",
+    "Div",
+    // Two adjacent `StoreVar`s in one block, which no corpus program emits.
+    "StoreVar2",
 ];
 
 /// Every instruction a debug `baml-cli` runs passes the dispatch loop's

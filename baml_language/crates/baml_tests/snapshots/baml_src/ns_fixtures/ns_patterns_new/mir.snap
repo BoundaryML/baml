@@ -27,13 +27,13 @@ fn user.fixtures.patterns_new.or_with_repeated_typed_binding(v: int | string) ->
     }
 
     bb3: {
-        _5 = copy _4;
+        _5 = narrow copy _4;
         _0 = copy _5;
         return;
     }
 
     bb4: {
-        _3 = copy _2;
+        _3 = narrow copy _2;
         _0 = copy _3;
         return;
     }
@@ -57,7 +57,7 @@ fn user.fixtures.patterns_new.chain_narrow_then_wildcard(v: int | string | bool)
     }
 
     bb2: {
-        _3 = copy _2;
+        _3 = narrow copy _2;
         _0 = copy _3;
         return;
     }

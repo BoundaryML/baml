@@ -233,8 +233,11 @@ mod tests {
     use std::collections::HashSet;
 
     use baml_base::Name;
-    use baml_compiler2_emit::{function_path, impl_body_path, owns_no_slot};
-    use baml_compiler2_hir::item_data::{file_impls, impl_block_data};
+    use baml_compiler2_emit::{function_path, impl_body_path};
+    use baml_compiler2_hir::{
+        item_data::{file_impls, impl_block_data},
+        package::owns_no_slot,
+    };
     use baml_compiler2_hir_ty::{
         extern_loc::{
             ExternRowAddr, exported_impl_identity, extern_impl_block, extern_impl_method,

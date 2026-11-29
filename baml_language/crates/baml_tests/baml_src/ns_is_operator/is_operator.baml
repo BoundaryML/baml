@@ -645,3 +645,62 @@ function is_chained_negation_and_or_fn() -> bool {
 test "is_chained_negation_and_or" {
     assert.is_true(is_chained_negation_and_or_fn())
 }
+
+// One class may implement two interfaces, so a value of one interface may be
+// a value of the other: a test against the other is a real test, and the
+// value that passes it is of the tested interface, whatever else the
+// scrutinee's type names.
+interface IsWalks {
+    function walk(self) -> string throws never
+}
+
+interface IsSwims {
+    function swim(self) -> string throws never
+}
+
+class IsDog {
+    implements IsWalks {
+        function walk(self) -> string throws never { "dog walks" }
+    }
+}
+
+class IsDuck {
+    implements IsWalks {
+        function walk(self) -> string throws never { "duck walks" }
+    }
+    implements IsSwims {
+        function swim(self) -> string throws never { "duck swims" }
+    }
+}
+
+class IsFish {
+    implements IsSwims {
+        function swim(self) -> string throws never { "fish swims" }
+    }
+}
+
+function is_walker_among_a_class_and_another_interface_fn(v: IsDog | IsSwims) -> string {
+    if (v is IsWalks) { v.walk() } else { v.swim() }
+}
+
+test "is_narrows_to_the_tested_interface_not_to_the_members_under_it" {
+    assert.equal(is_walker_among_a_class_and_another_interface_fn(IsDog {}), "dog walks")
+    assert.equal(is_walker_among_a_class_and_another_interface_fn(IsDuck {}), "duck walks")
+    assert.equal(is_walker_among_a_class_and_another_interface_fn(IsFish {}), "fish swims")
+}
+
+function is_one_interface_the_other_fn(v: IsSwims) -> string {
+    match (v) {
+        let w: IsWalks => w.walk(),
+        _ => v.swim(),
+    }
+}
+
+test "is_tests_a_value_of_one_interface_against_another" {
+    assert.equal(is_one_interface_the_other_fn(IsDuck {}), "duck walks")
+    assert.equal(is_one_interface_the_other_fn(IsFish {}), "fish swims")
+    let duck: IsSwims = IsDuck {}
+    let fish: IsSwims = IsFish {}
+    assert.is_true(duck is IsWalks)
+    assert.is_true(!(fish is IsWalks))
+}

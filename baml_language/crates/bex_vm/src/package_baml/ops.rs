@@ -130,6 +130,21 @@ impl BamlNamespaceOps for PackageBamlImpl {
     fn __union_rem(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
         drive_binary_op(vm, crate::lang_items::BAML_OPS_REMAINDER, "rem", *a, *b)
     }
+    fn __union_bit_and(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_BIT_AND, "bit_and", *a, *b)
+    }
+    fn __union_bit_or(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_BIT_OR, "bit_or", *a, *b)
+    }
+    fn __union_bit_xor(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_BIT_XOR, "bit_xor", *a, *b)
+    }
+    fn __union_shl(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_SHIFT_LEFT, "shl", *a, *b)
+    }
+    fn __union_shr(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_SHIFT_RIGHT, "shr", *a, *b)
+    }
     fn __union_neg(vm: &mut BexVm, a: &Value) -> NativeCallResult {
         // Negation is single dispatch on `a` (`Negate` has no `Rhs`), so the
         // interface request carries no args.

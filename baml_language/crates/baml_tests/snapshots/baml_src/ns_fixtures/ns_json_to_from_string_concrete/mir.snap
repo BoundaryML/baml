@@ -8,11 +8,12 @@ fn user.fixtures.json_to_from_string_concrete.serialize_user(u: user.fixtures.js
     let _1: user.fixtures.json_to_from_string_concrete.User // u // param
     let _2: unknown // value
     let _3: baml.json.Naming // naming
-    let _4: bool
-    let _5: int
+    let _4: int | string // indent
+    let _5: bool
+    let _6: int
 
     bb0: {
-        _2 = copy _1;
+        _2 = widen copy _1;
         goto -> bb1;
     }
 
@@ -21,30 +22,35 @@ fn user.fixtures.json_to_from_string_concrete.serialize_user(u: user.fixtures.js
         goto -> bb2;
     }
 
-    bb2 [inlined baml.json.stringify > baml.json._aliased]: {
-        _5 = discriminant(_3);
-        switch copy _5 [Naming.Aliased: bb5, Naming.Declared: bb4, otherwise: bb3] (exhaustive);
+    bb2 [inlined baml.json.stringify]: {
+        _4 = widen const 0_i64;
+        goto -> bb3;
     }
 
     bb3 [inlined baml.json.stringify > baml.json._aliased]: {
-        unreachable;
+        _6 = discriminant(_3);
+        switch copy _6 [Naming.Aliased: bb6, Naming.Declared: bb5, otherwise: bb4] (exhaustive);
     }
 
     bb4 [inlined baml.json.stringify > baml.json._aliased]: {
-        _4 = const false;
-        goto -> bb6;
+        unreachable;
     }
 
     bb5 [inlined baml.json.stringify > baml.json._aliased]: {
-        _4 = const true;
-        goto -> bb6;
+        _5 = const false;
+        goto -> bb7;
     }
 
-    bb6 [inlined baml.json.stringify]: {
-        _0 = call const fn baml.json._stringify(copy _2, copy _4, const 0_i64, const false) -> [bb7];
+    bb6 [inlined baml.json.stringify > baml.json._aliased]: {
+        _5 = const true;
+        goto -> bb7;
     }
 
-    bb7: {
+    bb7 [inlined baml.json.stringify]: {
+        _0 = call const fn baml.json._stringify(copy _2, copy _5, copy _4, const false) -> [bb8];
+    }
+
+    bb8: {
         return;
     }
 }

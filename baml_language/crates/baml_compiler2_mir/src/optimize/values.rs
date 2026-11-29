@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::{
-    BinOp, Constant, MirFunctionBody, Operand, OptLevel, Place, Rvalue, ShortCircuitKind,
-    Statement, StatementKind, Terminator, UnaryOp,
+    BinOp, Constant, MirFunctionBody, Operand, OperandKind, OptLevel, Place, Rvalue, Statement,
+    StatementKind, Terminator, TyTemplate, TypeTest, UnaryOp,
 };
 
 fn scalar(constant: &Constant<'_>) -> bool {
@@ -19,11 +19,10 @@ fn scalar(constant: &Constant<'_>) -> bool {
 /// Propagate immutable scalar definitions, including named bindings. Keeping the
 /// definitions until ordinary DCE preserves locals used in projection positions.
 ///
-/// A copy into a local of another declared type is a narrowing, guarded by a
-/// type test: it takes a constant only of exactly its type. The constant need
-/// not be a value of the narrower type (an argument an inlined callee tests,
-/// in the arm the test rules out), and the local would then hold one it is
-/// not declared to.
+/// A `narrow` is guarded by a type test: it takes a constant only of exactly
+/// its destination's type. The constant need not be a value of the narrower
+/// type (an argument an inlined callee tests, in the arm the test rules
+/// out), and the local would then hold one it is not declared to.
 pub(super) fn fold_constants(body: &mut MirFunctionBody<'_>, arity: usize) {
     let defs = super::count_local_defs(body);
     let mut constants: HashMap<_, Operand<'_>> = HashMap::new();
@@ -34,15 +33,13 @@ pub(super) fn fold_constants(body: &mut MirFunctionBody<'_>, arity: usize) {
                 let refused = match &statement.kind {
                     StatementKind::Assign {
                         destination: Place::Local(destination),
-                        value: Rvalue::Use(Operand::Copy(Place::Local(source))),
-                    } if !super::same_declared_type(&body.locals, *destination, *source) => {
-                        !matches!(
-                            constants.get(source),
-                            Some(Operand::Constant(constant))
-                                if constant_type(constant).as_ref()
-                                    == Some(&body.locals[destination.0].ty)
-                        )
-                    }
+                        value: Rvalue::Narrow(Operand::Copy(Place::Local(source))),
+                    } => !matches!(
+                        constants.get(source),
+                        Some(Operand::Constant(constant))
+                            if constant_type(constant).as_ref()
+                                == Some(&body.locals[destination.0].ty)
+                    ),
                     _ => false,
                 };
                 if !refused {
@@ -83,30 +80,6 @@ pub(super) fn fold_constants(body: &mut MirFunctionBody<'_>, arity: usize) {
                 then_block,
                 else_block,
             }) => Some(if *value { *then_block } else { *else_block }),
-            Some(Terminator::ShortCircuit {
-                operand: Operand::Constant(value),
-                kind,
-                destination,
-                eval_rhs,
-                join,
-            }) if scalar(value) => {
-                let taken = match (kind, value) {
-                    (ShortCircuitKind::And, Constant::Bool(value)) => !value,
-                    (ShortCircuitKind::Or, Constant::Bool(value)) => *value,
-                    (ShortCircuitKind::Coalesce, value) => !matches!(value, Constant::Null),
-                    _ => continue,
-                };
-                if taken {
-                    block.statements.push(Statement {
-                        kind: StatementKind::Assign {
-                            destination: destination.clone(),
-                            value: Rvalue::Use(Operand::Constant(value.clone())),
-                        },
-                        span: block.terminator_span,
-                    });
-                }
-                Some(if taken { *join } else { *eval_rhs })
-            }
             _ => None,
         };
         if let Some(target) = target {
@@ -142,6 +115,7 @@ fn fold_concat_parts(value: &mut Rvalue<'_>) {
     *value = match <[Operand<'_>; 2]>::try_from(folded) {
         Ok([left, right]) => Rvalue::BinaryOp {
             op: BinOp::Add,
+            kind: OperandKind::String,
             left,
             right,
         },
@@ -160,8 +134,8 @@ fn fold<'db>(value: &Rvalue<'db>) -> Option<Constant<'db>> {
             operand: Operand::Constant(arg),
         } => match (op, arg) {
             (UnaryOp::Not, Constant::Bool(value)) => Some(Constant::Bool(!value)),
-            (UnaryOp::Neg, Constant::Int(value)) => int(value.wrapping_neg()),
-            (UnaryOp::Neg, Constant::Float(value)) if value.is_finite() => {
+            (UnaryOp::Neg(_), Constant::Int(value)) => int(value.wrapping_neg()),
+            (UnaryOp::Neg(_), Constant::Float(value)) if value.is_finite() => {
                 Some(Constant::Float(-value))
             }
             (UnaryOp::Truthy, value) => Some(Constant::Bool(match value {
@@ -174,10 +148,28 @@ fn fold<'db>(value: &Rvalue<'db>) -> Option<Constant<'db>> {
             })),
             _ => None,
         },
+        Rvalue::Convert {
+            from: OperandKind::Int,
+            to: OperandKind::Float,
+            operand: Operand::Constant(Constant::Int(value)),
+        } => {
+            #[allow(clippy::cast_precision_loss)] // the nearest float, as the interpreter converts
+            Some(Constant::Float(*value as f64))
+        }
+        Rvalue::Convert {
+            from: OperandKind::Int,
+            to: OperandKind::Bigint,
+            operand: Operand::Constant(Constant::Int(value)),
+        } => Some(Constant::Bigint((*value).into())),
+        Rvalue::IsType {
+            operand: Operand::Constant(Constant::Null),
+            test: TypeTest::Template(TyTemplate::Null),
+        } => Some(Constant::Bool(true)),
         Rvalue::BinaryOp {
             op,
             left: Operand::Constant(left),
             right: Operand::Constant(right),
+            ..
         } => match (left, right) {
             (Constant::Int(a), Constant::Int(b)) => match op {
                 // Int arithmetic wraps; only a zero divisor stays unfolded, so
@@ -214,24 +206,6 @@ fn fold<'db>(value: &Rvalue<'db>) -> Option<Constant<'db>> {
                     Some(Constant::String(format!("{a}{b}")))
                 } else {
                     compare(*op, a, b).map(Constant::Bool)
-                }
-            }
-            (Constant::Null, Constant::Null) => match op {
-                BinOp::Eq => Some(Constant::Bool(true)),
-                BinOp::Ne => Some(Constant::Bool(false)),
-                _ => None,
-            },
-            // A defaulted parameter's entry test, once inlining has put a
-            // call's argument in the parameter's place: only the omission
-            // sentinel equals itself.
-            (Constant::OmittedArg, other) | (other, Constant::OmittedArg)
-                if scalar(other) || matches!(other, Constant::OmittedArg) =>
-            {
-                let omitted = matches!(other, Constant::OmittedArg);
-                match op {
-                    BinOp::Eq => Some(Constant::Bool(omitted)),
-                    BinOp::Ne => Some(Constant::Bool(!omitted)),
-                    _ => None,
                 }
             }
             _ => None,
@@ -469,11 +443,11 @@ pub(super) fn materialize_operand_prefixes(body: &mut MirFunctionBody<'_>) {
                 destination: Place::Local(local),
                 ..
             }
-            | Terminator::VirtualCall {
+            | Terminator::CallValue {
                 destination: Place::Local(local),
                 ..
             }
-            | Terminator::SysOp {
+            | Terminator::VirtualCall {
                 destination: Place::Local(local),
                 ..
             }
@@ -523,6 +497,8 @@ pub(super) fn materialize_operand_prefixes(body: &mut MirFunctionBody<'_>) {
                     span: None,
                     scope_span: None,
                     is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
                 });
                 body.blocks[def_block.0].statements.push(Statement {
                     kind: StatementKind::Assign {
@@ -544,9 +520,11 @@ fn prefix_operands<'a, 'db>(
 ) -> Vec<&'a mut Operand<'db>> {
     if index == block.statements.len() {
         return match &mut block.terminator {
-            Some(Terminator::Call { args, .. } | Terminator::VirtualCall { args, .. }) => {
-                args.iter_mut().collect()
-            }
+            Some(
+                Terminator::Call { args, .. }
+                | Terminator::CallValue { args, .. }
+                | Terminator::VirtualCall { args, .. },
+            ) => args.iter_mut().collect(),
             _ => Vec::new(),
         };
     }
@@ -591,8 +569,15 @@ mod tests {
     use crate::{BasicBlock, BlockId, Local, LocalDecl, RuntimeTy};
 
     fn binary(op: BinOp, left: Constant<'static>, right: Constant<'static>) -> Rvalue<'static> {
+        let kind = match left {
+            Constant::Float(_) => OperandKind::Float,
+            Constant::String(_) => OperandKind::String,
+            Constant::Bool(_) => OperandKind::Bool,
+            _ => OperandKind::Int,
+        };
         Rvalue::BinaryOp {
             op,
+            kind,
             left: Operand::Constant(left),
             right: Operand::Constant(right),
         }
@@ -625,7 +610,7 @@ mod tests {
         }
         assert!(matches!(
             fold(&Rvalue::UnaryOp {
-                op: UnaryOp::Neg,
+                op: UnaryOp::Neg(OperandKind::Int),
                 operand: Operand::Constant(Constant::Int(min)),
             }),
             Some(Constant::Int(value)) if value == min
@@ -710,6 +695,7 @@ mod tests {
                 destination: Place::Local(Local(0)),
                 value: Rvalue::BinaryOp {
                     op: BinOp::Add,
+                    kind: OperandKind::Int,
                     left: Operand::copy_local(Local(1)),
                     right: Operand::copy_local(Local(2)),
                 },
@@ -720,6 +706,7 @@ mod tests {
         let original = MirFunctionBody {
             blocks: vec![block],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: [None, Some("named"), None]
                 .into_iter()
                 .map(|name| LocalDecl {
@@ -728,6 +715,8 @@ mod tests {
                     span: None,
                     scope_span: None,
                     is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
                 })
                 .collect(),
         };
