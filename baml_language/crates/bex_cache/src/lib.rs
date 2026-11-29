@@ -257,7 +257,10 @@ use sha2::{Digest, Sha256};
 ///
 /// Version 35: a `Class` carries `media`, compiler and runtime types have no
 /// media variant, and `RustPayloadKind` loses its four media kinds.
-pub const FORMAT_VERSION: u32 = 35;
+///
+/// Version 36: `reflect.Session` is gone, and the generated `SysOp` enum
+/// loses `ReflectSessionCompile`.
+pub const FORMAT_VERSION: u32 = 36;
 
 const MAGIC: [u8; 4] = *b"BEXC";
 

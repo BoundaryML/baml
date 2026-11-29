@@ -25,7 +25,7 @@ pub mod templates;
 pub mod types;
 
 pub use body::lower_body;
-pub use items::{lower_file, lower_session_file};
+pub use items::lower_file;
 
 /// A read-only view of the tree being lowered: the lookups every lowering
 /// function needs, named for what they return.

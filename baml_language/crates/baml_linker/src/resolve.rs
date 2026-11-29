@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use baml_linker_types::{CompilationUnit, ImportEntry, InitTail};
-use bex_vm_types::{BodyKey, DeclPath, Object};
+use bex_vm_types::{DeclPath, Object};
 
 use super::{
     LinkError, LinkPackageId, LinkSet, Linker, PerPackage,
@@ -123,15 +123,6 @@ impl Space {
         if !owns {
             return Err(LinkError::invalid(format!(
                 "import of {path} in an index space it owns nothing in"
-            )));
-        }
-        if matches!(path, DeclPath::InterfaceBody(BodyKey::ImplMethod(_)))
-            && !entry.key.dep.is_self()
-        {
-            return Err(LinkError::invalid(format!(
-                "{path} is imported from dependency slot {}; an impl-provided body is reachable \
-                 only within its own package",
-                entry.key.dep.0
             )));
         }
         Ok(())

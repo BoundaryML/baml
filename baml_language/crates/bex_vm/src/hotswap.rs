@@ -706,7 +706,6 @@ impl BexVm {
             surface: ExportSurface::Compiled(artifact.interface_blob.clone()),
             init: None,
             diagnostics: artifact.diagnostics.clone(),
-            session: None,
             metadata: artifact.emitted.record.metadata.clone(),
             build_id: None,
         };

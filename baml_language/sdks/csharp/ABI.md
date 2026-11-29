@@ -34,7 +34,7 @@ and one party checks it. The sections that follow give the rules in full.
 | `int`, `float`, `bigint`, `string`, `bool`, `uint8array`, `null` | its scalar arm | the same arm, no `value_type` | decoder (arm), engine (membership in the slot) | a `value_type` is present, or the slot does not admit the type |
 | enum variant | `enum_value` naming enum and variant | the same, no `value_type` | engine | the variant is not one of the enum's, or the slot does not admit it |
 | list, map, class that crosses by fields | `list_value` / `map_value` / `class_value` with its type | the same with `value_type` stating `E[]`, `map<K, V>` or the class with every type argument | decoder (statement well-formed and of the node's shape), engine (every child against the structure its parent states, the root against the slot) | the statement is missing, malformed, unrealized or of another shape; a child is not a member; the class is not one that crosses by fields |
-| an instance of a `@@rust_type` class (`reflect.CompileArtifact` among them); `reflect.Package`, `reflect.Session`; an instance of a run-time declaration | `ADT_RUNTIME_VALUE` handle with `ty` naming the class and its type arguments | the handle it received | engine | a `class_value` names such a class; the handle names an object of another runtime; the handle is not a first-class value (a declaration, a raw package) |
+| an instance of a `@@rust_type` class (`reflect.CompileArtifact` among them); `reflect.Package`; an instance of a run-time declaration | `ADT_RUNTIME_VALUE` handle with `ty` naming the class and its type arguments | the handle it received | engine | a `class_value` names such a class; the handle names an object of another runtime; the handle is not a first-class value (a declaration, a raw package) |
 | media, `ai.Prompt` | `media_value`, `prompt_ast_value` | the same | decoder (shape), engine (the slot) | a slot of another type; a media value of no particular kind |
 | BAML callable (closure, bound method, generic instantiation, `ai.FunctionSpec`) | callable handle stating its specialized function type | the handle it received, no `type_args` | engine (the stated type against the slot) | the stated type is not a member of the slot's; an argument the host passes through the handle is not a member of the specialized parameter |
 | host callable | — | `HOST_VALUE_CALLABLE` key with `value_type` stating the function type, open effect as `unknown` | decoder (one kind per key per request), engine | the key arrives under two kinds, or the function type does not inhabit the slot |
@@ -112,7 +112,7 @@ compiled regex, a cancel token, trace options and spans, an open file, a
 socket, a compile artifact) and has no fields to read or build.
 Its instance crosses as an `ADT_RUNTIME_VALUE` handle to the engine's own
 instance, and so do a standard-library capability whose fields are the
-runtime's internals (`reflect.Package`, `reflect.Session`) and an instance of
+runtime's internals (`reflect.Package`) and an instance of
 any class or enum declared at
 run time. A host holds such a reference, passes it back as the handle it
 received, and never builds one; a `class_value` naming such a class is
