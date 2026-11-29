@@ -16,6 +16,7 @@ use crate::{
     Place, Terminator, memory,
 };
 
+pub(crate) mod contract;
 mod devirtualize;
 mod effects;
 pub(crate) mod inline;
@@ -40,11 +41,49 @@ pub(crate) fn optimize_function(
     // `cfg!`, not `#[cfg]`: the verifier stays type-checked in every
     // profile and the call folds away in release.
     if cfg!(debug_assertions) {
-        let generics = enclosing_function(&func.identity).map_or_else(Vec::new, |function| {
-            baml_compiler2_hir_ty::lower::function_generic_frame(db, function)
-        });
-        verify_mir(db, body, func.arity, &generics, &func.identity.display(db));
+        verify(db, contract::Subject::Function(func));
     }
+}
+
+/// Run the verifier on `subject`, in any build: panic on the first broken
+/// structural invariant (rules 1 to 15) or [asserted](contract::Rule::is_asserted)
+/// contract rule. Optimization runs it after every function under debug
+/// assertions; a consumer calls it to check the exact MIR it translates.
+pub fn verify(db: &dyn crate::Db, subject: contract::Subject<'_, '_>) {
+    match subject {
+        contract::Subject::Function(func) => {
+            if let MirFunctionKind::Bytecode(body) = &func.kind {
+                let generics = enclosing_function(&func.identity)
+                    .map_or_else(Vec::new, |function| {
+                        baml_compiler2_hir_ty::lower::function_generic_frame(db, function)
+                    });
+                // The checker's type for a declared method's `self`.
+                let checked_self = match &func.identity {
+                    crate::MirFunctionId::Declared(function) => {
+                        baml_compiler2_hir_ty::lower::function_signature(db, *function)
+                            .params
+                            .iter()
+                            .find(|param| param.name.as_str() == "self")
+                            .map(|param| param.ty.clone())
+                    }
+                    crate::MirFunctionId::Synthetic { .. } => None,
+                };
+                verify_mir(
+                    db,
+                    body,
+                    func.arity,
+                    &generics,
+                    checked_self.as_ref(),
+                    &func.identity.display(db),
+                );
+            }
+        }
+        // An initializer has no owning function to read a frame from.
+        contract::Subject::Initializer { body, .. } => {
+            verify_mir(db, body, 0, &[], None, &"$init_let._");
+        }
+    }
+    contract::assert_rules(db, subject);
 }
 
 /// The declared function `identity` is, or the one it was lowered inside.
@@ -89,7 +128,13 @@ pub(crate) fn optimize_function_body(
     optimize_body(body, 0, opt, None);
 
     if cfg!(debug_assertions) {
-        verify_mir(db, body, 0, &[], &"$init_let._");
+        verify(
+            db,
+            contract::Subject::Initializer {
+                body,
+                binding: None,
+            },
+        );
     }
 }
 
@@ -955,12 +1000,7 @@ fn propagate_copies(body: &mut MirFunctionBody, arity: usize) {
                             && src.0 <= arity
                             && defs[src.0] == 0
                             && !place_bound.contains(dest)
-                            // A copy that narrows the parameter to an array
-                            // is the only local typed as one, which is what
-                            // array iteration is recognised by
-                            // (`escape::array_walks`).
-                            && (!matches!(body.locals[dest.0].ty, crate::RuntimeTy::List(_))
-                                || matches!(body.locals[src.0].ty, crate::RuntimeTy::List(_))) =>
+                            && same_declared_type(&body.locals, *dest, *src) =>
                     {
                         // A bare captured parameter would be its cell pointer,
                         // which no `Use` reads.
@@ -1063,6 +1103,7 @@ fn propagate_block_param_copies(body: &mut MirFunctionBody<'_>, arity: usize) {
                 && (1..=arity).contains(&source.0)
                 && defs[source.0] > 0
                 && body.locals[destination.0].name.is_none()
+                && same_declared_type(&body.locals, destination, *source)
             {
                 debug_assert!(
                     !body.locals[destination.0].is_captured && !body.locals[source.0].is_captured,
@@ -1075,6 +1116,15 @@ fn propagate_block_param_copies(body: &mut MirFunctionBody<'_>, arity: usize) {
             apply_subst_to_terminator(terminator, &copies);
         }
     }
+}
+
+/// Whether `a` and `b` are declared the same type, so a read of one can
+/// stand for a read of the other. A copy into a local of another type is a
+/// narrowing (a read of a variable at the type a test proved, a parameter
+/// copied into the array local iteration is recognised by): the copy is
+/// where the value takes the narrower type, so it stays.
+fn same_declared_type(locals: &[crate::LocalDecl], a: Local, b: Local) -> bool {
+    locals[a.0].ty == locals[b.0].ty
 }
 
 fn apply_subst_to_operand<'db>(op: &mut Operand<'db>, subst: &HashMap<Local, Operand<'db>>) {
@@ -1788,15 +1838,18 @@ pub(crate) fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl F
 
 /// Verify MIR structural invariants after optimization.
 ///
-/// Called only under debug assertions — catches invariant drift between
+/// Run through [`verify`], under debug assertions or when a consumer asks.
+/// Catches invariant drift between
 /// lowering, optimization, and downstream consumers. Modeled after V1's
-/// `verifier.rs`. `generics` is the enclosing function's generic frame.
+/// `verifier.rs`. `generics` is the enclosing function's generic frame, and
+/// `checked_self` the type checker's type for its `self` parameter, if any.
 /// `name` is rendered only inside a failing assertion.
 fn verify_mir(
     db: &dyn crate::Db,
     body: &MirFunctionBody<'_>,
     arity: usize,
     generics: &[baml_type::ParamTy],
+    checked_self: Option<&baml_type::Ty>,
     name: &dyn fmt::Display,
 ) {
     let num_blocks = body.blocks.len();
@@ -1871,7 +1924,10 @@ fn verify_mir(
                     }
                     break;
                 }
-                Place::Field { base, .. } => cur = base,
+                Place::Field { base, field } => {
+                    verify_projection(db, body, base, *field, ctx, name);
+                    cur = base;
+                }
                 Place::Index { base, index, .. } => {
                     check_local(*index, ctx);
                     cur = base;
@@ -2145,6 +2201,295 @@ fn verify_mir(
             &baml_compiler2_hir_ty::callable::callable_signature(db, *function).return_type;
         crate::RuntimeTy::try_from(declared).is_ok_and(|declared| excludes_null(&declared))
     });
+
+    // 13. No local is typed as a builtin's carrier class.
+    let viewpoint = baml_compiler2_hir_ty::render::Viewpoint::canonical(db);
+    verify_no_carrier_classes(
+        body,
+        baml_compiler2_hir::package::lang_roots(db),
+        &|ty| baml_type::Ty::from(ty).render_with(&viewpoint),
+        name,
+    );
+
+    // 14. A `self` parameter is declared `null` only when the checker says
+    //     it is (`implements Equals for null`), never as a placeholder.
+    if let Some(checked) = checked_self
+        && !matches!(checked, baml_type::Ty::Null)
+    {
+        for (index, local) in body.locals.iter().enumerate().skip(1).take(arity) {
+            assert!(
+                !(local
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.as_str() == "self")
+                    && matches!(local.ty, crate::RuntimeTy::Null)),
+                "{} is the `self` parameter of MIR function {name}, of type `{}`, and is \
+                 declared `null`",
+                Local(index),
+                checked.render_with(&viewpoint),
+            );
+        }
+    }
+
+    // 15. A value is copied, and passed to a direct call, only at a type its
+    //     declaration allows.
+    verify_operand_types(db, body, name);
+}
+
+/// No local's declared type, at any depth, is a class the compiler alias
+/// table says IS a builtin type (`baml.Float` is `float`, `baml.Array<T>` is
+/// `T[]`). The carrier class only anchors the builtin's methods; a value is
+/// never of it. A user's own `class Array<T>` is nominal and passes.
+/// `render` spells a type in the failure message.
+fn verify_no_carrier_classes(
+    body: &MirFunctionBody<'_>,
+    lang: baml_base::LangRoots,
+    render: &dyn Fn(&crate::RuntimeTy) -> String,
+    name: &dyn fmt::Display,
+) {
+    fn find_carrier(
+        ty: &crate::RuntimeTy,
+        lang: baml_base::LangRoots,
+    ) -> Option<&'static baml_type::compiler_aliases::CompilerAlias> {
+        if let crate::RuntimeTy::Class(class, args) = ty
+            && let Some(alias) = baml_type::compiler_aliases::by_definition(lang, class)
+            && alias.class_carrier(args.len()).is_some()
+        {
+            return Some(alias);
+        }
+        let mut found = None;
+        ty.visit_children(&mut |child| {
+            if found.is_none() {
+                found = find_carrier(child, lang);
+            }
+        });
+        found
+    }
+    let violations: Vec<String> = body
+        .locals
+        .iter()
+        .enumerate()
+        .filter_map(|(index, local)| {
+            find_carrier(&local.ty, lang).map(|alias| {
+                format!(
+                    "{} is declared `{}`, which names the carrier class of `{}`",
+                    Local(index),
+                    render(&local.ty),
+                    alias.display_name(),
+                )
+            })
+        })
+        .collect();
+    assert!(
+        violations.is_empty(),
+        "MIR function {name} types locals as builtin carrier classes:\n  {}",
+        violations.join("\n  "),
+    );
+}
+
+/// A field is projected only from a value declared to have it: a local, or
+/// the value in its cell, declared a class or a tuple; or a field its class
+/// declares as one, without naming a type parameter of the class. A field
+/// declared `T` holds whatever `T` is at the receiver, which no declaration
+/// in this function says, so a chain does not project on through it: it
+/// copies the field into a local of the type first.
+///
+/// Fields reached through an index, a capture, or a tuple element are not
+/// judged.
+fn verify_projection(
+    db: &dyn crate::Db,
+    body: &MirFunctionBody<'_>,
+    base: &Place,
+    field: usize,
+    ctx: &str,
+    name: &dyn fmt::Display,
+) {
+    use baml_compiler2_hir_ty::layout;
+
+    use crate::RuntimeTy;
+    let base_ty = match base {
+        Place::Local(local) | Place::Deref(CellId::Local(local)) => body.locals[local.0].ty.clone(),
+        Place::Field {
+            base: outer,
+            field: slot,
+        } => {
+            let outer_ty = match &**outer {
+                Place::Local(local) | Place::Deref(CellId::Local(local)) => {
+                    &body.locals[local.0].ty
+                }
+                _ => return,
+            };
+            let RuntimeTy::Class(class_head, _) = outer_ty else {
+                return;
+            };
+            let Some(class) = layout::class_ref_of(db, class_head) else {
+                return;
+            };
+            let Some((field_name, declared)) =
+                layout::class_fields(db, class).into_iter().nth(*slot)
+            else {
+                return;
+            };
+            let generics = layout::class_generic_params(db, class);
+            let through_parameter = baml_type::contains_ty_where(
+                &declared,
+                &|ty| matches!(ty, baml_type::Ty::TypeVar(param) if generics.contains(param)),
+            );
+            assert!(
+                !through_parameter,
+                "{base:?} is the field `{field_name}`, declared through a type parameter, and is \
+                 projected in {ctx} of MIR function {name}",
+            );
+            let aliases = &crate::resolved_aliases_for_package(db, class_head.root()).0;
+            match baml_type::lower_to_runtime(&declared, aliases) {
+                Ok(ty) => ty,
+                Err(_) => return,
+            }
+        }
+        Place::Index { .. } | Place::Capture(_) | Place::Deref(CellId::Capture(_)) => return,
+    };
+    let mut resolved_base_ty = base_ty.clone();
+    let mut seen_aliases = Vec::new();
+    while let RuntimeTy::TypeAlias(alias) = &resolved_base_ty {
+        if seen_aliases.contains(alias) {
+            break;
+        }
+        seen_aliases.push(alias.clone());
+        let aliases = &crate::resolved_aliases_for_package(db, alias.root()).0;
+        let Some(target) = aliases.aliases.get(alias) else {
+            break;
+        };
+        let Ok(next) = baml_type::lower_to_runtime(target, aliases) else {
+            return;
+        };
+        resolved_base_ty = next;
+    }
+    let has_field = match &resolved_base_ty {
+        RuntimeTy::Class(class, _) => layout::class_ref_of(db, class)
+            .is_none_or(|class| field < layout::class_field_count(db, class)),
+        RuntimeTy::Tuple(elements) => field < elements.len(),
+        _ => false,
+    };
+    assert!(
+        has_field,
+        "field {field} is projected from {base:?}, declared `{base_ty:?}`, in {ctx} of MIR \
+         function {name}",
+    );
+}
+
+/// Whether `ty` is a type a value of any other such type never is: a
+/// scalar, or a class with no type arguments. A copy or a call argument
+/// between two different ones is a value at a type its declaration rules
+/// out.
+fn is_exact_type(ty: &crate::RuntimeTy) -> bool {
+    use crate::RuntimeTy;
+    match ty {
+        RuntimeTy::Int
+        | RuntimeTy::Bigint
+        | RuntimeTy::Float
+        | RuntimeTy::String
+        | RuntimeTy::Bool
+        | RuntimeTy::Uint8Array => true,
+        RuntimeTy::Class(_, args) => args.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether a value declared `held` may be used where `wanted` is declared,
+/// judged only between [exact types](is_exact_type): `None` when either is
+/// not one, or `held` is a literal or `never`, whose values the rule does
+/// not look at.
+fn exact_type_fits(wanted: &crate::RuntimeTy, held: &crate::RuntimeTy) -> Option<bool> {
+    use crate::RuntimeTy;
+    if matches!(held, RuntimeTy::Literal(..) | RuntimeTy::Never) {
+        return None;
+    }
+    (is_exact_type(wanted) && is_exact_type(held)).then(|| wanted == held)
+}
+
+/// A copy between locals, a constant stored in a local, and an argument of
+/// a direct call to a function that takes no type arguments each hold a
+/// value at a type the destination's declaration allows, as far as
+/// [`exact_type_fits`] judges.
+///
+/// A copy from a union, `unknown`, or a type parameter into one of its
+/// members is how MIR narrows (after a type test), and widening is free, so
+/// neither is judged; a call whose arguments are laid out by name, or
+/// passes optional ones, is not judged either.
+///
+/// A copy in a block the inliner copied in is not judged: the callee's type
+/// parameters are replaced by the call's types, which can make such a
+/// narrowing impossible (`let s: string = x` for an `x: T` called at `int`).
+/// The type test that guards it then never passes, so the copy never runs.
+fn verify_operand_types(db: &dyn crate::Db, body: &MirFunctionBody<'_>, name: &dyn fmt::Display) {
+    use crate::{Constant, RuntimeTy, Rvalue, StatementKind};
+    let local_ty = |operand: &Operand<'_>| match operand {
+        Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => {
+            Some(body.locals[local.0].ty.clone())
+        }
+        Operand::Constant(constant) => match constant {
+            Constant::Int(_) => Some(RuntimeTy::Int),
+            Constant::Float(_) => Some(RuntimeTy::Float),
+            Constant::Bool(_) => Some(RuntimeTy::Bool),
+            Constant::String(_) => Some(RuntimeTy::String),
+            _ => None,
+        },
+        _ => None,
+    };
+    for block in &body.blocks {
+        for statement in &block.statements {
+            if block.inline.is_none()
+                && let StatementKind::Assign {
+                    destination: Place::Local(destination),
+                    value: Rvalue::Use(operand),
+                } = &statement.kind
+                && let Some(held) = local_ty(operand)
+                && exact_type_fits(&body.locals[destination.0].ty, &held) == Some(false)
+            {
+                panic!(
+                    "{destination}, declared `{:?}`, is assigned {operand:?}, a `{held:?}`, in {:?} \
+                     of MIR function {name}",
+                    body.locals[destination.0].ty, block.id,
+                );
+            }
+        }
+        let Some(Terminator::Call {
+            has_trace,
+            argument_layout,
+            callee: Operand::Constant(Constant::Function(function)),
+            args,
+            ntypeargs: 0,
+            ..
+        }) = &block.terminator
+        else {
+            continue;
+        };
+        if argument_layout
+            .as_ref()
+            .is_some_and(|layout| layout.0.iter().any(Option::is_some))
+        {
+            continue;
+        }
+        let signature = baml_compiler2_hir_ty::callable::callable_signature(db, *function);
+        let values = &args[..args.len() - usize::from(*has_trace)];
+        if !signature.generic_params.is_empty() || values.len() != signature.params.len() {
+            continue;
+        }
+        for (index, (param, argument)) in signature.params.iter().zip(values).enumerate() {
+            let Ok(wanted) = RuntimeTy::try_from(&param.ty) else {
+                continue;
+            };
+            if let Some(held) = local_ty(argument)
+                && exact_type_fits(&wanted, &held) == Some(false)
+            {
+                panic!(
+                    "argument {index} of the call in {:?} of MIR function {name} is \
+                     {argument:?}, a `{held:?}`, where the callee declares `{wanted:?}`",
+                    block.id,
+                );
+            }
+        }
+    }
 }
 
 /// Every local's declared type is spelled in the function's own terms, and
@@ -2827,6 +3172,67 @@ mod tests {
     use super::*;
     use crate::{Constant, LocalDecl, Rvalue, Statement, StatementKind};
 
+    /// A body whose only local (the return place) is declared `ty`.
+    fn body_of(ty: crate::RuntimeTy) -> MirFunctionBody<'static> {
+        let mut block = BasicBlock::new(BlockId(0));
+        block.terminator = Some(Terminator::Return);
+        MirFunctionBody {
+            blocks: vec![block],
+            entry: BlockId(0),
+            locals: vec![LocalDecl {
+                name: None,
+                ty,
+                span: None,
+                scope_span: None,
+                is_captured: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn carrier_classes_are_no_local_types() {
+        let db = salsa::DatabaseImpl::default();
+        let root = |name: &str, kind| {
+            baml_base::SourceRoot::new(
+                &db,
+                std::path::PathBuf::from(format!("<test>/{name}")),
+                kind,
+                Some(baml_base::Name::new(name)),
+                Vec::new(),
+                None,
+                Vec::new(),
+            )
+        };
+        let baml = root("baml", baml_base::SourceRootKind::Stdlib);
+        let user = root("user", baml_base::SourceRootKind::Workspace);
+        let lang = baml_base::LangRoots::default().with(baml_base::LangPackage::Baml, baml);
+        let class = |root, name: &str, args: Vec<crate::RuntimeTy>| {
+            crate::RuntimeTy::Class(
+                baml_type::DeclName::in_root(root, Vec::new(), baml_base::Name::new(name)),
+                args.into(),
+            )
+        };
+        let verify = |ty| {
+            std::panic::catch_unwind(|| {
+                verify_no_carrier_classes(&body_of(ty), lang, &|ty| format!("{ty:?}"), &"f");
+            })
+            .is_ok()
+        };
+
+        // `baml.Float` IS `float`, and `baml.Array<T>` IS `T[]`, however deep.
+        assert!(!verify(class(baml, "Float", vec![])));
+        assert!(!verify(crate::RuntimeTy::List(Box::new(class(
+            baml,
+            "Array",
+            vec![crate::RuntimeTy::Int],
+        )))));
+        // A user's own `class Array<T>` is nominal, and so is the carrier
+        // applied at another arity, which the checker has already refused.
+        assert!(verify(class(user, "Array", vec![crate::RuntimeTy::Int])));
+        assert!(verify(class(baml, "Array", vec![])));
+        assert!(verify(crate::RuntimeTy::Float));
+    }
+
     #[test]
     fn reassigned_parameter_copies_stop_at_source_or_destination_writes() {
         for write in [None, Some(Local(1)), Some(Local(2))] {
@@ -2877,6 +3283,92 @@ mod tests {
                 ),
                 "write to {write:?}"
             );
+        }
+    }
+
+    #[test]
+    fn nested_field_projection_through_type_alias_verifies() {
+        use baml_base::{FileId, SourceFile, SourceRoot, SourceRootKind, SourceRootTable};
+        use baml_compiler2_hir::item_data::file_functions;
+        use salsa::Setter;
+
+        #[salsa::db]
+        #[derive(Clone, Default)]
+        struct AliasTestDb {
+            storage: salsa::Storage<Self>,
+            roots: Option<SourceRootTable>,
+        }
+
+        #[salsa::db]
+        impl salsa::Database for AliasTestDb {}
+
+        #[salsa::db]
+        impl baml_compiler2_hir::Db for AliasTestDb {
+            fn source_roots(&self) -> SourceRootTable {
+                self.roots.expect("roots initialized")
+            }
+        }
+
+        #[salsa::db]
+        impl crate::Db for AliasTestDb {}
+
+        let source = r#"
+class Inner {
+    x: int
+}
+
+type InnerAlias = Inner
+
+class Outer {
+    inner: InnerAlias
+}
+
+function read_nested(o: Outer) -> int {
+    o.inner.x
+}
+
+function write_nested(o: Outer) -> int {
+    o.inner.x = 42;
+    o.inner.x
+}
+
+function scalar_replaced_alias() -> int {
+    let o = Outer { inner: Inner { x: 1 } };
+    o.inner = Inner { x: 2 };
+    o.inner.x
+}
+"#;
+        let mut db = AliasTestDb::default();
+        let root = SourceRoot::new(
+            &db,
+            std::path::PathBuf::from("<test>"),
+            SourceRootKind::Workspace,
+            Some(baml_base::Name::new("user")),
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        let file = SourceFile::new(
+            &db,
+            source.to_string(),
+            std::path::PathBuf::from("test.baml"),
+            FileId::new(0),
+            false,
+            root,
+        );
+        root.set_files(&mut db).to(vec![file]);
+        db.roots = Some(SourceRootTable::new(&db, vec![root]));
+
+        for opt in [crate::OptLevel::Zero, crate::OptLevel::Two] {
+            for &func in file_functions(&db, file) {
+                let mir = crate::lower_function(&db, func, opt)
+                    .as_ref()
+                    .expect("lowering through type alias succeeds");
+                assert!(
+                    matches!(mir.kind, crate::MirFunctionKind::Bytecode(_)),
+                    "expected bytecode body at {opt:?}"
+                );
+            }
         }
     }
 }

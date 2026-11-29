@@ -10,7 +10,7 @@ use baml_compiler2_hir::{
     loc::FunctionLoc,
 };
 use baml_compiler2_mir::{
-    MirFunction, MirFunctionBody, MirFunctionKind, RuntimeLowering, lower_function, native_key_for,
+    MirFunction, MirFunctionBody, MirFunctionKind, lower_function, native_key_for,
 };
 use baml_linker_types::{DeclKey, DepSlot, import_operand, import_ordinal};
 use bex_vm_types::{
@@ -153,7 +153,6 @@ fn emit_bodies_serial<'db>(
     let mut refs = refs.attach(db, types.root, types.scope.own(&types.tables));
     let mut code = ObjectPool::default();
     let mut offsets = HashMap::new();
-    let lowering = RuntimeLowering::of(db, types.root);
     for &file in &types.files {
         let line_starts = build_line_starts(file.text(db));
         let source_file = relative_source_path(db, file);
@@ -190,7 +189,7 @@ fn emit_bodies_serial<'db>(
                     }
                 }
             };
-            attach_function_metadata(db, function, &lowering, builtin, &mut refs, &mut compiled);
+            attach_function_metadata(db, function, builtin, &mut refs, &mut compiled);
             place_function(&types.tables, &mut code, &mut offsets, function, compiled);
         }
     }
@@ -321,7 +320,6 @@ fn emit_bodies_parallel<'db>(
     let mut code = ObjectPool::default();
     let mut offsets = HashMap::new();
     let mut intern = GenericFunctionInterner::default();
-    let lowering = RuntimeLowering::of(db, root);
     for ((seed, mir), item) in seeds.iter().zip(mirs).zip(compiled) {
         let function = FunctionLoc::new(db, seed.file, seed.local_id);
         let mut compiled = match item {
@@ -341,14 +339,7 @@ fn emit_bodies_parallel<'db>(
                 }
             }
         };
-        attach_function_metadata(
-            db,
-            function,
-            &lowering,
-            seed.is_builtin_file,
-            &mut refs,
-            &mut compiled,
-        );
+        attach_function_metadata(db, function, seed.is_builtin_file, &mut refs, &mut compiled);
         place_function(tables, &mut code, &mut offsets, function, compiled);
     }
     Ok(BodyPass {

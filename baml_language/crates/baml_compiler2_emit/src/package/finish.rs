@@ -18,7 +18,7 @@ use baml_compiler2_hir_ty::{
     lower::qualify_def,
     package_interface::{COMPILER_VERSION, export_interface, interface_digest},
 };
-use baml_compiler2_mir::{RuntimeLowering, definition_display_name};
+use baml_compiler2_mir::{definition_display_name, impl_rule};
 use baml_linker_types::{
     CompilationUnit, EmittedPackage, ExportTable, InitTail, LocalRef, PackageRecord,
     ProgramImplRuleFrag, ProgramMethodImplFrag, SessionInitializer,
@@ -36,7 +36,7 @@ use super::{
 };
 use crate::{
     ClassFieldSnapshot, LoweringError, OptLevel,
-    items::{InitStep, bake_impl_rule, build_init_function, compile_let_helper, impl_rule_target},
+    items::{InitStep, anchor_impl_rule, build_init_function, compile_let_helper},
     refs::{LocalTables, Own, PackageRefs, item_path},
 };
 
@@ -76,7 +76,7 @@ pub(super) fn finish<'db>(
     fill_interface_defaults(db, &files, &tables, &mut interfaces, &placed);
     fill_class_methods(db, &files, &tables, &mut classes, &placed);
     let mut refs = refs.attach(db, root, scope.own(&tables));
-    let impl_rules = bake_rules(db, root, &files, &offsets, &mut refs);
+    let impl_rules = bake_rules(db, &files, &offsets, &mut refs);
     let (tail, initializers) = match emit_tail(db, class_fields, root, &lets, opt, scope)? {
         Some(parts) => (
             Some(seal_tail(db, (parts.tail, parts.refs))),
@@ -230,25 +230,21 @@ fn fill_class_methods<'db>(
 /// imported — and its provided bodies' code offsets.
 fn bake_rules<'db>(
     db: &'db dyn crate::Db,
-    root: SourceRoot,
     files: &[SourceFile],
     offsets: &HashMap<FunctionLoc<'db>, u32>,
     refs: &mut PackageRefs<'_, 'db>,
 ) -> Vec<ProgramImplRuleFrag> {
-    let lowering = RuntimeLowering::of(db, root);
     let mut rules = Vec::new();
     for &file in files {
         for &block in file_impls(db, file) {
-            let Some(target) = impl_rule_target(db, block, &lowering) else {
+            let Some(block_rule) = impl_rule(db, block) else {
                 continue;
             };
-            // Intern the interface only once the rule is known to bake: a
-            // rule dropped here must not leave an orphan import behind it.
-            let interface = target.interface;
-            let Some(rule) = bake_impl_rule(db, block, target, &lowering, refs) else {
-                continue;
-            };
-            let interface_head = refs.interface(interface);
+            let rule = anchor_impl_rule(db, block_rule, refs);
+            // Intern the interface only once the block is known to have a
+            // rule: a block without one must not leave an orphan import
+            // behind it.
+            let interface_head = refs.interface(block_rule.interface);
             let methods = rule
                 .methods
                 .iter()

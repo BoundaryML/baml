@@ -12,10 +12,11 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt(topic: string, client: null | ai
     let _5: bool
     let _6: ai.RunResult<string>
     let _7: ai.Agent
-    let _8: reflect.Type
-    let _9: ai.FunctionSpec<string>
-    let _10: trace.Options | trace.ReservedSpan
-    let _11: reflect.Type
+    let _8: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _9: reflect.Type
+    let _10: ai.FunctionSpec<string>
+    let _11: trace.Options | trace.ReservedSpan
+    let _12: reflect.Type
 
     bb0: {
         _4 = copy _2 == const <omitted>;
@@ -38,21 +39,22 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt(topic: string, client: null | ai
     }
 
     bb4: {
-        _8 = load_type(unknown);
-        _7 = call const fn ai.Agent.new<copy _8>(const <omitted>, const <omitted>, copy _2, const <omitted>, copy _3) -> [bb5];
+        _8 = copy _3;
+        _9 = load_type(unknown);
+        _7 = call const fn ai.Agent.new<copy _9>(const <omitted>, const <omitted>, copy _2, const <omitted>, copy _8) -> [bb5];
     }
 
     bb5: {
-        _9 = call const fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(copy _1) -> [bb6];
+        _10 = call const fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(copy _1) -> [bb6];
     }
 
     bb6: {
-        _10 = call const fn trace._passthrough() -> [bb7];
+        _11 = call const fn trace._passthrough() -> [bb7];
     }
 
     bb7: {
-        _11 = load_type(string);
-        _6 = virtual_call run as ai.Runner<Error = baml.errors.InvalidArgument | baml.errors.Timeout | baml.errors.UnknownError | reflect.errors.CompilationError | ai.errors.Failure><copy _11>(copy _7, copy _9, copy _10) -> [bb8];
+        _12 = load_type(string);
+        _6 = virtual_call run as ai.Runner<Error = baml.errors.InvalidArgument | baml.errors.Timeout | baml.errors.UnknownError | reflect.errors.CompilationError | ai.errors.Failure><copy _12>(copy _7, copy _10, copy _11) -> [bb8];
     }
 
     bb8: {
@@ -258,7 +260,7 @@ fn .<lambda(QuotedPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> ai
     // Locals:
     let _0: ai.Prompt // _0 // return
     let _1: ai.OutputFormat //  __spec_output_format // param
-    let _2: unknown //  __prompt_render_err
+    let _2: baml.panics.DivisionByZero | baml.panics.IndexOutOfBounds | baml.panics.InvalidFieldAccess | baml.panics.MapKeyNotFound | baml.panics.StackOverflow | baml.panics.AssertionFailed | baml.panics.Unreachable | baml.panics.Cancelled | baml.panics.UserPanic | baml.panics.Exit | baml.panics.AllocFailure | baml.panics.HostUnavailable | baml.panics.NegativeBitShift | baml.panics.SdkPanic | baml.panics.HostContractViolation //  __prompt_render_err
     let _3: unknown
     let _4: string[] //  __tt_parts
     let _5: unknown[] //  __tt_values
@@ -531,10 +533,11 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt(topic: string, client: null | 
     let _5: bool
     let _6: ai.RunResult<string>
     let _7: ai.Agent
-    let _8: reflect.Type
-    let _9: ai.FunctionSpec<string>
-    let _10: trace.Options | trace.ReservedSpan
-    let _11: reflect.Type
+    let _8: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _9: reflect.Type
+    let _10: ai.FunctionSpec<string>
+    let _11: trace.Options | trace.ReservedSpan
+    let _12: reflect.Type
 
     bb0: {
         _4 = copy _2 == const <omitted>;
@@ -557,21 +560,22 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt(topic: string, client: null | 
     }
 
     bb4: {
-        _8 = load_type(unknown);
-        _7 = call const fn ai.Agent.new<copy _8>(const <omitted>, const <omitted>, copy _2, const <omitted>, copy _3) -> [bb5];
+        _8 = copy _3;
+        _9 = load_type(unknown);
+        _7 = call const fn ai.Agent.new<copy _9>(const <omitted>, const <omitted>, copy _2, const <omitted>, copy _8) -> [bb5];
     }
 
     bb5: {
-        _9 = call const fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(copy _1) -> [bb6];
+        _10 = call const fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(copy _1) -> [bb6];
     }
 
     bb6: {
-        _10 = call const fn trace._passthrough() -> [bb7];
+        _11 = call const fn trace._passthrough() -> [bb7];
     }
 
     bb7: {
-        _11 = load_type(string);
-        _6 = virtual_call run as ai.Runner<Error = baml.errors.InvalidArgument | baml.errors.Timeout | baml.errors.UnknownError | reflect.errors.CompilationError | ai.errors.Failure><copy _11>(copy _7, copy _9, copy _10) -> [bb8];
+        _12 = load_type(string);
+        _6 = virtual_call run as ai.Runner<Error = baml.errors.InvalidArgument | baml.errors.Timeout | baml.errors.UnknownError | reflect.errors.CompilationError | ai.errors.Failure><copy _12>(copy _7, copy _10, copy _11) -> [bb8];
     }
 
     bb8: {
@@ -779,7 +783,7 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     // Locals:
     let _0: ai.Prompt // _0 // return
     let _1: ai.OutputFormat //  __spec_output_format // param
-    let _2: unknown //  __prompt_render_err
+    let _2: baml.panics.DivisionByZero | baml.panics.IndexOutOfBounds | baml.panics.InvalidFieldAccess | baml.panics.MapKeyNotFound | baml.panics.StackOverflow | baml.panics.AssertionFailed | baml.panics.Unreachable | baml.panics.Cancelled | baml.panics.UserPanic | baml.panics.Exit | baml.panics.AllocFailure | baml.panics.HostUnavailable | baml.panics.NegativeBitShift | baml.panics.SdkPanic | baml.panics.HostContractViolation //  __prompt_render_err
     let _3: unknown
     let _4: ai.internal.SpecCtx // ctx
     let _5: string[] //  __tt_parts

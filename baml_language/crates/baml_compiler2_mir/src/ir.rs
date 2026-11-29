@@ -24,6 +24,25 @@ pub type TyTemplate = baml_type::TyTemplate<DeclName>;
 pub type TyTemplateInterface = baml_type::TyTemplateInterface<DeclName>;
 use subenum::subenum;
 
+/// The union of `members` as one type: nested unions spliced in, repeats
+/// and `never` dropped, a single member standing for itself, and no members
+/// `never`. The checker spells every union it decides this way, so a type
+/// MIR builds from parts compares equal to the one the checker would give.
+pub(crate) fn union_of(members: impl IntoIterator<Item = RuntimeTy>) -> RuntimeTy {
+    match RuntimeTy::union(members).flatten_union() {
+        RuntimeTy::Union(members) => baml_type::flat_union(
+            members
+                .into_vec()
+                .into_iter()
+                .filter(|member| !matches!(member, RuntimeTy::Never)),
+            Err,
+            RuntimeTy::Never,
+            RuntimeTy::Union,
+        ),
+        ty => ty,
+    }
+}
+
 // ============================================================================
 // Optimization Level
 // ============================================================================
@@ -116,9 +135,9 @@ pub enum MirFunctionKind<'db> {
 }
 
 /// Runtime signature metadata stamped onto a compiled `Function` object — the
-/// ONE shape both producers fill: top-level declarations (emit derives it from
-/// the TIR/item-tree in `compute_function_metadata_from_item_tree`) and
-/// lambdas (`lower_lambda` records it here on the `MirFunction`). Consumed by
+/// ONE shape both producers fill: top-level declarations (the
+/// [`runtime_signature`](crate::runtime_signature) query) and lambdas
+/// (`lower_lambda` records it here on the `MirFunction`). Consumed by
 /// runtime reflection (BEP-062 `reflect.signature` / `reflect.call_any`),
 /// function-value type reconstruction, and display surfaces
 /// (`baml run --list`, bytecode listings).
@@ -127,7 +146,7 @@ pub enum MirFunctionKind<'db> {
 /// spells: an unwritten position takes TIR's inferred type, so a lambda's
 /// reconstructed signature is as precise as an annotated declaration's. Both
 /// producers reconstruct the same value type for the same callable.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSignature {
     /// Parameter names, in declaration order.
     pub param_names: Vec<String>,
@@ -166,7 +185,7 @@ pub struct RuntimeSignature {
 ///
 /// MIR owns this transport shape so the compiler layers do not depend on VM
 /// object types; emission converts it directly to `bex_vm_types::InterfaceBound`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeInterfaceBound {
     pub interface: DeclName,
     pub args: Vec<TyTemplate>,
@@ -212,9 +231,9 @@ pub struct MirFunction<'db> {
     /// Empty until lambda lowering is implemented.
     pub lambdas: Vec<MirFunction<'db>>,
     /// Runtime signature metadata, populated by `lower_lambda` for lambda
-    /// functions only. Top-level functions get theirs from TIR `func_data`
-    /// during emit; `None` there (and on synthetic adapters, which fall back
-    /// to no metadata).
+    /// functions only. A top-level function's is the
+    /// [`runtime_signature`](crate::runtime_signature) query; `None` there
+    /// (and on synthetic adapters, which fall back to no metadata).
     pub signature: Option<RuntimeSignature>,
 }
 
