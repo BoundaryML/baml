@@ -6,12 +6,7 @@ use baml_compiler2_mir::{
 };
 
 use super::{Expr, Gen, Generator, YIELD_EVERY, pc_arg, unsupported};
-use crate::{
-    admit::Rejection,
-    analysis::{Repr, array_iter_walk, array_next_call},
-    render::coerce,
-    structure::Stmt,
-};
+use crate::{admit::Rejection, analysis::Repr, render::coerce, structure::Stmt};
 
 impl<'db> Generator<'_, 'db> {
     pub(super) fn stmts(&mut self, stmts: &[Stmt]) -> Gen<()> {
@@ -308,9 +303,7 @@ impl<'db> Generator<'_, 'db> {
             terminator @ Terminator::Call { .. } if self.call_suspends(terminator) => {
                 self.suspension(id)?;
             }
-            terminator @ Terminator::VirtualCall { .. } if !self.array_iteration(terminator) => {
-                self.suspension(id)?;
-            }
+            Terminator::VirtualCall { .. } => self.suspension(id)?,
             Terminator::Call {
                 callee,
                 args,
@@ -341,9 +334,6 @@ impl<'db> Generator<'_, 'db> {
                 let store = self.store(id, destination, &Expr::atom("lhs", Repr::Value))?;
                 self.emit_statement(&format!("if c{} {{ {store} }}", id.0));
             }
-            terminator @ Terminator::VirtualCall { destination, .. } => {
-                self.array_iteration_call(id, terminator, destination)?;
-            }
             Terminator::Goto { .. }
             | Terminator::Return
             | Terminator::Unreachable
@@ -353,57 +343,6 @@ impl<'db> Generator<'_, 'db> {
             | Terminator::Spawn { .. }
             | Terminator::Await { .. }
             | Terminator::AwaitAny { .. } => self.suspension(id)?,
-        }
-        Ok(())
-    }
-
-    fn array_iteration_call(
-        &mut self,
-        id: BlockId,
-        terminator: &Terminator<'db>,
-        destination: &Place,
-    ) -> Gen<()> {
-        if let Some((iter, array)) = array_iter_walk(
-            self.db,
-            self.body,
-            self.analysis.arity,
-            terminator,
-            &self.analysis.array_iters,
-        ) {
-            let array = coerce(&format!("l{array}"), self.repr(Local(array)), Repr::Value);
-            self.emit_statement(&format!("l{iter} = {array}; i{iter} = 0;"));
-        } else if let Some(iter) = array_next_call(self.db, terminator, &self.analysis.array_iters)
-        {
-            // Re-read the length each step because the array can change during iteration.
-            let done = baml_compiler2_hir_ty::layout::lang_class(
-                self.db,
-                baml_base::LangPackage::Baml,
-                &["iter"],
-                "Done",
-            )
-            .and_then(|done| self.index.class(self.db, done));
-            let Some((done, _)) = done else {
-                return unsupported("`baml.iter.Done` not found in the program");
-            };
-            // The walk reads the iterator's array, its contents.
-            let walk = |local: &str| {
-                format!(
-                    "if i{iter} < bex_vm::compiled_rt::expect_int(vm.container_len{local}(l{iter})?)? {{ \
-                     let v = vm.load_array_element{local}(l{iter}, Value::int(i{iter}))?; i{iter} += 1; v }} \
-                     else {{ vm.new_instance(vm.record_object(fr, ObjectIndex::from_raw({done})), Vec::new()) }}"
-                )
-            };
-            let step = self.by_locality(
-                self.analysis.escape.contents_needs(Local(iter)),
-                &walk("_local"),
-                &walk(""),
-            );
-            let code = self.store(id, destination, &Expr::new(step, Repr::Value))?;
-            self.emit_statement(&code);
-        } else {
-            return Err(Rejection::Invalid(
-                "virtual call admitted without a lowering".into(),
-            ));
         }
         Ok(())
     }

@@ -1130,19 +1130,6 @@ pub enum Instruction {
     LoadFieldLocal(usize),
     /// [`Self::StoreField`] into a thread-local instance: a relaxed store.
     StoreFieldLocal(usize),
-    /// One step of `for` over an array, compiled as an index walk: with the
-    /// array in local `iterator` and the next index in local `index`, push
-    /// the element and advance, or push a `baml.iter.Done` at the end. The
-    /// length is re-read each step, as `ArrayIterator.next` does.
-    ArrayIterNext {
-        iterator: usize,
-        index: usize,
-    },
-    /// [`Self::ArrayIterNext`] over a thread-local array, without its lock.
-    ArrayIterNextLocal {
-        iterator: usize,
-        index: usize,
-    },
     /// `x == null`: pops a value and pushes whether it is `null`. `null` is
     /// the one value of its kind and never equal to anything else, so this is
     /// the whole of `baml.ops.equals_equals(x, null)`.
@@ -1441,9 +1428,6 @@ pub enum OpCode {
     // u32 field index, like `LoadField` / `StoreField`.
     LoadFieldLocal,
     StoreFieldLocal,
-    // u32 iterator slot + u32 index slot; appended to preserve discriminants.
-    ArrayIterNext,
-    ArrayIterNextLocal,
     // `== null` / `!= null`, no operands; appended to preserve discriminants.
     IsNull,
     IsNotNull,
@@ -1637,8 +1621,6 @@ impl OpCode {
             Self::LoadVar2
             | Self::StoreVar2
             | Self::NarrowBind
-            | Self::ArrayIterNext
-            | Self::ArrayIterNextLocal
             | Self::LoadVarField
             | Self::LoadVarFieldLocal => 9,
 
@@ -1804,8 +1786,6 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::ContainerLenLocal as u8 => Ok(Self::ContainerLenLocal),
             x if x == Self::CallLocal as u8 => Ok(Self::CallLocal),
             x if x == Self::LoadFieldLocal as u8 => Ok(Self::LoadFieldLocal),
-            x if x == Self::ArrayIterNext as u8 => Ok(Self::ArrayIterNext),
-            x if x == Self::ArrayIterNextLocal as u8 => Ok(Self::ArrayIterNextLocal),
             x if x == Self::AddLocalSmall as u8 => Ok(Self::AddLocalSmall),
             x if x == Self::LoadVarField as u8 => Ok(Self::LoadVarField),
             x if x == Self::LoadVarFieldLocal as u8 => Ok(Self::LoadVarFieldLocal),
@@ -1843,8 +1823,6 @@ impl std::fmt::Display for OpCode {
             Self::ContainerLenLocal => "CONTAINER_LEN_LOCAL",
             Self::CallLocal => "CALL_LOCAL",
             Self::LoadFieldLocal => "LOAD_FIELD_LOCAL",
-            Self::ArrayIterNext => "ARRAY_ITER_NEXT",
-            Self::ArrayIterNextLocal => "ARRAY_ITER_NEXT_LOCAL",
             Self::AddLocalSmall => "ADD_LOCAL_SMALL",
             Self::LoadVarField => "LOAD_VAR_FIELD",
             Self::LoadVarFieldLocal => "LOAD_VAR_FIELD_LOCAL",
@@ -2307,12 +2285,6 @@ impl std::fmt::Display for Instruction {
             Instruction::StoreArrayElementLocal => f.write_str("STORE_ARRAY_ELEMENT_LOCAL"),
             Instruction::ContainerLenLocal => f.write_str("CONTAINER_LEN_LOCAL"),
             Instruction::LoadVar2(a, b) => write!(f, "LOAD_VAR2 {a} {b}"),
-            Instruction::ArrayIterNext { iterator, index } => {
-                write!(f, "ARRAY_ITER_NEXT {iterator} {index}")
-            }
-            Instruction::ArrayIterNextLocal { iterator, index } => {
-                write!(f, "ARRAY_ITER_NEXT_LOCAL {iterator} {index}")
-            }
             Instruction::StoreVar2(a, b) => write!(f, "STORE_VAR2 {a} {b}"),
             Instruction::IsNull => f.write_str("IS_NULL"),
             Instruction::IsNotNull => f.write_str("IS_NOT_NULL"),
@@ -3206,15 +3178,7 @@ impl Bytecode {
                 Instruction::LoadVar2(a, b)
                 | Instruction::StoreVar2(a, b)
                 | Instruction::LoadVarField(a, b)
-                | Instruction::LoadVarFieldLocal(a, b)
-                | Instruction::ArrayIterNext {
-                    iterator: a,
-                    index: b,
-                }
-                | Instruction::ArrayIterNextLocal {
-                    iterator: a,
-                    index: b,
-                } => {
+                | Instruction::LoadVarFieldLocal(a, b) => {
                     code.extend_from_slice(
                         &u32::try_from(*a).expect("operand fits u32").to_le_bytes(),
                     );
@@ -3428,8 +3392,6 @@ impl Bytecode {
             Instruction::ContainerLenLocal => OpCode::ContainerLenLocal,
             Instruction::CallLocal { .. } => OpCode::CallLocal,
             Instruction::LoadFieldLocal(_) => OpCode::LoadFieldLocal,
-            Instruction::ArrayIterNext { .. } => OpCode::ArrayIterNext,
-            Instruction::ArrayIterNextLocal { .. } => OpCode::ArrayIterNextLocal,
             Instruction::AddLocalSmall(..) => OpCode::AddLocalSmall,
             Instruction::LoadVarField(..) => OpCode::LoadVarField,
             Instruction::LoadVarFieldLocal(..) => OpCode::LoadVarFieldLocal,
@@ -4004,20 +3966,6 @@ mod compact_tests {
             (Instruction::LoadField(1), OpCode::LoadField),
             (Instruction::StoreField(1), OpCode::StoreField),
             (Instruction::LoadFieldLocal(1), OpCode::LoadFieldLocal),
-            (
-                Instruction::ArrayIterNext {
-                    iterator: 2,
-                    index: 3,
-                },
-                OpCode::ArrayIterNext,
-            ),
-            (
-                Instruction::ArrayIterNextLocal {
-                    iterator: 2,
-                    index: 3,
-                },
-                OpCode::ArrayIterNextLocal,
-            ),
             (Instruction::StoreFieldLocal(1), OpCode::StoreFieldLocal),
             (Instruction::AddLocalSmall(1, 2, -3), OpCode::AddLocalSmall),
             (Instruction::LoadVarField(1, 2), OpCode::LoadVarField),

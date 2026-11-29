@@ -2501,14 +2501,22 @@ impl<'db> LoweringContext<'db> {
         let (iterable_tn, iterable_args, iterable_assoc) = iterable_view;
         // A bare `Iterable` view pins nothing — iterating a `T extends Iterable`
         // or an unpinned existential reaches here with an empty binding list.
-        // The top type is a sound supertype for the element.
-        //
-        // BUG: the faithful element type is the symbolic projection
-        // `(collection as Iterable).Item`, which `RuntimeTy` carries and the
-        // runtime can resolve from the receiver. Erasing to `unknown` throws
-        // that away.
-        let item_tir_ty =
-            Self::associated_binding_ty(&iterable_assoc, "Item").unwrap_or(Tir2Ty::Unknown);
+        // The element is then the projection `(collection as Iterable).Item`,
+        // which the runtime resolves from the receiver.
+        let item_tir_ty = match Self::associated_binding_ty(&iterable_assoc, "Item") {
+            Some(item) => item,
+            None => Tir2Ty::AssociatedTypeProjection {
+                base: Box::new(self.tir_expr_type(collection).cloned().ok_or_else(|| {
+                    self.internal_error("no type recorded for expression", collection)
+                })?),
+                interface: Box::new(baml_type::Interface::new(
+                    iterable_tn.clone(),
+                    iterable_args.clone(),
+                    iterable_assoc.clone(),
+                )),
+                member: Name::new("Item"),
+            },
+        };
         let elem_ty = self.convert_tir_ty_for_runtime(&item_tir_ty);
 
         let iterator_tn = self.baml_decl("iter", "Iterator");
@@ -2521,9 +2529,10 @@ impl<'db> LoweringContext<'db> {
             )),
             None => RuntimeTy::Unknown,
         });
-        // `collection.iter()`: open-world virtual dispatch on the collection's
-        // `Iterable` view — the VM resolves the impl from the runtime concrete
-        // type (containers included; array/map values carry their element types).
+        // `collection.iter()` on the collection's `Iterable` view, lowered as a
+        // dispatch; the dispatch rewrite at the end of optimization
+        // (`crate::dispatch`) makes it a direct call when the collection's
+        // type is exact.
         self.emit_virtual_call(
             coll_local,
             &iterable_tn,
@@ -2552,7 +2561,11 @@ impl<'db> LoweringContext<'db> {
 
         self.builder.set_current_block(bb_header);
         let next_method = Name::new("next");
-        let next_local = self.builder.temp(RuntimeTy::unknown());
+        // `Iterator.next` returns `Self.Item | Done`.
+        let next_local = self.builder.temp(crate::ir::union_of([
+            elem_ty.clone(),
+            self.baml_iter_done_ty(),
+        ]));
         // `iterator.next()`: the iterator value's concrete adapter class resolves
         // its own `Iterator` impl at runtime.
         self.emit_virtual_call(

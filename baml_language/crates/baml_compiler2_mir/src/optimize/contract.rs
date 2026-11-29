@@ -96,7 +96,7 @@ impl Rule {
     /// what it looks at.
     pub const fn is_asserted(self) -> bool {
         match self {
-            Rule::DispatchOperand | Rule::TypeArguments => true,
+            Rule::DispatchOperand | Rule::TypeArguments | Rule::NextUnknown => true,
             Rule::OmittedOutsideCallArgument
             | Rule::OmittedCompare
             | Rule::RustFunctionDefault
@@ -109,7 +109,6 @@ impl Rule {
             | Rule::NullCompare
             | Rule::IntrinsicOmitted
             | Rule::InlinedIntrinsic
-            | Rule::NextUnknown
             | Rule::InitializerType
             | Rule::SysOp => false,
         }
@@ -757,6 +756,7 @@ impl<'a> Checker<'a> {
                 args,
                 ntypeargs,
                 self_arg,
+                destination,
                 ..
             } => {
                 match args.get(ntypeargs + self_arg) {
@@ -774,14 +774,19 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if self.wants(Rule::NextUnknown)
-                    && let Some(("next", _, destination)) =
-                        crate::iteration::unary_iteration_call(self.db, terminator)
-                    && matches!(body.locals[destination].ty, RuntimeTy::Unknown)
+                    && method.as_str() == "next"
+                    && Some(iface.name.root())
+                        == baml_compiler2_hir::package::lang_roots(self.db)
+                            .get(baml_base::LangPackage::Baml)
+                    && matches!(iface.name.namespace().as_slice(), [namespace] if namespace == "iter")
+                    && iface.name.name().as_str() == "Iterator"
+                    && let Place::Local(destination) = destination
+                    && matches!(body.locals[destination.0].ty, RuntimeTy::Unknown)
                 {
                     self.report(
                         Rule::NextUnknown,
                         site,
-                        format!("{} is declared `unknown`", Local(destination)),
+                        format!("{destination} is declared `unknown`"),
                     );
                 }
             }

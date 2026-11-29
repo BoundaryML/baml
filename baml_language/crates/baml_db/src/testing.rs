@@ -651,4 +651,35 @@ mod contract_rules {
             assert!(rejects(db, &mir, Rule::TypeArguments));
         });
     }
+
+    #[test]
+    fn an_iterator_step_declared_unknown_is_rejected() {
+        let source = "function f(xs: int[]) -> int {\n\
+                      let t = 0;\n\
+                      for (let x in xs) { t += x; }\n\
+                      t\n\
+                      }\n";
+        with_lowered(source, "f", |db, mut mir| {
+            assert!(!rejects(db, &mir, Rule::NextUnknown));
+            // The loop's `next` result declared `unknown` instead of
+            // `int | baml.iter.Done`.
+            let MirFunctionKind::Bytecode(body) = &mut mir.kind else {
+                panic!("`f` has a body")
+            };
+            let result = body
+                .blocks
+                .iter()
+                .find_map(|block| match &block.terminator {
+                    Some(Terminator::VirtualCall {
+                        method,
+                        destination: Place::Local(result),
+                        ..
+                    }) if method.as_str() == "next" => Some(*result),
+                    _ => None,
+                })
+                .expect("the loop calls `next`");
+            body.locals[result.0].ty = RuntimeTy::Unknown;
+            assert!(rejects(db, &mir, Rule::NextUnknown));
+        });
+    }
 }

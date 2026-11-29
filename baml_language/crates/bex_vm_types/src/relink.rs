@@ -79,8 +79,6 @@ macro_rules! visit_bytecode_index_operands {
             | I::LoadFieldLocal(..)
             | I::LoadVarField(..)
             | I::LoadVarFieldLocal(..)
-            | I::ArrayIterNext { .. }
-            | I::ArrayIterNextLocal { .. }
             | I::StoreFieldLocal(..)
             | I::VirtualLoadField(..)
             | I::VirtualStoreField(..)

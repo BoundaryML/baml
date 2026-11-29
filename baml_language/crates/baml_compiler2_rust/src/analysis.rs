@@ -86,8 +86,6 @@ pub(crate) struct Analysis {
     pub(crate) deferred_types: HashMap<usize, TyTemplate>,
     /// Direct suspension; admission propagates it through user calls.
     pub(crate) suspends: bool,
-    /// Iterator locals for iteration compiled as an index walk.
-    pub(crate) array_iters: BTreeSet<usize>,
     /// Loop headers, which poll for a yield at their back edge.
     pub(crate) loop_headers: BTreeSet<usize>,
     /// The body runs a declaration trace hook prologue.
@@ -139,7 +137,6 @@ impl Analysis {
         let values = value_reprs(body);
         let reprs = slot_reprs(body, &values);
         let (static_types, deferred_types, intrinsics) = type_locals(index, body);
-        let array_iters = array_iterators(db, body, arity);
         let mut cfg = Cfg {
             entry: body.entry.0,
             flows: Vec::with_capacity(body.blocks.len()),
@@ -161,9 +158,6 @@ impl Analysis {
                 user_callees.insert(callee);
                 user_callees_at.insert(block.id.0, callee);
             }
-            let array_iteration = array_iter_walk(db, body, arity, terminator, &array_iters)
-                .is_some()
-                || array_next_call(db, terminator, &array_iters).is_some();
             suspends |= suspends_directly(
                 db,
                 index,
@@ -171,8 +165,7 @@ impl Analysis {
                 terminator,
                 &static_types,
                 &intrinsics.hook_results,
-            ) || (matches!(terminator, Terminator::VirtualCall { .. })
-                && !array_iteration);
+            ) || matches!(terminator, Terminator::VirtualCall { .. });
         }
         let loop_headers = cfg.loop_headers();
         if loop_headers.len() > 128 {
@@ -189,7 +182,6 @@ impl Analysis {
             static_types,
             deferred_types,
             suspends,
-            array_iters,
             loop_headers,
             hooked: intrinsics.hooked,
             binds_types: intrinsics.binds_types,
@@ -406,47 +398,6 @@ fn read_only_after_load(
     true
 }
 
-/// Only nonescaping iterators can replace VM dispatch with an index walk.
-fn array_iterators(
-    db: &dyn baml_compiler2_mir::Db,
-    body: &MirFunctionBody<'_>,
-    arity: usize,
-) -> BTreeSet<usize> {
-    let mut array_iters: BTreeSet<_> = body
-        .blocks
-        .iter()
-        .filter_map(|block| array_iter_call(db, body, arity, block.terminator.as_ref()?))
-        .map(|(iter, _)| iter)
-        .collect();
-    array_iters
-        .retain(|&iter| !body.locals[iter].is_captured && !iter_escapes(db, body, arity, iter));
-    array_iters
-}
-
-/// Whether `iter` is mentioned anywhere but as the destination of its own
-/// `xs.iter()` call or the receiver of a `next` call.
-fn iter_escapes(
-    db: &dyn baml_compiler2_mir::Db,
-    body: &MirFunctionBody<'_>,
-    arity: usize,
-    iter: usize,
-) -> bool {
-    body.blocks.iter().any(|block| {
-        block.statements.iter().any(|statement| {
-            statement_reads(&statement.kind, iter)
-                || match &statement.kind {
-                    StatementKind::Assign { destination, .. } => mentions(destination, iter),
-                    StatementKind::FreshCell { local, .. } => local.0 == iter,
-                    _ => false,
-                }
-        }) || block.terminator.as_ref().is_some_and(|terminator| {
-            array_iter_call(db, body, arity, terminator).is_none_or(|(dest, _)| dest != iter)
-                && array_next_shape(db, terminator) != Some(iter)
-                && terminator_mentions(terminator, iter)
-        })
-    })
-}
-
 /// Defaulted parameters must preserve `OmittedArg`; in-place bool coercions
 /// must preserve the uncoerced value. Both require `Value` slots.
 pub(crate) fn value_reprs(body: &MirFunctionBody<'_>) -> Vec<Repr> {
@@ -531,45 +482,6 @@ pub(crate) fn capture_reprs(
             .collect();
     }
     Vec::new()
-}
-
-/// `xs.iter()` on a local of array type, as `(iterator local, array local)`,
-/// in a function of `arity` parameters. An iterator bound to the return
-/// place or a parameter outlives the body (`implements Iterable` returns
-/// one), so it must be the real `ArrayIterator` the dispatch builds.
-pub(crate) fn array_iter_call(
-    db: &dyn baml_compiler2_mir::Db,
-    body: &MirFunctionBody<'_>,
-    arity: usize,
-    terminator: &Terminator<'_>,
-) -> Option<(usize, usize)> {
-    let (method, array, iter) =
-        baml_compiler2_mir::iteration::unary_iteration_call(db, terminator)?;
-    (method == "iter" && iter > arity && matches!(body.locals[array].ty, RuntimeTy::List(_)))
-        .then_some((iter, array))
-}
-
-pub(crate) fn array_iter_walk(
-    db: &dyn baml_compiler2_mir::Db,
-    body: &MirFunctionBody<'_>,
-    arity: usize,
-    terminator: &Terminator<'_>,
-    array_iters: &BTreeSet<usize>,
-) -> Option<(usize, usize)> {
-    array_iter_call(db, body, arity, terminator).filter(|(iter, _)| array_iters.contains(iter))
-}
-
-fn array_next_shape(db: &dyn baml_compiler2_mir::Db, terminator: &Terminator<'_>) -> Option<usize> {
-    let (method, iter, _) = baml_compiler2_mir::iteration::unary_iteration_call(db, terminator)?;
-    (method == "next").then_some(iter)
-}
-
-pub(crate) fn array_next_call(
-    db: &dyn baml_compiler2_mir::Db,
-    terminator: &Terminator<'_>,
-    array_iters: &BTreeSet<usize>,
-) -> Option<usize> {
-    array_next_shape(db, terminator).filter(|iter| array_iters.contains(iter))
 }
 
 fn flow_of(terminator: &Terminator<'_>) -> Flow {

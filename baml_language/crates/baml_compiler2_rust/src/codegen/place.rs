@@ -36,10 +36,6 @@ impl<'db> Generator<'_, 'db> {
                         Repr::Value,
                     ));
                 }
-                // The analysis keeps only iterators the loop alone consumes.
-                if self.analysis.array_iters.contains(&local.0) {
-                    return Err(Rejection::Invalid("array iterator used as a value".into()));
-                }
                 Ok(Expr::atom(format!("l{}", local.0), self.repr(*local)))
             }
             Place::Field { base, field } => {

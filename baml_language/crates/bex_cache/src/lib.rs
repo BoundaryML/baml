@@ -253,7 +253,11 @@ use sha2::{Digest, Sha256};
 /// (`InitTail` lost three fields, `Package` its `test_init`, and
 /// `FunctionIdentity` its `InitTest`). A file's tests are a `testing.TestFile`
 /// global the package's `$init` writes.
-pub const FORMAT_VERSION: u32 = 35;
+///
+/// Version 36: the `ArrayIterNext` and `ArrayIterNextLocal` instructions are
+/// gone: `for` over an array runs the iterator protocol. Every opcode declared
+/// after them shifted down by two.
+pub const FORMAT_VERSION: u32 = 36;
 
 const MAGIC: [u8; 4] = *b"BEXC";
 

@@ -20,10 +20,7 @@ use types::{realized_expr, template_blocker};
 
 use crate::{
     admit::Rejection,
-    analysis::{
-        Analysis, Repr, Signature, array_iter_walk, array_next_call, reads_frame,
-        suspends_directly, user_callee,
-    },
+    analysis::{Analysis, Repr, Signature, reads_frame, suspends_directly, user_callee},
     index::ProgramIndex,
     render::coerce,
     structure::{Structured, structurize},
@@ -342,9 +339,6 @@ impl<'db> Generator<'_, 'db> {
             };
             self.emit_line(&format!("let mut l{i}: {ty} = {init};"));
         }
-        for iter in &analysis.array_iters {
-            self.emit_line(&format!("let mut i{iter}: i64 = 0;"));
-        }
         if iterations {
             self.emit_line("let mut iterations: u32 = 0;");
         }
@@ -442,9 +436,6 @@ impl<'db> Generator<'_, 'db> {
         }
         if let Some(template) = self.analysis.deferred_types.get(&local.0) {
             return self.realized(template);
-        }
-        if self.analysis.array_iters.contains(&local.0) {
-            return unsupported(format!("{what} with an array iterator as a type argument"));
         }
         let value = coerce(&format!("l{}", local.0), self.repr(local), Repr::Value);
         Ok(self.bind_type(&format!("vm.type_operand({value})?")))
@@ -823,19 +814,6 @@ impl<'db> Generator<'_, 'db> {
                 .get(block.0)
                 .and_then(|pcs| pcs.terminator),
         )
-    }
-
-    /// Array iteration is inline; other virtual calls can suspend.
-    pub(super) fn array_iteration(&self, terminator: &Terminator<'db>) -> bool {
-        array_iter_walk(
-            self.db,
-            self.body,
-            self.analysis.arity,
-            terminator,
-            &self.analysis.array_iters,
-        )
-        .is_some()
-            || array_next_call(self.db, terminator, &self.analysis.array_iters).is_some()
     }
 
     /// Calls the VM must make: anything but a compiled callee entered directly.
