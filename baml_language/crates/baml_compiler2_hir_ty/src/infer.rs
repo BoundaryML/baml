@@ -16263,7 +16263,7 @@ pub(crate) fn literal_base(literal: &Literal) -> InferTy {
 /// An operand's union alternatives for operator dispatch, literals widened
 /// to their bases regardless of freshness (dispatch is by base type; every
 /// alternative must support the operator).
-fn operand_members(lang: baml_base::LangRoots, ty: &Ty) -> Vec<Ty> {
+pub fn operand_members(lang: baml_base::LangRoots, ty: &Ty) -> Vec<Ty> {
     fn widen(lang: baml_base::LangRoots, ty: &Ty) -> Ty {
         match ty.kind() {
             InferTy::Literal(literal, _) => Ty::intern(literal_base(literal)),

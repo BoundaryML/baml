@@ -364,6 +364,23 @@ impl BexVm {
         Ok(Value::object(self.tlab.alloc(bound)))
     }
 
+    /// `receiver.function` as a bound method value over the frame
+    /// `type_args` the reference site supplies (the VM's
+    /// `MakeGenericBoundMethod`).
+    pub fn make_generic_bound_method(
+        &mut self,
+        function: HeapPtr,
+        receiver: Value,
+        type_args: Box<[RealizedTy]>,
+    ) -> Value {
+        let bound = Object::BoundMethod(bex_vm_types::BoundMethod {
+            function,
+            receiver,
+            type_args,
+        });
+        Value::object(self.tlab.alloc(bound))
+    }
+
     #[inline]
     pub fn discriminant(&self, value: Value) -> Result<i64, Box<VmError>> {
         let Some(ptr) = value.as_object_ptr() else {

@@ -16,8 +16,8 @@ use baml_compiler2_hir_ty::render::Viewpoint;
 use baml_type::{DeclName, FunctionParamTy, Literal, Ty};
 
 use crate::{
-    BlockId, CellId, Constant, Local, MirFunction, MirFunctionBody, MirFunctionId, MirFunctionKind,
-    Operand, Place, RuntimeTy, Rvalue, StatementKind, Terminator, TyTemplate,
+    BlockId, Constant, Local, MirFunction, MirFunctionBody, MirFunctionId, MirFunctionKind,
+    Operand, Place, RuntimeTy, Rvalue, StatementKind, Terminator, TyTemplate, TyTemplateInterface,
 };
 
 /// One rule of the contract.
@@ -96,8 +96,8 @@ impl Rule {
     /// what it looks at.
     pub const fn is_asserted(self) -> bool {
         match self {
-            Rule::DispatchOperand
-            | Rule::OmittedOutsideCallArgument
+            Rule::DispatchOperand | Rule::TypeArguments => true,
+            Rule::OmittedOutsideCallArgument
             | Rule::OmittedCompare
             | Rule::RustFunctionDefault
             | Rule::NeverCall
@@ -111,8 +111,7 @@ impl Rule {
             | Rule::InlinedIntrinsic
             | Rule::NextUnknown
             | Rule::InitializerType
-            | Rule::SysOp
-            | Rule::TypeArguments => false,
+            | Rule::SysOp => false,
         }
     }
 
@@ -143,8 +142,8 @@ impl Rule {
     pub const fn statement(self) -> &'static str {
         match self {
             Rule::DispatchOperand => {
-                "a dispatched call or method value whose dispatch operand is declared a class, \
-                 a concrete type, or a union with such a member"
+                "a dispatched call, method value or type-keyed reference that the dispatch \
+                 decision names a function for or splits over a union"
             }
             Rule::OmittedOutsideCallArgument => {
                 "an `<omitted>` operand that is not a call argument"
@@ -175,7 +174,8 @@ impl Rule {
             }
             Rule::SysOp => "a `sys_op` terminator",
             Rule::TypeArguments => {
-                "a direct call whose leading type arguments are not its callee's frame"
+                "a direct call (not a `sys_op`) whose leading type arguments are not its \
+                 callee's frame"
             }
         }
     }
@@ -361,87 +361,11 @@ pub fn operand_kind(ty: &RuntimeTy) -> Option<OperandKind> {
     }
 }
 
-/// What a dispatch operand's declared type lets a dispatched call be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Dispatch {
-    /// An open set of types: an interface, a type parameter or projection,
-    /// `unknown`, a function type, or a union of only those.
-    Open,
-    /// A class: one implementation, known statically.
-    Class,
-    /// Any other concrete type (a primitive, literal, enum, container, ...).
-    Concrete,
-    /// A union with a member that is not open.
-    Union,
-    /// A recursive alias, which the rule does not look through.
-    Alias,
-}
-
-impl Dispatch {
-    fn of_union(members: impl Iterator<Item = Dispatch>) -> Dispatch {
-        let mut members = members.peekable();
-        if members.peek().is_none() {
-            return Dispatch::Concrete;
-        }
-        let mut all_open = true;
-        for member in members {
-            match member {
-                Dispatch::Open => {}
-                Dispatch::Alias => return Dispatch::Alias,
-                _ => all_open = false,
-            }
-        }
-        if all_open {
-            Dispatch::Open
-        } else {
-            Dispatch::Union
-        }
-    }
-
-    fn of_ty(ty: &RuntimeTy) -> Dispatch {
-        match ty {
-            RuntimeTy::Interface(..)
-            | RuntimeTy::TypeVar(_)
-            | RuntimeTy::AssociatedTypeProjection { .. }
-            | RuntimeTy::Unknown
-            | RuntimeTy::Function { .. } => Dispatch::Open,
-            RuntimeTy::Class(..) => Dispatch::Class,
-            RuntimeTy::Union(members) => Dispatch::of_union(members.iter().map(Dispatch::of_ty)),
-            RuntimeTy::TypeAlias(_) => Dispatch::Alias,
-            _ => Dispatch::Concrete,
-        }
-    }
-
-    fn of_template(ty: &TyTemplate) -> Dispatch {
-        match ty {
-            TyTemplate::Interface(..)
-            | TyTemplate::TypeArgRef(_)
-            | TyTemplate::AssociatedTypeProjection { .. }
-            | TyTemplate::Unknown
-            | TyTemplate::Function { .. } => Dispatch::Open,
-            TyTemplate::Class(..) => Dispatch::Class,
-            TyTemplate::Union(members) => {
-                Dispatch::of_union(members.iter().map(Dispatch::of_template))
-            }
-            TyTemplate::TypeAlias(_) => Dispatch::Alias,
-            _ => Dispatch::Concrete,
-        }
-    }
-
-    fn describe(self) -> &'static str {
-        match self {
-            Dispatch::Open => "an open type",
-            Dispatch::Class => "a class",
-            Dispatch::Concrete => "a concrete type",
-            Dispatch::Union => "a union with a member that is not open",
-            Dispatch::Alias => "an alias",
-        }
-    }
-}
-
 struct Checker<'a> {
     db: &'a dyn crate::Db,
     viewpoint: Viewpoint<'a>,
+    /// The type parameters the subject's frame has a slot for.
+    params: Vec<baml_type::ParamTy>,
     select: &'a dyn Fn(Rule) -> bool,
     violations: Vec<Violation>,
     unjudged: Vec<Violation>,
@@ -452,6 +376,7 @@ impl<'a> Checker<'a> {
         Self {
             db,
             viewpoint: Viewpoint::canonical(db),
+            params: Vec::new(),
             select,
             violations: Vec::new(),
             unjudged: Vec::new(),
@@ -482,7 +407,13 @@ impl<'a> Checker<'a> {
 
     fn subject(&mut self, subject: Subject<'_, '_>) {
         match subject {
-            Subject::Function(function) => self.function_declaration(function),
+            Subject::Function(function) => {
+                self.params = crate::dispatch::frame_params(
+                    self.db,
+                    super::enclosing_function(&function.identity),
+                );
+                self.function_declaration(function);
+            }
             Subject::Initializer {
                 body,
                 binding: Some(binding),
@@ -662,7 +593,18 @@ impl<'a> Checker<'a> {
                         );
                     }
                 } else if self.wants(Rule::OperandKind) {
-                    match (self.operand_ty(body, left), self.operand_ty(body, right)) {
+                    match (
+                        crate::dispatch::operand_ty(
+                            self.db,
+                            &|local| body.local(local).ty.clone(),
+                            left,
+                        ),
+                        crate::dispatch::operand_ty(
+                            self.db,
+                            &|local| body.local(local).ty.clone(),
+                            right,
+                        ),
+                    ) {
                         (Some(left), Some(right)) => {
                             let kind = operand_kind(&left);
                             if kind.is_none() || kind != operand_kind(&right) {
@@ -696,7 +638,11 @@ impl<'a> Checker<'a> {
                 if !self.wants(Rule::OperandKind) {
                     return;
                 }
-                match self.operand_ty(body, operand) {
+                match crate::dispatch::operand_ty(
+                    self.db,
+                    &|local| body.local(local).ty.clone(),
+                    operand,
+                ) {
                     Some(ty) => {
                         if !operand_kind(&ty).is_some_and(|kind| allowed.contains(&kind)) {
                             self.report(
@@ -717,20 +663,38 @@ impl<'a> Checker<'a> {
                 }
             }
             Rvalue::MakeVirtualBoundMethod {
-                receiver, method, ..
-            } => self.dispatch_operand(body, site, "make_virtual_bound_method", method, receiver),
+                receiver,
+                iface,
+                method,
+                ..
+            } => self.dispatch_operand(
+                body,
+                site,
+                "make_virtual_bound_method",
+                iface,
+                method,
+                receiver,
+            ),
             Rvalue::MakeVirtualFunction {
-                self_ty, method, ..
+                self_ty,
+                iface,
+                method,
+                ..
             } => {
                 if self.wants(Rule::DispatchOperand) {
-                    let dispatch = Dispatch::of_template(self_ty);
+                    let decision = crate::dispatch::decide_type_keyed(
+                        self.db,
+                        &self.params,
+                        self_ty,
+                        iface,
+                        method,
+                    );
                     self.judge_dispatch(
                         site,
-                        dispatch,
-                        format!(
-                            "make_virtual_function {method}: `Self` is `{}`, {}",
+                        &decision,
+                        &format!(
+                            "make_virtual_function {method}: `Self` is `{}`",
                             self.render_template(self_ty),
-                            dispatch.describe()
                         ),
                     );
                 }
@@ -773,7 +737,7 @@ impl<'a> Checker<'a> {
                 target,
                 ..
             } => {
-                self.type_arguments(site, callee, Some(*ntypeargs));
+                self.type_arguments(site, callee, *ntypeargs);
                 self.never_call(body, site, callee, destination, *target);
             }
             Terminator::SysOp {
@@ -785,10 +749,10 @@ impl<'a> Checker<'a> {
                 if self.wants(Rule::SysOp) {
                     self.report(Rule::SysOp, site, self.callee_name(callee));
                 }
-                self.type_arguments(site, callee, None);
                 self.never_call(body, site, callee, destination, *target);
             }
             Terminator::VirtualCall {
+                iface,
                 method,
                 args,
                 ntypeargs,
@@ -797,7 +761,7 @@ impl<'a> Checker<'a> {
             } => {
                 match args.get(ntypeargs + self_arg) {
                     Some(operand) => {
-                        self.dispatch_operand(body, site, "virtual_call", method, operand);
+                        self.dispatch_operand(body, site, "virtual_call", iface, method, operand);
                     }
                     None => {
                         if self.wants(Rule::DispatchOperand) {
@@ -867,26 +831,24 @@ impl<'a> Checker<'a> {
         body: &MirFunctionBody<'_>,
         site: Site,
         what: &str,
+        iface: &TyTemplateInterface,
         method: &str,
         operand: &Operand<'_>,
     ) {
         if !self.wants(Rule::DispatchOperand) {
             return;
         }
-        match self.operand_ty(body, operand) {
-            Some(ty) => {
-                let dispatch = Dispatch::of_ty(&ty);
-                self.judge_dispatch(
-                    site,
-                    dispatch,
-                    format!(
-                        "{what} {method}: dispatch operand {} is declared `{}`, {}",
-                        operand_text(operand),
-                        self.render(&ty),
-                        dispatch.describe()
-                    ),
-                );
-            }
+        match crate::dispatch::decide_dispatch(self.db, &self.params, body, operand, iface, method)
+        {
+            Some((ty, decision)) => self.judge_dispatch(
+                site,
+                &decision,
+                &format!(
+                    "{what} {method}: dispatch operand {} is declared `{}`",
+                    operand_text(operand),
+                    self.render(&ty),
+                ),
+            ),
             None => self.cannot_judge(
                 Rule::DispatchOperand,
                 site,
@@ -898,19 +860,36 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn judge_dispatch(&mut self, site: Site, dispatch: Dispatch, detail: String) {
-        match dispatch {
-            Dispatch::Open => {}
-            Dispatch::Alias => self.cannot_judge(Rule::DispatchOperand, site, detail),
-            Dispatch::Class | Dispatch::Concrete | Dispatch::Union => {
-                self.report(Rule::DispatchOperand, site, detail);
-            }
-        }
+    /// A site when the dispatch decision does not leave it dispatched.
+    fn judge_dispatch(
+        &mut self,
+        site: Site,
+        decision: &crate::dispatch::Decision<'_>,
+        dispatch: &str,
+    ) {
+        use crate::dispatch::Decision;
+        let becomes = match decision {
+            Decision::Stays => return,
+            Decision::Direct(resolved) => format!(
+                "which names {}",
+                crate::function_display_name(self.db, resolved.func)
+            ),
+            Decision::Split(arms) => format!("a union split into {} arms", arms.len()),
+        };
+        self.report(
+            Rule::DispatchOperand,
+            site,
+            format!("{dispatch}, {becomes}"),
+        );
     }
 
     /// A direct call's leading type arguments against its callee's frame.
-    /// `leading` is `None` for a `sys_op`, which passes them last.
-    fn type_arguments(&mut self, site: Site, callee: &Operand<'_>, leading: Option<usize>) {
+    /// Judged only for a `call` whose callee is a function constant. Not
+    /// judged: a `sys_op`, which passes its type arguments last and is to
+    /// leave MIR; a call through a local (its callee is a value, whose frame
+    /// travels with it); the frame a `make_bound_method` writes out; and a
+    /// function constant used as a value (`const fn`, `make_generic_function`).
+    fn type_arguments(&mut self, site: Site, callee: &Operand<'_>, leading: usize) {
         if !self.wants(Rule::TypeArguments) {
             return;
         }
@@ -924,17 +903,13 @@ impl<'a> Checker<'a> {
         let frame = baml_compiler2_hir_ty::callable::callable_generic_frame(self.db, function)
             .params
             .len();
-        let passed = leading.unwrap_or(0) + baked;
+        let passed = leading + baked;
         if passed != frame {
-            let how = match leading {
-                Some(_) => "leading",
-                None => "leading (sys_op passes them last)",
-            };
             self.report(
                 Rule::TypeArguments,
                 site,
                 format!(
-                    "{} has a frame of {frame}, the call passes {passed} {how}",
+                    "{} has a frame of {frame}, the call passes {passed} leading",
                     self.callee_name(callee)
                 ),
             );
@@ -960,7 +935,7 @@ impl<'a> Checker<'a> {
                 baml_type::Ty::Never
             ),
             _ => matches!(
-                self.operand_ty(body, callee),
+                crate::dispatch::operand_ty(self.db, &|local| body.local(local).ty.clone(), callee),
                 Some(RuntimeTy::Function { ret, .. }) if matches!(*ret, RuntimeTy::Never)
             ),
         };
@@ -999,65 +974,6 @@ impl<'a> Checker<'a> {
                 Constant::Function(function) | Constant::GenericFunction { func: function, .. },
             ) => crate::function_display_name(self.db, *function),
             other => operand_text(other),
-        }
-    }
-
-    /// The declared type of what `operand` reads, when a declaration says.
-    fn operand_ty(&self, body: &MirFunctionBody<'_>, operand: &Operand<'_>) -> Option<RuntimeTy> {
-        match operand {
-            Operand::Copy(place) | Operand::Move(place) => self.place_ty(body, place),
-            Operand::Constant(constant) => match constant {
-                Constant::Int(_) => Some(RuntimeTy::Int),
-                Constant::Bigint(_) => Some(RuntimeTy::Bigint),
-                Constant::Float(_) => Some(RuntimeTy::Float),
-                Constant::String(_) => Some(RuntimeTy::String),
-                Constant::Bool(_) => Some(RuntimeTy::Bool),
-                Constant::Null => Some(RuntimeTy::Null),
-                Constant::OmittedArg
-                | Constant::Function(_)
-                | Constant::GlobalItem(_)
-                | Constant::GenericFunction { .. }
-                | Constant::EnumVariant { .. } => None,
-            },
-        }
-    }
-
-    /// The declared type of `place`: a local's, the value in a local's cell,
-    /// a tuple element, an array element or map value, or a class field
-    /// declared without the class's type parameters. `None` for a capture
-    /// and anything reached through one.
-    fn place_ty(&self, body: &MirFunctionBody<'_>, place: &Place) -> Option<RuntimeTy> {
-        use baml_compiler2_hir_ty::layout;
-        match place {
-            Place::Local(local) | Place::Deref(CellId::Local(local)) => {
-                Some(body.local(*local).ty.clone())
-            }
-            Place::Capture(_) | Place::Deref(CellId::Capture(_)) => None,
-            Place::Index { base, .. } => match self.place_ty(body, base)? {
-                RuntimeTy::List(element) => Some(*element),
-                RuntimeTy::Map { value, .. } => Some(*value),
-                RuntimeTy::Uint8Array => Some(RuntimeTy::Int),
-                _ => None,
-            },
-            Place::Field { base, field } => match self.place_ty(body, base)? {
-                RuntimeTy::Tuple(elements) => elements.get(*field).cloned(),
-                RuntimeTy::Class(head, _) => {
-                    let class = layout::class_ref_of(self.db, &head)?;
-                    let (_, declared) = layout::class_fields(self.db, class)
-                        .into_iter()
-                        .nth(*field)?;
-                    let generics = layout::class_generic_params(self.db, class);
-                    let through_parameter = baml_type::contains_ty_where(
-                        &declared,
-                        &|ty| matches!(ty, baml_type::Ty::TypeVar(param) if generics.contains(param)),
-                    );
-                    if through_parameter {
-                        return None;
-                    }
-                    RuntimeTy::try_from(&declared).ok()
-                }
-                _ => None,
-            },
         }
     }
 }

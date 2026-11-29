@@ -71,7 +71,7 @@ pub(crate) fn inline_function<'db>(
     if let MirFunctionKind::Bytecode(body) = kind {
         // A lambda's frame is its enclosing function's, so every body here
         // spells its frame's slots as `root`'s type parameters.
-        let generics: Vec<RuntimeTy> = frame_params(db, root)
+        let generics: Vec<RuntimeTy> = crate::dispatch::frame_params(db, Some(root))
             .into_iter()
             .map(RuntimeTy::TypeVar)
             .collect();
@@ -81,18 +81,6 @@ pub(crate) fn inline_function<'db>(
         changed |= inline_function(db, root, lambda, opt);
     }
     changed
-}
-
-/// The type parameters `function`'s frame has a slot for, in slot order.
-fn frame_params<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> Vec<baml_type::ParamTy> {
-    baml_type::RuntimeGenericLayout::new(&baml_compiler2_hir_ty::lower::function_generic_frame(
-        db, function,
-    ))
-    .params()
-    .to_vec()
 }
 
 /// Inline eligible calls in one body, whose closures are made from
@@ -108,15 +96,21 @@ fn inline_body<'db>(
     lambdas: &[MirFunction<'db>],
     opt: OptLevel,
 ) -> bool {
+    let frame = crate::dispatch::Frame::of(db, Some(root), root.file(db));
     let mut growth = 0;
     let mut index = 0;
     while index < body.blocks.len() {
         let site = BlockId(index);
         read_known_fields(db, body, arity, site, &mut growth);
+        // Copied code dispatches on the types the call site instantiated
+        // its callee's type parameters at, which may decide the function;
+        // naming it here, not only in the final rewrite, lets this pass
+        // inline the direct call.
+        crate::dispatch::resolve_block(db, &frame, body, site);
         // An interface call on a receiver of a known class is tried as the
         // direct call of what that class provides, and put back if the
         // callee turns out to keep its call.
-        let dispatched = resolve_dispatch(db, body, arity, site, &mut growth);
+        let dispatched = resolve_dispatch(db, &frame, body, arity, site, &mut growth);
         let inlined = if let Some(callee) =
             callee_of(db, root, body, arity, site, generics, lambdas, opt)
             && growth + callee.cost <= MAX_GROWTH
@@ -137,21 +131,21 @@ fn inline_body<'db>(
 }
 
 /// Replace the interface call ending `site` with a direct call of the
-/// function it reaches, when the receiver's class is known there. Returns
-/// the interface call it replaced.
+/// function it reaches, when the receiver's class is known there: the
+/// dispatch decision for that class. Returns the interface call it replaced.
 fn resolve_dispatch<'db>(
     db: &'db dyn crate::Db,
+    frame: &crate::dispatch::Frame<'_>,
     body: &mut MirFunctionBody<'db>,
     arity: usize,
     site: BlockId,
     growth: &mut usize,
 ) -> Option<Terminator<'db>> {
     let Some(Terminator::VirtualCall {
-        has_trace: false,
         iface,
         method,
         args,
-        ntypeargs: 0,
+        ntypeargs,
         self_arg,
         ..
     }) = body.blocks[site.0].terminator.clone()
@@ -159,31 +153,29 @@ fn resolve_dispatch<'db>(
         return None;
     };
     let at = (site, body.blocks[site.0].statements.len());
-    let class = devirtualize::class_of(body, arity, at, args.get(self_arg)?, growth, MAX_GROWTH)?;
-    let function = devirtualize::method(db, &class, &iface, &method)?;
+    let receiver = args.get(ntypeargs + self_arg)?;
+    let class = devirtualize::class_of(body, arity, at, receiver, growth, MAX_GROWTH)?;
+    let class_ty = devirtualize::class_ty(db, &class);
+    let crate::dispatch::Decision::Direct(resolved) =
+        crate::dispatch::decide_type_keyed(db, frame.params(), &class_ty, &iface, &method)
+    else {
+        return None;
+    };
     // Finding the class may have renamed the receiver, so the call is
     // rebuilt from the terminator as it is now.
-    let Some(Terminator::VirtualCall {
-        argument_layout,
+    let call = body.blocks[site.0].terminator.clone()?;
+    let Terminator::VirtualCall {
         args,
-        destination,
-        target,
-        unwind,
+        ntypeargs,
+        self_arg,
         ..
-    }) = body.blocks[site.0].terminator.clone()
+    } = &call
     else {
         unreachable!("finding a receiver's class leaves its call in place")
     };
-    body.blocks[site.0].terminator.replace(Terminator::Call {
-        has_trace: false,
-        argument_layout,
-        callee: Operand::Constant(Constant::Function(DeclRef::Source(function))),
-        args,
-        ntypeargs: 0,
-        destination,
-        target,
-        unwind,
-    })
+    let receiver = args[ntypeargs + self_arg].clone();
+    let direct = crate::dispatch::direct_call(db, frame, body, site, &resolved, &call, receiver);
+    body.blocks[site.0].terminator.replace(direct)
 }
 
 /// Turn each interface field read in `site` whose receiver's class is known
@@ -579,7 +571,7 @@ fn declared_callee<'db>(
                 .iter()
                 .map(|param| (param.name.clone(), param.mode)),
         ),
-        type_params: Some(frame_params(db, function)),
+        type_params: Some(crate::dispatch::frame_params(db, Some(function))),
         type_args: type_arguments
             .iter()
             .map(|argument| Some(argument.as_ref()?.substitute_symbolic(generics)))
@@ -897,6 +889,25 @@ fn substitutes(body: &MirFunctionBody<'_>, frame: &[Option<TyTemplate>]) -> bool
                 && tests_a_frame_type(test)
             {
                 return false;
+            }
+            // A type-keyed reference keyed on a frame type is named once the
+            // frame is known (`crate::dispatch`), which needs the method's own
+            // type arguments as templates; held as operands they are not, so
+            // the call is kept.
+            if let StatementKind::Assign {
+                value:
+                    Rvalue::MakeVirtualFunction {
+                        self_ty, type_args, ..
+                    },
+                ..
+            } = &statement.kind
+                && !type_args.is_empty()
+            {
+                let mut reads_frame = false;
+                self_ty.for_each_type_arg_ref(&mut |_| reads_frame = true);
+                if reads_frame {
+                    return false;
+                }
             }
             memory::for_each_statement_template_mut(&mut statement.kind.clone(), &mut check);
         }

@@ -21,10 +21,7 @@
 use std::collections::HashMap;
 
 use baml_base::Name;
-use baml_compiler2_hir::{
-    item_data::{function_data, function_has_body, impl_block_data, interface_data},
-    loc::{DeclRef, FunctionLoc},
-};
+use baml_compiler2_hir::item_data::impl_block_data;
 use baml_compiler2_hir_ty::{
     extern_loc::ClassRef,
     impls::{ResolvedImplFacts, resolve_impl},
@@ -465,35 +462,12 @@ fn goal<'db>(
     Some((Ty::from_plain(&concrete), interface))
 }
 
-/// The function that runs for `interface`'s `method` on an instance of
-/// `class`: what the class's implementation provides, or the interface's
-/// default body when it provides none. `None` when the class has no
-/// implementation the checker can select from source.
-pub(super) fn method<'db>(
-    db: &'db dyn crate::Db,
-    class: &KnownClass<'db>,
-    interface: &TyTemplateInterface,
-    method: &str,
-) -> Option<FunctionLoc<'db>> {
-    let (concrete, goal) = goal(db, class, interface)?;
-    let resolved = resolve_impl(db, &concrete, &goal)?;
-    let name = Name::new(method);
-    match resolved.provided_method(db, &name) {
-        Some(DeclRef::Source(function)) => Some(function),
-        Some(DeclRef::External(_)) => None,
-        None => {
-            let DeclRef::Source(declaring) = layout::interface_ref_of(db, &interface.name)? else {
-                return None;
-            };
-            interface_data(db, declaring)
-                .methods
-                .iter()
-                .copied()
-                .find(|&declared| {
-                    function_data(db, declared).name == name && function_has_body(db, declared)
-                })
-        }
-    }
+/// `class` as a type in the frame its arguments are read in.
+pub(super) fn class_ty(db: &dyn crate::Db, class: &KnownClass<'_>) -> TyTemplate {
+    TyTemplate::class(
+        baml_compiler2_hir_ty::layout::class_head(db, class.class),
+        class.args.clone().into(),
+    )
 }
 
 /// The slot of `class` that `interface`'s field `field` is linked to: the

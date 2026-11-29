@@ -598,7 +598,7 @@ fn lookup_impl_member<'db>(
                         // signature, `linkability` and `builtin_kind` (a
                         // mounted `$rust_function` impl method stays reserved
                         // through this row, not the interface's).
-                        let frame_type_args = realized_impl_frame(&resolved);
+                        let frame_type_args = resolved.realized_frame();
                         member.ty = instantiate_callable_signature(db, callable, &frame_type_args);
                         member.pending_own = (!callable_signature(db, callable)
                             .generic_params
@@ -930,21 +930,6 @@ fn impls_for_receiver<'db>(
         return Vec::new();
     };
     crate::impls::impls_for_type(db, viewer, &closed.to_plain())
-}
-
-/// A matched impl's generic params realized through the match, in
-/// declaration order — the owner frame of any method the impl provides.
-fn realized_impl_frame(resolved: &crate::impls::ResolvedImpl<'_>) -> Vec<Ty> {
-    resolved
-        .facts
-        .generic_params()
-        .iter()
-        .map(|(param, _)| {
-            resolved.bindings.get(param).cloned().unwrap_or_else(|| {
-                unreachable!("matched impl left generic `{}` unbound", param.name())
-            })
-        })
-        .collect()
 }
 
 /// Discharges the bounds `bounds_hold` skipped as vacuous - impl params

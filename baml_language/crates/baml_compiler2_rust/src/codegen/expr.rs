@@ -225,9 +225,22 @@ impl<'db> Generator<'_, 'db> {
                 )?
             }
             Rvalue::MakeBoundMethod {
-                frame: BoundFrame::Explicit(_),
-                ..
-            } => return unsupported("bound method with an explicit frame"),
+                func,
+                receiver,
+                frame: BoundFrame::Explicit(type_arg_templates),
+            } => {
+                let name = function_display_name(self.db, *func);
+                let Some((object, _)) = self.index.function(self.db, *func) else {
+                    return unsupported(format!("method `{name}` not found in the program"));
+                };
+                let type_args = self.realized_all(type_arg_templates)?;
+                let receiver = self.value_operand(block, receiver)?;
+                format!(
+                    "vm.make_generic_bound_method(vm.record_object(fr, ObjectIndex::from_raw({object})), \
+                     {receiver}, Box::new([{}]))",
+                    type_args.join(", ")
+                )
+            }
             Rvalue::MakeGenericFunction {
                 func,
                 type_arg_templates,

@@ -28,22 +28,45 @@ mod values;
 pub use values::live_in_precise;
 
 /// Run all optimization passes on a MIR function.
-pub(crate) fn optimize_function(
-    db: &dyn crate::Db,
-    func: &mut MirFunction<'_>,
+pub(crate) fn optimize_function<'db>(
+    db: &'db dyn crate::Db,
+    func: &mut MirFunction<'db>,
     opt: crate::OptLevel,
 ) {
+    let scope =
+        (opt >= crate::OptLevel::Two).then(|| scalar_replace::Scope::of(db, &func.identity));
+    let arity = func.arity;
     let MirFunctionKind::Bytecode(body) = &mut func.kind else {
         return; // nothing to clean up on builtins
     };
-    let scope =
-        (opt >= crate::OptLevel::Two).then(|| scalar_replace::Scope::of(db, &func.identity));
-    optimize_body(body, func.arity, opt, scope.as_ref());
+    optimize_body(body, arity, opt, scope.as_ref());
+    // Last, after every pass that can sharpen a dispatch operand's type: name
+    // each dispatch the decision resolves, and clean up after any it did.
+    while resolve_dispatches(db, func) {
+        if let MirFunctionKind::Bytecode(body) = &mut func.kind {
+            optimize_body(body, arity, opt, scope.as_ref());
+        }
+    }
 
     // `cfg!`, not `#[cfg]`: the verifier stays type-checked in every
     // profile and the call folds away in release.
     if cfg!(debug_assertions) {
         verify(db, contract::Subject::Function(func));
+    }
+}
+
+/// Apply the dispatch decision to every dispatch of `func`'s body, as
+/// optimization does last at every level: each one it resolves is named
+/// (`crate::dispatch`). Whether the body changed.
+pub fn resolve_dispatches<'db>(db: &'db dyn crate::Db, func: &mut MirFunction<'db>) -> bool {
+    let frame = crate::dispatch::Frame::of(
+        db,
+        enclosing_function(&func.identity),
+        func.identity.file(db),
+    );
+    match &mut func.kind {
+        MirFunctionKind::Bytecode(body) => crate::dispatch::resolve_dispatches(db, &frame, body),
+        MirFunctionKind::Builtin(_) => false,
     }
 }
 
@@ -90,7 +113,7 @@ pub fn verify(db: &dyn crate::Db, subject: contract::Subject<'_, '_>) {
 
 /// The declared function `identity` is, or the one it was lowered inside.
 /// `None` for a lambda of a global's initializer.
-fn enclosing_function<'db>(
+pub(crate) fn enclosing_function<'db>(
     identity: &crate::MirFunctionId<'db>,
 ) -> Option<baml_compiler2_hir::loc::FunctionLoc<'db>> {
     use crate::{FunctionOwner, MirFunctionId};
@@ -106,9 +129,9 @@ fn enclosing_function<'db>(
 
 /// Run the cleanup passes again on a function and every lambda lowered
 /// inside it, after a pass that rewrote their bodies.
-pub(crate) fn optimize_function_tree(
-    db: &dyn crate::Db,
-    func: &mut MirFunction<'_>,
+pub(crate) fn optimize_function_tree<'db>(
+    db: &'db dyn crate::Db,
+    func: &mut MirFunction<'db>,
     opt: crate::OptLevel,
 ) {
     optimize_function(db, func, opt);
@@ -121,13 +144,19 @@ pub(crate) fn optimize_function_tree(
 ///
 /// Used for let-binding initializers, which are lowered as bodies without
 /// the enclosing `MirFunction` wrapper (arity = 0).
-pub(crate) fn optimize_function_body(
-    db: &dyn crate::Db,
-    body: &mut MirFunctionBody,
+pub(crate) fn optimize_function_body<'db>(
+    db: &'db dyn crate::Db,
+    body: &mut MirFunctionBody<'db>,
     opt: crate::OptLevel,
+    file: baml_base::SourceFile,
 ) {
     // An initializer has no owning function to read class layouts as.
     optimize_body(body, 0, opt, None);
+    // Last, as for a function.
+    let frame = crate::dispatch::Frame::of(db, None, file);
+    while crate::dispatch::resolve_dispatches(db, &frame, body) {
+        optimize_body(body, 0, opt, None);
+    }
 
     if cfg!(debug_assertions) {
         verify(

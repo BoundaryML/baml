@@ -1,4 +1,5 @@
 mod builder;
+mod dispatch;
 pub mod escape;
 mod impl_rules;
 mod inference_provider;
@@ -24,7 +25,7 @@ pub use optimize::{
     contract::{
         OperandKind, Report, Rule, Site, Subject, Violation, count_violations, operand_kind,
     },
-    live_in_precise, verify,
+    live_in_precise, resolve_dispatches, verify,
 };
 pub use signature::runtime_signature;
 

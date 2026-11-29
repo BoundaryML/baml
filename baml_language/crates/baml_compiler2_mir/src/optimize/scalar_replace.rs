@@ -33,8 +33,8 @@ use baml_compiler2_hir_ty::{extern_loc::ClassRef, layout};
 use baml_type::Literal;
 
 use crate::{
-    AggregateKind, BlockId, Constant, FunctionOwner, Local, LocalDecl, MirFunctionBody,
-    MirFunctionId, Operand, Place, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, escape,
+    AggregateKind, BlockId, Constant, Local, LocalDecl, MirFunctionBody, MirFunctionId, Operand,
+    Place, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, escape,
 };
 
 /// What the pass reads outside the body: class layouts and finalizers, as the
@@ -47,19 +47,9 @@ pub(super) struct Scope<'a> {
 impl<'a> Scope<'a> {
     /// The scope of `function`'s body: a lambda's is its declaring item's.
     pub(super) fn of(db: &'a dyn crate::Db, function: &MirFunctionId<'_>) -> Self {
-        fn root(db: &dyn crate::Db, function: &MirFunctionId<'_>) -> SourceRoot {
-            match function {
-                MirFunctionId::Declared(function) => function.file(db).source_root(db),
-                MirFunctionId::Synthetic { parent, .. } => match &**parent {
-                    FunctionOwner::Function(function) => function.file(db).source_root(db),
-                    FunctionOwner::Let(binding) => binding.file(db).source_root(db),
-                    FunctionOwner::Synthetic(function) => root(db, function),
-                },
-            }
-        }
         Self {
             db,
-            root: root(db, function),
+            root: function.file(db).source_root(db),
         }
     }
 }
