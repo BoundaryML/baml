@@ -1,5 +1,6 @@
 mod builder;
 pub mod escape;
+mod impl_rules;
 mod inference_provider;
 mod ir;
 pub mod iteration;
@@ -8,8 +9,10 @@ pub mod memory;
 mod optimize;
 pub mod pretty;
 mod reducible;
+mod signature;
 
 pub use baml_type::ResolvedAliases;
+pub use impl_rules::{ImplRule, bound_sort_key, impl_rule};
 pub use ir::*;
 pub use lower::{
     LoweredLetBody, RuntimeLowering, class_display_name, definition_display_name,
@@ -23,6 +26,7 @@ pub use optimize::{
     },
     live_in_precise, verify,
 };
+pub use signature::runtime_signature;
 
 /// Database trait for compiler2 MIR queries.
 #[salsa::db]
