@@ -66,6 +66,12 @@ impl<'db> Generator<'_, 'db> {
                     Repr::Value,
                 );
             }
+            // Only ever a callee (`Generator::callee_ptr`), never a value.
+            Constant::GlobalInitializer(_) => {
+                return Err(crate::admit::Rejection::Invalid(
+                    "an initializer used as a value".into(),
+                ));
+            }
             Constant::EnumVariant { enum_ref, index } => {
                 let Some(object) = self.index.enum_(self.db, *enum_ref) else {
                     let name = enum_display_name(self.db, *enum_ref);

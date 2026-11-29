@@ -27,8 +27,8 @@ use crate::{
         AggregateKind, BasicBlock, BinOp, BlockId, Constant, FunctionOwner, IndexKind, IntrinsicOp,
         Landing, Local, LocalDecl, LogLevel, MirFunction, MirFunctionBody, MirFunctionId,
         MirFunctionKind, MirInternalError, Operand, Place, RealizedTy, RuntimeTy, Rvalue,
-        StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate, TyTemplateInterface,
-        TypeTest,
+        Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate,
+        TyTemplateInterface, TypeTest,
     },
     optimize,
 };
@@ -5171,24 +5171,21 @@ impl<'db> LoweringContext<'db> {
 
     /// Lower a top-level let binding's initializer into a zero-arg `MirFunctionBody`.
     ///
-    /// The resulting body has arity 0, a single `_0` return place (the global's type),
+    /// The resulting body has arity 0, a single `_0` return place declared
+    /// the global's value type (what every reader of the global is told),
     /// and evaluates the initializer expression, leaving the result in `_0`.
-    /// This is used by `compile_init_function` to compile let initializers into bytecode
-    /// that can then be called and have their result stored via `StoreGlobal`.
     fn lower_let_body_inner(&mut self) -> Lowered<MirFunctionBody<'db>> {
-        // Return place _0: an annotated global's declared type; an unannotated
-        // one's value is whatever its initializer produces.
-        let declared_ty = match self.builder.owner() {
-            FunctionOwner::Let(binding) => {
-                baml_compiler2_hir_ty::lower::let_declared_type(self.db, *binding)
-                    .as_ref()
-                    .map(|declared| self.convert_tir_ty_for_runtime(declared))
-            }
+        let value_ty = match self.builder.owner() {
+            FunctionOwner::Let(binding) => global_runtime_type(self.db, *binding),
             _ => None,
         };
-        let ret_ty = match (declared_ty, self.body.root_expr) {
-            (Some(declared), _) => declared,
-            (None, Some(root)) => self.expr_ty(root)?,
+        let ret_ty = match (value_ty, self.body.root_expr) {
+            (Some(value), _) => value,
+            (None, Some(root)) => {
+                return Err(
+                    self.internal_error("the checker recorded no type for this global", root)
+                );
+            }
             (None, None) => RuntimeTy::Null,
         };
         let ret = self
@@ -10581,7 +10578,7 @@ impl<'db> LoweringContext<'db> {
 
     /// An internal inconsistency: lowering cannot produce code here, for a
     /// program the checker accepted. The caller returns it, which abandons the
-    /// unit — [`lower_function`] / [`lower_let_body`] answer with the error
+    /// unit — [`lower_function`] / [`lower_global_initializer`] answer with the error
     /// instead of MIR, and the compile fails.
     fn internal_error(&self, message: &str, expr_id: AstExprId) -> MirInternalError {
         MirInternalError {
@@ -15891,22 +15888,142 @@ fn is_union_of_list_types(ty: &Tir2Ty) -> bool {
 
 // ─── 3.7: Entry points ────────────────────────────────────────────────────────
 
-/// Lower a top-level let binding's initializer into a `MirFunctionBody`.
-///
-/// The body has arity 0 and contains only the initializer expression.
-/// Used by `compile_init_function` in the emit crate to compile let initializers
-/// into bytecode for the `$init` function. `Ok(None)` is a `let` with no
-/// initializer; `Err` is an internal inconsistency — see [`lower_function`].
-pub fn lower_let_body<'db>(
-    db: &'db dyn crate::Db,
-    let_loc: LetLoc<'db>,
-    opt: crate::OptLevel,
-) -> Result<Option<LoweredLetBody<'db>>, MirInternalError> {
-    lower_let_body_impl(db, let_loc, opt)
+/// The run-time type of global `binding`: its value type
+/// ([`global_value_type`](baml_compiler2_hir_ty::globals::global_value_type))
+/// converted as lowering converts every type, aliases expanded. What its
+/// initializer's `_0` is declared, what `$init` stores, and what the
+/// verifier's `initializer-type` rule compares against. `null` for a global
+/// without an initializer; `None` when the checker recorded no type, an
+/// internal error.
+pub fn global_runtime_type<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) -> Option<RuntimeTy> {
+    if matches!(let_body(db, binding).as_ref(), LetBody::Missing) {
+        return Some(RuntimeTy::Null);
+    }
+    let value = baml_compiler2_hir_ty::globals::global_value_type(db, binding)?;
+    // A global's type is written outside any generic scope: no bounds.
+    let facts = baml_compiler2_hir_ty::facts::Facts::with_bounds(db, FxHashMap::default());
+    let normalized = baml_type::normalize::normalize(&value, &facts);
+    let root = file_package(db, binding.file(db)).root;
+    Some(RuntimeLowering::of(db, root).convert(&LoweringContext::runtime_ready_ty(normalized)))
 }
 
-/// A `let` initializer's body with the lambdas lowered inside it.
-pub type LoweredLetBody<'db> = (MirFunctionBody<'db>, Vec<MirFunction<'db>>);
+/// A global's initializer as a function of its own
+/// ([`MirFunctionId::Initializer`]): no parameters, `_0` declared the
+/// global's value type, its lambdas as children. A global without an
+/// initializer returns `null`. `Err` is an internal inconsistency, see
+/// [`lower_function`].
+///
+/// An initializer is never inlined into anything, and scalar replacement
+/// does not run on it.
+#[salsa::tracked(returns(ref), no_eq)]
+pub fn lower_global_initializer<'db>(
+    db: &'db dyn crate::Db,
+    binding: LetLoc<'db>,
+    opt: crate::OptLevel,
+) -> Result<MirFunction<'db>, MirInternalError> {
+    let (body, lambdas) = lower_let_body_impl(db, binding, opt)?;
+    let function = MirFunction {
+        arity: 0,
+        span: None,
+        identity: MirFunctionId::Initializer(binding),
+        kind: MirFunctionKind::Bytecode(body),
+        lambdas,
+        layout: baml_type::CallLayout::default(),
+        signature: None,
+    };
+    if cfg!(debug_assertions) {
+        optimize::verify(db, crate::Subject::Function(&function));
+    }
+    Ok(function)
+}
+
+/// A package's `$init` ([`MirFunctionId::PackageInit`]): calls each
+/// global's initializer in the checker's order
+/// ([`package_global_init_plan`](baml_compiler2_hir_ty::globals::package_global_init_plan))
+/// and stores its result into the global. `None` for a package without
+/// globals; `Err` for a global the checker recorded no type for.
+///
+/// The only body that stores a global, and it reads none; it is built as it
+/// stands, never optimized or inlined.
+#[salsa::tracked(returns(ref), no_eq)]
+pub fn lower_package_init<'db>(
+    db: &'db dyn crate::Db,
+    root: baml_base::SourceRoot,
+) -> Result<Option<MirFunction<'db>>, MirInternalError> {
+    let order = &baml_compiler2_hir_ty::globals::package_global_init_plan(db, root).order;
+    if order.is_empty() {
+        return Ok(None);
+    }
+    let local = |ty: RuntimeTy| LocalDecl {
+        name: None,
+        ty,
+        is_captured: false,
+        span: None,
+        scope_span: None,
+        maybe_omitted: false,
+    };
+    let mut locals = vec![local(RuntimeTy::Null)];
+    let mut blocks: Vec<BasicBlock<'db>> = Vec::with_capacity(order.len() + 1);
+    let mut block = BasicBlock::new(BlockId(0));
+    for (index, &binding) in order.iter().enumerate() {
+        let value = Local(index + 1);
+        // What the initializer's `_0` is declared.
+        let Some(value_ty) = global_runtime_type(db, binding) else {
+            return Err(MirInternalError {
+                message: format!(
+                    "the checker recorded no type for global `{}`",
+                    definition_display_name(db, Definition::Let(binding))
+                ),
+                span: None,
+            });
+        };
+        locals.push(local(value_ty));
+        let next = BlockId(index + 1);
+        block.terminator = Some(Terminator::Call {
+            has_trace: false,
+            callee: Operand::Constant(Constant::GlobalInitializer(binding)),
+            args: Vec::new(),
+            ntypeargs: 0,
+            destination: Place::Local(value),
+            target: next,
+            unwind: None,
+        });
+        blocks.push(std::mem::replace(&mut block, BasicBlock::new(next)));
+        block.statements.push(Statement {
+            kind: StatementKind::StoreGlobal {
+                global: DeclRef::Source(binding),
+                value: Operand::Move(Place::Local(value)),
+            },
+            span: None,
+        });
+    }
+    block.statements.push(Statement {
+        kind: StatementKind::Assign {
+            destination: Place::Local(Local(0)),
+            value: Rvalue::Use(Operand::Constant(Constant::Null)),
+        },
+        span: None,
+    });
+    block.terminator = Some(Terminator::Return);
+    blocks.push(block);
+    let function = MirFunction {
+        arity: 0,
+        span: None,
+        identity: MirFunctionId::PackageInit(root),
+        kind: MirFunctionKind::Bytecode(MirFunctionBody {
+            blocks,
+            entry: BlockId(0),
+            locals,
+        }),
+        lambdas: Vec::new(),
+        layout: baml_type::CallLayout::default(),
+        signature: None,
+    };
+    if cfg!(debug_assertions) {
+        optimize::verify(db, crate::Subject::Function(&function));
+    }
+    Ok(Some(function))
+}
 
 /// `body` with every qualified global path (`root.ns.x.rest`) rewritten to
 /// the bare form `[x, rest…]`.
@@ -15943,20 +16060,42 @@ fn lower_let_body_impl<'db>(
     db: &'db dyn crate::Db,
     let_loc: LetLoc<'db>,
     opt: crate::OptLevel,
-) -> Result<Option<LoweredLetBody<'db>>, MirInternalError> {
+) -> Result<(MirFunctionBody<'db>, Vec<MirFunction<'db>>), MirInternalError> {
     let body = let_body(db, let_loc);
     let source_map = let_body_source_map(db, let_loc);
 
-    match body.as_ref() {
-        LetBody::Expr(expr_body) => {
-            let mut ctx =
-                LoweringContext::new_for_let(db, let_loc, expr_body.clone(), source_map, opt);
-            let mir_body = ctx.lower_let_body_inner()?;
-            let lambdas = std::mem::take(&mut ctx.pending_lambdas);
-            Ok(Some((mir_body, lambdas)))
+    let expr_body = match body.as_ref() {
+        LetBody::Expr(expr_body) => expr_body.clone(),
+        LetBody::Missing => {
+            // No initializer: `_0 = const null`, declared `null`.
+            let mut block = BasicBlock::new(BlockId(0));
+            block.statements.push(Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(0)),
+                    value: Rvalue::Use(Operand::Constant(Constant::Null)),
+                },
+                span: None,
+            });
+            block.terminator = Some(Terminator::Return);
+            let body = MirFunctionBody {
+                blocks: vec![block],
+                entry: BlockId(0),
+                locals: vec![LocalDecl {
+                    name: Some(Name::new("_0")),
+                    ty: RuntimeTy::Null,
+                    is_captured: false,
+                    span: None,
+                    scope_span: None,
+                    maybe_omitted: false,
+                }],
+            };
+            return Ok((body, Vec::new()));
         }
-        LetBody::Missing => Ok(None),
-    }
+    };
+    let mut ctx = LoweringContext::new_for_let(db, let_loc, expr_body, source_map, opt);
+    let mir_body = ctx.lower_let_body_inner()?;
+    let lambdas = std::mem::take(&mut ctx.pending_lambdas);
+    Ok((mir_body, lambdas))
 }
 
 /// Lower one function to MIR, with the calls the optimizer inlines replaced

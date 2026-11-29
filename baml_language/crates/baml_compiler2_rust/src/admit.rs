@@ -9,7 +9,8 @@ use baml_compiler2_hir::{
     package::world_files,
 };
 use baml_compiler2_mir::{
-    MirFunction, MirFunctionBody, MirFunctionKind, OptLevel, lower_function, lower_let_body,
+    MirFunction, MirFunctionBody, MirFunctionKind, OptLevel, lower_function,
+    lower_global_initializer, lower_package_init,
 };
 use bex_vm_types::{FunctionKind, Program};
 
@@ -104,36 +105,12 @@ pub fn compile_program(
 ) -> Result<RustModule, String> {
     crate::analysis::validate_builtin_metadata()?;
     let index = ProgramIndex::new(db, root, program);
-    let mut lowered = lower_program(db, root, &index, opt, entries);
+    let mut lowered = lower_program(db, root, program, &index, opt, entries);
     if entries.is_some() {
-        // Chainers run outside the selected entry points. Keep their callees
-        // and the closures those bodies register reachable as well.
-        for package in &program.packages {
-            if let Some(object) = package.init {
-                let bex_vm_types::Object::Function(function) = &program.objects[object] else {
-                    continue;
-                };
-                for instruction in &function.bytecode.instructions {
-                    if let bex_vm_types::Instruction::Call { callee, .. } = instruction
-                        && let Some(bex_vm_types::ConstValue::Object(callee)) =
-                            program.globals.get(callee.raw())
-                    {
-                        lowered.seeds.insert(callee.raw());
-                    }
-                }
-            }
-        }
         retain_reachable(&index, &mut lowered);
     }
-    let (mut bodies, mut functions, builtins) =
+    let (bodies, functions, builtins) =
         admission_fixpoint(db, &index, &mut lowered.units, &mut lowered.rejected);
-    crate::init::compile_chainers(
-        program,
-        &index,
-        &mut bodies,
-        &mut functions,
-        &mut lowered.rejected,
-    );
 
     let source = render_module(&bodies, &functions, &builtins, artifact_path, fingerprint);
     Ok(RustModule {
@@ -153,6 +130,7 @@ struct LoweredProgram<'db> {
 fn lower_program<'db>(
     db: &'db dyn baml_compiler2_mir::Db,
     root: SourceRoot,
+    program: &Program,
     index: &ProgramIndex,
     opt: OptLevel,
     entries: Option<&[usize]>,
@@ -214,9 +192,8 @@ fn lower_program<'db>(
                 db,
                 baml_compiler2_hir::contributions::Definition::Let(binding),
             );
-            let (body, lambdas) = match lower_let_body(db, binding, opt) {
-                Ok(Some(lowered)) => lowered,
-                Ok(None) => continue,
+            let mir = match lower_global_initializer(db, binding, opt) {
+                Ok(mir) => mir,
                 Err(error) => {
                     reject(
                         admission.rejected,
@@ -234,13 +211,56 @@ fn lower_program<'db>(
                 );
                 continue;
             };
+            let MirFunctionKind::Bytecode(body) = &mir.kind else {
+                continue;
+            };
             if entries.is_some() {
                 seeds.insert(object);
-                refs.insert(object, references(db, index, &body, &lambdas));
+                refs.insert(object, references(db, index, body, &mir.lambdas));
             }
-            admission.admit_lambdas(&body, &lambdas, &[], package);
-            admission.admit_unit(object, 0, &body, &lambdas, Vec::new(), package);
+            admission.admit_lambdas(body, &mir.lambdas, &[], package);
+            admission.admit_unit(object, 0, body, &mir.lambdas, Vec::new(), package);
         }
+    }
+
+    // Each package's `$init`, which runs outside the selected entry points.
+    let mut inits: Vec<(usize, SourceRoot, u32)> = index
+        .packages()
+        .filter_map(|(root, ordinal)| {
+            let object = program.packages.get(ordinal as usize)?.init?;
+            Some((object.raw(), root, ordinal))
+        })
+        .collect();
+    inits.sort_unstable();
+    for (object, package_root, ordinal) in inits {
+        let mir = match lower_package_init(db, package_root) {
+            Ok(Some(mir)) => mir,
+            Ok(None) => {
+                reject(
+                    admission.rejected,
+                    index.display(object).to_owned(),
+                    Rejection::Invalid("a `$init` for a package without globals".into()),
+                );
+                continue;
+            }
+            Err(error) => {
+                reject(
+                    admission.rejected,
+                    index.display(object).to_owned(),
+                    Rejection::Invalid(format!("lowering failed: {error:?}")),
+                );
+                continue;
+            }
+        };
+        let MirFunctionKind::Bytecode(body) = &mir.kind else {
+            continue;
+        };
+        if entries.is_some() {
+            seeds.insert(object);
+            refs.insert(object, references(db, index, body, &mir.lambdas));
+        }
+        admission.root = package_root;
+        admission.admit_unit(object, 0, body, &mir.lambdas, Vec::new(), Some(ordinal));
     }
 
     LoweredProgram {
@@ -304,7 +324,9 @@ fn admission_fixpoint(
             .iter()
             .filter(|&(&object, unit)| {
                 let info = index.info(object);
-                unit.analysis.hooked
+                // `$init` keeps its VM frame, as interpreted initialization does.
+                matches!(info.identity, bex_vm_types::types::FunctionIdentity::Init)
+                    || unit.analysis.hooked
                     || unit.analysis.binds_types
                     || info.trace_passthrough
                     || matches!(

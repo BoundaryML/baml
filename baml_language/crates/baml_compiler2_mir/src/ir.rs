@@ -545,6 +545,17 @@ pub enum StatementKind<'db> {
         value: Operand<'db>,
     },
 
+    /// Write `value` into a global's slot. Only a package's `$init` stores a
+    /// global, and a `$init` body reads none, so everywhere else a read of a
+    /// global ([`Constant::GlobalItem`]) stays a constant.
+    ///
+    /// A statement rather than an `Assign` to a `Place`: every place is
+    /// rooted in a local or a capture.
+    StoreGlobal {
+        global: baml_compiler2_hir_ty::extern_loc::GlobalRef<'db>,
+        value: Operand<'db>,
+    },
+
     /// No-op (placeholder for removed statements).
     Nop,
 }
@@ -684,7 +695,9 @@ pub enum Terminator<'db> {
         has_trace: bool,
         /// The function to call: a [`Constant::Function`] (a function with
         /// type arguments baked in is called through its value, or directly
-        /// with them as operands). The value arguments are in ITS layout ([`crate::function_layout`]), one per
+        /// with them as operands), or, in a package's `$init`, a global's
+        /// initializer ([`Constant::GlobalInitializer`], which takes nothing).
+        /// The value arguments are in ITS layout ([`crate::function_layout`]), one per
         /// slot, a defaulted parameter the call does not pass getting
         /// `<omitted>`.
         callee: Operand<'db>,
@@ -1509,6 +1522,9 @@ pub enum Constant<'db> {
     /// non-function item that is a value; a type declaration in value
     /// position is a checker error and never reaches here.
     GlobalItem(baml_compiler2_hir_ty::extern_loc::GlobalRef<'db>),
+    /// A global's initializer ([`MirFunctionId::Initializer`]), only ever
+    /// the callee of a call in a package's `$init`.
+    GlobalInitializer(baml_compiler2_hir::loc::LetLoc<'db>),
     /// A generic function instantiated with concrete type arguments
     /// (`foo<int>` referenced as a value). Emitted as a pooled, interned
     /// `Object::GenericFunction` so identical instantiations share one object
@@ -1539,6 +1555,12 @@ pub enum Constant<'db> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirFunctionId<'db> {
     Declared(baml_compiler2_hir::loc::FunctionLoc<'db>),
+    /// A global's initializer: takes nothing and returns the global's value
+    /// type ([`crate::lower_global_initializer`]).
+    Initializer(baml_compiler2_hir::loc::LetLoc<'db>),
+    /// A package's `$init`: runs every initializer of the package in the
+    /// checker's order and stores each result ([`crate::lower_package_init`]).
+    PackageInit(baml_base::SourceRoot),
     /// The `ordinal`-th synthetic function of its `kind` lowered inside
     /// `parent`.
     Synthetic {
@@ -1558,21 +1580,24 @@ pub enum SyntheticKind {
 }
 
 /// Where a function body is lowered: a declared function, a top-level `let`
-/// initializer (lowered as a body, never a `MirFunction` of its own — it
-/// only ever OWNS synthetic functions), or a synthetic function.
+/// initializer, a package's `$init` (written in no file, owning no
+/// synthetic function), or a synthetic function.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FunctionOwner<'db> {
     Function(baml_compiler2_hir::loc::FunctionLoc<'db>),
     Let(baml_compiler2_hir::loc::LetLoc<'db>),
+    PackageInit(baml_base::SourceRoot),
     Synthetic(Box<MirFunctionId<'db>>),
 }
 
 impl<'db> MirFunctionId<'db> {
     /// The source file the function is written in. A synthetic function is
-    /// written inside its owner.
-    pub fn file(&self, db: &'db dyn crate::Db) -> baml_base::SourceFile {
+    /// written inside its owner; a package's `$init` is written in none.
+    pub fn file(&self, db: &'db dyn crate::Db) -> Option<baml_base::SourceFile> {
         match self {
-            MirFunctionId::Declared(function) => function.file(db),
+            MirFunctionId::Declared(function) => Some(function.file(db)),
+            MirFunctionId::Initializer(binding) => Some(binding.file(db)),
+            MirFunctionId::PackageInit(_) => None,
             MirFunctionId::Synthetic { parent, .. } => parent.file(db),
         }
     }
@@ -1589,6 +1614,12 @@ impl MirFunctionId<'_> {
                 db,
                 baml_compiler2_hir::contributions::Definition::Function(*func),
             ),
+            MirFunctionId::Initializer(_) => self.short_name(db),
+            MirFunctionId::PackageInit(root) => format!(
+                "{}.{}",
+                baml_compiler2_hir_ty::render::Viewpoint::canonical(db).display_package(*root),
+                self.short_name(db)
+            ),
             MirFunctionId::Synthetic { .. } => format!(".{}", self.short_name(db)),
         }
     }
@@ -1596,13 +1627,25 @@ impl MirFunctionId<'_> {
     /// The spelling a nested synthetic function names its owner by: the
     /// declaration's link-name tail (`definition_short_name` — `f`,
     /// `Class.m`, `Interface.m`, `<(target as iface)>.m`), or the owner's
-    /// own synthetic spelling.
+    /// own synthetic spelling. An initializer and a `$init` own no synthetic
+    /// function (a lambda in an initializer names the global through
+    /// [`FunctionOwner::short_name`], `F`); theirs only names the function
+    /// itself: `$init_let.user.ns.X` (the global in full) and `$init`.
     pub fn short_name(&self, db: &dyn crate::Db) -> String {
         match self {
             MirFunctionId::Declared(func) => crate::lower::definition_short_name(
                 db,
                 baml_compiler2_hir::contributions::Definition::Function(*func),
             ),
+            // Also `bex_vm_types::INIT_LET_HELPER_PREFIX`; the engine reads the bytecode identity.
+            MirFunctionId::Initializer(binding) => format!(
+                "$init_let.{}",
+                crate::lower::definition_display_name(
+                    db,
+                    baml_compiler2_hir::contributions::Definition::Let(*binding),
+                )
+            ),
+            MirFunctionId::PackageInit(_) => "$init".to_string(),
             MirFunctionId::Synthetic {
                 parent,
                 kind,
@@ -1637,10 +1680,11 @@ impl MirFunctionId<'_> {
 
 impl<'db> FunctionOwner<'db> {
     /// The source file the owner is written in.
-    pub fn file(&self, db: &'db dyn crate::Db) -> baml_base::SourceFile {
+    pub fn file(&self, db: &'db dyn crate::Db) -> Option<baml_base::SourceFile> {
         match self {
-            FunctionOwner::Function(function) => function.file(db),
-            FunctionOwner::Let(binding) => binding.file(db),
+            FunctionOwner::Function(function) => Some(function.file(db)),
+            FunctionOwner::Let(binding) => Some(binding.file(db)),
+            FunctionOwner::PackageInit(_) => None,
             FunctionOwner::Synthetic(id) => id.file(db),
         }
     }
@@ -1656,19 +1700,18 @@ impl<'db> FunctionOwner<'db> {
             FunctionOwner::Let(binding) => {
                 crate::lower::definition_short_name(db, Definition::Let(*binding))
             }
+            FunctionOwner::PackageInit(_) => "$init".to_string(),
             FunctionOwner::Synthetic(id) => id.short_name(db),
         }
     }
 
-    /// The identity of a function built under this owner. A `let`
-    /// initializer is lowered as a body, so it never builds one.
+    /// The identity of a function built under this owner.
     pub fn into_identity(self) -> MirFunctionId<'db> {
         match self {
             FunctionOwner::Function(func) => MirFunctionId::Declared(func),
             FunctionOwner::Synthetic(id) => *id,
-            FunctionOwner::Let(_) => {
-                unreachable!("a top-level let initializer is lowered as a body, never built")
-            }
+            FunctionOwner::Let(binding) => MirFunctionId::Initializer(binding),
+            FunctionOwner::PackageInit(root) => MirFunctionId::PackageInit(root),
         }
     }
 }

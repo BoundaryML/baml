@@ -599,6 +599,12 @@ impl<'db> Generator<'_, 'db> {
                 let (type_args, args) = args.split_at((*ntypeargs).min(args.len()));
                 let types = self.type_operands("call", type_args)?;
                 self.call_types = types;
+                // An initializer runs on the VM's call path, so a failure is
+                // reported at its own frame.
+                if let Operand::Constant(Constant::GlobalInitializer(_)) = callee {
+                    self.callee_ptr(block, callee, None)?;
+                    return Ok(self.suspend_expr(block, "Step::Call { callee, argc: 0 }", &[]));
+                }
                 let Operand::Constant(Constant::Function(func)) = callee else {
                     return unsupported("call of a constant that is not a function");
                 };

@@ -66,11 +66,11 @@ pub(crate) fn optimize_function<'db>(
 /// optimization does last at every level: each one it resolves is named
 /// (`crate::dispatch`). Whether the body changed.
 pub fn resolve_dispatches<'db>(db: &'db dyn crate::Db, func: &mut MirFunction<'db>) -> bool {
-    let frame = crate::dispatch::Frame::of(
-        db,
-        enclosing_function(&func.identity),
-        func.identity.file(db),
-    );
+    let Some(file) = func.identity.file(db) else {
+        // A `$init` only calls initializers and stores globals.
+        return false;
+    };
+    let frame = crate::dispatch::Frame::of(db, enclosing_function(&func.identity), file);
     match &mut func.kind {
         MirFunctionKind::Bytecode(body) => crate::dispatch::resolve_dispatches(db, &frame, body),
         MirFunctionKind::Builtin(_) => false,
@@ -82,53 +82,48 @@ pub fn resolve_dispatches<'db>(db: &'db dyn crate::Db, func: &mut MirFunction<'d
 /// contract rule. Optimization runs it after every function under debug
 /// assertions; a consumer calls it to check the exact MIR it translates.
 pub fn verify(db: &dyn crate::Db, subject: contract::Subject<'_, '_>) {
-    match subject {
-        contract::Subject::Function(func) => {
-            if let MirFunctionKind::Bytecode(body) = &func.kind {
-                let generics = enclosing_function(&func.identity)
-                    .map_or_else(Vec::new, |function| {
-                        baml_compiler2_hir_ty::lower::function_generic_frame(db, function)
-                    });
-                // The checker's type for a declared method's `self`.
-                let checked_self = match &func.identity {
-                    crate::MirFunctionId::Declared(function) => {
-                        baml_compiler2_hir_ty::lower::function_signature(db, *function)
-                            .params
-                            .iter()
-                            .find(|param| param.name.as_str() == "self")
-                            .map(|param| param.ty.clone())
-                    }
-                    crate::MirFunctionId::Synthetic { .. } => None,
-                };
-                verify_mir(
-                    db,
-                    body,
-                    func.arity,
-                    &generics,
-                    checked_self.as_ref(),
-                    &func.identity.display(db),
-                );
+    let contract::Subject::Function(func) = subject;
+    if let MirFunctionKind::Bytecode(body) = &func.kind {
+        let generics = enclosing_function(&func.identity).map_or_else(Vec::new, |function| {
+            baml_compiler2_hir_ty::lower::function_generic_frame(db, function)
+        });
+        // The checker's type for a declared method's `self`.
+        let checked_self = match &func.identity {
+            crate::MirFunctionId::Declared(function) => {
+                baml_compiler2_hir_ty::lower::function_signature(db, *function)
+                    .params
+                    .iter()
+                    .find(|param| param.name.as_str() == "self")
+                    .map(|param| param.ty.clone())
             }
-        }
-        // An initializer has no owning function to read a frame from.
-        contract::Subject::Initializer { body, .. } => {
-            verify_mir(db, body, 0, &[], None, &"$init_let._");
-        }
+            crate::MirFunctionId::Initializer(_)
+            | crate::MirFunctionId::PackageInit(_)
+            | crate::MirFunctionId::Synthetic { .. } => None,
+        };
+        verify_mir(
+            db,
+            body,
+            func.arity,
+            &generics,
+            checked_self.as_ref(),
+            &func.identity.display(db),
+        );
     }
     contract::assert_rules(db, subject);
 }
 
 /// The declared function `identity` is, or the one it was lowered inside.
-/// `None` for a lambda of a global's initializer.
+/// `None` for a global's initializer, a lambda of one, and a `$init`.
 pub(crate) fn enclosing_function<'db>(
     identity: &crate::MirFunctionId<'db>,
 ) -> Option<baml_compiler2_hir::loc::FunctionLoc<'db>> {
     use crate::{FunctionOwner, MirFunctionId};
     match identity {
         MirFunctionId::Declared(function) => Some(*function),
+        MirFunctionId::Initializer(_) | MirFunctionId::PackageInit(_) => None,
         MirFunctionId::Synthetic { parent, .. } => match &**parent {
             FunctionOwner::Function(function) => Some(*function),
-            FunctionOwner::Let(_) => None,
+            FunctionOwner::Let(_) | FunctionOwner::PackageInit(_) => None,
             FunctionOwner::Synthetic(identity) => enclosing_function(identity),
         },
     }
@@ -147,10 +142,9 @@ pub(crate) fn optimize_function_tree<'db>(
     }
 }
 
-/// Run all cleanup phases directly on a `MirFunctionBody`.
-///
-/// Used for let-binding initializers, which are lowered as bodies without
-/// the enclosing `MirFunction` wrapper (arity = 0).
+/// Run all cleanup phases directly on a global initializer's body, before
+/// [`crate::lower_global_initializer`] makes it a function and verifies it.
+/// No scalar replacement runs on it.
 pub(crate) fn optimize_function_body<'db>(
     db: &'db dyn crate::Db,
     body: &mut MirFunctionBody<'db>,
@@ -164,16 +158,6 @@ pub(crate) fn optimize_function_body<'db>(
     while crate::dispatch::resolve_dispatches(db, &frame, body) || call_known_functions(db, body, 0)
     {
         optimize_body(body, 0, opt, None);
-    }
-
-    if cfg!(debug_assertions) {
-        verify(
-            db,
-            contract::Subject::Initializer {
-                body,
-                binding: None,
-            },
-        );
     }
 }
 
@@ -728,6 +712,7 @@ fn collect_place_bound_locals(body: &MirFunctionBody<'_>) -> HashSet<Local> {
                     scan_operand(receiver, &mut set);
                     scan_operand(value, &mut set);
                 }
+                crate::StatementKind::StoreGlobal { value, .. } => scan_operand(value, &mut set),
                 crate::StatementKind::Intrinsic { args, .. } => {
                     for arg in args {
                         scan_operand(arg, &mut set);
@@ -1019,6 +1004,7 @@ fn count_in_statement(stmt: &crate::Statement, uses: &mut [usize]) {
             count_in_operand(receiver, uses);
             count_in_operand(value, uses);
         }
+        crate::StatementKind::StoreGlobal { value, .. } => count_in_operand(value, uses),
         crate::StatementKind::Drop(p) => count_in_place(p, uses),
         crate::StatementKind::FreshCell { local, .. } => {
             uses[local.0] += 1;
@@ -1450,6 +1436,7 @@ fn apply_subst_to_statement<'db>(
             apply_subst_to_operand(receiver, subst);
             apply_subst_to_operand(value, subst);
         }
+        crate::StatementKind::StoreGlobal { value, .. } => apply_subst_to_operand(value, subst),
         // Deliberately exhaustive over operand-carrying kinds: a statement whose
         // operands are missed here keeps referring to a local that copy
         // propagation has already retired, and the emitter then loads a slot
@@ -1768,6 +1755,7 @@ fn rewrite_locals_in_statement(stmt: &mut crate::Statement, map: &[Option<Local>
             remap_operand(receiver, map);
             remap_operand(value, map);
         }
+        crate::StatementKind::StoreGlobal { value, .. } => remap_operand(value, map),
         crate::StatementKind::Drop(p) => remap_place(p, map),
         crate::StatementKind::FreshCell { local, .. } => remap_local(local, map),
         crate::StatementKind::Nop => {}
@@ -1928,6 +1916,7 @@ pub(crate) fn for_each_place_in_statement(
             operand(receiver, f);
             operand(value, f);
         }
+        crate::StatementKind::StoreGlobal { value, .. } => operand(value, f),
         crate::StatementKind::Drop(place) => f(place),
         crate::StatementKind::Intrinsic { args, .. } => {
             for arg in args {
@@ -2195,6 +2184,7 @@ fn verify_mir(
                     check_operand(receiver, &blk);
                     check_operand(value, &blk);
                 }
+                crate::StatementKind::StoreGlobal { value, .. } => check_operand(value, &blk),
                 crate::StatementKind::Intrinsic { args, .. } => {
                     for arg in args {
                         check_operand(arg, &blk);
@@ -2965,6 +2955,7 @@ fn verify_definite_assignment(
         | crate::StatementKind::Drop(_)
         | crate::StatementKind::Intrinsic { .. }
         | crate::StatementKind::VirtualFieldStore { .. }
+        | crate::StatementKind::StoreGlobal { .. }
         | crate::StatementKind::Nop => {}
     };
 
@@ -3155,6 +3146,7 @@ fn verify_definite_assignment(
                     read_operand(&state, receiver);
                     read_operand(&state, value);
                 }
+                crate::StatementKind::StoreGlobal { value, .. } => read_operand(&state, value),
                 crate::StatementKind::Nop => {}
             }
             transfer(&mut state, &stmt.kind);

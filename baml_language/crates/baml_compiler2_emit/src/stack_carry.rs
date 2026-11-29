@@ -552,6 +552,11 @@ fn simulate_statement_stack<'db>(
         // opcode. Rather than simulate that, opt out of stack carry across it — the
         // statement is materialized correctly by `emit_statement`.
         StatementKind::VirtualFieldStore { .. } => false,
+        // The value is pulled, then `StoreGlobal` pops it.
+        StatementKind::StoreGlobal { value, .. } => {
+            simulate_operand_pull_stack(value, sim, carried_local, classifications, def_use)
+                && sim.pop_n(1)
+        }
         StatementKind::Drop(place) => {
             let mut sink = StackCarryPullSink {
                 sim,

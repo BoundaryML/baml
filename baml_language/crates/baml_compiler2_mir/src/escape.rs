@@ -632,6 +632,11 @@ pub fn coverage<'db>(
                         });
                     }
                 }
+                StatementKind::StoreGlobal { value, .. } => {
+                    crate::memory::walk_operand_places(value, &mut |read| {
+                        place(read, &mut record);
+                    });
+                }
                 StatementKind::FreshCell { .. } | StatementKind::Nop => {}
             }
         }
@@ -766,6 +771,7 @@ fn describe<'db>(
                 value: Rvalue::MakeBoundMethod { .. } | Rvalue::MakeVirtualBoundMethod { .. },
                 ..
             } => "bound method".into(),
+            StatementKind::StoreGlobal { .. } => "stored in a global".into(),
             StatementKind::Assign { .. }
             | StatementKind::Drop(_)
             | StatementKind::VirtualFieldStore { .. }
@@ -1675,6 +1681,7 @@ impl<'a, 'db> Graph<'a, 'db> {
                 | Constant::String(_)
                 | Constant::Function(_)
                 | Constant::GenericFunction { .. }
+                | Constant::GlobalInitializer(_)
                 | Constant::EnumVariant { .. } => None,
                 // A global's value is shared by every task.
                 Constant::GlobalItem(_) => Some(self.shared_because(Reason::Constant)),
@@ -1759,6 +1766,8 @@ impl<'a, 'db> Graph<'a, 'db> {
                 let contents = Some(self.contents_of(receiver));
                 self.flow(contents, value);
             }
+            // A global's value is shared by every task.
+            StatementKind::StoreGlobal { value, .. } => self.leak(value),
         }
     }
 

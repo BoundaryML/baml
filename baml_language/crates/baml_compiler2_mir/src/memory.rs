@@ -348,6 +348,7 @@ pub fn for_each_statement_template_mut(
         StatementKind::Drop(_)
         | StatementKind::FreshCell { .. }
         | StatementKind::Intrinsic { .. }
+        | StatementKind::StoreGlobal { .. }
         | StatementKind::Nop => {}
     }
 }
@@ -385,6 +386,7 @@ pub fn walk_statement_type_slots(kind: &StatementKind<'_>, f: &mut impl FnMut(u3
         StatementKind::Drop(_)
         | StatementKind::FreshCell { .. }
         | StatementKind::Intrinsic { .. }
+        | StatementKind::StoreGlobal { .. }
         | StatementKind::Nop => {}
     }
 }
@@ -726,6 +728,11 @@ pub fn statement_clobbers(
         },
         // Some field of the receiver, resolved at run time — any field.
         StatementKind::VirtualFieldStore { .. } => {
+            out.heap = true;
+            out.order = true;
+        }
+        // A global is state every reader shares.
+        StatementKind::StoreGlobal { .. } => {
             out.heap = true;
             out.order = true;
         }

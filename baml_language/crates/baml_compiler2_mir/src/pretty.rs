@@ -286,6 +286,15 @@ fn write_statement(f: &mut impl Write, db: &dyn crate::Db, stmt: &Statement<'_>)
             write_operand(f, db, value)?;
             write!(f, ";")
         }
+        StatementKind::StoreGlobal { global, value } => {
+            write!(
+                f,
+                "store_global {} = ",
+                crate::lower::global_display_name(db, *global)
+            )?;
+            write_operand(f, db, value)?;
+            write!(f, ";")
+        }
         StatementKind::Drop(place) => {
             write!(f, "drop({place});")
         }
@@ -862,6 +871,14 @@ fn write_constant(f: &mut impl Write, db: &dyn crate::Db, constant: &Constant<'_
                 crate::lower::global_display_name(db, *binding)
             )
         }
+        Constant::GlobalInitializer(binding) => write!(
+            f,
+            "const init {}",
+            crate::lower::definition_display_name(
+                db,
+                baml_compiler2_hir::contributions::Definition::Let(*binding),
+            )
+        ),
         Constant::GenericFunction { func, type_args } => {
             let spelling = Names::of(db);
             let args: Vec<String> = type_args

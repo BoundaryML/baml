@@ -291,6 +291,12 @@ impl<'db> Generator<'_, 'db> {
                 };
                 format!("vm.record_object(fr, ObjectIndex::from_raw({object}))")
             }
+            Operand::Constant(Constant::GlobalInitializer(binding)) => {
+                let Some(object) = self.index.let_helper(self.db, *binding) else {
+                    return unsupported("a global's initializer not found in the program");
+                };
+                format!("vm.record_object(fr, ObjectIndex::from_raw({object}))")
+            }
             Operand::Constant(Constant::GlobalItem(_)) | Operand::Copy(_) | Operand::Move(_) => {
                 let value = self.value_operand(block, callee)?;
                 if let Some(trace) = trace {

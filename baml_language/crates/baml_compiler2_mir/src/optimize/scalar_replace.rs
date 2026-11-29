@@ -47,10 +47,14 @@ pub(super) struct Scope<'a> {
 impl<'a> Scope<'a> {
     /// The scope of `function`'s body: a lambda's is its declaring item's.
     pub(super) fn of(db: &'a dyn crate::Db, function: &MirFunctionId<'_>) -> Self {
-        Self {
-            db,
-            root: function.file(db).source_root(db),
-        }
+        let root = match function {
+            MirFunctionId::PackageInit(root) => *root,
+            _ => function
+                .file(db)
+                .expect("every function but a `$init` is written in a file")
+                .source_root(db),
+        };
+        Self { db, root }
     }
 }
 
@@ -701,6 +705,7 @@ fn visit_statement(statement: &mut StatementKind<'_>, f: &mut impl FnMut(&mut Pl
             visit_operand(receiver, f);
             visit_operand(value, f);
         }
+        StatementKind::StoreGlobal { value, .. } => visit_operand(value, f),
         StatementKind::Nop => {}
     }
 }

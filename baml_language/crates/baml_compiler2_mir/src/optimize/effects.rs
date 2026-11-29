@@ -360,8 +360,10 @@ impl Facts {
             StatementKind::FreshCell { local, .. } => self.forget(*local),
             // Aliasing writes may invalidate both a container and references
             // obtained through it. Do not try to infer disjointness here.
+            // Storing a global forgets every fact, as any heap write does.
             StatementKind::Assign { .. }
             | StatementKind::VirtualFieldStore { .. }
+            | StatementKind::StoreGlobal { .. }
             | StatementKind::Intrinsic { .. } => *self = Self::default(),
             StatementKind::Drop(_) | StatementKind::Nop => {}
         }

@@ -29,7 +29,7 @@ use baml_compiler2_hir::{
         class_data, enum_data, file_classes, file_enums, file_functions, file_interfaces,
         file_lets, file_type_aliases, interface_data, let_data, type_alias_data,
     },
-    loc::{FunctionLoc, LetLoc},
+    loc::FunctionLoc,
     package::visible_packages,
 };
 use baml_compiler2_hir_ty::{layout, lower::qualify_def};
@@ -110,8 +110,6 @@ pub(crate) struct TypePass<'db> {
     pub(crate) exports: ExportTable,
     /// Every slot-owning function, in slot order, with its export path.
     pub(crate) slotted: Vec<(FunctionLoc<'db>, DeclPath)>,
-    /// Every top-level `let`, in slot order.
-    pub(crate) lets: Vec<LetLoc<'db>>,
 }
 
 /// The type passes: number every declaration first — a declaration's operand
@@ -284,7 +282,6 @@ fn type_pass(
             aliases,
             exports,
             slotted,
-            lets,
         },
         refs,
     ))

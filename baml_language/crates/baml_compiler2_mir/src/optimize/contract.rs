@@ -5,8 +5,8 @@
 //! of panicking, so the rules can be added before MIR obeys them and their
 //! counts read as the work left. A rule becomes an assertion by answering
 //! `true` from [`Rule::is_asserted`]: [`super::verify`] then panics on its
-//! first site, wherever the verifier runs. Two rules are exceptions that the
-//! optimizer's verifier runs never reach; [`Rule::is_asserted`] names them.
+//! first site, wherever the verifier runs. One rule is an exception that the
+//! optimizer's verifier runs never reach; [`Rule::is_asserted`] names it.
 //!
 //! Counting mode runs only when asked for; while no rule is asserted the
 //! verifier never looks at these rules.
@@ -64,6 +64,10 @@ pub enum Rule {
     NextUnknown,
     /// A global's initializer returns the global's value type.
     InitializerType,
+    /// Only a package's `$init` stores a global.
+    StoreGlobal,
+    /// A package's `$init` reads no global.
+    InitReadsGlobal,
     /// A direct call passes its callee's whole frame as leading type
     /// arguments.
     TypeArguments,
@@ -71,7 +75,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order a report lists them.
-    pub const ALL: [Rule; 19] = [
+    pub const ALL: [Rule; 21] = [
         Rule::DispatchOperand,
         Rule::OmittedOutsideCallArgument,
         Rule::OmittedCompare,
@@ -90,6 +94,8 @@ impl Rule {
         Rule::IntrinsicSignature,
         Rule::NextUnknown,
         Rule::InitializerType,
+        Rule::StoreGlobal,
+        Rule::InitReadsGlobal,
         Rule::TypeArguments,
     ];
 
@@ -99,12 +105,10 @@ impl Rule {
     /// `rust-function-default` looks only at builtin function declarations,
     /// which the optimizer never sees: lowering verifies each one where it
     /// makes it, under debug assertions, and the checker rejects such a
-    /// default before that. `initializer-type` cannot be asserted this way:
-    /// it is skipped unless the global is attached to the initializer, and
-    /// the optimizer's debug-mode call never attaches it; asserting it also
-    /// needs a verifier call that passes the global.
+    /// default before that.
     pub const fn is_asserted(self) -> bool {
         match self {
+            Rule::InitializerType | Rule::StoreGlobal | Rule::InitReadsGlobal => true,
             Rule::DispatchOperand
             | Rule::TypeArguments
             | Rule::NextUnknown
@@ -122,8 +126,7 @@ impl Rule {
             | Rule::UnknownTemporary
             | Rule::ShortCircuit
             | Rule::OperandKind
-            | Rule::NullCompare
-            | Rule::InitializerType => false,
+            | Rule::NullCompare => false,
         }
     }
 
@@ -148,6 +151,8 @@ impl Rule {
             Rule::IntrinsicSignature => "intrinsic-signature",
             Rule::NextUnknown => "next-unknown",
             Rule::InitializerType => "initializer-type",
+            Rule::StoreGlobal => "store-global",
+            Rule::InitReadsGlobal => "init-reads-global",
             Rule::TypeArguments => "type-arguments",
         }
     }
@@ -170,8 +175,9 @@ impl Rule {
             }
             Rule::CallLayout => {
                 "a call whose value arguments are not one per slot of its layout, a direct call \
-                 to something that is not a plain function constant, or an interface call whose \
-                 layout is not its interface method's"
+                 to something that is not a plain function constant (or, in a package's `$init`, \
+                 a global's initializer with no arguments, type arguments or trace), or an \
+                 interface call whose layout is not its interface method's"
             }
             Rule::NeverCall => {
                 "a call to a function returning `never` that writes a local of another type or \
@@ -199,6 +205,8 @@ impl Rule {
             Rule::InitializerType => {
                 "a global initializer whose return place is not the global's value type"
             }
+            Rule::StoreGlobal => "a `store_global` outside a package's `$init`",
+            Rule::InitReadsGlobal => "a read of a global in a package's `$init`",
             Rule::TypeArguments => {
                 "a direct call (not to an I/O function) whose leading type arguments are not its \
                  callee's frame"
@@ -252,41 +260,26 @@ pub struct Report {
     pub unjudged: Vec<Violation>,
 }
 
-/// What the verifier checks: a function, or a global's initializer body.
+/// What the verifier checks: a function (a global's initializer and a
+/// package's `$init` are functions too).
 #[derive(Debug, Clone, Copy)]
 pub enum Subject<'a, 'db> {
     Function(&'a MirFunction<'db>),
-    /// A global's initializer, and the global when it is known.
-    Initializer {
-        body: &'a MirFunctionBody<'db>,
-        binding: Option<LetLoc<'db>>,
-    },
 }
 
 impl<'a, 'db> Subject<'a, 'db> {
     /// The body, with its parameter count, when there is one.
-    pub(super) fn body(&self) -> Option<(&'a MirFunctionBody<'db>, usize)> {
-        match *self {
-            Subject::Function(function) => match &function.kind {
-                MirFunctionKind::Bytecode(body) => Some((body, function.arity)),
-                MirFunctionKind::Builtin(_) => None,
-            },
-            Subject::Initializer { body, .. } => Some((body, 0)),
+    pub(super) fn body(self) -> Option<(&'a MirFunctionBody<'db>, usize)> {
+        let Subject::Function(function) = self;
+        match &function.kind {
+            MirFunctionKind::Bytecode(body) => Some((body, function.arity)),
+            MirFunctionKind::Builtin(_) => None,
         }
     }
 
-    fn display_name(&self, db: &dyn crate::Db) -> String {
-        match self {
-            Subject::Function(function) => function.identity.display_name(db),
-            Subject::Initializer {
-                binding: Some(binding),
-                ..
-            } => crate::definition_display_name(
-                db,
-                baml_compiler2_hir::contributions::Definition::Let(*binding),
-            ),
-            Subject::Initializer { binding: None, .. } => "$init_let._".to_string(),
-        }
+    fn display_name(self, db: &dyn crate::Db) -> String {
+        let Subject::Function(function) = self;
+        function.identity.display_name(db)
     }
 }
 
@@ -393,6 +386,8 @@ struct Checker<'a> {
     /// The type parameters the subject's frame has a slot for.
     params: Vec<baml_type::ParamTy>,
     select: &'a dyn Fn(Rule) -> bool,
+    /// Whether the body is a package's `$init`.
+    in_init: bool,
     violations: Vec<Violation>,
     unjudged: Vec<Violation>,
 }
@@ -404,6 +399,7 @@ impl<'a> Checker<'a> {
             viewpoint: Viewpoint::canonical(db),
             params: Vec::new(),
             select,
+            in_init: false,
             violations: Vec::new(),
             unjudged: Vec::new(),
         }
@@ -432,20 +428,16 @@ impl<'a> Checker<'a> {
     }
 
     fn subject(&mut self, subject: Subject<'_, '_>) {
-        match subject {
-            Subject::Function(function) => {
-                self.params = crate::dispatch::frame_params(
-                    self.db,
-                    super::enclosing_function(&function.identity),
-                );
-                self.function_declaration(function);
-                self.omittable_parameters(function);
-            }
-            Subject::Initializer {
-                body,
-                binding: Some(binding),
-            } => self.initializer_type(body, binding),
-            Subject::Initializer { binding: None, .. } => {}
+        let Subject::Function(function) = subject;
+        self.params =
+            crate::dispatch::frame_params(self.db, super::enclosing_function(&function.identity));
+        self.function_declaration(function);
+        self.omittable_parameters(function);
+        self.in_init = matches!(function.identity, MirFunctionId::PackageInit(_));
+        if let (MirFunctionId::Initializer(binding), Some((body, _))) =
+            (&function.identity, subject.body())
+        {
+            self.initializer_type(body, *binding);
         }
         if let Some((body, arity)) = subject.body() {
             self.body(body, arity);
@@ -518,8 +510,7 @@ impl<'a> Checker<'a> {
         let Some(returned) = body.locals.first().map(|local| &local.ty) else {
             return;
         };
-        let value_type = baml_compiler2_hir_ty::globals::global_value_type(self.db, binding)
-            .and_then(|ty| RuntimeTy::try_from(&ty).ok());
+        let value_type = crate::global_runtime_type(self.db, binding);
         match value_type {
             Some(value_type)
                 if without_parameter_names(value_type.as_ty())
@@ -539,7 +530,7 @@ impl<'a> Checker<'a> {
             None => self.cannot_judge(
                 Rule::InitializerType,
                 Site::Local(Local(0)),
-                "the global's value type is not a run-time type".to_string(),
+                "the checker recorded no type for the global".to_string(),
             ),
         }
     }
@@ -628,6 +619,15 @@ impl<'a> Checker<'a> {
                 }
                 if self.wants(Rule::IntrinsicSignature) {
                     self.intrinsic_signature(body, site, *op, args);
+                }
+            }
+            StatementKind::StoreGlobal { global, .. } => {
+                if !self.in_init && self.wants(Rule::StoreGlobal) {
+                    self.report(
+                        Rule::StoreGlobal,
+                        site,
+                        format!("stores {}", crate::global_display_name(self.db, *global)),
+                    );
                 }
             }
             StatementKind::VirtualFieldStore { .. }
@@ -999,6 +999,27 @@ impl<'a> Checker<'a> {
                         baml_compiler2_hir::loc::DeclRef::External(_) => 0,
                     },
                 ),
+                // Only a package's `$init` calls an initializer, which takes
+                // nothing: no value, type argument or trace operand.
+                Operand::Constant(Constant::GlobalInitializer(_)) => {
+                    if self.wants(Rule::CallLayout) && (!self.in_init || !args.is_empty()) {
+                        self.report(
+                            Rule::CallLayout,
+                            site,
+                            format!(
+                                "a call of an initializer {}with {} operands ({ntypeargs} type \
+                                 arguments, trace {has_trace})",
+                                if self.in_init {
+                                    ""
+                                } else {
+                                    "outside a `$init` "
+                                },
+                                args.len()
+                            ),
+                        );
+                    }
+                    return;
+                }
                 other => {
                     if self.wants(Rule::CallLayout) {
                         self.report(
@@ -1114,6 +1135,15 @@ impl<'a> Checker<'a> {
                         Rule::NeverRead,
                         site,
                         format!("{place} reads {local}, declared `never`"),
+                    );
+                }
+            }
+            Operand::Constant(Constant::GlobalItem(global)) => {
+                if self.in_init && self.wants(Rule::InitReadsGlobal) {
+                    self.report(
+                        Rule::InitReadsGlobal,
+                        site,
+                        format!("reads {}", crate::global_display_name(self.db, *global)),
                     );
                 }
             }
@@ -1248,6 +1278,17 @@ impl<'a> Checker<'a> {
             Operand::Constant(Constant::Function(function)) => (*function, 0),
             Operand::Constant(Constant::GenericFunction { func, type_args }) => {
                 (*func, type_args.len())
+            }
+            // An initializer has no frame.
+            Operand::Constant(Constant::GlobalInitializer(_)) => {
+                if leading != 0 {
+                    self.report(
+                        Rule::TypeArguments,
+                        site,
+                        format!("an initializer has no frame, the call passes {leading} leading"),
+                    );
+                }
+                return;
             }
             _ => return,
         };
@@ -1395,6 +1436,7 @@ fn operand_text(operand: &Operand<'_>) -> String {
             Constant::OmittedArg => "<omitted>".to_string(),
             Constant::Function(_) | Constant::GenericFunction { .. } => "a function".to_string(),
             Constant::GlobalItem(_) => "a global".to_string(),
+            Constant::GlobalInitializer(_) => "an initializer".to_string(),
             Constant::EnumVariant { .. } => "an enum variant".to_string(),
         },
     }
@@ -1462,6 +1504,7 @@ fn for_each_statement_operand<'o, 'db>(
             f(receiver);
             f(value);
         }
+        StatementKind::StoreGlobal { value, .. } => f(value),
         StatementKind::Drop(_) | StatementKind::FreshCell { .. } | StatementKind::Nop => {}
     }
 }
@@ -1503,15 +1546,23 @@ fn for_each_terminator_operand<'o, 'db>(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use baml_base::{FileId, SourceFile, SourceRoot, SourceRootKind, SourceRootTable};
+    use baml_compiler2_hir::{item_data::file_lets, loc::DeclRef};
+    use salsa::Setter;
+
     use super::*;
     use crate::{BasicBlock, LocalDecl, Statement};
 
-    /// A database for bodies that name no package: the rules these tests
-    /// judge read none. Shared with `intrinsic_tests`.
+    /// A database for the bodies these tests build. Only `db_with` gives it
+    /// a root table; the default one serves bodies that name no package.
+    /// Shared with `intrinsic_tests`.
     #[salsa::db]
     #[derive(Clone, Default)]
     pub(super) struct TestDb {
         storage: salsa::Storage<Self>,
+        roots: Option<SourceRootTable>,
     }
 
     #[salsa::db]
@@ -1519,8 +1570,8 @@ mod tests {
 
     #[salsa::db]
     impl baml_compiler2_hir::Db for TestDb {
-        fn source_roots(&self) -> baml_base::SourceRootTable {
-            unreachable!("these bodies name no package")
+        fn source_roots(&self) -> SourceRootTable {
+            self.roots.expect("a root table, which only `db_with` sets")
         }
     }
 
@@ -1589,14 +1640,35 @@ mod tests {
         ]
     }
 
+    /// `body` as a function the verifier checks: a package's `$init`, which
+    /// the rules these tests judge treat as any other body.
+    pub(super) fn as_init<'db>(db: &TestDb, body: &MirFunctionBody<'db>) -> MirFunction<'db> {
+        let root = SourceRoot::new(
+            db,
+            PathBuf::from("."),
+            SourceRootKind::Workspace,
+            None,
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        MirFunction {
+            arity: 0,
+            span: None,
+            identity: MirFunctionId::PackageInit(root),
+            kind: MirFunctionKind::Bytecode(body.clone()),
+            lambdas: Vec::new(),
+            layout: baml_type::CallLayout::default(),
+            signature: None,
+        }
+    }
+
     /// The sites of `rule` in `body`, and whether the verifier rejects it
     /// for breaking `rule`.
     fn judge(body: &MirFunctionBody<'_>, rule: Rule) -> (usize, bool) {
         let db = TestDb::default();
-        let subject = Subject::Initializer {
-            body,
-            binding: None,
-        };
+        let function = as_init(&db, body);
+        let subject = Subject::Function(&function);
         let sites = count_violations(&db, subject)
             .violations
             .iter()
@@ -1635,10 +1707,8 @@ mod tests {
         };
         assert_eq!(judge(&right, Rule::NeverCall), (0, false));
         let db = TestDb::default();
-        let subject = Subject::Initializer {
-            body: &right,
-            binding: None,
-        };
+        let function = as_init(&db, &right);
+        let subject = Subject::Function(&function);
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::verify(&db, subject)))
                 .is_ok()
@@ -1803,6 +1873,170 @@ mod tests {
         ]);
         assert_eq!(judge(&body, Rule::MaybeOmitted), (3, true));
     }
+
+    /// A database holding one workspace file with `source`, and that file.
+    fn db_with(source: &str) -> (TestDb, SourceFile) {
+        let mut db = TestDb {
+            storage: salsa::Storage::default(),
+            roots: None,
+        };
+        let workspace = SourceRoot::new(
+            &db,
+            PathBuf::from("."),
+            SourceRootKind::Workspace,
+            None,
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        db.roots = Some(SourceRootTable::new(&db, vec![workspace]));
+        let file = SourceFile::new(
+            &db,
+            source.to_string(),
+            PathBuf::from("test.baml"),
+            FileId::new(0),
+            workspace,
+        );
+        workspace.set_files(&mut db).to(vec![file]);
+        (db, file)
+    }
+
+    fn function<'db>(
+        identity: MirFunctionId<'db>,
+        locals: Vec<LocalDecl>,
+        statements: Vec<StatementKind<'db>>,
+    ) -> MirFunction<'db> {
+        let mut block = BasicBlock::new(BlockId(0));
+        block.statements = statements
+            .into_iter()
+            .map(|kind| Statement { kind, span: None })
+            .collect();
+        block.terminator = Some(Terminator::Return);
+        MirFunction {
+            arity: 0,
+            span: None,
+            identity,
+            kind: MirFunctionKind::Bytecode(MirFunctionBody {
+                blocks: vec![block],
+                entry: BlockId(0),
+                locals,
+            }),
+            lambdas: Vec::new(),
+            layout: baml_type::CallLayout::default(),
+            signature: None,
+        }
+    }
+
+    fn assign(local: usize, operand: Operand<'_>) -> StatementKind<'_> {
+        StatementKind::Assign {
+            destination: Place::Local(Local(local)),
+            value: Rvalue::Use(operand),
+        }
+    }
+
+    /// The panic message the verifier stops with on `function`.
+    fn rejection(db: &TestDb, function: &MirFunction<'_>) -> String {
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::verify(db, crate::Subject::Function(function));
+        }))
+        .expect_err("the verifier rejects the body");
+        panic.downcast_ref::<String>().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn an_initializer_returning_another_type_than_its_global_is_rejected() {
+        let (db, file) = db_with("const G = 1;\n");
+        let binding = file_lets(&db, file)[0];
+        // `_0` is declared `string`; the global's value type is `int`.
+        let initializer = function(
+            MirFunctionId::Initializer(binding),
+            vec![local(RuntimeTy::String)],
+            vec![assign(0, Operand::Constant(Constant::String("x".into())))],
+        );
+        let message = rejection(&db, &initializer);
+        assert!(
+            message
+                .contains("a global initializer whose return place is not the global's value type"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn an_initializer_called_outside_init_is_rejected() {
+        let (db, file) = db_with("const G = 1;\n");
+        let binding = file_lets(&db, file)[0];
+        let mut caller = function(
+            MirFunctionId::Initializer(binding),
+            vec![local(RuntimeTy::Int)],
+            Vec::new(),
+        );
+        let MirFunctionKind::Bytecode(body) = &mut caller.kind else {
+            unreachable!("built with a body")
+        };
+        body.blocks[0].terminator = Some(Terminator::Call {
+            has_trace: false,
+            callee: Operand::Constant(Constant::GlobalInitializer(binding)),
+            args: Vec::new(),
+            ntypeargs: 0,
+            destination: Place::Local(Local(0)),
+            target: BlockId(1),
+            unwind: None,
+        });
+        body.blocks.push(block(1, Vec::new(), Terminator::Return));
+        let message = rejection(&db, &caller);
+        assert!(
+            message.contains("a call of an initializer outside a `$init`"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_global_store_outside_init_is_rejected() {
+        let (db, file) = db_with("const G = 1;\n");
+        let binding = file_lets(&db, file)[0];
+        let initializer = function(
+            MirFunctionId::Initializer(binding),
+            vec![local(RuntimeTy::Int)],
+            vec![
+                assign(0, Operand::Constant(Constant::Int(1))),
+                StatementKind::StoreGlobal {
+                    global: DeclRef::Source(binding),
+                    value: Operand::Copy(Place::Local(Local(0))),
+                },
+            ],
+        );
+        let message = rejection(&db, &initializer);
+        assert!(
+            message.contains("a `store_global` outside a package's `$init`"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_global_read_in_init_is_rejected() {
+        let (db, file) = db_with("const G = 1;\n");
+        let binding = file_lets(&db, file)[0];
+        let init = function(
+            MirFunctionId::PackageInit(file.source_root(&db)),
+            vec![local(RuntimeTy::Null), local(RuntimeTy::Int)],
+            vec![
+                assign(
+                    1,
+                    Operand::Constant(Constant::GlobalItem(DeclRef::Source(binding))),
+                ),
+                StatementKind::StoreGlobal {
+                    global: DeclRef::Source(binding),
+                    value: Operand::Move(Place::Local(Local(1))),
+                },
+                assign(0, Operand::Constant(Constant::Null)),
+            ],
+        );
+        let message = rejection(&db, &init);
+        assert!(
+            message.contains("a read of a global in a package's `$init`"),
+            "{message}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1849,10 +2083,8 @@ mod intrinsic_tests {
 
     /// The sites `rule` finds in `body`, and whether the verifier rejects it.
     fn judge(db: &TestDb, body: &MirFunctionBody<'_>, rule: Rule) -> (usize, bool) {
-        let subject = Subject::Initializer {
-            body,
-            binding: None,
-        };
+        let function = super::tests::as_init(db, body);
+        let subject = Subject::Function(&function);
         let sites = count_violations(db, subject)
             .violations
             .iter()

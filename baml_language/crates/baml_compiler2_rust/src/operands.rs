@@ -15,6 +15,7 @@ pub(crate) fn walk_statement_operands<'a, 'db>(
             f(receiver);
             f(value);
         }
+        StatementKind::StoreGlobal { value, .. } => f(value),
         StatementKind::Drop(_) | StatementKind::FreshCell { .. } | StatementKind::Nop => {}
     }
 }

@@ -703,7 +703,7 @@ fn unsupported_programs_remain_bytecode() {
     #[rustfmt::skip]
     let cases = [
         ("answer", "function answer() -> int { 42 }", "without MIR positions"),
-        ("<init>", "const VALUE = 42; function main() -> int { VALUE }", "initializer bytecode"),
+        ("<init>", "const VALUE = 42; function main() -> int { VALUE }", "without MIR positions"),
         ("large", large.as_str(), "MIR blocks"),
     ];
     for (name, source, reason) in cases {
@@ -723,10 +723,8 @@ fn unsupported_programs_remain_bytecode() {
                 program = borsh::from_slice(&borsh::to_vec(&program).unwrap()).unwrap();
             }
             "<init>" => {
-                let Object::Function(function) = &mut program.objects[object] else {
-                    panic!("initializer")
-                };
-                function.bytecode.instructions[1] = Instruction::Pop(1);
+                assert_admitted(&render(&db, &program, OptLevel::Two, None), &["$init"]);
+                program = borsh::from_slice(&borsh::to_vec(&program).unwrap()).unwrap();
             }
             _ => {}
         }

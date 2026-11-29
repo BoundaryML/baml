@@ -445,7 +445,10 @@ pub(crate) fn operand_ty(
                 };
                 Some(RuntimeLowering::of(db, package).convert(&ty))
             }
-            Constant::OmittedArg | Constant::Function(_) | Constant::GenericFunction { .. } => None,
+            Constant::OmittedArg
+            | Constant::Function(_)
+            | Constant::GenericFunction { .. }
+            | Constant::GlobalInitializer(_) => None,
         },
     }
 }

@@ -264,6 +264,17 @@ impl<'db> Generator<'_, 'db> {
                 )?;
                 format!("{code};")
             }
+            StatementKind::StoreGlobal { global, value } => {
+                let Some(slot) = self.index.let_slot(self.db, *global) else {
+                    return unsupported("top-level let not found in the program");
+                };
+                let value = self.value_operand(id, value)?;
+                let code = self.fallible(
+                    id,
+                    &format!("vm.store_global(fr.function(), {slot}, {value})"),
+                )?;
+                format!("{code};")
+            }
         };
         self.emit_statement(&code);
         Ok(())

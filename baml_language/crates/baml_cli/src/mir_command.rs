@@ -22,8 +22,7 @@ use baml_db::{
         BinOp, CellId, Constant, IntrinsicOp, MirFunction, MirFunctionBody, MirFunctionKind,
         Operand, OptLevel, Place, Rule, RuntimeTy, Rvalue, ShortCircuitKind, StatementKind,
         Subject, Terminator, Violation, count_violations, definition_display_name, lower_function,
-        lower_let_body,
-        pretty::{display_body, display_function},
+        lower_global_initializer, lower_package_init, pretty::display_function,
     },
 };
 use baml_type::Literal;
@@ -209,6 +208,7 @@ impl MirArgs {
                     }
                 }
             }
+            printer.package_init(root, &|name| self.selects(name));
         }
         if !self.functions.is_empty() && printer.matched == 0 {
             crate::usage_bail!(
@@ -358,53 +358,62 @@ impl Printer<'_> {
         let db = self.db;
         let opt = self.opt;
         let lowered =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                match lower_let_body(db, binding, opt) {
-                    Ok(Some((body, lambdas))) => {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || match lower_global_initializer(db, binding, opt) {
+                    Ok(mir) => {
                         if let Some(verification) = &mut self.verification {
-                            verification.check(
-                                db,
-                                Subject::Initializer {
-                                    body: &body,
-                                    binding: Some(binding),
-                                },
-                            );
-                            for lambda in &lambdas {
-                                verification.function_tree(db, lambda);
-                            }
-                            return Ok(());
-                        }
-                        match &mut self.stats {
-                            Some(stats) => {
-                                stats.initializers += 1;
-                                stats.body(&body, 0);
-                                for lambda in &lambdas {
-                                    stats.function_tree(lambda, true);
-                                }
-                            }
-                            None => {
-                                let _ = writeln!(self.text, "global {name} {{");
-                                self.text.push_str(&display_body(db, &body, 0));
-                                self.text.push_str("}\n");
-                                for (index, lambda) in lambdas.iter().enumerate() {
-                                    let _ = writeln!(self.text, "\n// lambda[{index}]");
-                                    self.text.push_str(&display_function(db, lambda));
-                                }
-                                self.text.push('\n');
-                            }
-                        }
-                        Ok(())
-                    }
-                    Ok(None) => {
-                        if self.stats.is_none() && self.verification.is_none() {
-                            let _ = writeln!(self.text, "global {name} (no initializer)\n");
+                            verification.function_tree(db, mir);
+                        } else if let Some(stats) = &mut self.stats {
+                            stats.initializers += 1;
+                            stats.function_tree(mir, false);
+                        } else {
+                            self.text.push_str(&display_function(db, mir));
+                            self.text.push('\n');
                         }
                         Ok(())
                     }
                     Err(error) => Err(error.to_string()),
-                }
-            }));
+                },
+            ));
         self.report(name, lowered);
+    }
+
+    /// The package's `$init`, when it has globals and `selects` lets its
+    /// name through.
+    fn package_init(&mut self, root: SourceRoot, selects: &dyn Fn(&str) -> bool) {
+        let db = self.db;
+        let lowered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            lower_package_init(db, root)
+        }));
+        let init = match lowered {
+            Ok(Ok(None)) => return,
+            Ok(Ok(Some(init))) => init,
+            failed => {
+                let name = format!("{}.$init", Viewpoint::canonical(db).display_package(root));
+                if selects(&name) {
+                    self.matched += 1;
+                    let failed = failed
+                        .map(|lowered| lowered.as_ref().map(|_| ()).map_err(ToString::to_string));
+                    self.report(&name, failed);
+                }
+                return;
+            }
+        };
+        let name = init.identity.display_name(db);
+        if !selects(&name) {
+            return;
+        }
+        self.matched += 1;
+        if let Some(verification) = &mut self.verification {
+            verification.function_tree(db, init);
+        } else if let Some(stats) = &mut self.stats {
+            stats.package_inits += 1;
+            stats.function_tree(init, false);
+        } else {
+            self.text.push_str(&display_function(db, init));
+            self.text.push('\n');
+        }
+        self.report(&name, Ok(Ok(())));
     }
 
     /// Records a body lowering refused or panicked on. Lowering runs only
@@ -478,10 +487,8 @@ impl Verification {
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             baml_db::baml_compiler2_mir::verify(db, subject);
         })) {
-            let name = match subject {
-                Subject::Function(function) => function.identity.display_name(db),
-                Subject::Initializer { .. } => "a global initializer".to_string(),
-            };
+            let Subject::Function(function) = subject;
+            let name = function.identity.display_name(db);
             self.structural.push((
                 name,
                 panic_message(&*panic).unwrap_or_else(|| "panicked".to_string()),
@@ -558,6 +565,7 @@ struct Stats {
     functions: usize,
     lambdas: usize,
     initializers: usize,
+    package_inits: usize,
     lowering_failures: usize,
     virtual_calls: BTreeMap<&'static str, usize>,
     make_virtual_function: usize,
@@ -617,6 +625,7 @@ impl Stats {
                     StatementKind::VirtualFieldStore {
                         receiver, value, ..
                     } => self.operands([receiver, value]),
+                    StatementKind::StoreGlobal { value, .. } => self.operands([value]),
                     StatementKind::Drop(_)
                     | StatementKind::FreshCell { .. }
                     | StatementKind::Nop => {}
@@ -766,6 +775,7 @@ impl Stats {
         row("functions", self.functions);
         row("lambdas", self.lambdas);
         row("global initializers", self.initializers);
+        row("package $init functions", self.package_inits);
         row("lowering failures", self.lowering_failures);
         row("virtual_call", self.virtual_calls.values().sum());
         for kind in DISPATCH_KINDS {
@@ -915,7 +925,9 @@ fn operand_kind(body: &MirFunctionBody<'_>, operand: &Operand<'_>) -> &'static s
             Constant::Null => "null",
             Constant::OmittedArg => "<omitted>",
             Constant::EnumVariant { .. } => "enum variant",
-            Constant::Function(_) | Constant::GenericFunction { .. } => "function",
+            Constant::Function(_)
+            | Constant::GenericFunction { .. }
+            | Constant::GlobalInitializer(_) => "function",
             Constant::GlobalItem(_) => "global",
         };
     }
@@ -1061,6 +1073,7 @@ mod tests {
         functions                                         1
         lambdas                                           0
         global initializers                               0
+        package $init functions                           0
         lowering failures                                 0
         virtual_call                                      0
           dispatch operand declared class                 0

@@ -1118,7 +1118,9 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             (_, Some(span)) => self.span_to_line(span, true),
             (_, None) => 0,
         };
-        let file = scope.callee.file(self.db);
+        let Some(file) = scope.callee.file(self.db) else {
+            unreachable!("only a function written in a file is inlined")
+        };
         let file_id = file.file_id(self.db);
         if self.own_file != Some(file_id) {
             self.inlined_line_starts
@@ -1767,6 +1769,13 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 );
                 let inst = self.emit(Instruction::VirtualStoreField(*field_index as usize));
                 self.set_operand(inst, OperandMeta::Field(field.to_string()));
+            }
+            StatementKind::StoreGlobal { global, value } => {
+                self.emit_operand_pull(value);
+                let name = baml_compiler2_mir::global_display_name(self.db, *global);
+                let slot = self.refs.let_global(*global);
+                let inst = self.emit(Instruction::StoreGlobal(slot));
+                self.set_operand(inst, OperandMeta::Global(name));
             }
             StatementKind::Drop(place) => {
                 unwrap_infallible(pull_semantics::walk_drop_statement(self, place));
@@ -2456,6 +2465,9 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 let inst = self.emit(Instruction::LoadGlobal(GlobalIndex::from_raw(global_idx)));
                 self.set_operand(inst, OperandMeta::Global(name_str));
             }
+            Constant::GlobalInitializer(_) => {
+                unreachable!("an initializer is only ever a callee, never a value")
+            }
             Constant::GenericFunction { func, type_args } => {
                 // `foo<int>` as a value: the same pooled wrapper, carrying its
                 // concrete type arguments so calling it seeds `frame.type_args`.
@@ -2814,6 +2826,29 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 let ntypeargs = u16::try_from(*ntypeargs)
                     .unwrap_or_else(|_| unreachable!("a call's type-argument count fits in u16"));
                 let call_span = self.current_debug_span;
+                if let Operand::Constant(Constant::GlobalInitializer(binding)) = callee {
+                    // `$init` calling a global's initializer: a direct call
+                    // of the slot the tail placed it at.
+                    let Some(&slot) = self.refs.initializers.get(binding) else {
+                        unreachable!("an initializer `$init` calls was not placed")
+                    };
+                    let inst = self.emit(Instruction::Call {
+                        callee: slot,
+                        ntypeargs,
+                    });
+                    self.terminator_pc = Some(inst);
+                    let global = baml_compiler2_mir::definition_display_name(
+                        self.db,
+                        baml_compiler2_hir::contributions::Definition::Let(*binding),
+                    );
+                    self.set_operand(
+                        inst,
+                        OperandMeta::Callable(bex_vm_types::init_let_helper_name(&global)),
+                    );
+                    self.emit_store_place(destination);
+                    self.emit_jump_unless_fallthrough(*target);
+                    return;
+                }
                 let callee_item = match callee {
                     Operand::Constant(Constant::Function(func)) => Some(*func),
                     _ => None,

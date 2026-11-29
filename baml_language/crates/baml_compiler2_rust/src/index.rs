@@ -284,6 +284,13 @@ impl<'p> ProgramIndex<'p> {
         self.packages.get(&root).copied()
     }
 
+    /// Every placed package: its source root and its ordinal.
+    pub(crate) fn packages(&self) -> impl Iterator<Item = (SourceRoot, u32)> + '_ {
+        self.packages
+            .iter()
+            .map(|(&root, &ordinal)| (root, ordinal))
+    }
+
     fn head_tag(&self, object: usize) -> Option<TypeTag> {
         match &self.program.objects[ObjectIndex::from_raw(object)] {
             Object::Class(class) => Some(class.type_tag),
@@ -404,9 +411,12 @@ impl<'p> ProgramIndex<'p> {
 fn identity_root(db: &dyn baml_compiler2_mir::Db, identity: &MirFunctionId<'_>) -> SourceRoot {
     match identity {
         MirFunctionId::Declared(function) => file_package(db, function.file(db)).root,
+        MirFunctionId::Initializer(binding) => file_package(db, binding.file(db)).root,
+        MirFunctionId::PackageInit(root) => *root,
         MirFunctionId::Synthetic { parent, .. } => match parent.as_ref() {
             FunctionOwner::Function(function) => file_package(db, function.file(db)).root,
             FunctionOwner::Let(binding) => file_package(db, binding.file(db)).root,
+            FunctionOwner::PackageInit(root) => *root,
             FunctionOwner::Synthetic(owner) => identity_root(db, owner),
         },
     }

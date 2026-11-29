@@ -16,22 +16,20 @@ use baml_compiler2_hir::{
     contributions::Definition,
     item_data::{
         ClassData, FieldData, class_data, enum_data, function_data, interface_data,
-        is_required_interface_method, let_data, type_alias_data,
+        is_required_interface_method, type_alias_data,
     },
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, LetLoc, TypeAliasLoc},
     package::located_head,
 };
 use baml_compiler2_hir_ty::{layout, lower::qualify_def};
 use baml_compiler2_mir::{
-    ImplRule, RuntimeInterfaceBound, RuntimeLowering, definition_display_name, lower_let_body,
-    tir2_to_template,
+    ImplRule, MirFunctionKind, RuntimeInterfaceBound, RuntimeLowering, definition_display_name,
+    lower_global_initializer, lower_package_init, tir2_to_template,
 };
 use baml_type::{DeclName, typetag::TypeTag};
 use bex_vm_types::{
-    Bytecode, Class, ClassField, ConstValue, Enum, EnumVariant, Function, FunctionKind,
-    FunctionOrigin, GlobalIndex, Instruction, InterfaceBound, ObjectPool, SpelledBound, TyTemplate,
-    bytecode::{InstructionMeta, OperandMeta},
-    types::TypeAliasDef,
+    Class, ClassField, Enum, EnumVariant, Function, InterfaceBound, ObjectPool, SpelledBound,
+    TyTemplate, types::TypeAliasDef,
 };
 
 use crate::{
@@ -585,54 +583,15 @@ pub(crate) fn anchor_impl_rule<'db>(
     }
 }
 
-// ── Synthesized functions ────────────────────────────────────────────────────
-
-/// A synthesized zero-arity function: no source, no signature, `Internal`
-/// origin, `null` return.
-fn synthesized_function(
-    identity: bex_vm_types::types::FunctionIdentity,
-    bytecode: Bytecode,
-) -> Function {
-    Function {
-        identity,
-        source_file: String::new(),
-        docstring: None,
-        arity: 0,
-        real_local_count: 0,
-        bytecode,
-        kind: FunctionKind::Bytecode,
-        telemetry_function_id: None,
-        telemetry_registration: bex_vm_types::FunctionRegistration::default(),
-        telemetry_policy_id: bex_vm_types::TelemetryPolicyId::none(),
-        compiled_body: None,
-        local_names: Vec::new(),
-        debug_locals: Vec::new(),
-        span: baml_base::Span::fake(),
-        return_type: TyTemplate::Null,
-        param_names: Vec::new(),
-        param_types: Vec::new(),
-        param_has_default: Vec::new(),
-        display_type_params: Vec::new(),
-        type_param_names: Vec::new(),
-        generic_param_bounds: Vec::new(),
-        display_param_types: Vec::new(),
-        display_return_type: "null".to_string(),
-        throws_type: TyTemplate::Never,
-        origin: FunctionOrigin::Internal,
-        native_key: None,
-        body_meta: None,
-        trace_passthrough: false,
-        owner: bex_vm_types::HeapPtr::null(),
-    }
-}
+// ── Initializers and `$init` ─────────────────────────────────────────────────
 
 /// The zero-arg helper `$init_let.<global>` that evaluates one top-level
-/// `let`'s initializer — the body `$init` calls before storing the result
-/// into the binding's slot. Its identity is the binding it initializes, so a
-/// trace through a failing initializer names the global, not a position. The initializer is lowered through MIR and
-/// compiled like any body; its lambda children are pooled into `objects`
-/// first. A binding without an initializer gets a helper that pushes `null`.
-/// The helper itself is the caller's to pool and slot.
+/// `let`'s initializer: the MIR initializer
+/// ([`baml_compiler2_mir::lower_global_initializer`]) compiled like any body,
+/// its lambda children pooled into `objects` first. Its identity is the
+/// binding it initializes, so a trace through a failing initializer names
+/// the global, not a position. The helper itself is the caller's to pool
+/// and slot.
 ///
 /// # Errors
 ///
@@ -648,32 +607,28 @@ pub(crate) fn compile_let_helper<'db>(
     opt: OptLevel,
 ) -> Result<Function, LoweringError> {
     let file = binding.file(db);
-    let identity = bex_vm_types::types::FunctionIdentity::InitLet(crate::refs::item_path(
-        &qualify_def(db, Definition::Let(binding), &let_data(db, binding).name),
-    ));
-    let lowered = lower_let_body(db, binding, opt).map_err(|error| {
-        crate::internal_lowering_error(
-            db,
-            file,
-            &definition_display_name(db, Definition::Let(binding)),
-            &error,
-        )
-    })?;
-    let Some((mir_body, lambdas)) = lowered else {
-        let mut bytecode = Bytecode::default();
-        bytecode.constants.push(ConstValue::Null);
-        bytecode.instructions.push(Instruction::LoadConst(0));
-        bytecode.instructions.push(Instruction::Return);
-        return Ok(synthesized_function(identity, bytecode));
+    let mir = lower_global_initializer(db, binding, opt)
+        .as_ref()
+        .map_err(|error| {
+            crate::internal_lowering_error(
+                db,
+                file,
+                &definition_display_name(db, Definition::Let(binding)),
+                error,
+            )
+        })?;
+    let MirFunctionKind::Bytecode(mir_body) = &mir.kind else {
+        unreachable!("an initializer has a body")
     };
+    let identity = crate::refs::function_identity(db, &mir.identity);
     let line_starts = crate::build_line_starts(file.text(db));
     let source_file = crate::relative_source_path(db, file);
     let empty_capture_types = Vec::new();
     let empty_spawn_capture_indices = HashSet::new();
     let lambda_info = crate::compile_lambdas(
         db,
-        &lambdas,
-        Some(&mir_body),
+        &mir.lambdas,
+        Some(mir_body),
         &empty_capture_types,
         &empty_spawn_capture_indices,
         &line_starts,
@@ -697,62 +652,63 @@ pub(crate) fn compile_let_helper<'db>(
         capture_types: &empty_capture_types,
         spawn_capture_indices: &empty_spawn_capture_indices,
     };
-    let mut helper = compile_mir_function(&mir_body, 0, identity, None, &line_starts, ctx, opt);
+    let mut helper = compile_mir_function(mir_body, 0, identity, None, &line_starts, ctx, opt);
     helper.source_file = source_file;
     helper.arity = 0;
     Ok(helper)
 }
 
-/// One `let` of a package's `$init`: the helper that evaluates its
-/// initializer and the binding's slot the result is stored into.
-pub(crate) struct InitStep {
-    /// The global slot [`compile_let_helper`]'s function was placed at.
-    pub(crate) helper: GlobalIndex,
-    /// The binding's own global slot.
-    pub(crate) target: GlobalIndex,
-    /// The binding's rendered name — operand metadata only.
-    pub(crate) target_name: String,
-}
-
-/// A package's `$init`: calls every `let`'s helper in dependency order and
-/// stores each result into the binding's slot.
-pub(crate) fn build_init_function(steps: &[InitStep]) -> Function {
-    let mut instructions: Vec<Instruction> = Vec::new();
-    let mut meta: Vec<InstructionMeta> = Vec::new();
-    let mut constants: Vec<ConstValue> = Vec::new();
-    for step in steps {
-        instructions.push(Instruction::Call {
-            callee: step.helper,
-            ntypeargs: 0,
-        });
-        meta.push(InstructionMeta {
-            operand: Some(OperandMeta::Callable(bex_vm_types::init_let_helper_name(
-                &step.target_name,
-            ))),
-        });
-        instructions.push(Instruction::StoreGlobal(step.target));
-        meta.push(InstructionMeta {
-            operand: Some(OperandMeta::Global(step.target_name.clone())),
-        });
-    }
-    // Push Null and Return (Return pops the top of the eval stack).
-    let null_const_idx = constants.len();
-    constants.push(ConstValue::Null);
-    instructions.push(Instruction::LoadConst(null_const_idx));
-    meta.push(InstructionMeta {
-        operand: Some(OperandMeta::Const("null".to_string())),
-    });
-    instructions.push(Instruction::Return);
-    meta.push(InstructionMeta::default());
-    synthesized_function(
-        bex_vm_types::types::FunctionIdentity::Init,
-        Bytecode {
-            instructions,
-            constants,
-            meta,
-            ..Bytecode::default()
-        },
-    )
+/// A package's `$init`: the MIR `$init`
+/// ([`baml_compiler2_mir::lower_package_init`]) compiled like any body. Each
+/// initializer it calls must already be placed in `refs.initializers`.
+/// `None` for a package without globals.
+///
+/// # Errors
+///
+/// `$init` failed to lower (an internal error).
+pub(crate) fn compile_package_init<'db>(
+    db: &'db dyn baml_compiler2_mir::Db,
+    root: SourceRoot,
+    refs: &mut PackageRefs<'_, 'db>,
+    class_fields: &ClassFieldSnapshot<'db>,
+    objects: &mut ObjectPool,
+    opt: OptLevel,
+) -> Result<Option<Function>, LoweringError> {
+    let mir = match lower_package_init(db, root) {
+        Ok(Some(mir)) => mir,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            return Err(LoweringError::Internal(format!(
+                "lowering `$init`: {error}"
+            )));
+        }
+    };
+    let MirFunctionKind::Bytecode(body) = &mir.kind else {
+        unreachable!("a package's `$init` has a body")
+    };
+    let empty_capture_types = Vec::new();
+    let empty_spawn_capture_indices = HashSet::new();
+    let ctx = MirCodegenContext {
+        db,
+        refs,
+        class_fields,
+        objects,
+        objects_base: 0,
+        lambda_object_indices: &[],
+        lambda_names: &[],
+        capture_types: &empty_capture_types,
+        spawn_capture_indices: &empty_spawn_capture_indices,
+    };
+    let identity = crate::refs::function_identity(db, &mir.identity);
+    Ok(Some(compile_mir_function(
+        body,
+        0,
+        identity,
+        None,
+        &[],
+        ctx,
+        opt,
+    )))
 }
 
 #[cfg(test)]

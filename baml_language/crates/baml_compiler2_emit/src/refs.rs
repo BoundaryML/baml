@@ -235,25 +235,35 @@ pub fn function_identity<'db>(
                 unreachable!("a function's path is a function or a body, not {other:?}")
             }
         },
+        MirFunctionId::Initializer(binding) => FunctionIdentity::InitLet(item_path(&qualify_def(
+            db,
+            Definition::Let(*binding),
+            &let_data(db, *binding).name,
+        ))),
+        MirFunctionId::PackageInit(_) => FunctionIdentity::Init,
         MirFunctionId::Synthetic {
             parent,
             kind,
             ordinal,
         } => {
-            let parent = match parent.as_ref() {
-                FunctionOwner::Function(function) => SyntheticParent::Function(function_identity(
-                    db,
-                    &MirFunctionId::Declared(*function),
-                )),
-                FunctionOwner::Let(binding) => SyntheticParent::Let(item_path(&qualify_def(
-                    db,
-                    Definition::Let(*binding),
-                    &let_data(db, *binding).name,
-                ))),
-                FunctionOwner::Synthetic(owner) => {
-                    SyntheticParent::Function(function_identity(db, owner))
-                }
-            };
+            let parent =
+                match parent.as_ref() {
+                    FunctionOwner::Function(function) => SyntheticParent::Function(
+                        function_identity(db, &MirFunctionId::Declared(*function)),
+                    ),
+                    FunctionOwner::Let(binding) => SyntheticParent::Let(item_path(&qualify_def(
+                        db,
+                        Definition::Let(*binding),
+                        &let_data(db, *binding).name,
+                    ))),
+                    // A `$init` owns no synthetic function; named as a function.
+                    FunctionOwner::PackageInit(root) => SyntheticParent::Function(
+                        function_identity(db, &MirFunctionId::PackageInit(*root)),
+                    ),
+                    FunctionOwner::Synthetic(owner) => {
+                        SyntheticParent::Function(function_identity(db, owner))
+                    }
+                };
             let kind = match kind {
                 SyntheticKind::Lambda => bex_vm_types::types::SyntheticKind::Lambda,
                 SyntheticKind::Tagged => bex_vm_types::types::SyntheticKind::Tagged,
@@ -458,6 +468,9 @@ pub(crate) struct PackageRefs<'w, 'db> {
     /// Declaration → the unit-convention head it anchored to: a memo keyed
     /// by identity.
     heads: HashMap<DeclName, TypeHead>,
+    /// A global → the slot its initializer was placed at: filled by the
+    /// tail, whose `$init` calls them.
+    pub(crate) initializers: HashMap<LetLoc<'db>, GlobalIndex>,
 }
 
 impl<'w, 'db> PackageRefs<'w, 'db> {
@@ -486,6 +499,7 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
             deps,
             imports,
             heads: HashMap::new(),
+            initializers: HashMap::new(),
         }
     }
 

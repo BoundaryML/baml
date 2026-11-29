@@ -1021,6 +1021,7 @@ fn body_cost<'db>(
                 }
                 StatementKind::Drop(_)
                 | StatementKind::VirtualFieldStore { .. }
+                | StatementKind::StoreGlobal { .. }
                 | StatementKind::Nop => {}
             }
             memory::walk_statement_type_slots(&statement.kind, &mut |_| reads_frame_types = true);
@@ -1534,6 +1535,7 @@ pub(super) fn defines(kind: &StatementKind<'_>, local: Local) -> bool {
         StatementKind::Drop(_)
         | StatementKind::Intrinsic { .. }
         | StatementKind::VirtualFieldStore { .. }
+        | StatementKind::StoreGlobal { .. }
         | StatementKind::Nop => false,
     }
 }

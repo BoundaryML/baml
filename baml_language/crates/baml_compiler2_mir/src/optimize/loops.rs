@@ -252,6 +252,7 @@ fn rotate(body: &mut MirFunctionBody<'_>, arity: usize, rotation: &Rotation) {
             | StatementKind::FreshCell { .. }
             | StatementKind::Intrinsic { .. }
             | StatementKind::VirtualFieldStore { .. }
+            | StatementKind::StoreGlobal { .. }
             | StatementKind::Nop => {}
         }
         super::count_in_statement(statement, &mut test_uses);

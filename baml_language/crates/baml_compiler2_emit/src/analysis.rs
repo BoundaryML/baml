@@ -672,6 +672,9 @@ fn collect_def_use<'db>(body: &MirFunctionBody<'db>) -> HashMap<Local, LocalDefU
                     collect_uses_in_operand(receiver, block.id, stmt_ref, &mut def_use);
                     collect_uses_in_operand(value, block.id, stmt_ref, &mut def_use);
                 }
+                StatementKind::StoreGlobal { value, .. } => {
+                    collect_uses_in_operand(value, block.id, stmt_ref, &mut def_use);
+                }
                 StatementKind::Drop(place) => {
                     collect_uses_in_place(place, block.id, stmt_ref, &mut def_use);
                 }
@@ -1757,6 +1760,9 @@ fn is_stack_neutral_statement(kind: &StatementKind<'_>) -> bool {
         // three — net neutral, but it touches the stack in between, so a value
         // parked there for `Return` would be buried.
         StatementKind::VirtualFieldStore { .. } => false,
+        // Pushes the value, then the opcode pops it: net neutral, but a
+        // value parked for `Return` would be buried meanwhile.
+        StatementKind::StoreGlobal { .. } => false,
     }
 }
 
