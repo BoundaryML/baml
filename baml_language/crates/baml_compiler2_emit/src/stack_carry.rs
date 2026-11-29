@@ -247,16 +247,6 @@ fn is_stack_carry_use_safe(
                         }
                         *target
                     }
-                    Some(Terminator::SysOp {
-                        destination,
-                        target,
-                        ..
-                    }) => {
-                        if !matches!(destination, Place::Local(l) if *l == local) {
-                            return false;
-                        }
-                        *target
-                    }
                     // `AwaitAny` intentionally omitted: its result is never stack-
                     // carried (it falls through to `return false` here), because
                     // the opcode rewinds + re-executes across the engine suspend
@@ -384,7 +374,6 @@ fn is_stack_carry_use_safe(
             Terminator::Goto { target } => *target,
             Terminator::Call { target, .. }
             | Terminator::VirtualCall { target, .. }
-            | Terminator::SysOp { target, .. }
             | Terminator::Await { target, .. }
             | Terminator::AwaitAny { target, .. }
                 if kind == StackCarryKind::AggregateOperand =>
@@ -762,35 +751,6 @@ fn simulate_terminator_stack<'db>(
             sim.push();
 
             if !sim.pop_n(args.len() + 2) {
-                return false;
-            }
-            sim.push();
-            simulate_store_place_stack(destination, sim, classifications)
-        }
-        Terminator::SysOp {
-            callee,
-            args,
-
-            destination,
-            ..
-        } => {
-            if pull_semantics::resolve_constant_function_item(callee, classifications, def_use)
-                .is_none()
-            {
-                return false;
-            }
-
-            let mut sink = StackCarryPullSink {
-                sim,
-                carried_local,
-                classifications,
-                def_use,
-            };
-            if pull_semantics::walk_call_direct_args(&mut sink, args).is_err() {
-                return false;
-            }
-
-            if !sim.pop_n(args.len()) {
                 return false;
             }
             sim.push();

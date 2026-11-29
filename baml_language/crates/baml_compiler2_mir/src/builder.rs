@@ -666,26 +666,6 @@ impl<'db> MirBuilder<'db> {
         });
     }
 
-    pub(crate) fn sys_op(
-        &mut self,
-        callee: Operand<'db>,
-        args: Vec<Operand<'db>>,
-        destination: Place,
-        target: BlockId,
-    ) {
-        debug_assert!(
-            matches!(destination, Place::Local(_)),
-            "SysOp destination must be a local place"
-        );
-        self.set_terminator(Terminator::SysOp {
-            callee,
-            args,
-            destination,
-            target,
-            unwind: self.current_unwind,
-        });
-    }
-
     /// Emit an await.
     pub(crate) fn await_(&mut self, future: Place, destination: Place, target: BlockId) {
         debug_assert!(

@@ -314,11 +314,6 @@ pub(crate) fn continuation<'a>(
             target,
             ..
         }
-        | Terminator::SysOp {
-            destination,
-            target,
-            ..
-        }
         | Terminator::Await {
             destination,
             target,
@@ -516,7 +511,6 @@ fn flow_of(terminator: &Terminator<'_>) -> Flow {
         },
         Terminator::Call { target, .. }
         | Terminator::VirtualCall { target, .. }
-        | Terminator::SysOp { target, .. }
         | Terminator::Await { target, .. }
         | Terminator::AwaitAny { target, .. } => Flow::Goto(target.0),
         Terminator::Spawn { resume, .. } => Flow::Goto(resume.0),
@@ -533,10 +527,7 @@ pub(crate) fn suspends_directly<'db>(
     hook_results: &BTreeSet<usize>,
 ) -> bool {
     match terminator {
-        Terminator::SysOp { .. }
-        | Terminator::Spawn { .. }
-        | Terminator::Await { .. }
-        | Terminator::AwaitAny { .. } => true,
+        Terminator::Spawn { .. } | Terminator::Await { .. } | Terminator::AwaitAny { .. } => true,
         // Trace attachments require the VM's call path.
         Terminator::Call {
             has_trace: true, ..

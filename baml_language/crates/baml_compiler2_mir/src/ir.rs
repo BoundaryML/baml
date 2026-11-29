@@ -664,6 +664,13 @@ pub enum Terminator<'db> {
     Return,
 
     /// Call a function.
+    ///
+    /// A call to an I/O function written in Rust (a `$rust_io_function`, see
+    /// [`is_io_function`](crate::is_io_function)) is a suspension point: the engine runs
+    /// the operation and the caller resumes at `target`. Its operands are the
+    /// callee's own layout: defaulted arguments are passed, and the type
+    /// arguments the operation reads come after the value arguments, so
+    /// `ntypeargs` is 0.
     Call {
         /// Whether the final `args` operand is an invocation trace attachment,
         /// rather than a callee parameter.
@@ -744,24 +751,6 @@ pub enum Terminator<'db> {
     /// Indicates this block should never be reached. If execution reaches
     /// an Unreachable terminator, it's a compiler bug.
     Unreachable,
-
-    /// BEP-034 phase D′: invoke a sys-op and bind its return value
-    /// directly into `destination`. Replaces the old `ScheduleFuture` +
-    /// `Await` pair that allocated a `Future` heap object just to
-    /// consume it on the next instruction.
-    ///
-    /// Suspend point — control returns to the embedder.
-    SysOp {
-        /// The sys-op global to invoke.
-        callee: Operand<'db>,
-        /// Arguments to the sys-op.
-        args: Vec<Operand<'db>>,
-        destination: Place,
-        /// Block to resume at after the sys-op returns.
-        target: BlockId,
-        /// Block to jump to if the sys-op throws (catch context).
-        unwind: Option<BlockId>,
-    },
 
     /// Launch a `baml.spawn.Plan<T, E>` as a new task and bind its
     /// `Future<T, E>` into `future`. The plan carries everything the engine
@@ -880,7 +869,6 @@ impl Terminator<'_> {
             Terminator::Spawn { resume, .. } => vec![*resume],
             Terminator::Call { target, unwind, .. }
             | Terminator::VirtualCall { target, unwind, .. }
-            | Terminator::SysOp { target, unwind, .. }
             | Terminator::Await { target, unwind, .. }
             | Terminator::AwaitAny { target, unwind, .. } => {
                 let mut succs = vec![*target];

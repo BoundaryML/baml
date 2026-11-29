@@ -38,7 +38,7 @@
 //! [`ProjectDatabase::ensure_precompiled_stdlib`] builds, and what
 //! runtime `reflect.Package.compile` uses) is much faster still, but it is
 //! not a faithful substitute: with no stdlib bodies to look through, a direct
-//! sysop call lowers to a plain `call` instead of `sys_op`, and checks that
+//! sysop call is emitted as `Call` instead of `SysOp`, and checks that
 //! walk stdlib bodies or declaration sites go quiet. Emit helpers therefore
 //! never use that mode.
 

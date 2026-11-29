@@ -400,7 +400,7 @@ fn callee_of<'a, 'db: 'a>(
                 opt,
             };
             named_callee(db, &scope, *function, type_arguments, || {
-                passes_a_closure_to_inline(body, arity, site, lambdas, passed)
+                passes_a_closure_to_inline(db, body, arity, site, lambdas, passed)
             })?
         }
         Operand::Constant(Constant::GenericFunction {
@@ -418,7 +418,7 @@ fn callee_of<'a, 'db: 'a>(
                 opt,
             };
             named_callee(db, &scope, *function, type_arguments, || {
-                passes_a_closure_to_inline(body, arity, site, lambdas, args)
+                passes_a_closure_to_inline(db, body, arity, site, lambdas, args)
             })?
         }
         Operand::Copy(Place::Local(value)) | Operand::Move(Place::Local(value))
@@ -430,7 +430,9 @@ fn callee_of<'a, 'db: 'a>(
                 opt,
             };
             match callable_of(body, arity, site, *value)? {
-                Callable::Closure(closure) => closure_callee(&lambdas[closure.lambda], closure)?,
+                Callable::Closure(closure) => {
+                    closure_callee(db, &lambdas[closure.lambda], closure)?
+                }
                 Callable::Function(function, type_arguments) => {
                     declared_callee(db, &scope, function, type_arguments)?
                 }
@@ -513,6 +515,7 @@ pub(crate) fn loop_form<'db>(
 /// Whether one of the values the call ending `site` passes is a closure
 /// made in this body that a call through it would inline.
 fn passes_a_closure_to_inline<'db>(
+    db: &'db dyn crate::Db,
     body: &MirFunctionBody<'db>,
     arity: usize,
     site: BlockId,
@@ -527,7 +530,7 @@ fn passes_a_closure_to_inline<'db>(
         let Some(Callable::Closure(closure)) = callable_of(body, arity, site, *value) else {
             return false;
         };
-        closure_callee(&lambdas[closure.lambda], closure)
+        closure_callee(db, &lambdas[closure.lambda], closure)
             .is_some_and(|callee| callee.cost <= MAX_CALLEE_SIZE)
     })
 }
@@ -593,6 +596,7 @@ fn declared_callee<'db>(
 /// A lambda of the body being compiled as the callee of a call through a
 /// closure known to be made from it.
 fn closure_callee<'a, 'db>(
+    db: &'db dyn crate::Db,
     lambda: &'a MirFunction<'db>,
     closure: KnownClosure,
 ) -> Option<Callee<'a, 'db>> {
@@ -603,7 +607,7 @@ fn closure_callee<'a, 'db>(
         return None;
     }
     let signature = lambda.signature.as_ref()?;
-    let (cost, reads_frame_types) = body_cost(None, body)?;
+    let (cost, reads_frame_types) = body_cost(db, None, body)?;
     // Its frame is the type arguments captured where it was made, which the
     // enclosing frame may have rebound since.
     if reads_frame_types {
@@ -970,7 +974,7 @@ pub(crate) fn inline_cost<'db>(
     if !mir.lambdas.is_empty() || body.locals.iter().any(|local| local.is_captured) {
         return None;
     }
-    let (size, reads_frame_types) = body_cost(Some(function), body)?;
+    let (size, reads_frame_types) = body_cost(db, Some(function), body)?;
     Some(InlineCost {
         size,
         reads_frame_types,
@@ -991,6 +995,7 @@ fn traced<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
 /// `None` when the body needs a frame of its own. `function` is the declared
 /// function it is the body of, if any.
 fn body_cost<'db>(
+    db: &'db dyn crate::Db,
     function: Option<FunctionLoc<'db>>,
     body: &MirFunctionBody<'db>,
 ) -> Option<(usize, bool)> {
@@ -1028,12 +1033,13 @@ fn body_cost<'db>(
         }
         let terminator = block.terminator.as_ref()?;
         match terminator {
-            // A suspension is resumed, cancelled and attributed by frame.
-            Terminator::SysOp { .. }
-            | Terminator::Spawn { .. }
+            // A suspension is resumed, cancelled and attributed by frame,
+            // and a call to an I/O function is one.
+            Terminator::Spawn { .. }
             | Terminator::Await { .. }
             | Terminator::AwaitAny { .. }
             | Terminator::Rethrow { .. } => return None,
+            terminator if super::calls_io_function(db, terminator) => return None,
             Terminator::Call {
                 has_trace: true, ..
             }
@@ -1296,7 +1302,6 @@ fn splice<'db>(
                 super::rewrite_block_ids_in_terminator(terminator, &block_map);
                 if let Terminator::Call { unwind: edge, .. }
                 | Terminator::VirtualCall { unwind: edge, .. }
-                | Terminator::SysOp { unwind: edge, .. }
                 | Terminator::Await { unwind: edge, .. }
                 | Terminator::AwaitAny { unwind: edge, .. } = terminator
                 {
@@ -1521,7 +1526,6 @@ pub(super) fn terminator_defines(terminator: &Terminator<'_>, local: Local) -> b
         Terminator::NarrowBind { destination, .. } => *destination == local,
         Terminator::Call { destination, .. }
         | Terminator::VirtualCall { destination, .. }
-        | Terminator::SysOp { destination, .. }
         | Terminator::Await { destination, .. }
         | Terminator::AwaitAny { destination, .. }
         | Terminator::ShortCircuit { destination, .. }

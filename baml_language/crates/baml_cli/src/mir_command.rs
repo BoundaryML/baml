@@ -561,7 +561,6 @@ struct Stats {
     lowering_failures: usize,
     virtual_calls: BTreeMap<&'static str, usize>,
     make_virtual_function: usize,
-    sys_ops: usize,
     short_circuits: BTreeMap<&'static str, usize>,
     omitted: usize,
     omitted_compares: usize,
@@ -716,10 +715,7 @@ impl Stats {
                 *self.virtual_calls.entry(kind).or_default() += 1;
                 self.operands(args);
             }
-            Terminator::Call { callee, args, .. } | Terminator::SysOp { callee, args, .. } => {
-                if matches!(terminator, Terminator::SysOp { .. }) {
-                    self.sys_ops += 1;
-                }
+            Terminator::Call { callee, args, .. } => {
                 self.operands([callee]);
                 self.operands(args);
             }
@@ -777,7 +773,6 @@ impl Stats {
             );
         }
         row("make_virtual_function", self.make_virtual_function);
-        row("sys_op", self.sys_ops);
         row("short_circuit", self.short_circuits.values().sum());
         for kind in ["&&", "||", "??"] {
             row(
@@ -1075,7 +1070,6 @@ mod tests {
           dispatch operand declared unknown               0
           dispatch operand declared other                 0
         make_virtual_function                             0
-        sys_op                                            0
         short_circuit                                     1
           &&                                              1
           ||                                              0
@@ -1113,7 +1107,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("no row for {}:\n{text}", rule.name()))
         };
         assert_eq!(row(Rule::ShortCircuit), 1, "{text}");
-        assert_eq!(row(Rule::SysOp), 0, "{text}");
         assert!(
             text.contains("user.f bb0 terminator: short_circuit(Coalesce)"),
             "{text}"

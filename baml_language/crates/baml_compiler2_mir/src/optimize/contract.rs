@@ -57,8 +57,6 @@ pub enum Rule {
     NextUnknown,
     /// A global's initializer returns the global's value type.
     InitializerType,
-    /// `sys_op` does not appear.
-    SysOp,
     /// A direct call passes its callee's whole frame as leading type
     /// arguments.
     TypeArguments,
@@ -66,7 +64,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order a report lists them.
-    pub const ALL: [Rule; 18] = [
+    pub const ALL: [Rule; 17] = [
         Rule::DispatchOperand,
         Rule::OmittedOutsideCallArgument,
         Rule::OmittedCompare,
@@ -83,7 +81,6 @@ impl Rule {
         Rule::IntrinsicSignature,
         Rule::NextUnknown,
         Rule::InitializerType,
-        Rule::SysOp,
         Rule::TypeArguments,
     ];
 
@@ -115,8 +112,7 @@ impl Rule {
             | Rule::ShortCircuit
             | Rule::OperandKind
             | Rule::NullCompare
-            | Rule::InitializerType
-            | Rule::SysOp => false,
+            | Rule::InitializerType => false,
         }
     }
 
@@ -139,7 +135,6 @@ impl Rule {
             Rule::IntrinsicSignature => "intrinsic-signature",
             Rule::NextUnknown => "next-unknown",
             Rule::InitializerType => "initializer-type",
-            Rule::SysOp => "sys-op",
             Rule::TypeArguments => "type-arguments",
         }
     }
@@ -182,9 +177,8 @@ impl Rule {
             Rule::InitializerType => {
                 "a global initializer whose return place is not the global's value type"
             }
-            Rule::SysOp => "a `sys_op` terminator",
             Rule::TypeArguments => {
-                "a direct call (not a `sys_op`) whose leading type arguments are not its \
+                "a direct call (not to an I/O function) whose leading type arguments are not its \
                  callee's frame"
             }
         }
@@ -731,9 +725,7 @@ impl<'a> Checker<'a> {
 
     fn terminator(&mut self, body: &MirFunctionBody<'_>, site: Site, terminator: &Terminator<'_>) {
         let call_args = match terminator {
-            Terminator::Call { args, .. }
-            | Terminator::VirtualCall { args, .. }
-            | Terminator::SysOp { args, .. } => args.as_slice(),
+            Terminator::Call { args, .. } | Terminator::VirtualCall { args, .. } => args.as_slice(),
             _ => &[],
         };
         for argument in call_args {
@@ -750,17 +742,15 @@ impl<'a> Checker<'a> {
                 target,
                 ..
             } => {
-                self.type_arguments(site, callee, *ntypeargs);
-                self.never_call(body, site, callee, destination, *target);
-            }
-            Terminator::SysOp {
-                callee,
-                destination,
-                target,
-                ..
-            } => {
-                if self.wants(Rule::SysOp) {
-                    self.report(Rule::SysOp, site, self.callee_name(callee));
+                // An I/O function takes its type arguments after its value
+                // arguments: not judged.
+                let io = matches!(
+                    callee,
+                    Operand::Constant(Constant::Function(function))
+                        if crate::is_io_function(self.db, *function)
+                );
+                if !io {
+                    self.type_arguments(site, callee, *ntypeargs);
                 }
                 self.never_call(body, site, callee, destination, *target);
             }
@@ -965,8 +955,8 @@ impl<'a> Checker<'a> {
 
     /// A direct call's leading type arguments against its callee's frame.
     /// Judged only for a `call` whose callee is a function constant. Not
-    /// judged: a `sys_op`, which passes its type arguments last and is to
-    /// leave MIR; a call through a local (its callee is a value, whose frame
+    /// judged: a call to an I/O function, which passes its type arguments
+    /// last; a call through a local (its callee is a value, whose frame
     /// travels with it); the frame a `make_bound_method` writes out; and a
     /// function constant used as a value (`const fn`, `make_generic_function`).
     fn type_arguments(&mut self, site: Site, callee: &Operand<'_>, leading: usize) {
@@ -1221,7 +1211,7 @@ fn for_each_terminator_operand<'o, 'db>(
     f: &mut impl FnMut(&'o Operand<'db>),
 ) {
     match terminator {
-        Terminator::Call { callee, .. } | Terminator::SysOp { callee, .. } => f(callee),
+        Terminator::Call { callee, .. } => f(callee),
         Terminator::Branch {
             condition: operand, ..
         }

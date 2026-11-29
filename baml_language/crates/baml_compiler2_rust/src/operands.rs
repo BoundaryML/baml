@@ -68,7 +68,7 @@ pub(crate) fn walk_terminator_operands<'a, 'db>(
     f: &mut impl FnMut(&'a Operand<'db>),
 ) {
     match terminator {
-        Terminator::Call { callee, args, .. } | Terminator::SysOp { callee, args, .. } => {
+        Terminator::Call { callee, args, .. } => {
             f(callee);
             args.iter().for_each(f);
         }

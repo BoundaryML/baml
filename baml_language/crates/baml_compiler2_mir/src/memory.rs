@@ -358,7 +358,6 @@ pub fn for_each_terminator_template_mut(
         | Terminator::Return
         | Terminator::Call { .. }
         | Terminator::Unreachable
-        | Terminator::SysOp { .. }
         | Terminator::Await { .. }
         | Terminator::AwaitAny { .. }
         | Terminator::Spawn { .. }
@@ -393,7 +392,6 @@ pub fn walk_terminator_type_slots(terminator: &Terminator<'_>, f: &mut impl FnMu
         | Terminator::Return
         | Terminator::Call { .. }
         | Terminator::Unreachable
-        | Terminator::SysOp { .. }
         | Terminator::Await { .. }
         | Terminator::AwaitAny { .. }
         // A spawned plan carries its future's types as values.
@@ -721,7 +719,7 @@ pub fn statement_clobbers(
 
 /// The resources a terminator writes.
 ///
-/// A call, await, spawn, or sys-op runs code this frame cannot see (a closure
+/// A call, await, or spawn runs code this frame cannot see (a closure
 /// holding one of its cells, another task, a host operation), so it writes
 /// every heap location; a throw is an event.
 pub fn terminator_clobbers(model: ClobberModel, terminator: &Terminator<'_>) -> Resources {
@@ -738,7 +736,6 @@ pub fn terminator_clobbers(model: ClobberModel, terminator: &Terminator<'_>) -> 
         Terminator::ShortCircuit { destination, .. } => place_writes(destination, &mut out),
         Terminator::Call { destination, .. }
         | Terminator::VirtualCall { destination, .. }
-        | Terminator::SysOp { destination, .. }
         | Terminator::Await { destination, .. }
         | Terminator::AwaitAny { destination, .. } => {
             place_writes(destination, &mut out);

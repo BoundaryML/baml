@@ -2823,6 +2823,24 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                     .and_then(|func| self.try_function_global_index(func))
                     .map(GlobalIndex::from_raw);
 
+                if is_io_call(self.db, term) {
+                    let (Some(func), Some(global_callee)) = (callee_item, global_callee) else {
+                        panic!("an I/O function called directly has a global: {callee:?}")
+                    };
+                    unwrap_infallible(pull_semantics::walk_call_direct_args(self, args));
+                    let inst = self.emit(Instruction::SysOp(global_callee));
+                    self.terminator_pc = Some(inst);
+                    self.set_operand(
+                        inst,
+                        OperandMeta::Callable(baml_compiler2_mir::function_display_name(
+                            self.db, func,
+                        )),
+                    );
+                    self.emit_store_place(destination);
+                    self.emit_jump_unless_fallthrough(*target);
+                    return;
+                }
+
                 if let Some(global_callee) = global_callee {
                     unwrap_infallible(pull_semantics::walk_call_direct_args(self, args));
                     if *has_trace {
@@ -2966,43 +2984,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 // compiler or type system (e.g., non-exhaustive match incorrectly
                 // marked as exhaustive).
                 self.terminator_pc = Some(self.emit(Instruction::Unreachable));
-            }
-
-            Terminator::SysOp {
-                callee,
-                args,
-                destination,
-                target,
-                unwind: _,
-            } => {
-                let callee_item = pull_semantics::resolve_constant_function_item(
-                    callee,
-                    &self.analysis.classifications,
-                    &self.analysis.def_use,
-                );
-                let global_callee = callee_item
-                    .and_then(|func| self.try_function_global_index(func))
-                    .map(GlobalIndex::from_raw)
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "sys_op callee must resolve to a statically-known global function: {callee:?}"
-                        )
-                    });
-
-                unwrap_infallible(pull_semantics::walk_call_direct_args(self, args));
-
-                let inst = self.emit(Instruction::SysOp(global_callee));
-                self.terminator_pc = Some(inst);
-                if let Some(func) = callee_item {
-                    self.set_operand(
-                        inst,
-                        OperandMeta::Callable(baml_compiler2_mir::function_display_name(
-                            self.db, func,
-                        )),
-                    );
-                }
-                self.emit_store_place(destination);
-                self.emit_jump_unless_fallthrough(*target);
             }
 
             Terminator::Spawn {
@@ -4278,6 +4259,25 @@ fn realized_type_tag(ty: &RealizedTy) -> Option<i64> {
 // ============================================================================
 // Public Entry Point
 // ============================================================================
+
+/// Whether `term` is a call the emitter runs with `SysOp`: its callee is a
+/// function declared `$rust_io_function`, and its operands are that
+/// function's own layout (no checked layout, no trace, no leading type
+/// arguments). The engine runs the
+/// operation and the frame resumes after it. A call with a checked layout goes
+/// through `Call`, which lays its slots over the callee's.
+fn is_io_call<'db>(db: &'db dyn baml_compiler2_mir::Db, term: &Terminator<'db>) -> bool {
+    matches!(
+        term,
+        Terminator::Call {
+            has_trace: false,
+            argument_layout: None,
+            callee: Operand::Constant(Constant::Function(func)),
+            ntypeargs: 0,
+            ..
+        } if baml_compiler2_mir::is_io_function(db, *func)
+    )
+}
 
 /// Compile a MIR function body to bytecode using stackification.
 ///

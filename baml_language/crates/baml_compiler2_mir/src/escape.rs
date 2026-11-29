@@ -711,12 +711,6 @@ fn terminator_places<'a, 'db>(
             args,
             destination,
             ..
-        }
-        | Terminator::SysOp {
-            callee,
-            args,
-            destination,
-            ..
         } => (
             std::iter::once(callee).chain(args).collect(),
             vec![destination],
@@ -784,6 +778,7 @@ fn describe<'db>(
     };
     match block.terminator.as_ref() {
         Some(Terminator::Call { callee, .. }) => match static_callee(callee) {
+            Some(func) if crate::is_io_function(db, func) => format!("sys-op {}", name(callee)),
             Some(DeclRef::Source(loc))
                 if can_summarize(db, root, loc) && escape_summary(db, loc, opt).is_some() =>
             {
@@ -792,7 +787,6 @@ fn describe<'db>(
             _ => format!("opaque call {}", name(callee)),
         },
         Some(Terminator::VirtualCall { method, .. }) => format!("virtual call .{method}"),
-        Some(Terminator::SysOp { callee, .. }) => format!("sys-op {}", name(callee)),
         Some(Terminator::Spawn { .. }) => "spawn".into(),
         Some(Terminator::Await { .. } | Terminator::AwaitAny { .. }) => "await".into(),
         Some(Terminator::Throw { .. } | Terminator::Rethrow { .. }) => "throw".into(),
@@ -1048,12 +1042,6 @@ impl<'a, 'db> Walker<'a, 'db> {
             Terminator::VirtualCall {
                 args, destination, ..
             } => graph.unknown(args, destination, None),
-            Terminator::SysOp {
-                callee,
-                args,
-                destination,
-                ..
-            } => graph.unknown(args, destination, Some(callee)),
             Terminator::Spawn { plan, future, .. } => {
                 graph.leak(plan);
                 graph.write_shared(future);

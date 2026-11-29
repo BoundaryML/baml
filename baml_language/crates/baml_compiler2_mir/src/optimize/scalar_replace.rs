@@ -598,7 +598,6 @@ fn terminator_destination<'a>(terminator: &'a Terminator<'_>) -> Option<&'a Plac
     match terminator {
         Terminator::Call { destination, .. }
         | Terminator::VirtualCall { destination, .. }
-        | Terminator::SysOp { destination, .. }
         | Terminator::Await { destination, .. }
         | Terminator::AwaitAny { destination, .. }
         | Terminator::ShortCircuit { destination, .. } => Some(destination),
@@ -720,12 +719,6 @@ fn visit_terminator(terminator: &mut Terminator<'_>, f: &mut impl FnMut(&mut Pla
             f(&mut Place::Local(*destination), Access::Write);
         }
         Terminator::Call {
-            callee,
-            args,
-            destination,
-            ..
-        }
-        | Terminator::SysOp {
             callee,
             args,
             destination,

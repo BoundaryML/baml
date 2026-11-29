@@ -85,7 +85,7 @@ pub(crate) enum LocalClassification {
     /// At def sites: emit rvalue but NOT store (leave on stack).
     /// At Return: don't emit `LoadVar` for _0 (value already on stack).
     ReturnPhi,
-    /// Call result immediate: defined by Call/VirtualCall/Await/SysOp, used exactly once
+    /// Call result immediate: defined by Call/VirtualCall/Await, used exactly once
     /// immediately in the continuation block.
     /// At def site (after Call): don't emit Store (leave on stack).
     /// At use site: don't emit `LoadVar` (value already on stack from Call).
@@ -948,29 +948,6 @@ fn collect_uses_in_terminator<'db>(
                 }
             }
         }
-        Terminator::SysOp {
-            callee,
-            args,
-            destination,
-            ..
-        } => {
-            collect_uses_in_operand(callee, block, StatementRef::Terminator, def_use);
-            for arg in args {
-                collect_uses_in_operand(arg, block, StatementRef::Terminator, def_use);
-            }
-
-            // Record the def for the destination place
-            if let Place::Local(local) = destination {
-                if let Some(du) = def_use.get_mut(local) {
-                    du.def = Some(DefLocation {
-                        block,
-                        statement_ref: StatementRef::Terminator,
-                        rvalue: Rvalue::Use(Operand::Constant(Constant::Null)),
-                    });
-                    du.all_defs.push((block, StatementRef::Terminator));
-                }
-            }
-        }
         Terminator::Spawn { plan, future, .. } => {
             collect_uses_in_operand(plan, block, StatementRef::Terminator, def_use);
             if let Place::Local(local) = future {
@@ -1707,8 +1684,6 @@ fn predecessors_cover_block(
 /// - `Await` and `AwaitAny` suspend the engine, and the note on
 ///   `is_call_result_immediate` records that their opcodes rewind and
 ///   re-execute across that suspend.
-/// - `SysOp` also suspends, and its dispatch asserts that the arguments are the
-///   whole of the frame's operand stack.
 /// - `Spawn` defines the spawned future rather than a call result, and
 ///   continues at `resume`.
 ///
@@ -1846,7 +1821,6 @@ fn is_return_phi(
                 // For terminator definitions, check if the continuation leads to return safely
                 let continuation = match &block.terminator {
                     Some(Terminator::Call { target, .. }) => Some(*target),
-                    Some(Terminator::SysOp { target, .. }) => Some(*target),
                     Some(Terminator::Await { target, .. }) => Some(*target),
                     Some(Terminator::AwaitAny { target, .. }) => Some(*target),
                     _ => None,
@@ -1915,7 +1889,7 @@ fn reachable_avoiding(
 /// used exactly once in the continuation block.
 ///
 /// Call result immediate applies when:
-/// 1. The local has exactly one definition, from Call/VirtualCall/Await/SysOp
+/// 1. The local has exactly one definition, from Call/VirtualCall/Await
 /// 2. It has exactly one use
 /// 3. The use is in the continuation block (target of the Call)
 ///
@@ -1983,9 +1957,6 @@ fn is_call_result_immediate(local: Local, du: &LocalDefUse, body: &MirFunctionBo
         // into an indexed `await futures[i]`; carrying the result on the stack
         // across that combination misaligns the stack. Always store it to a
         // local instead (correct, marginally less optimal).
-        Some(Terminator::SysOp { destination, .. }) => {
-            matches!(destination, Place::Local(l) if *l == local)
-        }
         _ => false,
     }
 }
@@ -2133,10 +2104,9 @@ fn is_call_like_result_local(local: Local, du: &LocalDefUse, body: &MirFunctionB
         Some(
             Terminator::Call { destination, .. }
             | Terminator::VirtualCall { destination, .. }
-            | Terminator::Await { destination, .. }
+            | Terminator::Await { destination, .. },
             // `AwaitAny` deliberately excluded — see the note in the sibling
             // call-result-immediate check above.
-            | Terminator::SysOp { destination, .. },
         ) => {
             matches!(destination, Place::Local(l) if *l == local)
         }

@@ -655,12 +655,6 @@ impl<'db> Generator<'_, 'db> {
                     args.len()
                 )
             }
-            Terminator::SysOp { callee, args, .. } => {
-                self.callee_ptr(block, callee, None)?;
-                let args = self.arg_values(block, args)?;
-                let step = format!("Step::Call {{ callee, argc: {} }}", args.len());
-                self.suspend_expr(block, &step, &args)
-            }
             Terminator::VirtualCall {
                 iface,
                 method,

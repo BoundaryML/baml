@@ -169,6 +169,17 @@ pub(crate) fn optimize_function_body<'db>(
     }
 }
 
+/// Whether `terminator` calls an I/O function, a suspension point.
+pub(super) fn calls_io_function(db: &dyn crate::Db, terminator: &Terminator<'_>) -> bool {
+    matches!(
+        terminator,
+        Terminator::Call {
+            callee: Operand::Constant(crate::Constant::Function(callee)),
+            ..
+        } if crate::is_io_function(db, *callee)
+    )
+}
+
 fn optimize_body(
     body: &mut MirFunctionBody,
     arity: usize,
@@ -307,7 +318,6 @@ fn rewrite_block_ids_in_terminator(term: &mut Terminator, map: &[Option<BlockId>
         Terminator::Spawn { resume, .. } => remap(resume),
         Terminator::Call { target, unwind, .. }
         | Terminator::VirtualCall { target, unwind, .. }
-        | Terminator::SysOp { target, unwind, .. }
         | Terminator::Await { target, unwind, .. }
         | Terminator::AwaitAny { target, unwind, .. } => {
             remap(target);
@@ -379,7 +389,6 @@ fn rewrite_block_ids_in_terminator_with_map(
         Terminator::Spawn { resume, .. } => remap(resume),
         Terminator::Call { target, unwind, .. }
         | Terminator::VirtualCall { target, unwind, .. }
-        | Terminator::SysOp { target, unwind, .. }
         | Terminator::Await { target, unwind, .. }
         | Terminator::AwaitAny { target, unwind, .. } => {
             remap(target);
@@ -616,19 +625,6 @@ fn collect_place_bound_locals(body: &MirFunctionBody<'_>) -> HashSet<Local> {
 
                     scan_place(destination, &mut set);
                 }
-                Terminator::SysOp {
-                    callee,
-                    args,
-                    destination,
-                    ..
-                } => {
-                    scan_operand(callee, &mut set);
-                    for a in args {
-                        scan_operand(a, &mut set);
-                    }
-
-                    scan_place(destination, &mut set);
-                }
                 Terminator::Spawn { plan, future, .. } => {
                     scan_operand(plan, &mut set);
                     scan_place(future, &mut set);
@@ -717,7 +713,6 @@ fn count_local_defs(body: &MirFunctionBody<'_>) -> Vec<usize> {
             Some(
                 Terminator::Call { destination, .. }
                 | Terminator::VirtualCall { destination, .. }
-                | Terminator::SysOp { destination, .. }
                 | Terminator::Await { destination, .. }
                 | Terminator::AwaitAny { destination, .. }
                 | Terminator::ShortCircuit { destination, .. },
@@ -886,10 +881,10 @@ fn count_in_statement(stmt: &crate::Statement, uses: &mut [usize]) {
 }
 
 fn count_in_terminator(term: &Terminator<'_>, uses: &mut [usize]) {
-    // For terminator destination places (Call::destination, Await::destination,
-    // SysOp::destination): these are writes, so don't count plain Local
-    // destinations. But if the destination is a projection (Field/Index), the
-    // base local IS being read (partial update), so count it.
+    // For terminator destination places (Call::destination, Await::destination):
+    // these are writes, so don't count plain Local destinations. But if the
+    // destination is a projection (Field/Index), the base local IS being read
+    // (partial update), so count it.
     let count_dest_place = |p: &Place, uses: &mut [usize]| {
         if !matches!(p, Place::Local(_) | Place::Capture(_)) {
             count_in_place(p, uses);
@@ -917,19 +912,6 @@ fn count_in_terminator(term: &Terminator<'_>, uses: &mut [usize]) {
             args, destination, ..
         } => {
             // No callee operand — the method is resolved at runtime from `iface`.
-            for arg in args {
-                count_in_operand(arg, uses);
-            }
-
-            count_dest_place(destination, uses);
-        }
-        Terminator::SysOp {
-            callee,
-            args,
-            destination,
-            ..
-        } => {
-            count_in_operand(callee, uses);
             for arg in args {
                 count_in_operand(arg, uses);
             }
@@ -1316,12 +1298,6 @@ fn apply_subst_to_terminator<'db>(
                 apply_subst_to_operand(arg, subst);
             }
         }
-        Terminator::SysOp { callee, args, .. } => {
-            apply_subst_to_operand(callee, subst);
-            for arg in args {
-                apply_subst_to_operand(arg, subst);
-            }
-        }
         Terminator::VirtualCall { args, .. } => {
             // No callee operand — only the value args are substituted.
             for arg in args {
@@ -1427,7 +1403,7 @@ fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
     }
 
     // Force-alive: terminator destination locals can't be removed because
-    // the terminator has side effects (Call, Await, SysOp, Spawn).
+    // the terminator has side effects (Call, Await, Spawn).
     // Even if the destination local has 0 read-uses, we must keep it.
     for block in &body.blocks {
         if let Some(term) = &block.terminator {
@@ -1437,7 +1413,6 @@ fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
                 Terminator::Await { destination, .. } => destination.base_local(),
                 Terminator::AwaitAny { destination, .. } => destination.base_local(),
                 Terminator::Spawn { future, .. } => future.base_local(),
-                Terminator::SysOp { destination, .. } => destination.base_local(),
                 Terminator::NarrowBind { destination, .. } => Some(*destination),
                 // Discarded boolean short circuits became Branch above. Keep
                 // coalescing's destination until its null test has executed.
@@ -1648,19 +1623,6 @@ fn rewrite_locals_in_terminator(term: &mut Terminator, map: &[Option<Local>]) {
 
             remap_place(destination, map);
         }
-        Terminator::SysOp {
-            callee,
-            args,
-            destination,
-            ..
-        } => {
-            remap_operand(callee, map);
-            for arg in args {
-                remap_operand(arg, map);
-            }
-
-            remap_place(destination, map);
-        }
         Terminator::VirtualCall {
             args, destination, ..
         } => {
@@ -1802,12 +1764,6 @@ pub(crate) fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl F
         | Terminator::NarrowBind { source: op, .. }
         | Terminator::Throw { value: op } => operand(op, f),
         Terminator::Call {
-            callee,
-            args,
-            destination,
-            ..
-        }
-        | Terminator::SysOp {
             callee,
             args,
             destination,
@@ -2089,19 +2045,6 @@ fn verify_mir(
                     args, destination, ..
                 } => {
                     // No callee operand — the method is resolved at runtime from `iface`.
-                    for a in args {
-                        check_operand(a, &blk);
-                    }
-
-                    check_place(destination, &blk);
-                }
-                Terminator::SysOp {
-                    callee,
-                    args,
-                    destination,
-                    ..
-                } => {
-                    check_operand(callee, &blk);
                     for a in args {
                         check_operand(a, &blk);
                     }
@@ -2564,18 +2507,11 @@ fn verify_local_types(
             }
         }
         let (what, destination, holds_a_value) = match &block.terminator {
-            Some(
-                Terminator::Call {
-                    callee,
-                    destination,
-                    ..
-                }
-                | Terminator::SysOp {
-                    callee,
-                    destination,
-                    ..
-                },
-            ) => ("a call's result", destination, returns_a_value(callee)),
+            Some(Terminator::Call {
+                callee,
+                destination,
+                ..
+            }) => ("a call's result", destination, returns_a_value(callee)),
             Some(Terminator::Spawn { future, .. }) => ("a launched future", future, true),
             Some(Terminator::Await {
                 future,
@@ -2746,12 +2682,6 @@ fn verify_definite_assignment(
                 ..
             }
             | Terminator::VirtualCall {
-                destination,
-                target,
-                unwind,
-                ..
-            }
-            | Terminator::SysOp {
                 destination,
                 target,
                 unwind,
@@ -3026,20 +2956,12 @@ fn verify_definite_assignment(
             Some(Terminator::NarrowBind { source, .. }) => read_operand(&state, source),
             Some(Terminator::Switch { discriminant, .. }) => read_operand(&state, discriminant),
             Some(Terminator::Return) => read_local(&state, Local(0), "return of"),
-            Some(
-                Terminator::Call {
-                    callee,
-                    args,
-                    destination,
-                    ..
-                }
-                | Terminator::SysOp {
-                    callee,
-                    args,
-                    destination,
-                    ..
-                },
-            ) => {
+            Some(Terminator::Call {
+                callee,
+                args,
+                destination,
+                ..
+            }) => {
                 read_operand(&state, callee);
                 for arg in args {
                     read_operand(&state, arg);

@@ -1587,6 +1587,20 @@ pub fn function_is_interface_body<'db>(
     }
 }
 
+/// Whether `func` is an I/O function written in Rust (`$rust_io_function`),
+/// declared in source. A call to one hands control to the engine and resumes
+/// later: it is a suspension point, has no body to inline, and the bytecode
+/// emitter gives it its own instruction.
+pub fn is_io_function<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>) -> bool {
+    let DeclRef::Source(func_loc) = func else {
+        return false;
+    };
+    matches!(
+        baml_compiler2_hir::body::function_body(db, func_loc).as_ref(),
+        FunctionBody::Builtin(baml_compiler2_ast::BuiltinKind::Io)
+    )
+}
+
 /// The name a callable links as, wherever it is declared: a source
 /// declaration by [`definition_display_name`]; a served package's row by its
 /// ADDRESS — its dispatch slot — never the heads the row's own `target`
@@ -8496,7 +8510,7 @@ impl<'db> LoweringContext<'db> {
             AstExpr::Call { callee, .. } => Some(*callee),
             _ => None,
         };
-        let sysop_callee = callee_expr.and_then(|callee| self.sys_op_callee(callee));
+        let sysop_callee = callee_expr.and_then(|callee| self.io_callee(callee));
         // A method-convention sys-op call (e.g. `output_format._render(...)`) has
         // a receiver-relative `param_index` — TIR strips `self` via
         // `skip_self_param` when building the call plan — but the callee's default
@@ -9252,10 +9266,11 @@ impl<'db> LoweringContext<'db> {
         // glue reads only its declared value args plus any synthetic trailing
         // `type` operands needed for generic params that are not already
         // represented by ordinary `type` value params.
-        let sys_op_type_arg_count = self.sys_op_synthetic_type_arg_count(callee);
-        let is_sys_op = sys_op_type_arg_count.is_some();
-        let call_type_arg_operands =
-            self.lower_call_type_args(expr_id, true, sys_op_type_arg_count);
+        let io_type_arg_count = self
+            .io_callee(callee)
+            .map(|fl| self.io_trailing_type_arg_count(fl));
+        let is_io_call = io_type_arg_count.is_some();
+        let call_type_arg_operands = self.lower_call_type_args(expr_id, true, io_type_arg_count);
 
         // ── Prepend the callee's owner frame ─────────────────────────────────
         // For `b.describe()` where `b: Box<int>`, the method `describe` is compiled
@@ -9368,20 +9383,13 @@ impl<'db> LoweringContext<'db> {
             return Ok(());
         }
 
-        if is_sys_op {
-            // BEP-034 phase D′: sys-ops now lower to a single
-            // `Terminator::SysOp` that runs the op inline in the
-            // engine and binds the return value directly into `dest`
-            // — no intermediate `Future` heap object, no separate
-            // `Await` terminator, no `FutureManager` entry.
-            //
-            // The bytecode emit just becomes:
-            //     <args ...>
-            //     SYS_OP g
-            //     <store dest>
-            // The terminator binds a local); any other destination (a field,
-            // an element, the value behind a cell) is written from a temp
-            // once the op has returned.
+        if is_io_call {
+            // A call to an I/O function is an ordinary call whose operands
+            // are the function's own layout: no checked layout, defaults
+            // already materialized, and type arguments trailing. The emitter
+            // chooses the instruction from the callee. A call binds a local;
+            // any other destination (a field, an element, the value behind a
+            // cell) is written from a temp once the op has returned.
             let dest_local = match &dest {
                 Place::Local(l) => *l,
                 _ => {
@@ -9394,16 +9402,17 @@ impl<'db> LoweringContext<'db> {
             // runtime `baml_type::RuntimeTy` descriptors. The Rust glue reads them
             // positionally after the regular value args, so append them here
             // instead of prepending them like regular BAML frame type args.
-            let sys_op_arg_operands = if ntypeargs > 0 {
+            let io_arg_operands = if ntypeargs > 0 {
                 let mut combined = arg_operands;
                 combined.extend(type_arg_operands);
                 combined
             } else {
                 arg_operands
             };
-            self.builder.sys_op(
+            self.builder.call_with_type_args(
                 callee_operand,
-                sys_op_arg_operands,
+                io_arg_operands,
+                0,
                 Place::Local(dest_local),
                 target,
             );
@@ -9477,9 +9486,9 @@ impl<'db> LoweringContext<'db> {
         uses(self.tir_resolution(callee)) || uses(self.tir_path_final_resolution(callee))
     }
 
-    fn sys_op_callee(&self, callee: AstExprId) -> Option<FunctionLoc<'db>> {
-        use baml_compiler2_ast::BuiltinKind;
-
+    /// The I/O function (`$rust_io_function`) `callee` names, if it names one.
+    fn io_callee(&self, callee: AstExprId) -> Option<FunctionLoc<'db>> {
+        let is_io = |fl: FunctionLoc<'db>| is_io_function(self.db, DeclRef::Source(fl));
         // ── Path callee (single- or multi-segment) ─────────────────────────────
         if let AstExpr::Path(segments) = &self.body.exprs[callee] {
             let func_loc = if segments.len() == 1 {
@@ -9514,11 +9523,8 @@ impl<'db> LoweringContext<'db> {
                         .and_then(|res| resolution_func_loc(res))
                 }
             };
-            if let Some(fl) = func_loc {
-                let body = baml_compiler2_hir::body::function_body(self.db, fl);
-                if let FunctionBody::Builtin(BuiltinKind::Io) = body.as_ref() {
-                    return Some(fl);
-                }
+            if let Some(fl) = func_loc.filter(|&fl| is_io(fl)) {
+                return Some(fl);
             }
         }
 
@@ -9531,14 +9537,12 @@ impl<'db> LoweringContext<'db> {
         if let AstExpr::MemberAccess { .. } | AstExpr::OptionalMemberAccess { .. } =
             &self.body.exprs[callee]
         {
-            if let Some(resolution) = self.tir_resolution(callee) {
-                let func_loc = resolution_func_loc(resolution);
-                if let Some(fl) = func_loc {
-                    let body = baml_compiler2_hir::body::function_body(self.db, fl);
-                    if let FunctionBody::Builtin(BuiltinKind::Io) = body.as_ref() {
-                        return Some(fl);
-                    }
-                }
+            if let Some(fl) = self
+                .tir_resolution(callee)
+                .and_then(|resolution| resolution_func_loc(resolution))
+                .filter(|&fl| is_io(fl))
+            {
+                return Some(fl);
             }
         }
 
@@ -9621,72 +9625,10 @@ impl<'db> LoweringContext<'db> {
         None
     }
 
-    fn sys_op_synthetic_type_arg_count(&self, callee: AstExprId) -> Option<usize> {
-        use baml_compiler2_ast::BuiltinKind;
-
-        // ── Path callee (single- or multi-segment) ─────────────────────────────
-        if let AstExpr::Path(segments) = &self.body.exprs[callee] {
-            let func_loc = if segments.len() == 1 {
-                let span_start = self
-                    .source_map
-                    .as_ref()
-                    .map(|sm| sm.expr_span(callee).start())
-                    .unwrap_or_default();
-                let resolved = resolve_name_at_in_scope(
-                    self.db,
-                    self.file,
-                    span_start,
-                    &segments[0],
-                    self.scope_func_name.as_ref(),
-                );
-                match resolved {
-                    ResolvedName::Builtin(Definition::Function(fl)) => Some(fl),
-                    ResolvedName::Item(Definition::Function(fl)) => Some(fl),
-                    _ => None,
-                }
-            } else {
-                // Multi-segment: the value-rooted ladder's final resolution first
-                // (local-rooted paths like `file.read_string`), then the flat
-                // resolution (package paths).
-                let from_pmr = self
-                    .tir_path_final_resolution(callee)
-                    .and_then(|res| resolution_func_loc(res));
-                if from_pmr.is_some() {
-                    from_pmr
-                } else {
-                    self.tir_resolution(callee)
-                        .and_then(|res| resolution_func_loc(res))
-                }
-            };
-            if let Some(fl) = func_loc {
-                let body = baml_compiler2_hir::body::function_body(self.db, fl);
-                if let FunctionBody::Builtin(BuiltinKind::Io) = body.as_ref() {
-                    return Some(self.synthetic_type_arg_count_for_sys_op(fl));
-                }
-            }
-        }
-
-        // ── NEW: MemberAccess callee (e.g. f.read, sock.recv) ──────────────────
-        // See `sys_op_callee`: `f?.read` names the same member, so the
-        // optional-chained shape has to be recognized as a sys-op too.
-        if let AstExpr::MemberAccess { .. } | AstExpr::OptionalMemberAccess { .. } =
-            &self.body.exprs[callee]
-        {
-            if let Some(resolution) = self.tir_resolution(callee) {
-                let func_loc = resolution_func_loc(resolution);
-                if let Some(fl) = func_loc {
-                    let body = baml_compiler2_hir::body::function_body(self.db, fl);
-                    if let FunctionBody::Builtin(BuiltinKind::Io) = body.as_ref() {
-                        return Some(self.synthetic_type_arg_count_for_sys_op(fl));
-                    }
-                }
-            }
-        }
-
-        None
-    }
-
-    fn synthetic_type_arg_count_for_sys_op(
+    /// How many type arguments a call to the I/O function `func_loc` passes
+    /// after its value arguments: one per generic parameter not already passed
+    /// as a declared `type` value parameter.
+    fn io_trailing_type_arg_count(
         &self,
         func_loc: baml_compiler2_hir::loc::FunctionLoc<'_>,
     ) -> usize {
@@ -9708,7 +9650,7 @@ impl<'db> LoweringContext<'db> {
 
     /// Check if the callee resolves to a `$compiler_intrinsic` function and return the
     /// corresponding `IntrinsicOp`. Follows the same resolution pattern as
-    /// `sys_op_synthetic_type_arg_count`.
+    /// `io_callee`.
     fn check_intrinsic(&self, callee: AstExprId) -> Option<IntrinsicOp> {
         use baml_compiler2_ast::BuiltinKind;
 

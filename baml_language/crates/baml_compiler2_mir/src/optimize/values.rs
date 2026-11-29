@@ -419,11 +419,6 @@ fn live_out<const PRECISE: bool>(
                 unwind,
                 ..
             }
-            | Terminator::SysOp {
-                destination,
-                unwind,
-                ..
-            }
             | Terminator::Await {
                 destination,
                 unwind,
@@ -536,10 +531,6 @@ pub(super) fn materialize_operand_prefixes(body: &mut MirFunctionBody<'_>) {
                 ..
             }
             | Terminator::VirtualCall {
-                destination: Place::Local(local),
-                ..
-            }
-            | Terminator::SysOp {
                 destination: Place::Local(local),
                 ..
             }

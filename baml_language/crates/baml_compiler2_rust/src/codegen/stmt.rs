@@ -339,10 +339,9 @@ impl<'db> Generator<'_, 'db> {
             | Terminator::Unreachable
             | Terminator::Throw { .. }
             | Terminator::Rethrow { .. } => {}
-            Terminator::SysOp { .. }
-            | Terminator::Spawn { .. }
-            | Terminator::Await { .. }
-            | Terminator::AwaitAny { .. } => self.suspension(id)?,
+            Terminator::Spawn { .. } | Terminator::Await { .. } | Terminator::AwaitAny { .. } => {
+                self.suspension(id)?;
+            }
         }
         Ok(())
     }

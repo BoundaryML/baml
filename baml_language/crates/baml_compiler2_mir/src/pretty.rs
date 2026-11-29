@@ -475,30 +475,6 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
         Terminator::Unreachable => {
             write!(f, "unreachable;")
         }
-        Terminator::SysOp {
-            callee,
-            args,
-            destination,
-            target,
-            unwind,
-        } => {
-            write!(f, "{destination} = sys_op ")?;
-            write_operand(f, db, callee)?;
-            write!(f, "(")?;
-            let mut wrote_arg = false;
-            for arg in args {
-                if wrote_arg {
-                    write!(f, ", ")?;
-                }
-                write_operand(f, db, arg)?;
-                wrote_arg = true;
-            }
-            write!(f, ") -> {target}")?;
-            if let Some(u) = unwind {
-                write!(f, " unwind {u}")?;
-            }
-            write!(f, ";")
-        }
         Terminator::Spawn {
             plan,
             future,
