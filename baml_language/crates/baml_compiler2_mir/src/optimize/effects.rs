@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use baml_type::{Literal, RuntimeTy};
 
 use crate::{
-    BinOp, Constant, IndexKind, Local, MirFunctionBody, Operand, Place, Rvalue, StatementKind,
-    Terminator, UnaryOp, memory,
+    BinOp, Constant, IndexKind, Local, MirFunctionBody, Operand, OperandKind, Place, Rvalue,
+    StatementKind, Terminator, UnaryOp, memory,
 };
 
 const MIN: i64 = baml_type::int::MIN;
@@ -222,6 +222,7 @@ impl Facts {
             },
             Rvalue::BinaryOp {
                 op: BinOp::Sub,
+                kind: OperandKind::Int,
                 left,
                 right,
             } => {
@@ -240,11 +241,16 @@ impl Facts {
         match value {
             Rvalue::Use(operand) => Some(self.range(self.number(operand, body)?)),
             Rvalue::Len(_) => Some(Range::LENGTH),
-            Rvalue::BinaryOp { op, left, right } => self
+            Rvalue::BinaryOp {
+                op,
+                kind: OperandKind::Int,
+                left,
+                right,
+            } => self
                 .range(self.number(left, body)?)
                 .arithmetic(*op, self.range(self.number(right, body)?)),
             Rvalue::UnaryOp {
-                op: UnaryOp::Neg,
+                op: UnaryOp::Neg(OperandKind::Int),
                 operand,
             } => Range::exact(0).arithmetic(BinOp::Sub, self.range(self.number(operand, body)?)),
             _ => None,
@@ -292,11 +298,15 @@ impl Facts {
                 let length_value = self.length_value(value, body);
                 let condition = match value {
                     Rvalue::Use(operand) => self.condition(operand),
-                    Rvalue::BinaryOp { op, left, right }
-                        if matches!(
-                            op,
-                            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
-                        ) =>
+                    Rvalue::BinaryOp {
+                        op,
+                        kind: OperandKind::Int,
+                        left,
+                        right,
+                    } if matches!(
+                        op,
+                        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                    ) =>
                     {
                         self.number(left, body).zip(self.number(right, body)).map(
                             |(left, right)| Condition {
@@ -360,8 +370,10 @@ impl Facts {
             StatementKind::FreshCell { local, .. } => self.forget(*local),
             // Aliasing writes may invalidate both a container and references
             // obtained through it. Do not try to infer disjointness here.
+            // Storing a global forgets every fact, as any heap write does.
             StatementKind::Assign { .. }
             | StatementKind::VirtualFieldStore { .. }
+            | StatementKind::StoreGlobal { .. }
             | StatementKind::Intrinsic { .. } => *self = Self::default(),
             StatementKind::Drop(_) | StatementKind::Nop => {}
         }
@@ -489,7 +501,7 @@ impl Facts {
                 value,
                 Rvalue::BinaryOp { .. }
                     | Rvalue::UnaryOp {
-                        op: UnaryOp::Neg,
+                        op: UnaryOp::Neg(_),
                         ..
                     }
             ) && self.integer_value(value, body).is_some()
@@ -565,13 +577,6 @@ impl Analysis {
                 // heap location, and every fact here is about one.
                 term if memory::terminator_clobbers(clobber_model, term).heap => {
                     facts = Facts::default();
-                }
-                Terminator::ShortCircuit { destination, .. } => {
-                    if let Place::Local(local) = destination {
-                        facts.forget(*local);
-                    } else {
-                        facts = Facts::default();
-                    }
                 }
                 Terminator::NarrowBind { destination, .. } => facts.forget(*destination),
                 _ => {}

@@ -15,7 +15,7 @@ use super::{
     lower_interface_associated_bindings, lower_ref_in, lower_ref_in_at, match_ty_patterns,
     normalized_arg_implements_bound, resolve_ref_to_interface,
 };
-use crate::{diagnostics::TirTypeError, lower::qualify_def};
+use crate::{diagnostics::TirTypeError, impls::package_impl_locs, lower::qualify_def};
 
 /// Fully-resolved data for one `implements` block, keyed by its stable
 /// [`ImplLoc`](baml_compiler2_hir::loc::ImplLoc).
@@ -1573,27 +1573,6 @@ pub struct ResolvedImpl<'db> {
     pub impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
     /// The impl's own generic params bound to the realized type arguments.
     pub bindings: TypeBindings,
-}
-
-/// Every `implements` block id declared in a package, as stable `ImplLoc`s.
-#[salsa::tracked(returns(ref))]
-pub fn package_impl_locs(
-    db: &dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-) -> Vec<baml_compiler2_hir::loc::ImplLoc<'_>> {
-    let mut out = Vec::new();
-    // Scan only the package's own files, so edits to another root's file
-    // set never invalidate this query.
-    for file in pkg_id.files(db) {
-        // `file_impls` yields the blocks in source order, so the resolver's
-        // "first full match" is reproducible.
-        out.extend(
-            baml_compiler2_hir::item_data::file_impls(db, *file)
-                .iter()
-                .copied(),
-        );
-    }
-    out
 }
 
 /// Recursion budget for verifying generic bounds: a bounded blanket can itself

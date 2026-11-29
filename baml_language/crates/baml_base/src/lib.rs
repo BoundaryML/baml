@@ -10,6 +10,7 @@ pub mod lang;
 pub mod language;
 pub mod line_index;
 pub mod num_lit;
+pub mod package_order;
 pub mod qualified_name;
 
 // Re-export everything for convenience

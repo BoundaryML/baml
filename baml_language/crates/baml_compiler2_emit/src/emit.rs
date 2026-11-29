@@ -18,8 +18,8 @@ use baml_compiler2_hir_ty::{
 };
 use baml_compiler2_mir::{
     BasicBlock, BinOp, BlockId, Constant, IndexKind, IntrinsicOp, Local, LogLevel, MirFunctionBody,
-    Operand, Place, RealizedTy, RuntimeTy, Rvalue, StatementKind, SwitchKey as MirSwitchKey,
-    Terminator, TyTemplate, TypeTest, UnaryOp,
+    Operand, OperandKind, Place, RealizedTy, RuntimeTy, Rvalue, StatementKind,
+    SwitchKey as MirSwitchKey, Terminator, TyTemplate, TypeTest, UnaryOp,
     memory::{self, CellId},
 };
 use baml_type::DeclName;
@@ -32,18 +32,6 @@ use bex_vm_types::{
         JumpTableData, LineTableEntry, OperandMeta, SwitchKey, SwitchTable,
     },
 };
-
-/// Coarse arithmetic-type classification used by [`try_specialize_binary_op`].
-///
-/// Collapses `RuntimeTy::Int` / `RuntimeTy::Literal(Int(_))` (and similar) into a
-/// single tag so specialization works regardless of whether TIR preserved a
-/// literal type after constant-folding.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ArithTyClass {
-    Int,
-    Float,
-    Bigint,
-}
 
 // ============================================================================
 // Switch Strategy Analysis
@@ -327,9 +315,9 @@ struct StackifyCodegen<'db: 'ctx, 'ctx, 'obj, 'w> {
     /// Used for debug metadata in `MakeClosure` instructions.
     lambda_names: Vec<String>,
 
-    /// Compile-time types for this function's closure captures, indexed by
-    /// `Place::Capture`.
-    capture_types: Vec<RuntimeTy>,
+    /// The declared type behind each of this function's captures, indexed
+    /// by `Place::Capture` ([`MirFunctionBody::captures`]).
+    capture_types: Vec<Option<RuntimeTy>>,
 
     /// Set of locals that are captured by child lambdas and need cell wrapping.
     /// Derived from `LocalDecl.is_captured` during `compile()`.
@@ -347,10 +335,6 @@ struct StackifyCodegen<'db: 'ctx, 'ctx, 'obj, 'w> {
 
     /// Capture slots whose cell may be read or written by a spawned thread.
     spawn_captured_captures: HashSet<usize>,
-    /// Per local: an array iterator compiled as an index walk (O1+).
-    array_walks: Vec<bool>,
-    /// The hidden slot holding each walked iterator's next index.
-    walk_index_slots: HashMap<Local, usize>,
     /// Which objects only this thread can reach, whose container accesses
     /// skip the lock. `None` at O0, where every access keeps it.
     escape: Option<baml_compiler2_mir::escape::EscapeFacts>,
@@ -423,16 +407,10 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             slot_names: Vec::new(),
             lambda_object_indices: ctx.lambda_object_indices.to_vec(),
             lambda_names: ctx.lambda_names.to_vec(),
-            capture_types: ctx.capture_types.to_vec(),
+            capture_types: body.captures.clone(),
             captured_locals: HashSet::new(),
             spawn_captured_locals: HashSet::new(),
             spawn_captured_captures: ctx.spawn_capture_indices.clone(),
-            array_walks: if escape.is_some() {
-                baml_compiler2_mir::escape::array_walks(ctx.db, body, arity)
-            } else {
-                Vec::new()
-            },
-            walk_index_slots: HashMap::new(),
             escape,
         }
     }
@@ -525,9 +503,11 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             // `Local` reports the value type while naming a pointer; nothing
             // asks for a bare pointer's type.
             Place::Local(local) => self.local_types.get(local).cloned(),
-            Place::Capture(idx) => self.capture_types.get(*idx).cloned(),
+            Place::Capture(idx) | Place::Deref(CellId::Capture(idx)) => self
+                .capture_types
+                .get(*idx)
+                .map(|ty| ty.clone().unwrap_or(RuntimeTy::Unknown)),
             Place::Deref(CellId::Local(local)) => self.local_types.get(local).cloned(),
-            Place::Deref(CellId::Capture(idx)) => self.capture_types.get(*idx).cloned(),
             Place::Field { base, field } => {
                 let base_ty = self.resolve_place_type(base)?;
                 match &base_ty {
@@ -570,43 +550,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         }
         match &du.def.as_ref()?.rvalue {
             Rvalue::Use(Operand::Constant(Constant::Int(value))) => Some(*value),
-            _ => None,
-        }
-    }
-
-    /// Resolve the compile-time type of an operand, if known.
-    fn resolve_operand_type(&self, operand: &Operand<'ctx>) -> Option<RuntimeTy> {
-        match operand {
-            Operand::Constant(c) => match c {
-                Constant::Int(_) => Some(RuntimeTy::int()),
-                Constant::Bigint(_) => Some(RuntimeTy::bigint()),
-                Constant::Float(_) => Some(RuntimeTy::float()),
-                Constant::String(_) => Some(RuntimeTy::string()),
-                Constant::Bool(_) => Some(RuntimeTy::bool()),
-                Constant::Null => Some(RuntimeTy::null()),
-                Constant::OmittedArg => None,
-                _ => None,
-            },
-            Operand::Copy(place) | Operand::Move(place) => self.resolve_place_type(place),
-        }
-    }
-
-    /// Classify a type for binary-op specialization. Returns `None` if the
-    /// type isn't one of the primitive numeric forms we can specialize on.
-    ///
-    /// Both `RuntimeTy::Int` and `RuntimeTy::Literal(Literal::Int(_), _)` map to
-    /// `Int`, and similarly for `Float`/`Bigint`. This lets us specialize
-    /// expressions like `(-1n) & 255n` where the lhs operand carries a
-    /// `RuntimeTy::Literal(Bigint(-1))` after constant-folding in TIR.
-    fn classify_arith_ty(ty: &RuntimeTy) -> Option<ArithTyClass> {
-        use RuntimeTy as T;
-        match ty {
-            T::Int => Some(ArithTyClass::Int),
-            T::Float => Some(ArithTyClass::Float),
-            T::Bigint => Some(ArithTyClass::Bigint),
-            T::Literal(baml_type::Literal::Int(_), _) => Some(ArithTyClass::Int),
-            T::Literal(baml_type::Literal::Float(_), _) => Some(ArithTyClass::Float),
-            T::Literal(baml_type::Literal::Bigint(_), _) => Some(ArithTyClass::Bigint),
             _ => None,
         }
     }
@@ -668,7 +611,11 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         seen: &mut HashSet<Local>,
     ) -> bool {
         match rvalue {
-            Rvalue::Use(operand) | Rvalue::UnaryOp { operand, .. } => {
+            Rvalue::Use(operand)
+            | Rvalue::Narrow(operand)
+            | Rvalue::Widen(operand)
+            | Rvalue::UnaryOp { operand, .. }
+            | Rvalue::Convert { operand, .. } => {
                 self.operand_reads_spawn_captured_local(operand, seen)
             }
             Rvalue::BinaryOp { left, right, .. } => {
@@ -697,9 +644,11 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 self.operand_reads_spawn_captured_local(key, seen)
                     || self.operand_reads_spawn_captured_local(value, seen)
             }),
-            Rvalue::Discriminant(place) | Rvalue::TypeTag(place) | Rvalue::Len(place) => {
-                self.place_reads_spawn_captured_local(place, seen)
-            }
+            Rvalue::Discriminant(place)
+            | Rvalue::TypeTag(place)
+            | Rvalue::Len(place)
+            | Rvalue::IsOmitted(place)
+            | Rvalue::Take(place) => self.place_reads_spawn_captured_local(place, seen),
             Rvalue::IsType { operand, .. }
             | Rvalue::IsTypeTag { operand, .. }
             | Rvalue::SatisfiesBound { ty: operand, .. }
@@ -728,76 +677,58 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             && !self.operand_reads_spawn_captured_local(right, &mut seen)
     }
 
-    /// Try to emit a specialized instruction for a binary operation based on
-    /// static operand types. Returns `None` when types can't be resolved or
-    /// don't match a specialized form (mixed int/float, strings, bitwise, etc.).
-    fn try_specialize_binary_op(
+    /// The instruction for the typed operator `op` on operands of `kind`:
+    /// the specialized one the kind names, or the generic one where the
+    /// interpreter has no specialized form (`int` bitwise, `float %`,
+    /// `string`, `bool`). An operand read from a cell a spawned closure can
+    /// write takes the generic instruction too: another task may store into
+    /// the cell between the operator's reads, and only the generic
+    /// instructions check what they read.
+    fn binary_instruction(
         &self,
         op: BinOp,
+        kind: OperandKind,
         left: &Operand<'ctx>,
         right: &Operand<'ctx>,
-    ) -> Option<Instruction> {
+    ) -> Instruction {
         if !self.binary_operands_can_use_specialized_op(left, right) {
-            return None;
+            return Self::binop_instruction(op);
         }
-
-        let left_ty = self.resolve_operand_type(left)?;
-        let right_ty = self.resolve_operand_type(right)?;
-
-        let left_class = Self::classify_arith_ty(&left_ty)?;
-        let right_class = Self::classify_arith_ty(&right_ty)?;
-
-        match (left_class, right_class) {
-            (ArithTyClass::Int, ArithTyClass::Int) => match op {
-                BinOp::Add => Some(Instruction::AddInt),
-                BinOp::Sub => Some(Instruction::SubInt),
-                BinOp::Mul => Some(Instruction::MulInt),
-                BinOp::Div => Some(Instruction::DivInt),
-                BinOp::Mod => Some(Instruction::ModInt),
-                BinOp::Eq => Some(Instruction::CmpIntOp(CmpOp::Eq)),
-                BinOp::Ne => Some(Instruction::CmpIntOp(CmpOp::NotEq)),
-                BinOp::Lt => Some(Instruction::CmpIntOp(CmpOp::Lt)),
-                BinOp::Le => Some(Instruction::CmpIntOp(CmpOp::LtEq)),
-                BinOp::Gt => Some(Instruction::CmpIntOp(CmpOp::Gt)),
-                BinOp::Ge => Some(Instruction::CmpIntOp(CmpOp::GtEq)),
-                _ => None, // bitwise ops stay generic
+        let cmp = |op| match op {
+            BinOp::Eq => CmpOp::Eq,
+            BinOp::Ne => CmpOp::NotEq,
+            BinOp::Lt => CmpOp::Lt,
+            BinOp::Le => CmpOp::LtEq,
+            BinOp::Gt => CmpOp::Gt,
+            _ => CmpOp::GtEq,
+        };
+        match (kind, op) {
+            (_, op) if op.is_comparison() => match kind {
+                OperandKind::Int => Instruction::CmpIntOp(cmp(op)),
+                OperandKind::Float => Instruction::CmpFloatOp(cmp(op)),
+                OperandKind::Bigint => Instruction::CmpBigintOp(cmp(op)),
+                OperandKind::String | OperandKind::Bool => Self::binop_instruction(op),
             },
-            (ArithTyClass::Float, ArithTyClass::Float) => match op {
-                BinOp::Add => Some(Instruction::AddFloat),
-                BinOp::Sub => Some(Instruction::SubFloat),
-                BinOp::Mul => Some(Instruction::MulFloat),
-                BinOp::Div => Some(Instruction::DivFloat),
-                BinOp::Eq => Some(Instruction::CmpFloatOp(CmpOp::Eq)),
-                BinOp::Ne => Some(Instruction::CmpFloatOp(CmpOp::NotEq)),
-                BinOp::Lt => Some(Instruction::CmpFloatOp(CmpOp::Lt)),
-                BinOp::Le => Some(Instruction::CmpFloatOp(CmpOp::LtEq)),
-                BinOp::Gt => Some(Instruction::CmpFloatOp(CmpOp::Gt)),
-                BinOp::Ge => Some(Instruction::CmpFloatOp(CmpOp::GtEq)),
-                _ => None,
-            },
-            // A mixed `bigint`/`int` pair routes to the same specialized
-            // opcodes: the VM resolves the lone `int` operand to a small local
-            // `BigInt` without allocating a heap bigint for it.
-            (ArithTyClass::Bigint | ArithTyClass::Int, ArithTyClass::Bigint)
-            | (ArithTyClass::Bigint, ArithTyClass::Int) => match op {
-                BinOp::Add => Some(Instruction::AddBigint),
-                BinOp::Sub => Some(Instruction::SubBigint),
-                BinOp::Mul => Some(Instruction::MulBigint),
-                BinOp::Div => Some(Instruction::DivBigint),
-                BinOp::Mod => Some(Instruction::ModBigint),
-                BinOp::BitAnd => Some(Instruction::BitAndBigint),
-                BinOp::BitOr => Some(Instruction::BitOrBigint),
-                BinOp::BitXor => Some(Instruction::BitXorBigint),
-                BinOp::Shl => Some(Instruction::ShlBigint),
-                BinOp::Shr => Some(Instruction::ShrBigint),
-                BinOp::Eq => Some(Instruction::CmpBigintOp(CmpOp::Eq)),
-                BinOp::Ne => Some(Instruction::CmpBigintOp(CmpOp::NotEq)),
-                BinOp::Lt => Some(Instruction::CmpBigintOp(CmpOp::Lt)),
-                BinOp::Le => Some(Instruction::CmpBigintOp(CmpOp::LtEq)),
-                BinOp::Gt => Some(Instruction::CmpBigintOp(CmpOp::Gt)),
-                BinOp::Ge => Some(Instruction::CmpBigintOp(CmpOp::GtEq)),
-            },
-            _ => None,
+            (OperandKind::Int, BinOp::Add) => Instruction::AddInt,
+            (OperandKind::Int, BinOp::Sub) => Instruction::SubInt,
+            (OperandKind::Int, BinOp::Mul) => Instruction::MulInt,
+            (OperandKind::Int, BinOp::Div) => Instruction::DivInt,
+            (OperandKind::Int, BinOp::Mod) => Instruction::ModInt,
+            (OperandKind::Float, BinOp::Add) => Instruction::AddFloat,
+            (OperandKind::Float, BinOp::Sub) => Instruction::SubFloat,
+            (OperandKind::Float, BinOp::Mul) => Instruction::MulFloat,
+            (OperandKind::Float, BinOp::Div) => Instruction::DivFloat,
+            (OperandKind::Bigint, BinOp::Add) => Instruction::AddBigint,
+            (OperandKind::Bigint, BinOp::Sub) => Instruction::SubBigint,
+            (OperandKind::Bigint, BinOp::Mul) => Instruction::MulBigint,
+            (OperandKind::Bigint, BinOp::Div) => Instruction::DivBigint,
+            (OperandKind::Bigint, BinOp::Mod) => Instruction::ModBigint,
+            (OperandKind::Bigint, BinOp::BitAnd) => Instruction::BitAndBigint,
+            (OperandKind::Bigint, BinOp::BitOr) => Instruction::BitOrBigint,
+            (OperandKind::Bigint, BinOp::BitXor) => Instruction::BitXorBigint,
+            (OperandKind::Bigint, BinOp::Shl) => Instruction::ShlBigint,
+            (OperandKind::Bigint, BinOp::Shr) => Instruction::ShrBigint,
+            _ => Self::binop_instruction(op),
         }
     }
 
@@ -1051,72 +982,8 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             }
         }
 
-        // A walked iterator's slot holds its array; its index gets a slot of
-        // its own, which no MIR local names.
-        self.walk_index_slots.clear();
-        for (idx, &walk) in self.array_walks.iter().enumerate() {
-            if walk && self.local_slots.contains_key(&Local(idx)) {
-                self.walk_index_slots.insert(Local(idx), next_slot);
-                next_slot += 1;
-                slots_to_allocate += 1;
-            }
-        }
-
         // VM pre-allocates these slots when entering the frame.
         self.real_local_count = slots_to_allocate;
-    }
-
-    /// `it = xs.iter()` or `x = it.next()` on a walked iterator, emitted as
-    /// the index walk; `false` when the call is not one.
-    fn emit_array_walk_step(
-        &mut self,
-        method: &str,
-        args: &[Operand<'ctx>],
-        destination: &Place,
-        target: baml_compiler2_mir::BlockId,
-    ) -> bool {
-        let (
-            [Operand::Copy(Place::Local(receiver)) | Operand::Move(Place::Local(receiver))],
-            Place::Local(result),
-        ) = (args, destination)
-        else {
-            return false;
-        };
-        match method {
-            "iter" => {
-                let Some(&index) = self.walk_index_slots.get(result) else {
-                    return false;
-                };
-                // The iterator's slot holds the array; the walk starts at 0.
-                unwrap_infallible(pull_semantics::walk_call_direct_args(self, args));
-                self.emit_store_place(destination);
-                self.emit_constant(&Constant::Int(0));
-                let inst = self.emit(Instruction::StoreVar(index));
-                self.terminator_pc = Some(inst);
-            }
-            "next" => {
-                let (Some(&index), Some(&iterator)) = (
-                    self.walk_index_slots.get(receiver),
-                    self.local_slots.get(receiver),
-                ) else {
-                    return false;
-                };
-                let thread_local = self
-                    .escape
-                    .as_ref()
-                    .is_some_and(|facts| facts.contents_are_thread_local(*receiver));
-                let inst = self.emit(if thread_local {
-                    Instruction::ArrayIterNextLocal { iterator, index }
-                } else {
-                    Instruction::ArrayIterNext { iterator, index }
-                });
-                self.terminator_pc = Some(inst);
-                self.emit_store_place(destination);
-            }
-            _ => return false,
-        }
-        self.emit_jump_unless_fallthrough(target);
-        true
     }
 
     /// Get current program counter (next instruction index).
@@ -1191,7 +1058,9 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             (_, Some(span)) => self.span_to_line(span, true),
             (_, None) => 0,
         };
-        let file = scope.callee.file(self.db);
+        let Some(file) = scope.callee.file(self.db) else {
+            unreachable!("only a function written in a file is inlined")
+        };
         let file_id = file.file_id(self.db);
         if self.own_file != Some(file_id) {
             self.inlined_line_starts
@@ -1566,11 +1435,10 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         self.bytecode.meta[index].operand = Some(operand);
     }
 
-    /// Record the checked argument layout of an already-emitted call.
-    fn record_call_layout(&mut self, index: usize, layout: Option<&baml_type::CallLayout>) {
-        if let Some(layout) = layout {
-            self.bytecode.call_layouts.insert(index, layout.clone());
-        }
+    /// Record the slots an already-emitted call through a value or an
+    /// interface pushed, which the run time reconciles with its callee's.
+    fn record_call_layout(&mut self, index: usize, layout: &baml_type::CallLayout) {
+        self.bytecode.call_layouts.insert(index, layout.clone());
     }
 
     /// Set `OperandMeta::Var` for an instruction if the slot has a name.
@@ -1841,6 +1709,13 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 );
                 let inst = self.emit(Instruction::VirtualStoreField(*field_index as usize));
                 self.set_operand(inst, OperandMeta::Field(field.to_string()));
+            }
+            StatementKind::StoreGlobal { global, value } => {
+                self.emit_operand_pull(value);
+                let name = baml_compiler2_mir::global_display_name(self.db, *global);
+                let slot = self.refs.let_global(*global);
+                let inst = self.emit(Instruction::StoreGlobal(slot));
+                self.set_operand(inst, OperandMeta::Global(name));
             }
             StatementKind::Drop(place) => {
                 unwrap_infallible(pull_semantics::walk_drop_statement(self, place));
@@ -2174,7 +2049,13 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             return false;
         };
 
-        let Rvalue::BinaryOp { op, left, right } = value else {
+        let Rvalue::BinaryOp {
+            op,
+            kind,
+            left,
+            right,
+        } = value
+        else {
             return false;
         };
 
@@ -2188,9 +2069,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         self.emit(Instruction::Copy(0));
         unwrap_infallible(self.load_field(*field, &name, base));
         self.emit_operand_pull(right);
-        let instruction = self
-            .try_specialize_binary_op(*op, left, right)
-            .unwrap_or_else(|| Self::binop_instruction(*op));
+        let instruction = self.binary_instruction(*op, *kind, left, right);
         self.emit(instruction);
         unwrap_infallible(self.store_field_value(*field, &name, base));
         true
@@ -2529,6 +2408,9 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 let global_idx = self.refs.let_global(*binding).raw();
                 let inst = self.emit(Instruction::LoadGlobal(GlobalIndex::from_raw(global_idx)));
                 self.set_operand(inst, OperandMeta::Global(name_str));
+            }
+            Constant::GlobalInitializer(_) => {
+                unreachable!("an initializer is only ever a callee, never a value")
             }
             Constant::GenericFunction { func, type_args } => {
                 // `foo<int>` as a value: the same pooled wrapper, carrying its
@@ -2877,7 +2759,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
             Terminator::Call {
                 has_trace,
-                argument_layout,
                 callee,
                 args,
                 ntypeargs,
@@ -2889,14 +2770,54 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 let ntypeargs = u16::try_from(*ntypeargs)
                     .unwrap_or_else(|_| unreachable!("a call's type-argument count fits in u16"));
                 let call_span = self.current_debug_span;
-                let callee_item = pull_semantics::resolve_constant_function_item(
-                    callee,
-                    &self.analysis.classifications,
-                    &self.analysis.def_use,
-                );
+                if let Operand::Constant(Constant::GlobalInitializer(binding)) = callee {
+                    // `$init` calling a global's initializer: a direct call
+                    // of the slot the tail placed it at.
+                    let Some(&slot) = self.refs.initializers.get(binding) else {
+                        unreachable!("an initializer `$init` calls was not placed")
+                    };
+                    let inst = self.emit(Instruction::Call {
+                        callee: slot,
+                        ntypeargs,
+                    });
+                    self.terminator_pc = Some(inst);
+                    let global = baml_compiler2_mir::definition_display_name(
+                        self.db,
+                        baml_compiler2_hir::contributions::Definition::Let(*binding),
+                    );
+                    self.set_operand(
+                        inst,
+                        OperandMeta::Callable(bex_vm_types::init_let_helper_name(&global)),
+                    );
+                    self.emit_store_place(destination);
+                    self.emit_jump_unless_fallthrough(*target);
+                    return;
+                }
+                let callee_item = match callee {
+                    Operand::Constant(Constant::Function(func)) => Some(*func),
+                    _ => None,
+                };
                 let global_callee = callee_item
                     .and_then(|func| self.try_function_global_index(func))
                     .map(GlobalIndex::from_raw);
+
+                if is_io_call(self.db, term) {
+                    let (Some(func), Some(global_callee)) = (callee_item, global_callee) else {
+                        panic!("an I/O function called directly has a global: {callee:?}")
+                    };
+                    unwrap_infallible(pull_semantics::walk_call_direct_args(self, args));
+                    let inst = self.emit(Instruction::SysOp(global_callee));
+                    self.terminator_pc = Some(inst);
+                    self.set_operand(
+                        inst,
+                        OperandMeta::Callable(baml_compiler2_mir::function_display_name(
+                            self.db, func,
+                        )),
+                    );
+                    self.emit_store_place(destination);
+                    self.emit_jump_unless_fallthrough(*target);
+                    return;
+                }
 
                 if let Some(global_callee) = global_callee {
                     unwrap_infallible(pull_semantics::walk_call_direct_args(self, args));
@@ -2922,7 +2843,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                         }
                     } else if !*has_trace
                         && ntypeargs == 0
-                        && argument_layout.is_none()
                         && args.len() == 2
                         && callee_item.is_some_and(|func| self.is_equals_driver(func))
                     {
@@ -2948,7 +2868,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                     self.set_debug_span(call_span, false);
                     let inst = self.emit(instruction);
                     self.terminator_pc = Some(inst);
-                    self.record_call_layout(inst, argument_layout.as_ref());
                     if let Some(func) = callee_item {
                         self.set_operand(
                             inst,
@@ -2960,31 +2879,50 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                     self.emit_store_place(destination);
                     self.emit_jump_unless_fallthrough(*target);
                 } else {
-                    // The runtime callee's parameter list is unknown here, so
-                    // every lowered indirect call must say what it pushed.
-                    assert!(
-                        argument_layout.is_some(),
-                        "indirect calls require an explicit caller layout"
-                    );
+                    // A function constant with no global slot here is called
+                    // as a value, its arguments already in its own slots.
                     unwrap_infallible(pull_semantics::walk_call_indirect_operands(
                         self, callee, args, *has_trace,
                     ));
                     if *has_trace {
                         self.emit(Instruction::SetCallTrace);
                     }
-                    let instruction = Instruction::CallIndirect;
                     self.set_debug_span(call_span, false);
-                    let inst = self.emit(instruction);
+                    let inst = self.emit(Instruction::CallIndirect);
                     self.terminator_pc = Some(inst);
-                    self.record_call_layout(inst, argument_layout.as_ref());
                     self.emit_store_place(destination);
                     self.emit_jump_unless_fallthrough(*target);
                 }
             }
 
+            Terminator::CallValue {
+                has_trace,
+                layout,
+                callee,
+                args,
+                destination,
+                target,
+                unwind: _,
+            } => {
+                let call_span = self.current_debug_span;
+                unwrap_infallible(pull_semantics::walk_call_indirect_operands(
+                    self, callee, args, *has_trace,
+                ));
+                if *has_trace {
+                    self.emit(Instruction::SetCallTrace);
+                }
+                self.set_debug_span(call_span, false);
+                let inst = self.emit(Instruction::CallIndirect);
+                self.terminator_pc = Some(inst);
+                // The run time reconciles these slots with the callee's.
+                self.record_call_layout(inst, layout);
+                self.emit_store_place(destination);
+                self.emit_jump_unless_fallthrough(*target);
+            }
+
             Terminator::VirtualCall {
                 has_trace,
-                argument_layout,
+                layout,
                 iface,
                 method,
                 args,
@@ -2994,12 +2932,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 target,
                 unwind: _,
             } => {
-                if !*has_trace
-                    && *ntypeargs == 0
-                    && self.emit_array_walk_step(method, args, destination, *target)
-                {
-                    return;
-                }
                 // Push the method type args then the value args (declared
                 // order), then the interface type, then the method name — the
                 // layout `OpCode::VirtualCall` expects: it pops the method name,
@@ -3047,7 +2979,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 };
                 let inst = self.emit(instruction);
                 self.terminator_pc = Some(inst);
-                self.record_call_layout(inst, argument_layout.as_ref());
+                self.record_call_layout(inst, layout);
                 self.set_operand(inst, OperandMeta::Callable(method.clone()));
                 self.emit_store_place(destination);
                 self.emit_jump_unless_fallthrough(*target);
@@ -3059,43 +2991,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 // compiler or type system (e.g., non-exhaustive match incorrectly
                 // marked as exhaustive).
                 self.terminator_pc = Some(self.emit(Instruction::Unreachable));
-            }
-
-            Terminator::SysOp {
-                callee,
-                args,
-                destination,
-                target,
-                unwind: _,
-            } => {
-                let callee_item = pull_semantics::resolve_constant_function_item(
-                    callee,
-                    &self.analysis.classifications,
-                    &self.analysis.def_use,
-                );
-                let global_callee = callee_item
-                    .and_then(|func| self.try_function_global_index(func))
-                    .map(GlobalIndex::from_raw)
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "sys_op callee must resolve to a statically-known global function: {callee:?}"
-                        )
-                    });
-
-                unwrap_infallible(pull_semantics::walk_call_direct_args(self, args));
-
-                let inst = self.emit(Instruction::SysOp(global_callee));
-                self.terminator_pc = Some(inst);
-                if let Some(func) = callee_item {
-                    self.set_operand(
-                        inst,
-                        OperandMeta::Callable(baml_compiler2_mir::function_display_name(
-                            self.db, func,
-                        )),
-                    );
-                }
-                self.emit_store_place(destination);
-                self.emit_jump_unless_fallthrough(*target);
             }
 
             Terminator::Spawn {
@@ -3159,56 +3054,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 self.restore_debug_span(throw_span);
                 self.terminator_pc = Some(self.emit(Instruction::Rethrow));
             }
-
-            Terminator::ShortCircuit {
-                operand,
-                kind,
-                destination,
-                eval_rhs,
-                join,
-            } => {
-                // Fused branches retain the value when taken and pop it otherwise.
-                //
-                // The short-circuit (taken) path leaves the operand value on TOS
-                // and jumps to the join. The `eval_rhs` block computes and stores
-                // the result via its own trailing `destination = <rhs>` statement.
-                // Both paths must agree on where the result lives at the join:
-                //
-                // * When `destination` is stack-carried, the join consumes the
-                //   value straight off TOS, and the `eval_rhs` store is also
-                //   elided. The taken path should leave the value on TOS.
-                // * Otherwise `destination` is a real slot: the `eval_rhs` store
-                //   writes the slot and pops, so the taken path must also store
-                //   its TOS value into the slot before the join.
-                let store_on_taken_path = !matches!(destination, Place::Local(l)
-                    if matches!(
-                        pull_semantics::local_store_behavior(self.analysis.classifications[l]),
-                        pull_semantics::LocalStoreBehavior::KeepOnStack
-                    )
-                );
-                self.emit_operand_pull(operand);
-
-                let instruction = match kind {
-                    baml_compiler2_mir::ShortCircuitKind::And => Instruction::JumpIfFalseOrPop(0),
-                    baml_compiler2_mir::ShortCircuitKind::Or => Instruction::JumpIfTrueOrPop(0),
-                    baml_compiler2_mir::ShortCircuitKind::Coalesce => {
-                        Instruction::JumpIfNotNullOrPop(0)
-                    }
-                };
-                let sc_jump = self.emit(instruction);
-                let resolved_join = self.resolve_pending_target(*join);
-                if store_on_taken_path {
-                    self.emit_jump_always(*eval_rhs);
-                    let taken_pc = self.bytecode.instructions.len();
-                    self.patch_jump_to(sc_jump, taken_pc);
-                    self.emit_store_place(destination);
-                    let join_jump = self.emit(Instruction::Jump(0));
-                    self.pending_jumps.push((join_jump, resolved_join));
-                } else {
-                    self.pending_jumps.push((sc_jump, resolved_join));
-                    self.emit_jump_unless_fallthrough(*eval_rhs);
-                }
-            }
         }
     }
 
@@ -3221,44 +3066,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         for (instruction_idx, target) in self.pending_jumps.clone() {
             let target_pc = self.resolve_pending_target_pc(target);
             self.patch_jump_to(instruction_idx, target_pc);
-        }
-        // A taken value-preserving branch already established the predicate.
-        // Thread identical tests without moving PCs or skipping debugger stops.
-        for source in 0..self.bytecode.instructions.len() {
-            let branch = &self.bytecode.instructions[source];
-            let offset = match branch {
-                Instruction::JumpIfFalseOrPop(offset)
-                | Instruction::JumpIfTrueOrPop(offset)
-                | Instruction::JumpIfNotNullOrPop(offset) => *offset,
-                _ => continue,
-            };
-            let mut target = source.wrapping_add_signed(offset);
-            while target > source && target < self.bytecode.instructions.len() {
-                if self
-                    .bytecode
-                    .line_table
-                    .iter()
-                    .any(|entry| entry.pc == target && entry.sequence_point)
-                {
-                    break;
-                }
-                let next = &self.bytecode.instructions[target];
-                if std::mem::discriminant(next) != std::mem::discriminant(branch) {
-                    break;
-                }
-                let next_offset = match next {
-                    Instruction::JumpIfFalseOrPop(offset)
-                    | Instruction::JumpIfTrueOrPop(offset)
-                    | Instruction::JumpIfNotNullOrPop(offset)
-                        if *offset > 0 =>
-                    {
-                        *offset
-                    }
-                    _ => break,
-                };
-                target = target.wrapping_add_signed(next_offset);
-            }
-            self.patch_jump_to(source, target);
         }
     }
 
@@ -3294,16 +3101,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             }
             Instruction::PopJumpIfTrue(_) => {
                 self.bytecode.instructions[instruction_idx] = Instruction::PopJumpIfTrue(offset);
-            }
-            Instruction::JumpIfFalseOrPop(_) => {
-                self.bytecode.instructions[instruction_idx] = Instruction::JumpIfFalseOrPop(offset);
-            }
-            Instruction::JumpIfTrueOrPop(_) => {
-                self.bytecode.instructions[instruction_idx] = Instruction::JumpIfTrueOrPop(offset);
-            }
-            Instruction::JumpIfNotNullOrPop(_) => {
-                self.bytecode.instructions[instruction_idx] =
-                    Instruction::JumpIfNotNullOrPop(offset);
             }
             Instruction::JumpIfLocalsCmp { cmp, a, b, .. } => {
                 self.bytecode.instructions[instruction_idx] =
@@ -3704,7 +3501,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     fn unaryop_instruction(op: UnaryOp) -> Instruction {
         match op {
             UnaryOp::Not => Instruction::UnaryOp(VmUnaryOp::Not),
-            UnaryOp::Neg => Instruction::UnaryOp(VmUnaryOp::Neg),
+            UnaryOp::Neg(_) => Instruction::UnaryOp(VmUnaryOp::Neg),
             UnaryOp::Truthy => Instruction::UnaryOp(VmUnaryOp::Truthy),
         }
     }
@@ -3944,16 +3741,14 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
         Ok(())
     }
 
-    /// Select a type-specialized binary instruction when operand types permit it.
     fn binary_op(
         &mut self,
         op: BinOp,
+        kind: OperandKind,
         left: &Operand<'ctx>,
         right: &Operand<'ctx>,
     ) -> Result<(), Self::Error> {
-        let instruction = self
-            .try_specialize_binary_op(op, left, right)
-            .unwrap_or_else(|| Self::binop_instruction(op));
+        let instruction = self.binary_instruction(op, kind, left, right);
         self.emit(instruction);
         Ok(())
     }
@@ -3963,12 +3758,26 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
         Ok(())
     }
 
-    fn null_test(&mut self, negate: bool) -> Result<(), Self::Error> {
-        self.emit(if negate {
-            Instruction::IsNotNull
-        } else {
-            Instruction::IsNull
-        });
+    /// `int_to_bigint` is a move: the bigint instructions accept an `int`
+    /// operand.
+    fn convert(&mut self, from: OperandKind, to: OperandKind) -> Result<(), Self::Error> {
+        match (from, to) {
+            (OperandKind::Int, OperandKind::Float) => {
+                self.emit(Instruction::IntToFloat);
+            }
+            (OperandKind::Int, OperandKind::Bigint) => {}
+            _ => unreachable!("no conversion from {from} to {to}"),
+        }
+        Ok(())
+    }
+
+    fn omitted_test(&mut self) -> Result<(), Self::Error> {
+        self.emit(Instruction::CmpOp(CmpOp::Eq));
+        Ok(())
+    }
+
+    fn null_test(&mut self) -> Result<(), Self::Error> {
+        self.emit(Instruction::IsNull);
         Ok(())
     }
 
@@ -4371,6 +4180,24 @@ fn realized_type_tag(ty: &RealizedTy) -> Option<i64> {
 // Public Entry Point
 // ============================================================================
 
+/// Whether `term` is a call the emitter runs with `SysOp`: its callee is a
+/// function declared `$rust_io_function`, and its operands are that
+/// function's own layout (no checked layout, no trace, no leading type
+/// arguments). The engine runs the
+/// operation and the frame resumes after it. A call with a checked layout goes
+/// through `Call`, which lays its slots over the callee's.
+fn is_io_call<'db>(db: &'db dyn baml_compiler2_mir::Db, term: &Terminator<'db>) -> bool {
+    matches!(
+        term,
+        Terminator::Call {
+            has_trace: false,
+            callee: Operand::Constant(Constant::Function(func)),
+            ntypeargs: 0,
+            ..
+        } if baml_compiler2_mir::is_io_function(db, *func)
+    )
+}
+
 /// Compile a MIR function body to bytecode using stackification.
 ///
 /// This is the main entry point for the optimized MIR-based code generation.
@@ -4422,6 +4249,8 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
+            checked_unknown: false,
         }
     }
 
@@ -4453,6 +4282,7 @@ mod tests {
         let body = MirFunctionBody {
             blocks: vec![entry, then_block, unreachable_else, return_block],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![local(RuntimeTy::int()), local(RuntimeTy::bool())],
         };
 
@@ -4460,7 +4290,6 @@ mod tests {
         let mut objects = ObjectPool::default();
         let lambda_object_indices = Vec::new();
         let lambda_names = Vec::new();
-        let capture_types = Vec::new();
         let spawn_capture_indices = HashSet::new();
         let line_starts = [0];
 
@@ -4480,7 +4309,6 @@ mod tests {
                 objects_base: 0,
                 lambda_object_indices: &lambda_object_indices,
                 lambda_names: &lambda_names,
-                capture_types: &capture_types,
                 spawn_capture_indices: &spawn_capture_indices,
             },
             OptLevel::One,

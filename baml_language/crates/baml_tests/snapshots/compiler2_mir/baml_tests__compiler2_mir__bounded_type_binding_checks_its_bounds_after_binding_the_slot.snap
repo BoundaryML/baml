@@ -18,6 +18,10 @@ fn user.checked(t: reflect.Type) -> bool {
     let _2: reflect.Type
     let _3: bool
     let _4: bool
+    let _5: null | Bound // annotated
+    let _6: bool
+    let _7: bool
+    let _8: null | Bound
 
     bb0: {
         bind_type(0, copy _1);
@@ -37,7 +41,19 @@ fn user.checked(t: reflect.Type) -> bool {
     }
 
     bb3: {
-        _0 = const true;
+        _5 = widen const null;
+        goto -> bb4;
+    }
+
+    bb4: {
+        _8 = copy _5;
+        _7 = is_type(copy _8, null);
+        _6 = copy _7;
+        goto -> bb5;
+    }
+
+    bb5: {
+        _0 = copy _6;
         return;
     }
 }

@@ -165,13 +165,24 @@ class Enum {
     _ty: root.Type,
 
     /// Construct one enum row with optional schema metadata.
-    //baml:mut_vm
     function value(
         name: string,
         alias: string? = null,
         description: string? = null,
         docstring: string? = null,
         other: map<string, string>? = null,
+    ) -> root.enum.Value throws never {
+        Enum._value(name, alias, description, docstring, other)
+    }
+
+    /// (internal) The native backing `value`; every argument is materialized.
+    //baml:mut_vm
+    function _value(
+        name: string,
+        alias: string?,
+        description: string?,
+        docstring: string?,
+        other: map<string, string>?,
     ) -> root.enum.Value throws never {
         $rust_function
     }

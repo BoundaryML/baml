@@ -132,7 +132,11 @@ fn find_rotation(body: &MirFunctionBody<'_>) -> Option<Rotation> {
                 // A call the test makes is copied with it, and counts as a
                 // statement of it. Its handler, if it has one, is entered
                 // from the copy as it is from the original.
-                Some(Terminator::Call { target, .. } | Terminator::VirtualCall { target, .. }) => {
+                Some(
+                    Terminator::Call { target, .. }
+                    | Terminator::CallValue { target, .. }
+                    | Terminator::VirtualCall { target, .. },
+                ) => {
                     statements += 1;
                     target
                 }
@@ -248,6 +252,7 @@ fn rotate(body: &mut MirFunctionBody<'_>, arity: usize, rotation: &Rotation) {
             | StatementKind::FreshCell { .. }
             | StatementKind::Intrinsic { .. }
             | StatementKind::VirtualFieldStore { .. }
+            | StatementKind::StoreGlobal { .. }
             | StatementKind::Nop => {}
         }
         super::count_in_statement(statement, &mut test_uses);
@@ -257,6 +262,10 @@ fn rotate(body: &mut MirFunctionBody<'_>, arity: usize, rotation: &Rotation) {
         // result only the test reads then gets its own local in the copy, and
         // each of the two calls still hands its result straight to its branch.
         if let Terminator::Call {
+            destination: Place::Local(local),
+            ..
+        }
+        | Terminator::CallValue {
             destination: Place::Local(local),
             ..
         }
@@ -456,7 +465,7 @@ fn find_hoist(
                             && decl.name.is_none()
                             && !decl.is_captured
                             && defs[local.0] == 1
-                            && (!barrier || !memory::rvalue_can_trap(body, value))
+                            && (!barrier || !memory::rvalue_can_trap(value))
                             && rvalue_is_invariant(body, value, &writes, &defined, thread_local)
                     }
                     _ => false,
@@ -471,12 +480,12 @@ fn find_hoist(
                     }
                     hoisted.push((block, index));
                 } else {
-                    let written = memory::statement_clobbers(body, model, &statement.kind);
+                    let written = memory::statement_clobbers(model, &statement.kind);
                     // A trap that stays behind counts too: it would no longer
                     // be the first error the test raises.
                     let traps = matches!(
                         &statement.kind,
-                        StatementKind::Assign { value, .. } if memory::rvalue_can_trap(body, value)
+                        StatementKind::Assign { value, .. } if memory::rvalue_can_trap(value)
                     );
                     barrier |= traps
                         || written.order
@@ -536,7 +545,7 @@ fn loop_writes(
             writes.locals.insert(landing.context_local);
         }
         for statement in &block.statements {
-            let written = memory::statement_clobbers(body, model, &statement.kind);
+            let written = memory::statement_clobbers(model, &statement.kind);
             let array_store = matches!(
                 &statement.kind,
                 StatementKind::Assign {
@@ -596,8 +605,11 @@ fn rvalue_is_invariant(
         Operand::Move(_) => false,
     };
     match value {
-        Rvalue::Use(value) | Rvalue::UnaryOp { operand: value, .. } => operand(value),
+        Rvalue::Use(value)
+        | Rvalue::UnaryOp { operand: value, .. }
+        | Rvalue::Convert { operand: value, .. } => operand(value),
         Rvalue::BinaryOp { left, right, .. } => operand(left) && operand(right),
+        Rvalue::IsType { .. } => value.null_test().is_some_and(&mut operand),
         Rvalue::Len(place) => {
             !writes.heap.heap
                 && !writes.resizes
@@ -650,6 +662,7 @@ mod tests {
         MirFunctionBody {
             blocks,
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: (0..locals)
                 .map(|_| LocalDecl {
                     name: None,
@@ -657,6 +670,8 @@ mod tests {
                     span: None,
                     scope_span: None,
                     is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
                 })
                 .collect(),
         }
@@ -686,6 +701,7 @@ mod tests {
     fn binary(op: BinOp, left: usize, right: Operand<'static>) -> Rvalue<'static> {
         Rvalue::BinaryOp {
             op,
+            kind: crate::OperandKind::Int,
             left: Operand::copy_local(Local(left)),
             right,
         }
@@ -698,12 +714,11 @@ mod tests {
     }
 
     fn call(destination: usize, target: usize) -> Terminator<'static> {
-        Terminator::Call {
+        Terminator::CallValue {
             has_trace: false,
-            argument_layout: None,
+            layout: baml_type::CallLayout::default(),
             callee: Operand::copy_local(Local(1)),
             args: Vec::new(),
-            ntypeargs: 0,
             destination: Place::Local(Local(destination)),
             target: BlockId(target),
             unwind: None,
@@ -876,7 +891,7 @@ mod tests {
 
     fn call_destination(block: &BasicBlock<'static>) -> Local {
         match &block.terminator {
-            Some(Terminator::Call {
+            Some(Terminator::CallValue {
                 destination: Place::Local(local),
                 ..
             }) => *local,
@@ -892,7 +907,7 @@ mod tests {
         // Entry still calls and tests through the original two blocks.
         assert!(matches!(
             body.blocks[1].terminator,
-            Some(Terminator::Call { target, .. }) if target.0 == 4
+            Some(Terminator::CallValue { target, .. }) if target.0 == 4
         ));
         // The latch enters the copied call, which returns to the copied test.
         assert_eq!(body.blocks.len(), 7);
@@ -902,7 +917,7 @@ mod tests {
         ));
         assert!(matches!(
             body.blocks[5].terminator,
-            Some(Terminator::Call { target, .. }) if target.0 == 6
+            Some(Terminator::CallValue { target, .. }) if target.0 == 6
         ));
         assert!(matches!(
             body.blocks[6].terminator,
@@ -1109,8 +1124,9 @@ mod tests {
     #[test]
     fn a_trap_does_not_move_in_front_of_what_the_test_does_first() {
         let mut body = len_loop();
-        // The test first stores to a field, then subtracts, which may
-        // overflow. The store has to be seen before that error is.
+        // The test first stores to a field, then divides, which fails on a
+        // zero divisor. The store has to be seen before that error is.
+        body.blocks[1].statements[1] = set(4, binary(BinOp::Div, 3, Operand::copy_local(Local(2))));
         body.blocks[1].statements.insert(
             0,
             Statement {
@@ -1122,7 +1138,7 @@ mod tests {
             },
         );
         hoist(&mut body, true);
-        // The length cannot trap and goes; the subtraction stays.
+        // The length cannot trap and goes; the division stays.
         assert_eq!(body.blocks.len(), 5);
         assert_eq!(body.blocks[4].statements.len(), 1);
         assert_eq!(body.blocks[1].statements.len(), 3);

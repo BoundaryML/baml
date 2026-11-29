@@ -4,14 +4,14 @@ expression: output
 ---
 class            reflect.Class                    <builtin>/reflect/kinds.baml:2
 class            reflect.Enum                     <builtin>/reflect/kinds.baml:161
-class            reflect.Union                    <builtin>/reflect/kinds.baml:254
-class            reflect.Literal                  <builtin>/reflect/kinds.baml:292
-class            reflect.Array                    <builtin>/reflect/kinds.baml:323
-class            reflect.Map                      <builtin>/reflect/kinds.baml:345
-class            reflect.Interface                <builtin>/reflect/kinds.baml:384
-class            reflect.Primitive                <builtin>/reflect/kinds.baml:408
-class            reflect.Function                 <builtin>/reflect/kinds.baml:425
-class            reflect.Tuple                    <builtin>/reflect/kinds.baml:452
+class            reflect.Union                    <builtin>/reflect/kinds.baml:265
+class            reflect.Literal                  <builtin>/reflect/kinds.baml:303
+class            reflect.Array                    <builtin>/reflect/kinds.baml:334
+class            reflect.Map                      <builtin>/reflect/kinds.baml:356
+class            reflect.Interface                <builtin>/reflect/kinds.baml:395
+class            reflect.Primitive                <builtin>/reflect/kinds.baml:419
+class            reflect.Function                 <builtin>/reflect/kinds.baml:436
+class            reflect.Tuple                    <builtin>/reflect/kinds.baml:463
 class            reflect.Arg                      <builtin>/reflect/reflect.baml:2
 class            reflect.Meta                     <builtin>/reflect/reflect.baml:14
 class            reflect.WithMeta                 <builtin>/reflect/reflect.baml:27

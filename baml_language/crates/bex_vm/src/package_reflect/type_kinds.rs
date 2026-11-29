@@ -924,7 +924,7 @@ impl BamlClassClass for PackageReflectImpl {
     }
 }
 impl BamlClassEnum for PackageReflectImpl {
-    fn value(
+    fn _value(
         vm: &mut BexVm,
         name: &bex_str::BexStr,
         alias: Option<&bex_str::BexStr>,
@@ -1136,7 +1136,7 @@ impl BamlNamespaceClass for PackageReflectImpl {}
 impl BamlNamespaceInterface for PackageReflectImpl {}
 
 impl BamlClassInterfaceImplementation for PackageReflectImpl {
-    fn field(
+    fn _field(
         vm: &mut BexVm,
         implementation: &Value,
         interface_field: &bex_str::BexStr,
@@ -1689,16 +1689,6 @@ pub(crate) fn check_kind_invariant(
         return Err(invariant_panic(&format!("{}-kind", actual.name())));
     }
     Ok(ty_value)
-}
-
-/// If `value` is an instance of one of the nine kind views, its `_ty` value
-/// (no kind check — callers that accept `reflect.TypeView` accept any kind).
-pub(crate) fn as_view_type_value(vm: &BexVm, value: Value) -> Option<Value> {
-    let instance = vm.get_instance(value.as_object_ptr()?)?;
-    let is_view = baml_type::type_kind::TypeKind::ALL
-        .iter()
-        .any(|kind| vm.lang_declaration(kind.class()) == Some(instance.class()));
-    is_view.then(|| instance.load_value(0))
 }
 
 /// The `Object::Type` value a kind-view instance wraps (`_ty`, its sole
