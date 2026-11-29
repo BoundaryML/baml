@@ -49,7 +49,6 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
             surface: ExportSurface::Projected,
             init: None,
             diagnostics: Vec::new(),
-            session: None,
         };
         let package_ptr = tlab.alloc(Object::Package(Box::new(package)));
         let class_name = bex_vm_types::types::LocalName::new(Vec::new(), Name::new("RuntimeClass"));
@@ -380,7 +379,6 @@ fn empty_package() -> Package {
         surface: ExportSurface::Projected,
         init: None,
         diagnostics: Vec::new(),
-        session: None,
     }
 }
 
@@ -410,14 +408,14 @@ fn collect_three_times<const N: usize>(
     (stats, root, tracked)
 }
 
-/// A session graft inserts runtime `Object::TypeAlias` pointers into
+/// A runtime graft inserts runtime `Object::TypeAlias` pointers into
 /// `Package.type_aliases`; the collector must keep them alive and repoint the
 /// map entry when the alias moves.
 #[test]
 fn package_type_aliases_are_traced_and_forwarded() {
     let heap = BexHeap::new(vec![]);
     let mut tlab = Tlab::new(Arc::clone(&heap));
-    let alias_name = bex_vm_types::types::LocalName::new(Vec::new(), Name::new("SessionAlias"));
+    let alias_name = bex_vm_types::types::LocalName::new(Vec::new(), Name::new("GraftAlias"));
     let alias_ptr = tlab.alloc(Object::TypeAlias(Box::new(TypeAliasDef {
         path: alias_name.clone(),
         type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
@@ -428,7 +426,7 @@ fn package_type_aliases_are_traced_and_forwarded() {
     package.type_aliases.insert(
         LocalName {
             namespace: Vec::new(),
-            name: Name::new("SessionAlias"),
+            name: Name::new("GraftAlias"),
         },
         alias_ptr,
     );
@@ -785,6 +783,7 @@ fn an_interface_witness_keeps_and_follows_its_interface() {
 }
 
 /// A runtime-allocated impl rule (a session's `implements` block or an
+/// A runtime-allocated impl rule (a compiled package's `implements` block or an
 /// anonymous class's witness) points at a moving interface and moving method
 /// bodies. The collector must keep both alive through the rule and repoint
 /// them when they move — dispatch reads `methods[].fqn` straight off the rule.
@@ -863,7 +862,7 @@ fn interface_owner_and_default_bodies_are_traced_and_forwarded() {
     let body_ptr = tlab.alloc_string("default body".to_string());
     let structural_ptr = tlab.alloc_string("structural body".to_string());
     let iface_ptr = tlab.alloc(Object::Interface(Box::new(InterfaceDef {
-        path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("SessionIface")),
+        path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("GraftIface")),
         structural_default: Some(bex_vm_types::types::StructuralDefault {
             kind: baml_type::StructuralInterface::ToString,
             function: bex_vm_types::ObjectIndex::from_raw(0),
@@ -936,7 +935,7 @@ fn class_method_bodies_are_traced_and_forwarded() {
     let mut tlab = Tlab::new(Arc::clone(&heap));
     let package_ptr = tlab.alloc(Object::Package(Box::new(empty_package())));
     let body_ptr = tlab.alloc_string("method body".to_string());
-    let class_name = bex_vm_types::types::LocalName::new(Vec::new(), Name::new("SessionClass"));
+    let class_name = bex_vm_types::types::LocalName::new(Vec::new(), Name::new("GraftClass"));
     let mut methods = IndexMap::new();
     methods.insert(
         Name::new("greet"),

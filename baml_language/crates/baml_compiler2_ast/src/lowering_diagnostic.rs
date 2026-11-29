@@ -70,15 +70,6 @@ pub enum LoweringDiagnostic {
     /// annotation or a `throws`-clause member).
     WildcardTypeNotAllowed { context: String, span: TextRange },
 
-    /// A `:` type ascription was applied to a pattern that doesn't accept
-    /// one. Only `let x: T` and `[…]: T` are supported. Things like
-    /// `_: T`, `int: T`, `Class { … }: T`, `(a | b): T`, and progressive
-    /// chains (`let x: T1: T2`) are all rejected.
-    InvalidPatternAscription {
-        reason: &'static str,
-        span: TextRange,
-    },
-
     /// A file-scope binding that does not bind exactly one name: a
     /// destructure, a wildcard, an alias chain, or a `const … else`. A global
     /// variable is one named binding (optionally annotated with `: T`);
@@ -331,13 +322,6 @@ impl LoweringDiagnostic {
                 ),
                 *span,
                 "`_` cannot be inferred here",
-            ),
-            LoweringDiagnostic::InvalidPatternAscription { reason, span } => (
-                DiagnosticId::TypeMismatch,
-                Severity::Error,
-                format!("invalid pattern type ascription: {reason}"),
-                *span,
-                "type ascription not allowed here",
             ),
             LoweringDiagnostic::InvalidTopLevelLet { reason, span } => (
                 DiagnosticId::InvalidSyntax,

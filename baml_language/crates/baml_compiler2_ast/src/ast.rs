@@ -2297,8 +2297,8 @@ pub struct TypeAliasDef {
 }
 
 /// A top-level let binding: a global variable (`const NAME: T = expr;` at file
-/// scope), a compiler-generated client binding (`client Name = expr;`), or a
-/// Session submission's persisted root binding. All three share the `$init`
+/// scope) or a compiler-generated client binding (`client Name = expr;`).
+/// Both share the `$init`
 /// pipeline: the initializer runs once, before any request, and the binding is
 /// immutable afterwards.
 /// Carries an optional `ExprBody` initializer that flows through TIR type-checking.

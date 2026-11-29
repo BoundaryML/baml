@@ -27,9 +27,9 @@ pub type Digest = [u8; 32];
 pub struct DepSlot(pub u32);
 
 impl DepSlot {
-    /// The artifact's own package. As an IMPORT's slot it is meaningful only
-    /// for a session submission, whose package already holds the declarations
-    /// of earlier submissions; any other unit's own declarations are locals.
+    /// The artifact's own package. As an IMPORT's slot it is used by a
+    /// package's init tail, which reaches the package's declarations through
+    /// it; a unit's own declarations are locals.
     pub const SELF: Self = Self(0);
 
     #[must_use]
@@ -100,8 +100,8 @@ impl Locator {
 /// package: the edge names hop by hop, empty for the owning package itself.
 ///
 /// Unlike a [`DepSlot`], which indexes ONE artifact's table, a path means the
-/// same package in every artifact of the owning package — its unit, its tail,
-/// every submission of a session — because an edge table is fixed by its
+/// same package in every artifact of the owning package — its unit and its
+/// tail — because an edge table is fixed by its
 /// package's manifest. An identity component that several artifacts must
 /// agree on (an impl-provided body's key), and a seed a later compile reads
 /// back (a cached throw fact), is therefore spelled by path, never by slot

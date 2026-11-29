@@ -435,7 +435,7 @@ A top-level `const` is a **global variable**: `const NAME = value;` or
 body has. It still lowers as the global it names, so its readers resolve
 instead of cascading errors. The same item (`ast::LetDef` /
 `Definition::Let`) also carries a `client Name = value;` declaration
-(`LetOrigin::Client`) and a `Session.eval` submission's persisted binding.
+(`LetOrigin::Client`).
 
 ### Semantics
 
@@ -492,7 +492,7 @@ one by name instead of reading the placeholder.
 
 A package's interface exports its globals with their types
 (`PackageInterface::values`), so a consumer of a package served from its
-interface — a mounted package, a `Session.new(packages = …)` alias — reads
+interface — a mounted package — reads
 `dep.NAME` as an import of the slot the defining package's `$init` filled.
 
 ### Reflection

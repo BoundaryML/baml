@@ -8,11 +8,14 @@ function main() -> string {
 
     // A builder's pending type is not a `let type` operand: the binding is
     // refused when it compiles, not when it runs.
-    let session = reflect.Session.new();
-    let pending_error = session.eval<int>(
-        `let unbuilt = reflect.Class.builder("UnbuiltTenant");
-        let type Pending = unbuilt.type();
-        1`,
+    let pending_error = reflect.Package.compile(
+        {
+            "pending.baml": `function pending() -> int {
+                let unbuilt = reflect.Class.builder("UnbuiltTenant");
+                let type Pending = unbuilt.type();
+                1
+            }`,
+        },
     ) catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].message
     };

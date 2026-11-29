@@ -1,5 +1,5 @@
 //! Native implementations for the root `reflect` package: `reflect.signature`,
-//! `reflect.call_any`, runtime package compilation, and sessions.
+//! `reflect.call_any`, and runtime package compilation.
 //!
 //! Dispatch and the class constructors are generated from
 //! `baml_std/reflect/reflect.baml` by `baml_builtins2_codegen`: declaring a
@@ -8,11 +8,6 @@
 //! `reflect.Type.of` is a compiler intrinsic; `reflect.Type.of_value` lives in
 //! [`crate::package_reflect::type_class`].
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, atomic::AtomicBool},
-};
-
 use baml_compiler_diagnostics::{
     DiagnosticId, DiagnosticPhase,
     runtime_type::{self, InvalidIdentifierKind},
@@ -20,27 +15,22 @@ use baml_compiler_diagnostics::{
 use baml_type::{normalize, normalize::TypeContext};
 use bex_heap::TlabHolder;
 use bex_vm_types::{
-    DeclPath, FnPath, HeapPtr, Interface, Object, RealizedTy, RootHaver, RootVisitor,
-    SessionEvalLease, Ty, TyTemplate,
+    DeclPath, FnPath, HeapPtr, Interface, Object, RealizedTy, RootHaver, RootVisitor, Ty,
+    TyTemplate,
     types::{
-        Edge, EdgeKind, ExportSurface, LocalName, Objects, Package, PackageKind, SessionState,
-        Slots, TypeAliasDef, TypeValue, Value,
+        Edge, EdgeKind, ExportSurface, LocalName, Objects, Package, PackageKind, Slots,
+        TypeAliasDef, TypeValue, Value,
     },
 };
 use indexmap::IndexMap;
 
 use super::{
-    BamlClassPackage, BamlClassSession, BamlPackageReflect, Continuation, ImplResolver,
-    NativeCallResult, PackageReflectImpl, copy,
-    graft::{Commit, LoadTarget, load_package},
-    type_kinds::invalid_argument,
+    BamlClassPackage, BamlPackageReflect, Continuation, ImplResolver, NativeCallResult,
+    PackageReflectImpl, copy, graft::load_package, type_kinds::invalid_argument,
 };
 use crate::{
     BexVm,
-    compile_artifact::{
-        ArtifactKind, PinnedArtifact, RuntimeCompileArtifact, RuntimeCompileArtifactSlot,
-        RuntimeSessionCompileArtifact, RuntimeSessionStepKind,
-    },
+    compile_artifact::{PinnedArtifact, RuntimeCompileArtifactSlot},
     errors::VmRustFnError,
     vm::CallableSignature,
 };
@@ -169,8 +159,8 @@ fn view_edges(
 /// The edge name a view reaches its base under.
 const REEXPORTED_BASE_EDGE: &str = "$base";
 
-/// The `Object::Package` a `reflect.Package` (or `reflect.Session`) value
-/// holds, or why it holds none.
+/// The `Object::Package` a `reflect.Package` value holds, or why it holds
+/// none.
 // BUG: the infallible readers (`find_*`, `classes`, `enums`, `interfaces`,
 // `functions`, `diagnostics`) answer a forged payload with "nothing", where
 // the fallible ones report `VmInternalError::MalformedArgument`; they need the
@@ -1058,13 +1048,6 @@ impl BamlClassPackage for PackageReflectImpl {
             // (`_finish` declares `throws unknown`), not a runtime fault.
             Err(message) => return invalid_argument(vm, message).into(),
         };
-        if !matches!(&artifact.kind, ArtifactKind::Package) {
-            return invalid_argument(
-                vm,
-                "reflect.Package._finish received a Session.eval artifact".to_string(),
-            )
-            .into();
-        }
         let dependencies = match pinned_dependencies(vm, &pins, packages) {
             Ok(dependencies) => dependencies,
             Err(message) => return invalid_argument(vm, message).into(),
@@ -1088,14 +1071,18 @@ impl BamlClassPackage for PackageReflectImpl {
             surface: ExportSurface::Compiled(artifact.interface_blob),
             init: None,
             diagnostics: artifact.diagnostics,
-            session: None,
         };
         let package_ptr = vm.alloc(Object::Package(Box::new(package)));
-        let loaded =
-            match load_package(vm, package_ptr, LoadTarget::Package, &artifact.emitted, &[]) {
-                Ok(loaded) => loaded,
-                Err(error) => return error.into_native_error(vm).into(),
-            };
+        let loaded = match load_package(
+            vm,
+            package_ptr,
+            super::graft::LoadTarget::Package,
+            &artifact.emitted,
+            &[],
+        ) {
+            Ok(loaded) => loaded,
+            Err(error) => return error.into_native_error(vm).into(),
+        };
 
         // Linking is complete. First telemetry observation may now register
         // owned definitions; imported functions keep their IDs and registration.
@@ -1291,7 +1278,6 @@ impl BamlClassPackage for PackageReflectImpl {
             surface: ExportSurface::Projected,
             init: None,
             diagnostics: Vec::new(),
-            session: None,
         };
         // SAFETY: building the view ran no code and reached no safepoint, so
         // no collection has run since its slot was reserved.
@@ -1510,318 +1496,6 @@ fn pinned_dependencies(
         )));
     }
     Ok(dependencies)
-}
-
-#[derive(Clone, Copy)]
-struct SessionAction {
-    helper: HeapPtr,
-    target: usize,
-    step: Option<usize>,
-}
-
-struct SessionExecution {
-    package: HeapPtr,
-    actions: Vec<SessionAction>,
-    current: usize,
-    metadata: RuntimeSessionCompileArtifact,
-    result: Value,
-    lease: SessionEvalLease,
-}
-
-impl Drop for SessionExecution {
-    fn drop(&mut self) {
-        // A callback throw unwinds and drops the native continuation without
-        // calling it again. Release here as well as on normal completion so
-        // the artifact's cloned lease cannot leave the Session busy.
-        self.lease.release();
-    }
-}
-
-impl SessionExecution {
-    fn next(self: Box<Self>) -> NativeCallResult {
-        let action = self.actions[self.current];
-        NativeCallResult::YieldToCall {
-            callee: action.helper,
-            args: Vec::new(),
-            type_args: Vec::new(),
-            continuation: self,
-        }
-    }
-}
-
-impl RootHaver for SessionExecution {
-    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
-        let Self {
-            package,
-            actions,
-            current: _,
-            metadata: _,
-            result,
-            lease: _,
-        } = self;
-        package.visit_roots(visitor);
-        for SessionAction {
-            helper,
-            target: _,
-            step: _,
-        } in actions
-        {
-            helper.visit_roots(visitor);
-        }
-        result.visit_roots(visitor);
-    }
-}
-
-impl Continuation for SessionExecution {
-    fn call(mut self: Box<Self>, vm: &mut BexVm, value: Value) -> NativeCallResult {
-        let action = self.actions[self.current];
-        {
-            // SAFETY: the session's `busy` lease, held here, keeps every other
-            // eval from writing the package; it does not keep readers out. See
-            // the `BUG:` on `BexVm::get_object_mut`.
-            #[expect(unsafe_code, reason = "write a session package under its busy lease")]
-            let mut metered = unsafe { vm.get_object_mut(self.package) };
-            let Object::Package(package) = &mut *metered else {
-                unreachable!("Session continuation retained its package")
-            };
-            let bex_vm_types::types::Slots::Own { cells, .. } = &package.slots else {
-                unreachable!("a Session owns its cells")
-            };
-            cells[action.target].store(value);
-            let Some(state) = package.session.as_deref_mut() else {
-                unreachable!("Session continuation retained a Session package")
-            };
-
-            if let Some(step_index) = action.step {
-                let step = &self.metadata.steps[step_index];
-                if let RuntimeSessionStepKind::Binding {
-                    name,
-                    symbol,
-                    replay_source,
-                } = &step.kind
-                {
-                    state
-                        .history
-                        .entry(self.metadata.submission_name.clone())
-                        .or_default()
-                        .push_str(replay_source);
-                    state.visible.insert(name.clone(), symbol.clone());
-                }
-                if self.metadata.result_step == Some(step_index) {
-                    self.result = value;
-                }
-            }
-        }
-        self.current += 1;
-        if self.current < self.actions.len() {
-            return self.next();
-        }
-        self.lease.release();
-        NativeCallResult::Done(self.result)
-    }
-}
-
-/// Graft one submission onto the session package: load it (earlier
-/// submissions bind as `SELF` imports, each recorded initializer to the cell
-/// it commits into), then pair each commit with the step it belongs to.
-fn graft_session_submission(
-    vm: &mut BexVm,
-    package_ptr: HeapPtr,
-    artifact: &RuntimeCompileArtifact,
-    metadata: &RuntimeSessionCompileArtifact,
-) -> Result<Vec<SessionAction>, VmRustFnError> {
-    let step_by_global: HashMap<&LocalName, usize> = metadata
-        .steps
-        .iter()
-        .enumerate()
-        .map(|(index, step)| (&step.global, index))
-        .collect();
-    // An assignment step commits into the visible binding it names, not the
-    // generated `let` receiving its value; the loader binds each commit to
-    // a cell the session owns, or refuses the submission.
-    let steps: Vec<Option<usize>> = metadata
-        .initializers
-        .iter()
-        .map(|initializer| step_by_global.get(&initializer.target).copied())
-        .collect();
-    let commits: Vec<Commit<'_>> = metadata
-        .initializers
-        .iter()
-        .zip(&steps)
-        .map(|(initializer, step)| Commit {
-            helper: initializer.helper,
-            target: step
-                .and_then(|index| metadata.steps[index].commit_global.as_ref())
-                .unwrap_or(&initializer.target),
-        })
-        .collect();
-    let loaded = load_package(
-        vm,
-        package_ptr,
-        LoadTarget::Session,
-        &artifact.emitted,
-        &commits,
-    )
-    .map_err(|error| error.into_native_error(vm))?;
-    let actions = loaded
-        .commits
-        .iter()
-        .zip(&steps)
-        .map(|(&(helper, target), &step)| SessionAction {
-            helper,
-            target,
-            step,
-        })
-        .collect();
-    // The load published the image; what follows holds no heap pointers.
-    // SAFETY: the session's `busy` lease, held here, keeps every other eval
-    // from writing the package; it does not keep readers out. See the `BUG:`
-    // on `BexVm::get_object_mut`.
-    #[expect(unsafe_code, reason = "write a session package under its busy lease")]
-    let mut metered = unsafe { vm.get_object_mut(package_ptr) };
-    let Object::Package(package) = &mut *metered else {
-        unreachable!("Session payload is a Package")
-    };
-    package.surface = ExportSurface::Compiled(artifact.interface_blob.clone());
-    // A session is one package compiled a submission at a time: it carries
-    // the metadata of the latest one.
-    package
-        .metadata
-        .clone_from(&artifact.emitted.record.metadata);
-    let Some(state) = package.session.as_deref_mut() else {
-        unreachable!("Session graft target is a Session package")
-    };
-    if !metadata.declaration_source.trim().is_empty() {
-        state.history.insert(
-            metadata.submission_name.clone(),
-            metadata.declaration_source.clone(),
-        );
-    }
-    state.visible.extend(metadata.declarations.clone());
-    package.diagnostics.clone_from(&artifact.diagnostics);
-    Ok(actions)
-}
-
-impl BamlClassSession for PackageReflectImpl {
-    fn _new(
-        vm: &mut BexVm,
-        packages: &IndexMap<bex_str::BexStr, Value>,
-    ) -> Result<Value, VmRustFnError> {
-        let mut dependencies = IndexMap::new();
-        for (alias, value) in packages {
-            // Keep runtime rejection single-sourced with compiler mount filtering.
-            if baml_builtins2::RESERVED_EDGE_NAMES.contains(&alias.as_str()) {
-                let diagnostic = super::type_kinds::compiler_diagnostic(
-                    DiagnosticId::InvalidSyntax,
-                    format!("package alias `{alias}` is reserved"),
-                );
-                return Err(VmRustFnError::thrown_fresh(
-                    super::type_kinds::alloc_compilation_error(vm, &[diagnostic]),
-                ));
-            }
-            dependencies.insert(alias.to_string(), package_ptr(vm, *value)?);
-        }
-        let package = Package {
-            name: baml_type::Name::new(baml_type::RESERVED_USER_PACKAGE),
-            kind: PackageKind::Ordinary,
-            edges: runtime_edges(vm, &dependencies),
-            metadata: None,
-            classes: IndexMap::new(),
-            enums: IndexMap::new(),
-            interfaces: IndexMap::new(),
-            impl_rules: IndexMap::new(),
-            type_aliases: IndexMap::new(),
-            globals: IndexMap::new(),
-            slots: Slots::Own {
-                cells: Box::new([]),
-                // Session cells intentionally stay mutable between evals.
-                initialized: false,
-            },
-            objects: Objects::Own(Box::new([])),
-            // Every submission's compile exports the whole session; the first
-            // replaces this before any code of the session can observe it.
-            surface: ExportSurface::Compiled(Vec::new()),
-            init: None,
-            diagnostics: Vec::new(),
-            session: Some(Box::new(SessionState {
-                history: IndexMap::new(),
-                visible: IndexMap::new(),
-                busy: Arc::new(AtomicBool::new(false)),
-                submission_counter: 0,
-            })),
-        };
-        let package = vm.alloc(Object::Package(Box::new(package)));
-        Ok(copy::Session {
-            _inner: Value::object(package),
-        }
-        .to_value(vm))
-    }
-
-    fn _finish(vm: &mut BexVm, session: &Value, artifact: &Value) -> NativeCallResult {
-        let package = match package_ptr(vm, *session) {
-            Ok(package) => package,
-            Err(error) => return error.into(),
-        };
-        let PinnedArtifact { mut artifact, pins } = match take_compile_artifact(
-            vm,
-            *artifact,
-            "Session._finish received an invalid artifact",
-            "Session artifact has already been consumed",
-        ) {
-            Ok(artifact) => artifact,
-            // As for `Package._finish`: a program can misuse an artifact.
-            Err(message) => return invalid_argument(vm, message).into(),
-        };
-        debug_assert!(
-            pins.is_empty(),
-            "a session artifact binds its dependencies through the session package, not pins"
-        );
-        let kind = std::mem::replace(&mut artifact.kind, ArtifactKind::Package);
-        let (metadata, lease) = match kind {
-            ArtifactKind::Session { meta, lease } => (meta, lease),
-            ArtifactKind::Package => {
-                return invalid_argument(
-                    vm,
-                    "Session._finish received a Package.compile artifact".to_string(),
-                )
-                .into();
-            }
-        };
-        let actions = match graft_session_submission(vm, package, &artifact, &metadata) {
-            Ok(actions) => actions,
-            Err(error) => {
-                lease.release();
-                return error.into();
-            }
-        };
-        if actions.is_empty() {
-            lease.release();
-            return NativeCallResult::Done(Value::NULL);
-        }
-        Box::new(SessionExecution {
-            package,
-            actions,
-            current: 0,
-            metadata,
-            result: Value::NULL,
-            lease,
-        })
-        .next()
-    }
-
-    fn diagnostics(vm: &mut BexVm, session: &Value) -> Vec<Value> {
-        let Ok(package) = package_object(vm, *session) else {
-            return Vec::new();
-        };
-        let diagnostics = match vm.get_object(package) {
-            Object::Package(package) => package.diagnostics.clone(),
-            _ => Vec::new(),
-        };
-        diagnostics
-            .iter()
-            .map(|diagnostic| diagnostic_value(vm, diagnostic))
-            .collect()
-    }
 }
 
 fn ty_never() -> RealizedTy {

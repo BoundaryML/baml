@@ -29,8 +29,7 @@ use baml_compiler2_mir::{
 use baml_type::{DeclName, typetag::TypeTag};
 use bex_vm_types::{
     Bytecode, Class, ClassField, ConstValue, Enum, EnumVariant, Function, FunctionKind,
-    FunctionOrigin, GlobalIndex, ImplBodyCoherence, Instruction, InterfaceBound, ObjectPool,
-    SpelledBound, TyTemplate,
+    FunctionOrigin, GlobalIndex, Instruction, InterfaceBound, ObjectPool, SpelledBound, TyTemplate,
     bytecode::{InstructionMeta, OperandMeta},
     types::TypeAliasDef,
 };
@@ -511,7 +510,7 @@ pub(crate) struct ImplRuleParts<'db> {
 }
 
 /// A rule's bound located from `body_root`: its wire-key form.
-fn located_bound(
+pub(crate) fn located_bound(
     db: &dyn baml_compiler2_hir::Db,
     body_root: SourceRoot,
     bound: &RuntimeInterfaceBound,
@@ -528,36 +527,6 @@ fn located_bound(
             .assoc
             .iter()
             .map(|(name, ty)| (name.clone(), ty.map_heads(&mut locate)))
-            .collect(),
-    }
-}
-
-/// The block's identity as a wire key (see [`ImplCoherenceKey`]'s
-/// invariant, which this carries): every head located from the block's own
-/// package by edge path, so every artifact of the package states the same
-/// key and no name a program gives a package takes part.
-pub(crate) fn coherence_key(
-    db: &dyn baml_compiler2_hir::Db,
-    rule: &ImplRule<'_>,
-    body_root: SourceRoot,
-) -> ImplBodyCoherence {
-    let mut locate = |decl: &DeclName| located_head(db, body_root, decl);
-    ImplBodyCoherence {
-        for_ty_pattern: rule.for_ty_pattern.map_heads(&mut locate),
-        interface_args: rule
-            .interface_args
-            .iter()
-            .map(|arg| arg.map_heads(&mut locate))
-            .collect(),
-        generic_param_bounds: rule
-            .generic_param_bounds
-            .iter()
-            .map(|bounds| {
-                bounds
-                    .iter()
-                    .map(|bound| located_bound(db, body_root, bound))
-                    .collect()
-            })
             .collect(),
     }
 }

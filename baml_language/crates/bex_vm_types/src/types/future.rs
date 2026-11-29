@@ -3,7 +3,7 @@ use std::{
     fmt::Display,
     mem::MaybeUninit,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicU8, Ordering},
     },
 };
@@ -11,9 +11,7 @@ use std::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    RealizedTy, SessionEvalLease, Value, errors::StackFrame, runtime_compile::WeakSessionEvalLease,
-};
+use crate::{RealizedTy, Value, errors::StackFrame};
 
 /// Error payload carried by a future's [`Future::ready_waiter`] `SetOnce` when the
 /// underlying engine produced an unrecoverable internal error.
@@ -25,11 +23,6 @@ use crate::{
 /// consumers (on the await side) downcast when surfacing the error to
 /// the host.
 pub type FutureInternalError = Box<dyn std::error::Error + Send + Sync>;
-
-struct FutureSettlement {
-    ready: Arc<tokio::sync::SetOnce<Result<(), FutureInternalError>>>,
-    cancelled_session_leases: Mutex<Vec<WeakSessionEvalLease>>,
-}
 
 /// A future heap object.
 ///
@@ -102,10 +95,8 @@ pub struct Future {
     /// transition; awaiter clones the Arc and `.wait().await`s.
     /// `Ok(())` is "look at `state` for the actual outcome"; `Err(_)`
     /// carries an unrecoverable engine error for surfacing through the
-    /// engine's `Await` resume path. It also carries weak Session eval leases
-    /// that cancellation releases before waking the awaiter; keeping both in
-    /// one Arc preserves `Future`'s interpreter-hot-loop size budget.
-    settlement: Arc<FutureSettlement>,
+    /// engine's `Await` resume path.
+    ready: Arc<tokio::sync::SetOnce<Result<(), FutureInternalError>>>,
 }
 
 // SAFETY: All access to `value` is gated by the Acquire/Release handshake
@@ -229,37 +220,13 @@ impl Future {
             value: UnsafeCell::new(MaybeUninit::uninit()),
             error_trace: Arc::new(OnceLock::new()),
             cancel,
-            settlement: Arc::new(FutureSettlement {
-                ready: Arc::new(tokio::sync::SetOnce::new()),
-                cancelled_session_leases: Mutex::new(Vec::new()),
-            }),
+            ready: Arc::new(tokio::sync::SetOnce::new()),
         }
     }
 
     /// Clone the wake signal used by an engine awaiter.
     pub fn ready_waiter(&self) -> Arc<tokio::sync::SetOnce<Result<(), FutureInternalError>>> {
-        Arc::clone(&self.settlement.ready)
-    }
-
-    /// Associate a Session eval acquired by this future's producer with the
-    /// future's cancellation boundary.
-    ///
-    /// Registration and cancellation share the mutex so a racing cancel
-    /// either drains this lease before waking the awaiter or observes the
-    /// already-cancelled state here and releases it immediately.
-    pub fn register_session_lease(&self, lease: &SessionEvalLease) {
-        let mut leases = self
-            .settlement
-            .cancelled_session_leases
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match self.read() {
-            FutureRead::Pending(_) => leases.push(lease.downgrade()),
-            FutureRead::Cancelled
-            | FutureRead::Ready(_)
-            | FutureRead::Error(_)
-            | FutureRead::InternalError(_) => lease.release(),
-        }
+        Arc::clone(&self.ready)
     }
 
     /// `FutureId` for debug/tracing purposes.
@@ -325,11 +292,11 @@ impl Future {
     }
 
     /// Report what this future keeps alive outside its slot: its output
-    /// types, the settlement shared with whoever resolves it, and an error
+    /// types, the `ready` signal shared with whoever resolves it, and an error
     /// trace once one has been recorded.
     pub(crate) fn measure(&self, meter: &mut crate::Meter) {
         meter.bytes(size_of::<FutureOutputTypes>());
-        meter.shared(&self.settlement, |_| {});
+        meter.shared(&self.ready, |_| {});
         meter.shared(&self.error_trace, |meter| {
             if let Some(trace) = self.error_trace.get() {
                 meter.shared(trace, |_| {});
@@ -426,7 +393,7 @@ impl Future {
             Ordering::Acquire,
         ) {
             Ok(_) => {
-                let _ = self.settlement.ready.set(Ok(()));
+                let _ = self.ready.set(Ok(()));
                 true
             }
             Err(_) => {
@@ -458,7 +425,7 @@ impl Future {
         );
         match transitioned {
             Ok(_) => {
-                let _ = self.settlement.ready.set(Ok(()));
+                let _ = self.ready.set(Ok(()));
                 true
             }
             Err(_) => {
@@ -485,18 +452,7 @@ impl Future {
         ) {
             Ok(_) => {
                 self.cancel.cancel();
-                let leases = {
-                    let mut leases = self
-                        .settlement
-                        .cancelled_session_leases
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    std::mem::take(&mut *leases)
-                };
-                for lease in leases {
-                    lease.release();
-                }
-                let _ = self.settlement.ready.set(Ok(()));
+                let _ = self.ready.set(Ok(()));
                 true
             }
             Err(_) => false,
@@ -534,7 +490,7 @@ impl Future {
             Ordering::Acquire,
         ) {
             Ok(_) => {
-                let _ = self.settlement.ready.set(Err(err));
+                let _ = self.ready.set(Err(err));
                 true
             }
             Err(_) => false,
@@ -552,7 +508,7 @@ impl Clone for Future {
         // (CancellationToken has internal `Arc`, `ready` is wrapped in an
         // explicit `Arc`), so a clone shares the same underlying sync
         // primitives: both copies wake the same set of waiters and observe
-        // the same `ready.set(...)` through the shared settlement allocation.
+        // the same `ready.set(...)` through the shared `ready` allocation.
         //
         // Futures are conceptually *handles*, not values: there is no
         // "the same future, but a copy" at the user level. User-side
@@ -568,7 +524,7 @@ impl Clone for Future {
             value: UnsafeCell::new(MaybeUninit::uninit()),
             error_trace: Arc::clone(&self.error_trace),
             cancel: self.cancel.clone(),
-            settlement: Arc::clone(&self.settlement),
+            ready: Arc::clone(&self.ready),
         };
         let tag: u8 = match read {
             FutureRead::Pending(_) => FutureTag::Pending as u8,

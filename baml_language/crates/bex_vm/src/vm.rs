@@ -4490,14 +4490,10 @@ impl BexVm {
     /// the guard is held — including through another guard from this VM.
     /// Everything else on the heap is mutated through its own interior
     /// synchronization (locked containers, atomic slots) or built complete
-    /// behind a [`bex_heap::Reservation`]. Three protocols write through this
-    /// today: a package being grafted, before the load is visible; a
-    /// `reflect.Session` package, under its `busy` lease; and a class the
-    /// runtime class builder has not frozen yet.
-    // BUG: only the first protocol meets the contract. The session lease keeps
-    // other evals out, not readers: a function from an earlier submission,
-    // running on another VM, reads the package's tables (and the cells box a
-    // graft replaces) while they are written, and so does `Session.diagnostics`.
+    /// behind a [`bex_heap::Reservation`]. Two protocols write through this
+    /// today: a package being grafted, before the load is visible; and a class
+    /// the runtime class builder has not frozen yet.
+    // BUG: only the first protocol meets the contract.
     // `Package._finish` is in the same position once the package's `$init` has
     // run, since anything the `$init` spawned can read the package. The class
     // builder has its own `BUG:` at its call. A package that never changes

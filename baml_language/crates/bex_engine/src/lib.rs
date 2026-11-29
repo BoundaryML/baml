@@ -1427,44 +1427,6 @@ fn truncate_preview(mut value: String, max_chars: usize) -> String {
     value
 }
 
-/// Extract an owned `RuntimeTy` from a `SysOp::BamlHostCallHostValue` type-arg operand
-/// (an `Object::Type(Box<TypeValue>)`).
-///
-/// The VM packs the sys-op args as `[handle, args_array, ret_ty, throws_ty]`
-/// (see `bex_vm::vm`'s `CallIndirect`-`HostClosure` path): `ret_ty` is
-/// `type_arg_0` (`T`, the declared return type) and `throws_ty` is `type_arg_1`
-/// (`E`, the declared error contract). Returns `Err` if the slot is absent or
-/// not a `Type` object — an engine/compiler ABI bug, which the caller surfaces
-/// as a fatal internal error rather than soft-failing the check it was going to
-/// make. `slot_name` is used only for the diagnostic message.
-fn host_call_type_arg(
-    ty_arg: Option<Value>,
-    slot_index: usize,
-    slot_name: &'static str,
-) -> Result<bex_vm_types::RuntimeTy, bex_vm::errors::VmInternalError> {
-    let bad_slot = || bex_vm::errors::VmInternalError::BridgeFailure {
-        message: format!(
-            "_call_host_value: missing or non-Type {slot_name} (sysop arg slot \
-             {slot_index}); this is an engine/compiler ABI bug — expected the \
-             VM to pack args as [handle, args_array, ret_ty, throws_ty]"
-        ),
-    };
-    let ptr = ty_arg
-        .as_ref()
-        .and_then(Value::as_object_ptr)
-        .ok_or_else(bad_slot)?;
-    // SAFETY: the pointer was just allocated by the VM for this sys-op call.
-    // This MUST be read while the heap permit is held (i.e. *before* the sys-op
-    // await releases it): the engine-local `args` Vec is not a GC root, so after
-    // the await a moving GC may relocate/collect this `Object::Type` and the raw
-    // pointer would dangle. The caller clones the `RuntimeTy` out before awaiting.
-    match unsafe { ptr.get() } {
-        // `Object::Type` stores a realized type; widen it within the head.
-        Object::Type(type_value) => Ok(type_value.ty.clone().into()),
-        _ => Err(bad_slot()),
-    }
-}
-
 /// The host callable a `_call_host_value` sys-op calls, read off its closure:
 /// the host's own reference to it and the parameters it declares.
 fn host_callee(
@@ -4216,7 +4178,6 @@ impl BexEngine {
                         )
                     })
                     .collect(),
-                mode: bex_vm_types::RuntimeCompileMode::Package,
                 record_build: None,
             }
         };
@@ -6836,22 +6797,8 @@ impl BexEngine {
                             SysOp::ReflectPackageCompile => {
                                 Some(Ok(Self::runtime_compile_request(&thread.vm, &args)?))
                             }
-                            SysOp::ReflectSessionCompile => {
-                                Some(Self::runtime_session_compile_request(&mut thread.vm, &args))
-                            }
                             _ => None,
                         };
-                        if let Some(Ok(pending)) = runtime_compile_request.as_ref()
-                            && let bex_vm_types::RuntimeCompileMode::Session(session) =
-                                &pending.request.mode
-                            && let Some(future_id) = thread.vm_thread_settles_future()
-                        {
-                            let mut guard = self.futures.acquire(thread.proof()).await;
-                            let registered =
-                                guard.register_session_lease(future_id, &session.lease);
-                            drop(guard);
-                            registered?;
-                        }
                         let runtime_schema_overlay = self.runtime_schema_overlay(&thread.vm, &args);
 
                         let bex_args: Vec<BexExternalValue> = if operation
@@ -8059,155 +8006,9 @@ impl BexEngine {
                         )
                     })
                     .collect(),
-                mode: bex_vm_types::RuntimeCompileMode::Package,
                 record_build: None,
             },
             pins,
-        })
-    }
-
-    fn runtime_session_compile_request(
-        vm: &mut BexVm,
-        args: &[Value],
-    ) -> Result<PendingRuntimeCompile, OpError> {
-        let operation = SysOp::ReflectSessionCompile;
-        // The compiler admitted this call against `Session.eval`'s
-        // declaration, so a receiver or source that is not what it declares
-        // was forged or corrupted: an internal error, never a catchable throw.
-        let invalid = |message: String| {
-            OpError::new(
-                operation,
-                bex_vm::errors::VmInternalError::MalformedArgument { message },
-            )
-        };
-        let receiver = args
-            .first()
-            .copied()
-            .ok_or_else(|| invalid("Session.eval is missing its receiver".to_string()))?;
-        let wrapper_ptr = receiver
-            .as_object_ptr()
-            .ok_or_else(|| invalid("Session.eval receiver is not an instance".to_string()))?;
-        let package_ptr = match vm.get_object(wrapper_ptr) {
-            Object::Package(_) => wrapper_ptr,
-            Object::Instance => vm
-                .get_instance(wrapper_ptr)
-                .expect("an instance pointer")
-                .load_value(0)
-                .as_object_ptr()
-                .ok_or_else(|| invalid("Session is not initialized".to_string()))?,
-            _ => {
-                return Err(invalid(
-                    "Session.eval receiver is not an instance".to_string(),
-                ));
-            }
-        };
-        let source_ptr = args
-            .get(1)
-            .and_then(Value::as_object_ptr)
-            .ok_or_else(|| invalid("Session.eval source is not a string".to_string()))?;
-        let Object::String(source) = vm.get_object(source_ptr) else {
-            return Err(invalid("Session.eval source is not a string".to_string()));
-        };
-        let source = source.to_string();
-        let expected = host_call_type_arg(args.get(2).copied(), 2, "eval type contract")
-            .map_err(|error| OpError::new(operation, error))?;
-        // Spell the contract for the compiler HERE, while this thread still
-        // holds the heap permit: the request outlives the permit (the compile
-        // task runs across the sys-op await), so a head inside it could go
-        // stale under a collection before the compiler read it.
-        let expected = match expected.try_map_heads(&mut bex_vm_types::TypeHead::to_name) {
-            Ok(named) => bex_vm_types::SessionContract::Checkable(named),
-            Err(_) => bex_vm_types::SessionContract::NamesRuntimeDeclaration,
-        };
-
-        let busy = {
-            let Object::Package(package) = vm.get_object(package_ptr) else {
-                return Err(invalid(
-                    "Session has an invalid runtime payload".to_string(),
-                ));
-            };
-            package
-                .session()
-                .map(|state| state.busy.clone())
-                .ok_or_else(|| invalid("Session has an invalid runtime payload".to_string()))?
-        };
-        let Some(lease) = bex_vm_types::SessionEvalLease::acquire(busy) else {
-            return Err(OpError::engine_thrown(
-                operation,
-                BexExternalValue::Instance {
-                    class_name: "reflect.errors.SessionBusy".to_string(),
-                    type_args: Vec::new(),
-                    fields: indexmap::indexmap! {
-                        "message".to_string() => BexExternalValue::String(
-                            "a Session permits only one active eval".into(),
-                        ),
-                    },
-                },
-            ));
-        };
-        let (history, visible, mounts, sequence) = {
-            // SAFETY: the session's `busy` lease, acquired just above, keeps
-            // every other eval from writing the package; it does not keep
-            // readers out. See the `BUG:` on `BexVm::get_object_mut`.
-            let mut metered = unsafe { vm.get_object_mut(package_ptr) };
-            let Object::Package(package) = &mut *metered else {
-                return Err(invalid(
-                    "Session has an invalid runtime payload".to_string(),
-                ));
-            };
-            let Some(state) = package.session.as_deref_mut() else {
-                return Err(invalid(
-                    "Session has an invalid runtime payload".to_string(),
-                ));
-            };
-            let sequence = state.submission_counter;
-            state.submission_counter = state.submission_counter.saturating_add(1);
-            // The session's declared mounts: its edges minus the prelude,
-            // which the compile serves from its own embedded interfaces.
-            let mounts = package
-                .edges
-                .iter()
-                .filter(|(_, edge)| !vm.is_language_package(edge.target))
-                .map(|(alias, edge)| (alias.to_string(), edge.target))
-                .collect::<IndexMap<String, HeapPtr>>();
-            (
-                state.history.clone(),
-                state.visible.clone(),
-                mounts,
-                sequence,
-            )
-        };
-        let packages =
-            Self::mounts_reached(vm, &mounts).map_err(|error| invalid(error.to_string()))?;
-        let aliases = mounts
-            .iter()
-            .map(|(alias, ptr)| {
-                (
-                    alias.clone(),
-                    bex_vm_types::RuntimePackageIdentity::of(*ptr),
-                )
-            })
-            .collect();
-        let submission_name = format!("$submission_{sequence}.baml");
-        let session = bex_vm_types::RuntimeSessionCompileRequest {
-            submission_name,
-            source,
-            history,
-            visible,
-            expected,
-            lease,
-        };
-        // A session's dependencies are pinned by the session package itself
-        // (its edges), which `_finish` binds against.
-        Ok(PendingRuntimeCompile {
-            request: bex_vm_types::RuntimeCompileRequest {
-                files: IndexMap::new(),
-                packages,
-                aliases,
-                mode: bex_vm_types::RuntimeCompileMode::Session(Box::new(session)),
-                record_build: None,
-            },
-            pins: IndexMap::new(),
         })
     }
 
@@ -8386,15 +8187,14 @@ impl BexEngine {
         #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
         let PendingRuntimeCompile { mut request, pins } = pending;
         let compiler = self.runtime_compiler.clone();
-        // A whole package compiled while builds register with BCS is a build
+        // A package compiled while builds register with BCS is a build
         // of its own (BEP-088): the compile describes it, and it registers
         // once the compile succeeds.
         #[cfg(not(target_arch = "wasm32"))]
         let delivery = self
             .telemetry
             .as_ref()
-            .and_then(|telemetry| telemetry.delivery.clone())
-            .filter(|_| matches!(request.mode, bex_vm_types::RuntimeCompileMode::Package));
+            .and_then(|telemetry| telemetry.delivery.clone());
         #[cfg(not(target_arch = "wasm32"))]
         {
             request.record_build = delivery
@@ -8403,9 +8203,9 @@ impl BexEngine {
         }
         let compile = async move {
             let Some(compiler) = compiler else {
-                // `reflect.*._compile` declares only `CompilationError`
-                // (and `SessionBusy`), so an absent compiler is not an error
-                // value either can carry: it is a missing host facility.
+                // `reflect.Package._compile` declares only `CompilationError`,
+                // so an absent compiler is not an error value it can carry: it
+                // is a missing host facility.
                 return Err(OpError::new(
                     operation,
                     bex_vm_types::errors::VmPanic::HostUnavailable {

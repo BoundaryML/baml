@@ -50,8 +50,7 @@ impl LayoutOrder {
             )));
         }
         // A tail is placed only when its `$init` names it. Objects nothing
-        // names would go unplaced while operands still reached for them — the
-        // shape a session submission has, which never links statically — so
+        // names would go unplaced while operands still reached for them, so
         // the linker refuses it outright.
         if tail.init.is_none() && !(tail.objects.is_empty() && tail.slot_objects.is_empty()) {
             return Err(LinkError::invalid(format!(
