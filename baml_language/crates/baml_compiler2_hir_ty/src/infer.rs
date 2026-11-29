@@ -14487,6 +14487,10 @@ impl<'db> InferenceContext<'db> {
     /// and `implements` blocks on classes both answer). A projection the
     /// oracle cannot determine stays the error sentinel: iteration over
     /// a type with no `Iterable` evidence has no element type.
+    ///
+    /// The loop calls `iter` and `next`, so it throws what they throw: the
+    /// projection `(coll as baml.iter.Iterable).Error`, recorded at the
+    /// collection as a call records its callee's throws.
     fn iteration_item(&mut self, collection: &Ty, at: ExprId) -> Ty {
         let Some(iterable_decl) =
             self.lang_decl(baml_base::LangPackage::Baml, &["iter"], "Iterable")
@@ -14509,6 +14513,11 @@ impl<'db> InferenceContext<'db> {
             obligations::GoalPurpose::Coercion,
         ));
         let existential = iterable.existential();
+        let error = Ty::intern(InferTy::AssociatedTypeProjection {
+            base: collection.clone(),
+            interface: iterable.clone(),
+            member: baml_type::Name::new("Error"),
+        });
         let projection = Ty::intern(InferTy::AssociatedTypeProjection {
             base: collection.clone(),
             interface: iterable,
@@ -14539,6 +14548,8 @@ impl<'db> InferenceContext<'db> {
                 }
             }
         }
+        let error = self.structurally_resolve(&error);
+        self.record_throw(at, &error);
         reduced
     }
 

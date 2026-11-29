@@ -96,12 +96,14 @@ impl Rule {
     /// what it looks at.
     pub const fn is_asserted(self) -> bool {
         match self {
-            Rule::DispatchOperand | Rule::TypeArguments | Rule::NextUnknown => true,
+            Rule::DispatchOperand
+            | Rule::TypeArguments
+            | Rule::NextUnknown
+            | Rule::NeverCall
+            | Rule::NeverRead => true,
             Rule::OmittedOutsideCallArgument
             | Rule::OmittedCompare
             | Rule::RustFunctionDefault
-            | Rule::NeverCall
-            | Rule::NeverRead
             | Rule::RetypingCopy
             | Rule::UnknownTemporary
             | Rule::ShortCircuit
@@ -757,8 +759,13 @@ impl<'a> Checker<'a> {
                 ntypeargs,
                 self_arg,
                 destination,
+                target,
                 ..
             } => {
+                if self.wants(Rule::NeverCall) && self.method_returns_never(iface, method) {
+                    let callee = format!("{}.{method}", self.render_template(&iface.to_template()));
+                    self.never_destination(body, site, &callee, destination, *target);
+                }
                 match args.get(ntypeargs + self_arg) {
                     Some(operand) => {
                         self.dispatch_operand(body, site, "virtual_call", iface, method, operand);
@@ -935,18 +942,76 @@ impl<'a> Checker<'a> {
         let returns_never = match callee {
             Operand::Constant(
                 Constant::Function(function) | Constant::GenericFunction { func: function, .. },
-            ) => matches!(
-                baml_compiler2_hir_ty::callable::callable_signature(self.db, *function).return_type,
-                baml_type::Ty::Never
+            ) => self.is_never(
+                &baml_compiler2_hir_ty::callable::callable_signature(self.db, *function)
+                    .return_type,
             ),
             _ => matches!(
                 crate::dispatch::operand_ty(self.db, &|local| body.local(local).ty.clone(), callee),
                 Some(RuntimeTy::Function { ret, .. }) if matches!(*ret, RuntimeTy::Never)
             ),
         };
-        if !returns_never {
-            return;
+        if returns_never {
+            self.never_destination(body, site, &self.callee_name(callee), destination, target);
         }
+    }
+
+    /// Whether the method `method` of the interface `iface` is declared to
+    /// return `never`.
+    fn method_returns_never(&self, iface: &crate::TyTemplateInterface, method: &str) -> bool {
+        use baml_compiler2_hir::loc::DeclRef;
+        let Some(interface) = baml_compiler2_hir_ty::layout::interface_ref_of(self.db, &iface.name)
+        else {
+            return false;
+        };
+        let function = match interface {
+            DeclRef::Source(interface) => {
+                use baml_compiler2_hir::item_data::{function_data, interface_data};
+                interface_data(self.db, interface)
+                    .methods
+                    .iter()
+                    .copied()
+                    .find(|&function| function_data(self.db, function).name.as_str() == method)
+                    .map(DeclRef::Source)
+            }
+            DeclRef::External(_) => baml_compiler2_hir_ty::extern_loc::extern_interface_method(
+                self.db,
+                &iface.name,
+                &baml_base::Name::new(method),
+            )
+            .map(DeclRef::External),
+        };
+        function.is_some_and(|function| {
+            self.is_never(
+                &baml_compiler2_hir_ty::callable::callable_signature(self.db, function).return_type,
+            )
+        })
+    }
+
+    /// Whether a declared type is `never` once its aliases are expanded, as
+    /// lowering expands them. A function value's type in MIR is already a
+    /// run-time type, aliases expanded.
+    fn is_never(&self, ty: &baml_type::Ty) -> bool {
+        match ty {
+            baml_type::Ty::Never => true,
+            baml_type::Ty::TypeAlias(head) => matches!(
+                crate::RuntimeLowering::of(self.db, head.root()).convert(ty),
+                RuntimeTy::Never
+            ),
+            _ => false,
+        }
+    }
+
+    /// A call to `callee`, which returns `never`, writes a local declared
+    /// `never` and continues to an `unreachable` block.
+    fn never_destination(
+        &mut self,
+        body: &MirFunctionBody<'_>,
+        site: Site,
+        callee: &str,
+        destination: &Place,
+        target: BlockId,
+    ) {
         let writes_never = matches!(
             destination,
             Place::Local(local) if matches!(body.local(*local).ty, RuntimeTy::Never)
@@ -961,8 +1026,7 @@ impl<'a> Checker<'a> {
                 Rule::NeverCall,
                 site,
                 format!(
-                    "{} returns `never`; writes {destination}: `{destination_ty}`{}",
-                    self.callee_name(callee),
+                    "{callee} returns `never`; writes {destination}: `{destination_ty}`{}",
                     if continues {
                         format!(", continues to {target}")
                     } else {
@@ -1102,5 +1166,177 @@ fn for_each_terminator_operand<'o, 'db>(
         | Terminator::Return
         | Terminator::Unreachable
         | Terminator::Await { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BasicBlock, LocalDecl, Statement};
+
+    /// A database for bodies that name no declaration: the never rules
+    /// read no package.
+    #[salsa::db]
+    #[derive(Clone, Default)]
+    struct TestDb {
+        storage: salsa::Storage<Self>,
+    }
+
+    #[salsa::db]
+    impl salsa::Database for TestDb {}
+
+    #[salsa::db]
+    impl baml_compiler2_hir::Db for TestDb {
+        fn source_roots(&self) -> baml_base::SourceRootTable {
+            unreachable!("these bodies name no package")
+        }
+    }
+
+    #[salsa::db]
+    impl crate::Db for TestDb {}
+
+    fn local(ty: RuntimeTy) -> LocalDecl {
+        LocalDecl {
+            name: None,
+            ty,
+            span: None,
+            scope_span: None,
+            is_captured: false,
+        }
+    }
+
+    fn block(
+        id: usize,
+        statements: Vec<Statement<'static>>,
+        terminator: Terminator<'static>,
+    ) -> BasicBlock<'static> {
+        let mut block = BasicBlock::new(BlockId(id));
+        block.statements = statements;
+        block.terminator = Some(terminator);
+        block
+    }
+
+    /// `() -> never`, the type of the callee local `_1`.
+    fn never_function() -> RuntimeTy {
+        RuntimeTy::Function {
+            params: Box::new([]),
+            ret: Box::new(RuntimeTy::Never),
+            throws: Box::new(RuntimeTy::Never),
+        }
+    }
+
+    /// `_1 = make_closure lambda[0]()` and `_destination = call copy _1() ->
+    /// [bb1]`, then `bb1` ends in `then`.
+    fn calls_never(destination: usize, then: Terminator<'static>) -> Vec<BasicBlock<'static>> {
+        vec![
+            block(
+                0,
+                vec![Statement {
+                    kind: StatementKind::Assign {
+                        destination: Place::Local(Local(1)),
+                        value: Rvalue::MakeClosure {
+                            lambda_idx: 0,
+                            captures: Vec::new(),
+                            type_arg_templates: Vec::new(),
+                        },
+                    },
+                    span: None,
+                }],
+                Terminator::Call {
+                    has_trace: false,
+                    argument_layout: None,
+                    callee: Operand::copy_local(Local(1)),
+                    args: Vec::new(),
+                    ntypeargs: 0,
+                    destination: Place::Local(Local(destination)),
+                    target: BlockId(1),
+                    unwind: None,
+                },
+            ),
+            block(1, Vec::new(), then),
+        ]
+    }
+
+    /// The sites of `rule` in `body`, and whether the verifier rejects it
+    /// for breaking `rule`.
+    fn judge(body: &MirFunctionBody<'_>, rule: Rule) -> (usize, bool) {
+        let db = TestDb::default();
+        let subject = Subject::Initializer {
+            body,
+            binding: None,
+        };
+        let sites = count_violations(&db, subject)
+            .violations
+            .iter()
+            .filter(|violation| violation.rule == rule)
+            .count();
+        let rejected =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::verify(&db, subject)))
+                .err()
+                .is_some_and(|panic| {
+                    let message = panic.downcast_ref::<String>().map_or("", String::as_str);
+                    message.starts_with(rule.statement())
+                });
+        (sites, rejected)
+    }
+
+    #[test]
+    fn a_never_call_that_writes_another_type_and_returns_is_rejected() {
+        // `_0: int = call copy _1()` where `_1: () -> never`, continuing to
+        // `return`: the shape lowering gave `exit()` as the value of an
+        // `int` function.
+        let wrong = MirFunctionBody {
+            blocks: calls_never(0, Terminator::Return),
+            entry: BlockId(0),
+            locals: vec![local(RuntimeTy::Int), local(never_function())],
+        };
+        assert_eq!(judge(&wrong, Rule::NeverCall), (1, true));
+
+        let right = MirFunctionBody {
+            blocks: calls_never(2, Terminator::Unreachable),
+            entry: BlockId(0),
+            locals: vec![
+                local(RuntimeTy::Int),
+                local(never_function()),
+                local(RuntimeTy::Never),
+            ],
+        };
+        assert_eq!(judge(&right, Rule::NeverCall), (0, false));
+        let db = TestDb::default();
+        let subject = Subject::Initializer {
+            body: &right,
+            binding: None,
+        };
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::verify(&db, subject)))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_read_of_a_never_local_is_rejected() {
+        // The call is right, but its `never` result is then copied out.
+        let mut blocks = calls_never(2, Terminator::Unreachable);
+        blocks[1] = block(
+            1,
+            vec![Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(0)),
+                    value: Rvalue::Use(Operand::copy_local(Local(2))),
+                },
+                span: None,
+            }],
+            Terminator::Unreachable,
+        );
+        let body = MirFunctionBody {
+            blocks,
+            entry: BlockId(0),
+            locals: vec![
+                local(RuntimeTy::Int),
+                local(never_function()),
+                local(RuntimeTy::Never),
+            ],
+        };
+        assert_eq!(judge(&body, Rule::NeverRead), (1, true));
     }
 }

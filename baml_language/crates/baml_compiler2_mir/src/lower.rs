@@ -6295,7 +6295,20 @@ impl<'db> LoweringContext<'db> {
 
             AstExpr::Call { callee, args, .. } => {
                 let arg_exprs: Vec<_> = args.iter().map(|arg| arg.expr).collect();
-                self.lower_call(expr_id, callee, &arg_exprs, dest)?;
+                if self.tir_expr_type(expr_id).is_some_and(|ty| {
+                    matches!(self.convert_tir_ty_for_runtime(ty), RuntimeTy::Never)
+                }) {
+                    // A call that cannot return writes a temporary of its own
+                    // type, which nothing reads, and control stops after it.
+                    // What follows in the source lands in a dead block.
+                    let result = self.builder.temp(RuntimeTy::Never);
+                    self.lower_call(expr_id, callee, &arg_exprs, Place::local(result))?;
+                    self.builder.unreachable();
+                    let dead = self.builder.create_block();
+                    self.builder.set_current_block(dead);
+                } else {
+                    self.lower_call(expr_id, callee, &arg_exprs, dest)?;
+                }
             }
 
             AstExpr::Array { elements } => {
@@ -13048,7 +13061,7 @@ impl LoweringContext<'_> {
                     "panic",
                 )));
                 let msg = Operand::Constant(Constant::String("missing statement".to_string()));
-                let temp = self.builder.temp(RuntimeTy::Null);
+                let temp = self.builder.temp(RuntimeTy::Never);
                 let unreachable_block = self.builder.create_block();
                 self.builder
                     .call(callee, vec![msg], Place::local(temp), unreachable_block);
