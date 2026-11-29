@@ -46,7 +46,9 @@ pub enum Rule {
     NeverRead,
     /// A copy or move keeps its type.
     RetypingCopy,
-    /// No compiler temporary is declared `unknown`.
+    /// A compiler temporary is declared `unknown` only when the program
+    /// gives its value that type, or when it is a `defer` pad's error
+    /// local, which only `rethrow` reads.
     UnknownTemporary,
     /// `short_circuit` does not appear.
     ShortCircuit,
@@ -60,7 +62,8 @@ pub enum Rule {
     InlinedIntrinsic,
     /// An intrinsic statement's operands are its op's signature.
     IntrinsicSignature,
-    /// The result of `Iterator.next` is never declared `unknown`.
+    /// The result of `Iterator.next` is declared `unknown` only when the
+    /// program gives the element that type.
     NextUnknown,
     /// A global's initializer returns the global's value type.
     InitializerType,
@@ -71,11 +74,18 @@ pub enum Rule {
     /// A direct call passes its callee's whole frame as leading type
     /// arguments.
     TypeArguments,
+    /// No local's declared type holds a projection whose base has no type
+    /// variable: such a projection names one type, which is declared
+    /// instead.
+    GroundProjection,
+    /// No local's declared type is a union with an `unknown` member: such a
+    /// union is `unknown`.
+    UnknownMember,
 }
 
 impl Rule {
     /// Every rule, in the order a report lists them.
-    pub const ALL: [Rule; 21] = [
+    pub const ALL: [Rule; 23] = [
         Rule::DispatchOperand,
         Rule::OmittedOutsideCallArgument,
         Rule::OmittedCompare,
@@ -97,6 +107,8 @@ impl Rule {
         Rule::StoreGlobal,
         Rule::InitReadsGlobal,
         Rule::TypeArguments,
+        Rule::GroundProjection,
+        Rule::UnknownMember,
     ];
 
     /// Whether the verifier asserts this rule. A rule is asserted once MIR
@@ -121,12 +133,13 @@ impl Rule {
             | Rule::OmittedCompare
             | Rule::RustFunctionDefault
             | Rule::MaybeOmitted
-            | Rule::CallLayout => true,
-            Rule::RetypingCopy
+            | Rule::CallLayout
             | Rule::UnknownTemporary
-            | Rule::ShortCircuit
-            | Rule::OperandKind
-            | Rule::NullCompare => false,
+            | Rule::GroundProjection
+            | Rule::UnknownMember => true,
+            Rule::RetypingCopy | Rule::ShortCircuit | Rule::OperandKind | Rule::NullCompare => {
+                false
+            }
         }
     }
 
@@ -154,6 +167,8 @@ impl Rule {
             Rule::StoreGlobal => "store-global",
             Rule::InitReadsGlobal => "init-reads-global",
             Rule::TypeArguments => "type-arguments",
+            Rule::GroundProjection => "ground-projection",
+            Rule::UnknownMember => "unknown-member",
         }
     }
 
@@ -185,7 +200,9 @@ impl Rule {
             }
             Rule::NeverRead => "a read of a local declared `never`",
             Rule::RetypingCopy => "a copy or move between locals declared different types",
-            Rule::UnknownTemporary => "a compiler temporary declared `unknown`",
+            Rule::UnknownTemporary => {
+                "a compiler temporary declared `unknown` that the program does not give that type"
+            }
             Rule::ShortCircuit => "a `short_circuit` terminator",
             Rule::OperandKind => {
                 "an operator whose operands do not share one primitive kind, a `!` on a \
@@ -201,7 +218,10 @@ impl Rule {
                 "an intrinsic statement whose operand count or operand types are not its op's \
                  signature"
             }
-            Rule::NextUnknown => "an `Iterator.next` result declared `unknown`",
+            Rule::NextUnknown => {
+                "an `Iterator.next` result declared `unknown` that the program does not give that \
+                 type"
+            }
             Rule::InitializerType => {
                 "a global initializer whose return place is not the global's value type"
             }
@@ -211,6 +231,10 @@ impl Rule {
                 "a direct call (not to an I/O function) whose leading type arguments are not its \
                  callee's frame"
             }
+            Rule::GroundProjection => {
+                "a local declared with a projection whose base has no type variable"
+            }
+            Rule::UnknownMember => "a local declared with a union that has an `unknown` member",
         }
     }
 }
@@ -312,6 +336,51 @@ pub(super) fn assert_rules(db: &dyn crate::Db, subject: Subject<'_, '_>) {
             violation.detail,
         );
     }
+}
+
+/// The error locals of `body`'s landing pads that nothing reads but
+/// `rethrow`. A `defer` pad's error local is one: it receives whatever
+/// reaches the pad, and the checker records no throws type for the region
+/// a `defer` protects, so it is declared `unknown`.
+fn rethrown_only_landing_errors(body: &MirFunctionBody<'_>) -> Vec<Local> {
+    let uses = super::count_local_uses(body);
+    // `count_local_uses` also counts each landing that writes an error
+    // local as a use of it.
+    let mut rethrows = vec![0usize; body.locals.len()];
+    for (_, local) in body.unwind_error_locals() {
+        rethrows[local.0] += 1;
+    }
+    for block in &body.blocks {
+        if let Some(Terminator::Rethrow {
+            value: Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)),
+            ..
+        }) = &block.terminator
+        {
+            rethrows[local.0] += 1;
+        }
+    }
+    body.handlers()
+        .map(|(_, landing)| landing.error_local)
+        .filter(|local| uses[local.0] == rethrows[local.0])
+        .collect()
+}
+
+/// Whether `ty` holds a projection whose base has no type variable.
+fn has_ground_projection(ty: &RuntimeTy) -> bool {
+    baml_type::contains_ty_where(&Ty::from(ty), &|node| match node {
+        Ty::AssociatedTypeProjection { base, .. } => {
+            !baml_type::contains_ty_where(base, &|node| matches!(node, Ty::TypeVar(_)))
+        }
+        _ => false,
+    })
+}
+
+/// Whether `ty` holds a union one of whose members is `unknown`.
+fn has_unknown_member(ty: &RuntimeTy) -> bool {
+    baml_type::contains_ty_where(
+        &Ty::from(ty),
+        &|node| matches!(node, Ty::Union(members) if members.iter().any(|member| matches!(member, Ty::Unknown))),
+    )
 }
 
 /// `ty` with the names of its function types' required parameters removed:
@@ -552,12 +621,39 @@ impl<'a> Checker<'a> {
             }
         }
         if self.wants(Rule::UnknownTemporary) {
+            let rethrown_only = rethrown_only_landing_errors(body);
             for (index, local) in body.locals.iter().enumerate().skip(arity + 1) {
-                if local.name.is_none() && matches!(local.ty, RuntimeTy::Unknown) {
+                if local.name.is_none()
+                    && matches!(local.ty, RuntimeTy::Unknown)
+                    && !local.checked_unknown
+                    && !rethrown_only.contains(&Local(index))
+                {
                     self.report(
                         Rule::UnknownTemporary,
                         Site::Local(Local(index)),
                         "declared `unknown`".to_string(),
+                    );
+                }
+            }
+        }
+        if self.wants(Rule::GroundProjection) {
+            for (index, local) in body.locals.iter().enumerate() {
+                if has_ground_projection(&local.ty) {
+                    self.report(
+                        Rule::GroundProjection,
+                        Site::Local(Local(index)),
+                        format!("declared `{}`", self.render(&local.ty)),
+                    );
+                }
+            }
+        }
+        if self.wants(Rule::UnknownMember) {
+            for (index, local) in body.locals.iter().enumerate() {
+                if has_unknown_member(&local.ty) {
+                    self.report(
+                        Rule::UnknownMember,
+                        Site::Local(Local(index)),
+                        format!("declared `{}`", self.render(&local.ty)),
                     );
                 }
             }
@@ -929,6 +1025,7 @@ impl<'a> Checker<'a> {
                     && iface.name.name().as_str() == "Iterator"
                     && let Place::Local(destination) = destination
                     && matches!(body.locals[destination.0].ty, RuntimeTy::Unknown)
+                    && !body.locals[destination.0].checked_unknown
                 {
                     self.report(
                         Rule::NextUnknown,
@@ -1586,6 +1683,7 @@ mod tests {
             scope_span: None,
             is_captured: false,
             maybe_omitted: false,
+            checked_unknown: false,
         }
     }
 
@@ -2037,13 +2135,99 @@ mod tests {
             "{message}"
         );
     }
+
+    #[test]
+    fn a_made_up_unknown_temporary_is_rejected() {
+        // `bb0` throws into the pad `bb1 [landing _1, _2]`, which rethrows:
+        // the shape of a `defer` pad. `_3` is a temporary declared `unknown`.
+        let rethrow = Terminator::Rethrow {
+            value: Operand::copy_local(Local(1)),
+            context: Operand::copy_local(Local(2)),
+        };
+        let blocks = |reads_error: bool| {
+            let mut pad = block(1, Vec::new(), rethrow.clone());
+            if reads_error {
+                pad.statements.push(Statement {
+                    kind: StatementKind::Assign {
+                        destination: Place::Local(Local(0)),
+                        value: Rvalue::Use(Operand::copy_local(Local(1))),
+                    },
+                    span: None,
+                });
+            }
+            pad.landing = Some(crate::Landing {
+                error_local: Local(1),
+                context_local: Local(2),
+            });
+            let mut entry = block(
+                0,
+                Vec::new(),
+                Terminator::Throw {
+                    value: Operand::Constant(Constant::Null),
+                },
+            );
+            entry.unwind = Some(BlockId(1));
+            vec![entry, pad]
+        };
+        let body = |checked: bool, reads_error: bool| MirFunctionBody {
+            blocks: blocks(reads_error),
+            entry: BlockId(0),
+            locals: vec![
+                local(RuntimeTy::Unknown),
+                local(RuntimeTy::Unknown),
+                local(RuntimeTy::Null),
+                LocalDecl {
+                    checked_unknown: checked,
+                    ..local(RuntimeTy::Unknown)
+                },
+            ],
+        };
+        // A pad's error local that only `rethrow` reads is the one exception.
+        assert_eq!(
+            judge(&body(false, false), Rule::UnknownTemporary),
+            (1, true)
+        );
+        assert_eq!(
+            judge(&body(true, false), Rule::UnknownTemporary),
+            (0, false)
+        );
+        assert_eq!(judge(&body(true, true), Rule::UnknownTemporary), (1, true));
+    }
+
+    #[test]
+    fn a_union_with_an_unknown_member_is_rejected() {
+        let body = |ty: RuntimeTy| MirFunctionBody {
+            blocks: vec![block(0, Vec::new(), Terminator::Unreachable)],
+            entry: BlockId(0),
+            locals: vec![local(ty)],
+        };
+        let unknown_or_null = RuntimeTy::Union(Box::new([RuntimeTy::Unknown, RuntimeTy::Null]));
+        assert_eq!(
+            judge(&body(unknown_or_null.clone()), Rule::UnknownMember),
+            (1, true)
+        );
+        // Inside another type too.
+        assert_eq!(
+            judge(
+                &body(RuntimeTy::List(Box::new(unknown_or_null))),
+                Rule::UnknownMember
+            ),
+            (1, true)
+        );
+        let int_or_null = RuntimeTy::Union(Box::new([RuntimeTy::Int, RuntimeTy::Null]));
+        assert_eq!(judge(&body(int_or_null), Rule::UnknownMember), (0, false));
+        assert_eq!(
+            judge(&body(RuntimeTy::Unknown), Rule::UnknownMember),
+            (0, false)
+        );
+    }
 }
 
 #[cfg(test)]
 mod intrinsic_tests {
     use std::{path::PathBuf, sync::Arc};
 
-    use baml_base::{FileId, SourceFile, SourceRoot, SourceRootKind};
+    use baml_base::{FileId, Name, SourceFile, SourceRoot, SourceRootKind};
 
     use super::{tests::TestDb, *};
     use crate::{BasicBlock, InlineScope, IntrinsicOp, LocalDecl, LogLevel, Statement};
@@ -2066,6 +2250,7 @@ mod intrinsic_tests {
                 scope_span: None,
                 is_captured: false,
                 maybe_omitted: false,
+                checked_unknown: false,
             }],
         }
     }
@@ -2154,5 +2339,43 @@ mod intrinsic_tests {
             native: false,
         }));
         assert_eq!(judge(&db, &body, Rule::InlinedIntrinsic), (1, true));
+    }
+
+    #[test]
+    fn a_projection_on_a_concrete_base_is_rejected() {
+        let db = TestDb::default();
+        let root = SourceRoot::new(
+            &db,
+            PathBuf::from("."),
+            SourceRootKind::Workspace,
+            None,
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        let iterable = DeclName::in_root(root, vec![Name::new("iter")], Name::new("Iterable"));
+        let item_of = |base: RuntimeTy| RuntimeTy::AssociatedTypeProjection {
+            base: Box::new(base),
+            interface: Box::new(baml_type::RuntimeInterface::new(
+                iterable.clone(),
+                Box::new([]),
+                Box::new([]),
+            )),
+            member: Name::new("Item"),
+        };
+        let mut body = body_with(log(vec![text("x"), Operand::Constant(Constant::Null)]));
+        body.locals.push(LocalDecl {
+            name: Some(Name::new("x")),
+            ..body.locals[0].clone()
+        });
+        // `(string as Iterable).Item | null` names `string | null`.
+        body.locals[1].ty = crate::ir::union_of([item_of(RuntimeTy::String), RuntimeTy::Null]);
+        assert_eq!(judge(&db, &body, Rule::GroundProjection), (1, true));
+        // `(T as Iterable).Item` names no one type.
+        body.locals[1].ty = item_of(RuntimeTy::TypeVar(baml_type::ParamTy::new(
+            0,
+            Name::new("T"),
+        )));
+        assert_eq!(judge(&db, &body, Rule::GroundProjection), (0, false));
     }
 }

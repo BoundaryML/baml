@@ -115,9 +115,9 @@ fn inline_body<'db>(
             callee_of(db, root, body, arity, site, generics, lambdas, opt)
             && growth + callee.cost <= MAX_GROWTH
             && let Some(binding) = bind_arguments(&callee, &body.blocks[index])
+            && splice(db, body, site, &callee, &binding)
         {
             growth += callee.cost;
-            splice(body, site, &callee, &binding);
             true
         } else {
             false
@@ -219,6 +219,7 @@ fn read_known_fields<'db>(
                     scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
+                    checked_unknown: false,
                 });
                 let statements = &mut body.blocks[site.0].statements;
                 let span = statements[index].span;
@@ -1142,13 +1143,16 @@ fn bind_arguments<'db>(callee: &Callee<'_, 'db>, block: &BasicBlock<'db>) -> Opt
     Some(Binding { parameters })
 }
 
-/// Replace the call ending `site` with a copy of the callee's body.
+/// Replace the call ending `site` with a copy of the callee's body, unless
+/// a callee local's type names a type parameter the call does not give;
+/// returns whether it did.
 fn splice<'db>(
+    db: &'db dyn crate::Db,
     body: &mut MirFunctionBody<'db>,
     site: BlockId,
     callee: &Callee<'_, 'db>,
     binding: &Binding<'db>,
-) {
+) -> bool {
     let callee_body = callee.body;
     let call_block = &body.blocks[site.0];
     let Some(
@@ -1180,7 +1184,8 @@ fn splice<'db>(
     // parameter the callee only reads, filled from a caller local of the same
     // type, is that local: nothing in the copy can write it.
     let callee_defs = super::count_local_defs(callee_body);
-    let local_types = local_types_in_caller(
+    let Some(local_types) = local_types_in_caller(
+        db,
         body,
         callee_body,
         callee.type_params.as_deref(),
@@ -1189,7 +1194,9 @@ fn splice<'db>(
             .parameters
             .first()
             .and_then(|receiver| receiver.operand.as_ref()),
-    );
+    ) else {
+        return false;
+    };
     let mut local_map: Vec<Option<Local>> = Vec::with_capacity(callee_body.locals.len());
     let mut binds: Vec<Statement<'db>> = Vec::new();
     for (index, decl) in callee_body.locals.iter().enumerate() {
@@ -1219,6 +1226,11 @@ fn splice<'db>(
             // The copy is told whether the argument was passed (below), so
             // its parameter holds only what was.
             maybe_omitted: false,
+            // The program's `unknown`: the callee's own, a declared return
+            // type (the return place loses its name here), or what a type
+            // argument of `unknown` made of a declared type.
+            checked_unknown: matches!(local_types[index], RuntimeTy::Unknown)
+                && (decl.checked_unknown || index == 0 || !matches!(decl.ty, RuntimeTy::Unknown)),
         });
         local_map.push(Some(local));
         if let Some(Argument {
@@ -1359,25 +1371,27 @@ fn splice<'db>(
     call_block.terminator = Some(Terminator::Goto {
         target: BlockId(base + callee_body.entry.0),
     });
+    true
 }
 
 /// The declared type of each of `callee`'s locals, as `body`, which calls
 /// it, spells it: each of the callee's `type_params` replaced by the type
-/// `type_args` holds for its slot. A parameter the call says nothing about
-/// reads `unknown`, never its own name, which means nothing in the caller.
-/// With no `type_params` the callee is a closure, whose types already read
-/// as its caller's do. `first_argument` is what the call passes for the
-/// callee's first parameter.
+/// `type_args` holds for its slot. `None` when a local's type names a
+/// parameter the call says nothing about: its own name means nothing in the
+/// caller, and the call stays a call. With no `type_params` the callee is a
+/// closure, whose types already read as its caller's do. `first_argument`
+/// is what the call passes for the callee's first parameter.
 fn local_types_in_caller(
+    db: &dyn crate::Db,
     body: &MirFunctionBody<'_>,
     callee: &MirFunctionBody<'_>,
     type_params: Option<&[baml_type::ParamTy]>,
     type_args: &[Option<RuntimeTy>],
     first_argument: Option<&Operand<'_>>,
-) -> Vec<RuntimeTy> {
+) -> Option<Vec<RuntimeTy>> {
     let declared = callee.locals.iter().map(|decl| &decl.ty);
     let Some(params) = type_params else {
-        return declared.cloned().collect();
+        return Some(declared.cloned().collect());
     };
     let mut args = type_args.to_vec();
     args.resize(params.len(), None);
@@ -1395,9 +1409,11 @@ fn local_types_in_caller(
     {
         bind_type_params(&receiver.ty, &body.locals[passed.0].ty, params, &mut args);
     }
-    declared
-        .map(|ty| type_in_caller(ty, params, &args))
-        .collect()
+    let mut unbound = false;
+    let types = declared
+        .map(|ty| type_in_caller(db, ty, params, &args, &mut unbound))
+        .collect();
+    (!unbound).then_some(types)
 }
 
 /// Fill each empty slot of `args` whose parameter `declared` names with what
@@ -1452,26 +1468,43 @@ fn bind_type_params(
 }
 
 /// `ty` with each of `params` replaced by the type `args` holds for its
-/// slot, and `unknown` for a type parameter with none. A union is spelled as
+/// slot; a type parameter with none sets `unbound`. A union is spelled as
 /// the checker spells one after the substitution, so `T | E` at `T = never`
-/// is `E`, and at `T = E` is `E` too.
+/// is `E`, and at `T = E` is `E` too. A projection whose base the
+/// substitution made concrete is the type it names, as the checker resolves
+/// it: `(T as Iterable).Item` at `T = string` is `string`.
 fn type_in_caller(
+    db: &dyn crate::Db,
     ty: &RuntimeTy,
     params: &[baml_type::ParamTy],
     args: &[Option<RuntimeTy>],
+    unbound: &mut bool,
 ) -> RuntimeTy {
     match ty {
         RuntimeTy::TypeVar(param) => params
             .iter()
             .position(|candidate| candidate == param)
             .and_then(|slot| args[slot].clone())
-            .unwrap_or(RuntimeTy::Unknown),
+            .unwrap_or_else(|| {
+                *unbound = true;
+                ty.clone()
+            }),
         RuntimeTy::Union(members) => crate::ir::union_of(
             members
                 .iter()
-                .map(|member| type_in_caller(member, params, args)),
+                .map(|member| type_in_caller(db, member, params, args, unbound)),
         ),
-        _ => ty.map_children(&mut |child| type_in_caller(child, params, args)),
+        RuntimeTy::AssociatedTypeProjection { .. } => {
+            let substituted =
+                ty.map_children(&mut |child| type_in_caller(db, child, params, args, unbound));
+            let reduced = baml_compiler2_hir_ty::package_interface::reduce_ground_projections(
+                db,
+                &baml_type::Ty::from(&substituted),
+                8,
+            );
+            RuntimeTy::try_from(&reduced).unwrap_or(substituted)
+        }
+        _ => ty.map_children(&mut |child| type_in_caller(db, child, params, args, unbound)),
     }
 }
 
@@ -1633,6 +1666,7 @@ mod tests {
                     scope_span: None,
                     is_captured: index == 1,
                     maybe_omitted: false,
+                    checked_unknown: false,
                 })
                 .collect(),
         }

@@ -667,6 +667,7 @@ mod tests {
                     scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
+                    checked_unknown: false,
                 })
                 .collect(),
         }

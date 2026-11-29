@@ -25,11 +25,19 @@ pub type TyTemplateInterface = baml_type::TyTemplateInterface<DeclName>;
 use subenum::subenum;
 
 /// The union of `members` as one type: nested unions spliced in, repeats
-/// and `never` dropped, a single member standing for itself, and no members
-/// `never`. The checker spells every union it decides this way, so a type
-/// MIR builds from parts compares equal to the one the checker would give.
+/// and `never` dropped, a single member standing for itself, no members
+/// `never`, and any `unknown` member `unknown`. The checker spells every
+/// union it decides this way, so a type MIR builds from parts compares
+/// equal to the one the checker would give.
 pub(crate) fn union_of(members: impl IntoIterator<Item = RuntimeTy>) -> RuntimeTy {
     match RuntimeTy::union(members).flatten_union() {
+        RuntimeTy::Union(members)
+            if members
+                .iter()
+                .any(|member| matches!(member, RuntimeTy::Unknown)) =>
+        {
+            RuntimeTy::Unknown
+        }
         RuntimeTy::Union(members) => baml_type::flat_union(
             members
                 .into_vec()
@@ -303,6 +311,17 @@ pub struct LocalDecl {
     /// [`Rvalue::Take`]: its declared type holds only once the caller passed
     /// something. Never captured.
     pub maybe_omitted: bool,
+    /// Whether this local is declared `unknown` because the program gives
+    /// the value it holds the type `unknown`: the checker's type of the
+    /// expression it holds, or a declared field, element, throws or return
+    /// type. One case is conversion's, not the checker's: a function type's
+    /// omitted `throws` is a synthetic effect parameter, which has no frame
+    /// slot and converts to `unknown` (`runtime_ready_ty` in lowering); a
+    /// value of that type is recorded as the program's too. A compiler
+    /// temporary declared `unknown` without this is a type the compiler
+    /// made up, which the verifier rejects. `baml mir` prints it as
+    /// `// checked unknown`.
+    pub checked_unknown: bool,
 }
 
 // ============================================================================

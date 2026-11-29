@@ -577,6 +577,7 @@ pub(super) fn materialize_operand_prefixes(body: &mut MirFunctionBody<'_>) {
                     scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
+                    checked_unknown: false,
                 });
                 body.blocks[def_block.0].statements.push(Statement {
                     kind: StatementKind::Assign {
@@ -785,6 +786,7 @@ mod tests {
                     scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
+                    checked_unknown: false,
                 })
                 .collect(),
         };

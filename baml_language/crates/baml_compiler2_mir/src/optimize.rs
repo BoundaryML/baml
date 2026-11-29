@@ -262,6 +262,7 @@ pub(crate) fn call_known_functions<'db>(
                     scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
+                    checked_unknown: false,
                 });
                 body.blocks[*index].statements.push(crate::Statement {
                     kind: crate::StatementKind::Assign {
@@ -3325,6 +3326,7 @@ mod tests {
                 scope_span: None,
                 is_captured: false,
                 maybe_omitted: false,
+                checked_unknown: false,
             }],
         }
     }
@@ -3409,6 +3411,7 @@ mod tests {
                         scope_span: None,
                         is_captured: false,
                         maybe_omitted: false,
+                        checked_unknown: false,
                     })
                     .collect(),
             };

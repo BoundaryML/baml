@@ -477,6 +477,7 @@ fn push_local(body: &mut MirFunctionBody<'_>, ty: RuntimeTy) -> Local {
         scope_span: None,
         is_captured: false,
         maybe_omitted: false,
+        checked_unknown: false,
     });
     local
 }

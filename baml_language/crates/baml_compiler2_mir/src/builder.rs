@@ -135,6 +135,7 @@ impl<'db> MirBuilder<'db> {
             scope_span: None,
             is_captured: false,
             maybe_omitted: false,
+            checked_unknown: false,
         });
         id
     }
@@ -171,6 +172,7 @@ impl<'db> MirBuilder<'db> {
             scope_span: None,
             is_captured: true,
             maybe_omitted: false,
+            checked_unknown: false,
         });
         if local.0 > self.arity {
             self.push_statement(
@@ -187,6 +189,23 @@ impl<'db> MirBuilder<'db> {
     /// Allocate a temporary (unnamed local).
     pub(crate) fn temp(&mut self, ty: RuntimeTy) -> Local {
         self.declare_local(None, ty, None)
+    }
+
+    /// Allocate a temporary declared `ty`, the type the program gives the
+    /// value it will hold (the checker's type of an expression, or a
+    /// declared field, element or local type). When that type is `unknown`
+    /// the local records so, and the verifier accepts it.
+    pub(crate) fn checked_temp(&mut self, ty: RuntimeTy) -> Local {
+        let local = self.temp(ty);
+        self.record_checked_unknown(local);
+        local
+    }
+
+    /// Record that `local`'s declared type is the one the program gives its
+    /// value, which matters when that type is `unknown`.
+    pub(crate) fn record_checked_unknown(&mut self, local: Local) {
+        let decl = &mut self.locals[local.0];
+        decl.checked_unknown = matches!(decl.ty, RuntimeTy::Unknown);
     }
 
     /// Return the declared type of a local variable.

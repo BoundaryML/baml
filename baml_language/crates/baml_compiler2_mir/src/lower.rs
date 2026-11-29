@@ -2300,7 +2300,7 @@ impl<'db> LoweringContext<'db> {
         if !slot.generic && ty == slot.ty {
             return (place, ty);
         }
-        let temp = self.builder.temp(ty.clone());
+        let temp = self.builder.checked_temp(ty.clone());
         self.builder
             .assign(Place::local(temp), Rvalue::Use(Operand::Copy(place)));
         (Place::local(temp), ty)
@@ -2315,16 +2315,6 @@ impl<'db> LoweringContext<'db> {
             self.db,
             self.file.source_root(self.db),
         )
-    }
-
-    /// `baml.iter.<name>` as a compile-time head, or `None` without the stdlib.
-    fn baml_iter_decl(&self, name: &str) -> Option<DeclName> {
-        let baml = self.lang().get(baml_base::LangPackage::Baml)?;
-        Some(DeclName::in_root(
-            baml,
-            vec![Name::new("iter")],
-            Name::new(name),
-        ))
     }
 
     /// `baml.<namespace>.<name>` as a head. Lowering names one only for a
@@ -2346,6 +2336,12 @@ impl<'db> LoweringContext<'db> {
 
     fn baml_iter_done_ty(&self) -> RuntimeTy {
         RuntimeTy::Class(self.baml_decl("iter", "Done"), Box::new([]))
+    }
+
+    /// `baml.errors.Context`: what a handler's context local receives, for
+    /// every error.
+    fn error_context_ty(&self) -> RuntimeTy {
+        RuntimeTy::Class(self.baml_decl("errors", "Context"), Box::new([]))
     }
 
     /// A MIR type rendered canonically, for a message.
@@ -2509,7 +2505,7 @@ impl<'db> LoweringContext<'db> {
         iterable_view: InterfaceTypeView,
     ) -> Lowered<()> {
         let coll_ty = self.expr_ty(collection)?;
-        let coll_local = self.builder.temp(coll_ty);
+        let coll_local = self.builder.checked_temp(coll_ty);
         self.lower_expr(collection, Place::local(coll_local))?;
 
         let (iterable_tn, iterable_args, iterable_assoc) = iterable_view;
@@ -2535,14 +2531,13 @@ impl<'db> LoweringContext<'db> {
 
         let iterator_tn = self.baml_decl("iter", "Iterator");
         let iter_method = Name::new("iter");
-        let iter_local = self.builder.temp(match self.baml_iter_decl("Iterator") {
-            Some(iterator) => self.convert_tir_ty_for_runtime(&Tir2Ty::Interface(
-                iterator,
+        let iter_local = self
+            .builder
+            .temp(self.convert_tir_ty_for_runtime(&Tir2Ty::Interface(
+                iterator_tn.clone(),
                 Box::new([]),
                 iterable_assoc.clone(),
-            )),
-            None => RuntimeTy::Unknown,
-        });
+            )));
         // `collection.iter()` on the collection's `Iterable` view, lowered as a
         // dispatch; the dispatch rewrite at the end of optimization
         // (`crate::dispatch`) makes it a direct call when the collection's
@@ -2576,7 +2571,7 @@ impl<'db> LoweringContext<'db> {
         self.builder.set_current_block(bb_header);
         let next_method = Name::new("next");
         // `Iterator.next` returns `Self.Item | Done`.
-        let next_local = self.builder.temp(crate::ir::union_of([
+        let next_local = self.builder.checked_temp(crate::ir::union_of([
             elem_ty.clone(),
             self.baml_iter_done_ty(),
         ]));
@@ -2595,14 +2590,14 @@ impl<'db> LoweringContext<'db> {
         self.emit_is_type_branch(next_local, self.baml_iter_done_ty(), bb_exit, bb_body)?;
 
         self.builder.set_current_block(bb_body);
-        let elem_local = self.builder.declare_local(None, elem_ty, None);
+        let elem_local = self.builder.checked_temp(elem_ty);
         self.builder.assign(
             Place::local(elem_local),
             Rvalue::Use(Operand::Copy(Place::Local(next_local))),
         );
         self.bind_pattern(elem_local, binding, DefinitionSite::Statement(stmt_id))?;
 
-        let body_temp = self.builder.temp(self.expr_ty(body)?);
+        let body_temp = self.builder.checked_temp(self.expr_ty(body)?);
         self.lower_expr(body, Place::local(body_temp))?;
 
         if !self.builder.is_current_terminated() {
@@ -3048,7 +3043,7 @@ impl<'db> LoweringContext<'db> {
         if matches!(read_ty, RuntimeTy::Unknown) || read_ty == self.builder.local_ty(local) {
             return root;
         }
-        let narrowed = self.builder.temp(read_ty);
+        let narrowed = self.builder.checked_temp(read_ty);
         self.builder
             .assign(Place::local(narrowed), Rvalue::Use(Operand::Copy(root)));
         Place::local(narrowed)
@@ -3142,7 +3137,7 @@ impl<'db> LoweringContext<'db> {
     /// `defer`). A throw out of the body simply leaves the shielded blocks.
     fn lower_shielded_defer_body(&mut self, body: AstExprId) -> Lowered<()> {
         self.shielded(|this| {
-            let tmp = this.builder.temp(this.expr_ty(body)?);
+            let tmp = this.builder.checked_temp(this.expr_ty(body)?);
             this.lower_expr(body, Place::local(tmp))
         })
     }
@@ -3844,7 +3839,7 @@ impl<'db> LoweringContext<'db> {
                         expr_id,
                     ));
                 };
-                self.emit_item_call_type_keyed(expr_id, args, dest, rvalue)?;
+                self.emit_item_call_type_keyed(expr_id, callee, args, dest, rvalue)?;
                 Ok(true)
             }
             // A statically matched impl's method, or the default it adopts:
@@ -3913,10 +3908,12 @@ impl<'db> LoweringContext<'db> {
     }
 
     /// The type-keyed form of an interface-item call: the resolved callable
-    /// (a [`Rvalue::MakeVirtualFunction`]) called indirectly.
+    /// (a [`Rvalue::MakeVirtualFunction`]) called indirectly. `callee` is the
+    /// call's callee path, whose checked type the callable has.
     fn emit_item_call_type_keyed(
         &mut self,
         expr_id: AstExprId,
+        callee: AstExprId,
         args: &[AstExprId],
         dest: &Place,
         rvalue: Rvalue<'db>,
@@ -3941,7 +3938,7 @@ impl<'db> LoweringContext<'db> {
             return self.emit_resolved_call(expr_id, func, type_args, args, dest);
         }
         let arg_operands = self.lower_call_arg_operands(expr_id, args)?;
-        let callable = self.builder.temp(RuntimeTy::unknown());
+        let callable = self.builder.checked_temp(self.expr_ty(callee)?);
         self.builder.assign(Place::local(callable), rvalue);
         self.emit_resolved_indirect_call(
             Operand::Copy(Place::local(callable)),
@@ -4233,7 +4230,7 @@ impl<'db> LoweringContext<'db> {
             }
             _ => {
                 let call_ty = self.expr_ty(expr_id)?;
-                let tmp = self.builder.temp(call_ty);
+                let tmp = self.builder.checked_temp(call_ty);
                 self.emit_call(
                     callee_op,
                     arg_operands,
@@ -4678,12 +4675,22 @@ impl<'db> LoweringContext<'db> {
     ///
     /// The temp takes TIR's recorded root type when there is one. A method
     /// call's callee path is typed by the callee road, which does not record a
-    /// root, so `unknown` is the honest fallback there — the receiver is passed
-    /// as an ordinary argument and the callee's own signature governs it.
-    fn load_top_level_let_root(&mut self, expr_id: AstExprId) -> Option<Local> {
-        let global = self.top_level_let_at(expr_id)?;
-        let root_ty = self.path_root_ty(expr_id).unwrap_or(RuntimeTy::Unknown);
-        let root_local = self.builder.temp(root_ty.clone());
+    /// root; there it takes the type TIR records for the path's segments that
+    /// name the binding.
+    fn load_top_level_let_root(&mut self, expr_id: AstExprId) -> Lowered<Option<Local>> {
+        let Some(global) = self.top_level_let_at(expr_id) else {
+            return Ok(None);
+        };
+        let root_ty = self
+            .path_root_ty(expr_id)
+            .or_else(|| {
+                let segments = self.tir_global_root(expr_id)?.segments;
+                self.path_segment_ty(expr_id, segments.checked_sub(1)?)
+            })
+            .ok_or_else(|| {
+                self.internal_error("the checker recorded no type for a global's path", expr_id)
+            })?;
+        let root_local = self.builder.checked_temp(root_ty.clone());
         self.builder.assign(
             Place::local(root_local),
             Rvalue::Use(Operand::Constant(Constant::GlobalItem(global))),
@@ -4698,12 +4705,12 @@ impl<'db> LoweringContext<'db> {
         // virtualized place does not survive that road — `v.length()` read a
         // slot nothing had written and the VM reported the null as `any`. The
         // copy is an ordinary defined local, so the place is real.
-        let materialized = self.builder.temp(root_ty);
+        let materialized = self.builder.checked_temp(root_ty);
         self.builder.assign(
             Place::local(materialized),
             Rvalue::Use(Operand::Copy(Place::local(root_local))),
         );
-        Some(materialized)
+        Ok(Some(materialized))
     }
 
     /// Get the TIR-inferred type of `segments[..=seg_idx]` for a multi-segment
@@ -4907,7 +4914,7 @@ impl<'db> LoweringContext<'db> {
         self.builder.set_current_block(entry);
 
         self.lower_default_parameter_prologue(func_data, &parameter_defaults)?;
-        self.lower_trace_hook_prologue(func_loc);
+        self.lower_trace_hook_prologue(func_loc)?;
 
         // Lower root expression into return place
         let root_expr = self.body.root_expr;
@@ -4945,10 +4952,10 @@ impl<'db> LoweringContext<'db> {
         Ok(mir)
     }
 
-    fn lower_trace_hook_prologue(&mut self, function: FunctionLoc<'db>) {
+    fn lower_trace_hook_prologue(&mut self, function: FunctionLoc<'db>) -> Lowered<()> {
         use baml_compiler2_hir_ty::infer::trace_hooks::{HookArgument, declaration_plan};
         let Some(plan) = declaration_plan(self.db, function) else {
-            return;
+            return Ok(());
         };
         if plan
             .arguments
@@ -4963,14 +4970,34 @@ impl<'db> LoweringContext<'db> {
                 },
                 None,
             );
-            return;
+            return Ok(());
         }
-        let settings = self.builder.temp(RuntimeTy::unknown());
+        // The hook's settings when it takes them, `true` when it does not,
+        // and `null` when no hook runs.
+        let with_settings = plan.arguments.contains(&HookArgument::Settings);
+        let settings_ty = if with_settings {
+            let trace = self
+                .lang()
+                .get(baml_base::LangPackage::Trace)
+                .ok_or_else(|| {
+                    self.internal_error_here(
+                        "a trace hook takes `trace.Settings`, but the `trace` language package is \
+                         not installed",
+                    )
+                })?;
+            RuntimeTy::Class(
+                DeclName::in_root(trace, Vec::new(), Name::new("Settings")),
+                Box::new([]),
+            )
+        } else {
+            RuntimeTy::Bool
+        };
+        let settings = self
+            .builder
+            .temp(crate::ir::union_of([settings_ty, RuntimeTy::Null]));
         self.builder.assign(
             Place::local(settings),
-            Rvalue::TraceHookSettings {
-                with_settings: plan.arguments.contains(&HookArgument::Settings),
-            },
+            Rvalue::TraceHookSettings { with_settings },
         );
         let enabled = self.builder.temp(RuntimeTy::Bool);
         self.builder.assign(
@@ -4990,7 +5017,7 @@ impl<'db> LoweringContext<'db> {
         let mut args = Vec::new();
         for ty in &plan.type_args {
             let ty = self.ty_to_template(ty, &self.enclosing_generic_params());
-            let local = self.builder.temp(RuntimeTy::unknown());
+            let local = self.builder.temp(RuntimeTy::type_type());
             self.builder
                 .assign(Place::local(local), Rvalue::LoadType(ty));
             args.push(Operand::copy_local(local));
@@ -5027,6 +5054,7 @@ impl<'db> LoweringContext<'db> {
         );
         self.builder.goto(body);
         self.builder.set_current_block(body);
+        Ok(())
     }
 
     fn builtin_trace_hook(
@@ -5784,7 +5812,7 @@ impl<'db> LoweringContext<'db> {
             }
             _ => {
                 let ty = self.expr_ty(expr_id)?;
-                let tmp = self.builder.temp(ty);
+                let tmp = self.builder.checked_temp(ty);
                 self.builder.call_with_type_args(
                     callee,
                     args,
@@ -6124,7 +6152,7 @@ impl<'db> LoweringContext<'db> {
 
         let type_arg_templates = self.enclosing_runtime_type_arg_templates();
 
-        let closure_local = self.builder.temp(closure_ty);
+        let closure_local = self.builder.checked_temp(closure_ty);
         self.builder.assign(
             Place::local(closure_local),
             Rvalue::MakeClosure {
@@ -6176,12 +6204,17 @@ impl<'db> LoweringContext<'db> {
             };
             match defer_body {
                 Some(body) => {
+                    // The error local stays `unknown`: it receives whatever
+                    // reaches the pad, and the checker records no throws
+                    // type for the region a defer protects. Only `rethrow`
+                    // reads it, which the verifier's rule for compiler
+                    // temporaries declared `unknown` allows.
                     let error_local = *shared_error.get_or_insert_with(|| {
                         self.builder.declare_local(None, RuntimeTy::Unknown, None)
                     });
-                    let ctx_local = *shared_ctx.get_or_insert_with(|| {
-                        self.builder.declare_local(None, RuntimeTy::Unknown, None)
-                    });
+                    let context_ty = self.error_context_ty();
+                    let ctx_local = *shared_ctx
+                        .get_or_insert_with(|| self.builder.declare_local(None, context_ty, None));
                     // The pad unwinds to the handler in force here — the
                     // previous pad or the enclosing catch — never to itself.
                     // `ctx_local` receives the in-flight error's
@@ -6278,12 +6311,10 @@ impl<'db> LoweringContext<'db> {
         } = dest
         {
             let value = self.lower_to_operand(expr_id)?;
-            let ignored = Place::local(self.builder.temp(RuntimeTy::Unknown));
             self.emit_map_call(
                 Operand::Copy(*base),
                 Operand::Copy(Place::local(index)),
-                Some(value),
-                ignored,
+                IndexAccess::Store(value),
             )?;
             return Ok(());
         }
@@ -6384,14 +6415,13 @@ impl<'db> LoweringContext<'db> {
 
             AstExpr::Map { entries } => {
                 let (key_ty, value_ty) = self.map_kv_templates(expr_id)?;
-                let map = Place::local(self.builder.temp(self.expr_ty(expr_id)?));
+                let map = Place::local(self.builder.checked_temp(self.expr_ty(expr_id)?));
                 self.builder
                     .assign(map.clone(), Rvalue::Map(key_ty, value_ty, Vec::new()));
                 for entry in entries {
                     let key = self.lower_to_operand(entry.key)?;
                     let value = self.lower_to_operand(entry.value)?;
-                    let ignored = Place::local(self.builder.temp(RuntimeTy::Unknown));
-                    self.emit_map_call(Operand::Copy(map.clone()), key, Some(value), ignored)?;
+                    self.emit_map_call(Operand::Copy(map.clone()), key, IndexAccess::Store(value))?;
                 }
                 self.builder.assign(dest, Rvalue::Use(Operand::Copy(map)));
             }
@@ -6618,7 +6648,7 @@ impl<'db> LoweringContext<'db> {
     /// the awaited value.
     fn lower_await(&mut self, expr_id: AstExprId, future: AstExprId, dest: Place) -> Lowered<()> {
         let future_ty = self.expr_ty(future)?;
-        let future_local = self.builder.temp(future_ty);
+        let future_local = self.builder.checked_temp(future_ty);
         let future_place = Place::Local(future_local);
         self.lower_expr(future, future_place.clone())?;
 
@@ -6630,7 +6660,7 @@ impl<'db> LoweringContext<'db> {
             Place::Local(_) => (dest, None),
             projection => {
                 let awaited_ty = self.expr_ty(expr_id)?;
-                let tmp = self.builder.temp(awaited_ty);
+                let tmp = self.builder.checked_temp(awaited_ty);
                 (Place::Local(tmp), Some(projection))
             }
         };
@@ -6828,14 +6858,14 @@ impl<'db> LoweringContext<'db> {
                             }
                             let receiver_segments = &segments[..segments.len() - 1];
                             let receiver_op = if receiver_segments.len() == 1 {
-                                self.path_receiver_root(expr_id, &segments[0]).map_or_else(
+                                self.path_receiver_root(expr_id, &segments[0])?.map_or_else(
                                     || Operand::Constant(Constant::Null),
                                     Operand::Copy,
                                 )
                             } else {
                                 // Multi-segment receiver (e.g. `cfg.encoder`): lower as field chain.
                                 let recv_ty = self.expr_ty(expr_id)?;
-                                let recv_local = self.builder.temp(recv_ty);
+                                let recv_local = self.builder.checked_temp(recv_ty);
                                 self.lower_multi_segment_path_as_field_chain(
                                     expr_id,
                                     receiver_segments,
@@ -6927,13 +6957,13 @@ impl<'db> LoweringContext<'db> {
                         if resolution.callable(self.db).is_some() {
                             let receiver_segments = &segments[..segments.len() - 1];
                             let receiver_op = if receiver_segments.len() == 1 {
-                                self.path_receiver_root(expr_id, &segments[0]).map_or_else(
+                                self.path_receiver_root(expr_id, &segments[0])?.map_or_else(
                                     || Operand::Constant(Constant::Null),
                                     Operand::Copy,
                                 )
                             } else {
                                 let recv_ty = self.expr_ty(expr_id)?;
-                                let recv_local = self.builder.temp(recv_ty);
+                                let recv_local = self.builder.checked_temp(recv_ty);
                                 self.lower_multi_segment_path_as_field_chain(
                                     expr_id,
                                     receiver_segments,
@@ -7004,7 +7034,7 @@ impl<'db> LoweringContext<'db> {
             // receiver is always `segments[..len-1]`.
             if segments.len() >= 2
                 && self.allows_interface_method_dispatch(expr_id)
-                && let Some(recv_root) = self.path_receiver_root(expr_id, &segments[0])
+                && let Some(recv_root) = self.path_receiver_root(expr_id, &segments[0])?
             {
                 let method_name = segments.last().unwrap().clone();
                 let recv_seg_idx = if segments.len() == 2 {
@@ -7191,7 +7221,7 @@ impl<'db> LoweringContext<'db> {
                 }
             };
             (place, ty)
-        } else if let Some(root_local) = self.load_top_level_let_root(expr_id) {
+        } else if let Some(root_local) = self.load_top_level_let_root(expr_id)? {
             let ty = self.builder.local_ty(root_local);
             (Place::Local(root_local), ty)
         } else if self.is_default_receiver_root(expr_id, segments)
@@ -7270,12 +7300,12 @@ impl<'db> LoweringContext<'db> {
             let target_place = if is_last {
                 dest.clone()
             } else {
-                Place::local(self.builder.temp(target_ty.clone()))
+                Place::local(self.builder.checked_temp(target_ty.clone()))
             };
             let base_local = match current_place.clone() {
                 Place::Local(local) => local,
                 place => {
-                    let local = self.builder.temp(current_ty.clone());
+                    let local = self.builder.checked_temp(current_ty.clone());
                     self.builder
                         .assign(Place::local(local), Rvalue::Use(Operand::Copy(place)));
                     local
@@ -7320,8 +7350,7 @@ impl<'db> LoweringContext<'db> {
             self.emit_map_call(
                 Operand::Copy(current_place),
                 Operand::Copy(Place::local(key_local)),
-                None,
-                target_place.clone(),
+                IndexAccess::Read(target_place.clone()),
             )?;
             if is_last {
                 return Ok(());
@@ -7597,7 +7626,7 @@ impl<'db> LoweringContext<'db> {
             let result = if matches!(op, AstBinaryOp::Eq) {
                 dest.clone()
             } else {
-                Place::local(self.builder.temp(bool_ty.clone()))
+                Place::local(self.builder.checked_temp(bool_ty.clone()))
             };
             let mut args = self.emit_frame_type_arg_ops(&resolved.frame);
             args.extend([lhs_op, rhs_op]);
@@ -7627,7 +7656,7 @@ impl<'db> LoweringContext<'db> {
         }
         // `!=`: call into a bool temp, then negate into `dest` (`assign` handles
         // projection destinations, so this covers both local and projection cases).
-        let eq_dest = Place::local(self.builder.temp(bool_ty.clone()));
+        let eq_dest = Place::local(self.builder.checked_temp(bool_ty.clone()));
         self.lower_via_ops_driver(
             "equals_equals",
             vec![lhs_op, rhs_op],
@@ -7665,7 +7694,7 @@ impl<'db> LoweringContext<'db> {
         )));
         let needs_temp = !matches!(dest, Place::Local(_));
         let call_dest = if needs_temp {
-            Place::local(self.builder.temp(result_ty))
+            Place::local(self.builder.checked_temp(result_ty))
         } else {
             dest.clone()
         };
@@ -8059,7 +8088,7 @@ impl<'db> LoweringContext<'db> {
         rhs: AstExprId,
         dest: Place,
     ) -> Lowered<()> {
-        let result = self.builder.temp(self.expr_ty(expr_id)?);
+        let result = self.builder.checked_temp(self.expr_ty(expr_id)?);
         let result_place = Place::local(result);
 
         let lhs_op = self.lower_to_operand(lhs)?;
@@ -8201,13 +8230,16 @@ impl<'db> LoweringContext<'db> {
             kind: IndexKind::Map,
         } = place
         {
-            let current = Place::local(self.builder.temp(self.expr_ty(target)?));
+            let current = Place::local(self.builder.checked_temp(self.expr_ty(target)?));
             let receiver = Operand::Copy(*base);
             let key = Operand::Copy(Place::local(index));
-            self.emit_map_call(receiver.clone(), key.clone(), None, current.clone())?;
+            self.emit_map_call(
+                receiver.clone(),
+                key.clone(),
+                IndexAccess::Read(current.clone()),
+            )?;
             self.emit_assign_op(current.clone(), target, op, value)?;
-            let ignored = Place::local(self.builder.temp(RuntimeTy::Unknown));
-            self.emit_map_call(receiver, key, Some(Operand::Copy(current)), ignored)?;
+            self.emit_map_call(receiver, key, IndexAccess::Store(Operand::Copy(current)))?;
             return Ok(());
         }
         let mir_op = Self::convert_assign_op(op);
@@ -8250,7 +8282,7 @@ impl<'db> LoweringContext<'db> {
         if present_ty == declared {
             return (local, declared);
         }
-        let present = self.builder.temp(present_ty.clone());
+        let present = self.builder.checked_temp(present_ty.clone());
         self.builder.assign(
             Place::local(present),
             Rvalue::Use(Operand::Copy(Place::Local(local))),
@@ -8682,7 +8714,7 @@ impl<'db> LoweringContext<'db> {
             )
         {
             let ty = self.expr_ty(callee)?;
-            let tmp = self.builder.temp(ty);
+            let tmp = self.builder.checked_temp(ty);
             let member = member.clone();
             self.lower_member_access(callee, *base, &member, Place::local(tmp))?;
             return Ok(Operand::Copy(Place::local(tmp)));
@@ -8825,7 +8857,7 @@ impl<'db> LoweringContext<'db> {
             // second use, and these can land in different blocks.
             if segments.len() >= 2
                 && self.allows_interface_method_dispatch(callee)
-                && let Some(recv_root) = self.path_receiver_root(callee, &segments[0])
+                && let Some(recv_root) = self.path_receiver_root(callee, &segments[0])?
             {
                 let method_name = segments.last().unwrap().clone();
                 let prefix_idx = segments.len() - 2;
@@ -9115,7 +9147,7 @@ impl<'db> LoweringContext<'db> {
                     (callee_op, self.lower_call_arg_operands(expr_id, args)?)
                 } else {
                     let receiver_op = if receiver_segments.len() == 1 {
-                        self.path_receiver_root(callee, &receiver_segments[0])
+                        self.path_receiver_root(callee, &receiver_segments[0])?
                             .map_or_else(|| Operand::Constant(Constant::Null), Operand::Copy)
                     } else {
                         // Multi-segment receiver (e.g. `user.profile.items`): lower as field chain.
@@ -9129,7 +9161,7 @@ impl<'db> LoweringContext<'db> {
                             Some(ty) => self.convert_tir_ty_for_runtime(&ty),
                             None => self.expr_ty(callee)?,
                         };
-                        let recv_local = self.builder.temp(recv_ty);
+                        let recv_local = self.builder.checked_temp(recv_ty);
                         self.lower_multi_segment_path_as_field_chain(
                             callee,
                             receiver_segments,
@@ -9151,7 +9183,7 @@ impl<'db> LoweringContext<'db> {
                     None => self.lower_callee_operand(expr_id, callee)?,
                 };
                 let receiver_op = self
-                    .path_receiver_root(callee, &segments[0])
+                    .path_receiver_root(callee, &segments[0])?
                     .map(Operand::Copy);
                 if let Some(receiver_op) = receiver_op {
                     let mut all_args = vec![receiver_op];
@@ -9204,11 +9236,13 @@ impl<'db> LoweringContext<'db> {
                 if let Some(receiver_operand) = arg_operands.first() {
                     let place = match receiver_operand {
                         Operand::Copy(p) | Operand::Move(p) => p.clone(),
+                        // A container value is never a constant: lowering
+                        // materializes every receiver it can name.
                         Operand::Constant(_) => {
-                            let tmp = self.builder.temp(crate::RuntimeTy::unknown());
-                            self.builder
-                                .assign(Place::Local(tmp), Rvalue::Use(receiver_operand.clone()));
-                            Place::Local(tmp)
+                            return Err(self.internal_error(
+                                "a container's `length` has a constant receiver",
+                                expr_id,
+                            ));
                         }
                     };
                     self.builder.assign(dest, Rvalue::Len(place));
@@ -9362,7 +9396,7 @@ impl<'db> LoweringContext<'db> {
                     // Projection/capture destination: await into a temp, then
                     // assign across (mirrors the regular-call path below).
                     let call_ty = self.expr_ty(expr_id)?;
-                    let tmp = self.builder.temp(call_ty);
+                    let tmp = self.builder.checked_temp(call_ty);
                     self.builder
                         .await_any(futures_operand, Place::local(tmp), target);
                     self.builder.set_current_block(target);
@@ -9396,7 +9430,7 @@ impl<'db> LoweringContext<'db> {
                     // Projection/capture destination: launch into a temp, then
                     // assign across (mirrors the regular-call path below).
                     let call_ty = self.expr_ty(expr_id)?;
-                    let tmp = self.builder.temp(call_ty);
+                    let tmp = self.builder.checked_temp(call_ty);
                     self.builder.spawn(plan_operand, Place::local(tmp), target);
                     self.builder.set_current_block(target);
                     let after = self.builder.create_block();
@@ -9422,7 +9456,7 @@ impl<'db> LoweringContext<'db> {
                 Place::Local(l) => *l,
                 _ => {
                     let result_ty = self.expr_ty(expr_id)?;
-                    self.builder.temp(result_ty)
+                    self.builder.checked_temp(result_ty)
                 }
             };
             // A generic I/O builtin's type arguments trail its value
@@ -9462,7 +9496,7 @@ impl<'db> LoweringContext<'db> {
                 }
                 _ => {
                     let call_ty = self.expr_ty(expr_id)?;
-                    let tmp = self.builder.temp(call_ty);
+                    let tmp = self.builder.checked_temp(call_ty);
                     self.emit_call(
                         callee_operand,
                         call_operands,
@@ -10025,7 +10059,7 @@ impl<'db> LoweringContext<'db> {
         let bound = self.builder.current_block();
         self.builder.set_current_block(miss);
         let else_ty = self.expr_ty(else_expr)?;
-        let else_dest = self.builder.temp(else_ty);
+        let else_dest = self.builder.checked_temp(else_ty);
         self.lower_expr(else_expr, Place::local(else_dest))?;
         // As for `let … else`: a recovery state could leave a fall-through.
         if !self.builder.is_current_terminated() {
@@ -10445,7 +10479,7 @@ impl<'db> LoweringContext<'db> {
             return Ok(());
         };
         let bound_ty = self.expr_ty(expr_id)?;
-        let bound_local = self.builder.temp(bound_ty);
+        let bound_local = self.builder.checked_temp(bound_ty);
         self.builder.assign(Place::local(bound_local), bound);
         self.builder.assign(
             dest,
@@ -10557,7 +10591,7 @@ impl<'db> LoweringContext<'db> {
 impl<'db> LoweringContext<'db> {
     fn lower_to_operand(&mut self, expr_id: AstExprId) -> Lowered<Operand<'db>> {
         let ty = self.expr_ty(expr_id)?;
-        let temp = self.builder.temp(ty);
+        let temp = self.builder.checked_temp(ty);
         self.lower_expr(expr_id, Place::local(temp))?;
         Ok(Operand::Copy(Place::Local(temp)))
     }
@@ -10931,7 +10965,7 @@ impl<'db> LoweringContext<'db> {
                 Some(base) => base.clone(),
                 None => self.lower_to_operand(base)?,
             };
-            let base_local = self.builder.temp(base_ty);
+            let base_local = self.builder.checked_temp(base_ty);
             self.builder
                 .assign(Place::local(base_local), Rvalue::Use(base));
             let index = self.builder.temp(RuntimeTy::Int);
@@ -11037,7 +11071,7 @@ impl<'db> LoweringContext<'db> {
                 Some(base) => base.clone(),
                 None => self.lower_to_operand(base)?,
             };
-            let recv_local = self.builder.temp(self.receiver_ty(expr_id, base)?);
+            let recv_local = self.builder.checked_temp(self.receiver_ty(expr_id, base)?);
             self.builder
                 .assign(Place::local(recv_local), Rvalue::Use(recv_op));
             self.emit_virtual_bound_method(expr_id, recv_local, &view, field, dest)?;
@@ -11254,8 +11288,7 @@ impl<'db> LoweringContext<'db> {
             return self.emit_map_call(
                 Operand::Copy(Place::local(base_local)),
                 Operand::Copy(Place::local(index_local)),
-                None,
-                dest,
+                IndexAccess::Read(dest),
             );
         }
 
@@ -11303,7 +11336,7 @@ impl<'db> LoweringContext<'db> {
         }
     }
 
-    /// `m[k]` read into `dest` (`value` is `None`) or `m[k] = value`, for a
+    /// `m[k]` read into a place or `m[k] = value` ([`IndexAccess`]), for a
     /// receiver `m` the checker accepted as a map or as anything else that is
     /// not a list, tuple or `uint8array`: a union, or a class implementing
     /// `baml.ops.Index`. Each member gets what a receiver of that member's
@@ -11315,13 +11348,13 @@ impl<'db> LoweringContext<'db> {
     /// rewrite names. Assignment has no interface (there is no `IndexMut`):
     /// on such a member it stays the parent's map store, `baml.Map.set` over
     /// the key's and the value's types, which fails at run time on a value
-    /// that is not a map, as it did before.
+    /// that is not a map, as it did before. A store's result, the value it
+    /// replaced, is dropped.
     fn emit_map_call(
         &mut self,
         receiver: Operand<'db>,
         key: Operand<'db>,
-        value: Option<Operand<'db>>,
-        dest: Place,
+        access: IndexAccess<'db>,
     ) -> Lowered<()> {
         let Some(declared) =
             crate::dispatch::operand_ty(self.db, &|local| self.builder.local_ty(local), &receiver)
@@ -11333,7 +11366,7 @@ impl<'db> LoweringContext<'db> {
         let receiver_ty = self
             .unfold_index_receiver(&declared, &mut Vec::new())
             .strip_null();
-        self.emit_index_on(receiver, &receiver_ty, key, value, dest)
+        self.emit_index_on(receiver, &receiver_ty, key, access)
     }
 
     /// [`Self::emit_map_call`] on `receiver`, declared `receiver_ty` (aliases
@@ -11343,8 +11376,7 @@ impl<'db> LoweringContext<'db> {
         receiver: Operand<'db>,
         receiver_ty: &RuntimeTy,
         key: Operand<'db>,
-        value: Option<Operand<'db>>,
-        dest: Place,
+        access: IndexAccess<'db>,
     ) -> Lowered<()> {
         match receiver_ty {
             RuntimeTy::Map { key: k, value: v } => {
@@ -11353,7 +11385,7 @@ impl<'db> LoweringContext<'db> {
                     Tir2Ty::from((**v).clone()),
                 ]);
                 args.extend([receiver, key]);
-                self.emit_map_method_call(value, args, dest);
+                self.emit_map_method_call(access, (**v).clone(), args);
                 Ok(())
             }
             RuntimeTy::List(_) | RuntimeTy::Uint8Array => {
@@ -11364,9 +11396,9 @@ impl<'db> LoweringContext<'db> {
                     index,
                     kind: IndexKind::Array,
                 };
-                match value {
-                    Some(value) => self.builder.assign(element, Rvalue::Use(value)),
-                    None => self
+                match access {
+                    IndexAccess::Store(value) => self.builder.assign(element, Rvalue::Use(value)),
+                    IndexAccess::Read(dest) => self
                         .builder
                         .assign(dest, Rvalue::Use(Operand::Copy(element))),
                 }
@@ -11398,8 +11430,7 @@ impl<'db> LoweringContext<'db> {
                         Operand::Copy(Place::Local(narrowed)),
                         member,
                         key.clone(),
-                        value.clone(),
-                        dest.clone(),
+                        access.clone(),
                     )?;
                     if !self.builder.is_current_terminated() {
                         self.builder.goto(join);
@@ -11420,9 +11451,9 @@ impl<'db> LoweringContext<'db> {
                     Some(other) => other,
                     None => Tir2Ty::Unknown,
                 };
-                match value {
+                match access {
                     // No interface writes through an index.
-                    Some(value) => {
+                    IndexAccess::Store(value) => {
                         let key_ty = widened(crate::dispatch::operand_ty(
                             self.db,
                             &|local| self.builder.local_ty(local),
@@ -11433,11 +11464,16 @@ impl<'db> LoweringContext<'db> {
                             &|local| self.builder.local_ty(local),
                             &value,
                         ));
+                        let value_runtime_ty = self.runtime().convert(&value_ty);
                         let mut args = self.emit_frame_type_arg_ops(&[key_ty, value_ty]);
                         args.extend([receiver, key]);
-                        self.emit_map_method_call(Some(value), args, dest);
+                        self.emit_map_method_call(
+                            IndexAccess::Store(value),
+                            value_runtime_ty,
+                            args,
+                        );
                     }
-                    None => {
+                    IndexAccess::Read(dest) => {
                         // The checker accepts the read when each of the
                         // key's members, widened as operator dispatch
                         // widens it, has its own `Index<member>` impl: one
@@ -11566,31 +11602,44 @@ impl<'db> LoweringContext<'db> {
         )
     }
 
-    /// `dest = baml.Map.index(args..)`, or `dest = baml.Map.set(args.., value)`
-    /// when there is a `value`; `args` start with `K` and `V`.
+    /// `baml.Map.index(args..)` read into its place, or
+    /// `baml.Map.set(args.., value)` for a store; `args` start with `K` and
+    /// `V`, and `value_ty` is that `V`. A read into a place that is not a
+    /// local goes through a temporary declared `V`; a store's result, the
+    /// value it replaced, is dropped into a temporary declared `V?`.
     fn emit_map_method_call(
         &mut self,
-        value: Option<Operand<'db>>,
+        access: IndexAccess<'db>,
+        value_ty: RuntimeTy,
         mut args: Vec<Operand<'db>>,
-        dest: Place,
     ) {
-        let method = if value.is_some() { "set" } else { "index" };
+        let (method, call_dest, copy_to) = match access {
+            IndexAccess::Read(dest @ Place::Local(_)) => ("index", dest, None),
+            IndexAccess::Read(dest) => (
+                "index",
+                Place::local(self.builder.checked_temp(value_ty)),
+                Some(dest),
+            ),
+            IndexAccess::Store(value) => {
+                args.push(value);
+                let result_ty = crate::ir::union_of([value_ty, RuntimeTy::Null]);
+                (
+                    "set",
+                    Place::local(self.builder.checked_temp(result_ty)),
+                    None,
+                )
+            }
+        };
         let callee = Operand::Constant(Constant::Function(self.lang_class_method(
             baml_base::LangPackage::Baml,
             "Map",
             method,
         )));
-        args.extend(value);
-        let call_dest = if matches!(dest, Place::Local(_)) {
-            dest.clone()
-        } else {
-            Place::local(self.builder.temp(RuntimeTy::Unknown))
-        };
         let resume = self.builder.create_block();
         self.builder
             .call_with_type_args(callee, args, 2, false, call_dest.clone(), resume);
         self.builder.set_current_block(resume);
-        if call_dest != dest {
+        if let Some(dest) = copy_to {
             self.builder
                 .assign(dest, Rvalue::Use(Operand::Copy(call_dest)));
         }
@@ -11620,7 +11669,7 @@ impl<'db> LoweringContext<'db> {
         match op {
             Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => l,
             _ => {
-                let temp = self.builder.temp(ty);
+                let temp = self.builder.checked_temp(ty);
                 self.builder.assign(Place::local(temp), Rvalue::Use(op));
                 temp
             }
@@ -11704,7 +11753,7 @@ impl<'db> LoweringContext<'db> {
         let call_dest = if matches!(dest, Place::Local(_)) {
             dest.clone()
         } else {
-            Place::local(self.builder.temp(result_ty))
+            Place::local(self.builder.checked_temp(result_ty))
         };
         let resume = self.builder.create_block();
         self.emit_call(
@@ -11804,7 +11853,7 @@ impl<'db> LoweringContext<'db> {
         ) {
             return Ok(operand);
         }
-        let receiver = self.builder.temp(self.receiver_ty(access, base)?);
+        let receiver = self.builder.checked_temp(self.receiver_ty(access, base)?);
         self.builder
             .assign(Place::local(receiver), Rvalue::Use(operand));
         Ok(Operand::Copy(Place::local(receiver)))
@@ -11979,7 +12028,7 @@ impl<'db> LoweringContext<'db> {
         let (call_dest, projection_dest) = match dest {
             Place::Local(_) => (dest, None),
             projection => {
-                let tmp = self.builder.temp(result_ty);
+                let tmp = self.builder.checked_temp(result_ty);
                 (Place::local(tmp), Some(projection))
             }
         };
@@ -12060,11 +12109,11 @@ impl<'db> LoweringContext<'db> {
         }
     }
 
-    fn path_receiver_root(&mut self, expr_id: AstExprId, name: &Name) -> Option<Place> {
-        match self.place_for_path(expr_id, name) {
+    fn path_receiver_root(&mut self, expr_id: AstExprId, name: &Name) -> Lowered<Option<Place>> {
+        Ok(match self.place_for_path(expr_id, name) {
             Some(place) => Some(self.root_at_read_type(expr_id, place)),
-            None => self.load_top_level_let_root(expr_id).map(Place::local),
-        }
+            None => self.load_top_level_let_root(expr_id)?.map(Place::local),
+        })
     }
 
     /// Lower a receiver path, excluding its method or field, to a local.
@@ -12086,7 +12135,7 @@ impl<'db> LoweringContext<'db> {
         if receiver_segments.len() == 1 {
             return Ok(self.operand_to_local(Operand::Copy(recv_root), recv_ty));
         }
-        let local = self.builder.temp(recv_ty);
+        let local = self.builder.checked_temp(recv_ty);
         self.lower_multi_segment_path_as_field_chain(
             callee,
             receiver_segments,
@@ -12307,7 +12356,7 @@ impl<'db> LoweringContext<'db> {
                 else {
                     return Ok(None);
                 };
-                let Some(root) = self.path_receiver_root(target, &segments[0]) else {
+                let Some(root) = self.path_receiver_root(target, &segments[0])? else {
                     return Ok(None);
                 };
                 let receiver = self.lower_path_receiver_to_local(
@@ -12364,7 +12413,7 @@ impl<'db> LoweringContext<'db> {
         let Some(field_target) = self.virtual_field_assign_target(target)? else {
             return Ok(false);
         };
-        let current = self.builder.temp(self.expr_ty(target)?);
+        let current = self.builder.checked_temp(self.expr_ty(target)?);
         self.emit_virtual_field_access(
             field_target.receiver,
             field_target.iface.clone(),
@@ -12649,7 +12698,7 @@ impl LoweringContext<'_> {
         match stmt {
             AstStmt::Expr(expr_id) => {
                 let ty = self.expr_ty(expr_id)?;
-                let temp = self.builder.temp(ty);
+                let temp = self.builder.checked_temp(ty);
                 self.lower_expr(expr_id, Place::local(temp))?;
             }
 
@@ -12705,7 +12754,7 @@ impl LoweringContext<'_> {
                     Some(init) => self.expr_ty(init)?,
                     None => self.pat_ty(pattern)?,
                 };
-                let scrutinee = self.builder.temp(scrutinee_ty);
+                let scrutinee = self.builder.checked_temp(scrutinee_ty);
                 if let Some(init) = initializer {
                     self.lower_expr(init, Place::local(scrutinee))?;
                 } else {
@@ -12725,7 +12774,7 @@ impl LoweringContext<'_> {
                 // because diverging expressions don't write through it.
                 self.builder.set_current_block(bb_fail);
                 let else_ty = self.expr_ty(else_expr)?;
-                let else_dest = self.builder.temp(else_ty);
+                let else_dest = self.builder.checked_temp(else_ty);
                 self.lower_expr(else_expr, Place::local(else_dest))?;
                 // The checker requires the `else` to diverge, but a diverging
                 // expression need not end its block with a terminator (a
@@ -12748,7 +12797,7 @@ impl LoweringContext<'_> {
                 ..
             } if self.pattern_contains_structural(pattern) => {
                 let local_ty = self.pat_ty(pattern)?;
-                let scrutinee = self.builder.temp(local_ty);
+                let scrutinee = self.builder.checked_temp(local_ty);
 
                 if let Some(init) = initializer {
                     self.lower_expr(init, Place::local(scrutinee))?;
@@ -12783,8 +12832,15 @@ impl LoweringContext<'_> {
                 let site = DefinitionSite::Statement(stmt_id);
                 let local = match &first_name {
                     Some(name) => self.declare_binding(pattern, site, name, local_ty.clone())?,
-                    // A nameless pattern still evaluates its initializer.
-                    None => self.builder.temp(local_ty.clone()),
+                    // A nameless pattern still evaluates its initializer,
+                    // into a temporary of the initializer's type.
+                    None => {
+                        let ty = match initializer {
+                            Some(init) => self.expr_ty(init)?,
+                            None => local_ty.clone(),
+                        };
+                        self.builder.checked_temp(ty)
+                    }
                 };
 
                 let value = self.value_place(local);
@@ -12853,7 +12909,7 @@ impl LoweringContext<'_> {
 
                 self.builder.set_current_block(bb_body);
                 let body_ty = self.expr_ty(body)?;
-                let body_temp = self.builder.temp(body_ty);
+                let body_temp = self.builder.checked_temp(body_ty);
                 self.lower_expr(body, Place::local(body_temp))?;
 
                 if !self.builder.is_current_terminated() {
@@ -12926,7 +12982,7 @@ impl LoweringContext<'_> {
                 // the body (result discarded), then jump back to the header.
                 self.builder.set_current_block(bb_body);
                 self.bind_pattern(scrutinee_local, pattern, DefinitionSite::Statement(stmt_id))?;
-                let body_temp = self.builder.temp(self.expr_ty(body)?);
+                let body_temp = self.builder.checked_temp(self.expr_ty(body)?);
                 self.lower_expr(body, Place::local(body_temp))?;
                 if !self.builder.is_current_terminated() {
                     self.builder.goto(bb_header);
@@ -13157,7 +13213,7 @@ impl LoweringContext<'_> {
                         }
                     };
                     (place, ty)
-                } else if let Some(root_local) = self.load_top_level_let_root(expr_id) {
+                } else if let Some(root_local) = self.load_top_level_let_root(expr_id)? {
                     // `g.f = v` on a global: the binding is immutable
                     // (the checker refuses `g = v`), but what it holds is
                     // an ordinary heap object. Load the global's value and
@@ -13380,7 +13436,7 @@ impl LoweringContext<'_> {
             }
             _ => {
                 let ty = self.expr_ty(expr_id)?;
-                let temp = self.builder.temp(ty);
+                let temp = self.builder.checked_temp(ty);
                 // A projection assignment may use an arbitrary expression as
                 // its base (`store.require().info.title = ...`). Materialize
                 // that base exactly once before projecting through it.
@@ -14385,7 +14441,7 @@ impl<'db> LoweringContext<'db> {
             .filter(|ty| *ty != self.builder.local_ty(scrutinee));
         let object = match matched_ty {
             Some(ty) => {
-                let object = self.builder.temp(ty);
+                let object = self.builder.checked_temp(ty);
                 self.builder.assign(
                     Place::local(object),
                     Rvalue::Use(Operand::Copy(Place::Local(scrutinee))),
@@ -14394,7 +14450,7 @@ impl<'db> LoweringContext<'db> {
             }
             None => scrutinee,
         };
-        let field_local = self.builder.temp(field_ty);
+        let field_local = self.builder.checked_temp(field_ty);
         self.builder.assign(
             Place::local(field_local),
             Rvalue::Use(Operand::Copy(Place::Field {
@@ -14431,7 +14487,7 @@ impl<'db> LoweringContext<'db> {
         else {
             return Err(unresolved(self));
         };
-        let field_local = self.builder.temp(self.pat_ty(field_pat_id)?);
+        let field_local = self.builder.checked_temp(self.pat_ty(field_pat_id)?);
         if self.try_lower_interface_field_access(
             scrutinee,
             &iface_tn,
@@ -14528,7 +14584,7 @@ impl<'db> LoweringContext<'db> {
         index_local: Local,
     ) -> Lowered<Local> {
         let elem_ty = self.pat_ty(elem_pat)?;
-        let elem_local = self.builder.temp(elem_ty);
+        let elem_local = self.builder.checked_temp(elem_ty);
         self.builder.assign(
             Place::local(elem_local),
             Rvalue::Use(Operand::Copy(Place::Index {
@@ -14548,7 +14604,7 @@ impl<'db> LoweringContext<'db> {
         suffix_len: usize,
     ) -> Lowered<Local> {
         let rest_ty = self.pat_ty(rest_pat)?;
-        let rest_local = self.builder.temp(rest_ty);
+        let rest_local = self.builder.checked_temp(rest_ty);
         let start = self.const_usize_int_local(prefix_len);
         let end = if suffix_len == 0 {
             self.array_len_local(scrutinee)
@@ -14651,7 +14707,7 @@ impl<'db> LoweringContext<'db> {
         wildcard_skips_panics: bool,
     ) -> Lowered<()> {
         let scrutinee = if self.atomic_pattern_test {
-            let snapshot = self.builder.temp(self.builder.local_ty(scrutinee));
+            let snapshot = self.builder.checked_temp(self.builder.local_ty(scrutinee));
             self.builder.assign(
                 Place::local(snapshot),
                 Rvalue::Use(Operand::Copy(Place::Local(scrutinee))),
@@ -15241,9 +15297,13 @@ impl<'db> LoweringContext<'db> {
         index: usize,
         arity: usize,
     ) -> Lowered<Local> {
-        fn slot(ty: &RuntimeTy, index: usize, arity: usize, out: &mut Vec<RuntimeTy>) {
+        // A member whose type does not spell its slots (`None`) holds what
+        // the checker says the element pattern matches.
+        fn slot(ty: &RuntimeTy, index: usize, arity: usize, out: &mut Vec<Option<RuntimeTy>>) {
             match ty {
-                RuntimeTy::Tuple(slots) if slots.len() == arity => out.push(slots[index].clone()),
+                RuntimeTy::Tuple(slots) if slots.len() == arity => {
+                    out.push(Some(slots[index].clone()));
+                }
                 RuntimeTy::Union(members) => {
                     for member in members {
                         slot(member, index, arity, out);
@@ -15253,16 +15313,28 @@ impl<'db> LoweringContext<'db> {
                 | RuntimeTy::Interface(..)
                 | RuntimeTy::TypeVar(_)
                 | RuntimeTy::AssociatedTypeProjection { .. }
-                | RuntimeTy::TypeAlias(_) => out.push(RuntimeTy::Unknown),
+                | RuntimeTy::TypeAlias(_) => out.push(None),
                 _ => {}
             }
         }
-        let mut slots = Vec::new();
-        slot(&self.builder.local_ty(scrutinee), index, arity, &mut slots);
+        let mut members = Vec::new();
+        slot(
+            &self.builder.local_ty(scrutinee),
+            index,
+            arity,
+            &mut members,
+        );
+        let mut slots = Vec::with_capacity(members.len());
+        for member in members {
+            slots.push(match member {
+                Some(ty) => ty,
+                None => self.pat_ty(elem_pat)?,
+            });
+        }
         let elem_ty = match slots.len() {
             0 => self.pat_ty(elem_pat)?,
             1 => slots.pop().expect("one slot"),
-            _ => RuntimeTy::Union(slots.into()),
+            _ => crate::ir::union_of(slots),
         };
         let index_local = self.builder.temp(RuntimeTy::Int);
         self.builder.assign(
@@ -15271,7 +15343,7 @@ impl<'db> LoweringContext<'db> {
                 i64::try_from(index).expect("a tuple slot index fits i64"),
             ))),
         );
-        let elem_local = self.builder.temp(elem_ty);
+        let elem_local = self.builder.checked_temp(elem_ty);
         self.builder.assign(
             Place::local(elem_local),
             Rvalue::Use(Operand::Copy(Place::Index {
@@ -15614,17 +15686,17 @@ impl LoweringContext<'_> {
                     name,
                 )
             });
-        let landing_ty = self.catch_landing_ty(clause.binding);
+        let landing_ty = self.catch_landing_ty(clause.binding)?;
         let error_local = self.builder.declare_local(binding_name, landing_ty, None);
+        // A base that throws `unknown` lands `unknown`: the program's type.
+        self.builder.record_checked_unknown(error_local);
 
         // Every landing receives the caught error's context, bound or not: a
         // rethrow from an arm carries it, and a throw during an arm takes it
         // as its cause.
-        let context_ty = clause
-            .stack_trace_binding
-            .and_then(|binding| self.tir_pat_type(binding))
-            .map_or(RuntimeTy::Unknown, |ty| self.convert_tir_ty_for_runtime(ty));
-        let context_local = self.builder.declare_local(None, context_ty, None);
+        let context_local = self
+            .builder
+            .declare_local(None, self.error_context_ty(), None);
 
         // The handler block: the VM lands in it with the error and context
         // locals. Created under the outer handler, like `bb_join`, so neither
@@ -15753,16 +15825,18 @@ impl LoweringContext<'_> {
     /// says reaches the handler (the type it gives the clause binding), and
     /// every panic, which reaches a handler at run time whatever the `throws`
     /// contracts say.
-    fn catch_landing_ty(&self, binding: AstPatId) -> RuntimeTy {
+    fn catch_landing_ty(&self, binding: AstPatId) -> Lowered<RuntimeTy> {
         let Some(errors) = self.tir_pat_type(binding) else {
-            return RuntimeTy::Unknown;
+            return Err(
+                self.internal_error_here("the checker recorded no type for a catch binding")
+            );
         };
         let mut members = vec![self.convert_tir_ty_for_runtime(errors)];
         if let Some(baml) = self.lang().get(baml_base::LangPackage::Baml) {
             let panic = DeclName::in_root(baml, vec![Name::new("panics")], Name::new("Panic"));
             members.push(RuntimeLowering::of(self.db, baml).convert(&Tir2Ty::TypeAlias(panic)));
         }
-        crate::ir::union_of(members)
+        Ok(crate::ir::union_of(members))
     }
 
     /// Create a catch clause's bindings on entry to the arm `pattern` heads,
@@ -15954,8 +16028,11 @@ pub fn lower_package_init<'db>(
     if order.is_empty() {
         return Ok(None);
     }
+    // Each value local is declared its global's type, so an `unknown` one is
+    // the program's.
     let local = |ty: RuntimeTy| LocalDecl {
         name: None,
+        checked_unknown: matches!(ty, RuntimeTy::Unknown),
         ty,
         is_captured: false,
         span: None,
@@ -16034,6 +16111,14 @@ pub fn lower_package_init<'db>(
 /// bound methods, calls, stores — handles the path as the bare global it
 /// names, reading the checker's tables by the same keys. Expression ids,
 /// spans, and every other node are unchanged.
+/// What an index on a map (or a union with one) does: read `m[k]` into a
+/// place, or store a value into `m[k]`.
+#[derive(Clone)]
+enum IndexAccess<'db> {
+    Read(Place),
+    Store(Operand<'db>),
+}
+
 fn with_bare_global_paths(
     mut body: AstExprBody,
     tables: Option<&crate::inference_provider::InferenceResult<'_>>,
@@ -16087,6 +16172,7 @@ fn lower_let_body_impl<'db>(
                     span: None,
                     scope_span: None,
                     maybe_omitted: false,
+                    checked_unknown: false,
                 }],
             };
             return Ok((body, Vec::new()));
@@ -16270,6 +16356,7 @@ fn lower_function_impl<'db>(
                             maybe_omitted: index.checked_sub(1).is_some_and(|param| {
                                 layout.0.get(param).is_some_and(Option::is_some)
                             }),
+                            checked_unknown: false,
                             span: None,
                             scope_span: None,
                         })

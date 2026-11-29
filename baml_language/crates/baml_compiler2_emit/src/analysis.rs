@@ -2338,6 +2338,7 @@ mod tests {
             scope_span: None,
             is_captured: false,
             maybe_omitted: false,
+            checked_unknown: false,
         }
     }
 
@@ -2349,6 +2350,7 @@ mod tests {
             scope_span: None,
             is_captured: false,
             maybe_omitted: false,
+            checked_unknown: false,
         }
     }
 
@@ -2437,6 +2439,7 @@ mod tests {
             scope_span: None,
             is_captured: false,
             maybe_omitted: false,
+            checked_unknown: false,
         }
     }
 
@@ -2951,6 +2954,7 @@ mod tests {
             scope_span: None,
             is_captured: false,
             maybe_omitted: false,
+            checked_unknown: false,
         });
         body.blocks[handler].landing = Some(Landing {
             error_local,

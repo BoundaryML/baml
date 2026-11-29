@@ -184,6 +184,9 @@ fn write_body(
         } else if i <= arity {
             write!(f, " // param")?;
         }
+        if local.checked_unknown {
+            write!(f, " // checked unknown")?;
+        }
         if local.is_captured {
             write!(f, " [captured]")?;
         }

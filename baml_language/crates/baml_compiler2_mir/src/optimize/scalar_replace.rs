@@ -74,8 +74,7 @@ fn replace_once(scope: &Scope<'_>, body: &mut MirFunctionBody<'_>, arity: usize)
     if groups.objects.iter().flatten().all(|object| object.escaped) {
         return false;
     }
-    groups.rewrite(scope, body);
-    true
+    groups.rewrite(scope, body)
 }
 
 /// An instance the body builds into a root local.
@@ -397,10 +396,11 @@ impl<'db> Groups<'db> {
     }
 
     /// Give every surviving group its field locals and rewrite its mentions.
-    fn rewrite(&self, scope: &Scope<'_>, body: &mut MirFunctionBody<'_>) {
+    /// Replace the groups that did not escape; returns whether any was.
+    fn rewrite(&self, scope: &Scope<'_>, body: &mut MirFunctionBody<'_>) -> bool {
         let n = body.locals.len();
         // Per local: the root of its group, when the group is replaced.
-        let replaced: Vec<Option<Local>> = self
+        let mut replaced: Vec<Option<Local>> = self
             .root
             .iter()
             .map(|root| {
@@ -432,17 +432,37 @@ impl<'db> Groups<'db> {
             }
         }
 
-        let mut slots: Vec<Vec<Local>> = vec![Vec::new(); n];
+        // Each slot's type: what the constructions store, or what the class
+        // declares at the class arguments of the root's declared type. A
+        // group whose root does not state those arguments, where a slot needs
+        // them, stays an object.
+        let mut slot_tys: Vec<Vec<(RuntimeTy, bool)>> = vec![Vec::new(); n];
         for root in 0..n {
             let (Some(object), Some(_)) = (&self.objects[root], replaced[root]) else {
                 continue;
             };
             let declared = layout::class_fields(scope.db, object.class);
-            for (field, initial) in initial[root].iter().enumerate() {
-                let ty = match (initial, declared.get(field)) {
+            let generics = layout::class_generic_params(scope.db, object.class);
+            let bindings = match body.locals[root].ty.strip_null() {
+                RuntimeTy::Class(_, args) if args.len() == generics.len() => Some(
+                    generics
+                        .into_iter()
+                        .zip(args.iter().map(baml_type::Ty::from))
+                        .collect::<rustc_hash::FxHashMap<_, _>>(),
+                ),
+                _ => None,
+            };
+            let tys: Option<Vec<(RuntimeTy, bool)>> = initial[root]
+                .iter()
+                .enumerate()
+                .map(|(field, initial)| match (initial, declared.get(field)) {
                     // Only the constructions store here, so the slot holds
                     // what they hold.
-                    (Initial::Known(ty), _) if !object.written[field] => ty.clone(),
+                    (Initial::Known(ty), _) if !object.written[field] => Some((
+                        ty.clone(),
+                        matches!(ty, RuntimeTy::Unknown)
+                            && matches!(declared.get(field), Some((_, baml_type::Ty::Unknown))),
+                    )),
                     // A later store is checked against the declared type.
                     (Initial::Known(ty), Some((_, declared)))
                         if matches!(
@@ -452,10 +472,41 @@ impl<'db> Groups<'db> {
                                 | (baml_type::Ty::Bool, RuntimeTy::Bool)
                         ) =>
                     {
-                        ty.clone()
+                        Some((ty.clone(), false))
                     }
-                    _ => RuntimeTy::Unknown,
-                };
+                    (_, declared) => {
+                        let (_, declared) = declared?;
+                        let ty = RuntimeTy::try_from(&baml_type::unify::substitute_ty(
+                            declared,
+                            bindings.as_ref()?,
+                        ))
+                        .ok()?;
+                        let checked_unknown = matches!(ty, RuntimeTy::Unknown);
+                        Some((ty, checked_unknown))
+                    }
+                })
+                .collect();
+            match tys {
+                Some(tys) => slot_tys[root] = tys,
+                None => {
+                    for member in &mut replaced {
+                        if *member == Some(Local(root)) {
+                            *member = None;
+                        }
+                    }
+                }
+            }
+        }
+        if replaced.iter().all(Option::is_none) {
+            return false;
+        }
+
+        let mut slots: Vec<Vec<Local>> = vec![Vec::new(); n];
+        for (root, tys) in slot_tys.into_iter().enumerate() {
+            if replaced[root] != Some(Local(root)) {
+                continue;
+            }
+            for (ty, checked_unknown) in tys {
                 slots[root].push(Local(body.locals.len()));
                 body.locals.push(LocalDecl {
                     name: None,
@@ -464,6 +515,7 @@ impl<'db> Groups<'db> {
                     scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
+                    checked_unknown,
                 });
             }
         }
@@ -527,6 +579,7 @@ impl<'db> Groups<'db> {
                 visit_terminator(terminator, &mut |place, _| slot_of(place));
             }
         }
+        true
     }
 }
 
