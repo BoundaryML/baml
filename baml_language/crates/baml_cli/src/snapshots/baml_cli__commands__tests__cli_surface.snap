@@ -139,6 +139,7 @@ baml mir (hidden)
   --opt <OPT> [default: O2]
   --package <NAME>
   --stats [default: false]
+  --verify [default: false]
   -e, --expression <EXPRESSION>
   <path>
 baml __flush-telemetry (hidden)

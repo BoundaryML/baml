@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::Result;
 use baml_db::{
-    CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot,
+    CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot, SourceRootKind,
     baml_compiler2_hir::{
         contributions::Definition,
         item_data::{file_functions, file_lets},
@@ -20,8 +20,9 @@ use baml_db::{
     baml_compiler2_hir_ty::render::Viewpoint,
     baml_compiler2_mir::{
         BinOp, CellId, Constant, IntrinsicOp, MirFunction, MirFunctionBody, MirFunctionKind,
-        Operand, OptLevel, Place, RuntimeTy, Rvalue, ShortCircuitKind, StatementKind, Terminator,
-        definition_display_name, lower_function, lower_let_body,
+        Operand, OptLevel, Place, Rule, RuntimeTy, Rvalue, ShortCircuitKind, StatementKind,
+        Subject, Terminator, Violation, count_violations, definition_display_name, lower_function,
+        lower_let_body,
         pretty::{display_body, display_function},
     },
 };
@@ -46,7 +47,10 @@ Examples:
     baml mir --package baml --function Array.push
 
   Count MIR constructs over every package:
-    baml mir --all-packages --stats --opt O0")]
+    baml mir --all-packages --stats --opt O0
+
+  Count the sites that break each MIR contract rule:
+    baml mir --all-packages --verify --opt O0")]
 pub struct MirArgs {
     /// A project directory or one `.baml` file. Defaults to the nearest project.
     #[arg(value_name = "PATH")]
@@ -75,6 +79,11 @@ pub struct MirArgs {
     /// Print counts of MIR constructs instead of bodies.
     #[arg(long)]
     pub stats: bool,
+
+    /// Run the MIR verifier and print, per rule, how many sites break it
+    /// (and which, unless a whole standard library package is counted).
+    #[arg(long, conflicts_with = "stats")]
+    pub verify: bool,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,10 +181,11 @@ impl MirArgs {
             text: String::new(),
             compiler_bugs: Vec::new(),
             stats: self.stats.then(Stats::default),
+            verification: self.verify.then(Verification::default),
             matched: 0,
         };
         for &root in &roots {
-            if roots.len() > 1 && !self.stats {
+            if roots.len() > 1 && !self.stats && !self.verify {
                 let _ = writeln!(
                     printer.text,
                     "// package {}\n",
@@ -210,10 +220,20 @@ impl MirArgs {
             mut text,
             compiler_bugs,
             stats,
+            verification,
             ..
         } = printer;
         if let Some(stats) = stats {
             text = stats.render();
+        }
+        if let Some(verification) = verification {
+            // A whole standard library package breaks rules at thousands
+            // of sites; its counts are the point there, not the list.
+            let whole_standard_library = self.functions.is_empty()
+                && roots
+                    .iter()
+                    .any(|root| root.kind(&db) == SourceRootKind::Stdlib);
+            text = verification.render(!whole_standard_library);
         }
         Ok(Dump::Printed {
             text,
@@ -299,6 +319,7 @@ struct Printer<'a> {
     text: String,
     compiler_bugs: Vec<String>,
     stats: Option<Stats>,
+    verification: Option<Verification>,
     matched: usize,
 }
 
@@ -315,15 +336,14 @@ impl Printer<'_> {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 match lower_function(db, function, opt) {
                     Ok(mir) => {
-                        match &mut self.stats {
-                            Some(stats) => {
-                                stats.functions += 1;
-                                stats.function_tree(mir, false);
-                            }
-                            None => {
-                                self.text.push_str(&display_function(db, mir));
-                                self.text.push('\n');
-                            }
+                        if let Some(verification) = &mut self.verification {
+                            verification.function_tree(db, mir);
+                        } else if let Some(stats) = &mut self.stats {
+                            stats.functions += 1;
+                            stats.function_tree(mir, false);
+                        } else {
+                            self.text.push_str(&display_function(db, mir));
+                            self.text.push('\n');
                         }
                         Ok(())
                     }
@@ -341,6 +361,19 @@ impl Printer<'_> {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 match lower_let_body(db, binding, opt) {
                     Ok(Some((body, lambdas))) => {
+                        if let Some(verification) = &mut self.verification {
+                            verification.check(
+                                db,
+                                Subject::Initializer {
+                                    body: &body,
+                                    binding: Some(binding),
+                                },
+                            );
+                            for lambda in &lambdas {
+                                verification.function_tree(db, lambda);
+                            }
+                            return Ok(());
+                        }
                         match &mut self.stats {
                             Some(stats) => {
                                 stats.initializers += 1;
@@ -363,7 +396,7 @@ impl Printer<'_> {
                         Ok(())
                     }
                     Ok(None) => {
-                        if self.stats.is_none() {
+                        if self.stats.is_none() && self.verification.is_none() {
                             let _ = writeln!(self.text, "global {name} (no initializer)\n");
                         }
                         Ok(())
@@ -377,24 +410,144 @@ impl Printer<'_> {
     /// Records a body lowering refused or panicked on. Lowering runs only
     /// on checked code, so either is a compiler bug.
     fn report(&mut self, name: &str, lowered: std::thread::Result<Result<(), String>>) {
+        if let Some(verification) = &mut self.verification {
+            for (function, message) in verification.structural.drain(..) {
+                self.compiler_bugs.push(format!(
+                    "internal compiler error: the MIR of `{function}` fails the verifier: \
+                     {message}"
+                ));
+                verification.structural_failures += 1;
+            }
+        }
         let message = match lowered {
             Ok(Ok(())) => return,
             Ok(Err(message)) => message,
-            Err(panic) => panic
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_string()))
-                .map_or_else(
-                    || "panicked".to_string(),
-                    |message| format!("panicked: {message}"),
-                ),
+            Err(panic) => panic_message(&*panic).map_or_else(
+                || "panicked".to_string(),
+                |message| format!("panicked: {message}"),
+            ),
         };
         if let Some(stats) = &mut self.stats {
             stats.lowering_failures += 1;
         }
+        if let Some(verification) = &mut self.verification {
+            verification.lowering_failures += 1;
+        }
         self.compiler_bugs.push(format!(
             "internal compiler error: lowering `{name}` to MIR failed: {message}"
         ));
+    }
+}
+
+/// A caught panic's message.
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> Option<String> {
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_string()))
+}
+
+/// The most sites listed per rule.
+const SITES_PER_RULE: usize = 20;
+
+/// What `--verify` found: per contract rule, the sites that break it and
+/// those it cannot judge, and the bodies the structural verifier rejects.
+#[derive(Default)]
+struct Verification {
+    bodies: usize,
+    lowering_failures: usize,
+    /// Bodies the structural verifier panicked on, not yet reported.
+    structural: Vec<(String, String)>,
+    structural_failures: usize,
+    violations: BTreeMap<Rule, Vec<(String, Violation)>>,
+    unjudged: BTreeMap<Rule, usize>,
+}
+
+impl Verification {
+    fn function_tree(&mut self, db: &ProjectDatabase, function: &MirFunction<'_>) {
+        self.check(db, Subject::Function(function));
+        for lambda in &function.lambdas {
+            self.function_tree(db, lambda);
+        }
+    }
+
+    fn check(&mut self, db: &ProjectDatabase, subject: Subject<'_, '_>) {
+        self.bodies += 1;
+        // The structural rules assert; a failure is a compiler bug, reported
+        // with the function's name once the body is done.
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            baml_db::baml_compiler2_mir::verify(db, subject);
+        })) {
+            let name = match subject {
+                Subject::Function(function) => function.identity.display_name(db),
+                Subject::Initializer { .. } => "a global initializer".to_string(),
+            };
+            self.structural.push((
+                name,
+                panic_message(&*panic).unwrap_or_else(|| "panicked".to_string()),
+            ));
+            // The contract rules assume well-formed MIR: counting them over a
+            // body the structural rules reject could panic too.
+            return;
+        }
+        let report = count_violations(db, subject);
+        for violation in report.violations {
+            self.violations
+                .entry(violation.rule)
+                .or_default()
+                .push((report.function.clone(), violation));
+        }
+        for violation in report.unjudged {
+            *self.unjudged.entry(violation.rule).or_default() += 1;
+        }
+    }
+
+    fn render(&self, with_sites: bool) -> String {
+        let mut text = String::new();
+        let _ = writeln!(text, "bodies verified        {:>7}", self.bodies);
+        let _ = writeln!(text, "lowering failures      {:>7}", self.lowering_failures);
+        let _ = writeln!(
+            text,
+            "structural failures    {:>7}  (rules 1 to 15, asserted)",
+            self.structural_failures
+        );
+        let _ = writeln!(text);
+        let width = Rule::ALL
+            .iter()
+            .map(|rule| rule.name().len())
+            .max()
+            .unwrap_or(0);
+        let _ = writeln!(
+            text,
+            "{:<width$}  {:>7}  {:>10}",
+            "rule", "sites", "not judged"
+        );
+        for rule in Rule::ALL {
+            let sites = self.violations.get(&rule).map_or(0, Vec::len);
+            let unjudged = self.unjudged.get(&rule).copied().unwrap_or(0);
+            let _ = writeln!(text, "{:<width$}  {sites:>7}  {unjudged:>10}", rule.name());
+        }
+        let _ = writeln!(text);
+        for rule in Rule::ALL {
+            let _ = writeln!(text, "{:<width$}  {}", rule.name(), rule.statement());
+        }
+        if !with_sites {
+            return text;
+        }
+        for (rule, sites) in &self.violations {
+            let _ = writeln!(text, "\n{} ({} sites)", rule.name(), sites.len());
+            for (function, violation) in sites.iter().take(SITES_PER_RULE) {
+                let _ = writeln!(
+                    text,
+                    "  {function} {}: {}",
+                    violation.site, violation.detail
+                );
+            }
+            if sites.len() > SITES_PER_RULE {
+                let _ = writeln!(text, "  ... and {} more", sites.len() - SITES_PER_RULE);
+            }
+        }
+        text
     }
 }
 
@@ -821,6 +974,7 @@ mod tests {
             all_packages: false,
             opt: MirOpt::O0,
             stats,
+            verify: false,
         }
     }
 
@@ -941,5 +1095,28 @@ mod tests {
           int == int                                      1
         unary operators                                   0
         ");
+    }
+
+    #[test]
+    fn verify_counts_the_sites_that_break_each_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("probe.baml");
+        std::fs::write(&file, "function f(a: int?, b: int) -> int { a ?? b }\n").unwrap();
+        let mut args = args(&file, &[], false);
+        args.verify = true;
+        let text = printed(args.dump(None).unwrap());
+        let row = |rule: Rule| {
+            text.lines()
+                .find(|line| line.split_whitespace().next() == Some(rule.name()))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|count| count.parse::<usize>().ok())
+                .unwrap_or_else(|| panic!("no row for {}:\n{text}", rule.name()))
+        };
+        assert_eq!(row(Rule::ShortCircuit), 1, "{text}");
+        assert_eq!(row(Rule::SysOp), 0, "{text}");
+        assert!(
+            text.contains("user.f bb0 terminator: short_circuit(Coalesce)"),
+            "{text}"
+        );
     }
 }

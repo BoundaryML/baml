@@ -17,7 +17,12 @@ pub use lower::{
     interface_body_link_bounds_suffix, is_model_invoke, lower_function, lower_let_body,
     native_key_for, resolved_aliases_for_package, tir2_to_template,
 };
-pub use optimize::live_in_precise;
+pub use optimize::{
+    contract::{
+        OperandKind, Report, Rule, Site, Subject, Violation, count_violations, operand_kind,
+    },
+    live_in_precise, verify,
+};
 
 /// Database trait for compiler2 MIR queries.
 #[salsa::db]

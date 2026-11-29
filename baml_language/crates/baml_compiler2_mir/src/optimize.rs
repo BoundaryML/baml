@@ -16,6 +16,7 @@ use crate::{
     Place, Terminator, memory,
 };
 
+pub(crate) mod contract;
 mod devirtualize;
 mod effects;
 pub(crate) mod inline;
@@ -42,29 +43,49 @@ pub(crate) fn optimize_function(
     // `cfg!`, not `#[cfg]`: the verifier stays type-checked in every
     // profile and the call folds away in release.
     if cfg!(debug_assertions) {
-        let generics = enclosing_function(&func.identity).map_or_else(Vec::new, |function| {
-            baml_compiler2_hir_ty::lower::function_generic_frame(db, function)
-        });
-        // The checker's type for a declared method's `self`.
-        let checked_self = match &func.identity {
-            crate::MirFunctionId::Declared(function) => {
-                baml_compiler2_hir_ty::lower::function_signature(db, *function)
-                    .params
-                    .iter()
-                    .find(|param| param.name.as_str() == "self")
-                    .map(|param| param.ty.clone())
-            }
-            crate::MirFunctionId::Synthetic { .. } => None,
-        };
-        verify_mir(
-            db,
-            body,
-            func.arity,
-            &generics,
-            checked_self.as_ref(),
-            &func.identity.display(db),
-        );
+        verify(db, contract::Subject::Function(func));
     }
+}
+
+/// Run the verifier on `subject`, in any build: panic on the first broken
+/// structural invariant (rules 1 to 15) or [asserted](contract::Rule::is_asserted)
+/// contract rule. Optimization runs it after every function under debug
+/// assertions; a consumer calls it to check the exact MIR it translates.
+pub fn verify(db: &dyn crate::Db, subject: contract::Subject<'_, '_>) {
+    match subject {
+        contract::Subject::Function(func) => {
+            if let MirFunctionKind::Bytecode(body) = &func.kind {
+                let generics = enclosing_function(&func.identity)
+                    .map_or_else(Vec::new, |function| {
+                        baml_compiler2_hir_ty::lower::function_generic_frame(db, function)
+                    });
+                // The checker's type for a declared method's `self`.
+                let checked_self = match &func.identity {
+                    crate::MirFunctionId::Declared(function) => {
+                        baml_compiler2_hir_ty::lower::function_signature(db, *function)
+                            .params
+                            .iter()
+                            .find(|param| param.name.as_str() == "self")
+                            .map(|param| param.ty.clone())
+                    }
+                    crate::MirFunctionId::Synthetic { .. } => None,
+                };
+                verify_mir(
+                    db,
+                    body,
+                    func.arity,
+                    &generics,
+                    checked_self.as_ref(),
+                    &func.identity.display(db),
+                );
+            }
+        }
+        // An initializer has no owning function to read a frame from.
+        contract::Subject::Initializer { body, .. } => {
+            verify_mir(db, body, 0, &[], None, &"$init_let._");
+        }
+    }
+    contract::assert_rules(db, subject);
 }
 
 /// The declared function `identity` is, or the one it was lowered inside.
@@ -109,7 +130,13 @@ pub(crate) fn optimize_function_body(
     optimize_body(body, 0, opt, None);
 
     if cfg!(debug_assertions) {
-        verify_mir(db, body, 0, &[], None, &"$init_let._");
+        verify(
+            db,
+            contract::Subject::Initializer {
+                body,
+                binding: None,
+            },
+        );
     }
 }
 
@@ -1813,7 +1840,8 @@ pub(crate) fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl F
 
 /// Verify MIR structural invariants after optimization.
 ///
-/// Called only under debug assertions — catches invariant drift between
+/// Run through [`verify`], under debug assertions or when a consumer asks.
+/// Catches invariant drift between
 /// lowering, optimization, and downstream consumers. Modeled after V1's
 /// `verifier.rs`. `generics` is the enclosing function's generic frame, and
 /// `checked_self` the type checker's type for its `self` parameter, if any.
