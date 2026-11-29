@@ -394,12 +394,7 @@ fn callee_of<'a, 'db: 'a>(
     else {
         return None;
     };
-    // Code loaded at run time calls functions a later load may replace: an
-    // eval session's submission redefines what an earlier one declared.
     let package = root.file(db).source_root(db);
-    if package.kind(db) == baml_base::SourceRootKind::Dynamic {
-        return None;
-    }
     let callee = match callee {
         Operand::Constant(Constant::Function(DeclRef::Source(function))) => {
             let type_arguments = args[..*ntypeargs]

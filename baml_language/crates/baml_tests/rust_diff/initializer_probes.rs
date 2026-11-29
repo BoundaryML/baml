@@ -188,11 +188,10 @@ pub fn assert_outputs(probe: &str, outputs: &[Option<Output>]) {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         match probe {
-            "EscapeOrderedReturn" | "EscapeSessionHandoff" | "EscapeOrderedSpawn" => {
+            "EscapeOrderedReturn" | "EscapeOrderedSpawn" => {
                 assert!(output.status.success(), "{probe}: {stderr}");
                 let expected = match probe {
                     "EscapeOrderedReturn" => "returned:2",
-                    "EscapeSessionHandoff" => "session:2",
                     _ => "spawned:1",
                 };
                 assert!(stdout.contains(expected), "{probe}: {stdout}");

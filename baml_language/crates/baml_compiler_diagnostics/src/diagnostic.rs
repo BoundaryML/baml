@@ -435,7 +435,7 @@ pub enum DiagnosticId {
     /// function value, so it may only be called directly.
     CallSiteBuiltinValue,
     /// An assignment (`=`, `+=`, ...) targeted a top-level binding: a global
-    /// variable, a client, or a Session binding. Globals are set once, by
+    /// variable or a client. Globals are set once, by
     /// `$init`, and every request shares them, so the binding itself is
     /// immutable; what it holds can still be changed through its fields or
     /// elements.

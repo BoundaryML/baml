@@ -772,8 +772,6 @@ pub enum SysOpErrorCategory {
     LlmClient,
     /// Runtime source compilation was rejected with compiler diagnostics.
     CompilationError,
-    /// A live Session already has an evaluation in flight.
-    SessionBusy,
     /// A host-language callable raised an exception or invalid-argument error.
     HostCallable,
 }
@@ -790,7 +788,6 @@ impl std::fmt::Display for SysOpErrorCategory {
             Self::RenderPrompt => write!(f, "RenderPrompt"),
             Self::LlmClient => write!(f, "LlmClient"),
             Self::CompilationError => write!(f, "CompilationError"),
-            Self::SessionBusy => write!(f, "SessionBusy"),
             Self::HostCallable => write!(f, "HostCallable"),
         }
     }

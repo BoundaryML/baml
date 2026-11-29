@@ -254,7 +254,7 @@ func TestRuntimeValueOfAnyDeclarationDecodesDynamically(t *testing.T) {
 	for _, ty := range []*cffi.BamlTy{
 		{Ty: &cffi.BamlTy_ClassTy{ClassTy: &cffi.BamlTyClass{Head: &cffi.BamlTyClass_AnonymousLabel{AnonymousLabel: "RuntimeRecord"}}}},
 		{Ty: &cffi.BamlTy_Enum{Enum: &cffi.BamlTyEnum{Head: &cffi.BamlTyEnum_AnonymousLabel{AnonymousLabel: "Category"}}}},
-		{Ty: &cffi.BamlTy_ClassTy{ClassTy: &cffi.BamlTyClass{Head: &cffi.BamlTyClass_Name{Name: "reflect.Session"}}}},
+		{Ty: &cffi.BamlTy_ClassTy{ClassTy: &cffi.BamlTyClass{Head: &cffi.BamlTyClass_Name{Name: "reflect.CompileArtifact"}}}},
 	} {
 		value := rustTypeWireValue(&cffi.BamlOutboundHandle{Key: 7, HandleType: cffi.BamlHandleType_ADT_RUNTIME_VALUE, Ty: ty})
 		decoded, err := DecodeAs[any](value)

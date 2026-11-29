@@ -266,13 +266,14 @@ function _to_json(m: Media, kind: string) -> root.json.json throws never {
         out["value"] = url;
     } else {
         out["source"] = "base64";
-        out["value"] = if let text: string = m._base64 {
-            text
-        } else if let bytes: uint8array = m._bytes {
-            bytes.to_base64()
-        } else {
-            ""
-        };
+        out["value"]
+            = if let text: string = m._base64 {
+                text
+            } else if let bytes: uint8array = m._bytes {
+                bytes.to_base64()
+            } else {
+                ""
+            };
     }
     out["mime"] = m._mime_type;
     if let name: string = m._name {
@@ -317,12 +318,16 @@ function _from_json(j: root.json.json, kind: string) -> _Envelope throws root.js
             path: "",
         }
     }
-    let source = text("source") ?? throw root.json.DecodeError { message: "media object missing `source`", path: "" };
-    let value = text("value") ?? throw root.json.DecodeError { message: "media object missing `value`", path: "" };
+    let source = text("source")
+        ?? throw root.json.DecodeError { message: "media object missing `source`", path: "" };
+    let value = text("value")
+        ?? throw root.json.DecodeError { message: "media object missing `value`", path: "" };
     let mime = text("mime");
     match (source) {
         "url" => _Envelope { url: value, base64: null, mime: mime, name: null },
-        "base64" | "inline" => _Envelope { url: null, base64: value, mime: mime, name: text("name") },
+        "base64" | "inline" => {
+            _Envelope { url: null, base64: value, mime: mime, name: text("name") }
+        },
         "file" => {
             throw root.json.DecodeError {
                 message: "media source `file` is not supported: a file is read when the value is built (use `from_file`), so JSON carries its content as `base64`",
@@ -379,7 +384,13 @@ class Pdf {
             if let name: string = read.name {
                 return Pdf.from_file_content(name, read.base64 ?? "", read.mime);
             }
-            Pdf { _url: read.url, _bytes: null, _base64: read.base64, _mime_type: read.mime, _name: null }
+            Pdf {
+                _url: read.url,
+                _bytes: null,
+                _base64: read.base64,
+                _mime_type: read.mime,
+                _name: null,
+            }
         }
     }
 
@@ -498,7 +509,13 @@ class Audio {
             if let name: string = read.name {
                 return Audio.from_file_content(name, read.base64 ?? "", read.mime);
             }
-            Audio { _url: read.url, _bytes: null, _base64: read.base64, _mime_type: read.mime, _name: null }
+            Audio {
+                _url: read.url,
+                _bytes: null,
+                _base64: read.base64,
+                _mime_type: read.mime,
+                _name: null,
+            }
         }
     }
 
@@ -611,7 +628,13 @@ class Video {
             if let name: string = read.name {
                 return Video.from_file_content(name, read.base64 ?? "", read.mime);
             }
-            Video { _url: read.url, _bytes: null, _base64: read.base64, _mime_type: read.mime, _name: null }
+            Video {
+                _url: read.url,
+                _bytes: null,
+                _base64: read.base64,
+                _mime_type: read.mime,
+                _name: null,
+            }
         }
     }
 
@@ -724,7 +747,13 @@ class Image {
             if let name: string = read.name {
                 return Image.from_file_content(name, read.base64 ?? "", read.mime);
             }
-            Image { _url: read.url, _bytes: null, _base64: read.base64, _mime_type: read.mime, _name: null }
+            Image {
+                _url: read.url,
+                _bytes: null,
+                _base64: read.base64,
+                _mime_type: read.mime,
+                _name: null,
+            }
         }
     }
 

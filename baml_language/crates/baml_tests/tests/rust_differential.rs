@@ -21,7 +21,6 @@ const PROBES: &[&str] = &[
     "IteratorInterfaceIdentity",
     "EscapeCaptureAlias",
     "EscapeOrderedReturn",
-    "EscapeSessionHandoff",
     "EscapeOrderedSpawn",
     "EscapeAwaitResult",
     "EscapeAwaitShared",

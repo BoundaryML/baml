@@ -48,7 +48,7 @@ pub(crate) enum GoTy {
     /// The class whose crossing is `Prompt` (`ai.Prompt`): a rendered prompt,
     /// carried by its own wire arm. Its Go surface is `baml_go.Prompt`.
     Prompt(Name),
-    /// A class whose crossing is `Opaque` (`reflect.Session`, ...): an
+    /// A class whose crossing is `Opaque` (`reflect.Package`, ...): an
     /// instance only the engine builds, which Go holds as the reference it
     /// crossed as, a `baml_go.OpaqueHandle`, and passes back.
     Opaque(Name),
@@ -1454,7 +1454,7 @@ mod tests {
             )
         };
         let pool = SymbolPool::from([
-            declared("reflect.Session", ClassCrossing::Opaque),
+            declared("reflect.CompileArtifact", ClassCrossing::Opaque),
             declared("ai.Prompt", ClassCrossing::Prompt),
             declared("ai.FunctionSpec", ClassCrossing::FunctionSpec),
             declared("user.Plain", ClassCrossing::Fields),
@@ -1467,8 +1467,8 @@ mod tests {
             ))
         };
         assert_eq!(
-            class("reflect.Session", vec![]),
-            GoTy::Opaque(Name::from_dotted_path("reflect.Session"))
+            class("reflect.CompileArtifact", vec![]),
+            GoTy::Opaque(Name::from_dotted_path("reflect.CompileArtifact"))
         );
         assert_eq!(
             class("ai.Prompt", vec![]),

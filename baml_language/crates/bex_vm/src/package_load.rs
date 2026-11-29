@@ -539,7 +539,6 @@ fn fill_package_slots(
                 .init
                 .map(|index| heap.compile_time_ptr(index.into_raw())),
             diagnostics: Vec::new(),
-            session: None,
         };
         heap.set_compile_time_object(slots.package_slot, Object::Package(Box::new(package)));
         // Every declaration knows its package: the edge a runtime declaration

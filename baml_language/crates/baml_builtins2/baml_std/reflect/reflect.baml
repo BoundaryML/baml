@@ -410,7 +410,7 @@ class InvalidArgumentError {
     got: root.Type,
 }
 
-/// One-shot compiler output consumed by Package._finish or Session._finish.
+/// One-shot compiler output consumed by Package._finish.
 class CompileArtifact {
     _inner: unknown,
 }
@@ -686,76 +686,7 @@ class Package {
     }
 }
 
-/// A live incremental evaluation environment. Its dependency aliases are
-/// fixed at construction; every eval checks in a fresh compiler context and
-/// commits successful statements to this Session's persistent runtime image.
-class Session {
-    _inner: unknown,
-
-    /// Opens a session whose dependency aliases are fixed to `packages`.
-    ///
-    /// # Throws
-    ///
-    /// - `reflect.errors.CompilationError` if the dependencies do not resolve.
-    function new(
-        packages: map<string, Package> = {},
-    ) -> Session throws root.errors.CompilationError {
-        Session._new(packages)
-    }
-
-    //baml:mut_vm
-    function _new(packages: map<string, Package>) -> Session throws root.errors.CompilationError {
-        $rust_function
-    }
-
-    /// Compiles and runs `source` against this session, returning its value
-    /// as `T`.
-    ///
-    /// Each call checks in a fresh compiler context; statements that succeed
-    /// are committed to the session's persistent image and are visible to
-    /// later calls. A call that throws commits nothing.
-    ///
-    /// # Throws
-    ///
-    /// - `reflect.errors.CompilationError` if `source` does not compile.
-    /// - `reflect.errors.EvaluationError` if it compiles but throws when run.
-    /// - `reflect.errors.SessionBusy` if the session is already evaluating.
-    function eval<T>(
-        self,
-        source: string,
-    ) -> T throws root.errors.CompilationError | root.errors.EvaluationError | root.errors.SessionBusy {
-        let artifact = self._compile<T>(source);
-        self._finish<T>(artifact) catch (cause) {
-            _ => {
-                throw root.errors.EvaluationError {
-          message: _render_cause(cause),
-          cause: cause,
-        }
-            }
-        }
-    }
-
-    function _compile<T>(
-        self,
-        source: string,
-    ) -> CompileArtifact throws root.errors.CompilationError | root.errors.SessionBusy {
-        $rust_io_function
-    }
-
-    //baml:mut_vm
-    //baml:may_yield
-    function _finish<T>(self, artifact: CompileArtifact) -> T throws unknown {
-        $rust_function
-    }
-
-    /// Diagnostics from this session's most recent `eval`.
-    //baml:mut_vm
-    function diagnostics(self) -> Diagnostic[] throws never {
-        $rust_function
-    }
-}
-
-/// (internal) Structural error rendering for `Session.eval` that keeps `reflect` a root
+/// (internal) Structural error rendering that keeps `reflect` a root
 /// package. This is the dependency-free counterpart of `string.from`: its VM
 /// implementation shares the same renderer without importing `baml`.
 //baml:mut_vm

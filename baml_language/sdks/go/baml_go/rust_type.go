@@ -25,7 +25,7 @@ type rustTypeHandle struct {
 
 // OpaqueHandle retains a reference to an instance only the engine builds,
 // which crosses as an ADT_RUNTIME_VALUE handle: a standard-library capability
-// whose fields are the runtime's own (reflect.Package, reflect.Session,
+// whose fields are the runtime's own (reflect.Package,
 // reflect.CompileArtifact), or an instance of a class or enum declared at run
 // time. Go holds the reference and passes it back, but never reads into it or
 // builds one. Copies share one Go-owned native handle, so two OpaqueHandles

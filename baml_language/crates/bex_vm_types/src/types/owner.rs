@@ -156,9 +156,7 @@ pub fn package_compilation_unit_hash(
         return None;
     }
     // SAFETY: as in `package_label`: the owner edge keeps the package live
-    // wherever the function is. Read-only. A session package's metadata is
-    // rewritten by each submission under the session's lease, so this reads
-    // the latest submission's.
+    // wherever the function is. Read-only.
     #[expect(
         unsafe_code,
         reason = "a function's telemetry metadata reads its package's hash"

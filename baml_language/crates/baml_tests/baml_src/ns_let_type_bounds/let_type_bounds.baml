@@ -219,34 +219,6 @@ test "a runtime class extracts through a bounded generic function" {
     assert.equal(out.a, 1)
 }
 
-// A session re-binds an earlier `let type` in each later submission with its
-// bounds, so `T` keeps their members there.
-test "a session binding keeps its bounds in later submissions" {
-    let s = reflect.Session.new();
-    s.eval(`interface SessionNamed { name string }`);
-    s.eval(`class SessionPerson { name string  implements SessionNamed {} }`);
-    s.eval(`let type P extends SessionNamed = SessionPerson.type() else { throw "missed" };`);
-    assert.equal(s.eval<string>(`baml.json.to<P>({ "name": "Ada" }).name`), "Ada")
-}
-
-test "a session binding checks its bounds where it is written" {
-    let s = reflect.Session.new();
-    s.eval(`interface SessionNamed { name string }`);
-    let missed = s.eval<string>(`let type P extends SessionNamed = int.type() else { throw "missed" }; "bound"`) catch (e) {
-        reflect.errors.EvaluationError => e.message,
-    };
-    assert.equal(missed, "missed")
-}
-
-test "a session binding with bounds needs an else block" {
-    let s = reflect.Session.new();
-    s.eval(`interface SessionNamed { name string }`);
-    let code = s.eval<string>(`let type P extends SessionNamed = int.type(); "bound"`) catch (e) {
-        reflect.errors.CompilationError => e.diagnostics[0].code,
-    };
-    assert.equal(code, "E0111")
-}
-
 // A bound is a constraint, not a type: it pins only the associated types it
 // writes, and the others are free, as for a generic parameter's bound.
 interface LtbSource {

@@ -1513,9 +1513,8 @@ fn a_switch_keyed_on_a_code_object_is_refused() {
 fn a_tail_part_nothing_names_is_refused() {
     let record = interface_record(b"iface");
     let unit = unit_with_fn("user.f", vec![Instruction::Return]);
-    // A session submission's shape: helpers in the init part, no `$init`.
-    // The graft runs it; the static linker would place nothing and leave
-    // every operand into it dangling, so it refuses the tail.
+    // Helpers in the init part, no `$init`: the linker would place nothing
+    // and leave every operand into it dangling, so it refuses the tail.
     let mut tail = let_bearing_tail("user");
     tail.init = None;
     assert!(refused(&unit, Some(&tail), &record).contains("no `$init` to run them"));

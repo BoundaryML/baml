@@ -47,9 +47,8 @@ use crate::{
         warn_quoted_prompt_interpolation,
     },
     lower_expr_body::{
-        InitTestContext, LlmClient, LlmSpecSource, LoweringContext, TopLevelLetSurface,
-        ascription_type_expr, strip_string_delimiters, synthesize_llm_spec_body,
-        synthesize_spec_agent_run_body,
+        InitTestContext, LlmClient, LlmSpecSource, LoweringContext, ascription_type_expr,
+        strip_string_delimiters, synthesize_llm_spec_body, synthesize_spec_agent_run_body,
     },
     lower_type_expr::{check_throws_wildcard, check_wildcard_type},
 };
@@ -70,29 +69,9 @@ pub fn lower_file(
     file_path: Option<&Path>,
     test_owner: Option<&str>,
 ) -> (Vec<Item>, Vec<LoweringDiagnostic>, Vec<EnvVarRef>) {
-    lower_file_on(tree, file_path, test_owner, TopLevelLetSurface::Source)
-}
-
-/// [`lower_file`] for a `Session.eval` submission, whose file-scope bindings
-/// are the session's persistent ones.
-pub fn lower_session_file(
-    tree: &FileTree,
-    file_path: Option<&Path>,
-    test_owner: Option<&str>,
-) -> (Vec<Item>, Vec<LoweringDiagnostic>, Vec<EnvVarRef>) {
-    lower_file_on(tree, file_path, test_owner, TopLevelLetSurface::Session)
-}
-
-fn lower_file_on(
-    tree: &FileTree,
-    file_path: Option<&Path>,
-    test_owner: Option<&str>,
-    surface: TopLevelLetSurface,
-) -> (Vec<Item>, Vec<LoweringDiagnostic>, Vec<EnvVarRef>) {
     let v = View::new(tree);
     let mut items = Items {
         v,
-        surface,
         diags: Vec::new(),
         env_var_refs: Vec::new(),
     };
@@ -146,11 +125,7 @@ fn lower_file_on(
             &mut items.env_var_refs,
         );
         out.push(Item::Function(init_fn));
-        // A session's file-scope bindings are its persistent locals, so a
-        // submission declares no global for its tests.
-        if surface == TopLevelLetSurface::Source {
-            out.push(Item::Let(test_file));
-        }
+        out.push(Item::Let(test_file));
     }
     (out, items.diags, items.env_var_refs)
 }
@@ -158,7 +133,6 @@ fn lower_file_on(
 /// The file being lowered and what the lowering collects.
 struct Items<'t> {
     v: View<'t>,
-    surface: TopLevelLetSurface,
     diags: Vec<LoweringDiagnostic>,
     env_var_refs: Vec<EnvVarRef>,
 }
@@ -1280,27 +1254,21 @@ impl<'t> Items<'t> {
         let item = *v.node(id);
         let stmt = *v.node(item.stmt);
         let span = v.range_of(item.stmt);
-        let surface = self.surface;
 
         // The binding's pattern and its initializer lower into separate
         // contexts: the initializer becomes the global's body, and a body that
         // also held the `NAME: Type` pattern would check that annotation a
         // second time as if a local declared it.
         let mut pattern_ctx = LoweringContext::new();
-        if surface == TopLevelLetSurface::Source {
-            let introducer = v.token_range(stmt.introducer.idx);
-            // A `let` is refused, but the binding still lowers as the global
-            // it was meant to be, so its readers resolve instead of cascading
-            // errors.
-            if v.tree.tokens().kind(stmt.introducer.idx) == TokenKind::Let {
-                self.diags
-                    .push(LoweringDiagnostic::TopLevelLetIntroducer { span: introducer });
-            }
-            pattern_ctx.file_scope_introducer = Some(introducer);
+        let introducer = v.token_range(stmt.introducer.idx);
+        // A `let` is refused, but the binding still lowers as the global
+        // it was meant to be, so its readers resolve instead of cascading
+        // errors.
+        if v.tree.tokens().kind(stmt.introducer.idx) == TokenKind::Let {
+            self.diags
+                .push(LoweringDiagnostic::TopLevelLetIntroducer { span: introducer });
         }
-        // A session binding is a local of the session, so `const` warns there
-        // as it does in a body; only the source file's global introducer is
-        // the one place `const` is right.
+        pattern_ctx.file_scope_introducer = Some(introducer);
         body::warn_const_introducer(&mut pattern_ctx, v, stmt.introducer);
         let pattern = stmt
             .pattern
@@ -1310,48 +1278,26 @@ impl<'t> Items<'t> {
         let (_, _, pattern_diags, _) = pattern_ctx.finish(None);
         self.diags.extend(pattern_diags);
 
-        let reject = |diags: &mut Vec<LoweringDiagnostic>, session: &'static str, source| {
-            diags.push(match surface {
-                TopLevelLetSurface::Session => LoweringDiagnostic::InvalidPatternAscription {
-                    reason: session,
-                    span,
-                },
-                TopLevelLetSurface::Source => LoweringDiagnostic::InvalidTopLevelLet {
-                    reason: source,
-                    span,
-                },
-            });
-        };
         let Some(Pattern::Bind { name, subpat }) = pattern.map(|pattern| patterns[pattern].clone())
         else {
-            reject(
-                &mut self.diags,
-                "session bindings require a single named binding",
-                "a global variable binds a single name; destructuring and `_` are only \
-                 available inside a body",
-            );
+            self.diags.push(LoweringDiagnostic::InvalidTopLevelLet {
+                reason: "a global variable binds a single name; destructuring and `_` are only \
+                         available inside a body",
+                span,
+            });
             return None;
         };
         if stmt.else_branch.is_some() {
-            reject(
-                &mut self.diags,
-                "session bindings do not support patterns or `else`",
-                "`const … else` needs a body to leave; a global variable's initializer must \
-                 produce its value",
-            );
+            self.diags.push(LoweringDiagnostic::InvalidTopLevelLet {
+                reason: "`const … else` needs a body to leave; a global variable's initializer \
+                         must produce its value",
+                span,
+            });
             return None;
         }
-        let type_annotation = match (surface, subpat) {
-            (_, None) => None,
-            (TopLevelLetSurface::Session, Some(_)) => {
-                self.diags
-                    .push(LoweringDiagnostic::InvalidPatternAscription {
-                        reason: "session bindings do not support patterns or `else`",
-                        span,
-                    });
-                return None;
-            }
-            (TopLevelLetSurface::Source, Some(sub)) => {
+        let type_annotation = match subpat {
+            None => None,
+            Some(sub) => {
                 let Some(mut annotation) = ascription_type_expr(&patterns, sub) else {
                     self.diags.push(LoweringDiagnostic::InvalidTopLevelLet {
                         reason: "only a type annotation may follow a global variable's name",
@@ -1387,10 +1333,7 @@ impl<'t> Items<'t> {
             type_annotation,
             initializer: Some((body, source_map)),
             origin: LetOrigin::Source,
-            docstring: match surface {
-                TopLevelLetSurface::Source => self.docstring(item.docs),
-                TopLevelLetSurface::Session => None,
-            },
+            docstring: self.docstring(item.docs),
             span,
             name_span,
         })

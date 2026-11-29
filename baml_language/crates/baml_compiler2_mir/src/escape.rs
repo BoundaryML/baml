@@ -344,8 +344,8 @@ fn component_summaries<'db>(
         .collect()
 }
 
-/// A cycle [`recursive_functions`] did not see (a runtime-compiled
-/// submission): opaque, which is always sound.
+/// A cycle [`recursive_functions`] did not see: opaque, which is always
+/// sound.
 fn escape_summary_cycle<'db>(
     _db: &'db dyn crate::Db,
     _id: salsa::Id,

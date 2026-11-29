@@ -271,17 +271,3 @@ test "a header comment after the final statement leaves the block a statement" {
     unit_header_after_statement(log);
     assert.equal(log.entries, ["ran"])
 }
-
-// ---- only a session submission's final expression is its value ---------------------------
-
-test "an earlier expression of a session submission is a statement" {
-    let session = reflect.Session.new();
-    session.eval(`let xs = [1, 2, 3]`);
-    assert.equal(
-        session.eval<int>(`
-            if (xs.length() > 2) { xs.length() }
-            xs.length()
-        `),
-        3,
-    );
-}

@@ -29,8 +29,8 @@ pub enum FnPath {
 ///
 /// This is an identity COMPONENT of the body, not a reference the linker
 /// binds (a body is reached rule-relatively; the direct-call import resolves
-/// the body itself). Edges are manifest-fixed, so every submission of a
-/// session locates the same interface the same way — which a dependency-table
+/// the body itself). Edges are manifest-fixed, so every unit of a package
+/// locates the same interface the same way — which a dependency-table
 /// slot, numbered per table in first-use order, would not — and no name a
 /// program gives a package takes part.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
@@ -41,8 +41,8 @@ pub struct InterfaceKey {
 
 /// The identity of an interface-machinery body. A body has no runtime name:
 /// an adopted default is reached through its interface object, a provided
-/// method through its impl rule. These keys exist so a later session
-/// submission can call an earlier submission's body directly.
+/// method through its impl rule. These keys give each body an identity that
+/// every unit of its package agrees on.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum BodyKey {
     /// An interface's default-method body; the interface is declared by the
@@ -72,7 +72,7 @@ pub struct ImplBodyKey {
 /// head located from the body's own package by edge path, like
 /// [`InterfaceKey`] is. A unit's type heads are that unit's operands, so a
 /// head-typed key would differ between the unit that declares the block and a
-/// later session submission that imports its body; edge paths are
+/// unit that imports its body; edge paths are
 /// manifest-fixed, so every unit of a package agrees on these, whatever the
 /// program calls the packages involved.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]

@@ -14,8 +14,8 @@ pub enum ClassCrossing {
     /// one.
     Fields,
     /// As a reference to the engine's instance alone: a standard-library
-    /// capability whose fields are the runtime's own (a compiled package, a
-    /// session), which a host holds and passes back but never reads into.
+    /// capability whose fields are the runtime's own (a compiled package),
+    /// which a host holds and passes back but never reads into.
     Opaque,
     /// The live `ai.stream.Stream` capability, as a reference.
     Stream,
@@ -68,20 +68,17 @@ pub enum BoundaryClass {
     FunctionSpec,
     /// `reflect.Package`.
     Package,
-    /// `reflect.Session`.
-    Session,
     /// `reflect.CompileArtifact`.
     CompileArtifact,
 }
 
 impl BoundaryClass {
     /// Every class with a rule of its own.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Prompt,
         Self::Stream,
         Self::FunctionSpec,
         Self::Package,
-        Self::Session,
         Self::CompileArtifact,
     ];
 
@@ -92,7 +89,6 @@ impl BoundaryClass {
             Self::Stream => lang_item!(Ai: stream.Stream),
             Self::FunctionSpec => lang_item!(Ai: FunctionSpec),
             Self::Package => lang_item!(Reflect: Package),
-            Self::Session => lang_item!(Reflect: Session),
             Self::CompileArtifact => lang_item!(Reflect: CompileArtifact),
         }
     }
@@ -103,7 +99,7 @@ impl BoundaryClass {
             Self::Prompt => ClassCrossing::Prompt,
             Self::Stream => ClassCrossing::Stream,
             Self::FunctionSpec => ClassCrossing::FunctionSpec,
-            Self::Package | Self::Session | Self::CompileArtifact => ClassCrossing::Opaque,
+            Self::Package | Self::CompileArtifact => ClassCrossing::Opaque,
         }
     }
 }

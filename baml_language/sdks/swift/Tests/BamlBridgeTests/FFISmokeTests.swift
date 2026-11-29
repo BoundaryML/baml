@@ -128,7 +128,7 @@ final class FFISmokeTests: XCTestCase {
         )
         XCTAssertEqual(package.key, 103)
         XCTAssertThrowsError(try BamlHandle._bamlDecodeOpaque(
-            outbound("reflect.Session", .adtRuntimeValue),
+            outbound("reflect.CompileArtifact", .adtRuntimeValue),
             of: "reflect.Package"
         ))
         XCTAssertThrowsError(try BamlHandle._bamlDecodeOpaque(

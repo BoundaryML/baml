@@ -65,7 +65,7 @@ export declare class BamlPrompt {
 declare const REFERENCE_TOKEN: unique symbol;
 /**
  * An instance of a standard-library class the engine keeps for itself
- * (`reflect.Package`, `reflect.Session`, …). A host holds it and passes it
+ * (`reflect.Package`, `reflect.CompileArtifact`, …). A host holds it and passes it
  * back, as receiver or argument, but never reads into it or builds one: the
  * generated class extends this one with the class's methods alone, and the
  * decoder makes it from the reference the instance crosses as.

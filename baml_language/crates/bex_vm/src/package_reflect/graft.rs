@@ -1,6 +1,6 @@
 //! The loader for runtime-compiled output: one [`EmittedPackage`] grafted
 //! onto the heap as a runtime package's image — a fresh `Package.compile`
-//! package, or one more submission of a `Session`. The runtime twin of the
+//! package. The runtime twin of the
 //! static linker: the same unit convention read the same way, with pointers
 //! where the linker writes image indices and fresh dynamic tags where it
 //! assigns image positions.
@@ -10,13 +10,13 @@
 //! A unit names everything foreign by [`DeclKey`]: a dependency SLOT and a
 //! declaration PATH. A slot binds to a package object — `SELF` is the
 //! package being loaded, a direct edge is the package in its dependency
-//! table (an artifact's pins, a session's `_new` map), a prelude name is the
+//! table (an artifact's pins), a prelude name is the
 //! host image's package — and a path resolves through the bound package's
 //! own tables, kind-directed. Nothing is looked up by a rendered spelling.
 //!
 //! An interface body has no name in any table. Within its own package it is
-//! addressed through the package-private slot entry — a session's later
-//! submission, or the tail, reaching a body the package pooled. From a
+//! addressed through the package-private slot entry — the tail reaching a
+//! body the package pooled. From a
 //! dependency, a default body is the function its interface binds, and a
 //! provided body is not addressable at all: it is dispatched through its
 //! rule, as the static linker also insists.
@@ -25,10 +25,10 @@
 //!
 //! The package's object table is the operand space: the unit's and the
 //! tail's locals in their order, and one entry per distinct declaration the
-//! package imports. An import the image already holds — an earlier
-//! submission's declaration, the unit's own reached from its tail, a prelude
-//! class every submission names — is that entry, so the table grows by what
-//! a load declares and first reaches, never by what it repeats.
+//! package imports. An import the image already holds — the unit's own
+//! reached from its tail, a prelude class named twice — is that entry, so the
+//! table grows by what a load declares and first reaches, never by what it
+//! repeats.
 //!
 //! # Publish once
 //!
@@ -38,9 +38,7 @@
 //! names the unit's
 //! declarations as `SELF` imports, so own resolution reads the image being
 //! built, never the package object. A load that fails publishes nothing: the
-//! package is exactly what it was, and what the load allocated is garbage. A
-//! session survives a refused submission this way — nothing it can reach
-//! points at objects only a finished load would have kept alive.
+//! package is exactly what it was, and what the load allocated is garbage.
 //!
 //! # Allocation and collection
 //!
@@ -94,35 +92,10 @@ impl LinkError {
     }
 }
 
-/// Whose image a load extends.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum LoadTarget {
-    /// A fresh `Package.compile` package: its tables start empty, so its
-    /// unit imports nothing at `SELF` — the static linker's malformed-unit
-    /// rule — and only the tail names the unit just loaded.
-    Package,
-    /// A session package: its earlier submissions are live in its tables,
-    /// so a `SELF` import may name any of them — a `let` binds its CELL, a
-    /// body its own package-private entry.
-    Session,
-}
-
-/// One initializer of a session submission, as the session will run it: the
-/// tail slot of the helper computing the value and the `let` whose cell
-/// receives it — the binding the step declares, or, for an assignment step,
-/// the visible binding it writes back to.
-pub(super) struct Commit<'a> {
-    pub(super) helper: u32,
-    pub(super) target: &'a LocalName,
-}
-
 /// What a load produced beyond the tables it filled.
 pub(super) struct Loaded {
     /// The package's `$init`, when its tail has one.
     pub(super) init: Option<HeapPtr>,
-    /// A submission's commits in execution order: each helper's pointer and
-    /// the package slot of the cell it commits into.
-    pub(super) commits: Vec<(HeapPtr, usize)>,
 }
 
 /// Graft `emitted` onto `package_ptr`'s image. The package object already
@@ -135,14 +108,12 @@ pub(super) struct Loaded {
 ///
 /// A dependency the package cannot bind, an import naming nothing in the
 /// bound package, an operand outside the unit, a switch table no hash
-/// separates, or a commit into a cell the package does not own: each is a
-/// link error, never a dangling reference, and leaves the package untouched.
+/// separates: each is a link error, never a dangling reference, and leaves
+/// the package untouched.
 pub(super) fn load_package(
     vm: &mut BexVm,
     package_ptr: HeapPtr,
-    target: LoadTarget,
     emitted: &EmittedPackage,
-    commits: &[Commit<'_>],
 ) -> Result<Loaded, LinkError> {
     let unit = &emitted.unit;
     if let Some(misplaced) = unit
@@ -156,12 +127,14 @@ pub(super) fn load_package(
             misplaced.bucket
         )));
     }
-    if target == LoadTarget::Package
-        && let Some(entry) = unit
-            .object_imports
-            .iter()
-            .chain(&unit.global_imports)
-            .find(|entry| entry.key.dep.is_self())
+    // A fresh package's tables start empty, so its unit imports nothing at
+    // `SELF` — the static linker's malformed-unit rule — and only the tail
+    // names the unit just loaded.
+    if let Some(entry) = unit
+        .object_imports
+        .iter()
+        .chain(&unit.global_imports)
+        .find(|entry| entry.key.dep.is_self())
     {
         return Err(link_error(format!(
             "the unit imports `{}` from the package it defines",
@@ -169,7 +142,7 @@ pub(super) fn load_package(
         )));
     }
     let slots = bind_slots(vm, package_ptr, &unit.dependencies)?;
-    let mut image = Image::of(vm, package_ptr);
+    let mut image = Image::default();
 
     let Placed {
         locals,
@@ -224,37 +197,26 @@ pub(super) fn load_package(
     image.globals.extend(slot_table);
 
     let tail = match &emitted.tail {
-        Some(tail) => load_tail(vm, package_ptr, tail, commits, &mut image)?,
-        None => {
-            if let Some(commit) = commits.first() {
-                return Err(link_error(format!(
-                    "a commit into `{}` is recorded, but the submission has no tail",
-                    commit.target
-                )));
-            }
-            LoadedTail::default()
-        }
+        Some(tail) => load_tail(vm, package_ptr, tail, &mut image)?,
+        None => LoadedTail::default(),
     };
-    let LoadedTail { init, commits } = tail;
+    let LoadedTail { init } = tail;
     publish(vm, package_ptr, image, init);
-    Ok(Loaded { init, commits })
+    Ok(Loaded { init })
 }
 
 /// What a tail added to the image beyond its objects and cells.
 #[derive(Default)]
 struct LoadedTail {
     init: Option<HeapPtr>,
-    commits: Vec<(HeapPtr, usize)>,
 }
 
-/// Graft a package's tail after its unit: the `let` helpers, `$init`, and
-/// each in a slot of its own, and each recorded commit
-/// bound to the cell it writes.
+/// Graft a package's tail after its unit: the `let` helpers and `$init`,
+/// each in a slot of its own.
 fn load_tail(
     vm: &mut BexVm,
     package_ptr: HeapPtr,
     tail: &InitTail,
-    commits: &[Commit<'_>],
     image: &mut Image,
 ) -> Result<LoadedTail, LinkError> {
     let slots = bind_slots(vm, package_ptr, &tail.dependencies)?;
@@ -294,43 +256,14 @@ fn load_tail(
             .ok_or_else(|| link_error(format!("tail object {index} is outside the tail")))
     };
     let init = tail.init.map(tail_object).transpose()?;
-    let mut bound = Vec::with_capacity(commits.len());
-    for commit in commits {
-        let helper = tail
-            .slot_objects
-            .get(commit.helper as usize)
-            .copied()
-            .ok_or_else(|| {
-                link_error(format!(
-                    "commit helper slot {} is outside the tail",
-                    commit.helper
-                ))
-            })?;
-        let cell = image
-            .globals
-            .get(&DeclPath::Let(commit.target.clone()))
-            .copied()
-            .ok_or_else(|| {
-                link_error(format!(
-                    "a commit into `{}` names no cell the package owns",
-                    commit.target
-                ))
-            })?;
-        bound.push((tail_object(helper)?, cell as usize));
-    }
-    Ok(LoadedTail {
-        init,
-        commits: bound,
-    })
+    Ok(LoadedTail { init })
 }
 
 /// The one write of a load into its package: every table, the cells and
 /// objects, the rules, and the tail's `$init`.
 fn publish(vm: &mut BexVm, package_ptr: HeapPtr, image: Image, init: Option<HeapPtr>) {
     // SAFETY: a package being loaded is reachable through its pointer, but no
-    // reader consults its tables until this write makes the load visible. A
-    // session package is the exception: see the `BUG:` on
-    // `BexVm::get_object_mut`.
+    // reader consults its tables until this write makes the load visible.
     #[expect(unsafe_code, reason = "write a package before its load is visible")]
     let mut metered = unsafe { vm.get_object_mut(package_ptr) };
     let Object::Package(package) = &mut *metered else {
@@ -375,6 +308,7 @@ fn live(ptr: HeapPtr) -> Option<HeapPtr> {
 /// declarations by kind and item, the slot each `let`, function, and body
 /// owns, and the rules by interface. Own resolution reads these, so the tail
 /// sees the unit's declarations before either is published.
+#[derive(Default)]
 struct Image {
     objects: Vec<HeapPtr>,
     tags: Vec<Option<TypeTag>>,
@@ -389,38 +323,6 @@ struct Image {
 }
 
 impl Image {
-    /// The image as it stands — empty for a fresh package, a session's
-    /// accumulated one otherwise.
-    fn of(vm: &BexVm, package_ptr: HeapPtr) -> Self {
-        let Object::Package(package) = vm.get_object(package_ptr) else {
-            unreachable!("a graft target is a package")
-        };
-        let objects = package
-            .objects
-            .own()
-            .unwrap_or_else(|| unreachable!("a graft target owns its objects"));
-        let cells = package
-            .slots
-            .own()
-            .unwrap_or_else(|| unreachable!("a graft target owns its cells"));
-        let mut image = Self {
-            objects: Vec::with_capacity(objects.len()),
-            tags: Vec::with_capacity(objects.len()),
-            entry_of: HashMap::with_capacity(objects.len()),
-            cells: cells.to_vec(),
-            classes: package.classes.clone(),
-            enums: package.enums.clone(),
-            interfaces: package.interfaces.clone(),
-            type_aliases: package.type_aliases.clone(),
-            globals: package.globals.clone(),
-            impl_rules: package.impl_rules.clone(),
-        };
-        for &ptr in objects {
-            image.add(vm, ptr);
-        }
-        image
-    }
-
     /// Enter the unit's declarations from its export table: each from the
     /// bucket its path says, of the kind its path says, once — checked
     /// against the slot table the unit's own exports produced.
@@ -1093,12 +995,11 @@ fn resolve_body(
 
 /// How a global import binds.
 enum GlobalBinding {
-    /// The package's own existing slot — a session cell, or a function the
-    /// package already holds.
+    /// The package's own existing slot — a function the package already
+    /// holds.
     Slot(usize),
     /// A dependency's slot value, copied at load. A compiled package's cells
-    /// are immutable after its `$init`; a session reached as a dependency
-    /// has mutable cells, and a value it stores after the load is not seen.
+    /// are immutable after its `$init`.
     Value(Value),
 }
 

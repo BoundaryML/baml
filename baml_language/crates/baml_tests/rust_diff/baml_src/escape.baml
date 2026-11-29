@@ -386,12 +386,6 @@ function MakeForEscapeHandoff() -> int[] {
     xs.push(2);
     xs
 }
-function EscapeSessionHandoff() -> void {
-    let session = reflect.Session.new();
-    session.eval(`let xs = [1]; xs.push(2);`);
-    let n = session.eval<int>(`xs.length()`);
-    baml.io.println(`session:${n}`);
-}
 function EscapeOrderedSpawn() -> void {
     let xs = MakeForEscapeHandoff();
     let child = spawn { xs[0] };

@@ -177,13 +177,8 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
                 .join(".")
         )
     };
-    let lower = if file.is_session_submission(db) {
-        baml_compiler2_ast::lower_tree::lower_session_file
-    } else {
-        baml_compiler2_ast::lower_tree::lower_file
-    };
     let (mut items, diagnostics, env_var_refs) =
-        lower(&tree, Some(path.as_path()), Some(&test_owner));
+        baml_compiler2_ast::lower_tree::lower_file(&tree, Some(path.as_path()), Some(&test_owner));
     if package.root.exclude_tests(db) {
         // Both test forms lower into a per-file registrar and the global that
         // holds it. Remove them before
@@ -199,8 +194,7 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
             ),
             _ => true,
         });
-    } else if !file.is_session_submission(db)
-        && baml_compiler2_ast::lower_tree::items::has_top_level_tests(&tree)
+    } else if baml_compiler2_ast::lower_tree::items::has_top_level_tests(&tree)
         && package_test_files(db, package.root).first() == Some(&file)
     {
         // The package's first test file also declares the package's list of
@@ -233,8 +227,7 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
 
 /// The files of package `root` that declare top-level tests, ordered by
 /// root-relative path: the order the package's `$tests` lists them in, and so
-/// the order their tests are discovered in. A Session submission declares no
-/// test global and is not listed.
+/// the order their tests are discovered in.
 #[salsa::tracked(returns(ref))]
 pub fn package_test_files(db: &dyn Db, root: baml_base::SourceRoot) -> Vec<SourceFile> {
     let mut files: Vec<(std::path::PathBuf, SourceFile)> = root
@@ -242,10 +235,9 @@ pub fn package_test_files(db: &dyn Db, root: baml_base::SourceRoot) -> Vec<Sourc
         .iter()
         .copied()
         .filter(|&file| {
-            !file.is_session_submission(db)
-                && baml_compiler2_ast::lower_tree::items::has_top_level_tests(
-                    &baml_parser::typed_tree(db, file),
-                )
+            baml_compiler2_ast::lower_tree::items::has_top_level_tests(&baml_parser::typed_tree(
+                db, file,
+            ))
         })
         .map(|file| (file_package::root_relative_path(db, file), file))
         .collect();

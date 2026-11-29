@@ -49,14 +49,13 @@ pub use roots::{
     RootVisitor, Survival, Weak,
 };
 pub use runtime_compile::{
-    MountHead, RuntimeCompileDiagnostic, RuntimeCompileMode, RuntimeCompileRequest,
-    RuntimeDiagnosticAnnotation, RuntimeDiagnosticDetails, RuntimeDiagnosticHighlight,
-    RuntimeDiagnosticHighlightKind, RuntimeDiagnosticPhase, RuntimeDiagnosticRelatedInfo,
-    RuntimeDiagnosticSeverity, RuntimeMountEdge, RuntimeMountSurface, RuntimeMountedAlias,
-    RuntimeMountedClass, RuntimeMountedEnum, RuntimeMountedFieldAttrs, RuntimeMountedImpl,
-    RuntimeMountedVariantAttrs, RuntimePackageIdentity, RuntimePackageMount,
-    RuntimeProjectedSurface, RuntimeReExport, RuntimeReExportKind, RuntimeSessionCompileRequest,
-    RuntimeSourceSpan, SessionContract, SessionEvalLease, SessionVisibleKind, SessionVisibleSymbol,
+    MountHead, RuntimeCompileDiagnostic, RuntimeCompileRequest, RuntimeDiagnosticAnnotation,
+    RuntimeDiagnosticDetails, RuntimeDiagnosticHighlight, RuntimeDiagnosticHighlightKind,
+    RuntimeDiagnosticPhase, RuntimeDiagnosticRelatedInfo, RuntimeDiagnosticSeverity,
+    RuntimeMountEdge, RuntimeMountSurface, RuntimeMountedAlias, RuntimeMountedClass,
+    RuntimeMountedEnum, RuntimeMountedFieldAttrs, RuntimeMountedImpl, RuntimeMountedVariantAttrs,
+    RuntimePackageIdentity, RuntimePackageMount, RuntimeProjectedSurface, RuntimeReExport,
+    RuntimeReExportKind, RuntimeSourceSpan,
 };
 pub use rust_data::{
     BexRustData, MeteredGuard, MeteredMutex, RetainedBytes, RetainedFootprint, RustDataArc,

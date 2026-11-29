@@ -65,7 +65,7 @@ pub enum BamlHandleType {
     AdtFunctionSpec = 17,
     /// A live instance the engine alone builds: a runtime-created class or enum
     /// value, or a standard-library capability whose fields are the runtime's
-    /// internals (reflect.Package, reflect.Session, reflect.CompileArtifact).
+    /// internals (reflect.Package, reflect.CompileArtifact).
     /// The host must not resolve its display name through a generated typemap;
     /// only the originating engine can interpret the rooted declaration identity.
     AdtRuntimeValue = 18,

@@ -25,13 +25,12 @@ use baml_compiler2_mir::{
     StatementKind, definition_display_name, lower_function,
     memory::{self, CellId},
 };
-pub use baml_linker_types::EmittedSubmission;
 use bex_vm_types::{
     Bytecode, Function, FunctionKind, FunctionMeta, FunctionOrigin, Object, ObjectPool,
 };
 pub(crate) use emit::compile_mir_function;
 pub use items::owns_no_slot;
-pub use package::{emit_package, emit_session_submission};
+pub use package::emit_package;
 pub use refs::{function_identity, function_path};
 
 /// The wire origin of an emitted function: every function of a stdlib file
@@ -785,8 +784,7 @@ mod tests {
             let root = self
                 .workspace
                 .expect("workspace root present from construction");
-            let file =
-                SourceFile::new(self, content.to_string(), path.into(), file_id, false, root);
+            let file = SourceFile::new(self, content.to_string(), path.into(), file_id, root);
             let mut files = root.files(self).clone();
             files.push(file);
             root.set_files(self).to(files);

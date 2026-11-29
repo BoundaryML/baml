@@ -519,8 +519,6 @@ type Metadata = baml_go.BAMLTypeMetadata
 type MetadataOption = baml_go.MetadataOption
 type Diagnostic = baml_go.Diagnostic
 type CompilationError = baml_go.CompilationError
-type EvaluationError = baml_go.EvaluationError
-type SessionBusy = baml_go.SessionBusy
 type NotFound = baml_go.NotFound
 
 func WithAlias(value string) MetadataOption { return baml_go.WithAlias(value) }

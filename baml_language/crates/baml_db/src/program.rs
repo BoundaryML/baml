@@ -7,12 +7,9 @@
 //! outputs it is handed; neither sees the other. A driver that emits
 //! packages in parallel across the dependency DAG changes only this file.
 
-use baml_base::{FileId, Name, SourceFile, SourceRoot};
+use baml_base::{FileId, Name, SourceRoot};
 use baml_compiler_diagnostics::{Diagnostic, Severity};
-use baml_compiler2_emit::{
-    EmittedSubmission, LoweringError, OptLevel, emit_package, emit_session_submission,
-    project_source_content_hash,
-};
+use baml_compiler2_emit::{LoweringError, OptLevel, emit_package, project_source_content_hash};
 use baml_compiler2_hir::package::{edge_table, world_files, world_roots};
 use baml_compiler2_hir_ty::render::Viewpoint;
 use baml_linker::{LinkError, LinkPackage, LinkPackageId, LinkSet, link};
@@ -186,24 +183,6 @@ impl<'db> CheckedWorld<'db> {
     /// [`LoweringError`]: the package failed to emit.
     pub fn emit_package(&self, opt: OptLevel) -> Result<EmittedPackage, LoweringError> {
         emit_package(self.db, self.root, opt)
-    }
-
-    /// The root package's output for a session submission, one of the root's
-    /// own files.
-    ///
-    /// # Errors
-    ///
-    /// [`LoweringError`]: the package failed to emit.
-    pub fn emit_session_submission(
-        &self,
-        submission: SourceFile,
-        opt: OptLevel,
-    ) -> Result<EmittedSubmission, LoweringError> {
-        debug_assert!(
-            self.root.files(self.db).contains(&submission),
-            "a session submission is a file of the world's root"
-        );
-        emit_session_submission(self.db, self.root, submission, opt)
     }
 }
 

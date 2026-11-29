@@ -105,7 +105,7 @@ pub struct HeapStats {
 ///   allocated ([`Tlab::alloc`](crate::Tlab::alloc)) or, through
 ///   [`BexHeap::note_rewrite`], written in place (the VM's `ObjectMut`, or
 ///   [`Tlab::publish`](crate::Tlab::publish) filling a reservation). That
-///   covers compile-time classes, runtime-compiled and session classes, and an
+///   covers compile-time classes, runtime-compiled classes, and an
 ///   instance whose class changes.
 /// - [`BexHeap::invalidate_finalizable_instances`], when a rewrite gives a
 ///   class a finalizer: instances of it may exist, unregistered, so the next
@@ -1204,7 +1204,7 @@ impl BexHeap {
     }
 
     /// BEP-042: a class with a `cleanup` finalizer now lives on this heap — a
-    /// runtime-compiled package or session declared one — so every collection
+    /// runtime-compiled package declared one — so every collection
     /// from here on scans for finalizable instances.
     pub fn note_finalizable_class(&self) {
         self.has_finalizable_classes.store(true, Ordering::Release);

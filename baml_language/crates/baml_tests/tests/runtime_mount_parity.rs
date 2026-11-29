@@ -124,7 +124,6 @@ fn request(
             .into_iter()
             .map(|(alias, identity)| (alias.to_string(), identity))
             .collect(),
-        ..RuntimeCompileRequest::default()
     }
 }
 
