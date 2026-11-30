@@ -1013,24 +1013,6 @@ fn collect_uses_in_terminator<'db>(
             collect_uses_in_operand(value, block, StatementRef::Terminator, def_use);
             collect_uses_in_operand(context, block, StatementRef::Terminator, def_use);
         }
-        Terminator::ShortCircuit {
-            operand,
-            destination,
-            ..
-        } => {
-            collect_uses_in_operand(operand, block, StatementRef::Terminator, def_use);
-            // Record the def for the destination
-            if let Place::Local(local) = destination {
-                if let Some(du) = def_use.get_mut(local) {
-                    du.def = Some(DefLocation {
-                        block,
-                        statement_ref: StatementRef::Terminator,
-                        rvalue: Rvalue::Use(Operand::Constant(Constant::Null)),
-                    });
-                    du.all_defs.push((block, StatementRef::Terminator));
-                }
-            }
-        }
     }
 }
 
@@ -1252,7 +1234,12 @@ enum Repeatability {
 }
 
 fn repeatability(body: &MirFunctionBody<'_>, rvalue: &Rvalue<'_>) -> Repeatability {
-    if matches!(rvalue, Rvalue::Use(Operand::Constant(_))) {
+    if matches!(
+        rvalue,
+        Rvalue::Use(Operand::Constant(_))
+            | Rvalue::Narrow(Operand::Constant(_))
+            | Rvalue::Widen(Operand::Constant(_))
+    ) {
         Repeatability::Constant
     } else {
         Repeatability::Movable {
@@ -1356,9 +1343,13 @@ fn copy_source(cx: &ClassifyCx<'_, '_>, du: &LocalDefUse<'_>) -> Option<Local> {
         return None;
     }
     let source = match &def.rvalue {
-        Rvalue::Use(Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source))) => {
-            *source
-        }
+        Rvalue::Use(Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)))
+        | Rvalue::Narrow(
+            Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
+        )
+        | Rvalue::Widen(
+            Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
+        ) => *source,
         _ => return None,
     };
     if source.0 == 0 || source.0 > cx.arity {
@@ -1525,14 +1516,6 @@ fn classify_locals(
 ///    [`predecessors_cover_block`].
 /// 4. Every definition of the local was recorded while proving (3); any other
 ///    definition is a stray push.
-///
-/// Checking only that a `ShortCircuit` terminator's `join` equals `U` is not a
-/// substitute for (3): `merge_passthrough_blocks` in `baml_compiler2_mir`
-/// rewrites a `ShortCircuit`'s `join` when the original join block is an empty
-/// passthrough, and can retarget it onto a block that has unrelated incoming
-/// edges. `let x = false; if (c) { x = a && b } x` ends up with the `if` join as
-/// both the `ShortCircuit` join and the use block, while its other predecessor
-/// is the `Branch` false edge, which pushes nothing.
 fn is_stack_covered_phi(
     local: Local,
     du: &LocalDefUse,
@@ -1578,15 +1561,12 @@ fn is_stack_covered_phi(
 /// a. End in `Goto { target: block }` with its last statement assigning the
 ///    local — under `PhiLike` the emitter emits the rvalue and skips the store,
 ///    so the value is left on the stack.
-/// b. End in `ShortCircuit { destination: local, join: block, .. }` — the
-///    `JumpIfFalse` peek leaves the LHS on the stack on the short-circuit edge.
-/// c. Be a statement-free block ending in `Goto { target: block }` whose own
-///    predecessors all cover it. The intermediate joins of a chain such as
-///    `a && b && c` have this shape.
-/// d. End in a call terminator that defines the local and returns into `block`
-///    — see [`call_result_carried_into`]. `a || b.starts_with(c)` lowers the rhs
-///    this way, so without this arm every short circuit over a call keeps its
-///    destination in a slot.
+/// b. Be a statement-free block ending in `Goto { target: block }` whose own
+///    predecessors all cover it.
+/// c. End in a call terminator that defines the local and returns into `block`
+///    — see [`call_result_carried_into`]. `a || b.starts_with(c)` does not reach
+///    this arm: its right side's call writes a temporary, and a block of kind a
+///    copies that into the result on its way to the join.
 ///
 /// `visited` rejects back-edges: a block reachable from itself would need a push
 /// per trip to stay balanced, which this shape cannot prove.
@@ -1631,18 +1611,6 @@ fn predecessors_cover_block(
 
     for &pred_id in preds {
         let pred = body.block(pred_id);
-
-        if let Some(Terminator::ShortCircuit {
-            destination: Place::Local(destination),
-            join,
-            ..
-        }) = &pred.terminator
-            && *destination == local
-            && *join == block
-        {
-            covered_defs.insert((pred_id, StatementRef::Terminator));
-            continue;
-        }
 
         if call_result_carried_into(pred.terminator.as_ref(), block) == Some(local) {
             covered_defs.insert((pred_id, StatementRef::Terminator));
@@ -2117,6 +2085,12 @@ fn is_call_like_result_local(local: Local, du: &LocalDefUse, body: &MirFunctionB
                         | Constant::Float(_)
                         | Constant::String(_)
                         | Constant::Null
+                )) | Rvalue::Widen(Operand::Constant(
+                    Constant::Int(_)
+                        | Constant::Bool(_)
+                        | Constant::Float(_)
+                        | Constant::String(_)
+                        | Constant::Null
                 ))
             );
     }
@@ -2229,6 +2203,7 @@ mod tests {
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![],
         };
         let du = LocalDefUse {
@@ -2311,6 +2286,7 @@ mod tests {
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![],
         };
         let du = LocalDefUse {
@@ -2352,83 +2328,6 @@ mod tests {
             maybe_omitted: false,
             checked_unknown: false,
         }
-    }
-
-    /// `a && b && c`: two chained `ShortCircuit` terminators whose inner join
-    /// (bb3) is an empty passthrough into the outer join (bb4).
-    fn nested_short_circuit_body(
-        name: Option<&str>,
-        with_prior_definition: bool,
-    ) -> MirFunctionBody<'static> {
-        let destination = Local(1);
-        let prior_definition = with_prior_definition.then(|| assign_bool(destination, false));
-
-        bool_body(
-            vec![
-                BasicBlock {
-                    id: BlockId(0),
-                    statements: prior_definition.into_iter().collect(),
-                    terminator: Some(Terminator::ShortCircuit {
-                        operand: Operand::Constant(Constant::Bool(true)),
-                        kind: baml_compiler2_mir::ShortCircuitKind::And,
-                        destination: Place::Local(destination),
-                        eval_rhs: BlockId(1),
-                        join: BlockId(4),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                },
-                BasicBlock {
-                    id: BlockId(1),
-                    statements: vec![],
-                    terminator: Some(Terminator::ShortCircuit {
-                        operand: Operand::Constant(Constant::Bool(true)),
-                        kind: baml_compiler2_mir::ShortCircuitKind::And,
-                        destination: Place::Local(destination),
-                        eval_rhs: BlockId(2),
-                        join: BlockId(3),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                },
-                BasicBlock {
-                    id: BlockId(2),
-                    statements: vec![assign_bool(destination, true)],
-                    terminator: Some(Terminator::Goto { target: BlockId(3) }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                },
-                BasicBlock {
-                    id: BlockId(3),
-                    statements: vec![],
-                    terminator: Some(Terminator::Goto { target: BlockId(4) }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                },
-                return_local_block(BlockId(4), destination),
-            ],
-            name,
-        )
     }
 
     fn bool_local_decl(name: Option<&str>) -> LocalDecl {
@@ -2479,6 +2378,7 @@ mod tests {
         MirFunctionBody {
             blocks,
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![bool_local_decl(None), bool_local_decl(name)],
         }
     }
@@ -2585,6 +2485,7 @@ mod tests {
                 block(2, vec![copy_into(Local(0), Local(1))], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![int_local_decl(None), int_local_decl(None)],
         }
     }
@@ -2621,6 +2522,7 @@ mod tests {
                 block(4, vec![], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(None),
@@ -2650,6 +2552,7 @@ mod tests {
                 block(3, vec![], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(None),
@@ -2675,6 +2578,7 @@ mod tests {
                 block(3, vec![bind_type(0)], goto(2)),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(None),
@@ -2729,6 +2633,7 @@ mod tests {
                 block(1, vec![copy_into(Local(0), Local(1))], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(None),
@@ -2776,6 +2681,7 @@ mod tests {
                 block(1, vec![copy_into(Local(0), Local(1))], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(None),
@@ -2812,6 +2718,7 @@ mod tests {
                 ),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![int_local_decl(None), int_local_decl(None)],
         };
         assert_eq!(
@@ -2834,6 +2741,7 @@ mod tests {
                 block(1, vec![copy_into(Local(0), Local(2))], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 captured_int_local_decl(Some("x")),
@@ -2872,6 +2780,7 @@ mod tests {
                 Terminator::Return,
             )],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(Some("obj")),
@@ -2923,6 +2832,7 @@ mod tests {
                 block(3, vec![], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(None),
@@ -3007,241 +2917,6 @@ mod tests {
             analyzed_classification(&body, Local(1)),
             LocalClassification::AggregateOperand
         );
-    }
-
-    #[test]
-    fn nested_short_circuit_definitions_are_stack_carried() {
-        let body = nested_short_circuit_body(None, false);
-
-        assert!(is_stack_covered(&body, Local(1)));
-        assert_eq!(
-            analyzed_classification(&body, Local(1)),
-            LocalClassification::PhiLike
-        );
-    }
-
-    /// A user-named local is not special: what matters is that every edge into
-    /// the use block pushes its value, and that nothing else defines it.
-    #[test]
-    fn named_short_circuit_local_is_stack_carried() {
-        let body = nested_short_circuit_body(Some("result"), false);
-
-        assert!(is_stack_covered(&body, Local(1)));
-        assert_eq!(
-            analyzed_classification(&body, Local(1)),
-            LocalClassification::PhiLike
-        );
-    }
-
-    #[test]
-    fn reassigned_named_short_circuit_local_is_materialized() {
-        let body = nested_short_circuit_body(Some("result"), true);
-
-        assert!(!is_stack_covered(&body, Local(1)));
-        assert_eq!(
-            analyzed_classification(&body, Local(1)),
-            LocalClassification::Real
-        );
-    }
-
-    /// The stray initializer is just as unbalanced when the local is a compiler
-    /// temp, so the name plays no part in rejecting it.
-    #[test]
-    fn reassigned_unnamed_short_circuit_local_is_materialized() {
-        let body = nested_short_circuit_body(None, true);
-
-        assert!(!is_stack_covered(&body, Local(1)));
-        assert_eq!(
-            analyzed_classification(&body, Local(1)),
-            LocalClassification::Real
-        );
-    }
-
-    /// `let x = false; if (c) { x = a && b } x` — MIR merges the short circuit's
-    /// own join into the `if` join, so the `ShortCircuit`'s `join` really is the
-    /// use block. The `Branch` false edge still reaches that block without
-    /// pushing anything, so the local has to stay in its slot.
-    fn merged_join_body(name: Option<&str>) -> MirFunctionBody<'static> {
-        let destination = Local(1);
-
-        bool_body(
-            vec![
-                BasicBlock {
-                    id: BlockId(0),
-                    statements: vec![],
-                    terminator: Some(Terminator::Branch {
-                        condition: Operand::Constant(Constant::Bool(true)),
-                        then_block: BlockId(1),
-                        else_block: BlockId(3),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                },
-                BasicBlock {
-                    id: BlockId(1),
-                    statements: vec![],
-                    terminator: Some(Terminator::ShortCircuit {
-                        operand: Operand::Constant(Constant::Bool(true)),
-                        kind: baml_compiler2_mir::ShortCircuitKind::And,
-                        destination: Place::Local(destination),
-                        eval_rhs: BlockId(2),
-                        join: BlockId(3),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                },
-                BasicBlock {
-                    id: BlockId(2),
-                    statements: vec![assign_bool(destination, true)],
-                    terminator: Some(Terminator::Goto { target: BlockId(3) }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                },
-                return_local_block(BlockId(3), destination),
-            ],
-            name,
-        )
-    }
-
-    #[test]
-    fn short_circuit_join_shared_with_a_branch_edge_is_materialized() {
-        assert!(!is_stack_covered(&merged_join_body(Some("x")), Local(1)));
-        assert!(!is_stack_covered(&merged_join_body(None), Local(1)));
-    }
-
-    /// One predecessor short-circuits into the join, the other assigns and
-    /// falls through. Neither of the two predicates this replaced accepted the
-    /// mix on its own.
-    #[test]
-    fn mixed_short_circuit_and_assignment_predecessors_are_stack_carried() {
-        let destination = Local(1);
-        let body = bool_body(
-            vec![
-                BasicBlock {
-                    id: BlockId(0),
-                    statements: vec![],
-                    terminator: Some(Terminator::Branch {
-                        condition: Operand::Constant(Constant::Bool(true)),
-                        then_block: BlockId(1),
-                        else_block: BlockId(3),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                },
-                BasicBlock {
-                    id: BlockId(1),
-                    statements: vec![],
-                    terminator: Some(Terminator::ShortCircuit {
-                        operand: Operand::Constant(Constant::Bool(true)),
-                        kind: baml_compiler2_mir::ShortCircuitKind::And,
-                        destination: Place::Local(destination),
-                        eval_rhs: BlockId(2),
-                        join: BlockId(4),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                },
-                BasicBlock {
-                    id: BlockId(2),
-                    statements: vec![assign_bool(destination, true)],
-                    terminator: Some(Terminator::Goto { target: BlockId(4) }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                },
-                BasicBlock {
-                    id: BlockId(3),
-                    statements: vec![assign_bool(destination, false)],
-                    terminator: Some(Terminator::Goto { target: BlockId(4) }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                },
-                return_local_block(BlockId(4), destination),
-            ],
-            Some("x"),
-        );
-
-        assert!(is_stack_covered(&body, Local(1)));
-    }
-
-    /// `a && f(b)`: the short circuit joins at bb2, and the rhs block reaches
-    /// that same join through `rhs`, a terminator that defines the destination.
-    fn short_circuit_over_call_body(
-        name: Option<&str>,
-        rhs: Terminator<'static>,
-    ) -> MirFunctionBody<'static> {
-        let destination = Local(1);
-
-        bool_body(
-            vec![
-                BasicBlock {
-                    id: BlockId(0),
-                    statements: vec![],
-                    terminator: Some(Terminator::ShortCircuit {
-                        operand: Operand::Constant(Constant::Bool(true)),
-                        kind: baml_compiler2_mir::ShortCircuitKind::And,
-                        destination: Place::Local(destination),
-                        eval_rhs: BlockId(1),
-                        join: BlockId(2),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                },
-                BasicBlock {
-                    id: BlockId(1),
-                    statements: vec![],
-                    terminator: Some(rhs),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                    inline: None,
-                },
-                return_local_block(BlockId(2), destination),
-            ],
-            name,
-        )
     }
 
     fn call_into(target: BlockId, unwind: Option<BlockId>) -> Terminator<'static> {
@@ -3333,48 +3008,6 @@ mod tests {
         }
     }
 
-    /// `a && f(b)` and `a && (b == c)`: the call opcode leaves its result on the
-    /// stack and jumps to the join, exactly like an assignment that falls
-    /// through. Both are common enough that materializing them would cost the
-    /// stdlib's comparison operators a store/load pair.
-    #[test]
-    fn short_circuit_joining_a_call_result_is_stack_carried() {
-        for name in [None, Some("ok")] {
-            let call = short_circuit_over_call_body(name, call_into(BlockId(2), None));
-            assert!(is_stack_covered(&call, Local(1)));
-
-            let virtual_call = short_circuit_over_call_body(name, virtual_call_into(BlockId(2)));
-            assert!(is_stack_covered(&virtual_call, Local(1)));
-        }
-    }
-
-    /// The throwing edge reaches the join without the call ever pushing a
-    /// result, so the join cannot assume anything is on the stack.
-    #[test]
-    fn call_that_unwinds_into_the_join_is_materialized() {
-        let body = short_circuit_over_call_body(None, call_into(BlockId(2), Some(BlockId(2))));
-
-        assert!(!is_stack_covered(&body, Local(1)));
-    }
-
-    /// `Await` suspends the engine and its opcode re-executes across the
-    /// suspend, so its result is not carried even though it lands on the stack
-    /// the same way a call's does.
-    #[test]
-    fn awaited_result_in_the_join_is_materialized() {
-        let body = short_circuit_over_call_body(
-            None,
-            Terminator::Await {
-                future: Place::Local(Local(0)),
-                destination: Place::Local(Local(1)),
-                target: BlockId(2),
-                unwind: None,
-            },
-        );
-
-        assert!(!is_stack_covered(&body, Local(1)));
-    }
-
     /// The entry block is entered on every call without traversing an edge, so
     /// a predecessor set that looks complete is not. Contrived — a real MIR
     /// entry block is never a loop header — but it is the shape the guard
@@ -3433,23 +3066,6 @@ mod tests {
             ],
             Some("x"),
         );
-
-        assert!(!is_stack_covered(&body, Local(1)));
-    }
-
-    /// The VM enters a handler on unwind rather than over an edge, so a block
-    /// the walk would otherwise pass through as an empty passthrough cannot be
-    /// proven covered once it is one.
-    #[test]
-    fn catch_handler_inside_the_coverage_walk_is_materialized() {
-        let mut body = nested_short_circuit_body(None, false);
-
-        // bb3 is the chain's inner join, the empty passthrough arm (c) recurses
-        // through. Everything below is unchanged except that it is now a
-        // handler, so the region is the only reason the answer flips.
-        assert!(is_stack_covered(&body, Local(1)));
-
-        unwinds_to(&mut body, 0, 3, Local(0));
 
         assert!(!is_stack_covered(&body, Local(1)));
     }
@@ -3586,6 +3202,7 @@ mod tests {
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_list_local_decl(Some("items")),
@@ -3650,6 +3267,7 @@ mod tests {
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_list_local_decl(None),
                 int_list_local_decl(Some("items")),
@@ -3693,6 +3311,7 @@ mod tests {
                 block(1, vec![copy_into(Local(0), len)], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_list_local_decl(Some("arr")),

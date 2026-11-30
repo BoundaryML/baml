@@ -44,14 +44,18 @@ pub enum Rule {
     NeverCall,
     /// Nothing reads a local declared `never`.
     NeverRead,
-    /// A copy or move keeps its type.
+    /// A copy, move or constant has its destination's type; a value that
+    /// changes type moves through `narrow` (to a narrower type) or `widen`
+    /// (to a wider one), and `narrow_bind` binds a narrower type. A cell a
+    /// closure captures holds the type the lambda declares for it.
     RetypingCopy,
+    /// A local's declared type is in its one spelling
+    /// ([`crate::canonical_ty`]).
+    UnionOrder,
     /// A compiler temporary is declared `unknown` only when the program
     /// gives its value that type, or when it is a `defer` pad's error
     /// local, which only `rethrow` reads.
     UnknownTemporary,
-    /// `short_circuit` does not appear.
-    ShortCircuit,
     /// An operator's operands share one primitive kind.
     OperandKind,
     /// Nothing compares against `null` with `==` or `!=`.
@@ -95,8 +99,8 @@ impl Rule {
         Rule::NeverCall,
         Rule::NeverRead,
         Rule::RetypingCopy,
+        Rule::UnionOrder,
         Rule::UnknownTemporary,
-        Rule::ShortCircuit,
         Rule::OperandKind,
         Rule::NullCompare,
         Rule::IntrinsicOmitted,
@@ -136,10 +140,10 @@ impl Rule {
             | Rule::CallLayout
             | Rule::UnknownTemporary
             | Rule::GroundProjection
-            | Rule::UnknownMember => true,
-            Rule::RetypingCopy | Rule::ShortCircuit | Rule::OperandKind | Rule::NullCompare => {
-                false
-            }
+            | Rule::UnknownMember
+            | Rule::UnionOrder
+            | Rule::RetypingCopy => true,
+            Rule::OperandKind | Rule::NullCompare => false,
         }
     }
 
@@ -155,8 +159,8 @@ impl Rule {
             Rule::NeverCall => "never-call",
             Rule::NeverRead => "never-read",
             Rule::RetypingCopy => "retyping-copy",
+            Rule::UnionOrder => "union-order",
             Rule::UnknownTemporary => "unknown-temporary",
-            Rule::ShortCircuit => "short-circuit",
             Rule::OperandKind => "operand-kind",
             Rule::NullCompare => "null-compare",
             Rule::IntrinsicOmitted => "intrinsic-omitted",
@@ -199,11 +203,17 @@ impl Rule {
                  continues to a block that is not `unreachable`"
             }
             Rule::NeverRead => "a read of a local declared `never`",
-            Rule::RetypingCopy => "a copy or move between locals declared different types",
+            Rule::RetypingCopy => {
+                "a copy, move or constant whose type is not its destination's, or a `narrow`, \
+                 `widen` or `narrow_bind` that does not narrow or widen"
+            }
+            Rule::UnionOrder => {
+                "a local declared with a type not in its one spelling: a union nested, \
+                 repeating a member, or with its members out of order"
+            }
             Rule::UnknownTemporary => {
                 "a compiler temporary declared `unknown` that the program does not give that type"
             }
-            Rule::ShortCircuit => "a `short_circuit` terminator",
             Rule::OperandKind => {
                 "an operator whose operands do not share one primitive kind, a `!` on a \
                  non-bool, or a `-` on a non-number"
@@ -449,8 +459,191 @@ pub fn operand_kind(ty: &RuntimeTy) -> Option<OperandKind> {
     }
 }
 
+/// Whether `a` and `b` are one type as MIR compares them: equal in their
+/// one spelling ([`crate::canonical_ty`]), apart from the names of required
+/// parameters in function types (positional, and no part of the type to
+/// the checker).
+pub(crate) fn same_type(db: &dyn crate::Db, a: &RuntimeTy, b: &RuntimeTy) -> bool {
+    a == b
+        || without_parameter_names(&Ty::from(&crate::canonical_ty(db, a.clone())))
+            == without_parameter_names(&Ty::from(&crate::canonical_ty(db, b.clone())))
+}
+
+/// Whether the constant `constant` has the type `ty` as it is, with no
+/// `widen`: a primitive constant in a destination of its own operand kind
+/// (a literal type counts as its primitive), `null` in one declared
+/// `null`, an enum variant in one declared its enum or variants of it, and
+/// a global's value in one of its type.
+/// `None` for a constant whose type MIR does not state.
+pub(crate) fn constant_fits(
+    db: &dyn crate::Db,
+    constant: &Constant<'_>,
+    ty: &RuntimeTy,
+) -> Option<bool> {
+    let kind = match constant {
+        Constant::Int(_) => OperandKind::Int,
+        Constant::Bigint(_) => OperandKind::Bigint,
+        Constant::Float(_) => OperandKind::Float,
+        Constant::String(_) => OperandKind::String,
+        Constant::Bool(_) => OperandKind::Bool,
+        Constant::Null => return Some(matches!(ty, RuntimeTy::Null)),
+        Constant::EnumVariant { enum_ref, .. } => {
+            let head = baml_compiler2_hir_ty::layout::enum_head(db, *enum_ref);
+            return Some(enum_of(ty) == Some(&head));
+        }
+        _ => {
+            let own = crate::dispatch::operand_ty(
+                db,
+                crate::Declared::NONE,
+                &Operand::Constant(constant.clone()),
+            )?;
+            return Some(same_type(db, &own, ty));
+        }
+    };
+    Some(operand_kind(ty) == Some(kind))
+}
+
+/// The type of the value a constant is: the literal type of an int,
+/// string or bool, the variant's type of an enum variant, else the
+/// constant's own type (`float`, `null`, a global's declared type).
+fn constant_ty(db: &dyn crate::Db, constant: &Constant<'_>) -> Option<RuntimeTy> {
+    let literal = match constant {
+        Constant::Int(value) => Literal::Int(*value),
+        Constant::String(value) => Literal::String(value.clone()),
+        Constant::Bool(value) => Literal::Bool(*value),
+        Constant::EnumVariant { enum_ref, index } => {
+            use baml_compiler2_hir_ty::layout;
+            let variant = layout::enum_variants(db, *enum_ref)
+                .into_iter()
+                .nth(usize::try_from(*index).ok()?)?;
+            return Some(RuntimeTy::EnumVariant(
+                layout::enum_head(db, *enum_ref),
+                variant,
+            ));
+        }
+        _ => {
+            return crate::dispatch::operand_ty(
+                db,
+                crate::Declared::NONE,
+                &Operand::Constant(constant.clone()),
+            );
+        }
+    };
+    Some(RuntimeTy::Literal(literal, baml_type::Freshness::Regular))
+}
+
+/// The rvalue that moves `operand`, a value of type `from` (a constant: its
+/// own), into a place declared `to`: a plain use when they are one type
+/// ([`same_type`]; a constant of `to`'s own kind, [`constant_fits`]), a
+/// `widen` when `from` is a subtype of `to` (a constant always is), else a
+/// `narrow` (a test, the checker's flow typing, or `unknown`, which the
+/// checker lets flow into any type, has shown the value is of `to`).
+pub(crate) fn type_change<'db>(
+    db: &dyn crate::Db,
+    facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
+    operand: Operand<'db>,
+    from: &RuntimeTy,
+    to: &RuntimeTy,
+) -> Rvalue<'db> {
+    use baml_type::normalize::TypeContext;
+    if let Operand::Constant(constant) = &operand {
+        return match constant_fits(db, constant, to) {
+            Some(false) => Rvalue::Widen(operand),
+            _ => Rvalue::Use(operand),
+        };
+    }
+    if same_type(db, from, to) {
+        Rvalue::Use(operand)
+    } else if !matches!(from, RuntimeTy::Unknown)
+        && facts.is_subtype(&Ty::from(from), &Ty::from(to))
+    {
+        Rvalue::Widen(operand)
+    } else {
+        Rvalue::Narrow(operand)
+    }
+}
+
+/// The members of the union `from` that are values of `to`, as one type,
+/// when `to` is neither `from`'s subtype nor its supertype and some but not
+/// all members are: what a value of `from` is once a test has shown it is
+/// of `to`. A move from `from` to `to` is then a `narrow` to it, then a
+/// `widen` (`"a" | 1` tested as `string` is `"a"`, then a `string`).
+pub(crate) fn meet(
+    db: &dyn crate::Db,
+    facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
+    from: &RuntimeTy,
+    to: &RuntimeTy,
+) -> Option<RuntimeTy> {
+    use baml_type::normalize::TypeContext;
+    let (from_ty, to_ty) = (Ty::from(from), Ty::from(to));
+    if facts.is_subtype(&from_ty, &to_ty) || facts.is_subtype(&to_ty, &from_ty) {
+        return None;
+    }
+    let RuntimeTy::Union(members) = from else {
+        return None;
+    };
+    let covered: Vec<RuntimeTy> = members
+        .iter()
+        .filter(|member| facts.is_subtype(&Ty::from(*member), &to_ty))
+        .cloned()
+        .collect();
+    (!covered.is_empty() && covered.len() < members.len()).then(|| crate::ir::union_of(db, covered))
+}
+
+/// [`type_change`] of `operand` into `destination`, each at its declared
+/// type in `body`: a plain use where MIR states no type for either.
+pub(crate) fn move_into<'db>(
+    db: &dyn crate::Db,
+    facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
+    body: &MirFunctionBody<'db>,
+    destination: &Place,
+    operand: Operand<'db>,
+) -> Rvalue<'db> {
+    let declared = body.declared();
+    let to = crate::dispatch::place_ty(db, declared, destination);
+    let from = crate::dispatch::operand_ty(db, declared, &operand);
+    match (to, from) {
+        (Some(to), Some(from)) => type_change(db, facts, operand, &from, &to),
+        _ => Rvalue::Use(operand),
+    }
+}
+
+/// The subtype oracle for the body of `identity`: the checker's, with the
+/// bounds of the type parameters of the function it is (or is lowered
+/// inside).
+pub(crate) fn facts_for<'a>(
+    db: &'a dyn crate::Db,
+    identity: &MirFunctionId<'_>,
+) -> baml_compiler2_hir_ty::facts::Facts<'a> {
+    match super::enclosing_function(identity) {
+        Some(function) => baml_compiler2_hir_ty::facts::Facts::with_bounds(
+            db,
+            baml_compiler2_hir_ty::lower::function_generic_bounds(db, function),
+        ),
+        None => baml_compiler2_hir_ty::facts::Facts::new(db),
+    }
+}
+
+/// The enum a value of `ty` is a member of: an enum, a variant of one, or
+/// a union of variants of one. A variant's type counts as its enum, as a
+/// literal's counts as its primitive ([`operand_kind`]).
+pub(crate) fn enum_of(ty: &RuntimeTy) -> Option<&DeclName> {
+    match ty {
+        RuntimeTy::Enum(name) | RuntimeTy::EnumVariant(name, _) => Some(name),
+        RuntimeTy::Union(members) => {
+            let mut enums = members.iter().map(enum_of);
+            let first = enums.next()??;
+            enums.all(|name| name == Some(first)).then_some(first)
+        }
+        _ => None,
+    }
+}
+
 struct Checker<'a> {
     db: &'a dyn crate::Db,
+    /// The subtype oracle, with the bounds of the subject's type
+    /// parameters.
+    facts: baml_compiler2_hir_ty::facts::Facts<'a>,
     viewpoint: Viewpoint<'a>,
     /// The type parameters the subject's frame has a slot for.
     params: Vec<baml_type::ParamTy>,
@@ -465,6 +658,7 @@ impl<'a> Checker<'a> {
     fn new(db: &'a dyn crate::Db, select: &'a dyn Fn(Rule) -> bool) -> Self {
         Self {
             db,
+            facts: baml_compiler2_hir_ty::facts::Facts::new(db),
             viewpoint: Viewpoint::canonical(db),
             params: Vec::new(),
             select,
@@ -500,6 +694,7 @@ impl<'a> Checker<'a> {
         let Subject::Function(function) = subject;
         self.params =
             crate::dispatch::frame_params(self.db, super::enclosing_function(&function.identity));
+        self.facts = facts_for(self.db, &function.identity);
         self.function_declaration(function);
         self.omittable_parameters(function);
         self.in_init = matches!(function.identity, MirFunctionId::PackageInit(_));
@@ -510,6 +705,70 @@ impl<'a> Checker<'a> {
         }
         if let Some((body, arity)) = subject.body() {
             self.body(body, arity);
+            self.closure_captures(body, &function.lambdas);
+        }
+    }
+
+    /// `retyping-copy` at each `make_closure`: the cell each capture hands
+    /// the lambda holds a value of the type the lambda's body declares for
+    /// that capture.
+    fn closure_captures(&mut self, body: &MirFunctionBody<'_>, lambdas: &[MirFunction<'_>]) {
+        if !self.wants(Rule::RetypingCopy) {
+            return;
+        }
+        for (block, index, statement) in body.blocks.iter().flat_map(|block| {
+            block
+                .statements
+                .iter()
+                .enumerate()
+                .map(move |(index, statement)| (block.id, index, statement))
+        }) {
+            let StatementKind::Assign {
+                value:
+                    Rvalue::MakeClosure {
+                        lambda_idx,
+                        captures,
+                        ..
+                    },
+                ..
+            } = &statement.kind
+            else {
+                continue;
+            };
+            let declared = match lambdas.get(*lambda_idx).map(|lambda| &lambda.kind) {
+                Some(MirFunctionKind::Bytecode(lambda)) => lambda.captures.as_slice(),
+                _ => &[],
+            };
+            let site = Site::Statement { block, index };
+            for (capture, operand) in captures.iter().enumerate() {
+                let held = match operand {
+                    Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => {
+                        Some(body.local(*local).ty.clone())
+                    }
+                    Operand::Copy(Place::Capture(outer)) | Operand::Move(Place::Capture(outer)) => {
+                        body.captures.get(*outer).cloned().flatten()
+                    }
+                    _ => None,
+                };
+                match (held, declared.get(capture).cloned().flatten()) {
+                    (Some(held), Some(declared)) if same_type(self.db, &held, &declared) => {}
+                    (Some(held), Some(declared)) => self.report(
+                        Rule::RetypingCopy,
+                        site,
+                        format!(
+                            "capture {capture} hands lambda {lambda_idx} a cell of `{}` where \
+                             its body declares `{}`",
+                            self.render(&held),
+                            self.render(&declared)
+                        ),
+                    ),
+                    _ => self.cannot_judge(
+                        Rule::RetypingCopy,
+                        site,
+                        format!("capture {capture} of lambda {lambda_idx} has no declared type"),
+                    ),
+                }
+            }
         }
     }
 
@@ -581,10 +840,7 @@ impl<'a> Checker<'a> {
         };
         let value_type = crate::global_runtime_type(self.db, binding);
         match value_type {
-            Some(value_type)
-                if without_parameter_names(value_type.as_ty())
-                    != without_parameter_names(returned.as_ty()) =>
-            {
+            Some(value_type) if !same_type(self.db, &value_type, returned) => {
                 self.report(
                     Rule::InitializerType,
                     Site::Local(Local(0)),
@@ -654,6 +910,22 @@ impl<'a> Checker<'a> {
                         Rule::UnknownMember,
                         Site::Local(Local(index)),
                         format!("declared `{}`", self.render(&local.ty)),
+                    );
+                }
+            }
+        }
+        if self.wants(Rule::UnionOrder) {
+            for (index, local) in body.locals.iter().enumerate() {
+                let canonical = crate::canonical_ty(self.db, local.ty.clone());
+                if canonical != local.ty {
+                    self.report(
+                        Rule::UnionOrder,
+                        Site::Local(Local(index)),
+                        format!(
+                            "declared `{}`, spelled `{}`",
+                            self.render(&local.ty),
+                            self.render(&canonical)
+                        ),
                     );
                 }
             }
@@ -790,22 +1062,9 @@ impl<'a> Checker<'a> {
         value: &Rvalue<'_>,
     ) {
         match value {
-            Rvalue::Use(Operand::Copy(Place::Local(from)) | Operand::Move(Place::Local(from))) => {
-                if let Place::Local(to) = destination
-                    && self.wants(Rule::RetypingCopy)
-                {
-                    let (to_ty, from_ty) = (&body.local(*to).ty, &body.local(*from).ty);
-                    if to_ty != from_ty {
-                        self.report(
-                            Rule::RetypingCopy,
-                            site,
-                            format!(
-                                "{to}: `{}` = {from}: `{}`",
-                                self.render(to_ty),
-                                self.render(from_ty)
-                            ),
-                        );
-                    }
+            Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_) => {
+                if self.wants(Rule::RetypingCopy) {
+                    self.type_change(body, site, destination, value);
                 }
             }
             Rvalue::BinaryOp { op, left, right } => {
@@ -826,16 +1085,8 @@ impl<'a> Checker<'a> {
                     }
                 } else if self.wants(Rule::OperandKind) {
                     match (
-                        crate::dispatch::operand_ty(
-                            self.db,
-                            &|local| body.local(local).ty.clone(),
-                            left,
-                        ),
-                        crate::dispatch::operand_ty(
-                            self.db,
-                            &|local| body.local(local).ty.clone(),
-                            right,
-                        ),
+                        crate::dispatch::operand_ty(self.db, body.declared(), left),
+                        crate::dispatch::operand_ty(self.db, body.declared(), right),
                     ) {
                         (Some(left), Some(right)) => {
                             let kind = operand_kind(&left);
@@ -870,11 +1121,7 @@ impl<'a> Checker<'a> {
                 if !self.wants(Rule::OperandKind) {
                     return;
                 }
-                match crate::dispatch::operand_ty(
-                    self.db,
-                    &|local| body.local(local).ty.clone(),
-                    operand,
-                ) {
+                match crate::dispatch::operand_ty(self.db, body.declared(), operand) {
                     Some(ty) => {
                         if !operand_kind(&ty).is_some_and(|kind| allowed.contains(&kind)) {
                             self.report(
@@ -948,6 +1195,111 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn is_subtype(&self, sub: &RuntimeTy, sup: &RuntimeTy) -> bool {
+        use baml_type::normalize::TypeContext;
+        self.facts.is_subtype(&Ty::from(sub), &Ty::from(sup))
+    }
+
+    /// A copy, move or constant keeps its type; `narrow` moves to a
+    /// narrower type and `widen` to a wider one.
+    fn type_change(
+        &mut self,
+        body: &MirFunctionBody<'_>,
+        site: Site,
+        destination: &Place,
+        value: &Rvalue<'_>,
+    ) {
+        let (operand, change) = match value {
+            Rvalue::Use(operand) => (operand, None),
+            Rvalue::Narrow(operand) => (operand, Some("narrow")),
+            Rvalue::Widen(operand) => (operand, Some("widen")),
+            _ => return,
+        };
+        let declared = body.declared();
+        let Some(to) = crate::dispatch::place_ty(self.db, declared, destination) else {
+            self.cannot_judge(
+                Rule::RetypingCopy,
+                site,
+                format!("{destination} has no declared type"),
+            );
+            return;
+        };
+        if let Operand::Constant(constant) = operand {
+            // A constant fits a destination of its own kind as it is, and
+            // is widened into a union with a member of its own kind, or into
+            // a supertype of its own type ([`constant_ty`]).
+            let fits = |ty: &RuntimeTy| constant_fits(self.db, constant, ty);
+            let broken = match (change, fits(&to)) {
+                (_, None) => {
+                    self.cannot_judge(
+                        Rule::RetypingCopy,
+                        site,
+                        format!("{} has no declared type", operand_text(operand)),
+                    );
+                    return;
+                }
+                (None, Some(fits)) => !fits,
+                (Some("widen"), Some(false)) => {
+                    let member_fits = match &to {
+                        RuntimeTy::Union(members) => members.iter().any(|m| fits(m) == Some(true)),
+                        _ => false,
+                    };
+                    !member_fits
+                        && !constant_ty(self.db, constant)
+                            .is_some_and(|own| self.is_subtype(&own, &to))
+                }
+                (Some(_), Some(_)) => true,
+            };
+            if broken {
+                let detail = format!(
+                    "{destination}: `{}` = {}{}",
+                    self.render(&to),
+                    change.map_or(String::new(), |change| format!("{change} ")),
+                    operand_text(operand),
+                );
+                self.report(Rule::RetypingCopy, site, detail);
+            }
+            return;
+        }
+        let (same, from) = match operand {
+            Operand::Constant(_) => unreachable!("judged above"),
+            Operand::Copy(_) | Operand::Move(_) => {
+                let from = crate::dispatch::operand_ty(self.db, declared, operand);
+                (
+                    from.as_ref().map(|from| same_type(self.db, from, &to)),
+                    from,
+                )
+            }
+        };
+        let (Some(same), Some(from)) = (same, from) else {
+            self.cannot_judge(
+                Rule::RetypingCopy,
+                site,
+                format!("{} has no declared type", operand_text(operand)),
+            );
+            return;
+        };
+        let detail = |this: &Self| {
+            format!(
+                "{destination}: `{}` = {}{}: `{}`",
+                this.render(&to),
+                change.map_or(String::new(), |change| format!("{change} ")),
+                operand_text(operand),
+                this.render(&from),
+            )
+        };
+        let broken = match change {
+            None => !same,
+            Some(_) if same => true,
+            Some("narrow") => !self.is_subtype(&to, &from),
+            Some(_) => !self.is_subtype(&from, &to),
+        };
+        if broken {
+            let detail = detail(self);
+            self.report(Rule::RetypingCopy, site, detail);
+        }
+    }
+
     fn terminator(&mut self, body: &MirFunctionBody<'_>, site: Site, terminator: &Terminator<'_>) {
         let call_args = match terminator {
             Terminator::Call { args, .. }
@@ -963,6 +1315,34 @@ impl<'a> Checker<'a> {
         });
         self.call_layout(body, site, terminator);
         match terminator {
+            Terminator::NarrowBind {
+                source,
+                destination,
+                ..
+            } if self.wants(Rule::RetypingCopy) => {
+                let to = body.local(*destination).ty.clone();
+                match crate::dispatch::operand_ty(self.db, body.declared(), source) {
+                    Some(from) => {
+                        if !same_type(self.db, &from, &to) && !self.is_subtype(&to, &from) {
+                            self.report(
+                                Rule::RetypingCopy,
+                                site,
+                                format!(
+                                    "{destination}: `{}` = narrow_bind {}: `{}`",
+                                    self.render(&to),
+                                    operand_text(source),
+                                    self.render(&from)
+                                ),
+                            );
+                        }
+                    }
+                    None => self.cannot_judge(
+                        Rule::RetypingCopy,
+                        site,
+                        format!("{} has no declared type", operand_text(source)),
+                    ),
+                }
+            }
             Terminator::CallValue {
                 callee,
                 destination,
@@ -1033,9 +1413,6 @@ impl<'a> Checker<'a> {
                         format!("{destination} is declared `unknown`"),
                     );
                 }
-            }
-            Terminator::ShortCircuit { kind, .. } if self.wants(Rule::ShortCircuit) => {
-                self.report(Rule::ShortCircuit, site, format!("short_circuit({kind:?})"));
             }
             _ => {}
         }
@@ -1332,11 +1709,7 @@ impl<'a> Checker<'a> {
             if is_omitted(operand) || matches!(param.ty, RuntimeTy::Unknown) {
                 continue;
             }
-            match crate::dispatch::operand_ty(
-                self.db,
-                &|local| body.local(local).ty.clone(),
-                operand,
-            ) {
+            match crate::dispatch::operand_ty(self.db, body.declared(), operand) {
                 Some(ty) if fits(&param.ty, &ty) => {}
                 Some(ty) => self.report(
                     Rule::IntrinsicSignature,
@@ -1424,7 +1797,7 @@ impl<'a> Checker<'a> {
                     .return_type,
             ),
             _ => matches!(
-                crate::dispatch::operand_ty(self.db, &|local| body.local(local).ty.clone(), callee),
+                crate::dispatch::operand_ty(self.db, body.declared(), callee),
                 Some(RuntimeTy::Function { ret, .. }) if matches!(*ret, RuntimeTy::Never)
             ),
         };
@@ -1547,6 +1920,8 @@ fn for_each_statement_operand<'o, 'db>(
     match statement {
         StatementKind::Assign { value, .. } => match value {
             Rvalue::Use(operand)
+            | Rvalue::Narrow(operand)
+            | Rvalue::Widen(operand)
             | Rvalue::UnaryOp { operand, .. }
             | Rvalue::IsType { operand, .. }
             | Rvalue::IsTypeTag { operand, .. }
@@ -1627,8 +2002,7 @@ fn for_each_terminator_operand<'o, 'db>(
         | Terminator::AwaitAny {
             futures: operand, ..
         }
-        | Terminator::Throw { value: operand }
-        | Terminator::ShortCircuit { operand, .. } => f(operand),
+        | Terminator::Throw { value: operand } => f(operand),
         Terminator::Rethrow { value, context } => {
             f(value);
             f(context);
@@ -1790,6 +2164,7 @@ mod tests {
         let wrong = MirFunctionBody {
             blocks: calls_never(0, Terminator::Return),
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![local(RuntimeTy::Int), local(never_function())],
         };
         assert_eq!(judge(&wrong, Rule::NeverCall), (1, true));
@@ -1797,6 +2172,7 @@ mod tests {
         let right = MirFunctionBody {
             blocks: calls_never(2, Terminator::Unreachable),
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 local(RuntimeTy::Int),
                 local(never_function()),
@@ -1831,6 +2207,7 @@ mod tests {
         let body = MirFunctionBody {
             blocks,
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 local(RuntimeTy::Int),
                 local(never_function()),
@@ -1874,6 +2251,7 @@ mod tests {
                 block(1, Vec::new(), Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 local(RuntimeTy::Int),
                 local(RuntimeTy::Function {
@@ -2017,6 +2395,7 @@ mod tests {
             kind: MirFunctionKind::Bytecode(MirFunctionBody {
                 blocks: vec![block],
                 entry: BlockId(0),
+                captures: Vec::new(),
                 locals,
             }),
             lambdas: Vec::new(),
@@ -2172,6 +2551,7 @@ mod tests {
         let body = |checked: bool, reads_error: bool| MirFunctionBody {
             blocks: blocks(reads_error),
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 local(RuntimeTy::Unknown),
                 local(RuntimeTy::Unknown),
@@ -2199,6 +2579,7 @@ mod tests {
         let body = |ty: RuntimeTy| MirFunctionBody {
             blocks: vec![block(0, Vec::new(), Terminator::Unreachable)],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![local(ty)],
         };
         let unknown_or_null = RuntimeTy::Union(Box::new([RuntimeTy::Unknown, RuntimeTy::Null]));
@@ -2218,6 +2599,249 @@ mod tests {
         assert_eq!(judge(&body(int_or_null), Rule::UnknownMember), (0, false));
         assert_eq!(
             judge(&body(RuntimeTy::Unknown), Rule::UnknownMember),
+            (0, false)
+        );
+    }
+
+    /// `_1: from`, `_2: to`, and `_2 = value` where `value` reads `_1`,
+    /// which holds a value of its type first.
+    fn moves(from: RuntimeTy, to: RuntimeTy, value: Rvalue<'static>) -> MirFunctionBody<'static> {
+        let initial = match from {
+            RuntimeTy::Int => Rvalue::Use(Operand::Constant(Constant::Int(1))),
+            RuntimeTy::Null => Rvalue::Use(Operand::Constant(Constant::Null)),
+            _ => Rvalue::Widen(Operand::Constant(Constant::Null)),
+        };
+        MirFunctionBody {
+            blocks: vec![block(
+                0,
+                vec![
+                    Statement {
+                        kind: StatementKind::Assign {
+                            destination: Place::Local(Local(1)),
+                            value: initial,
+                        },
+                        span: None,
+                    },
+                    Statement {
+                        kind: StatementKind::Assign {
+                            destination: Place::Local(Local(2)),
+                            value,
+                        },
+                        span: None,
+                    },
+                ],
+                Terminator::Unreachable,
+            )],
+            entry: BlockId(0),
+            captures: Vec::new(),
+            locals: vec![local(RuntimeTy::Null), local(from), local(to)],
+        }
+    }
+
+    #[test]
+    fn a_closure_capturing_a_cell_of_another_type_is_rejected() {
+        let db = TestDb::default();
+        // `_1 = make_closure lambda[0](copy capture[0])` in a body whose
+        // capture 0 holds an `int`, the lambda's body declaring its capture
+        // `declared`.
+        let judge_capture = |declared: RuntimeTy| {
+            let body = MirFunctionBody {
+                blocks: vec![block(
+                    0,
+                    vec![Statement {
+                        kind: StatementKind::Assign {
+                            destination: Place::Local(Local(1)),
+                            value: Rvalue::MakeClosure {
+                                lambda_idx: 0,
+                                captures: vec![Operand::Copy(Place::Capture(0))],
+                                type_arg_templates: Vec::new(),
+                            },
+                        },
+                        span: None,
+                    }],
+                    Terminator::Unreachable,
+                )],
+                entry: BlockId(0),
+                captures: vec![Some(RuntimeTy::Int)],
+                locals: vec![local(RuntimeTy::Null), local(never_function())],
+            };
+            let mut function = as_init(&db, &body);
+            let mut lambda = as_init(&db, &body);
+            let MirFunctionKind::Bytecode(lambda_body) = &mut lambda.kind else {
+                unreachable!("built with a body")
+            };
+            lambda_body.captures = vec![Some(declared)];
+            function.lambdas = vec![lambda];
+            let subject = Subject::Function(&function);
+            let sites = count_violations(&db, subject)
+                .violations
+                .iter()
+                .filter(|violation| violation.rule == Rule::RetypingCopy)
+                .count();
+            let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::verify(&db, subject);
+            }))
+            .err()
+            .is_some_and(|panic| {
+                let message = panic.downcast_ref::<String>().map_or("", String::as_str);
+                message.starts_with(Rule::RetypingCopy.statement())
+            });
+            (sites, rejected)
+        };
+        assert_eq!(judge_capture(RuntimeTy::Int), (0, false));
+        assert_eq!(judge_capture(RuntimeTy::String), (1, true));
+    }
+
+    #[test]
+    fn a_write_into_a_capture_is_judged_at_the_captured_type() {
+        let int_or_null = RuntimeTy::Union(Box::new([RuntimeTy::Int, RuntimeTy::Null]));
+        // `*capture[0] = <value> _1` with `_1: int` and the captured binding
+        // declared `int | null`.
+        let into_capture = |value: Rvalue<'static>| {
+            let mut body = moves(RuntimeTy::Int, RuntimeTy::Int, value);
+            let StatementKind::Assign { destination, .. } = &mut body.blocks[0].statements[1].kind
+            else {
+                unreachable!("the second statement is the move")
+            };
+            *destination = Place::Deref(crate::CellId::Capture(0));
+            body.captures = vec![Some(int_or_null.clone())];
+            body
+        };
+        let read = || Operand::Copy(Place::Local(Local(1)));
+        assert_eq!(
+            judge(&into_capture(Rvalue::Use(read())), Rule::RetypingCopy),
+            (1, true)
+        );
+        assert_eq!(
+            judge(&into_capture(Rvalue::Widen(read())), Rule::RetypingCopy),
+            (0, false)
+        );
+    }
+
+    #[test]
+    fn a_copy_that_changes_type_is_rejected() {
+        let int_or_null = RuntimeTy::Union(Box::new([RuntimeTy::Int, RuntimeTy::Null]));
+        let read = || Operand::Copy(Place::Local(Local(1)));
+        // A copy keeps its type; a change of type says which way it goes.
+        assert_eq!(
+            judge(
+                &moves(RuntimeTy::Int, int_or_null.clone(), Rvalue::Use(read())),
+                Rule::RetypingCopy
+            ),
+            (1, true)
+        );
+        assert_eq!(
+            judge(
+                &moves(RuntimeTy::Int, int_or_null.clone(), Rvalue::Widen(read())),
+                Rule::RetypingCopy
+            ),
+            (0, false)
+        );
+        assert_eq!(
+            judge(
+                &moves(int_or_null.clone(), RuntimeTy::Int, Rvalue::Narrow(read())),
+                Rule::RetypingCopy
+            ),
+            (0, false)
+        );
+        // The wrong way round, or between one type.
+        assert_eq!(
+            judge(
+                &moves(RuntimeTy::Int, int_or_null.clone(), Rvalue::Narrow(read())),
+                Rule::RetypingCopy
+            ),
+            (1, true)
+        );
+        assert_eq!(
+            judge(
+                &moves(int_or_null, RuntimeTy::Int, Rvalue::Widen(read())),
+                Rule::RetypingCopy
+            ),
+            (1, true)
+        );
+        assert_eq!(
+            judge(
+                &moves(RuntimeTy::Int, RuntimeTy::Int, Rvalue::Widen(read())),
+                Rule::RetypingCopy
+            ),
+            (1, true)
+        );
+        // Neither type the other's subtype: no single change states it.
+        assert_eq!(
+            judge(
+                &moves(RuntimeTy::Int, RuntimeTy::String, Rvalue::Narrow(read())),
+                Rule::RetypingCopy
+            ),
+            (1, true)
+        );
+    }
+
+    #[test]
+    fn a_constant_of_another_kind_is_widened() {
+        let int_or_null = RuntimeTy::Union(Box::new([RuntimeTy::Int, RuntimeTy::Null]));
+        let constant = || Operand::Constant(Constant::Int(3));
+        // `null` is in `_1` first; `_2` gets the constant.
+        let literal = RuntimeTy::Literal(Literal::Int(3), baml_type::Freshness::Regular);
+        assert_eq!(
+            judge(
+                &moves(RuntimeTy::Null, literal, Rvalue::Use(constant())),
+                Rule::RetypingCopy
+            ),
+            (0, false)
+        );
+        assert_eq!(
+            judge(
+                &moves(
+                    RuntimeTy::Null,
+                    int_or_null.clone(),
+                    Rvalue::Use(constant())
+                ),
+                Rule::RetypingCopy
+            ),
+            (1, true)
+        );
+        assert_eq!(
+            judge(
+                &moves(RuntimeTy::Null, int_or_null, Rvalue::Widen(constant())),
+                Rule::RetypingCopy
+            ),
+            (0, false)
+        );
+        assert_eq!(
+            judge(
+                &moves(RuntimeTy::Null, RuntimeTy::Int, Rvalue::Widen(constant())),
+                Rule::RetypingCopy
+            ),
+            (1, true)
+        );
+    }
+
+    #[test]
+    fn a_union_out_of_order_is_rejected() {
+        let body = |ty: RuntimeTy| MirFunctionBody {
+            blocks: vec![block(0, Vec::new(), Terminator::Unreachable)],
+            entry: BlockId(0),
+            captures: Vec::new(),
+            locals: vec![local(ty)],
+        };
+        assert_eq!(
+            judge(
+                &body(RuntimeTy::Union(Box::new([
+                    RuntimeTy::Null,
+                    RuntimeTy::Int
+                ]))),
+                Rule::UnionOrder
+            ),
+            (1, true)
+        );
+        assert_eq!(
+            judge(
+                &body(RuntimeTy::Union(Box::new([
+                    RuntimeTy::Int,
+                    RuntimeTy::Null
+                ]))),
+                Rule::UnionOrder
+            ),
             (0, false)
         );
     }
@@ -2243,6 +2867,7 @@ mod intrinsic_tests {
         MirFunctionBody {
             blocks: vec![block],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![LocalDecl {
                 name: None,
                 ty: RuntimeTy::Null,
@@ -2369,7 +2994,7 @@ mod intrinsic_tests {
             ..body.locals[0].clone()
         });
         // `(string as Iterable).Item | null` names `string | null`.
-        body.locals[1].ty = crate::ir::union_of([item_of(RuntimeTy::String), RuntimeTy::Null]);
+        body.locals[1].ty = crate::ir::union_of(&db, [item_of(RuntimeTy::String), RuntimeTy::Null]);
         assert_eq!(judge(&db, &body, Rule::GroundProjection), (1, true));
         // `(T as Iterable).Item` names no one type.
         body.locals[1].ty = item_of(RuntimeTy::TypeVar(baml_type::ParamTy::new(

@@ -1,8 +1,8 @@
 //! Emit structured control flow, block statements, and error handling.
 
 use baml_compiler2_mir::{
-    BlockId, IntrinsicOp, Local, Place, Rvalue, ShortCircuitKind, StatementKind, SwitchKey,
-    Terminator, class_display_name,
+    BlockId, IntrinsicOp, Local, Place, Rvalue, StatementKind, SwitchKey, Terminator,
+    class_display_name,
 };
 
 use super::{Expr, Gen, Generator, YIELD_EVERY, pc_arg, unsupported};
@@ -325,24 +325,6 @@ impl<'db> Generator<'_, 'db> {
                 let call = self.call(id, callee, args, *ntypeargs)?;
                 let code = self.store(id, destination, &call)?;
                 self.emit_statement(&code);
-            }
-            Terminator::ShortCircuit {
-                operand,
-                kind,
-                destination,
-                ..
-            } => {
-                let operand = self.operand(id, operand)?;
-                let value = self.value_arg(&operand);
-                self.emit_statement(&format!("let lhs = {value};"));
-                let short = match kind {
-                    ShortCircuitKind::And => "!vm.is_truthy(lhs)",
-                    ShortCircuitKind::Or => "vm.is_truthy(lhs)",
-                    ShortCircuitKind::Coalesce => "!lhs.is_null()",
-                };
-                self.emit_statement(&format!("c{} = {short};", id.0));
-                let store = self.store(id, destination, &Expr::atom("lhs", Repr::Value))?;
-                self.emit_statement(&format!("if c{} {{ {store} }}", id.0));
             }
             Terminator::Goto { .. }
             | Terminator::Return

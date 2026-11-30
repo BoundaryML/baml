@@ -7,7 +7,7 @@ use baml_compiler2_hir_ty::extern_loc::FunctionRef;
 use baml_type::{DeclName, ParamTy, Ty};
 
 use crate::{
-    CellId, Constant, Local, MirFunctionBody, Operand, Place, RuntimeLowering, RuntimeTy,
+    CellId, Constant, Declared, MirFunctionBody, Operand, Place, RuntimeLowering, RuntimeTy,
     TyTemplate, TyTemplateInterface,
 };
 
@@ -348,7 +348,7 @@ pub(crate) fn decide_dispatch<'db>(
     iface: &TyTemplateInterface,
     method: &str,
 ) -> Option<(RuntimeTy, Decision<'db>)> {
-    let ty = operand_ty(db, &|local| body.local(local).ty.clone(), receiver)?;
+    let ty = operand_ty(db, body.declared(), receiver)?;
     let decision = decide_through(db, params, &Ty::from(ty.clone()), iface, method);
     Some((ty, decision))
 }
@@ -409,15 +409,14 @@ fn frame_ty(template: &TyTemplate, params: &[ParamTy]) -> Option<Ty<DeclName>> {
 /// local's, the value in a local's cell, a tuple element, an array element
 /// or map value, a class field declared without the class's type
 /// parameters, or a constant's (a global's is its declared type). `None`
-/// for a capture and anything reached through one, and for a function
-/// constant.
+/// where no declaration says ([`place_ty`]) and for a function constant.
 pub(crate) fn operand_ty(
     db: &dyn crate::Db,
-    local_ty: &dyn Fn(Local) -> RuntimeTy,
+    declared: Declared<'_>,
     operand: &Operand<'_>,
 ) -> Option<RuntimeTy> {
     match operand {
-        Operand::Copy(place) | Operand::Move(place) => place_ty(db, local_ty, place),
+        Operand::Copy(place) | Operand::Move(place) => place_ty(db, declared, place),
         Operand::Constant(constant) => match constant {
             Constant::Int(_) => Some(RuntimeTy::Int),
             Constant::Bigint(_) => Some(RuntimeTy::Bigint),
@@ -453,29 +452,34 @@ pub(crate) fn operand_ty(
     }
 }
 
-/// The declared type of `place`, each local declared `local_ty`: a local's,
-/// the value in a local's cell, an array element or map value, a tuple
-/// element or a class field declared without the class's type parameters
+/// The declared type of `place` in a body with the declarations
+/// `declared`: a local's, the value in a local's cell or behind a capture,
+/// an array element or map value, a tuple element or a class field, with
+/// the base's class arguments in place of the class's type parameters
 /// (read through a base whose `null` was excluded before it). `None` for a
-/// capture and anything reached through one.
+/// capture's cell itself, a capture whose type lowering did not know, and
+/// anything reached through either.
 pub(crate) fn place_ty(
     db: &dyn crate::Db,
-    local_ty: &dyn Fn(Local) -> RuntimeTy,
+    declared: Declared<'_>,
     place: &Place,
 ) -> Option<RuntimeTy> {
     use baml_compiler2_hir_ty::layout;
     match place {
-        Place::Local(local) | Place::Deref(CellId::Local(local)) => Some(local_ty(*local)),
-        Place::Capture(_) | Place::Deref(CellId::Capture(_)) => None,
-        Place::Index { base, .. } => match place_ty(db, local_ty, base)? {
+        Place::Local(local) | Place::Deref(CellId::Local(local)) => {
+            Some(declared.locals[local.0].ty.clone())
+        }
+        Place::Deref(CellId::Capture(capture)) => declared.captures.get(*capture)?.clone(),
+        Place::Capture(_) => None,
+        Place::Index { base, .. } => match place_ty(db, declared, base)? {
             RuntimeTy::List(element) => Some(*element),
             RuntimeTy::Map { value, .. } => Some(*value),
             RuntimeTy::Uint8Array => Some(RuntimeTy::Int),
             _ => None,
         },
-        Place::Field { base, field } => match place_ty(db, local_ty, base)?.strip_null() {
+        Place::Field { base, field } => match place_ty(db, declared, base)?.strip_null() {
             RuntimeTy::Tuple(elements) => elements.get(*field).cloned(),
-            RuntimeTy::Class(head, _) => {
+            RuntimeTy::Class(head, args) => {
                 let class = layout::class_ref_of(db, &head)?;
                 let (_, declared) = layout::class_fields(db, class).into_iter().nth(*field)?;
                 let generics = layout::class_generic_params(db, class);
@@ -483,10 +487,17 @@ pub(crate) fn place_ty(
                     &declared,
                     &|ty| matches!(ty, Ty::TypeVar(param) if generics.contains(param)),
                 );
-                if through_parameter {
+                if !through_parameter {
+                    return RuntimeTy::try_from(&declared).ok();
+                }
+                if args.len() != generics.len() {
                     return None;
                 }
-                RuntimeTy::try_from(&declared).ok()
+                let bindings = baml_type::unify::bind_type_vars(
+                    &generics,
+                    &args.iter().map(Ty::from).collect::<Vec<_>>(),
+                );
+                RuntimeTy::try_from(&baml_type::unify::substitute_ty(&declared, &bindings)).ok()
             }
             _ => None,
         },

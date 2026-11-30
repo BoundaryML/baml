@@ -29,7 +29,7 @@ use baml_compiler2_hir::{
     loc::{DeclRef, FunctionLoc},
 };
 
-use super::devirtualize;
+use super::{contract, devirtualize};
 use crate::{
     BasicBlock, BlockId, CellId, Constant, InlineScope, Local, LocalDecl, MirFunction,
     MirFunctionBody, MirFunctionId, MirFunctionKind, Operand, OptLevel, Place, RuntimeTy, Rvalue,
@@ -97,11 +97,15 @@ fn inline_body<'db>(
     opt: OptLevel,
 ) -> bool {
     let frame = crate::dispatch::Frame::of(db, Some(root), root.file(db));
+    let facts = baml_compiler2_hir_ty::facts::Facts::with_bounds(
+        db,
+        baml_compiler2_hir_ty::lower::function_generic_bounds(db, root),
+    );
     let mut growth = 0;
     let mut index = 0;
     while index < body.blocks.len() {
         let site = BlockId(index);
-        read_known_fields(db, body, arity, site, &mut growth);
+        read_known_fields(db, &facts, body, arity, site, &mut growth);
         // Copied code dispatches on the types the call site instantiated
         // its callee's type parameters at, which may decide the function;
         // naming it here, not only in the final rewrite, lets this pass
@@ -115,7 +119,7 @@ fn inline_body<'db>(
             callee_of(db, root, body, arity, site, generics, lambdas, opt)
             && growth + callee.cost <= MAX_GROWTH
             && let Some(binding) = bind_arguments(&callee, &body.blocks[index])
-            && splice(db, body, site, &callee, &binding)
+            && splice(db, &facts, body, site, &callee, &binding)
         {
             growth += callee.cost;
             true
@@ -182,6 +186,7 @@ fn resolve_dispatch<'db>(
 /// there into a read of the class field the interface field is linked to.
 fn read_known_fields<'db>(
     db: &'db dyn crate::Db,
+    facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
     body: &mut MirFunctionBody<'db>,
     arity: usize,
     site: BlockId,
@@ -239,12 +244,15 @@ fn read_known_fields<'db>(
                     base: Box::new(Place::Local(instance)),
                     field: slot,
                 }));
-                statements.insert(
+                // The receiver is known to be of the class here.
+                let receiver =
+                    contract::move_into(db, facts, body, &Place::Local(instance), receiver);
+                body.blocks[site.0].statements.insert(
                     index,
                     Statement {
                         kind: StatementKind::Assign {
                             destination: Place::Local(instance),
-                            value: Rvalue::Use(receiver),
+                            value: receiver,
                         },
                         span,
                     },
@@ -691,12 +699,12 @@ fn callable_of<'db>(
                 })
         })?;
         steps.push(at);
+        // A change of type moves the same closure.
+        if let Some(source) = definition.moved_local() {
+            value = source;
+            continue;
+        }
         match definition {
-            Rvalue::Use(
-                Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
-            ) => {
-                value = *source;
-            }
             Rvalue::MakeClosure {
                 lambda_idx,
                 captures,
@@ -1073,7 +1081,21 @@ fn body_cost<'db>(
                 )
             });
         if !takes_only {
-            cost += block.statements.len() + 1;
+            // A `narrow` or `widen` moves a value: it costs nothing.
+            let moves = block
+                .statements
+                .iter()
+                .filter(|statement| {
+                    matches!(
+                        statement.kind,
+                        StatementKind::Assign {
+                            value: Rvalue::Narrow(_) | Rvalue::Widen(_),
+                            ..
+                        }
+                    )
+                })
+                .count();
+            cost += block.statements.len() - moves + 1;
         }
     }
     Some((cost, reads_frame_types))
@@ -1148,6 +1170,7 @@ fn bind_arguments<'db>(callee: &Callee<'_, 'db>, block: &BasicBlock<'db>) -> Opt
 /// returns whether it did.
 fn splice<'db>(
     db: &'db dyn crate::Db,
+    facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
     body: &mut MirFunctionBody<'db>,
     site: BlockId,
     callee: &Callee<'_, 'db>,
@@ -1197,6 +1220,47 @@ fn splice<'db>(
     ) else {
         return false;
     };
+    // An argument goes into its parameter, and the result into the call's
+    // destination, by a copy, a `widen` or a `narrow`. Types neither of which
+    // contains the other (a parameter instantiated at a type the argument is
+    // not of, such as a type argument the caller can only spell `unknown`)
+    // keep the call.
+    let declared = body.declared();
+    let widens_or_keeps = |from: Option<RuntimeTy>, to: &RuntimeTy| {
+        use baml_type::normalize::TypeContext;
+        match from {
+            Some(from) if !matches!(from, RuntimeTy::Unknown) => {
+                !matches!(
+                    contract::type_change(db, facts, Operand::copy_local(Local(0)), &from, to),
+                    Rvalue::Narrow(_)
+                ) || facts.is_subtype(&baml_type::Ty::from(to), &baml_type::Ty::from(&from))
+            }
+            _ => true,
+        }
+    };
+    let arguments_fit = binding
+        .parameters
+        .iter()
+        .enumerate()
+        .all(|(index, argument)| {
+            // A constant goes into any parameter the checker let it reach,
+            // as it is or by a `widen`.
+            argument.operand.as_ref().is_none_or(|operand| {
+                matches!(operand, Operand::Constant(_))
+                    || widens_or_keeps(
+                        crate::dispatch::operand_ty(db, declared, operand),
+                        &local_types[index + 1],
+                    )
+            })
+        });
+    let result_fits = widens_or_keeps(
+        Some(local_types[0].clone()),
+        &crate::dispatch::place_ty(db, declared, &destination)
+            .unwrap_or_else(|| local_types[0].clone()),
+    );
+    if !arguments_fit || !result_fits {
+        return false;
+    }
     let mut local_map: Vec<Option<Local>> = Vec::with_capacity(callee_body.locals.len());
     let mut binds: Vec<Statement<'db>> = Vec::new();
     for (index, decl) in callee_body.locals.iter().enumerate() {
@@ -1238,10 +1302,17 @@ fn splice<'db>(
             ..
         }) = parameter
         {
+            // An argument goes into its parameter's type, which may be wider.
             binds.push(Statement {
                 kind: StatementKind::Assign {
                     destination: Place::Local(local),
-                    value: Rvalue::Use(operand.clone()),
+                    value: contract::move_into(
+                        db,
+                        facts,
+                        body,
+                        &Place::Local(local),
+                        operand.clone(),
+                    ),
                 },
                 span: call_span,
             });
@@ -1264,6 +1335,10 @@ fn splice<'db>(
     }
     let return_local = local_map[0].unwrap_or_else(|| unreachable!("the return place is mapped"));
     let returns_in_place = destination == Place::Local(return_local);
+    // A value computed into the return place may be computed into the
+    // destination instead only when the destination is declared its type.
+    let returns_at_its_type = crate::dispatch::place_ty(db, body.declared(), &destination)
+        .is_some_and(|ty| contract::same_type(db, &ty, &body.locals[return_local.0].ty));
 
     let base = body.blocks.len();
     let block_map: Vec<Option<BlockId>> = (0..callee_body.blocks.len())
@@ -1298,6 +1373,8 @@ fn splice<'db>(
             }
             super::rewrite_locals_in_statement(statement, &local_map);
             if !callee.cells.is_empty() {
+                // A capture is declared the type of the caller's cell it
+                // reads through to, so the statement keeps its meaning.
                 super::for_each_place_in_statement(statement, &mut |place| {
                     read_through_captured_cell(place, &callee.cells);
                 });
@@ -1317,6 +1394,7 @@ fn splice<'db>(
                 if returns_in_place {
                     // Already written where the call's result goes.
                 } else if !return_is_read
+                    && returns_at_its_type
                     && let Some(Statement {
                         kind:
                             StatementKind::Assign {
@@ -1329,10 +1407,18 @@ fn splice<'db>(
                 {
                     *computed = destination.clone();
                 } else {
+                    // The result goes into the destination's type, which may
+                    // be wider than the callee's return type.
                     block.statements.push(Statement {
                         kind: StatementKind::Assign {
                             destination: destination.clone(),
-                            value: Rvalue::Use(Operand::Copy(Place::Local(return_local))),
+                            value: contract::move_into(
+                                db,
+                                facts,
+                                body,
+                                &destination,
+                                Operand::Copy(Place::Local(return_local)),
+                            ),
                         },
                         span: source.terminator_span,
                     });
@@ -1380,7 +1466,9 @@ fn splice<'db>(
 /// parameter the call says nothing about: its own name means nothing in the
 /// caller, and the call stays a call. With no `type_params` the callee is a
 /// closure, whose types already read as its caller's do. `first_argument`
-/// is what the call passes for the callee's first parameter.
+/// is what the call passes for the callee's first parameter. Each type is
+/// in its one spelling ([`crate::canonical_ty`]): a substitution can nest a
+/// union or repeat a member.
 fn local_types_in_caller(
     db: &dyn crate::Db,
     body: &MirFunctionBody<'_>,
@@ -1411,7 +1499,7 @@ fn local_types_in_caller(
     }
     let mut unbound = false;
     let types = declared
-        .map(|ty| type_in_caller(db, ty, params, &args, &mut unbound))
+        .map(|ty| crate::canonical_ty(db, type_in_caller(db, ty, params, &args, &mut unbound)))
         .collect();
     (!unbound).then_some(types)
 }
@@ -1490,6 +1578,7 @@ fn type_in_caller(
                 ty.clone()
             }),
         RuntimeTy::Union(members) => crate::ir::union_of(
+            db,
             members
                 .iter()
                 .map(|member| type_in_caller(db, member, params, args, unbound)),
@@ -1582,7 +1671,6 @@ pub(super) fn terminator_defines(terminator: &Terminator<'_>, local: Local) -> b
         | Terminator::VirtualCall { destination, .. }
         | Terminator::Await { destination, .. }
         | Terminator::AwaitAny { destination, .. }
-        | Terminator::ShortCircuit { destination, .. }
         | Terminator::Spawn {
             future: destination,
             ..
@@ -1658,6 +1746,7 @@ mod tests {
         MirFunctionBody {
             blocks,
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: (0..3)
                 .map(|index| LocalDecl {
                     name: None,

@@ -700,11 +700,6 @@ fn terminator_places<'a, 'db>(
         Terminator::Branch { condition, .. } => (vec![condition], Vec::new()),
         Terminator::Switch { discriminant, .. } => (vec![discriminant], Vec::new()),
         Terminator::NarrowBind { source, .. } => (vec![source], Vec::new()),
-        Terminator::ShortCircuit {
-            operand,
-            destination,
-            ..
-        } => (vec![operand], vec![destination]),
         Terminator::Call {
             callee,
             args,
@@ -994,14 +989,6 @@ impl<'a, 'db> Walker<'a, 'db> {
                 let value = graph.operand(source);
                 let destination = graph.local(destination.0);
                 graph.flow(Some(destination), value);
-            }
-            Terminator::ShortCircuit {
-                operand,
-                destination,
-                ..
-            } => {
-                let value = graph.operand(operand);
-                graph.write(destination, value);
             }
             Terminator::Call {
                 has_trace,
@@ -1774,7 +1761,9 @@ impl<'a, 'db> Graph<'a, 'db> {
     /// The node an rvalue's result belongs to; `None` when it is no object.
     fn rvalue(&mut self, rvalue: &Rvalue<'_>) -> Option<usize> {
         match rvalue {
-            Rvalue::Use(operand) => self.operand(operand),
+            Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
+                self.operand(operand)
+            }
             // The value the caller passed, when it passed one.
             Rvalue::Take(place) => self.operand(&Operand::Copy(place.clone())),
             Rvalue::Array(_, elements) => {

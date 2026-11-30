@@ -293,11 +293,7 @@ fn type_locals(
 }
 
 fn destination<'a>(terminator: &'a Terminator<'_>) -> Option<&'a Place> {
-    if let Terminator::ShortCircuit { destination, .. } = terminator {
-        Some(destination)
-    } else {
-        continuation(terminator).map(|(place, _)| place)
-    }
+    continuation(terminator).map(|(place, _)| place)
 }
 
 pub(crate) fn continuation<'a>(
@@ -499,10 +495,6 @@ fn flow_of(terminator: &Terminator<'_>) -> Flow {
         | Terminator::Unreachable
         | Terminator::Throw { .. }
         | Terminator::Rethrow { .. } => Flow::Exit,
-        Terminator::ShortCircuit { eval_rhs, join, .. } => Flow::Branch {
-            then_block: join.0,
-            else_block: eval_rhs.0,
-        },
         Terminator::Call { target, .. }
         | Terminator::CallValue { target, .. }
         | Terminator::VirtualCall { target, .. }

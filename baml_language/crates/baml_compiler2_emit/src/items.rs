@@ -623,13 +623,11 @@ pub(crate) fn compile_let_helper<'db>(
     let identity = crate::refs::function_identity(db, &mir.identity);
     let line_starts = crate::build_line_starts(file.text(db));
     let source_file = crate::relative_source_path(db, file);
-    let empty_capture_types = Vec::new();
     let empty_spawn_capture_indices = HashSet::new();
     let lambda_info = crate::compile_lambdas(
         db,
         &mir.lambdas,
         Some(mir_body),
-        &empty_capture_types,
         &empty_spawn_capture_indices,
         &line_starts,
         &source_file,
@@ -649,7 +647,6 @@ pub(crate) fn compile_let_helper<'db>(
         objects_base,
         lambda_object_indices: &lambda_object_indices,
         lambda_names: &lambda_names,
-        capture_types: &empty_capture_types,
         spawn_capture_indices: &empty_spawn_capture_indices,
     };
     let mut helper = compile_mir_function(mir_body, 0, identity, None, &line_starts, ctx, opt);
@@ -686,7 +683,6 @@ pub(crate) fn compile_package_init<'db>(
     let MirFunctionKind::Bytecode(body) = &mir.kind else {
         unreachable!("a package's `$init` has a body")
     };
-    let empty_capture_types = Vec::new();
     let empty_spawn_capture_indices = HashSet::new();
     let ctx = MirCodegenContext {
         db,
@@ -696,7 +692,6 @@ pub(crate) fn compile_package_init<'db>(
         objects_base: 0,
         lambda_object_indices: &[],
         lambda_names: &[],
-        capture_types: &empty_capture_types,
         spawn_capture_indices: &empty_spawn_capture_indices,
     };
     let identity = crate::refs::function_identity(db, &mir.identity);

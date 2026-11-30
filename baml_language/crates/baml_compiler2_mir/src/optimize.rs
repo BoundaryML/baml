@@ -54,6 +54,9 @@ pub(crate) fn optimize_function<'db>(
             optimize_body(body, arity, opt, scope.as_ref());
         }
     }
+    if let MirFunctionKind::Bytecode(body) = &mut func.kind {
+        settle_type_changes(db, body);
+    }
 
     // `cfg!`, not `#[cfg]`: the verifier stays type-checked in every
     // profile and the call folds away in release.
@@ -159,6 +162,51 @@ pub(crate) fn optimize_function_body<'db>(
     {
         optimize_body(body, 0, opt, None);
     }
+    settle_type_changes(db, body);
+}
+
+/// Make each `narrow` or `widen` that no longer changes a type a plain
+/// use, and each `narrow` of a constant a `widen`: constant propagation can
+/// put a constant where a value of a wider type was narrowed or widened,
+/// and inlining can instantiate both sides of one at the same type. A copy
+/// is never made a `narrow` or `widen` here: every pass that moves a value
+/// into a local of another type says which it is.
+fn settle_type_changes(db: &dyn crate::Db, body: &mut MirFunctionBody<'_>) {
+    for block in 0..body.blocks.len() {
+        for index in 0..body.blocks[block].statements.len() {
+            let crate::StatementKind::Assign {
+                destination,
+                value: crate::Rvalue::Narrow(operand) | crate::Rvalue::Widen(operand),
+            } = &body.blocks[block].statements[index].kind
+            else {
+                continue;
+            };
+            let declared = body.declared();
+            let Some(to) = crate::dispatch::place_ty(db, declared, destination) else {
+                continue;
+            };
+            let settled = match operand {
+                Operand::Constant(constant) => match contract::constant_fits(db, constant, &to) {
+                    Some(true) => crate::Rvalue::Use(operand.clone()),
+                    Some(false) => crate::Rvalue::Widen(operand.clone()),
+                    None => continue,
+                },
+                Operand::Copy(_) | Operand::Move(_) => {
+                    match crate::dispatch::operand_ty(db, declared, operand) {
+                        Some(from) if contract::same_type(db, &from, &to) => {
+                            crate::Rvalue::Use(operand.clone())
+                        }
+                        _ => continue,
+                    }
+                }
+            };
+            if let crate::StatementKind::Assign { value, .. } =
+                &mut body.blocks[block].statements[index].kind
+            {
+                *value = settled;
+            }
+        }
+    }
 }
 
 /// Turn each call through a value that can only be one function constant
@@ -179,9 +227,13 @@ pub(crate) fn call_known_functions<'db>(
     let defs = count_local_defs(body);
     let mut definitions: HashMap<Local, Operand<'db>> = HashMap::new();
     for statement in body.blocks.iter().flat_map(|block| &block.statements) {
+        // A change of type moves the same function value.
         if let crate::StatementKind::Assign {
             destination: Place::Local(local),
-            value: crate::Rvalue::Use(operand),
+            value:
+                crate::Rvalue::Use(operand)
+                | crate::Rvalue::Narrow(operand)
+                | crate::Rvalue::Widen(operand),
         } = &statement.kind
             && local.0 > arity
             && defs[local.0] == 1
@@ -450,10 +502,6 @@ fn rewrite_block_ids_in_terminator(term: &mut Terminator, map: &[Option<BlockId>
             }
         }
         Terminator::Throw { .. } | Terminator::Rethrow { .. } => {}
-        Terminator::ShortCircuit { eval_rhs, join, .. } => {
-            remap(eval_rhs);
-            remap(join);
-        }
     }
 }
 
@@ -522,10 +570,6 @@ fn rewrite_block_ids_in_terminator_with_map(
             }
         }
         Terminator::Throw { .. } | Terminator::Rethrow { .. } => {}
-        Terminator::ShortCircuit { eval_rhs, join, .. } => {
-            remap(eval_rhs);
-            remap(join);
-        }
     }
 }
 
@@ -636,7 +680,9 @@ fn collect_place_bound_locals(body: &MirFunctionBody<'_>) -> HashSet<Local> {
 
     fn scan_rvalue(rv: &crate::Rvalue, set: &mut HashSet<Local>) {
         match rv {
-            crate::Rvalue::Use(op) => scan_operand(op, set),
+            crate::Rvalue::Use(op) | crate::Rvalue::Narrow(op) | crate::Rvalue::Widen(op) => {
+                scan_operand(op, set);
+            }
             crate::Rvalue::BinaryOp { left, right, .. } => {
                 scan_operand(left, set);
                 scan_operand(right, set);
@@ -803,14 +849,6 @@ fn collect_place_bound_locals(body: &MirFunctionBody<'_>) -> HashSet<Local> {
                     scan_operand(futures, &mut set);
                     scan_place(destination, &mut set);
                 }
-                Terminator::ShortCircuit {
-                    operand,
-                    destination,
-                    ..
-                } => {
-                    scan_operand(operand, &mut set);
-                    scan_place(destination, &mut set);
-                }
                 Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
             }
         }
@@ -851,8 +889,7 @@ fn count_local_defs(body: &MirFunctionBody<'_>) -> Vec<usize> {
                 | Terminator::CallValue { destination, .. }
                 | Terminator::VirtualCall { destination, .. }
                 | Terminator::Await { destination, .. }
-                | Terminator::AwaitAny { destination, .. }
-                | Terminator::ShortCircuit { destination, .. },
+                | Terminator::AwaitAny { destination, .. },
             ) => destination.base_local(),
             Some(Terminator::Spawn { future, .. }) => future.base_local(),
             _ => None,
@@ -928,7 +965,9 @@ fn count_in_operand(op: &Operand<'_>, uses: &mut [usize]) {
 
 fn count_in_rvalue(rv: &crate::Rvalue, uses: &mut [usize]) {
     match rv {
-        crate::Rvalue::Use(op) => count_in_operand(op, uses),
+        crate::Rvalue::Use(op) | crate::Rvalue::Narrow(op) | crate::Rvalue::Widen(op) => {
+            count_in_operand(op, uses);
+        }
         crate::Rvalue::BinaryOp { left, right, .. } => {
             count_in_operand(left, uses);
             count_in_operand(right, uses);
@@ -1094,14 +1133,6 @@ fn count_in_terminator(term: &Terminator<'_>, uses: &mut [usize]) {
             count_in_operand(value, uses);
             count_in_operand(context, uses);
         }
-        Terminator::ShortCircuit {
-            operand,
-            destination,
-            ..
-        } => {
-            count_in_operand(operand, uses);
-            count_dest_place(destination, uses);
-        }
         Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
     }
 }
@@ -1157,8 +1188,7 @@ fn propagate_copies(body: &mut MirFunctionBody, arity: usize) {
                         if src.0 >= 1
                             && src.0 <= arity
                             && defs[src.0] == 0
-                            && !place_bound.contains(dest)
-                            && same_declared_type(&body.locals, *dest, *src) =>
+                            && !place_bound.contains(dest) =>
                     {
                         // A bare captured parameter would be its cell pointer,
                         // which no `Use` reads.
@@ -1275,7 +1305,6 @@ fn propagate_block_param_copies(body: &mut MirFunctionBody<'_>, arity: usize) {
                 && ((1..=arity).contains(&source.0) || taken.contains(source))
                 && defs[source.0] > 0
                 && body.locals[destination.0].name.is_none()
-                && same_declared_type(&body.locals, destination, *source)
             {
                 debug_assert!(
                     !body.locals[destination.0].is_captured && !body.locals[source.0].is_captured,
@@ -1288,15 +1317,6 @@ fn propagate_block_param_copies(body: &mut MirFunctionBody<'_>, arity: usize) {
             apply_subst_to_terminator(terminator, &copies);
         }
     }
-}
-
-/// Whether `a` and `b` are declared the same type, so a read of one can
-/// stand for a read of the other. A copy into a local of another type is a
-/// narrowing (a read of a variable at the type a test proved, a parameter
-/// copied into the array local iteration is recognised by): the copy is
-/// where the value takes the narrower type, so it stays.
-fn same_declared_type(locals: &[crate::LocalDecl], a: Local, b: Local) -> bool {
-    locals[a.0].ty == locals[b.0].ty
 }
 
 fn apply_subst_to_operand<'db>(op: &mut Operand<'db>, subst: &HashMap<Local, Operand<'db>>) {
@@ -1356,7 +1376,9 @@ fn apply_subst_to_place_locals(p: &mut Place, subst: &HashMap<Local, Operand<'_>
 
 fn apply_subst_to_rvalue<'db>(rv: &mut crate::Rvalue<'db>, subst: &HashMap<Local, Operand<'db>>) {
     match rv {
-        crate::Rvalue::Use(op) => apply_subst_to_operand(op, subst),
+        crate::Rvalue::Use(op) | crate::Rvalue::Narrow(op) | crate::Rvalue::Widen(op) => {
+            apply_subst_to_operand(op, subst);
+        }
         crate::Rvalue::BinaryOp { left, right, .. } => {
             apply_subst_to_operand(left, subst);
             apply_subst_to_operand(right, subst);
@@ -1476,9 +1498,6 @@ fn apply_subst_to_terminator<'db>(
             apply_subst_to_operand(value, subst);
             apply_subst_to_operand(context, subst);
         }
-        Terminator::ShortCircuit { operand, .. } => {
-            apply_subst_to_operand(operand, subst);
-        }
         // `future` is the awaited operand (a `Place::Local`); it must be
         // substituted like any other read so a propagated copy-of-param
         // (`_tmp = copy param; await _tmp`) doesn't leave the await pointing at
@@ -1507,33 +1526,6 @@ fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
     let mut uses = count_local_uses(body);
 
     for block in &mut body.blocks {
-        if let Some(Terminator::ShortCircuit {
-            operand,
-            kind,
-            destination: Place::Local(local),
-            eval_rhs,
-            join,
-        }) = &block.terminator
-            && local.0 > arity
-            && uses[local.0] == 0
-            && *kind != crate::ShortCircuitKind::Coalesce
-        {
-            // Discard the result, not the conditional execution of the RHS.
-            block.terminator = Some(Terminator::Branch {
-                condition: operand.clone(),
-                then_block: if *kind == crate::ShortCircuitKind::And {
-                    *eval_rhs
-                } else {
-                    *join
-                },
-                else_block: if *kind == crate::ShortCircuitKind::And {
-                    *join
-                } else {
-                    *eval_rhs
-                },
-            });
-        }
-
         let mut statements = Vec::with_capacity(block.statements.len());
         for (index, statement) in std::mem::take(&mut block.statements)
             .into_iter()
@@ -1579,9 +1571,6 @@ fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
                 Terminator::AwaitAny { destination, .. } => destination.base_local(),
                 Terminator::Spawn { future, .. } => future.base_local(),
                 Terminator::NarrowBind { destination, .. } => Some(*destination),
-                // Discarded boolean short circuits became Branch above. Keep
-                // coalescing's destination until its null test has executed.
-                Terminator::ShortCircuit { destination, .. } => destination.base_local(),
                 _ => None,
             };
             if let Some(l) = dest_local {
@@ -1682,7 +1671,9 @@ fn remap_operand(op: &mut Operand, map: &[Option<Local>]) {
 
 fn remap_rvalue(rv: &mut crate::Rvalue, map: &[Option<Local>]) {
     match rv {
-        crate::Rvalue::Use(op) => remap_operand(op, map),
+        crate::Rvalue::Use(op) | crate::Rvalue::Narrow(op) | crate::Rvalue::Widen(op) => {
+            remap_operand(op, map);
+        }
         crate::Rvalue::BinaryOp { left, right, .. } => {
             remap_operand(left, map);
             remap_operand(right, map);
@@ -1836,14 +1827,6 @@ fn rewrite_locals_in_terminator(term: &mut Terminator, map: &[Option<Local>]) {
             remap_operand(value, map);
             remap_operand(context, map);
         }
-        Terminator::ShortCircuit {
-            operand,
-            destination,
-            ..
-        } => {
-            remap_operand(operand, map);
-            remap_place(destination, map);
-        }
         Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
     }
 }
@@ -1865,6 +1848,8 @@ pub(crate) fn for_each_place_in_statement(
             f(destination);
             match value {
                 crate::Rvalue::Use(op)
+                | crate::Rvalue::Narrow(op)
+                | crate::Rvalue::Widen(op)
                 | crate::Rvalue::UnaryOp { operand: op, .. }
                 | crate::Rvalue::IsType { operand: op, .. }
                 | crate::Rvalue::IsTypeTag { operand: op, .. }
@@ -1992,14 +1977,6 @@ pub(crate) fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl F
             operand(value, f);
             operand(context, f);
         }
-        Terminator::ShortCircuit {
-            operand: op,
-            destination,
-            ..
-        } => {
-            operand(op, f);
-            f(destination);
-        }
         Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
     }
 }
@@ -2120,7 +2097,9 @@ fn verify_mir(
                 crate::StatementKind::Assign { destination, value } => {
                     check_place(destination, &blk);
                     match value {
-                        crate::Rvalue::Use(op) => check_operand(op, &blk),
+                        crate::Rvalue::Use(op)
+                        | crate::Rvalue::Narrow(op)
+                        | crate::Rvalue::Widen(op) => check_operand(op, &blk),
                         crate::Rvalue::BinaryOp { left, right, .. } => {
                             check_operand(left, &blk);
                             check_operand(right, &blk);
@@ -2271,14 +2250,6 @@ fn verify_mir(
                 Terminator::Rethrow { value, context } => {
                     check_operand(value, &blk);
                     check_operand(context, &blk);
-                }
-                Terminator::ShortCircuit {
-                    operand,
-                    destination,
-                    ..
-                } => {
-                    check_operand(operand, &blk);
-                    check_place(destination, &blk);
                 }
                 Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
             }
@@ -2902,12 +2873,6 @@ fn verify_definite_assignment(
                 .chain(unwind.map(|block| (block, None)))
                 .collect(),
             Terminator::Spawn { future, resume, .. } => vec![(*resume, local_of(future))],
-            Terminator::ShortCircuit {
-                destination,
-                eval_rhs,
-                join,
-                ..
-            } => vec![(*eval_rhs, None), (*join, local_of(destination))],
             Terminator::Return
             | Terminator::Unreachable
             | Terminator::Throw { .. }
@@ -3211,14 +3176,6 @@ fn verify_definite_assignment(
                 read_operand(&state, value);
                 read_operand(&state, context);
             }
-            Some(Terminator::ShortCircuit {
-                operand,
-                destination,
-                ..
-            }) => {
-                read_operand(&state, operand);
-                write_place(&state, destination);
-            }
             Some(Terminator::Goto { .. } | Terminator::Unreachable) | None => {}
         }
     }
@@ -3319,6 +3276,7 @@ mod tests {
         MirFunctionBody {
             blocks: vec![block],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![LocalDecl {
                 name: None,
                 ty,
@@ -3402,6 +3360,7 @@ mod tests {
             let mut body = MirFunctionBody {
                 blocks: vec![block],
                 entry: BlockId(0),
+                captures: Vec::new(),
                 locals: [None, Some("parameter"), None]
                     .into_iter()
                     .map(|name| LocalDecl {

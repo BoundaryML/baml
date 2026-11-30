@@ -23,6 +23,8 @@ pub(crate) fn walk_statement_operands<'a, 'db>(
 fn walk_rvalue_operands<'a, 'db>(value: &'a Rvalue<'db>, f: &mut impl FnMut(&'a Operand<'db>)) {
     match value {
         Rvalue::Use(x)
+        | Rvalue::Narrow(x)
+        | Rvalue::Widen(x)
         | Rvalue::UnaryOp { operand: x, .. }
         | Rvalue::IsType { operand: x, .. }
         | Rvalue::IsTypeTag { operand: x, .. }
@@ -83,8 +85,7 @@ pub(crate) fn walk_terminator_operands<'a, 'db>(
         }
         | Terminator::Spawn { plan: x, .. }
         | Terminator::AwaitAny { futures: x, .. }
-        | Terminator::Throw { value: x, .. }
-        | Terminator::ShortCircuit { operand: x, .. } => f(x),
+        | Terminator::Throw { value: x, .. } => f(x),
         Terminator::Rethrow { value, context } => {
             f(value);
             f(context);

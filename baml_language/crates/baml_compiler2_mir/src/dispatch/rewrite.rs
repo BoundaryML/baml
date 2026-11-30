@@ -9,6 +9,7 @@ use super::decide::{Arm, Decision, Resolved, decide_dispatch, decide_type_keyed,
 use crate::{
     BasicBlock, BlockId, Constant, Local, LocalDecl, MirFunctionBody, Operand, Place,
     RuntimeLowering, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate, TypeTest,
+    optimize::contract,
 };
 
 /// The value arguments of a call laid out as `layout` (positional when
@@ -154,8 +155,9 @@ fn resolve_terminator<'db>(
         }
         Decision::Split(arms) => {
             let tests = arm_tests(db, frame, &arms);
-            let receiver = receiver_local(body, block, receiver, receiver_ty);
+            let receiver = receiver_local(db, body, block, receiver, receiver_ty);
             split(
+                db,
                 frame,
                 body,
                 block,
@@ -235,8 +237,9 @@ fn resolve_statement<'db>(
                 Decision::Split(arms) => {
                     let tests = arm_tests(db, frame, arms);
                     let continuation = split_block_after(body, block, index);
-                    let receiver = receiver_local(body, block, &receiver, receiver_ty);
+                    let receiver = receiver_local(db, body, block, &receiver, receiver_ty);
                     split(
+                        db,
                         frame,
                         body,
                         block,
@@ -321,7 +324,7 @@ pub(crate) fn direct_call<'db>(
         .frame
         .iter()
         .map(|ty| {
-            let local = push_local(body, RuntimeTy::type_type());
+            let local = push_local(db, body, RuntimeTy::type_type());
             assign(
                 body,
                 at,
@@ -394,6 +397,7 @@ fn arm_tests<'db>(
 /// The local `receiver` is, or a new one declared `ty` holding it, copied at
 /// the end of `block`.
 fn receiver_local<'db>(
+    db: &dyn crate::Db,
     body: &mut MirFunctionBody<'db>,
     block: BlockId,
     receiver: &Operand<'db>,
@@ -402,7 +406,7 @@ fn receiver_local<'db>(
     if let Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) = receiver {
         return *local;
     }
-    let local = push_local(body, ty);
+    let local = push_local(db, body, ty);
     assign(
         body,
         block,
@@ -417,7 +421,9 @@ fn receiver_local<'db>(
 /// where `narrowed` holds the value as the arm's member. `tests` are the
 /// tests of every arm but the last ([`arm_tests`]); the last arm takes what
 /// is left.
+#[expect(clippy::too_many_arguments)]
 fn split<'db>(
+    db: &'db dyn crate::Db,
     frame: &Frame<'_>,
     body: &mut MirFunctionBody<'db>,
     block: BlockId,
@@ -434,7 +440,7 @@ fn split<'db>(
         let source = match tests.next() {
             Some(test) => {
                 let next = push_block_like(body, block);
-                let snapshot = push_local(body, union_ty.clone());
+                let snapshot = push_local(db, body, union_ty.clone());
                 assign(
                     body,
                     current,
@@ -456,23 +462,40 @@ fn split<'db>(
                 receiver
             }
         };
-        let narrowed_ty = frame.runtime.convert(&member.member);
-        let narrowed = push_local(body, narrowed_ty.clone());
-        assign(
-            body,
-            arm_block,
-            Place::Local(narrowed),
-            Rvalue::Use(Operand::Copy(Place::Local(source))),
-        );
+        let narrowed_ty = crate::canonical_ty(db, frame.runtime.convert(&member.member));
+        // The arm's test, or the arms before it, have shown the value is of
+        // the member's type; when the member is not a subtype of the union
+        // (a literal's primitive), through the union's members it covers.
+        let source_ty = body.local(source).ty.clone();
+        let facts = baml_compiler2_hir_ty::facts::Facts::new(db);
+        let source = match contract::meet(db, &facts, &source_ty, &narrowed_ty) {
+            Some(meet) => {
+                let covered = push_local(db, body, meet);
+                let value = Operand::Copy(Place::Local(source));
+                assign(
+                    body,
+                    arm_block,
+                    Place::Local(covered),
+                    Rvalue::Narrow(value),
+                );
+                covered
+            }
+            None => source,
+        };
+        let narrowed = push_local(db, body, narrowed_ty.clone());
+        let value = Operand::Copy(Place::Local(source));
+        let from = body.local(source).ty.clone();
+        let value = contract::type_change(db, &facts, value, &from, &narrowed_ty);
+        assign(body, arm_block, Place::Local(narrowed), value);
         arm(body, arm_block, &member.decision, narrowed, &narrowed_ty);
     }
 }
 
-fn push_local(body: &mut MirFunctionBody<'_>, ty: RuntimeTy) -> Local {
+fn push_local(db: &dyn crate::Db, body: &mut MirFunctionBody<'_>, ty: RuntimeTy) -> Local {
     let local = Local(body.locals.len());
     body.locals.push(LocalDecl {
         name: None,
-        ty,
+        ty: crate::canonical_ty(db, ty),
         span: None,
         scope_span: None,
         is_captured: false,

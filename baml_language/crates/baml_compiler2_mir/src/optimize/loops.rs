@@ -659,6 +659,7 @@ mod tests {
         MirFunctionBody {
             blocks,
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: (0..locals)
                 .map(|_| LocalDecl {
                     name: None,

@@ -483,9 +483,6 @@ const FAST_PATH_OPS: [bool; 256] = {
         Op::PopJumpIfFalse,
         Op::PopJumpIfTrue,
         Op::JumpIfFalse,
-        Op::JumpIfFalseOrPop,
-        Op::JumpIfTrueOrPop,
-        Op::JumpIfNotNullOrPop,
         Op::LoadField,
         Op::LoadFieldLocal,
         Op::AddLocalSmall,
@@ -10270,19 +10267,6 @@ impl BexVm {
         cond == Value::bool(op == bex_vm_types::bytecode::OpCode::PopJumpIfTrue)
     }
 
-    /// Whether `JumpIfFalseOrPop` / `JumpIfTrueOrPop` / `JumpIfNotNullOrPop`
-    /// (`op`) jumps on `cond`; when it does not, it pops `cond`.
-    #[allow(clippy::inline_always)]
-    #[inline(always)]
-    fn jump_or_pop_taken(op: bex_vm_types::bytecode::OpCode, cond: Value) -> bool {
-        use bex_vm_types::bytecode::OpCode;
-        match op {
-            OpCode::JumpIfFalseOrPop => Self::jump_if_false_taken(cond),
-            OpCode::JumpIfTrueOrPop => cond == Value::bool(true),
-            _ => !cond.is_null(),
-        }
-    }
-
     /// `MulInt` of two inline ints, or `None` when the product is not
     /// inline (it wrapped, or it needs a box): the caller's slow path
     /// decides.
@@ -10801,19 +10785,6 @@ impl BexVm {
                         } else {
                             pc + BRANCH_LEN
                         };
-                    }
-                    OpCode::JumpIfFalseOrPop
-                    | OpCode::JumpIfTrueOrPop
-                    | OpCode::JumpIfNotNullOrPop => {
-                        if !self.early_yield.tick_unless_due() {
-                            break;
-                        }
-                        if Self::jump_or_pop_taken(op, at!(sp - 1)) {
-                            pc = Self::branch_target(pc + BRANCH_LEN, operand_i32(code, pc + 1));
-                        } else {
-                            sp -= 1;
-                            pc += BRANCH_LEN;
-                        }
                     }
                     // `run_compact`'s `CallExactArgs` arm, for a plain,
                     // non-generic bytecode callee with telemetry off. Both
@@ -12563,21 +12534,6 @@ impl BexVm {
                         let cond = self.stack[top_slot];
                         if Self::jump_if_false_taken(cond) {
                             *pc = Self::branch_target(*pc, offset);
-                        }
-                    }
-
-                    OpCode::JumpIfFalseOrPop
-                    | OpCode::JumpIfTrueOrPop
-                    | OpCode::JumpIfNotNullOrPop => {
-                        let offset = read_i32_unchecked(code, pc);
-                        let cond = self.stack[self.stack.ensure_stack_top()];
-                        if Self::jump_or_pop_taken(op, cond) {
-                            *pc = Self::branch_target(*pc, offset);
-                        } else {
-                            self.stack.ensure_pop();
-                        }
-                        if self.should_early_yield() {
-                            return Ok(Some(VmExecState::EarlyYield));
                         }
                     }
 

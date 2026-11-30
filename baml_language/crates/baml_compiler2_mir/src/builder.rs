@@ -36,6 +36,7 @@ use crate::{
 
 /// Builder for constructing MIR functions.
 pub(crate) struct MirBuilder<'db> {
+    db: &'db dyn crate::Db,
     /// Whose body this builder lowers; the built function's identity, and
     /// the only thing a nested synthetic function or a diagnostic names this
     /// body by.
@@ -43,6 +44,8 @@ pub(crate) struct MirBuilder<'db> {
     arity: usize,
     blocks: Vec<BasicBlock<'db>>,
     locals: Vec<LocalDecl>,
+    /// See [`MirFunctionBody::captures`].
+    captures: Vec<Option<RuntimeTy>>,
     current_block: Option<BlockId>,
     span: Option<Span>,
     /// Current source span for tagging statements/terminators.
@@ -87,12 +90,14 @@ pub(crate) struct Shield {
 
 impl<'db> MirBuilder<'db> {
     /// Create a new MIR builder for a function.
-    pub(crate) fn new(owner: FunctionOwner<'db>, arity: usize) -> Self {
+    pub(crate) fn new(db: &'db dyn crate::Db, owner: FunctionOwner<'db>, arity: usize) -> Self {
         Self {
+            db,
             owner,
             arity,
             blocks: Vec::new(),
             locals: Vec::new(),
+            captures: Vec::new(),
             current_block: None,
             span: None,
             current_source_span: None,
@@ -115,7 +120,8 @@ impl<'db> MirBuilder<'db> {
     // Local Management
     // ========================================================================
 
-    /// Declare a new local variable or temporary.
+    /// Declare a new local variable or temporary, at `ty`'s canonical
+    /// spelling ([`crate::canonical_ty`]).
     ///
     /// Returns the Local ID. Convention:
     /// - `_0` is the return place
@@ -130,7 +136,7 @@ impl<'db> MirBuilder<'db> {
         let id = Local(self.locals.len());
         self.locals.push(LocalDecl {
             name,
-            ty,
+            ty: crate::canonical_ty(self.db, ty),
             span,
             scope_span: None,
             is_captured: false,
@@ -167,7 +173,7 @@ impl<'db> MirBuilder<'db> {
         let local = Local(self.locals.len());
         self.locals.push(LocalDecl {
             name,
-            ty,
+            ty: crate::canonical_ty(self.db, ty),
             span,
             scope_span: None,
             is_captured: true,
@@ -219,6 +225,23 @@ impl<'db> MirBuilder<'db> {
     /// The declaration of a local.
     pub(crate) fn local_decl(&self, local: Local) -> &LocalDecl {
         &self.locals[local.0]
+    }
+
+    /// Declare the value behind capture `index` to be of type `ty` (`None`:
+    /// not known).
+    pub(crate) fn declare_capture(&mut self, index: usize, ty: Option<RuntimeTy>) {
+        if self.captures.len() <= index {
+            self.captures.resize(index + 1, None);
+        }
+        self.captures[index] = ty.map(|ty| crate::canonical_ty(self.db, ty));
+    }
+
+    /// The declarations this body's places are typed by so far.
+    pub(crate) fn declared(&self) -> crate::Declared<'_> {
+        crate::Declared {
+            locals: &self.locals,
+            captures: &self.captures,
+        }
     }
 
     // ========================================================================
@@ -529,24 +552,6 @@ impl<'db> MirBuilder<'db> {
         });
     }
 
-    /// Emit a short-circuit `&&` / `||` terminator.
-    pub(crate) fn short_circuit(
-        &mut self,
-        operand: Operand<'db>,
-        kind: crate::ShortCircuitKind,
-        destination: Place,
-        eval_rhs: BlockId,
-        join: BlockId,
-    ) {
-        self.set_terminator(Terminator::ShortCircuit {
-            operand,
-            kind,
-            destination,
-            eval_rhs,
-            join,
-        });
-    }
-
     /// Emit a multi-way switch.
     ///
     /// If `exhaustive` is true, the switch covers all possible discriminant values,
@@ -774,6 +779,7 @@ impl<'db> MirBuilder<'db> {
                 blocks: self.blocks,
                 entry: BlockId(0),
                 locals: self.locals,
+                captures: self.captures,
             }),
             layout,
             lambdas: vec![],
@@ -795,6 +801,7 @@ impl<'db> MirBuilder<'db> {
             blocks: self.blocks,
             entry: BlockId(0),
             locals: self.locals,
+            captures: self.captures,
         }
     }
 

@@ -132,7 +132,9 @@ pub fn walk_operand_places<'a>(operand: &'a Operand<'_>, f: &mut impl FnMut(&'a 
 /// about which operands evaluating it touches.
 pub fn walk_rvalue_places<'a>(rvalue: &'a Rvalue<'_>, f: &mut impl FnMut(&'a Place)) {
     match rvalue {
-        Rvalue::Use(operand) => walk_operand_places(operand, f),
+        Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
+            walk_operand_places(operand, f);
+        }
         Rvalue::BinaryOp { left, right, .. } => {
             walk_operand_places(left, f);
             walk_operand_places(right, f);
@@ -249,6 +251,8 @@ pub fn walk_rvalue_type_slots(rvalue: &Rvalue<'_>, f: &mut impl FnMut(u32)) {
         Rvalue::VirtualFieldAccess { iface, .. } => iface.for_each_type_arg_ref(f),
         Rvalue::LoadType(template) => template.for_each_type_arg_ref(f),
         Rvalue::Use(_)
+        | Rvalue::Narrow(_)
+        | Rvalue::Widen(_)
         | Rvalue::BinaryOp { .. }
         | Rvalue::UnaryOp { .. }
         | Rvalue::ConcatStrings(_)
@@ -316,6 +320,8 @@ pub fn for_each_rvalue_template_mut(rvalue: &mut Rvalue<'_>, f: &mut impl FnMut(
         Rvalue::VirtualFieldAccess { iface, .. } => iface.for_each_template_mut(f),
         Rvalue::LoadType(template) => f(template),
         Rvalue::Use(_)
+        | Rvalue::Narrow(_)
+        | Rvalue::Widen(_)
         | Rvalue::BinaryOp { .. }
         | Rvalue::UnaryOp { .. }
         | Rvalue::ConcatStrings(_)
@@ -372,8 +378,7 @@ pub fn for_each_terminator_template_mut(
         | Terminator::AwaitAny { .. }
         | Terminator::Spawn { .. }
         | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. }
-        | Terminator::ShortCircuit { .. } => {}
+        | Terminator::Rethrow { .. } => {}
     }
 }
 
@@ -409,8 +414,7 @@ pub fn walk_terminator_type_slots(terminator: &Terminator<'_>, f: &mut impl FnMu
         // A spawned plan carries its future's types as values.
         | Terminator::Spawn { .. }
         | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. }
-        | Terminator::ShortCircuit { .. } => {}
+        | Terminator::Rethrow { .. } => {}
     }
 }
 
@@ -627,6 +631,8 @@ pub fn rvalue_reads(
         // The impl registry, which a runtime registration extends.
         Rvalue::SatisfiesBound { .. } => out.heap = true,
         Rvalue::Use(_)
+        | Rvalue::Narrow(_)
+        | Rvalue::Widen(_)
         | Rvalue::BinaryOp { .. }
         | Rvalue::UnaryOp { .. }
         | Rvalue::ConcatStrings(_)
@@ -757,7 +763,6 @@ pub fn terminator_clobbers(model: ClobberModel, terminator: &Terminator<'_>) -> 
         Terminator::NarrowBind { destination, .. } => {
             out.locals.insert(*destination);
         }
-        Terminator::ShortCircuit { destination, .. } => place_writes(destination, &mut out),
         Terminator::Call { destination, .. }
         | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
@@ -815,6 +820,8 @@ pub fn rvalue_allocates_identity(rvalue: &Rvalue<'_>) -> bool {
         | Rvalue::TraceHookSettings { .. } => true,
         // A string has no identity: two joins of the same parts are equal.
         Rvalue::Use(_)
+        | Rvalue::Narrow(_)
+        | Rvalue::Widen(_)
         | Rvalue::IsOmitted(_)
         | Rvalue::Take(_)
         | Rvalue::BinaryOp { .. }
@@ -876,8 +883,12 @@ pub fn rvalue_can_trap<'db>(body: &MirFunctionBody<'db>, rvalue: &Rvalue<'db>) -
             UnaryOp::Not | UnaryOp::Truthy => false,
         },
         // Reading through an index projection can raise `IndexOutOfBounds`.
-        Rvalue::Use(Operand::Copy(place) | Operand::Move(place)) => place_indexes(place),
-        Rvalue::Use(Operand::Constant(_)) => false,
+        Rvalue::Use(Operand::Copy(place) | Operand::Move(place))
+        | Rvalue::Narrow(Operand::Copy(place) | Operand::Move(place))
+        | Rvalue::Widen(Operand::Copy(place) | Operand::Move(place)) => place_indexes(place),
+        Rvalue::Use(Operand::Constant(_))
+        | Rvalue::Narrow(Operand::Constant(_))
+        | Rvalue::Widen(Operand::Constant(_)) => false,
         // Allocation can report `AllocFailure`, but that is a host resource
         // condition rather than a property of the program point, and treating
         // every allocation as a barrier would disable virtualization outright.

@@ -619,9 +619,15 @@ fn reuse_available_values(body: &mut MirFunctionBody<'_>) {
         }
     }
 
-    let reuse = |body: &mut MirFunctionBody<'_>, block: usize, statement: usize, holder| {
-        if let StatementKind::Assign { value, .. } =
-            &mut body.blocks[block].statements[statement].kind
+    // A copy keeps its type: an evaluation into a local of another type
+    // than the holder's is left as it is.
+    let reuse = |body: &mut MirFunctionBody<'_>, block: usize, statement: usize, holder: Local| {
+        let holder_ty = body.locals[holder.0].ty.clone();
+        if let StatementKind::Assign {
+            destination: Place::Local(destination),
+            value,
+        } = &mut body.blocks[block].statements[statement].kind
+            && body.locals[destination.0].ty == holder_ty
         {
             *value = Rvalue::Use(Operand::Copy(Place::Local(holder)));
         }
@@ -777,6 +783,7 @@ mod tests {
         MirFunctionBody {
             blocks,
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: (0..locals).map(|_| local(RuntimeTy::int())).collect(),
         }
     }

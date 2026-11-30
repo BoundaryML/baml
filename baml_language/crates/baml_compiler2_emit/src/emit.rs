@@ -326,9 +326,9 @@ struct StackifyCodegen<'db: 'ctx, 'ctx, 'obj, 'w> {
     /// Used for debug metadata in `MakeClosure` instructions.
     lambda_names: Vec<String>,
 
-    /// Compile-time types for this function's closure captures, indexed by
-    /// `Place::Capture`.
-    capture_types: Vec<RuntimeTy>,
+    /// The declared type behind each of this function's captures, indexed
+    /// by `Place::Capture` ([`MirFunctionBody::captures`]).
+    capture_types: Vec<Option<RuntimeTy>>,
 
     /// Set of locals that are captured by child lambdas and need cell wrapping.
     /// Derived from `LocalDecl.is_captured` during `compile()`.
@@ -418,7 +418,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             slot_names: Vec::new(),
             lambda_object_indices: ctx.lambda_object_indices.to_vec(),
             lambda_names: ctx.lambda_names.to_vec(),
-            capture_types: ctx.capture_types.to_vec(),
+            capture_types: body.captures.clone(),
             captured_locals: HashSet::new(),
             spawn_captured_locals: HashSet::new(),
             spawn_captured_captures: ctx.spawn_capture_indices.clone(),
@@ -514,9 +514,11 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             // `Local` reports the value type while naming a pointer; nothing
             // asks for a bare pointer's type.
             Place::Local(local) => self.local_types.get(local).cloned(),
-            Place::Capture(idx) => self.capture_types.get(*idx).cloned(),
+            Place::Capture(idx) | Place::Deref(CellId::Capture(idx)) => self
+                .capture_types
+                .get(*idx)
+                .map(|ty| ty.clone().unwrap_or(RuntimeTy::Unknown)),
             Place::Deref(CellId::Local(local)) => self.local_types.get(local).cloned(),
-            Place::Deref(CellId::Capture(idx)) => self.capture_types.get(*idx).cloned(),
             Place::Field { base, field } => {
                 let base_ty = self.resolve_place_type(base)?;
                 match &base_ty {
@@ -657,7 +659,10 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         seen: &mut HashSet<Local>,
     ) -> bool {
         match rvalue {
-            Rvalue::Use(operand) | Rvalue::UnaryOp { operand, .. } => {
+            Rvalue::Use(operand)
+            | Rvalue::Narrow(operand)
+            | Rvalue::Widen(operand)
+            | Rvalue::UnaryOp { operand, .. } => {
                 self.operand_reads_spawn_captured_local(operand, seen)
             }
             Rvalue::BinaryOp { left, right, .. } => {
@@ -3098,56 +3103,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 self.restore_debug_span(throw_span);
                 self.terminator_pc = Some(self.emit(Instruction::Rethrow));
             }
-
-            Terminator::ShortCircuit {
-                operand,
-                kind,
-                destination,
-                eval_rhs,
-                join,
-            } => {
-                // Fused branches retain the value when taken and pop it otherwise.
-                //
-                // The short-circuit (taken) path leaves the operand value on TOS
-                // and jumps to the join. The `eval_rhs` block computes and stores
-                // the result via its own trailing `destination = <rhs>` statement.
-                // Both paths must agree on where the result lives at the join:
-                //
-                // * When `destination` is stack-carried, the join consumes the
-                //   value straight off TOS, and the `eval_rhs` store is also
-                //   elided. The taken path should leave the value on TOS.
-                // * Otherwise `destination` is a real slot: the `eval_rhs` store
-                //   writes the slot and pops, so the taken path must also store
-                //   its TOS value into the slot before the join.
-                let store_on_taken_path = !matches!(destination, Place::Local(l)
-                    if matches!(
-                        pull_semantics::local_store_behavior(self.analysis.classifications[l]),
-                        pull_semantics::LocalStoreBehavior::KeepOnStack
-                    )
-                );
-                self.emit_operand_pull(operand);
-
-                let instruction = match kind {
-                    baml_compiler2_mir::ShortCircuitKind::And => Instruction::JumpIfFalseOrPop(0),
-                    baml_compiler2_mir::ShortCircuitKind::Or => Instruction::JumpIfTrueOrPop(0),
-                    baml_compiler2_mir::ShortCircuitKind::Coalesce => {
-                        Instruction::JumpIfNotNullOrPop(0)
-                    }
-                };
-                let sc_jump = self.emit(instruction);
-                let resolved_join = self.resolve_pending_target(*join);
-                if store_on_taken_path {
-                    self.emit_jump_always(*eval_rhs);
-                    let taken_pc = self.bytecode.instructions.len();
-                    self.patch_jump_to(sc_jump, taken_pc);
-                    self.emit_store_place(destination);
-                    let join_jump = self.emit(Instruction::Jump(0));
-                    self.pending_jumps.push((join_jump, resolved_join));
-                } else {
-                    self.pending_jumps.push((sc_jump, resolved_join));
-                    self.emit_jump_unless_fallthrough(*eval_rhs);
-                }
-            }
         }
     }
 
@@ -3160,44 +3115,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         for (instruction_idx, target) in self.pending_jumps.clone() {
             let target_pc = self.resolve_pending_target_pc(target);
             self.patch_jump_to(instruction_idx, target_pc);
-        }
-        // A taken value-preserving branch already established the predicate.
-        // Thread identical tests without moving PCs or skipping debugger stops.
-        for source in 0..self.bytecode.instructions.len() {
-            let branch = &self.bytecode.instructions[source];
-            let offset = match branch {
-                Instruction::JumpIfFalseOrPop(offset)
-                | Instruction::JumpIfTrueOrPop(offset)
-                | Instruction::JumpIfNotNullOrPop(offset) => *offset,
-                _ => continue,
-            };
-            let mut target = source.wrapping_add_signed(offset);
-            while target > source && target < self.bytecode.instructions.len() {
-                if self
-                    .bytecode
-                    .line_table
-                    .iter()
-                    .any(|entry| entry.pc == target && entry.sequence_point)
-                {
-                    break;
-                }
-                let next = &self.bytecode.instructions[target];
-                if std::mem::discriminant(next) != std::mem::discriminant(branch) {
-                    break;
-                }
-                let next_offset = match next {
-                    Instruction::JumpIfFalseOrPop(offset)
-                    | Instruction::JumpIfTrueOrPop(offset)
-                    | Instruction::JumpIfNotNullOrPop(offset)
-                        if *offset > 0 =>
-                    {
-                        *offset
-                    }
-                    _ => break,
-                };
-                target = target.wrapping_add_signed(next_offset);
-            }
-            self.patch_jump_to(source, target);
         }
     }
 
@@ -3233,16 +3150,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             }
             Instruction::PopJumpIfTrue(_) => {
                 self.bytecode.instructions[instruction_idx] = Instruction::PopJumpIfTrue(offset);
-            }
-            Instruction::JumpIfFalseOrPop(_) => {
-                self.bytecode.instructions[instruction_idx] = Instruction::JumpIfFalseOrPop(offset);
-            }
-            Instruction::JumpIfTrueOrPop(_) => {
-                self.bytecode.instructions[instruction_idx] = Instruction::JumpIfTrueOrPop(offset);
-            }
-            Instruction::JumpIfNotNullOrPop(_) => {
-                self.bytecode.instructions[instruction_idx] =
-                    Instruction::JumpIfNotNullOrPop(offset);
             }
             Instruction::JumpIfLocalsCmp { cmp, a, b, .. } => {
                 self.bytecode.instructions[instruction_idx] =
@@ -4413,6 +4320,7 @@ mod tests {
         let body = MirFunctionBody {
             blocks: vec![entry, then_block, unreachable_else, return_block],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![local(RuntimeTy::int()), local(RuntimeTy::bool())],
         };
 
@@ -4420,7 +4328,6 @@ mod tests {
         let mut objects = ObjectPool::default();
         let lambda_object_indices = Vec::new();
         let lambda_names = Vec::new();
-        let capture_types = Vec::new();
         let spawn_capture_indices = HashSet::new();
         let line_starts = [0];
 
@@ -4440,7 +4347,6 @@ mod tests {
                 objects_base: 0,
                 lambda_object_indices: &lambda_object_indices,
                 lambda_names: &lambda_names,
-                capture_types: &capture_types,
                 spawn_capture_indices: &spawn_capture_indices,
             },
             OptLevel::One,

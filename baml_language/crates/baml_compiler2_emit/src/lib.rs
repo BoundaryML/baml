@@ -21,8 +21,8 @@ use baml_base::Span;
 use baml_compiler2_hir::item_data::{function_data, function_llm_meta};
 use baml_compiler2_hir::{contributions::Definition, loc::FunctionLoc, package::world_files};
 use baml_compiler2_mir::{
-    BuiltinKind, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue,
-    StatementKind, definition_display_name, lower_function,
+    BuiltinKind, MirFunctionBody, MirFunctionKind, Operand, Rvalue, StatementKind,
+    definition_display_name, lower_function,
     memory::{self, CellId},
 };
 use bex_vm_types::{
@@ -84,8 +84,6 @@ pub(crate) struct MirCodegenContext<'db, 'ctx, 'obj, 'w> {
     pub lambda_object_indices: &'ctx [usize],
     /// Lambda debug names, parallel to `lambda_object_indices`.
     pub lambda_names: &'ctx [String],
-    /// Compile-time types for captures in the function currently being emitted.
-    pub capture_types: &'ctx [RuntimeTy],
     /// Capture slots whose cells may be touched by spawned code.
     pub spawn_capture_indices: &'ctx HashSet<usize>,
 }
@@ -254,53 +252,12 @@ fn build_line_starts(text: &str) -> Vec<u32> {
 
 #[derive(Clone, Default)]
 struct LambdaCaptureInfo {
-    capture_types: Vec<RuntimeTy>,
     spawn_capture_indices: HashSet<usize>,
-}
-
-fn unknown_capture_ty() -> RuntimeTy {
-    RuntimeTy::Unknown
-}
-
-fn resolve_capture_operand_type<'db>(
-    body: &MirFunctionBody<'db>,
-    parent_capture_types: &[RuntimeTy],
-    operand: &Operand<'db>,
-) -> Option<RuntimeTy> {
-    match operand {
-        Operand::Constant(c) => match c {
-            baml_compiler2_mir::Constant::Int(_) => Some(RuntimeTy::int()),
-            baml_compiler2_mir::Constant::Bigint(_) => Some(RuntimeTy::bigint()),
-            baml_compiler2_mir::Constant::Float(_) => Some(RuntimeTy::float()),
-            baml_compiler2_mir::Constant::String(_) => Some(RuntimeTy::string()),
-            baml_compiler2_mir::Constant::Bool(_) => Some(RuntimeTy::bool()),
-            baml_compiler2_mir::Constant::Null => Some(RuntimeTy::null()),
-            _ => None,
-        },
-        Operand::Copy(place) | Operand::Move(place) => {
-            resolve_capture_place_type(body, parent_capture_types, place)
-        }
-    }
-}
-
-fn resolve_capture_place_type(
-    body: &MirFunctionBody<'_>,
-    parent_capture_types: &[RuntimeTy],
-    place: &Place,
-) -> Option<RuntimeTy> {
-    match place {
-        Place::Local(local) => body.locals.get(local.0).map(|decl| decl.ty.clone()),
-        Place::Capture(idx) => parent_capture_types.get(*idx).cloned(),
-        Place::Deref(CellId::Local(local)) => body.locals.get(local.0).map(|decl| decl.ty.clone()),
-        Place::Deref(CellId::Capture(idx)) => parent_capture_types.get(*idx).cloned(),
-        Place::Field { .. } | Place::Index { .. } => None,
-    }
 }
 
 fn collect_lambda_capture_infos(
     body: &MirFunctionBody<'_>,
     lambda_count: usize,
-    parent_capture_types: &[RuntimeTy],
     parent_spawn_capture_indices: &HashSet<usize>,
 ) -> Vec<LambdaCaptureInfo> {
     let mut infos = vec![LambdaCaptureInfo::default(); lambda_count];
@@ -322,14 +279,6 @@ fn collect_lambda_capture_infos(
             let Some(info) = infos.get_mut(*lambda_idx) else {
                 continue;
             };
-
-            info.capture_types = captures
-                .iter()
-                .map(|capture| {
-                    resolve_capture_operand_type(body, parent_capture_types, capture)
-                        .unwrap_or_else(unknown_capture_ty)
-                })
-                .collect();
 
             // A capture is shared with a task when this body spawns something
             // reaching its cell, or when it forwards one of this body's own
@@ -620,7 +569,6 @@ fn compile_lambdas<'db>(
     db: &'db dyn baml_compiler2_mir::Db,
     lambdas: &[baml_compiler2_mir::MirFunction<'db>],
     parent_body: Option<&MirFunctionBody<'db>>,
-    parent_capture_types: &[RuntimeTy],
     parent_spawn_capture_indices: &HashSet<usize>,
     line_starts: &[u32],
     source_file: &str,
@@ -632,14 +580,7 @@ fn compile_lambdas<'db>(
 ) -> Vec<(usize, String)> {
     let capture_infos = parent_body.map_or_else(
         || vec![LambdaCaptureInfo::default(); lambdas.len()],
-        |body| {
-            collect_lambda_capture_infos(
-                body,
-                lambdas.len(),
-                parent_capture_types,
-                parent_spawn_capture_indices,
-            )
-        },
+        |body| collect_lambda_capture_infos(body, lambdas.len(), parent_spawn_capture_indices),
     );
     let mut result = Vec::with_capacity(lambdas.len());
     for (lambda_idx, lambda) in lambdas.iter().enumerate() {
@@ -655,7 +596,6 @@ fn compile_lambdas<'db>(
                     db,
                     &lambda.lambdas,
                     Some(body),
-                    &capture_info.capture_types,
                     &capture_info.spawn_capture_indices,
                     line_starts,
                     source_file,
@@ -677,7 +617,6 @@ fn compile_lambdas<'db>(
                     objects_base,
                     lambda_object_indices: &nested_obj_indices,
                     lambda_names: &nested_names,
-                    capture_types: &capture_info.capture_types,
                     spawn_capture_indices: &capture_info.spawn_capture_indices,
                 };
                 let mut f = compile_mir_function(

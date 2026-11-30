@@ -24,31 +24,100 @@ pub type TyTemplate = baml_type::TyTemplate<DeclName>;
 pub type TyTemplateInterface = baml_type::TyTemplateInterface<DeclName>;
 use subenum::subenum;
 
-/// The union of `members` as one type: nested unions spliced in, repeats
-/// and `never` dropped, a single member standing for itself, no members
-/// `never`, and any `unknown` member `unknown`. The checker spells every
-/// union it decides this way, so a type MIR builds from parts compares
-/// equal to the one the checker would give.
-pub(crate) fn union_of(members: impl IntoIterator<Item = RuntimeTy>) -> RuntimeTy {
-    match RuntimeTy::union(members).flatten_union() {
-        RuntimeTy::Union(members)
-            if members
-                .iter()
-                .any(|member| matches!(member, RuntimeTy::Unknown)) =>
-        {
-            RuntimeTy::Unknown
-        }
-        RuntimeTy::Union(members) => baml_type::flat_union(
-            members
-                .into_vec()
-                .into_iter()
-                .filter(|member| !matches!(member, RuntimeTy::Never)),
-            Err,
-            RuntimeTy::Never,
-            RuntimeTy::Union,
-        ),
-        ty => ty,
+/// The union of `members` as one type, in its [canonical spelling](canonical_ty).
+pub(crate) fn union_of(
+    db: &dyn crate::Db,
+    members: impl IntoIterator<Item = RuntimeTy>,
+) -> RuntimeTy {
+    canonical_ty(db, RuntimeTy::union(members))
+}
+
+/// `ty` in the one spelling every local MIR declares has: each union, at
+/// any depth, flat, without repeats or `never`, with its members in the
+/// derived order of types, `never` when it has none, its member when it has
+/// one, and `unknown` when one of them is `unknown` (as the checker reads
+/// such a union). A recursive alias is spelled by its name: a union that
+/// holds every member of the alias's definition holds the alias instead
+/// (the checker unfolds one when it narrows), and a member the alias holds
+/// is not repeated beside it. The checker and MIR's own constructions spell
+/// one type in different ways, and a type compared by equality has to be
+/// spelled one way.
+pub fn canonical_ty(db: &dyn crate::Db, ty: RuntimeTy) -> RuntimeTy {
+    use baml_type::{Ty, normalize::TypeContext};
+    /// The canonical spelling of `ty`, folding the definitions in `folds`
+    /// (each alias with the members of its definition) back to the alias.
+    fn canonical(ty: &Ty<DeclName>, folds: &[(DeclName, Vec<Ty<DeclName>>)]) -> Ty<DeclName> {
+        baml_type::unify::rewrite_ty(ty, &mut |node| {
+            let Ty::Union(members) = node else {
+                return None;
+            };
+            let mut flat: Vec<Ty<DeclName>> = Vec::new();
+            for member in members.iter().map(|member| canonical(member, folds)) {
+                let parts = match member {
+                    Ty::Union(parts) => parts.into_vec(),
+                    member => vec![member],
+                };
+                for part in parts {
+                    if !matches!(part, Ty::Never) && !flat.contains(&part) {
+                        flat.push(part);
+                    }
+                }
+            }
+            if flat.iter().any(|member| matches!(member, Ty::Unknown)) {
+                return Some(Ty::Unknown);
+            }
+            for (name, definition) in folds {
+                let alias = Ty::TypeAlias(name.clone());
+                let folds_here = definition.iter().all(|member| flat.contains(member));
+                if folds_here || flat.contains(&alias) {
+                    flat.retain(|member| !definition.contains(member));
+                    if !flat.contains(&alias) {
+                        flat.push(alias);
+                    }
+                }
+            }
+            flat.sort();
+            Some(match flat.len() {
+                0 => Ty::Never,
+                1 => flat.pop().expect("one member"),
+                _ => Ty::Union(flat.into()),
+            })
+        })
     }
+    let ty = Ty::from(ty);
+    // The recursive aliases `ty` names (an unfolded definition names its own
+    // alias inside), each with the members of its definition.
+    let mut names: Vec<DeclName> = Vec::new();
+    collect_aliases(&ty, &mut names);
+    let folds: Vec<(DeclName, Vec<Ty<DeclName>>)> = if names.is_empty() {
+        Vec::new()
+    } else {
+        let facts = baml_compiler2_hir_ty::facts::Facts::new(db);
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let Ty::Union(members) = canonical(&facts.alias_def(&name)?, &[]) else {
+                    return None;
+                };
+                Some((name, members.into_vec()))
+            })
+            .collect()
+    };
+    RuntimeTy::try_from(&canonical(&ty, &folds))
+        .expect("respelling a run-time type's unions keeps it a run-time type")
+}
+
+/// Every alias `ty` names, once each.
+fn collect_aliases(ty: &baml_type::Ty<DeclName>, names: &mut Vec<DeclName>) {
+    use baml_type::Ty;
+    baml_type::unify::rewrite_ty(ty, &mut |node| {
+        if let Ty::TypeAlias(name) = node
+            && !names.contains(name)
+        {
+            names.push(name.clone());
+        }
+        None
+    });
 }
 
 // ============================================================================
@@ -100,6 +169,27 @@ pub struct MirFunctionBody<'db> {
     pub entry: BlockId,
     /// Local variable declarations.
     pub locals: Vec<LocalDecl>,
+    /// The declared type of the value behind each capture (`*capture[i]`)
+    /// a lambda's body reads or writes, by capture index: the captured
+    /// binding's declared type, `None` where lowering does not know it.
+    /// Empty for a body that is not a lambda's.
+    pub captures: Vec<Option<RuntimeTy>>,
+}
+
+/// The declarations a body's places are typed by: its locals and the values
+/// behind its captures.
+#[derive(Clone, Copy)]
+pub struct Declared<'a> {
+    pub locals: &'a [LocalDecl],
+    pub captures: &'a [Option<RuntimeTy>],
+}
+
+impl Declared<'static> {
+    /// No declarations: what a constant's type is read with.
+    pub const NONE: Self = Declared {
+        locals: &[],
+        captures: &[],
+    };
 }
 
 impl<'db> MirFunctionBody<'db> {
@@ -111,6 +201,14 @@ impl<'db> MirFunctionBody<'db> {
     /// Get a local declaration by ID.
     pub fn local(&self, id: Local) -> &LocalDecl {
         &self.locals[id.0]
+    }
+
+    /// The declarations this body's places are typed by.
+    pub fn declared(&self) -> Declared<'_> {
+        Declared {
+            locals: &self.locals,
+            captures: &self.captures,
+        }
     }
 
     /// The handler blocks — those some block unwinds to — with what the VM
@@ -879,30 +977,6 @@ pub enum Terminator<'db> {
         /// Its `baml.errors.Context`: the landing's context local.
         context: Operand<'db>,
     },
-
-    /// Short-circuit `&&` / `||` / `??`.
-    ///
-    /// On the short-circuit edge, assign `operand` to `destination` and go
-    /// to `join`: when false for `&&`, true for `||`, or non-null for `??`.
-    /// Otherwise, go to `eval_rhs` without assigning `destination`.
-    ///
-    /// The `eval_rhs` block must assign to `destination` and then goto `join`.
-    /// At `join`, `destination` holds the expression value. Stackification
-    /// decides whether that value lives on the operand stack or in a slot.
-    ShortCircuit {
-        operand: Operand<'db>,
-        kind: ShortCircuitKind,
-        destination: Place,
-        eval_rhs: BlockId,
-        join: BlockId,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShortCircuitKind {
-    And,
-    Or,
-    Coalesce,
 }
 
 impl Terminator<'_> {
@@ -942,7 +1016,6 @@ impl Terminator<'_> {
                 succs
             }
             Terminator::Throw { .. } | Terminator::Rethrow { .. } => vec![],
-            Terminator::ShortCircuit { eval_rhs, join, .. } => vec![*eval_rhs, *join],
         }
     }
 }
@@ -1081,8 +1154,19 @@ pub enum Rvalue<'db> {
     TraceHookSettings {
         with_settings: bool,
     },
-    /// Use an operand directly.
+    /// Use an operand directly. The operand's type is the destination's:
+    /// a value that changes type moves through [`Rvalue::Narrow`] or
+    /// [`Rvalue::Widen`].
     Use(Operand<'db>),
+
+    /// The operand's value at the destination's declared type, which is
+    /// narrower than the operand's: a type test, or the checker's flow
+    /// typing, has proven the value is of that type. `narrow copy _1`.
+    Narrow(Operand<'db>),
+
+    /// The operand's value at the destination's declared type, which is
+    /// wider than the operand's. `widen copy _1`.
+    Widen(Operand<'db>),
 
     /// Whether the caller passed nothing for a
     /// [`maybe_omitted`](LocalDecl::maybe_omitted) parameter: `is_omitted(_1)`.
@@ -1335,6 +1419,23 @@ pub enum Rvalue<'db> {
 }
 
 impl<'db> Rvalue<'db> {
+    /// The local whose value this moves unchanged, at its own type or
+    /// another: a `Use`, `Narrow` or `Widen` of a copy or move of a local.
+    pub fn moved_local(&self) -> Option<Local> {
+        match self {
+            Rvalue::Use(
+                Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
+            )
+            | Rvalue::Narrow(
+                Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
+            )
+            | Rvalue::Widen(
+                Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
+            ) => Some(*source),
+            _ => None,
+        }
+    }
+
     /// For `x == null` / `x != null` (a `==`/`!=` with a `null` constant on
     /// either side): `x`, and whether the test is negated. `null` is the one
     /// value of its type and equals itself alone, so the comparison is a test
@@ -1383,7 +1484,7 @@ impl<'db> Rvalue<'db> {
             Operand::Copy(place) | Operand::Move(place) => read(place, &in_bounds),
         };
         match self {
-            Self::Use(op) => operand(op),
+            Self::Use(op) | Self::Narrow(op) | Self::Widen(op) => operand(op),
             Self::BinaryOp { op, left, right } => {
                 matches!(
                     op,

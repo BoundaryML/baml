@@ -1380,6 +1380,12 @@ pub struct InferenceResult<'db, T = baml_type::Ty> {
     /// Coercion steps per expression (r-a's `expr_adjustments` shape).
     /// S16: MIR synthesizes the recorded coercions instead of re-deciding.
     pub expr_adjustments: FxHashMap<ExprId, Box<[Adjustment<T>]>>,
+    /// The type a null test leaves, keyed by the expression that tests:
+    /// for each optional link (`a?.b`, `a?.[i]`, `f?.(..)`, `a?.m(..)`'s
+    /// callee) the type of the value it reads past the test, and for
+    /// `a ?? b` the type of `a` without `null`. MIR declares the local the
+    /// value moves into after the test with it.
+    pub present_types: FxHashMap<ExprId, T>,
 }
 
 /// The working instantiation: the engine records in its native interned
@@ -1405,6 +1411,7 @@ impl<T> InferenceResult<'_, T> {
             call_plans: FxHashMap::default(),
             type_bindings: FxHashMap::default(),
             expr_adjustments: FxHashMap::default(),
+            present_types: FxHashMap::default(),
         }
     }
 }
@@ -3421,7 +3428,7 @@ impl<'db> InferenceContext<'db> {
             Expr::OptionalMemberAccess { base, member } => {
                 let base_ty = self.infer_expr(body, *base, &Expectation::None);
                 self.check_needless_chain(body, expr, *base, &base_ty);
-                let nonnull = self.peel_chain_null(&base_ty);
+                let nonnull = self.peel_chain_null(expr, &base_ty);
                 self.field_access(expr, &nonnull, member)
             }
             Expr::OptionalCall { callee, args } => {
@@ -3430,7 +3437,7 @@ impl<'db> InferenceContext<'db> {
                 self.optional_call_callee_depth -= 1;
                 self.report_mounted_reserved_call(expr, *callee);
                 self.check_needless_chain(body, expr, *callee, &callee_ty);
-                let nonnull = self.peel_chain_null(&callee_ty);
+                let nonnull = self.peel_chain_null(expr, &callee_ty);
                 let args = args.clone();
                 self.check_call_args(body, expr, *callee, &nonnull, false, &args)
             }
@@ -4415,7 +4422,7 @@ impl<'db> InferenceContext<'db> {
                 // value, so it dispatches on the peeled type (the
                 // corpus pins the skip semantics).
                 let lhs = if matches!(body.exprs[target], Expr::OptionalChain { .. }) {
-                    self.peel_chain_null(&lhs)
+                    self.peel_chain_null(target, &lhs)
                 } else {
                     lhs
                 };
@@ -5439,6 +5446,7 @@ impl<'db> InferenceContext<'db> {
                 // gives the fallback no shape: `cb ?? (x) -> { x }`
                 // returned as `unknown` still types `x` from `cb`.
                 let inner = self.remove_null(&lhs_ty);
+                self.result.present_types.insert(expr, inner.clone());
                 let rhs_expectation = match expected.adjust_for_branches(&mut self.table) {
                     enclosing @ Expectation::HasType(_)
                         if self.expectation_shapes(body, rhs, &enclosing) =>
@@ -5586,7 +5594,7 @@ impl<'db> InferenceContext<'db> {
         let subject = if optional {
             // Chain semantics: the base's null peels here and the
             // enclosing OptionalChain boundary re-unions it.
-            self.peel_chain_null(&base_ty)
+            self.peel_chain_null(expr, &base_ty)
         } else {
             base_ty
         };
@@ -5920,7 +5928,7 @@ impl<'db> InferenceContext<'db> {
     /// A `?.` link's base: null peels off (marking the enclosing chain
     /// frame so the BOUNDARY re-unions it) and the link proceeds on the
     /// non-null part - TS short-circuit semantics.
-    fn peel_chain_null(&mut self, ty: &Ty) -> Ty {
+    fn peel_chain_null(&mut self, link: ExprId, ty: &Ty) -> Ty {
         let resolved = self.structurally_resolve(ty);
         let nonnull = self.remove_null(&resolved);
         if nonnull != resolved
@@ -5928,6 +5936,7 @@ impl<'db> InferenceContext<'db> {
         {
             *top = true;
         }
+        self.result.present_types.insert(link, nonnull.clone());
         nonnull
     }
 
@@ -6836,7 +6845,7 @@ impl<'db> InferenceContext<'db> {
                 let member = member.clone();
 
                 let receiver = self.infer_expr(body, *base, &Expectation::None);
-                let nonnull = self.peel_chain_null(&receiver);
+                let nonnull = self.peel_chain_null(callee, &receiver);
                 let (ty, bound, resolution) = self.member_callee(call, callee, &nonnull, &member);
                 self.result.type_of_expr.insert(callee, ty.clone());
                 if let Some(resolution) = resolution {
@@ -12917,6 +12926,7 @@ impl<'db> InferenceContext<'db> {
             .type_of_expr
             .values_mut()
             .chain(result.type_of_pat.values_mut())
+            .chain(result.present_types.values_mut())
         {
             *ty = self.finalize_ty(ty).into_ty();
         }
@@ -15856,6 +15866,7 @@ impl<'db> InferenceContext<'db> {
             call_plans,
             type_bindings,
             expr_adjustments,
+            present_types,
         } = working;
         InferenceResult {
             type_of_expr: type_of_expr
@@ -15922,6 +15933,10 @@ impl<'db> InferenceContext<'db> {
                             .collect(),
                     )
                 })
+                .collect(),
+            present_types: present_types
+                .into_iter()
+                .map(|(expr, ty)| (expr, self.materialize_ty(&ty)))
                 .collect(),
         }
     }

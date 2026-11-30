@@ -107,14 +107,13 @@ fn trace<'db>(
             else {
                 return Trace::Unknown;
             };
+            // A change of type moves the same value.
+            if let Some(source) = value.moved_local() {
+                local = source;
+                end = index;
+                continue;
+            }
             match value {
-                Rvalue::Use(
-                    Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
-                ) => {
-                    local = *source;
-                    end = index;
-                    continue;
-                }
                 Rvalue::Aggregate {
                     kind:
                         AggregateKind::Class {
@@ -246,10 +245,12 @@ fn only_class<'db>(
         if writes != 1 {
             return None;
         }
-        match only? {
-            Rvalue::Use(
-                Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
-            ) => local = *source,
+        let only = only?;
+        if let Some(source) = only.moved_local() {
+            local = source;
+            continue;
+        }
+        match only {
             Rvalue::Aggregate {
                 kind:
                     AggregateKind::Class {

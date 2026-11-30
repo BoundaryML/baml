@@ -159,6 +159,7 @@ mod tests {
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![local("ret")],
         };
         // Ensure IDs/indexes stay coherent for this synthetic MIR.
@@ -219,6 +220,7 @@ mod tests {
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![local("ret")],
         };
         for (i, block) in body.blocks.iter_mut().enumerate() {

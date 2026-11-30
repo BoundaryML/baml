@@ -1046,12 +1046,6 @@ pub enum Instruction {
 
     /// Pop the condition on both edges and branch when true.
     PopJumpIfTrue(isize),
-    /// Keep a false value on the taken edge; pop on fallthrough.
-    JumpIfFalseOrPop(isize),
-    /// Keep a true value on the taken edge; pop on fallthrough.
-    JumpIfTrueOrPop(isize),
-    /// Keep a non-null value on the taken edge; pop on fallthrough.
-    JumpIfNotNullOrPop(isize),
 
     /// Pop tracing configuration for the immediately following call.
     SetCallTrace,
@@ -1380,9 +1374,6 @@ pub enum OpCode {
 
     // Conditional branches, appended to preserve serialized discriminants.
     PopJumpIfTrue,
-    JumpIfFalseOrPop,
-    JumpIfTrueOrPop,
-    JumpIfNotNullOrPop,
 
     /// Load-time specialization of `Call` for a plain bytecode function whose
     /// arguments already match its parameters and that receives every type
@@ -1572,9 +1563,6 @@ impl OpCode {
             | Self::PopJumpIfFalse
             | Self::JumpIfFalse
             | Self::PopJumpIfTrue
-            | Self::JumpIfFalseOrPop
-            | Self::JumpIfTrueOrPop
-            | Self::JumpIfNotNullOrPop
             | Self::VirtualLoadField
             | Self::VirtualStoreField
             | Self::CallEquals => 5,
@@ -1753,9 +1741,6 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::PopJumpIfFalse as u8 => Ok(Self::PopJumpIfFalse),
             x if x == Self::JumpIfFalse as u8 => Ok(Self::JumpIfFalse),
             x if x == Self::PopJumpIfTrue as u8 => Ok(Self::PopJumpIfTrue),
-            x if x == Self::JumpIfFalseOrPop as u8 => Ok(Self::JumpIfFalseOrPop),
-            x if x == Self::JumpIfTrueOrPop as u8 => Ok(Self::JumpIfTrueOrPop),
-            x if x == Self::JumpIfNotNullOrPop as u8 => Ok(Self::JumpIfNotNullOrPop),
             x if x == Self::JumpTable as u8 => Ok(Self::JumpTable),
             x if x == Self::MakeClosure as u8 => Ok(Self::MakeClosure),
             x if x == Self::MakeGenericFunction as u8 => Ok(Self::MakeGenericFunction),
@@ -1958,9 +1943,6 @@ impl std::fmt::Display for OpCode {
             Self::PopJumpIfFalse => "POP_JUMP_IF_FALSE",
             Self::JumpIfFalse => "JUMP_IF_FALSE",
             Self::PopJumpIfTrue => "POP_JUMP_IF_TRUE",
-            Self::JumpIfFalseOrPop => "JUMP_IF_FALSE_OR_POP",
-            Self::JumpIfTrueOrPop => "JUMP_IF_TRUE_OR_POP",
-            Self::JumpIfNotNullOrPop => "JUMP_IF_NOT_NULL_OR_POP",
             Self::JumpTable => "JUMP_TABLE",
             Self::MakeClosure => "MAKE_CLOSURE",
             Self::MakeGenericFunction => "MAKE_GENERIC_FUNCTION",
@@ -2129,9 +2111,6 @@ impl std::fmt::Display for Instruction {
             Instruction::PopJumpIfFalse(o) => write!(f, "POP_JUMP_IF_FALSE {o:+}"),
             Instruction::JumpIfFalse(o) => write!(f, "JUMP_IF_FALSE {o:+}"),
             Instruction::PopJumpIfTrue(o) => write!(f, "POP_JUMP_IF_TRUE {o:+}"),
-            Instruction::JumpIfFalseOrPop(o) => write!(f, "JUMP_IF_FALSE_OR_POP {o:+}"),
-            Instruction::JumpIfTrueOrPop(o) => write!(f, "JUMP_IF_TRUE_OR_POP {o:+}"),
-            Instruction::JumpIfNotNullOrPop(o) => write!(f, "JUMP_IF_NOT_NULL_OR_POP {o:+}"),
             Instruction::BinOp(op) => write!(f, "BIN_OP {op}"),
             Instruction::CmpOp(op) => write!(f, "CMP_OP {op}"),
             Instruction::AddInt => f.write_str("ADD_INT"),
@@ -3089,10 +3068,7 @@ impl Bytecode {
                 Instruction::Jump(offset)
                 | Instruction::PopJumpIfFalse(offset)
                 | Instruction::JumpIfFalse(offset)
-                | Instruction::PopJumpIfTrue(offset)
-                | Instruction::JumpIfFalseOrPop(offset)
-                | Instruction::JumpIfTrueOrPop(offset)
-                | Instruction::JumpIfNotNullOrPop(offset) => {
+                | Instruction::PopJumpIfTrue(offset) => {
                     // In the old VM, offset is relative to the instruction
                     // itself (IP was pre-incremented before step() ran, and
                     // the jump uses instruction_ptr.checked_add_signed(offset)
@@ -3533,9 +3509,6 @@ impl Bytecode {
             Instruction::PopJumpIfFalse(_) => OpCode::PopJumpIfFalse,
             Instruction::JumpIfFalse(_) => OpCode::JumpIfFalse,
             Instruction::PopJumpIfTrue(_) => OpCode::PopJumpIfTrue,
-            Instruction::JumpIfFalseOrPop(_) => OpCode::JumpIfFalseOrPop,
-            Instruction::JumpIfTrueOrPop(_) => OpCode::JumpIfTrueOrPop,
-            Instruction::JumpIfNotNullOrPop(_) => OpCode::JumpIfNotNullOrPop,
 
             // Two-operand variants
             Instruction::JumpTable(_) => OpCode::JumpTable,
@@ -3879,15 +3852,10 @@ mod compact_tests {
 
     #[test]
     fn conditional_branches_encode_both_directions_and_round_trip() {
-        let branches = [
-            (
-                Instruction::PopJumpIfTrue as fn(isize) -> Instruction,
-                OpCode::PopJumpIfTrue,
-            ),
-            (Instruction::JumpIfFalseOrPop, OpCode::JumpIfFalseOrPop),
-            (Instruction::JumpIfTrueOrPop, OpCode::JumpIfTrueOrPop),
-            (Instruction::JumpIfNotNullOrPop, OpCode::JumpIfNotNullOrPop),
-        ];
+        let branches = [(
+            Instruction::PopJumpIfTrue as fn(isize) -> Instruction,
+            OpCode::PopJumpIfTrue,
+        )];
         for (branch, opcode) in branches {
             assert_eq!(opcode.encoded_size(), 5);
             assert_eq!(OpCode::try_from(opcode as u8).unwrap(), opcode);

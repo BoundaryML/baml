@@ -201,9 +201,6 @@ pub(crate) fn display_instruction(
         Instruction::Jump(offset)
         | Instruction::PopJumpIfFalse(offset)
         | Instruction::PopJumpIfTrue(offset)
-        | Instruction::JumpIfFalseOrPop(offset)
-        | Instruction::JumpIfTrueOrPop(offset)
-        | Instruction::JumpIfNotNullOrPop(offset)
         | Instruction::JumpIfFalse(offset) => {
             format!("(to {})", instruction_ptr.wrapping_add_signed(*offset))
         }
@@ -500,9 +497,6 @@ fn instruction_style(instruction: &Instruction) -> Style {
         Instruction::Jump(_)
         | Instruction::PopJumpIfFalse(_)
         | Instruction::PopJumpIfTrue(_)
-        | Instruction::JumpIfFalseOrPop(_)
-        | Instruction::JumpIfTrueOrPop(_)
-        | Instruction::JumpIfNotNullOrPop(_)
         | Instruction::JumpIfFalse(_)
         | Instruction::JumpIfLocalsCmp { .. }
         | Instruction::JumpIfLocalConstCmp { .. }
@@ -761,9 +755,6 @@ fn display_bytecode_textual(function: &Function) -> String {
             Instruction::Jump(offset)
             | Instruction::PopJumpIfFalse(offset)
             | Instruction::PopJumpIfTrue(offset)
-            | Instruction::JumpIfFalseOrPop(offset)
-            | Instruction::JumpIfTrueOrPop(offset)
-            | Instruction::JumpIfNotNullOrPop(offset)
             | Instruction::JumpIfFalse(offset)
             | Instruction::JumpIfLocalsCmp { offset, .. }
             | Instruction::JumpIfLocalConstCmp { offset, .. } => {
@@ -935,22 +926,13 @@ fn display_instruction_textual(
                 .unwrap_or_else(|| format!("?{target}"));
             format!("jump_if_false {label}")
         }
-        Instruction::PopJumpIfTrue(offset)
-        | Instruction::JumpIfFalseOrPop(offset)
-        | Instruction::JumpIfTrueOrPop(offset)
-        | Instruction::JumpIfNotNullOrPop(offset) => {
-            let name = match instruction {
-                Instruction::PopJumpIfTrue(_) => "pop_jump_if_true",
-                Instruction::JumpIfFalseOrPop(_) => "jump_if_false_or_pop",
-                Instruction::JumpIfTrueOrPop(_) => "jump_if_true_or_pop",
-                _ => "jump_if_not_null_or_pop",
-            };
+        Instruction::PopJumpIfTrue(offset) => {
             let target = ip.wrapping_add_signed(*offset);
             let label = label_map
                 .get(&target)
                 .cloned()
                 .unwrap_or_else(|| format!("?{target}"));
-            format!("{name} {label}")
+            format!("pop_jump_if_true {label}")
         }
         Instruction::JumpIfLocalsCmp { cmp, a, b, offset } => {
             let target = ip.wrapping_add_signed(*offset);
@@ -1382,9 +1364,6 @@ fn display_expanded_metadata(ip: usize, instruction: &Instruction, function: &Fu
         Instruction::Jump(offset)
         | Instruction::PopJumpIfFalse(offset)
         | Instruction::PopJumpIfTrue(offset)
-        | Instruction::JumpIfFalseOrPop(offset)
-        | Instruction::JumpIfTrueOrPop(offset)
-        | Instruction::JumpIfNotNullOrPop(offset)
         | Instruction::JumpIfFalse(offset) => {
             let target = ip.wrapping_add_signed(*offset);
             format!("(to {target})")
@@ -1607,13 +1586,7 @@ pub fn display_compact_bytecode(
             }
 
             // Jump i32 operand: show relative offset and resolved absolute target
-            OpCode::Jump
-            | OpCode::PopJumpIfFalse
-            | OpCode::JumpIfFalse
-            | OpCode::PopJumpIfTrue
-            | OpCode::JumpIfFalseOrPop
-            | OpCode::JumpIfTrueOrPop
-            | OpCode::JumpIfNotNullOrPop => {
+            OpCode::Jump | OpCode::PopJumpIfFalse | OpCode::JumpIfFalse | OpCode::PopJumpIfTrue => {
                 let offset_val = read_i32(code, &mut pc);
                 let target = (pc as i64 + offset_val as i64) as usize;
                 writeln!(f, "{offset_val:+}  (-> {target:04})")?;

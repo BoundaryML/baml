@@ -552,22 +552,6 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
             write_operand(f, db, context)?;
             write!(f, ";")
         }
-        Terminator::ShortCircuit {
-            operand,
-            kind,
-            destination,
-            eval_rhs,
-            join,
-        } => {
-            let op = match kind {
-                crate::ShortCircuitKind::And => "&&",
-                crate::ShortCircuitKind::Or => "||",
-                crate::ShortCircuitKind::Coalesce => "??",
-            };
-            write!(f, "{destination} = short_circuit({op}) ")?;
-            write_operand(f, db, operand)?;
-            write!(f, " -> [eval: {eval_rhs}, join: {join}];")
-        }
     }
 }
 
@@ -599,6 +583,14 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
             write!(f, "trace_hook_settings({with_settings})")
         }
         Rvalue::Use(operand) => write_operand(f, db, operand),
+        Rvalue::Narrow(operand) => {
+            write!(f, "narrow ")?;
+            write_operand(f, db, operand)
+        }
+        Rvalue::Widen(operand) => {
+            write!(f, "widen ")?;
+            write_operand(f, db, operand)
+        }
         Rvalue::IsOmitted(place) => write!(f, "is_omitted({place})"),
         Rvalue::Take(place) => write!(f, "take({place})"),
         Rvalue::VirtualFieldAccess {

@@ -17,7 +17,11 @@ use crate::{
 impl<'db> Generator<'_, 'db> {
     pub(super) fn rvalue(&mut self, block: BlockId, rvalue: &Rvalue<'db>) -> Gen<Expr> {
         let code = match rvalue {
-            Rvalue::Use(operand) => return self.operand(block, operand),
+            // A change of type moves the value; the store converts its
+            // representation to the destination's, as for any value.
+            Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
+                return self.operand(block, operand);
+            }
             Rvalue::IsOmitted(place) => {
                 let value = self.load(block, place)?;
                 let value = self.value_arg(&value);

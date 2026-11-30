@@ -568,13 +568,6 @@ impl Analysis {
                 term if memory::terminator_clobbers(clobber_model, term).heap => {
                     facts = Facts::default();
                 }
-                Terminator::ShortCircuit { destination, .. } => {
-                    if let Place::Local(local) = destination {
-                        facts.forget(*local);
-                    } else {
-                        facts = Facts::default();
-                    }
-                }
                 Terminator::NarrowBind { destination, .. } => facts.forget(*destination),
                 _ => {}
             }

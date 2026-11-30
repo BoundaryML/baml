@@ -20,8 +20,8 @@ use baml_db::{
     baml_compiler2_hir_ty::render::Viewpoint,
     baml_compiler2_mir::{
         BinOp, CellId, Constant, IntrinsicOp, MirFunction, MirFunctionBody, MirFunctionKind,
-        Operand, OptLevel, Place, Rule, RuntimeTy, Rvalue, ShortCircuitKind, StatementKind,
-        Subject, Terminator, Violation, count_violations, definition_display_name, lower_function,
+        Operand, OptLevel, Place, Rule, RuntimeTy, Rvalue, StatementKind, Subject, Terminator,
+        Violation, count_violations, definition_display_name, lower_function,
         lower_global_initializer, lower_package_init, pretty::display_function,
     },
 };
@@ -569,7 +569,6 @@ struct Stats {
     lowering_failures: usize,
     virtual_calls: BTreeMap<&'static str, usize>,
     make_virtual_function: usize,
-    short_circuits: BTreeMap<&'static str, usize>,
     omitted: usize,
     omitted_compares: usize,
     intrinsics: BTreeMap<&'static str, usize>,
@@ -578,7 +577,8 @@ struct Stats {
     unknown_named: usize,
     unknown_temporaries: usize,
     literal_locals: usize,
-    retyping_copies: usize,
+    narrows: usize,
+    widens: usize,
     binary_ops: BTreeMap<(String, &'static str, &'static str), usize>,
     unary_ops: BTreeMap<(String, &'static str), usize>,
 }
@@ -611,9 +611,7 @@ impl Stats {
         for block in &body.blocks {
             for statement in &block.statements {
                 match &statement.kind {
-                    StatementKind::Assign { destination, value } => {
-                        self.rvalue(body, destination, value);
-                    }
+                    StatementKind::Assign { value, .. } => self.rvalue(body, value),
                     StatementKind::Intrinsic { op, args } => {
                         *self.intrinsics.entry(intrinsic_name(*op)).or_default() += 1;
                         let omitted = args.iter().filter(|arg| is_omitted(arg)).count();
@@ -637,17 +635,15 @@ impl Stats {
         }
     }
 
-    fn rvalue(&mut self, body: &MirFunctionBody<'_>, destination: &Place, value: &Rvalue<'_>) {
+    fn rvalue(&mut self, body: &MirFunctionBody<'_>, value: &Rvalue<'_>) {
         match value {
-            Rvalue::Use(operand) => {
-                if let (
-                    Place::Local(to),
-                    Operand::Copy(Place::Local(from)) | Operand::Move(Place::Local(from)),
-                ) = (destination, operand)
-                    && body.local(*to).ty != body.local(*from).ty
-                {
-                    self.retyping_copies += 1;
-                }
+            Rvalue::Use(operand) => self.operands([operand]),
+            Rvalue::Narrow(operand) => {
+                self.narrows += 1;
+                self.operands([operand]);
+            }
+            Rvalue::Widen(operand) => {
+                self.widens += 1;
                 self.operands([operand]);
             }
             Rvalue::BinaryOp { op, left, right } => {
@@ -730,15 +726,6 @@ impl Stats {
                 self.operands([callee]);
                 self.operands(args);
             }
-            Terminator::ShortCircuit { operand, kind, .. } => {
-                let kind = match kind {
-                    ShortCircuitKind::And => "&&",
-                    ShortCircuitKind::Or => "||",
-                    ShortCircuitKind::Coalesce => "??",
-                };
-                *self.short_circuits.entry(kind).or_default() += 1;
-                self.operands([operand]);
-            }
             Terminator::Branch {
                 condition: operand, ..
             }
@@ -785,13 +772,6 @@ impl Stats {
             );
         }
         row("make_virtual_function", self.make_virtual_function);
-        row("short_circuit", self.short_circuits.values().sum());
-        for kind in ["&&", "||", "??"] {
-            row(
-                &format!("  {kind}"),
-                self.short_circuits.get(kind).copied().unwrap_or(0),
-            );
-        }
         row("<omitted> operands", self.omitted);
         row("  in == or != compares", self.omitted_compares);
         row("intrinsic statements", self.intrinsics.values().sum());
@@ -807,10 +787,8 @@ impl Stats {
         row("  parameters and named locals", self.unknown_named);
         row("  compiler temporaries", self.unknown_temporaries);
         row("literal-typed locals", self.literal_locals);
-        row(
-            "copies between differently typed locals",
-            self.retyping_copies,
-        );
+        row("narrow", self.narrows);
+        row("widen", self.widens);
         row("binary operators", self.binary_ops.values().sum());
         for ((op, left, right), count) in sorted_by_count(&self.binary_ops) {
             row(&format!("  {left} {op} {right}"), count);
@@ -1121,10 +1099,7 @@ mod tests {
                 .and_then(|count| count.parse::<usize>().ok())
                 .unwrap_or_else(|| panic!("no row for {}:\n{text}", rule.name()))
         };
-        assert_eq!(row(Rule::ShortCircuit), 1, "{text}");
-        assert!(
-            text.contains("user.f bb0 terminator: short_circuit(Coalesce)"),
-            "{text}"
-        );
+        assert_eq!(row(Rule::NullCompare), 1, "{text}");
+        assert!(text.contains("`==` against `null`"), "{text}");
     }
 }

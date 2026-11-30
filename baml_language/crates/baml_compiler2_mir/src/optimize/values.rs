@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::{
-    BinOp, Constant, MirFunctionBody, Operand, OptLevel, Place, Rvalue, ShortCircuitKind,
-    Statement, StatementKind, Terminator, UnaryOp,
+    BinOp, Constant, MirFunctionBody, Operand, OptLevel, Place, Rvalue, Statement, StatementKind,
+    Terminator, UnaryOp,
 };
 
 fn scalar(constant: &Constant<'_>) -> bool {
@@ -19,11 +19,10 @@ fn scalar(constant: &Constant<'_>) -> bool {
 /// Propagate immutable scalar definitions, including named bindings. Keeping the
 /// definitions until ordinary DCE preserves locals used in projection positions.
 ///
-/// A copy into a local of another declared type is a narrowing, guarded by a
-/// type test: it takes a constant only of exactly its type. The constant need
-/// not be a value of the narrower type (an argument an inlined callee tests,
-/// in the arm the test rules out), and the local would then hold one it is
-/// not declared to.
+/// A `narrow` is guarded by a type test: it takes a constant only of exactly
+/// its destination's type. The constant need not be a value of the narrower
+/// type (an argument an inlined callee tests, in the arm the test rules
+/// out), and the local would then hold one it is not declared to.
 pub(super) fn fold_constants(body: &mut MirFunctionBody<'_>, arity: usize) {
     let defs = super::count_local_defs(body);
     let mut constants: HashMap<_, Operand<'_>> = HashMap::new();
@@ -34,15 +33,13 @@ pub(super) fn fold_constants(body: &mut MirFunctionBody<'_>, arity: usize) {
                 let refused = match &statement.kind {
                     StatementKind::Assign {
                         destination: Place::Local(destination),
-                        value: Rvalue::Use(Operand::Copy(Place::Local(source))),
-                    } if !super::same_declared_type(&body.locals, *destination, *source) => {
-                        !matches!(
-                            constants.get(source),
-                            Some(Operand::Constant(constant))
-                                if constant_type(constant).as_ref()
-                                    == Some(&body.locals[destination.0].ty)
-                        )
-                    }
+                        value: Rvalue::Narrow(Operand::Copy(Place::Local(source))),
+                    } => !matches!(
+                        constants.get(source),
+                        Some(Operand::Constant(constant))
+                            if constant_type(constant).as_ref()
+                                == Some(&body.locals[destination.0].ty)
+                    ),
                     _ => false,
                 };
                 if !refused {
@@ -83,30 +80,6 @@ pub(super) fn fold_constants(body: &mut MirFunctionBody<'_>, arity: usize) {
                 then_block,
                 else_block,
             }) => Some(if *value { *then_block } else { *else_block }),
-            Some(Terminator::ShortCircuit {
-                operand: Operand::Constant(value),
-                kind,
-                destination,
-                eval_rhs,
-                join,
-            }) if scalar(value) => {
-                let taken = match (kind, value) {
-                    (ShortCircuitKind::And, Constant::Bool(value)) => !value,
-                    (ShortCircuitKind::Or, Constant::Bool(value)) => *value,
-                    (ShortCircuitKind::Coalesce, value) => !matches!(value, Constant::Null),
-                    _ => continue,
-                };
-                if taken {
-                    block.statements.push(Statement {
-                        kind: StatementKind::Assign {
-                            destination: destination.clone(),
-                            value: Rvalue::Use(Operand::Constant(value.clone())),
-                        },
-                        span: block.terminator_span,
-                    });
-                }
-                Some(if taken { *join } else { *eval_rhs })
-            }
             _ => None,
         };
         if let Some(target) = target {
@@ -777,6 +750,7 @@ mod tests {
         let original = MirFunctionBody {
             blocks: vec![block],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: [None, Some("named"), None]
                 .into_iter()
                 .map(|name| LocalDecl {

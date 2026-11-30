@@ -264,7 +264,11 @@ use sha2::{Digest, Sha256};
 /// natives no longer read the omission sentinel. A direct call records no
 /// argument layout, and a defaulted parameter is read through a local of its
 /// own.
-pub const FORMAT_VERSION: u32 = 37;
+///
+/// Version 38: the `JumpIfFalseOrPop`, `JumpIfTrueOrPop` and
+/// `JumpIfNotNullOrPop` instructions are gone: `&&`, `||` and `??` are
+/// plain branches. Every opcode declared after them shifted down by three.
+pub const FORMAT_VERSION: u32 = 38;
 
 const MAGIC: [u8; 4] = *b"BEXC";
 

@@ -344,11 +344,9 @@ impl<'db> Generator<'_, 'db> {
         }
         for block in &self.body.blocks {
             let declaration = match &block.terminator {
-                Some(
-                    Terminator::Branch { .. }
-                    | Terminator::NarrowBind { .. }
-                    | Terminator::ShortCircuit { .. },
-                ) => format!("let mut c{}: bool = false;", block.id.0),
+                Some(Terminator::Branch { .. } | Terminator::NarrowBind { .. }) => {
+                    format!("let mut c{}: bool = false;", block.id.0)
+                }
                 Some(Terminator::Switch { .. }) => format!("let mut d{}: i64 = 0;", block.id.0),
                 _ => continue,
             };

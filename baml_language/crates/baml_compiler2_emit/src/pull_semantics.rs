@@ -345,7 +345,9 @@ pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
 ) -> Result<(), S::Error> {
     match rvalue {
         Rvalue::TraceHookSettings { with_settings } => sink.trace_hook_settings(*with_settings),
-        Rvalue::Use(operand) => walk_operand_pull(sink, operand),
+        Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
+            walk_operand_pull(sink, operand)
+        }
         // The parameter compared with the omission sentinel.
         Rvalue::IsOmitted(place) => {
             let tested = Operand::Copy(place.clone());
