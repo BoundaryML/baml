@@ -732,6 +732,7 @@ async fn malformed_publisher_settings_fail_before_writing_an_artifact() {
   Valid [boundary] settings:
     project
     api_url
+    services_url
     upload_source"#,
         ),
     ] {

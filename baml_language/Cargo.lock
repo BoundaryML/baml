@@ -1114,8 +1114,9 @@ dependencies = [
 
 [[package]]
 name = "bcs-sdk"
-version = "0.1.1"
-source = "git+https://github.com/BoundaryML/bcs.git?rev=834a0e7cf6d618a22a5dda9842cb23f7994e98fd#834a0e7cf6d618a22a5dda9842cb23f7994e98fd"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54ecb4746e7150538016608a81cac8c6283db1cb207f194030d4ba322a27e734"
 dependencies = [
  "btel-core",
  "bytes",
@@ -1772,8 +1773,9 @@ dependencies = [
 
 [[package]]
 name = "btel-core"
-version = "0.1.1"
-source = "git+https://github.com/BoundaryML/bcs.git?rev=834a0e7cf6d618a22a5dda9842cb23f7994e98fd#834a0e7cf6d618a22a5dda9842cb23f7994e98fd"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2421a8cbbcdf7dd05b367bf6a0e4dff0aa93dd8ae2fcd4a045a956ad701db88a"
 dependencies = [
  "base64",
  "num-bigint",
