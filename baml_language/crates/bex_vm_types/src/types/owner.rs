@@ -163,6 +163,42 @@ pub fn package_compilation_unit_hash(
         .map(|metadata| metadata.compilation_unit_hash)
 }
 
+/// Whether the package at `package` is one of the language's own
+/// ([`super::PackageKind::Language`]); `false` for a null pointer.
+#[must_use]
+pub fn package_is_language(package: HeapPtr) -> bool {
+    if package.is_null() {
+        return false;
+    }
+    // SAFETY: as in `package_label`. Read-only: a package's kind is set when
+    // it is allocated and never changes.
+    #[expect(unsafe_code, reason = "a function's owner is read for its kind")]
+    let crate::Object::Package(package) = (unsafe { package.get() }) else {
+        unreachable!("a function's owner edge points at a package")
+    };
+    matches!(package.kind, super::PackageKind::Language(_))
+}
+
+/// The build of the package at `package` ([`super::Package::build_id`]), or
+/// `None` for a null pointer and for a package that carries none.
+#[must_use]
+pub fn package_build_id(package: HeapPtr) -> Option<[u8; 16]> {
+    if package.is_null() {
+        return None;
+    }
+    // SAFETY: as in `package_label`: the owner edge keeps the package live
+    // wherever the function is. Read-only: a package's build is set when it
+    // is allocated and never changes.
+    #[expect(
+        unsafe_code,
+        reason = "a function's telemetry metadata reads its package's build"
+    )]
+    let crate::Object::Package(package) = (unsafe { package.get() }) else {
+        unreachable!("a function's owner edge points at a package")
+    };
+    package.build_id
+}
+
 impl Default for Owner {
     fn default() -> Self {
         Self::anonymous()

@@ -99,6 +99,11 @@ pub struct FunctionMetadata {
     /// function ran. `None` for a function no compiled package owns (host
     /// and native functions, named spans).
     pub compilation_unit_hash: Option<[u8; 32]>,
+    /// The build that produced the function's package, when the package
+    /// carries one: a package compiled at run time, which the recording's
+    /// header does not name. `None` leaves the header's build to stand for
+    /// the function when the header's is of its package.
+    pub build_id: Option<[u8; 16]>,
     pub namespace: Vec<String>,
     /// Slot names for captured inputs; `None` when they cannot be determined.
     pub argument_layout: Option<ArgumentLayout>,

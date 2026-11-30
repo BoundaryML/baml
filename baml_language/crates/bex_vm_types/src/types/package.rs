@@ -137,6 +137,12 @@ pub struct Package {
     /// runtime never keys or compares packages by it; `None` for a package
     /// no compile produced.
     pub metadata: Option<crate::identity::PackageMetadata>,
+    /// The build that produced the package, when it was compiled at run
+    /// time and described as a build (BEP-088). Its functions name it in
+    /// their telemetry definitions, since a recording's header names only
+    /// the build of the program's own package. `None` for every package of
+    /// the program, which the header speaks for.
+    pub build_id: Option<[u8; 16]>,
     /// Classes defined in the package.
     pub classes: IndexMap<LocalName, HeapPtr>,
     /// Enums defined in the package.
@@ -305,6 +311,7 @@ impl Package {
             kind: PackageKind::Ordinary,
             edges: IndexMap::new(),
             metadata: None,
+            build_id: None,
             classes: IndexMap::new(),
             enums: IndexMap::new(),
             interfaces: IndexMap::new(),

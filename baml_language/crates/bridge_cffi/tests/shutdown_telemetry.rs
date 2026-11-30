@@ -165,6 +165,7 @@ async fn recordings_name_the_build_the_program_carries() {
         .compilation_unit_hash
         .0;
     let build = btel_types::BuildRecord {
+        parent_build_id: None,
         build_id: [3; 16],
         timestamp_unix_ns: 1_700_000_000_000_000_000,
         origin: btel_types::BuildOrigin::Generate,

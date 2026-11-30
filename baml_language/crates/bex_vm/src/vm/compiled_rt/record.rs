@@ -486,7 +486,9 @@ impl BexVm {
                 args,
                 None,
                 CallTypeArgs { carried, passed },
-                |caller, callee| Self::register_call_path_functions(&self.heap, caller, callee),
+                |caller, callee, late| {
+                    Self::register_call_path_functions(&self.heap, caller, callee, late)
+                },
             )
         }
     }
