@@ -301,32 +301,38 @@ let next_timer = s.turn(|event| match event {        // one turn
 The support library is the crate's `futures` layer: a call is a Rust future, and whichever thread polls it gives the library its turn.
 
 ```
- your async fn                               any executor (tokio, ...)
+ your async fn                                any executor (tokio, ...)
       │  round_trip(&x).await
       ▼
- Call<T, E>, a Future ── poll ──▶ lock the library
-                                  first poll: build the arguments, start the call
-                                  a turn is owed?  run one
-                                  my call ended?   copy the result → Ready
-                                  otherwise        keep my waker  → Pending
+ futures::call(..) ── build the arguments, start the call ──▶ a Call<T, E>
 
- I/O thread ── wake ──────────▶ wake ONE waiting Call
+ Call<T, E>, a Future ── poll ──▶ my call ended?   copy the result → Ready
+                                  a turn is owed?  lock the library, run one, look again
+                                  otherwise        keep my waker   → Pending
+
+ I/O thread ── wake ──────────▶ a turn is owed; wake ONE waiting Call
  timer thread ── BAML timer due ▶ the same
 ```
 
 In outline:
 
 ```rust
+fn call(library, export, args) -> Call<T, E> {            // what a generated function calls
+    let s = library.session();                            // the lock
+    let id = s.start(export, args.to_baml(&s));           // queued; nothing has run yet
+    turn_owed = true;
+    Call { id }
+}
+
 impl Future for Call<T, E> {
     fn poll(&mut self, cx) -> Poll<Result<T, Error<E>>> {
-        let s = library.session();                       // BAML runs on the polling thread
-        if !self.started { self.id = s.start(self.export, self.args.to_baml(&s)); }
-        if turn_is_owed() {                              // a call started, wake came, a timer fired
-            s.turn(|ended| results.insert(ended.call, ended));
-        }
-        match results.remove(self.id) {
-            Some(ended) => Poll::Ready(T::from_baml(ended.value)),
-            None        => { waiting.insert(self.id, cx.waker()); Poll::Pending }
+        loop {
+            if let Some(ended) = results.remove(self.id) {
+                return Poll::Ready(T::from_baml(ended.value));
+            }
+            waiting.insert(self.id, cx.waker());          // before the turn, so no wake is lost
+            if !take(turn_owed) { return Poll::Pending; }
+            library.session().turn(|ended| results.insert(ended.call, ended));   // BAML runs on this thread
         }
     }
 }
