@@ -264,7 +264,7 @@ impl PackArgs {
                 &db,
                 root,
                 &envelope.program,
-                crate::bytecode_cache::CLI_OPT_LEVEL,
+                crate::project_session::CLI_OPT_LEVEL,
                 "program.bexa",
                 fingerprint,
                 entries.as_deref(),
@@ -374,7 +374,8 @@ impl PackArgs {
                     package,
                     "cannot pack: compilation errors found",
                 )?;
-                crate::bytecode_cache::compile_program(&world, None)
+                world
+                    .compile(crate::project_session::CLI_OPT_LEVEL)
                     .map_err(|e| anyhow!("compilation failed: {e}"))?
             };
             return Ok((db, package, program, needs_format_hint));
@@ -535,81 +536,32 @@ impl PackArgs {
         }
     }
 
-    /// Project-mode load + compile through the bytecode cache — the same warm
-    /// flow as `baml run` (`run_command::load_and_compile`): whole-program hit
-    /// when nothing changed, served packages plus a fresh user package on an
-    /// edit. Pack shares run/check's exact cache key space, so a pack
-    /// right after a run (or a
-    /// re-pack) serves the identical `Program`. The packaged bytecode is
-    /// target-independent (the `--target` triple only selects the host binary
-    /// bytes), and emit determinism guarantees a reused image is byte-identical
-    /// to a fresh compile, so serving from cache never changes the artifact.
-    ///
-    /// Compiled bodies and bytecode must come from the same lowering.
+    /// Project-mode load + compile.
     fn load_and_compile_project(
         &self,
     ) -> Result<(ProjectDatabase, baml_db::SourceRoot, Program, bool)> {
-        let mut session = crate::project_session::ProjectSession::open(
-            self.project_dir.as_deref(),
-            if self.rust {
-                crate::project_session::CacheUse::Off
-            } else {
-                crate::project_session::CacheUse::ReadWrite
-            },
-        )?;
+        let session = crate::project_session::ProjectSession::open(self.project_dir.as_deref())?;
         if session.is_empty() {
             anyhow::bail!("no `.baml` files found in {}", session.root().display());
         }
         // Mirror `baml run`'s per-file format check: probe each source through
         // the formatter and emit a single advisory if any file would change.
         let needs_format_hint = session.needs_format_hint();
-
-        if let Some(program) = session.try_cached_program() {
-            let package = session.package;
-            return Ok((session.db, package, program, needs_format_hint));
-        }
-
-        // Seed the stdlib typed interface and install the served check rows —
-        // the same warm-database setup run/check/test use.
-        let warmth = session.warm_prep();
-        let (served, stdlib_interface_hit) = (warmth.served, warmth.stdlib_interface_hit);
         let db = &session.db;
         let package = session.package;
-        let cache = &session.cache;
 
         // Keep `baml pack` quiet during compilation. Its visible progress is
         // packaging/downloading/output-oriented; compile/count status belongs
         // to `check` and `generate`.
-        //
-        // With a cache, gate diagnostics through the incremental collector: it
-        // serves the check rows of an unchanged project and checks every file
-        // otherwise, returning the fresh per-file blobs to persist. Without a
-        // cache, run the honest full check (no blobs to store).
-        let (diagnostics, fresh_diagnostics) = if let Some(ctx) = cache {
-            let incremental = ctx.collect_diagnostics_incremental(db, package, served.as_ref());
-            (incremental.merged, Some(incremental.fresh_by_file))
-        } else {
-            (ProjectDiagnostics::collect(db), None)
-        };
+        let diagnostics = ProjectDiagnostics::collect(db);
         let world = crate::check_command::checked_world(
             &diagnostics,
             package,
             "cannot pack: compilation errors found",
         )?;
-        let program = crate::bytecode_cache::compile_program(&world, cache.as_ref())
+        let program = world
+            .compile(crate::project_session::CLI_OPT_LEVEL)
             .map_err(|e| anyhow!("compilation failed: {e}"))?;
-        if let Some(ctx) = cache {
-            let fresh = fresh_diagnostics
-                .as_ref()
-                .expect("a cache is present, so fresh diagnostics were computed");
-            ctx.verify_and_store(
-                &session,
-                &program,
-                fresh,
-                served.as_ref(),
-                stdlib_interface_hit,
-            )?;
-        }
         Ok((session.db, package, program, needs_format_hint))
     }
 

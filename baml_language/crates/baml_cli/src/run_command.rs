@@ -925,52 +925,17 @@ impl RunArgs {
             return self.load_and_compile_standalone(file);
         }
 
-        let mut session = crate::project_session::ProjectSession::open(
-            self.project_dir.as_deref(),
-            crate::project_session::CacheUse::ReadWrite,
-        )?;
+        let session = crate::project_session::ProjectSession::open(self.project_dir.as_deref())?;
         if session.is_empty() {
             anyhow::bail!("no `.baml` files found in {}", session.root().display());
         }
         let needs_format_hint = session.needs_format_hint();
-
-        if let Some(program) = session.try_cached_program() {
-            if program.validate().is_ok() {
-                return Ok(Prepared {
-                    recording_root: session.root().to_path_buf(),
-                    launch_context: Default::default(),
-                    recording_sources: crate::runtime_telemetry::session_sources(&session),
-                    db: session.db,
-                    package: session.package,
-                    program,
-                    needs_format_hint,
-                });
-            }
-        }
-
-        // Seed the stdlib typed interface before the first typecheck query (a
-        // build constant, so it applies to every compile and is gated off under
-        // verify) and install the served check rows — the same warm-database
-        // setup `check` and `test` run.
-        let warmth = session.warm_prep();
-        let (served, stdlib_interface_hit) = (warmth.served, warmth.stdlib_interface_hit);
         let db = &session.db;
         let package = session.package;
-        let cache = &session.cache;
 
         // `baml run` keeps the compile phase silent; the program's output is
         // the point. Compile/count progress belongs to `check` and `generate`.
-        //
-        // With a cache, gate diagnostics through the incremental collector: it
-        // serves the check rows of an unchanged project and checks every file
-        // otherwise, returning the fresh per-file blobs to persist. Without a
-        // cache, run the honest full check (no blobs to store).
-        let (diagnostics, fresh_diagnostics) = if let Some(ctx) = cache {
-            let incremental = ctx.collect_diagnostics_incremental(db, package, served.as_ref());
-            (incremental.merged, Some(incremental.fresh_by_file))
-        } else {
-            (ProjectDiagnostics::collect(db), None)
-        };
+        let diagnostics = ProjectDiagnostics::collect(db);
         // Only errors stop the run. Warnings are deliberately not surfaced:
         // a successful execution prints only the program's output.
         let world = crate::check_command::checked_world(
@@ -978,20 +943,9 @@ impl RunArgs {
             package,
             "cannot run: compilation errors found",
         )?;
-        let program = crate::bytecode_cache::compile_program(&world, cache.as_ref())
+        let program = world
+            .compile(crate::project_session::CLI_OPT_LEVEL)
             .map_err(|e| anyhow!("compilation failed: {e}"))?;
-        if let Some(ctx) = cache {
-            let fresh = fresh_diagnostics
-                .as_ref()
-                .expect("a cache is present, so fresh diagnostics were computed");
-            ctx.verify_and_store(
-                &session,
-                &program,
-                fresh,
-                served.as_ref(),
-                stdlib_interface_hit,
-            )?;
-        }
         Ok(Prepared {
             recording_root: session.root().to_path_buf(),
             launch_context: Default::default(),
@@ -1026,7 +980,8 @@ impl RunArgs {
                 package,
                 &format!("cannot run: compilation errors in {display}"),
             )?;
-            crate::bytecode_cache::compile_program(&world, None)
+            world
+                .compile(crate::project_session::CLI_OPT_LEVEL)
                 .map_err(|e| anyhow!("compilation failed: {e}"))?
         };
         Ok(Prepared {
@@ -1077,7 +1032,8 @@ impl RunArgs {
                 package,
                 "cannot evaluate expression: compilation errors",
             )?;
-            crate::bytecode_cache::compile_program(&world, None)
+            world
+                .compile(crate::project_session::CLI_OPT_LEVEL)
                 .map_err(|e| anyhow!("compilation failed: {e}"))?
         };
         let prepared = Prepared {

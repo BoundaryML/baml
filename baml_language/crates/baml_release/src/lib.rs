@@ -39,11 +39,6 @@ pub fn bridges_dir() -> PathBuf {
     baml_home().join("bridges")
 }
 
-/// Content-addressed build cache shared by all projects.
-pub fn build_cache_dir() -> PathBuf {
-    baml_home().join("build").join("cache")
-}
-
 /// Local telemetry recordings.
 pub fn btel_dir() -> PathBuf {
     baml_home().join("btel")

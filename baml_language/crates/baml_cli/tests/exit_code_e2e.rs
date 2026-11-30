@@ -1053,50 +1053,6 @@ fn test_no_tests_succeeds() {
     assert_eq!(report["summary"]["outcome"], "pass", "{report}");
 }
 
-/// A malformed build-cache variable is an error, never a silently different
-/// cache mode; a well-formed one is accepted.
-#[test]
-fn build_cache_env_is_validated() {
-    let built = &common::baml_cli();
-    let tmp = tempfile::tempdir().unwrap();
-    create_project(
-        tmp.path(),
-        "function greet(name: string) -> string {\n  \"Hello, \" + name\n}\n",
-    );
-
-    for (name, value) in [
-        ("BAML_BUILD_CACHE", "maybe"),
-        ("DEV_BAML_BUILD_CACHE_VERIFY", "sometimes"),
-    ] {
-        let output = run_baml_cli_with_env(
-            built,
-            tmp.path(),
-            &["check", "--project-dir", "."],
-            &[(name, value)],
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "{name}={value}: {stderr}");
-        assert!(stderr.contains(name), "{name}={value}: {stderr}");
-    }
-
-    for (name, value) in [
-        ("BAML_BUILD_CACHE", "off"),
-        ("DEV_BAML_BUILD_CACHE_VERIFY", "always"),
-    ] {
-        let output = run_baml_cli_with_env(
-            built,
-            tmp.path(),
-            &["check", "--project-dir", "."],
-            &[(name, value)],
-        );
-        assert!(
-            output.status.success(),
-            "{name}={value}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-}
-
 /// `--test-timeout` fails a test that outlives it; `none` removes the deadline.
 #[test]
 fn test_timeout_flag_bounds_each_test() {

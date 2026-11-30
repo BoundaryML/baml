@@ -153,7 +153,7 @@ pub struct ProjectDatabase {
     /// a query memoized while it was `None` would record no dependency and a
     /// later root on a reused database would be invisible to the memo.
     source_roots: Option<SourceRootTable>,
-    /// Per-file throw facts seeded from a previous compile (bytecode cache).
+    /// Per-file throw facts seeded from a previous compile.
     ///
     /// Same present-from-construction discipline as `source_roots`: a real
     /// `#[salsa::input]` handle created **once** (empty) in
@@ -169,15 +169,15 @@ pub struct ProjectDatabase {
     /// stdlib is installed; created once by [`Self::install_stdlib`] and
     /// re-pointed through its Salsa setter on every later install.
     lang_roots: Option<LangRootsInput>,
-    /// Stdlib packages' typed interfaces seeded from a previous compile
-    /// (bytecode cache). Same present-from-construction discipline as
+    /// Stdlib packages' typed interfaces seeded from a precomputed prefix.
+    /// Same present-from-construction discipline as
     /// `seeded_throw_facts`, so `package_interface::package_interface` reads
     /// the seed through a **tracked** dependency (an absent-then-added handle
     /// would leave a stale memo on a reused database, e.g. the LSP's
     /// long-lived `ProjectDatabase`).
     seeded_stdlib_interface: Option<SeededStdlibInterface>,
-    /// Per-function `callable_throws` values seeded from a previous compile
-    /// (bytecode cache). Same present-from-construction discipline as the
+    /// Per-function `callable_throws` values seeded from a previous compile.
+    /// Same present-from-construction discipline as the
     /// other seeds, so `callable::callable_throws` reads the seed through a
     /// **tracked** dependency.
     seeded_callable_throws: Option<SeededCallableThrows>,
@@ -1124,8 +1124,8 @@ impl ProjectDatabase {
     // ── Seeds and mounts ─────────────────────────────────────────────────────
 
     /// Seed per-file throw facts from a previous compile of identical file
-    /// content (bytecode-cache per-file reuse); keys are full source-file path
-    /// strings, heads are located by edge path from the file's own package.
+    /// content; keys are full source-file path strings, heads are located by
+    /// edge path from the file's own package.
     ///
     /// This mutates the always-present `SeededThrowFacts` input (created in
     /// `new`) through its Salsa setter, so it bumps the revision and correctly

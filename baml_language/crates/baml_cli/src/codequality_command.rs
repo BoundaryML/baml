@@ -21,7 +21,7 @@ use serde::{Serialize, Serializer};
 use crate::{
     output::{Command, CommandContext, Outcome, Report},
     paint::Painter,
-    project_session::{CacheUse, ProjectSession},
+    project_session::ProjectSession,
     reporter::Reporter,
 };
 
@@ -218,7 +218,7 @@ impl Command for CodeQualityArgs {
     fn run(&self, cx: &CommandContext) -> Result<Outcome<CodeQualityReport>> {
         let metrics = self.selected()?;
         let reporter = Reporter::new();
-        let session = ProjectSession::open(cx.project_dir.as_deref(), CacheUse::Off)?;
+        let session = ProjectSession::open(cx.project_dir.as_deref())?;
         if session.is_empty() {
             bail!("no .baml files found in {}", session.root().display());
         }
@@ -769,7 +769,7 @@ mod tests {
         only: &[&str],
         show: impl Fn(&View, &mut Vec<u8>, &Painter) -> std::io::Result<()>,
     ) -> String {
-        let session = ProjectSession::open(Some(dir), CacheUse::Off).unwrap();
+        let session = ProjectSession::open(Some(dir)).unwrap();
         let only: Vec<PathBuf> = only.iter().map(|p| session.root().join(p)).collect();
         let view = View::new(session, &only);
         let mut out = Vec::new();

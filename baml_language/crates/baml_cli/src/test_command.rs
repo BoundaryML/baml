@@ -401,10 +401,7 @@ impl TestArgs {
     fn execute(&self, cx: &CommandContext, report: &mut TestReport) -> Result<ExitCode> {
         let reporter = Reporter::new();
         // ── 1. Load project ────────────────────────────────────────────────
-        let mut session = crate::project_session::ProjectSession::open(
-            cx.project_dir.as_deref(),
-            crate::project_session::CacheUse::ReadWrite,
-        )?;
+        let session = crate::project_session::ProjectSession::open(cx.project_dir.as_deref())?;
         let invocation =
             self.resolve_invocation(session.resolved.manifest.as_deref(), session.root())?;
         crate::output::init(invocation.output)?;
@@ -416,95 +413,45 @@ impl TestArgs {
             return Ok(crate::ExitCode::Failure);
         }
 
-        let cached_program = session.try_cached_program();
+        let db = &session.db;
+        let package = session.package;
+        // ── 2. Diagnostics ─────────────────────────────────────────────
+        // Keep `baml test` quiet during the compile phase. `baml check`
+        // and `baml generate` own the compile/count progress lines.
+        let diagnostics = baml_db::ProjectDiagnostics::collect(db);
+        // A refused world renders its errors as run/pack do; `test`
+        // reports the failure through its exit code.
+        let world = match baml_db::CheckedWorld::check(&diagnostics, package) {
+            Ok(world) => world,
+            Err(refused) => {
+                let rendered =
+                    crate::check_command::render_project_diagnostics(db, refused.errors());
+                eprintln!("{rendered}");
+                return Ok(crate::ExitCode::Failure);
+            }
+        };
 
-        let cached_engine = cached_program.and_then(|program| {
-            // Bytecode-cache hit: the Program carries the in-VM test registry,
-            // so the database (typecheck, HIR discovery, emit) is skipped.
-            let build = crate::build_record::provider(
-                &session.db,
-                session.package,
-                &program,
-                btel_types::BuildOrigin::Test,
-            );
-            match crate::runtime_telemetry::create_engine(
+        // 3. Compile + engine + runtime
+        let program = world
+            .compile(crate::project_session::CLI_OPT_LEVEL)
+            .map_err(|e| anyhow!("compilation failed: {e}"))?;
+
+        let build = crate::build_record::provider(
+            &session.db,
+            session.package,
+            &program,
+            btel_types::BuildOrigin::Test,
+        );
+        let engine = Arc::new(
+            crate::runtime_telemetry::create_engine(
                 program,
                 Vec::new(),
                 session.root(),
                 crate::runtime_telemetry::session_sources(&session),
                 build,
-            ) {
-                Ok(engine) => Some(Arc::new(engine)),
-                Err(_) => None,
-            }
-        });
-
-        let engine = if let Some(hit) = cached_engine {
-            hit
-        } else {
-            let warmth = session.warm_prep();
-            let (served, stdlib_interface_hit) = (warmth.served, warmth.stdlib_interface_hit);
-            let db = &session.db;
-            let package = session.package;
-            let cache = &session.cache;
-            // ── 2. Diagnostics ─────────────────────────────────────────────
-            // Keep `baml test` quiet during the compile phase. `baml check`
-            // and `baml generate` own the compile/count progress lines. With a
-            // cache, gate through the incremental collector (serve the check
-            // rows of an unchanged project, check every file otherwise, and
-            // carry the fresh per-file blobs into the manifest); without one,
-            // run the honest full check. The merged set is byte-identical.
-            let (diagnostics, fresh_diagnostics) = if let Some(ctx) = cache {
-                let incremental = ctx.collect_diagnostics_incremental(db, package, served.as_ref());
-                (incremental.merged, Some(incremental.fresh_by_file))
-            } else {
-                (baml_db::ProjectDiagnostics::collect(db), None)
-            };
-            // A refused world renders its errors as run/pack do; `test`
-            // reports the failure through its exit code.
-            let world = match baml_db::CheckedWorld::check(&diagnostics, package) {
-                Ok(world) => world,
-                Err(refused) => {
-                    let rendered =
-                        crate::check_command::render_project_diagnostics(db, refused.errors());
-                    eprintln!("{rendered}");
-                    return Ok(crate::ExitCode::Failure);
-                }
-            };
-
-            // 3. Compile + engine + runtime
-            let program = crate::bytecode_cache::compile_program(&world, cache.as_ref())
-                .map_err(|e| anyhow!("compilation failed: {e}"))?;
-            if let Some(ctx) = cache {
-                let fresh = fresh_diagnostics
-                    .as_ref()
-                    .expect("a cache is present, so fresh diagnostics were computed");
-                ctx.verify_and_store(
-                    &session,
-                    &program,
-                    fresh,
-                    served.as_ref(),
-                    stdlib_interface_hit,
-                )?;
-            }
-
-            let build = crate::build_record::provider(
-                &session.db,
-                session.package,
-                &program,
-                btel_types::BuildOrigin::Test,
-            );
-            Arc::new(
-                crate::runtime_telemetry::create_engine(
-                    program,
-                    Vec::new(),
-                    session.root(),
-                    crate::runtime_telemetry::session_sources(&session),
-                    build,
-                )
-                .context("failed to create engine")?,
             )
-        };
+            .context("failed to create engine")?,
+        );
         let unhandled_spawn_failures = Arc::new(AtomicUsize::new(0));
         let unhandled_spawn_failures_for_handler = Arc::clone(&unhandled_spawn_failures);
         engine.set_unhandled_spawn_error_handler(Some(Arc::new(move |report| {

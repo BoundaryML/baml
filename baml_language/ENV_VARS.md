@@ -26,8 +26,7 @@ Windows keeps an empty `login/cache/<endpoint-hash>.lock` beside each credential
 ├── telemetry.toml                CLI analytics opt-out
 ├── toolchains/<version>/         installed baml-cli
 ├── manifest-cache/
-├── bridges/<version>/<target>/   native library, shared by every language
-└── build/cache/
+└── bridges/<version>/<target>/   native library, shared by every language
 ```
 
 ## Variables
@@ -37,8 +36,6 @@ Windows keeps an empty `login/cache/<endpoint-hash>.lock` beside each credential
 | `BAML_HOME` | Move all BAML state (CI workspace, container, read-only home). |
 | `BAML_TOOLCHAIN` | Which toolchain `baml` runs: a channel, a version, or a path to a local `baml-cli`. Default `canary`. |
 | `BAML_MANIFEST_BASE_URL` | Release manifest mirror, used by the wrapper and the bridges. |
-| `BAML_BUILD_CACHE` | `false` turns off the build cache. |
-| `BAML_BUILD_CACHE_REMOTE`, `BAML_BUILD_CACHE_REMOTE_TOKEN` | Shared build cache for CI. URL must be https (or localhost). |
 | `BAML_LOG` | Level for `log.*` output from `baml run` and `baml test` (same as `--log`): `off`, `error`, `warn`, `info` (default), `debug`, `trace`. |
 | `BAML_TELEMETRY` | Runtime tracing level: `off`, `low`, `medium` (default), `high`. Set `off` to disable recording and cloud uploads in CLI runs/tests and native generated SDKs/packed programs using the standard control, including when logged in. |
 | `BOUNDARY_API_URL` | Boundary API gateway for login, cloud queries and telemetry. Overrides `[boundary].api_url`; default `https://api.prod.bcs.boundaryml.com`. |
@@ -62,7 +59,6 @@ Go, Rust, C++, Java, C# and TypeScript load a native library. Python and Swift l
 | Variable | What it does |
 |---|---|
 | `DEV_BAML_BRIDGE_SKIP_VERSION_CHECK` | Load a local library with a different version. Needs `BAML_BRIDGE_PATH`. |
-| `DEV_BAML_BUILD_CACHE_VERIFY` | `off`, `sampled` (default) or `always`: recompile and compare against the cache. |
 | `DEV_BAML_CLI_DISABLE_AGENT_DETECTION` | Act as if not run by a coding agent. Set by the `mise` tasks. |
 | `DEV_BAML_VM_KPERF` | Hardware counters around VM execution (Apple Silicon). |
 | `DEV_BAML_QUERY_FAULT` | Crash injection for telemetry recovery tests. |

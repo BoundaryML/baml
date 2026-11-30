@@ -423,22 +423,18 @@ dependencies = [
  "baml_exec",
  "baml_fmt",
  "baml_ide",
- "baml_linker_types",
  "baml_lsp_server",
  "baml_parser",
  "baml_query_btel",
  "baml_release",
  "baml_sdkgen_types",
  "baml_tests",
- "baml_type",
  "baml_version",
  "bcs_api",
- "bex_cache",
  "bex_engine",
  "bex_events",
  "bex_project",
  "bex_vm_types",
- "borsh",
  "btel_bcs",
  "btel_file",
  "btel_recorder",
@@ -1134,23 +1130,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
 
 [[package]]
-name = "bex_cache"
-version = "0.0.0-beta"
-dependencies = [
- "baml_base",
- "baml_env",
- "baml_linker_types",
- "baml_type",
- "baml_version",
- "bex_vm_types",
- "borsh",
- "reqwest",
- "rustls",
- "sha2 0.10.9",
- "tempfile",
-]
-
-[[package]]
 name = "bex_chunkedringbuffer"
 version = "0.0.0-beta"
 dependencies = [
@@ -1283,7 +1262,6 @@ dependencies = [
  "baml_path",
  "baml_type",
  "baml_version",
- "bex_cache",
  "bex_engine",
  "bex_external_types",
  "bex_heap",
@@ -7284,7 +7262,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
- "sha2-asm",
 ]
 
 [[package]]
@@ -7296,15 +7273,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
  "digest 0.11.3",
-]
-
-[[package]]
-name = "sha2-asm"
-version = "0.6.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
-dependencies = [
- "cc",
 ]
 
 [[package]]
