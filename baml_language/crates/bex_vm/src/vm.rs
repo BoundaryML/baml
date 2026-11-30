@@ -10266,7 +10266,7 @@ impl BexVm {
     }
 
     /// The build of the code now running, when its package carries one
-    /// ([`bex_vm_types::Package::build_id`]): the package of the innermost
+    /// ([`bex_vm_types::types::Package::build_id`]): the package of the innermost
     /// frame that is not the language's own, since a program reaches the
     /// runtime through the standard library. `None` for a package of the
     /// program, whose build the recording's header names.
