@@ -354,6 +354,38 @@ fn an_assume_unchanged_file_runs_every_test() {
 }
 
 #[test]
+fn an_assume_unchanged_baml_file_the_project_does_not_load_runs_every_test() {
+    // A `.baml` fixture outside `baml_src/` is not a source, so nothing
+    // compares its bytes, and a test can read it.
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path());
+    std::fs::write(tmp.path().join("fixture.baml"), "// v1\n").unwrap();
+    git(tmp.path(), &["add", "."]);
+    git(tmp.path(), &["commit", "--quiet", "-m", "fixture"]);
+    git(
+        tmp.path(),
+        &["update-index", "--assume-unchanged", "fixture.baml"],
+    );
+    std::fs::write(tmp.path().join("fixture.baml"), "// v2\n").unwrap();
+    let (names, stderr) = listed_with_reason(tmp.path());
+    assert_eq!(names, EVERY_TEST, "{stderr}");
+    assert!(stderr.contains("assume-unchanged"), "{stderr}");
+}
+
+#[test]
+fn deleting_a_baml_file_the_project_does_not_load_runs_every_test() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path());
+    std::fs::write(tmp.path().join("fixture.baml"), "// v1\n").unwrap();
+    git(tmp.path(), &["add", "."]);
+    git(tmp.path(), &["commit", "--quiet", "-m", "fixture"]);
+    std::fs::remove_file(tmp.path().join("fixture.baml")).unwrap();
+    let (names, stderr) = listed_with_reason(tmp.path());
+    assert_eq!(names, EVERY_TEST, "{stderr}");
+    assert!(stderr.contains("fixture.baml"), "{stderr}");
+}
+
+#[test]
 fn a_file_with_a_content_filter_runs_every_test() {
     // `ident` and `filter` make git compare converted content, so an edit
     // can go unreported.

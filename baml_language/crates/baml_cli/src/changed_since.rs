@@ -149,9 +149,21 @@ fn analyze(resolved: &ResolvedProject, rev: &str) -> Result<Selection> {
         let path = String::from_utf8(path.to_vec()).context("git printed a non-UTF-8 path")?;
         changes.insert(path, Change::Added);
     }
+    // The directory the compiler loads `.baml` files from. A deleted `.baml`
+    // file under it is a deleted source, compared below; anywhere else it is
+    // a file a test could read.
+    let source_dir = if root.join("baml_src").is_dir() {
+        root.join("baml_src")
+    } else {
+        root.clone()
+    };
     for (path, change) in &changes {
         let absolute = top.join(path);
-        if head.contains_key(&absolute) || *change == Change::Deleted && path.ends_with(".baml") {
+        if head.contains_key(&absolute)
+            || *change == Change::Deleted
+                && path.ends_with(".baml")
+                && absolute.starts_with(&source_dir)
+        {
             continue;
         }
         // `<project>/.baml/` holds what the CLI itself writes (telemetry,
@@ -166,7 +178,7 @@ fn analyze(resolved: &ResolvedProject, rev: &str) -> Result<Selection> {
         }
         return Ok(all(format!("`{path}` changed and is not a `.baml` source")));
     }
-    if let Some(reason) = hidden_edits(&top, &pathspec, &state_dir)? {
+    if let Some(reason) = hidden_edits(&top, &pathspec, &state_dir, &head)? {
         return Ok(all(reason));
     }
 
@@ -301,8 +313,14 @@ fn analyze(resolved: &ResolvedProject, rev: &str) -> Result<Selection> {
 /// Why git may not report an edit to a file the compiler does not load:
 /// `assume-unchanged` and `skip-worktree` index flags (sparse checkouts set
 /// the latter), and `filter` or `ident` attributes, which make git compare
-/// clean-converted content. `None` when no such file exists.
-fn hidden_edits(top: &Path, pathspec: &str, state_dir: &Path) -> Result<Option<String>> {
+/// clean-converted content. Loaded files are skipped: they are compared
+/// byte for byte. `None` when no such file exists.
+fn hidden_edits(
+    top: &Path,
+    pathspec: &str,
+    state_dir: &Path,
+    loaded: &BTreeMap<PathBuf, &str>,
+) -> Result<Option<String>> {
     let listing = git(
         top,
         &[
@@ -320,7 +338,8 @@ fn hidden_edits(top: &Path, pathspec: &str, state_dir: &Path) -> Result<Option<S
             continue;
         };
         let path = String::from_utf8_lossy(rest.strip_prefix(b" ").unwrap_or(rest)).into_owned();
-        if path.ends_with(".baml") || top.join(&path).starts_with(state_dir) {
+        let absolute = top.join(&path);
+        if loaded.contains_key(&absolute) || absolute.starts_with(state_dir) {
             continue;
         }
         if tag.is_ascii_lowercase() || tag == b'S' {
