@@ -429,6 +429,7 @@ dependencies = [
  "baml_query_btel",
  "baml_release",
  "baml_sdkgen_types",
+ "baml_test_impact",
  "baml_tests",
  "baml_type",
  "baml_version",
@@ -983,6 +984,26 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "baml_test_impact"
+version = "0.1.0"
+dependencies = [
+ "baml_base",
+ "baml_compiler2_ast",
+ "baml_compiler2_hir",
+ "baml_compiler2_hir_ty",
+ "baml_db",
+ "baml_parser",
+ "baml_syntax",
+ "baml_type",
+ "baml_version",
+ "rustc-hash 2.1.2",
+ "serde",
+ "serde_json",
+ "text-size",
+ "xxhash-rust",
 ]
 
 [[package]]

@@ -6,12 +6,18 @@ class TestRegistration {
     name: string,
     body: TestBody,
     runner: TestRunner?,
+    /// The static declaration this entry was registered from (see
+    /// `TestCollector.register_test_at`); null for nested registrations.
+    site: string?,
 }
 
 class TestSetRegistration {
     name: string,
     collector: TestSetBody,
     runner: TestSetRunner?,
+    /// The static declaration this entry was registered from (see
+    /// `TestCollector.register_test_set_at`); null for nested registrations.
+    site: string?,
 }
 
 /// Registration failures are structural discovery errors, not failed tests.
@@ -35,6 +41,16 @@ class TestCollector {
     }
 
     function register_test(self, name: string, body: TestBody, runner: TestRunner?) -> void {
+        self._register_test_from(name, body, runner, null)
+    }
+
+    function _register_test_from(
+        self,
+        name: string,
+        body: TestBody,
+        runner: TestRunner?,
+        site: string?,
+    ) -> void {
         if (name.includes("::")) {
             throw InvalidTestName {
                 message: "test name may not contain reserved separator `::`: " + name,
@@ -57,6 +73,7 @@ class TestCollector {
             name: final_name,
             body: body,
             runner: runner,
+            site: site,
         });
     }
 
@@ -65,6 +82,16 @@ class TestCollector {
         name: string,
         collector: TestSetBody,
         runner: TestSetRunner?,
+    ) -> void {
+        self._register_test_set_from(name, collector, runner, null)
+    }
+
+    function _register_test_set_from(
+        self,
+        name: string,
+        collector: TestSetBody,
+        runner: TestSetRunner?,
+        site: string?,
     ) -> void {
         if (name.includes("::")) {
             throw InvalidTestName {
@@ -88,25 +115,30 @@ class TestCollector {
             name: final_name,
             collector: collector,
             runner: runner,
+            site: site,
         });
     }
 
     /// Compiler-only top-level registration entry points. The owner is derived
     /// from the declaring file (`root` plus its BAML namespaces); nested items use
-    /// the ordinary methods above and inherit this canonical prefix.
+    /// the ordinary methods above and inherit this canonical prefix. `site`
+    /// names the declaration statically (`<file key>#<index>`), so a caller can
+    /// keep a subset of declarations without knowing their runtime names (see
+    /// `TestRegistry.retain_sites`).
     function register_test_at(
         self,
         owner: string,
         name: string,
         body: TestBody,
         runner: TestRunner?,
+        site: string,
     ) -> void {
         let scoped = TestCollector {
             prefix: owner,
             tests: self.tests,
             testsets: self.testsets,
         };
-        scoped.register_test(name, body, runner)
+        scoped._register_test_from(name, body, runner, site)
     }
 
     function register_test_set_at(
@@ -115,13 +147,14 @@ class TestCollector {
         name: string,
         collector: TestSetBody,
         runner: TestSetRunner?,
+        site: string,
     ) -> void {
         let scoped = TestCollector {
             prefix: owner,
             tests: self.tests,
             testsets: self.testsets,
         };
-        scoped.register_test_set(name, collector, runner)
+        scoped._register_test_set_from(name, collector, runner, site)
     }
 
     function _find_testset(self, name: string) -> TestSetRegistration {
@@ -308,6 +341,49 @@ class TestRegistry {
             self._run_selected_pooled(selected_names, pool)
         };
         root._flatten_with_tolerated(report, selected_names)
+    }
+
+    /// Keep only the top-level registrations declared at one of `sites`, before
+    /// any testset is expanded. Incremental test selection (`baml test
+    /// --changed-since`) uses this: it knows which declarations a change can
+    /// affect, but not the names they register at run time. Registration has
+    /// already run for every declaration, so names (including `#N` duplicate
+    /// suffixes) are the same as in an unpruned run.
+    ///
+    /// `known` is every site the selection analyzed. A registration without a
+    /// site, or with a site not in `known`, is one the selection could not see,
+    /// so it is kept. `known` is null only when nothing changed, and then only
+    /// `sites` (empty) is kept.
+    function retain_sites(self, sites: string[], known: string[]?) -> null {
+        let wanted: map<string, bool> = {};
+        for (let s in sites) {
+            let _ = wanted.set(s, true);
+        }
+        let analyzed: map<string, bool> = {};
+        let everything_analyzed = match (known) {
+            let k: string[] => {
+                for (let s in k) {
+                    let _ = analyzed.set(s, true);
+                }
+                false
+            },
+            null => true,
+        };
+        let tests: TestRegistration[] = [];
+        for (let t in self.collector.tests) {
+            if (root._site_retained(t.site, wanted, analyzed, everything_analyzed)) {
+                tests.push(t);
+            }
+        }
+        let testsets: TestSetRegistration[] = [];
+        for (let ts in self.collector.testsets) {
+            if (root._site_retained(ts.site, wanted, analyzed, everything_analyzed)) {
+                testsets.push(ts);
+            }
+        }
+        self.collector.tests = tests;
+        self.collector.testsets = testsets;
+        null
     }
 
     /// CLI `--list` support: the selected leaf names, without running anything.
@@ -1374,6 +1450,20 @@ function _collect_leaf_messages(results: ChildReport[], out: string[]) -> void {
                 root._collect_leaf_messages(tsr.results, out);
             },
         }
+    }
+}
+
+/// (internal) Whether `retain_sites` keeps a registration declared at `site`:
+/// it was selected, or the selection did not analyze it.
+function _site_retained(
+    site: string?,
+    wanted: map<string, bool>,
+    analyzed: map<string, bool>,
+    everything_analyzed: bool,
+) -> bool {
+    match (site) {
+        let s: string => wanted.has(s) || (!everything_analyzed && !analyzed.has(s)),
+        null => !everything_analyzed,
     }
 }
 
