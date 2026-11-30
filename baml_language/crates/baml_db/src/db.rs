@@ -1516,7 +1516,10 @@ mod tests {
         );
         assert_eq!(
             edges("testing"),
-            vec![("baml".to_string(), root_of("baml"))]
+            vec![
+                ("baml".to_string(), root_of("baml")),
+                ("reflect".to_string(), root_of("reflect")),
+            ]
         );
         assert!(edges("openai").iter().any(|(name, _)| name == "ai"));
         // Stdlib roots carry no prelude edges of their own.
