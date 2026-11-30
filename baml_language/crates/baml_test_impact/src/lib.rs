@@ -2,7 +2,7 @@
 //!
 //! [`ImpactGraph::build`] analyzes one revision of a package and
 //! [`ImpactGraph::snapshot`] records, for every test and global initializer, a
-//! fingerprint of everything it can reach. [`select`] compares a base and a
+//! fingerprint of everything it can reach. [`select()`] compares a base and a
 //! head snapshot and returns the head tests whose behavior the change can
 //! affect.
 //!
