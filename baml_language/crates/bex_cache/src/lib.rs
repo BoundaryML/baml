@@ -268,7 +268,13 @@ use sha2::{Digest, Sha256};
 /// Version 38: the `JumpIfFalseOrPop`, `JumpIfTrueOrPop` and
 /// `JumpIfNotNullOrPop` instructions are gone: `&&`, `||` and `??` are
 /// plain branches. Every opcode declared after them shifted down by three.
-pub const FORMAT_VERSION: u32 = 38;
+///
+/// Version 39: the instruction and opcode sets gained `IntToFloat` and
+/// lost `IsNotNull` (every opcode declared after it shifted down by one), and
+/// the standard library's `baml.ops` drivers for the bitwise operators
+/// (`__union_bit_and` and the rest); an operator on two primitives is the
+/// specialized instruction its kind names.
+pub const FORMAT_VERSION: u32 = 39;
 
 const MAGIC: [u8; 4] = *b"BEXC";
 

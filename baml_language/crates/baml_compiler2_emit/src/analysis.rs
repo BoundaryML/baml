@@ -1079,7 +1079,7 @@ impl Clobbers {
                 let statements: Vec<Resources> = block
                     .statements
                     .iter()
-                    .map(|stmt| memory::statement_clobbers(body, model, &stmt.kind))
+                    .map(|stmt| memory::statement_clobbers(model, &stmt.kind))
                     .collect();
                 let terminator = block
                     .terminator
@@ -1131,9 +1131,9 @@ impl Clobbers {
 /// with several definitions, or defined by a terminator, is a slot the sunk
 /// evaluation loads, so it stays a leaf and the path walk finds its writes.
 fn transitive_evaluation(cx: &ClassifyCx<'_, '_>, def: &DefLocation<'_>) -> (Resources, bool) {
-    let mut reads = memory::rvalue_reads(cx.body, &def.rvalue, cx.track_type_slots);
+    let mut reads = memory::rvalue_reads(&def.rvalue, cx.track_type_slots);
     let mut once = matches!(
-        repeatability(cx.body, &def.rvalue),
+        repeatability(&def.rvalue),
         Repeatability::Movable { once: true }
     );
     let mut worklist: Vec<Local> = reads.locals.iter().copied().collect();
@@ -1153,10 +1153,10 @@ fn transitive_evaluation(cx: &ClassifyCx<'_, '_>, def: &DefLocation<'_>) -> (Res
             continue;
         }
         once |= matches!(
-            repeatability(cx.body, &inner.rvalue),
+            repeatability(&inner.rvalue),
             Repeatability::Movable { once: true }
         );
-        let inner_reads = memory::rvalue_reads(cx.body, &inner.rvalue, cx.track_type_slots);
+        let inner_reads = memory::rvalue_reads(&inner.rvalue, cx.track_type_slots);
         worklist.extend(inner_reads.locals.iter().copied());
         reads.extend(&inner_reads);
     }
@@ -1233,7 +1233,7 @@ enum Repeatability {
     Movable { once: bool },
 }
 
-fn repeatability(body: &MirFunctionBody<'_>, rvalue: &Rvalue<'_>) -> Repeatability {
+fn repeatability(rvalue: &Rvalue<'_>) -> Repeatability {
     if matches!(
         rvalue,
         Rvalue::Use(Operand::Constant(_))
@@ -1243,8 +1243,7 @@ fn repeatability(body: &MirFunctionBody<'_>, rvalue: &Rvalue<'_>) -> Repeatabili
         Repeatability::Constant
     } else {
         Repeatability::Movable {
-            once: memory::rvalue_allocates_identity(rvalue)
-                || memory::rvalue_can_trap(body, rvalue),
+            once: memory::rvalue_allocates_identity(rvalue) || memory::rvalue_can_trap(rvalue),
         }
     }
 }
@@ -1291,7 +1290,7 @@ fn rematerializable(cx: &ClassifyCx<'_, '_>, du: &LocalDefUse<'_>) -> bool {
     if du.all_defs.len() != 1 {
         return false;
     }
-    match repeatability(cx.body, &def.rvalue) {
+    match repeatability(&def.rvalue) {
         Repeatability::Constant => return !du.uses.is_empty(),
         Repeatability::Movable { .. } => {}
     }
@@ -1358,7 +1357,7 @@ fn copy_source(cx: &ClassifyCx<'_, '_>, du: &LocalDefUse<'_>) -> Option<Local> {
     let StatementRef::Statement(def_idx) = def.statement_ref else {
         unreachable!("terminator definitions were rejected above");
     };
-    let reads = memory::rvalue_reads(cx.body, &def.rvalue, cx.track_type_slots);
+    let reads = memory::rvalue_reads(&def.rvalue, cx.track_type_slots);
     du.uses
         .iter()
         .all(|use_loc| !clobbered_between(cx, def.block, def_idx, use_loc, &reads))
@@ -2818,6 +2817,7 @@ mod tests {
                 destination: Place::Local(Local(1)),
                 value: Rvalue::BinaryOp {
                     op: baml_compiler2_mir::BinOp::Div,
+                    kind: baml_compiler2_mir::OperandKind::Int,
                     left: Operand::copy_local(Local(2)),
                     right: Operand::copy_local(Local(3)),
                 },
@@ -2904,6 +2904,7 @@ mod tests {
             destination: Place::Local(Local(0)),
             value: Rvalue::BinaryOp {
                 op: baml_compiler2_mir::BinOp::Eq,
+                kind: baml_compiler2_mir::OperandKind::Bool,
                 left: Operand::copy_local(Local(1)),
                 right: Operand::Constant(Constant::Bool(true)),
             },

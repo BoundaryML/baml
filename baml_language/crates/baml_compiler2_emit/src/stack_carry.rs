@@ -2,10 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use baml_compiler2_hir_ty::extern_loc::ClassRef;
 use baml_compiler2_mir::{
-    AggregateKind, BinOp, CellId, Constant, Local, MirFunctionBody, Operand, Place, RuntimeTy,
-    Rvalue, StatementKind, Terminator, TyTemplate,
+    AggregateKind, BinOp, Constant, Local, MirFunctionBody, Operand, OperandKind, Place, Rvalue,
+    StatementKind, Terminator, TyTemplate,
 };
-use baml_type::Literal;
 
 use crate::{
     analysis::{LocalClassification, LocalDefUse, StatementRef, UseLocation},
@@ -299,7 +298,6 @@ fn is_stack_carry_use_safe(
                             &stmt.kind,
                             &mut sim,
                             local,
-                            body,
                             classifications,
                             def_use,
                         ) {
@@ -314,7 +312,6 @@ fn is_stack_carry_use_safe(
                         &stmt.kind,
                         &mut sim,
                         local,
-                        body,
                         classifications,
                         def_use,
                     ) {
@@ -327,7 +324,6 @@ fn is_stack_carry_use_safe(
                             &stmt.kind,
                             &mut sim,
                             local,
-                            body,
                             classifications,
                             def_use,
                         ) {
@@ -358,14 +354,7 @@ fn is_stack_carry_use_safe(
         // operand carry can cross later call-like terminators because their
         // results may become later aggregate operands stacked above this one.
         for stmt in &block.statements[start_statement..] {
-            if !simulate_statement_stack(
-                &stmt.kind,
-                &mut sim,
-                local,
-                body,
-                classifications,
-                def_use,
-            ) {
+            if !simulate_statement_stack(&stmt.kind, &mut sim, local, classifications, def_use) {
                 return false;
             }
         }
@@ -452,11 +441,10 @@ fn resolve_effective_use_location(
 /// Simulate a statement while validating a proposed stack-carried local.
 /// Return false when its stack effects cannot be modeled safely; the caller
 /// then rejects the candidate and retains slot-based storage for that local.
-fn simulate_statement_stack<'db>(
-    kind: &StatementKind<'db>,
+fn simulate_statement_stack(
+    kind: &StatementKind<'_>,
     sim: &mut StackCarrySim,
     carried_local: Local,
-    body: &MirFunctionBody<'db>,
     classifications: &HashMap<Local, LocalClassification>,
     def_use: &HashMap<Local, LocalDefUse>,
 ) -> bool {
@@ -479,7 +467,6 @@ fn simulate_statement_stack<'db>(
                             value,
                             sim,
                             carried_local,
-                            body,
                             classifications,
                             def_use,
                         )
@@ -489,7 +476,6 @@ fn simulate_statement_stack<'db>(
                             value,
                             sim,
                             carried_local,
-                            body,
                             classifications,
                             def_use,
                         ) {
@@ -508,14 +494,8 @@ fn simulate_statement_stack<'db>(
             Place::Deref(_) => {
                 // StoreDeref/StoreCapture: evaluate rvalue (pops 1), no
                 // stack-carry interaction.
-                if !simulate_rvalue_pull_stack(
-                    value,
-                    sim,
-                    carried_local,
-                    body,
-                    classifications,
-                    def_use,
-                ) {
+                if !simulate_rvalue_pull_stack(value, sim, carried_local, classifications, def_use)
+                {
                     return false;
                 }
                 sim.pop_n(1)
@@ -537,7 +517,6 @@ fn simulate_statement_stack<'db>(
                             value,
                             sink.sim,
                             carried_local,
-                            body,
                             classifications,
                             def_use,
                         )
@@ -903,11 +882,10 @@ fn simulate_operand_pull_stack(
     pull_semantics::walk_operand_pull(&mut sink, operand).is_ok()
 }
 
-fn simulate_rvalue_pull_stack<'db>(
-    rvalue: &Rvalue<'db>,
+fn simulate_rvalue_pull_stack(
+    rvalue: &Rvalue<'_>,
     sim: &mut StackCarrySim,
     carried_local: Local,
-    body: &MirFunctionBody<'db>,
     classifications: &HashMap<Local, LocalClassification>,
     def_use: &HashMap<Local, LocalDefUse>,
 ) -> bool {
@@ -937,10 +915,15 @@ fn simulate_rvalue_pull_stack<'db>(
     // a carried call result, pulling a safe commutative left operand first puts
     // the stack in reversed order (`right, left`). Numeric add/mul tolerate
     // that order, so the call result can still avoid a slot round-trip.
-    if let Rvalue::BinaryOp { op, left, right } = rvalue
+    if let Rvalue::BinaryOp {
+        op,
+        kind,
+        left,
+        right,
+    } = rvalue
         && is_operand_local(right, carried_local)
         && !operand_mentions_local(left, carried_local)
-        && is_safe_reversed_commutative_binary(body, *op, left, right)
+        && is_safe_reversed_commutative_binary(*op, *kind)
     {
         if !simulate_operand_pull_stack(left, sim, carried_local, classifications, def_use) {
             return false;
@@ -1272,60 +1255,10 @@ fn place_mentions_local(place: &Place, local: Local) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NumericKind {
-    Int,
-    Float,
-}
-
-fn is_safe_reversed_commutative_binary<'db>(
-    body: &MirFunctionBody<'db>,
-    op: BinOp,
-    left: &Operand<'db>,
-    right: &Operand<'db>,
-) -> bool {
-    match op {
-        BinOp::Add | BinOp::Mul => {
-            let Some(left_kind) = numeric_operand_kind(body, left) else {
-                return false;
-            };
-            let Some(right_kind) = numeric_operand_kind(body, right) else {
-                return false;
-            };
-            left_kind == right_kind
-        }
-        _ => false,
-    }
-}
-
-fn numeric_operand_kind<'db>(
-    body: &MirFunctionBody<'db>,
-    operand: &Operand<'db>,
-) -> Option<NumericKind> {
-    match operand {
-        Operand::Constant(Constant::Int(_)) => Some(NumericKind::Int),
-        Operand::Constant(Constant::Float(_)) => Some(NumericKind::Float),
-        Operand::Copy(place) | Operand::Move(place) => numeric_place_kind(body, place),
-        Operand::Constant(_) => None,
-    }
-}
-
-fn numeric_place_kind(body: &MirFunctionBody<'_>, place: &Place) -> Option<NumericKind> {
-    match place {
-        Place::Local(local) => numeric_ty_kind(&body.local(*local).ty),
-        // A captured local's declared type is the type of the value in its cell.
-        Place::Deref(CellId::Local(local)) => numeric_ty_kind(&body.local(*local).ty),
-        Place::Deref(CellId::Capture(_)) => None,
-        Place::Field { .. } | Place::Index { .. } | Place::Capture(_) => None,
-    }
-}
-
-fn numeric_ty_kind(ty: &RuntimeTy) -> Option<NumericKind> {
-    match ty {
-        RuntimeTy::Int | RuntimeTy::Literal(Literal::Int(_), _) => Some(NumericKind::Int),
-        RuntimeTy::Float | RuntimeTy::Literal(Literal::Float(_), _) => Some(NumericKind::Float),
-        _ => None,
-    }
+/// Whether `op` on operands of `kind` gives the same result with its
+/// operands swapped, as numeric add and multiply do.
+fn is_safe_reversed_commutative_binary(op: BinOp, kind: OperandKind) -> bool {
+    matches!(op, BinOp::Add | BinOp::Mul) && matches!(kind, OperandKind::Int | OperandKind::Float)
 }
 
 struct StackCarryPullSink<'a> {
@@ -1444,9 +1377,26 @@ impl<'a> PullSink<'a> for StackCarryPullSink<'a> {
     fn binary_op(
         &mut self,
         _op: baml_compiler2_mir::BinOp,
+        _kind: OperandKind,
         _left: &Operand<'a>,
         _right: &Operand<'a>,
     ) -> Result<(), Self::Error> {
+        if !self.sim.pop_n(2) {
+            return Err(());
+        }
+        self.sim.push();
+        Ok(())
+    }
+
+    fn convert(&mut self, _from: OperandKind, _to: OperandKind) -> Result<(), Self::Error> {
+        if !self.sim.pop_n(1) {
+            return Err(());
+        }
+        self.sim.push();
+        Ok(())
+    }
+
+    fn omitted_test(&mut self) -> Result<(), Self::Error> {
         if !self.sim.pop_n(2) {
             return Err(());
         }
@@ -1462,7 +1412,7 @@ impl<'a> PullSink<'a> for StackCarryPullSink<'a> {
         Ok(())
     }
 
-    fn null_test(&mut self, _negate: bool) -> Result<(), Self::Error> {
+    fn null_test(&mut self) -> Result<(), Self::Error> {
         if !self.sim.pop_n(1) {
             return Err(());
         }
@@ -1723,17 +1673,13 @@ impl<'a> StackEffectSink<'a> for StackCarryPullSink<'a> {
 #[cfg(test)]
 mod tests {
     use baml_compiler2_mir::{
-        AggregateKind, BasicBlock, LocalDecl, RealizedTy, Statement, TyTemplate,
+        AggregateKind, BasicBlock, LocalDecl, RealizedTy, RuntimeTy, Statement, TyTemplate,
     };
 
     use super::*;
 
     fn int_ty() -> RuntimeTy {
         RuntimeTy::Int
-    }
-
-    fn float_ty() -> RuntimeTy {
-        RuntimeTy::Float
     }
 
     fn local_decl(ty: RuntimeTy) -> LocalDecl {
@@ -1809,6 +1755,7 @@ mod tests {
                 destination: Place::Local(Local(0)),
                 value: Rvalue::BinaryOp {
                     op: BinOp::Sub,
+                    kind: OperandKind::Int,
                     left: Operand::copy_local(left),
                     right: Operand::copy_local(right),
                 },
@@ -2096,14 +2043,12 @@ mod tests {
                 }),
             ],
         };
-        let body = body_with_locals(vec![int_ty(), int_ty(), int_ty()]);
         let mut sim = StackCarrySim::new();
 
         assert!(!simulate_rvalue_pull_stack(
             &rvalue,
             &mut sim,
             carried,
-            &body,
             &HashMap::new(),
             &HashMap::new(),
         ));
@@ -2111,39 +2056,39 @@ mod tests {
     }
 
     #[test]
-    fn reversed_commutative_binary_requires_matching_numeric_kinds() {
-        let int_body = body_with_locals(vec![int_ty(), int_ty()]);
+    fn reversed_commutative_binary_requires_a_numeric_kind() {
         assert!(is_safe_reversed_commutative_binary(
-            &int_body,
             BinOp::Add,
-            &Operand::Constant(Constant::Int(1)),
-            &Operand::copy_local(Local(1)),
+            OperandKind::Int
         ));
-
-        let mixed_body = body_with_locals(vec![int_ty(), float_ty()]);
+        assert!(is_safe_reversed_commutative_binary(
+            BinOp::Mul,
+            OperandKind::Float
+        ));
         assert!(!is_safe_reversed_commutative_binary(
-            &mixed_body,
             BinOp::Add,
-            &Operand::Constant(Constant::Int(1)),
-            &Operand::copy_local(Local(1)),
+            OperandKind::String
+        ));
+        assert!(!is_safe_reversed_commutative_binary(
+            BinOp::Sub,
+            OperandKind::Int
         ));
     }
 
     #[test]
     fn rvalue_stack_simulation_accepts_reversed_commutative_call_result() {
-        let body = body_with_locals(vec![int_ty(), int_ty()]);
         let carried = Local(1);
         let mut sim = StackCarrySim::new();
 
         let ok = simulate_rvalue_pull_stack(
             &Rvalue::BinaryOp {
                 op: BinOp::Add,
+                kind: OperandKind::Int,
                 left: Operand::Constant(Constant::Int(1)),
                 right: Operand::copy_local(carried),
             },
             &mut sim,
             carried,
-            &body,
             &HashMap::new(),
             &HashMap::new(),
         );

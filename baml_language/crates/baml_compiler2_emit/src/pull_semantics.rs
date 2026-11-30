@@ -8,8 +8,8 @@
 
 use baml_compiler2_hir_ty::extern_loc::ClassRef;
 use baml_compiler2_mir::{
-    AggregateKind, BinOp, CellId, Constant, IndexKind, Local, Operand, Place, Rvalue, TyTemplate,
-    TypeTest, UnaryOp,
+    AggregateKind, BinOp, CellId, Constant, IndexKind, Local, Operand, OperandKind, Place, Rvalue,
+    TyTemplate, TypeTest, UnaryOp,
 };
 
 use crate::analysis::LocalClassification;
@@ -43,18 +43,24 @@ pub(crate) trait PullSink<'db> {
         index: Local,
     ) -> Result<(), Self::Error>;
 
-    /// Complete a binary operation after its operands have been pulled. Typed
-    /// code generators can use the operands to select a specialized opcode.
+    /// Complete the typed instruction `op` on operands of `kind` after its
+    /// operands have been pulled. The operands are given for a sink that
+    /// must know where they were read from.
     fn binary_op(
         &mut self,
         op: BinOp,
+        kind: OperandKind,
         left: &Operand<'db>,
         right: &Operand<'db>,
     ) -> Result<(), Self::Error>;
     fn unary_op(&mut self, op: UnaryOp) -> Result<(), Self::Error>;
-    /// Complete `x == null` (or `x != null` when `negate`) after `x` alone
-    /// has been pulled: `null` is a constant with nothing to evaluate.
-    fn null_test(&mut self, negate: bool) -> Result<(), Self::Error>;
+    /// Complete the conversion of the pulled value from `from` to `to`.
+    fn convert(&mut self, from: OperandKind, to: OperandKind) -> Result<(), Self::Error>;
+    /// Complete whether the pulled parameter is the omission sentinel, which
+    /// has been pulled after it.
+    fn omitted_test(&mut self) -> Result<(), Self::Error>;
+    /// Complete `is_type(x, null)` after `x` alone has been pulled.
+    fn null_test(&mut self) -> Result<(), Self::Error>;
     fn concat_strings(&mut self, len: usize) -> Result<(), Self::Error>;
 
     fn alloc_array(&mut self, element_ty: &TyTemplate, len: usize) -> Result<(), Self::Error>;
@@ -354,21 +360,26 @@ pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
             let omitted = Operand::Constant(Constant::OmittedArg);
             walk_operand_pull(sink, &tested)?;
             walk_operand_pull(sink, &omitted)?;
-            sink.binary_op(BinOp::Eq, &tested, &omitted)
+            sink.omitted_test()
         }
         Rvalue::Take(place) => walk_operand_pull(sink, &Operand::Copy(place.clone())),
-        Rvalue::BinaryOp { op, left, right } => {
-            if let Some((tested, negate)) = rvalue.null_test() {
-                walk_operand_pull(sink, tested)?;
-                return sink.null_test(negate);
-            }
+        Rvalue::BinaryOp {
+            op,
+            kind,
+            left,
+            right,
+        } => {
             walk_operand_pull(sink, left)?;
             walk_operand_pull(sink, right)?;
-            sink.binary_op(*op, left, right)
+            sink.binary_op(*op, *kind, left, right)
         }
         Rvalue::UnaryOp { op, operand } => {
             walk_operand_pull(sink, operand)?;
             sink.unary_op(*op)
+        }
+        Rvalue::Convert { from, to, operand } => {
+            walk_operand_pull(sink, operand)?;
+            sink.convert(*from, *to)
         }
         Rvalue::ConcatStrings(parts) => {
             for part in parts {
@@ -452,6 +463,9 @@ pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
         Rvalue::Len(place) => sink.len_of_place(place),
         Rvalue::IsType { operand, test } => {
             walk_operand_pull(sink, operand)?;
+            if rvalue.null_test().is_some() {
+                return sink.null_test();
+            }
             sink.is_type(test)
         }
         Rvalue::IsTypeTag { operand, tag } => {

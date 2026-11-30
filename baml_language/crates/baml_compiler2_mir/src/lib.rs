@@ -22,9 +22,7 @@ pub use lower::{
     tir2_to_template,
 };
 pub use optimize::{
-    contract::{
-        OperandKind, Report, Rule, Site, Subject, Violation, count_violations, operand_kind,
-    },
+    contract::{Report, Rule, Site, Subject, Violation, count_violations, operand_kind},
     live_in_precise, resolve_dispatches, verify,
 };
 pub use signature::{function_layout, runtime_signature};

@@ -180,7 +180,13 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// Version 42: the `JumpIfFalseOrPop`, `JumpIfTrueOrPop` and
 /// `JumpIfNotNullOrPop` instructions are gone: `&&`, `||` and `??` are
 /// plain branches. Every opcode declared after them shifted down by three.
-pub const FORMAT_VERSION: u32 = 42;
+///
+/// Version 43: the instruction and opcode sets gained `IntToFloat` and
+/// lost `IsNotNull` (every opcode declared after it shifted down by one), and
+/// the standard library's `baml.ops` drivers for the bitwise operators
+/// (`__union_bit_and` and the rest); an operator on two primitives is the
+/// specialized instruction its kind names.
+pub const FORMAT_VERSION: u32 = 43;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

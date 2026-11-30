@@ -1179,16 +1179,33 @@ pub enum Rvalue<'db> {
     /// local.
     Take(Place),
 
-    /// Binary operation: `_1 + _2`
+    /// An operator on two values of one primitive kind, read as one typed
+    /// instruction: `int_add copy _1, copy _2`, `string_eq copy _1, const "x"`.
+    /// Both operands are of `kind` ([`operand_kind`](crate::operand_kind)),
+    /// and the result is `bool` for a comparison, else a value of `kind`.
+    /// Only the pairs [`BinOp::typed_name`] names exist.
     BinaryOp {
         op: BinOp,
+        kind: OperandKind,
         left: Operand<'db>,
         right: Operand<'db>,
     },
 
-    /// Unary operation: `!_1`, `-_1`
+    /// A typed unary instruction: `int_neg copy _1`, `bool_not copy _1`,
+    /// or `truthy copy _1`.
     UnaryOp {
         op: UnaryOp,
+        operand: Operand<'db>,
+    },
+
+    /// The operand, a value of kind `from`, as the equal value of kind `to`:
+    /// `int_to_float copy _1`, `int_to_bigint copy _1`. The only conversions
+    /// are from `int` to `float` and from `int` to `bigint`
+    /// ([`OperandKind::converts_to`]); a mixed-kind operator converts its
+    /// `int` side with one before the typed instruction.
+    Convert {
+        from: OperandKind,
+        to: OperandKind,
         operand: Operand<'db>,
     },
 
@@ -1436,26 +1453,16 @@ impl<'db> Rvalue<'db> {
         }
     }
 
-    /// For `x == null` / `x != null` (a `==`/`!=` with a `null` constant on
-    /// either side): `x`, and whether the test is negated. `null` is the one
-    /// value of its type and equals itself alone, so the comparison is a test
-    /// of `x` against the `null` word, with only `x` to evaluate.
-    pub fn null_test(&self) -> Option<(&Operand<'db>, bool)> {
-        let Self::BinaryOp { op, left, right } = self else {
-            return None;
-        };
-        let negate = match op {
-            BinOp::Eq => false,
-            BinOp::Ne => true,
-            _ => return None,
-        };
-        let is_null = |operand: &Operand<'db>| matches!(operand, Operand::Constant(Constant::Null));
-        if is_null(right) {
-            Some((left, negate))
-        } else if is_null(left) {
-            Some((right, negate))
-        } else {
-            None
+    /// For `is_type(x, null)`: `x`. `null` is the one value of its type, so
+    /// the test is a comparison of `x` with the `null` word, with only `x` to
+    /// evaluate.
+    pub fn null_test(&self) -> Option<&Operand<'db>> {
+        match self {
+            Self::IsType {
+                operand,
+                test: TypeTest::Template(TyTemplate::Null),
+            } => Some(operand),
+            _ => None,
         }
     }
 
@@ -1485,7 +1492,9 @@ impl<'db> Rvalue<'db> {
         };
         match self {
             Self::Use(op) | Self::Narrow(op) | Self::Widen(op) => operand(op),
-            Self::BinaryOp { op, left, right } => {
+            Self::BinaryOp {
+                op, left, right, ..
+            } => {
                 matches!(
                     op,
                     BinOp::Eq
@@ -1503,6 +1512,7 @@ impl<'db> Rvalue<'db> {
             Self::UnaryOp { op, operand: arg } => {
                 matches!(op, UnaryOp::Not | UnaryOp::Truthy) && operand(arg)
             }
+            Self::Convert { operand: arg, .. } => operand(arg),
             Self::IsType { operand: arg, .. } | Self::IsTypeTag { operand: arg, .. } => {
                 operand(arg)
             }
@@ -1841,7 +1851,7 @@ impl<'db> FunctionOwner<'db> {
 // ============================================================================
 
 /// Binary operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinOp {
     // Arithmetic
     Add,
@@ -1864,6 +1874,88 @@ pub enum BinOp {
     BitXor,
     Shl,
     Shr,
+}
+
+impl BinOp {
+    /// Whether the operator compares, so its result is `bool`.
+    pub const fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+        )
+    }
+
+    /// The name of the typed instruction this operator is on operands of
+    /// `kind` (`int_add`, `string_concat`, `bool_eq`), or `None` when no such
+    /// instruction exists. The one table of which (operator, kind) pairs
+    /// are instructions.
+    pub const fn typed_name(self, kind: OperandKind) -> Option<&'static str> {
+        use OperandKind::{Bigint, Bool, Float, Int, String};
+        Some(match (kind, self) {
+            (Int, BinOp::Add) => "int_add",
+            (Int, BinOp::Sub) => "int_sub",
+            (Int, BinOp::Mul) => "int_mul",
+            (Int, BinOp::Div) => "int_div",
+            (Int, BinOp::Mod) => "int_rem",
+            (Int, BinOp::BitAnd) => "int_and",
+            (Int, BinOp::BitOr) => "int_or",
+            (Int, BinOp::BitXor) => "int_xor",
+            (Int, BinOp::Shl) => "int_shl",
+            (Int, BinOp::Shr) => "int_shr",
+            (Int, BinOp::Eq) => "int_eq",
+            (Int, BinOp::Ne) => "int_ne",
+            (Int, BinOp::Lt) => "int_lt",
+            (Int, BinOp::Le) => "int_le",
+            (Int, BinOp::Gt) => "int_gt",
+            (Int, BinOp::Ge) => "int_ge",
+            (Float, BinOp::Add) => "float_add",
+            (Float, BinOp::Sub) => "float_sub",
+            (Float, BinOp::Mul) => "float_mul",
+            (Float, BinOp::Div) => "float_div",
+            (Float, BinOp::Mod) => "float_rem",
+            (Float, BinOp::Eq) => "float_eq",
+            (Float, BinOp::Ne) => "float_ne",
+            (Float, BinOp::Lt) => "float_lt",
+            (Float, BinOp::Le) => "float_le",
+            (Float, BinOp::Gt) => "float_gt",
+            (Float, BinOp::Ge) => "float_ge",
+            (Bigint, BinOp::Add) => "bigint_add",
+            (Bigint, BinOp::Sub) => "bigint_sub",
+            (Bigint, BinOp::Mul) => "bigint_mul",
+            (Bigint, BinOp::Div) => "bigint_div",
+            (Bigint, BinOp::Mod) => "bigint_rem",
+            (Bigint, BinOp::BitAnd) => "bigint_and",
+            (Bigint, BinOp::BitOr) => "bigint_or",
+            (Bigint, BinOp::BitXor) => "bigint_xor",
+            (Bigint, BinOp::Shl) => "bigint_shl",
+            (Bigint, BinOp::Shr) => "bigint_shr",
+            (Bigint, BinOp::Eq) => "bigint_eq",
+            (Bigint, BinOp::Ne) => "bigint_ne",
+            (Bigint, BinOp::Lt) => "bigint_lt",
+            (Bigint, BinOp::Le) => "bigint_le",
+            (Bigint, BinOp::Gt) => "bigint_gt",
+            (Bigint, BinOp::Ge) => "bigint_ge",
+            (String, BinOp::Add) => "string_concat",
+            (String, BinOp::Eq) => "string_eq",
+            (String, BinOp::Ne) => "string_ne",
+            (String, BinOp::Lt) => "string_lt",
+            (String, BinOp::Le) => "string_le",
+            (String, BinOp::Gt) => "string_gt",
+            (String, BinOp::Ge) => "string_ge",
+            (Bool, BinOp::Eq) => "bool_eq",
+            (Bool, BinOp::Ne) => "bool_ne",
+            _ => return None,
+        })
+    }
+
+    /// The type of the instruction's result on operands of `kind`.
+    pub fn result_ty(self, kind: OperandKind) -> RuntimeTy {
+        if self.is_comparison() {
+            RuntimeTy::Bool
+        } else {
+            kind.ty()
+        }
+    }
 }
 
 impl fmt::Display for BinOp {
@@ -1891,10 +1983,13 @@ impl fmt::Display for BinOp {
 }
 
 /// Unary operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnaryOp {
+    /// `bool_not`: the negation of a `bool`.
     Not,
-    Neg,
+    /// `int_neg`, `float_neg`, `bigint_neg`: the negation of a number of
+    /// the kind.
+    Neg(OperandKind),
     /// Truthiness coercion (B-1563): `bool(value)` - false for `false`,
     /// `null`, zero, and empty string/list/map/bytes; true otherwise.
     Truthy,
@@ -1902,11 +1997,57 @@ pub enum UnaryOp {
 
 impl fmt::Display for UnaryOp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            UnaryOp::Not => "!",
-            UnaryOp::Neg => "-",
-            UnaryOp::Truthy => "truthy ",
-        };
-        write!(f, "{s}")
+        match self {
+            UnaryOp::Not => f.write_str("bool_not"),
+            UnaryOp::Neg(kind) => write!(f, "{kind}_neg"),
+            UnaryOp::Truthy => f.write_str("truthy"),
+        }
+    }
+}
+
+/// The primitive kind a value of a type is: a primitive, a literal of one,
+/// or a union whose members are all one primitive or its literals
+/// ([`operand_kind`](crate::operand_kind)). Only a value's own type counts,
+/// never a container's elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OperandKind {
+    Int,
+    Bigint,
+    Float,
+    String,
+    Bool,
+}
+
+impl OperandKind {
+    /// The primitive type of this kind.
+    pub fn ty(self) -> RuntimeTy {
+        match self {
+            OperandKind::Int => RuntimeTy::Int,
+            OperandKind::Bigint => RuntimeTy::Bigint,
+            OperandKind::Float => RuntimeTy::Float,
+            OperandKind::String => RuntimeTy::String,
+            OperandKind::Bool => RuntimeTy::Bool,
+        }
+    }
+
+    /// Whether [`Rvalue::Convert`] takes a value of this kind to one of
+    /// `to`: `int` to `float` and `int` to `bigint`, nothing else.
+    pub const fn converts_to(self, to: OperandKind) -> bool {
+        matches!(
+            (self, to),
+            (OperandKind::Int, OperandKind::Float | OperandKind::Bigint)
+        )
+    }
+}
+
+impl fmt::Display for OperandKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            OperandKind::Int => "int",
+            OperandKind::Bigint => "bigint",
+            OperandKind::Float => "float",
+            OperandKind::String => "string",
+            OperandKind::Bool => "bool",
+        })
     }
 }

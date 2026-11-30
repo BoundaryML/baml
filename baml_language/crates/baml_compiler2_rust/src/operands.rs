@@ -26,6 +26,7 @@ fn walk_rvalue_operands<'a, 'db>(value: &'a Rvalue<'db>, f: &mut impl FnMut(&'a 
         | Rvalue::Narrow(x)
         | Rvalue::Widen(x)
         | Rvalue::UnaryOp { operand: x, .. }
+        | Rvalue::Convert { operand: x, .. }
         | Rvalue::IsType { operand: x, .. }
         | Rvalue::IsTypeTag { operand: x, .. }
         | Rvalue::VirtualFieldAccess { receiver: x, .. }

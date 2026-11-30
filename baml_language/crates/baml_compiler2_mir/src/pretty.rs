@@ -606,13 +606,26 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
                 Names::of(db).interface(iface)
             )
         }
-        Rvalue::BinaryOp { op, left, right } => {
+        Rvalue::BinaryOp {
+            op,
+            kind,
+            left,
+            right,
+        } => {
+            match op.typed_name(*kind) {
+                Some(name) => write!(f, "{name} ")?,
+                None => write!(f, "{kind}_{op:?} ")?,
+            }
             write_operand(f, db, left)?;
-            write!(f, " {op} ")?;
+            write!(f, ", ")?;
             write_operand(f, db, right)
         }
         Rvalue::UnaryOp { op, operand } => {
-            write!(f, "{op}")?;
+            write!(f, "{op} ")?;
+            write_operand(f, db, operand)
+        }
+        Rvalue::Convert { from, to, operand } => {
+            write!(f, "{from}_to_{to} ")?;
             write_operand(f, db, operand)
         }
         Rvalue::ConcatStrings(parts) => {

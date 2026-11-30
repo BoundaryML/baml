@@ -1,8 +1,8 @@
 //! Rvalues: operators, type tests, and aggregates.
 
 use baml_compiler2_mir::{
-    AggregateKind, BinOp, BlockId, BoundFrame, Operand, Rvalue, TyTemplate, TypeTest, UnaryOp,
-    class_display_name, enum_display_name, function_display_name,
+    AggregateKind, BinOp, BlockId, BoundFrame, Operand, OperandKind, Rvalue, TyTemplate, TypeTest,
+    UnaryOp, class_display_name, enum_display_name, function_display_name,
 };
 use baml_type::typetag;
 use bex_vm_types::ConstValue;
@@ -28,12 +28,9 @@ impl<'db> Generator<'_, 'db> {
                 return Ok(Expr::new(format!("({value}).is_omitted()"), Repr::Bool));
             }
             Rvalue::Take(place) => return self.operand(block, &Operand::Copy(place.clone())),
-            Rvalue::BinaryOp { op, left, right } => {
-                if let Some((tested, negate)) = rvalue.null_test() {
-                    let value = self.value_operand(block, tested)?;
-                    let not = if negate { "!" } else { "" };
-                    return Ok(Expr::new(format!("({not}({value}).is_null())"), Repr::Bool));
-                }
+            Rvalue::BinaryOp {
+                op, left, right, ..
+            } => {
                 let left = self.operand(block, left)?;
                 let right = self.operand(block, right)?;
                 return self.binary(block, *op, &left, &right);
@@ -41,6 +38,21 @@ impl<'db> Generator<'_, 'db> {
             Rvalue::UnaryOp { op, operand } => {
                 let operand = self.operand(block, operand)?;
                 return self.unary(block, *op, &operand);
+            }
+            // `int_to_bigint` moves the value: the bigint operations accept
+            // an `int` operand.
+            Rvalue::Convert { to, operand, .. } => {
+                let operand = self.operand(block, operand)?;
+                return match (to, operand.repr) {
+                    (OperandKind::Float, Repr::Int) => {
+                        Ok(Expr::new(format!("({} as f64)", operand.code), Repr::Float))
+                    }
+                    (OperandKind::Float, _) => {
+                        let value = self.value_arg(&operand);
+                        self.fallible_expr(block, &format!("vm.int_to_float({value})"), Repr::Value)
+                    }
+                    _ => Ok(operand),
+                };
             }
             Rvalue::Len(place) => {
                 let needs = self.analysis.escape.object_needs(place);
@@ -80,6 +92,10 @@ impl<'db> Generator<'_, 'db> {
                 ));
             }
             Rvalue::IsType { operand, test } => {
+                if let Some(tested) = rvalue.null_test() {
+                    let value = self.value_operand(block, tested)?;
+                    return Ok(Expr::new(format!("(({value}).is_null())"), Repr::Bool));
+                }
                 let value = self.value_operand(block, operand)?;
                 let code = self.type_test(&format!("({value})"), test)?;
                 return Ok(Expr::new(code, Repr::Bool));
@@ -525,11 +541,11 @@ impl<'db> Generator<'_, 'db> {
                 let value = self.value_arg(operand);
                 Expr::new(format!("vm.not({value})"), Repr::Bool)
             }
-            (UnaryOp::Neg, Repr::Int) => {
+            (UnaryOp::Neg(_), Repr::Int) => {
                 self.fallible_expr(block, &format!("vm.neg_i64({code})"), Repr::Int)?
             }
-            (UnaryOp::Neg, Repr::Float) => Expr::new(format!("(-{code})"), Repr::Float),
-            (UnaryOp::Neg, _) => {
+            (UnaryOp::Neg(_), Repr::Float) => Expr::new(format!("(-{code})"), Repr::Float),
+            (UnaryOp::Neg(_), _) => {
                 let value = self.value_arg(operand);
                 self.fallible_expr(block, &format!("vm.neg({value})"), Repr::Value)?
             }

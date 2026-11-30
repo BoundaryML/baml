@@ -735,6 +735,7 @@ fn visit_rvalue(value: &mut Rvalue<'_>, f: &mut impl FnMut(&mut Place, Access)) 
         | Rvalue::Narrow(operand)
         | Rvalue::Widen(operand)
         | Rvalue::UnaryOp { operand, .. }
+        | Rvalue::Convert { operand, .. }
         | Rvalue::IsType { operand, .. }
         | Rvalue::IsTypeTag { operand, .. }
         | Rvalue::SatisfiesBound { ty: operand, .. }

@@ -687,7 +687,9 @@ fn collect_place_bound_locals(body: &MirFunctionBody<'_>) -> HashSet<Local> {
                 scan_operand(left, set);
                 scan_operand(right, set);
             }
-            crate::Rvalue::UnaryOp { operand, .. } => scan_operand(operand, set),
+            crate::Rvalue::UnaryOp { operand, .. } | crate::Rvalue::Convert { operand, .. } => {
+                scan_operand(operand, set);
+            }
             crate::Rvalue::Uint8Array(_) => {}
             crate::Rvalue::Array(_, elems) | crate::Rvalue::ConcatStrings(elems) => {
                 for e in elems {
@@ -972,7 +974,9 @@ fn count_in_rvalue(rv: &crate::Rvalue, uses: &mut [usize]) {
             count_in_operand(left, uses);
             count_in_operand(right, uses);
         }
-        crate::Rvalue::UnaryOp { operand, .. } => count_in_operand(operand, uses),
+        crate::Rvalue::UnaryOp { operand, .. } | crate::Rvalue::Convert { operand, .. } => {
+            count_in_operand(operand, uses);
+        }
         crate::Rvalue::Uint8Array(_) => {}
         crate::Rvalue::Array(_, elems) | crate::Rvalue::ConcatStrings(elems) => {
             for e in elems {
@@ -1383,7 +1387,9 @@ fn apply_subst_to_rvalue<'db>(rv: &mut crate::Rvalue<'db>, subst: &HashMap<Local
             apply_subst_to_operand(left, subst);
             apply_subst_to_operand(right, subst);
         }
-        crate::Rvalue::UnaryOp { operand, .. } => apply_subst_to_operand(operand, subst),
+        crate::Rvalue::UnaryOp { operand, .. } | crate::Rvalue::Convert { operand, .. } => {
+            apply_subst_to_operand(operand, subst);
+        }
         crate::Rvalue::Uint8Array(_) => {}
         crate::Rvalue::Array(_, elems) | crate::Rvalue::ConcatStrings(elems) => {
             for e in elems {
@@ -1678,7 +1684,9 @@ fn remap_rvalue(rv: &mut crate::Rvalue, map: &[Option<Local>]) {
             remap_operand(left, map);
             remap_operand(right, map);
         }
-        crate::Rvalue::UnaryOp { operand, .. } => remap_operand(operand, map),
+        crate::Rvalue::UnaryOp { operand, .. } | crate::Rvalue::Convert { operand, .. } => {
+            remap_operand(operand, map);
+        }
         crate::Rvalue::Uint8Array(_) => {}
         crate::Rvalue::Array(_, elems) | crate::Rvalue::ConcatStrings(elems) => {
             for e in elems {
@@ -1851,6 +1859,7 @@ pub(crate) fn for_each_place_in_statement(
                 | crate::Rvalue::Narrow(op)
                 | crate::Rvalue::Widen(op)
                 | crate::Rvalue::UnaryOp { operand: op, .. }
+                | crate::Rvalue::Convert { operand: op, .. }
                 | crate::Rvalue::IsType { operand: op, .. }
                 | crate::Rvalue::IsTypeTag { operand: op, .. }
                 | crate::Rvalue::SatisfiesBound { ty: op, .. }
@@ -2104,7 +2113,8 @@ fn verify_mir(
                             check_operand(left, &blk);
                             check_operand(right, &blk);
                         }
-                        crate::Rvalue::UnaryOp { operand, .. } => check_operand(operand, &blk),
+                        crate::Rvalue::UnaryOp { operand, .. }
+                        | crate::Rvalue::Convert { operand, .. } => check_operand(operand, &blk),
                         crate::Rvalue::Uint8Array(_) => {}
                         crate::Rvalue::Array(_, elems) | crate::Rvalue::ConcatStrings(elems) => {
                             for e in elems {

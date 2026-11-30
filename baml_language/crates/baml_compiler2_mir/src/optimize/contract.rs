@@ -17,7 +17,8 @@ use baml_type::{DeclName, FunctionParamTy, Literal, Ty};
 
 use crate::{
     BlockId, Constant, Local, MirFunction, MirFunctionBody, MirFunctionId, MirFunctionKind,
-    Operand, Place, RuntimeTy, Rvalue, StatementKind, Terminator, TyTemplate, TyTemplateInterface,
+    Operand, OperandKind, Place, RuntimeTy, Rvalue, StatementKind, Terminator, TyTemplate,
+    TyTemplateInterface,
 };
 
 /// One rule of the contract.
@@ -56,7 +57,10 @@ pub enum Rule {
     /// gives its value that type, or when it is a `defer` pad's error
     /// local, which only `rethrow` reads.
     UnknownTemporary,
-    /// An operator's operands share one primitive kind.
+    /// A typed operator is an instruction of the table
+    /// ([`crate::BinOp::typed_name`]), its operands are of its kind, and its
+    /// destination is declared its result type; likewise for `bool_not`,
+    /// the negations, `truthy`'s `bool` result and the two conversions.
     OperandKind,
     /// Nothing compares against `null` with `==` or `!=`.
     NullCompare,
@@ -142,8 +146,9 @@ impl Rule {
             | Rule::GroundProjection
             | Rule::UnknownMember
             | Rule::UnionOrder
-            | Rule::RetypingCopy => true,
-            Rule::OperandKind | Rule::NullCompare => false,
+            | Rule::RetypingCopy
+            | Rule::OperandKind
+            | Rule::NullCompare => true,
         }
     }
 
@@ -215,8 +220,8 @@ impl Rule {
                 "a compiler temporary declared `unknown` that the program does not give that type"
             }
             Rule::OperandKind => {
-                "an operator whose operands do not share one primitive kind, a `!` on a \
-                 non-bool, or a `-` on a non-number"
+                "a typed operator, conversion or `concat` that is no instruction, has an operand \
+                 not of its kind, or writes a place not declared its result type"
             }
             Rule::NullCompare => "a `==` or `!=` against `null`",
             Rule::IntrinsicOmitted => "an intrinsic statement with an `<omitted>` operand",
@@ -421,18 +426,6 @@ fn without_parameter_names(ty: &Ty<DeclName>) -> Ty<DeclName> {
         )),
         _ => None,
     })
-}
-
-/// The primitive kind a value of a type is: a primitive, a literal of one,
-/// or a union whose members are all one primitive or its literals. Only a
-/// value's own type counts, never a container's elements.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OperandKind {
-    Int,
-    Bigint,
-    Float,
-    String,
-    Bool,
 }
 
 /// The [`OperandKind`] of `ty`, if it has one.
@@ -1067,7 +1060,12 @@ impl<'a> Checker<'a> {
                     self.type_change(body, site, destination, value);
                 }
             }
-            Rvalue::BinaryOp { op, left, right } => {
+            Rvalue::BinaryOp {
+                op,
+                kind,
+                left,
+                right,
+            } => {
                 let compare = matches!(op, crate::BinOp::Eq | crate::BinOp::Ne);
                 let is_null =
                     |operand: &Operand<'_>| matches!(operand, Operand::Constant(Constant::Null));
@@ -1084,62 +1082,68 @@ impl<'a> Checker<'a> {
                         );
                     }
                 } else if self.wants(Rule::OperandKind) {
-                    match (
-                        crate::dispatch::operand_ty(self.db, body.declared(), left),
-                        crate::dispatch::operand_ty(self.db, body.declared(), right),
-                    ) {
-                        (Some(left), Some(right)) => {
-                            let kind = operand_kind(&left);
-                            if kind.is_none() || kind != operand_kind(&right) {
-                                self.report(
-                                    Rule::OperandKind,
-                                    site,
-                                    format!(
-                                        "`{}` {op} `{}`",
-                                        self.render(&left),
-                                        self.render(&right)
-                                    ),
-                                );
-                            }
-                        }
-                        _ => self.cannot_judge(
+                    let Some(name) = op.typed_name(*kind) else {
+                        self.report(
                             Rule::OperandKind,
                             site,
-                            format!("an operand of `{op}` has no declared type"),
-                        ),
-                    }
+                            format!("`{op}` has no instruction on `{kind}`"),
+                        );
+                        return;
+                    };
+                    self.typed_operands(body, site, name, *kind, [left, right]);
+                    self.typed_result(body, site, name, destination, &op.result_ty(*kind));
                 }
             }
             Rvalue::UnaryOp { op, operand } => {
-                let allowed: &[OperandKind] = match op {
-                    crate::UnaryOp::Not => &[OperandKind::Bool],
-                    crate::UnaryOp::Neg => {
-                        &[OperandKind::Int, OperandKind::Float, OperandKind::Bigint]
-                    }
-                    crate::UnaryOp::Truthy => return,
-                };
                 if !self.wants(Rule::OperandKind) {
                     return;
                 }
-                match crate::dispatch::operand_ty(self.db, body.declared(), operand) {
-                    Some(ty) => {
-                        if !operand_kind(&ty).is_some_and(|kind| allowed.contains(&kind)) {
-                            self.report(
-                                Rule::OperandKind,
-                                site,
-                                format!("`{}` on `{}`", op.to_string().trim(), self.render(&ty)),
-                            );
-                        }
+                let name = op.to_string();
+                let kind = match op {
+                    crate::UnaryOp::Not => Some(OperandKind::Bool),
+                    crate::UnaryOp::Neg(
+                        kind @ (OperandKind::Int | OperandKind::Float | OperandKind::Bigint),
+                    ) => Some(*kind),
+                    crate::UnaryOp::Neg(kind) => {
+                        self.report(
+                            Rule::OperandKind,
+                            site,
+                            format!("`-` has no instruction on `{kind}`"),
+                        );
+                        return;
                     }
-                    None => self.cannot_judge(
+                    crate::UnaryOp::Truthy => None,
+                };
+                if let Some(kind) = kind {
+                    self.typed_operands(body, site, &name, kind, [operand]);
+                }
+                let result = match op {
+                    crate::UnaryOp::Neg(kind) => kind.ty(),
+                    crate::UnaryOp::Not | crate::UnaryOp::Truthy => RuntimeTy::Bool,
+                };
+                self.typed_result(body, site, &name, destination, &result);
+            }
+            Rvalue::ConcatStrings(operands) => {
+                if self.wants(Rule::OperandKind) {
+                    self.typed_operands(body, site, "concat", OperandKind::String, operands);
+                    self.typed_result(body, site, "concat", destination, &RuntimeTy::String);
+                }
+            }
+            Rvalue::Convert { from, to, operand } => {
+                if !self.wants(Rule::OperandKind) {
+                    return;
+                }
+                let name = format!("{from}_to_{to}");
+                if !from.converts_to(*to) {
+                    self.report(
                         Rule::OperandKind,
                         site,
-                        format!(
-                            "the operand of `{}` has no declared type",
-                            op.to_string().trim()
-                        ),
-                    ),
+                        format!("`{name}` is no conversion"),
+                    );
+                    return;
                 }
+                self.typed_operands(body, site, &name, *from, [operand]);
+                self.typed_result(body, site, &name, destination, &to.ty());
             }
             Rvalue::MakeVirtualBoundMethod {
                 receiver,
@@ -1198,6 +1202,55 @@ impl<'a> Checker<'a> {
     fn is_subtype(&self, sub: &RuntimeTy, sup: &RuntimeTy) -> bool {
         use baml_type::normalize::TypeContext;
         self.facts.is_subtype(&Ty::from(sub), &Ty::from(sup))
+    }
+
+    /// Each operand of the typed instruction `name` is of `kind`.
+    fn typed_operands<'o, 'db: 'o>(
+        &mut self,
+        body: &MirFunctionBody<'_>,
+        site: Site,
+        name: &str,
+        kind: OperandKind,
+        operands: impl IntoIterator<Item = &'o Operand<'db>>,
+    ) {
+        for operand in operands {
+            match crate::dispatch::operand_ty(self.db, body.declared(), operand) {
+                Some(ty) if operand_kind(&ty) == Some(kind) => {}
+                Some(ty) => {
+                    let detail = format!("`{name}` on `{}`", self.render(&ty));
+                    self.report(Rule::OperandKind, site, detail);
+                }
+                None => self.cannot_judge(
+                    Rule::OperandKind,
+                    site,
+                    format!("an operand of `{name}` has no declared type"),
+                ),
+            }
+        }
+    }
+
+    /// The destination of the typed instruction `name` is declared its
+    /// result type, `result`.
+    fn typed_result(
+        &mut self,
+        body: &MirFunctionBody<'_>,
+        site: Site,
+        name: &str,
+        destination: &Place,
+        result: &RuntimeTy,
+    ) {
+        match crate::dispatch::place_ty(self.db, body.declared(), destination) {
+            Some(ty) if same_type(self.db, &ty, result) => {}
+            Some(ty) => {
+                let detail = format!("`{name}` writes `{}`", self.render(&ty));
+                self.report(Rule::OperandKind, site, detail);
+            }
+            None => self.cannot_judge(
+                Rule::OperandKind,
+                site,
+                format!("the destination of `{name}` has no declared type"),
+            ),
+        }
     }
 
     /// A copy, move or constant keeps its type; `narrow` moves to a
@@ -1923,6 +1976,7 @@ fn for_each_statement_operand<'o, 'db>(
             | Rvalue::Narrow(operand)
             | Rvalue::Widen(operand)
             | Rvalue::UnaryOp { operand, .. }
+            | Rvalue::Convert { operand, .. }
             | Rvalue::IsType { operand, .. }
             | Rvalue::IsTypeTag { operand, .. }
             | Rvalue::SatisfiesBound { ty: operand, .. }
@@ -2301,6 +2355,7 @@ mod tests {
                 destination: Place::Local(Local(2)),
                 value: Rvalue::BinaryOp {
                     op: crate::BinOp::Eq,
+                    kind: OperandKind::Int,
                     left: Operand::copy_local(Local(0)),
                     right: OMITTED,
                 },
@@ -2308,6 +2363,106 @@ mod tests {
             span: None,
         });
         assert_eq!(judge(&body, Rule::OmittedCompare), (1, true));
+    }
+
+    /// `calls_value`'s body with `_2: bool`, and `_destination = value` in
+    /// `bb1`.
+    fn with_operator(value: Rvalue<'static>, destination: usize) -> MirFunctionBody<'static> {
+        let mut body = calls_value(named("b"), vec![Operand::Constant(Constant::Int(1))]);
+        body.locals.push(local(RuntimeTy::Bool));
+        body.blocks[1].statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(destination)),
+                value,
+            },
+            span: None,
+        });
+        body
+    }
+
+    #[test]
+    fn a_typed_operator_off_its_kind_is_rejected() {
+        let int_add = |left, destination| {
+            with_operator(
+                Rvalue::BinaryOp {
+                    op: crate::BinOp::Add,
+                    kind: OperandKind::Int,
+                    left,
+                    right: Operand::Constant(Constant::Int(1)),
+                },
+                destination,
+            )
+        };
+        // `_0: int = int_add copy _0, const 1_i64` is the instruction.
+        assert_eq!(
+            judge(
+                &int_add(Operand::copy_local(Local(0)), 0),
+                Rule::OperandKind
+            ),
+            (0, false)
+        );
+        // An operand of another kind: a `float`.
+        assert_eq!(
+            judge(
+                &int_add(Operand::Constant(Constant::Float(1.5)), 0),
+                Rule::OperandKind
+            ),
+            (1, true)
+        );
+        // A destination not declared the result: `_2` is a `bool`.
+        assert_eq!(
+            judge(
+                &int_add(Operand::copy_local(Local(0)), 2),
+                Rule::OperandKind
+            ),
+            (1, true)
+        );
+        // A pair the table has no instruction for: `bool_add`.
+        let bool_add = with_operator(
+            Rvalue::BinaryOp {
+                op: crate::BinOp::Add,
+                kind: OperandKind::Bool,
+                left: Operand::Constant(Constant::Bool(true)),
+                right: Operand::Constant(Constant::Bool(true)),
+            },
+            2,
+        );
+        assert_eq!(judge(&bool_add, Rule::OperandKind), (1, true));
+        // A conversion the table has no instruction for: `float_to_int`.
+        let float_to_int = with_operator(
+            Rvalue::Convert {
+                from: OperandKind::Float,
+                to: OperandKind::Int,
+                operand: Operand::Constant(Constant::Float(1.5)),
+            },
+            0,
+        );
+        assert_eq!(judge(&float_to_int, Rule::OperandKind), (1, true));
+        // `bool_not` on an `int`.
+        let not_int = with_operator(
+            Rvalue::UnaryOp {
+                op: crate::UnaryOp::Not,
+                operand: Operand::copy_local(Local(0)),
+            },
+            2,
+        );
+        assert_eq!(judge(&not_int, Rule::OperandKind), (1, true));
+        // `concat` joins strings into a `string`: into `_3: string` it is
+        // the instruction, into `_2: bool` it is not.
+        let concat = |destination| {
+            let mut body = with_operator(
+                Rvalue::ConcatStrings(vec![
+                    Operand::Constant(Constant::String("a".into())),
+                    Operand::Constant(Constant::String("b".into())),
+                    Operand::Constant(Constant::String("c".into())),
+                ]),
+                destination,
+            );
+            body.locals.push(local(RuntimeTy::String));
+            body
+        };
+        assert_eq!(judge(&concat(3), Rule::OperandKind), (0, false));
+        assert_eq!(judge(&concat(2), Rule::OperandKind), (1, true));
     }
 
     #[test]

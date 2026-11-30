@@ -146,7 +146,7 @@ macro_rules! visit_bytecode_index_operands {
             | I::StoreArrayElementLocal
             | I::ContainerLenLocal
             | I::IsNull
-            | I::IsNotNull
+            | I::IntToFloat
             | I::StoreMapElement
             | I::Spawn
             | I::Await

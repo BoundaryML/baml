@@ -465,7 +465,7 @@ fn find_hoist(
                             && decl.name.is_none()
                             && !decl.is_captured
                             && defs[local.0] == 1
-                            && (!barrier || !memory::rvalue_can_trap(body, value))
+                            && (!barrier || !memory::rvalue_can_trap(value))
                             && rvalue_is_invariant(body, value, &writes, &defined, thread_local)
                     }
                     _ => false,
@@ -480,12 +480,12 @@ fn find_hoist(
                     }
                     hoisted.push((block, index));
                 } else {
-                    let written = memory::statement_clobbers(body, model, &statement.kind);
+                    let written = memory::statement_clobbers(model, &statement.kind);
                     // A trap that stays behind counts too: it would no longer
                     // be the first error the test raises.
                     let traps = matches!(
                         &statement.kind,
-                        StatementKind::Assign { value, .. } if memory::rvalue_can_trap(body, value)
+                        StatementKind::Assign { value, .. } if memory::rvalue_can_trap(value)
                     );
                     barrier |= traps
                         || written.order
@@ -545,7 +545,7 @@ fn loop_writes(
             writes.locals.insert(landing.context_local);
         }
         for statement in &block.statements {
-            let written = memory::statement_clobbers(body, model, &statement.kind);
+            let written = memory::statement_clobbers(model, &statement.kind);
             let array_store = matches!(
                 &statement.kind,
                 StatementKind::Assign {
@@ -605,8 +605,11 @@ fn rvalue_is_invariant(
         Operand::Move(_) => false,
     };
     match value {
-        Rvalue::Use(value) | Rvalue::UnaryOp { operand: value, .. } => operand(value),
+        Rvalue::Use(value)
+        | Rvalue::UnaryOp { operand: value, .. }
+        | Rvalue::Convert { operand: value, .. } => operand(value),
         Rvalue::BinaryOp { left, right, .. } => operand(left) && operand(right),
+        Rvalue::IsType { .. } => value.null_test().is_some_and(&mut operand),
         Rvalue::Len(place) => {
             !writes.heap.heap
                 && !writes.resizes
@@ -698,6 +701,7 @@ mod tests {
     fn binary(op: BinOp, left: usize, right: Operand<'static>) -> Rvalue<'static> {
         Rvalue::BinaryOp {
             op,
+            kind: crate::OperandKind::Int,
             left: Operand::copy_local(Local(left)),
             right,
         }

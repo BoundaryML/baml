@@ -1130,10 +1130,6 @@ pub enum Instruction {
     ///
     /// Stack: `[value]` -> `[bool]`
     IsNull,
-    /// `x != null`: [`Self::IsNull`], negated.
-    ///
-    /// Stack: `[value]` -> `[bool]`
-    IsNotNull,
     /// `a == b` through `callee`, the `baml.ops.equals_equals` driver, with
     /// the pairs that need no driver decided in place: identical values,
     /// primitives, strings, floats, operands of different kinds, and two
@@ -1181,6 +1177,13 @@ pub enum Instruction {
     AllocTuple(usize),
 
     LoadTupleField(usize),
+
+    /// `int` to `float`: pops an `int` and pushes the `float` nearest to it,
+    /// as an `int` operand of the generic arithmetic converts. Raises the
+    /// generic operators' type error for any other value.
+    ///
+    /// Stack: `[int]` -> `[float]`
+    IntToFloat,
 }
 
 /// Compact bytecode opcodes.
@@ -1419,9 +1422,8 @@ pub enum OpCode {
     // u32 field index, like `LoadField` / `StoreField`.
     LoadFieldLocal,
     StoreFieldLocal,
-    // `== null` / `!= null`, no operands; appended to preserve discriminants.
+    // `== null`, no operands.
     IsNull,
-    IsNotNull,
     // `==` with inline fast paths: u32 driver global, like `SysOp`.
     CallEquals,
     // Local-operand superinstructions, appended to preserve discriminants.
@@ -1438,6 +1440,7 @@ pub enum OpCode {
     /// Appended last to keep every earlier opcode byte stable.
     AllocTuple,
     LoadTupleField,
+    IntToFloat,
 }
 
 impl OpCode {
@@ -1592,7 +1595,7 @@ impl OpCode {
             | Self::StoreArrayElementLocal
             | Self::ContainerLenLocal
             | Self::IsNull
-            | Self::IsNotNull => 1,
+            | Self::IntToFloat => 1,
             Self::AllocInstance
             | Self::Call
             | Self::CallExactArgs
@@ -1778,13 +1781,13 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::JumpIfLocalConstCmp as u8 => Ok(Self::JumpIfLocalConstCmp),
             x if x == Self::StoreFieldLocal as u8 => Ok(Self::StoreFieldLocal),
             x if x == Self::IsNull as u8 => Ok(Self::IsNull),
-            x if x == Self::IsNotNull as u8 => Ok(Self::IsNotNull),
             x if x == Self::CallEquals as u8 => Ok(Self::CallEquals),
 
             x if x == Self::CallExactArgs as u8 => Ok(Self::CallExactArgs),
             x if x == Self::SetCallTrace as u8 => Ok(Self::SetCallTrace),
             x if x == Self::AllocTuple as u8 => Ok(Self::AllocTuple),
             x if x == Self::LoadTupleField as u8 => Ok(Self::LoadTupleField),
+            x if x == Self::IntToFloat as u8 => Ok(Self::IntToFloat),
             _ => Err(byte),
         }
     }
@@ -1815,7 +1818,6 @@ impl std::fmt::Display for OpCode {
             Self::JumpIfLocalConstCmp => "JUMP_IF_LOCAL_CONST_CMP",
             Self::StoreFieldLocal => "STORE_FIELD_LOCAL",
             Self::IsNull => "IS_NULL",
-            Self::IsNotNull => "IS_NOT_NULL",
             Self::CallEquals => "CALL_EQUALS",
 
             Self::Return => "RETURN",
@@ -1919,6 +1921,7 @@ impl std::fmt::Display for OpCode {
             Self::ConcatStrings => "CONCAT_STRINGS",
             Self::AllocTuple => "ALLOC_TUPLE",
             Self::LoadTupleField => "LOAD_TUPLE_FIELD",
+            Self::IntToFloat => "INT_TO_FLOAT",
             Self::AllocMap => "ALLOC_MAP",
             Self::AllocInstance => "ALLOC_INSTANCE",
             Self::InitInstance => "INIT_INSTANCE",
@@ -2266,7 +2269,7 @@ impl std::fmt::Display for Instruction {
             Instruction::LoadVar2(a, b) => write!(f, "LOAD_VAR2 {a} {b}"),
             Instruction::StoreVar2(a, b) => write!(f, "STORE_VAR2 {a} {b}"),
             Instruction::IsNull => f.write_str("IS_NULL"),
-            Instruction::IsNotNull => f.write_str("IS_NOT_NULL"),
+            Instruction::IntToFloat => f.write_str("INT_TO_FLOAT"),
             Instruction::CallEquals(callee) => write!(f, "CALL_EQUALS {callee}"),
             Instruction::AddLocalSmall(dst, src, value) => {
                 write!(f, "ADD_LOCAL_SMALL {dst} {src} {value}")
@@ -2885,7 +2888,7 @@ impl Bytecode {
                 | Instruction::StoreArrayElementLocal
                 | Instruction::ContainerLenLocal
                 | Instruction::IsNull
-                | Instruction::IsNotNull
+                | Instruction::IntToFloat
                 | Instruction::Spawn
                 | Instruction::AwaitAny => {}
 
@@ -3437,7 +3440,7 @@ impl Bytecode {
             Instruction::AllocVariant(_) => OpCode::AllocVariant,
             Instruction::SysOp(_) => OpCode::SysOp,
             Instruction::IsNull => OpCode::IsNull,
-            Instruction::IsNotNull => OpCode::IsNotNull,
+            Instruction::IntToFloat => OpCode::IntToFloat,
             Instruction::CallEquals(_) => OpCode::CallEquals,
 
             Instruction::Spawn => OpCode::Spawn,
@@ -3976,13 +3979,13 @@ mod compact_tests {
                 OpCode::CallLocal,
             ),
             (Instruction::IsNull, OpCode::IsNull),
-            (Instruction::IsNotNull, OpCode::IsNotNull),
             (
                 Instruction::CallEquals(GlobalIndex::from_raw(3)),
                 OpCode::CallEquals,
             ),
             (Instruction::AllocTuple(2), OpCode::AllocTuple),
             (Instruction::LoadTupleField(1), OpCode::LoadTupleField),
+            (Instruction::IntToFloat, OpCode::IntToFloat),
         ] {
             let bc = make_bytecode(vec![instruction], Vec::new());
             let op = bc.instruction_to_opcode(&instruction);

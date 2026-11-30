@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::{
-    BinOp, Constant, MirFunctionBody, Operand, OptLevel, Place, Rvalue, Statement, StatementKind,
-    Terminator, UnaryOp,
+    BinOp, Constant, MirFunctionBody, Operand, OperandKind, OptLevel, Place, Rvalue, Statement,
+    StatementKind, Terminator, TyTemplate, TypeTest, UnaryOp,
 };
 
 fn scalar(constant: &Constant<'_>) -> bool {
@@ -115,6 +115,7 @@ fn fold_concat_parts(value: &mut Rvalue<'_>) {
     *value = match <[Operand<'_>; 2]>::try_from(folded) {
         Ok([left, right]) => Rvalue::BinaryOp {
             op: BinOp::Add,
+            kind: OperandKind::String,
             left,
             right,
         },
@@ -133,8 +134,8 @@ fn fold<'db>(value: &Rvalue<'db>) -> Option<Constant<'db>> {
             operand: Operand::Constant(arg),
         } => match (op, arg) {
             (UnaryOp::Not, Constant::Bool(value)) => Some(Constant::Bool(!value)),
-            (UnaryOp::Neg, Constant::Int(value)) => int(value.wrapping_neg()),
-            (UnaryOp::Neg, Constant::Float(value)) if value.is_finite() => {
+            (UnaryOp::Neg(_), Constant::Int(value)) => int(value.wrapping_neg()),
+            (UnaryOp::Neg(_), Constant::Float(value)) if value.is_finite() => {
                 Some(Constant::Float(-value))
             }
             (UnaryOp::Truthy, value) => Some(Constant::Bool(match value {
@@ -147,10 +148,28 @@ fn fold<'db>(value: &Rvalue<'db>) -> Option<Constant<'db>> {
             })),
             _ => None,
         },
+        Rvalue::Convert {
+            from: OperandKind::Int,
+            to: OperandKind::Float,
+            operand: Operand::Constant(Constant::Int(value)),
+        } => {
+            #[allow(clippy::cast_precision_loss)] // the nearest float, as the interpreter converts
+            Some(Constant::Float(*value as f64))
+        }
+        Rvalue::Convert {
+            from: OperandKind::Int,
+            to: OperandKind::Bigint,
+            operand: Operand::Constant(Constant::Int(value)),
+        } => Some(Constant::Bigint((*value).into())),
+        Rvalue::IsType {
+            operand: Operand::Constant(Constant::Null),
+            test: TypeTest::Template(TyTemplate::Null),
+        } => Some(Constant::Bool(true)),
         Rvalue::BinaryOp {
             op,
             left: Operand::Constant(left),
             right: Operand::Constant(right),
+            ..
         } => match (left, right) {
             (Constant::Int(a), Constant::Int(b)) => match op {
                 // Int arithmetic wraps; only a zero divisor stays unfolded, so
@@ -189,11 +208,6 @@ fn fold<'db>(value: &Rvalue<'db>) -> Option<Constant<'db>> {
                     compare(*op, a, b).map(Constant::Bool)
                 }
             }
-            (Constant::Null, Constant::Null) => match op {
-                BinOp::Eq => Some(Constant::Bool(true)),
-                BinOp::Ne => Some(Constant::Bool(false)),
-                _ => None,
-            },
             _ => None,
         },
         _ => None,
@@ -621,8 +635,15 @@ mod tests {
     use crate::{BasicBlock, BlockId, Local, LocalDecl, RuntimeTy};
 
     fn binary(op: BinOp, left: Constant<'static>, right: Constant<'static>) -> Rvalue<'static> {
+        let kind = match left {
+            Constant::Float(_) => OperandKind::Float,
+            Constant::String(_) => OperandKind::String,
+            Constant::Bool(_) => OperandKind::Bool,
+            _ => OperandKind::Int,
+        };
         Rvalue::BinaryOp {
             op,
+            kind,
             left: Operand::Constant(left),
             right: Operand::Constant(right),
         }
@@ -655,7 +676,7 @@ mod tests {
         }
         assert!(matches!(
             fold(&Rvalue::UnaryOp {
-                op: UnaryOp::Neg,
+                op: UnaryOp::Neg(OperandKind::Int),
                 operand: Operand::Constant(Constant::Int(min)),
             }),
             Some(Constant::Int(value)) if value == min
@@ -740,6 +761,7 @@ mod tests {
                 destination: Place::Local(Local(0)),
                 value: Rvalue::BinaryOp {
                     op: BinOp::Add,
+                    kind: OperandKind::Int,
                     left: Operand::copy_local(Local(1)),
                     right: Operand::copy_local(Local(2)),
                 },

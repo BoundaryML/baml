@@ -22,12 +22,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use baml_type::Literal;
-
 pub use crate::ir::CellId;
 use crate::{
-    AggregateKind, BinOp, Constant, IntrinsicOp, Local, MirFunctionBody, Operand, Place, RuntimeTy,
-    Rvalue, StatementKind, Terminator, TyTemplate, UnaryOp,
+    AggregateKind, BinOp, IntrinsicOp, Local, MirFunctionBody, Operand, OperandKind, Place, Rvalue,
+    StatementKind, Terminator, TyTemplate,
 };
 
 /// A set of resources, read by an evaluation or written by an instruction.
@@ -139,7 +137,9 @@ pub fn walk_rvalue_places<'a>(rvalue: &'a Rvalue<'_>, f: &mut impl FnMut(&'a Pla
             walk_operand_places(left, f);
             walk_operand_places(right, f);
         }
-        Rvalue::UnaryOp { operand, .. } => walk_operand_places(operand, f),
+        Rvalue::UnaryOp { operand, .. } | Rvalue::Convert { operand, .. } => {
+            walk_operand_places(operand, f);
+        }
         Rvalue::Array(_, elements) | Rvalue::ConcatStrings(elements) => {
             for elem in elements {
                 walk_operand_places(elem, f);
@@ -255,6 +255,7 @@ pub fn walk_rvalue_type_slots(rvalue: &Rvalue<'_>, f: &mut impl FnMut(u32)) {
         | Rvalue::Widen(_)
         | Rvalue::BinaryOp { .. }
         | Rvalue::UnaryOp { .. }
+        | Rvalue::Convert { .. }
         | Rvalue::ConcatStrings(_)
         | Rvalue::Uint8Array(_)
         | Rvalue::Len(_)
@@ -324,6 +325,7 @@ pub fn for_each_rvalue_template_mut(rvalue: &mut Rvalue<'_>, f: &mut impl FnMut(
         | Rvalue::Widen(_)
         | Rvalue::BinaryOp { .. }
         | Rvalue::UnaryOp { .. }
+        | Rvalue::Convert { .. }
         | Rvalue::ConcatStrings(_)
         | Rvalue::Uint8Array(_)
         | Rvalue::Len(_)
@@ -610,11 +612,7 @@ pub fn place_reads(place: &Place, out: &mut Resources) {
 /// is the expensive part of this function and only matters in a body that
 /// rebinds a slot, and every other body would pay it for an answer that
 /// cannot matter.
-pub fn rvalue_reads(
-    body: &MirFunctionBody<'_>,
-    rvalue: &Rvalue<'_>,
-    track_type_slots: bool,
-) -> Resources {
+pub fn rvalue_reads(rvalue: &Rvalue<'_>, track_type_slots: bool) -> Resources {
     let mut out = Resources::default();
     walk_rvalue_places(rvalue, &mut |place| place_reads(place, &mut out));
     // Reads beyond the operands themselves. Exhaustive so a new variant that
@@ -635,6 +633,7 @@ pub fn rvalue_reads(
         | Rvalue::Widen(_)
         | Rvalue::BinaryOp { .. }
         | Rvalue::UnaryOp { .. }
+        | Rvalue::Convert { .. }
         | Rvalue::ConcatStrings(_)
         | Rvalue::Array(..)
         | Rvalue::Uint8Array(_)
@@ -660,7 +659,7 @@ pub fn rvalue_reads(
             out.type_slots.insert(slot);
         });
     }
-    if rvalue_can_trap(body, rvalue) {
+    if rvalue_can_trap(rvalue) {
         out.order = true;
     }
     out
@@ -692,11 +691,7 @@ fn place_writes(place: &Place, out: &mut Resources) {
 }
 
 /// The resources a statement writes.
-pub fn statement_clobbers(
-    body: &MirFunctionBody<'_>,
-    model: ClobberModel,
-    kind: &StatementKind<'_>,
-) -> Resources {
+pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind<'_>) -> Resources {
     let mut out = Resources::default();
     match kind {
         StatementKind::Assign { destination, value } => {
@@ -708,7 +703,7 @@ pub fn statement_clobbers(
             if matches!(value, Rvalue::TraceHookSettings { .. }) {
                 out.heap = true;
                 out.order = true;
-            } else if rvalue_can_trap(body, value) {
+            } else if rvalue_can_trap(value) {
                 out.order = true;
             }
         }
@@ -826,6 +821,7 @@ pub fn rvalue_allocates_identity(rvalue: &Rvalue<'_>) -> bool {
         | Rvalue::Take(_)
         | Rvalue::BinaryOp { .. }
         | Rvalue::UnaryOp { .. }
+        | Rvalue::Convert { .. }
         | Rvalue::ConcatStrings(_)
         | Rvalue::Discriminant(_)
         | Rvalue::TypeTag(_)
@@ -845,29 +841,33 @@ pub fn rvalue_allocates_identity(rvalue: &Rvalue<'_>) -> bool {
 ///
 /// A trap is an observable event: moving an evaluation that can trap past a
 /// store, a call, or a handler boundary changes which effects run before the
-/// trap and which handler receives it. Only arithmetic can fail, and only `/`
-/// fails for every operand type. The rest are `int`-only failures — `float`
-/// saturates to infinity or NaN, `bigint` grows, and `string + string` is
-/// concatenation — so they ask `operand_could_be_int`. Bitwise and/or/xor and
-/// the comparisons stay in range whatever the operands are.
+/// trap and which handler receives it. On `int` and `bigint`, `/` and `%`
+/// trap on a zero divisor (`DivisionByZero`) and `<<` and `>>` on a
+/// negative count (`NegativeBitShift`). A `bigint` `+`, `-`, `*` or `<<`
+/// whose result is past `MAX_BIGINT_BITS` raises `AllocFailure`; the
+/// operands decide that, so it is a trap like the others. `bigint` `-x`,
+/// `/`, `%`, `>>` and bitwise and/or/xor never give a result wider than
+/// their widest operand. `int` arithmetic and negation wrap, `float`
+/// arithmetic gives `±Infinity` or `NaN`, `string + string` concatenates,
+/// and the comparisons, `!`, `truthy` and the conversions stay in range
+/// whatever the operands are.
 ///
 /// Matched exhaustively on purpose. This is a soundness predicate, and a
 /// wrong `false` miscompiles silently — so a new `Rvalue` variant must fail to
 /// compile here rather than default into the infallible group.
-pub fn rvalue_can_trap<'db>(body: &MirFunctionBody<'db>, rvalue: &Rvalue<'db>) -> bool {
+pub fn rvalue_can_trap(rvalue: &Rvalue<'_>) -> bool {
     match rvalue {
         // Treat this state transition as an ordering event even when the
         // selected hook needs no allocating snapshot.
         Rvalue::TraceHookSettings { .. } => true,
-        Rvalue::BinaryOp { op, left, right } => match op {
-            // `/` rejects a zero divisor on both numeric paths — BAML throws
-            // rather than yielding IEEE infinity (`OpCode::DivFloat`), so this
-            // holds whatever the operands are.
-            BinOp::Div => true,
-            // `%` is guarded on the `int` path only; the float path yields NaN.
-            BinOp::Mod | BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl | BinOp::Shr => {
-                operand_could_be_int(body, left) && operand_could_be_int(body, right)
+        Rvalue::BinaryOp { op, kind, .. } => match op {
+            // A zero divisor or a negative count. `float` division and
+            // remainder give `±Infinity` or `NaN` instead (`DivFloat`).
+            BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr => {
+                matches!(kind, OperandKind::Int | OperandKind::Bigint)
             }
+            // A result past the size cap.
+            BinOp::Add | BinOp::Sub | BinOp::Mul => matches!(kind, OperandKind::Bigint),
             BinOp::Eq
             | BinOp::Ne
             | BinOp::Lt
@@ -878,10 +878,9 @@ pub fn rvalue_can_trap<'db>(body: &MirFunctionBody<'db>, rvalue: &Rvalue<'db>) -
             | BinOp::BitOr
             | BinOp::BitXor => false,
         },
-        Rvalue::UnaryOp { op, operand } => match op {
-            UnaryOp::Neg => operand_could_be_int(body, operand),
-            UnaryOp::Not | UnaryOp::Truthy => false,
-        },
+        // `-int::MIN` wraps to itself.
+        Rvalue::UnaryOp { .. } => false,
+        Rvalue::Convert { .. } => false,
         // Reading through an index projection can raise `IndexOutOfBounds`.
         Rvalue::Use(Operand::Copy(place) | Operand::Move(place))
         | Rvalue::Narrow(Operand::Copy(place) | Operand::Move(place))
@@ -924,52 +923,5 @@ fn place_indexes(place: &Place) -> bool {
         Place::Local(_) | Place::Capture(_) | Place::Deref(_) => false,
         Place::Index { .. } => true,
         Place::Field { base, .. } => place_indexes(base),
-    }
-}
-
-/// Could this operand hold an `int` at runtime?
-///
-/// Deliberately answers `true` for anything whose runtime representation is not
-/// pinned down — a union, a type variable, a value read through a projection, a
-/// type family variant added later. Only a type that provably never holds an
-/// `int` answers `false`.
-fn operand_could_be_int<'db>(body: &MirFunctionBody<'db>, operand: &Operand<'db>) -> bool {
-    match operand {
-        Operand::Constant(c) => matches!(c, Constant::Int(_)),
-        Operand::Copy(place) | Operand::Move(place) => match place {
-            Place::Local(local) => ty_could_be_int(&body.local(*local).ty),
-            // A captured local's declared type is the type of the value in
-            // its cell.
-            Place::Deref(CellId::Local(local)) => ty_could_be_int(&body.local(*local).ty),
-            Place::Deref(CellId::Capture(_)) => true,
-            // A field / index / capture read carries no type here.
-            Place::Field { .. } | Place::Index { .. } | Place::Capture(_) => true,
-        },
-    }
-}
-
-/// See [`operand_could_be_int`]. The `_ => true` fallback keeps an unlisted or
-/// newly added variant on the conservative side.
-fn ty_could_be_int(ty: &RuntimeTy) -> bool {
-    match ty {
-        RuntimeTy::Int => true,
-        RuntimeTy::Literal(lit, ..) => matches!(lit, Literal::Int(_)),
-        RuntimeTy::Bigint
-        | RuntimeTy::Float
-        | RuntimeTy::String
-        | RuntimeTy::Bool
-        | RuntimeTy::Null
-        | RuntimeTy::Class(..)
-        | RuntimeTy::Enum(..)
-        | RuntimeTy::EnumVariant(..)
-        | RuntimeTy::List(..)
-        | RuntimeTy::Map { .. }
-        | RuntimeTy::Function { .. }
-        | RuntimeTy::Future(..)
-        | RuntimeTy::RustType
-        | RuntimeTy::Type
-        | RuntimeTy::Resource
-        | RuntimeTy::PromptAst => false,
-        _ => true,
     }
 }

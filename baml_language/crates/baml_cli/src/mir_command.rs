@@ -25,7 +25,6 @@ use baml_db::{
         lower_global_initializer, lower_package_init, pretty::display_function,
     },
 };
-use baml_type::Literal;
 use clap::{Args, ValueEnum};
 
 use crate::{
@@ -579,8 +578,10 @@ struct Stats {
     literal_locals: usize,
     narrows: usize,
     widens: usize,
-    binary_ops: BTreeMap<(String, &'static str, &'static str), usize>,
-    unary_ops: BTreeMap<(String, &'static str), usize>,
+    binary_ops: BTreeMap<String, usize>,
+    unary_ops: BTreeMap<String, usize>,
+    conversions: BTreeMap<String, usize>,
+    null_tests: usize,
 }
 
 impl Stats {
@@ -611,7 +612,7 @@ impl Stats {
         for block in &body.blocks {
             for statement in &block.statements {
                 match &statement.kind {
-                    StatementKind::Assign { value, .. } => self.rvalue(body, value),
+                    StatementKind::Assign { value, .. } => self.rvalue(value),
                     StatementKind::Intrinsic { op, args } => {
                         *self.intrinsics.entry(intrinsic_name(*op)).or_default() += 1;
                         let omitted = args.iter().filter(|arg| is_omitted(arg)).count();
@@ -635,7 +636,7 @@ impl Stats {
         }
     }
 
-    fn rvalue(&mut self, body: &MirFunctionBody<'_>, value: &Rvalue<'_>) {
+    fn rvalue(&mut self, value: &Rvalue<'_>) {
         match value {
             Rvalue::Use(operand) => self.operands([operand]),
             Rvalue::Narrow(operand) => {
@@ -646,24 +647,34 @@ impl Stats {
                 self.widens += 1;
                 self.operands([operand]);
             }
-            Rvalue::BinaryOp { op, left, right } => {
+            Rvalue::BinaryOp {
+                op,
+                kind,
+                left,
+                right,
+            } => {
                 if matches!(op, BinOp::Eq | BinOp::Ne) && (is_omitted(left) || is_omitted(right)) {
                     self.omitted_compares += 1;
                 }
-                let key = (
-                    op.to_string(),
-                    operand_kind(body, left),
-                    operand_kind(body, right),
-                );
-                *self.binary_ops.entry(key).or_default() += 1;
+                let name = op
+                    .typed_name(*kind)
+                    .map_or_else(|| format!("{kind} {op}"), str::to_string);
+                *self.binary_ops.entry(name).or_default() += 1;
                 self.operands([left, right]);
             }
             Rvalue::UnaryOp { op, operand } => {
-                let key = (
-                    op.to_string().trim().to_string(),
-                    operand_kind(body, operand),
-                );
-                *self.unary_ops.entry(key).or_default() += 1;
+                *self.unary_ops.entry(op.to_string()).or_default() += 1;
+                self.operands([operand]);
+            }
+            Rvalue::Convert { from, to, operand } => {
+                *self
+                    .conversions
+                    .entry(format!("{from}_to_{to}"))
+                    .or_default() += 1;
+                self.operands([operand]);
+            }
+            Rvalue::IsType { operand, .. } if value.null_test().is_some() => {
+                self.null_tests += 1;
                 self.operands([operand]);
             }
             Rvalue::ConcatStrings(operands) | Rvalue::Array(_, operands) => {
@@ -790,13 +801,18 @@ impl Stats {
         row("narrow", self.narrows);
         row("widen", self.widens);
         row("binary operators", self.binary_ops.values().sum());
-        for ((op, left, right), count) in sorted_by_count(&self.binary_ops) {
-            row(&format!("  {left} {op} {right}"), count);
+        for (name, count) in sorted_by_count(&self.binary_ops) {
+            row(&format!("  {name}"), count);
         }
         row("unary operators", self.unary_ops.values().sum());
-        for ((op, operand), count) in sorted_by_count(&self.unary_ops) {
-            row(&format!("  {op} {operand}"), count);
+        for (name, count) in sorted_by_count(&self.unary_ops) {
+            row(&format!("  {name}"), count);
         }
+        row("conversions", self.conversions.values().sum());
+        for (name, count) in sorted_by_count(&self.conversions) {
+            row(&format!("  {name}"), count);
+        }
+        row("is_type(_, null)", self.null_tests);
 
         let width = rows.iter().map(|(label, _)| label.len()).max().unwrap_or(0);
         let mut text = String::new();
@@ -887,64 +903,6 @@ fn dispatch_kind(body: &MirFunctionBody<'_>, operand: &Operand<'_>) -> &'static 
         ) => "primitive",
         Some(RuntimeTy::Unknown) => "unknown",
         _ => "other",
-    }
-}
-
-/// The kind of value an operator's operand is: its constant's, or its local's
-/// declared type's.
-fn operand_kind(body: &MirFunctionBody<'_>, operand: &Operand<'_>) -> &'static str {
-    if let Operand::Constant(constant) = operand {
-        return match constant {
-            Constant::Int(_) => "int",
-            Constant::Bigint(_) => "bigint",
-            Constant::Float(_) => "float",
-            Constant::String(_) => "string",
-            Constant::Bool(_) => "bool",
-            Constant::Null => "null",
-            Constant::OmittedArg => "<omitted>",
-            Constant::EnumVariant { .. } => "enum variant",
-            Constant::Function(_)
-            | Constant::GenericFunction { .. }
-            | Constant::GlobalInitializer(_) => "function",
-            Constant::GlobalItem(_) => "global",
-        };
-    }
-    let Some(ty) = operand_ty(body, operand) else {
-        return "place";
-    };
-    match ty {
-        RuntimeTy::Int => "int",
-        RuntimeTy::Bigint => "bigint",
-        RuntimeTy::Float => "float",
-        RuntimeTy::String => "string",
-        RuntimeTy::Bool => "bool",
-        RuntimeTy::Null => "null",
-        RuntimeTy::Uint8Array => "uint8array",
-        RuntimeTy::Literal(literal, _) => match literal {
-            Literal::Int(_) => "int literal",
-            Literal::Bigint(_) => "bigint literal",
-            Literal::Float(_) => "float literal",
-            Literal::String(_) => "string literal",
-            Literal::Bool(_) => "bool literal",
-        },
-        RuntimeTy::Class(..) => "class",
-        RuntimeTy::Interface(..) => "interface",
-        RuntimeTy::Enum(_) => "enum",
-        RuntimeTy::EnumVariant(..) => "enum variant",
-        RuntimeTy::List(_) => "array",
-        RuntimeTy::Map { .. } => "map",
-        RuntimeTy::Union(_) => "union",
-        RuntimeTy::Tuple(_) => "tuple",
-        RuntimeTy::Function { .. } => "function",
-        RuntimeTy::Future(..) => "future",
-        RuntimeTy::TypeVar(_) => "type parameter",
-        RuntimeTy::AssociatedTypeProjection { .. } => "projection",
-        RuntimeTy::Unknown => "unknown",
-        RuntimeTy::Never => "never",
-        RuntimeTy::TypeAlias(_) => "alias",
-        RuntimeTy::RustType | RuntimeTy::Type | RuntimeTy::Resource | RuntimeTy::PromptAst => {
-            "opaque"
-        }
     }
 }
 
@@ -1099,7 +1057,10 @@ mod tests {
                 .and_then(|count| count.parse::<usize>().ok())
                 .unwrap_or_else(|| panic!("no row for {}:\n{text}", rule.name()))
         };
-        assert_eq!(row(Rule::NullCompare), 1, "{text}");
-        assert!(text.contains("`==` against `null`"), "{text}");
+        // `a ?? b` tests `a` with `is_type(_, null)`, never `== null`: every
+        // rule has its row, and none has a site.
+        for rule in Rule::ALL {
+            assert_eq!(row(rule), 0, "{text}");
+        }
     }
 }

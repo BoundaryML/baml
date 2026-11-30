@@ -13539,10 +13539,10 @@ impl BexVm {
                         // SAFETY: the encoder validates one input value.
                         self.stack.replace_top_n::<1>(Value::bool(val.is_null()));
                     }
-                    OpCode::IsNotNull => {
-                        let val = self.stack.get_at(self.stack.ensure_stack_top());
-                        // SAFETY: the encoder validates one input value.
-                        self.stack.replace_top_n::<1>(Value::bool(!val.is_null()));
+                    OpCode::IntToFloat => {
+                        let val = self.stack.ensure_pop();
+                        let value = self.int_to_float(val).map_err(|e| *e)?;
+                        self.push_stack(value)?;
                     }
                     // `==`: decide the pair in place when no driver is needed,
                     // otherwise call the driver exactly as `Call` would.

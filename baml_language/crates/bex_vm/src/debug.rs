@@ -335,7 +335,7 @@ pub(crate) fn display_instruction(
         | Instruction::ContainerLen
         | Instruction::ContainerLenLocal
         | Instruction::IsNull
-        | Instruction::IsNotNull
+        | Instruction::IntToFloat
         | Instruction::Spawn
         | Instruction::LoadType(_)
         | Instruction::BindType(_)
@@ -553,7 +553,7 @@ fn instruction_style(instruction: &Instruction) -> Style {
         Instruction::StoreDeref(_) | Instruction::StoreCapture(_) => Style::new().green(),
         Instruction::SendEvent => Style::new().green().bright(),
         Instruction::ContainerLen | Instruction::ContainerLenLocal => Style::new().cyan(),
-        Instruction::IsNull | Instruction::IsNotNull => Style::new().yellow(),
+        Instruction::IsNull | Instruction::IntToFloat => Style::new().yellow(),
     }
 }
 
@@ -1178,7 +1178,7 @@ fn display_instruction_textual(
         Instruction::ContainerLen => "container_len".to_string(),
         Instruction::ContainerLenLocal => "container_len_local".to_string(),
         Instruction::IsNull => "is_null".to_string(),
-        Instruction::IsNotNull => "is_not_null".to_string(),
+        Instruction::IntToFloat => "int_to_float".to_string(),
     }
 }
 
@@ -1467,7 +1467,7 @@ pub fn display_compact_bytecode(
             | OpCode::ContainerLen
             | OpCode::ContainerLenLocal
             | OpCode::IsNull
-            | OpCode::IsNotNull
+            | OpCode::IntToFloat
             | OpCode::Spawn
             | OpCode::Add
             | OpCode::Sub

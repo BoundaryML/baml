@@ -1830,6 +1830,7 @@ impl<'a, 'db> Graph<'a, 'db> {
             // site synchronizes on.
             Rvalue::BinaryOp { .. }
             | Rvalue::UnaryOp { .. }
+            | Rvalue::Convert { .. }
             | Rvalue::Discriminant(_)
             | Rvalue::TypeTag(_)
             | Rvalue::Len(_)

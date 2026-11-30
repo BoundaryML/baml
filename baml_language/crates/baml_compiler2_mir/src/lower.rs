@@ -26,8 +26,8 @@ use crate::{
     ir::{
         AggregateKind, BasicBlock, BinOp, BlockId, Constant, FunctionOwner, IndexKind, IntrinsicOp,
         Landing, Local, LocalDecl, LogLevel, MirFunction, MirFunctionBody, MirFunctionId,
-        MirFunctionKind, MirInternalError, Operand, Place, RealizedTy, RuntimeTy, Rvalue,
-        Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate,
+        MirFunctionKind, MirInternalError, Operand, OperandKind, Place, RealizedTy, RuntimeTy,
+        Rvalue, Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate,
         TyTemplateInterface, TypeTest,
     },
     optimize::{self, contract},
@@ -5030,20 +5030,13 @@ impl<'db> LoweringContext<'db> {
             Place::local(settings),
             Rvalue::TraceHookSettings { with_settings },
         );
-        let enabled = self.builder.temp(RuntimeTy::Bool);
-        self.builder.assign(
-            Place::local(enabled),
-            Rvalue::BinaryOp {
-                op: BinOp::Ne,
-                left: Operand::copy_local(settings),
-                right: Operand::Constant(Constant::Null),
-            },
-        );
+        let disabled = self.builder.temp(RuntimeTy::Bool);
+        self.assign_null_test(Place::local(disabled), Operand::copy_local(settings), false);
         let invoke = self.builder.create_block();
         let finish = self.builder.create_block();
         let body = self.builder.create_block();
         self.builder
-            .branch(Operand::copy_local(enabled), invoke, body);
+            .branch(Operand::copy_local(disabled), body, invoke);
         self.builder.set_current_block(invoke);
         let mut args = Vec::new();
         for ty in &plan.type_args {
@@ -6489,13 +6482,10 @@ impl<'db> LoweringContext<'db> {
     /// the test a `match` arm `null` makes, and the one `?.` and `??` make.
     fn emit_null_test(&mut self, local: Local, on_null: BlockId, on_present: BlockId) {
         let test_local = self.builder.temp(RuntimeTy::Bool);
-        self.builder.assign(
+        self.assign_null_test(
             Place::local(test_local),
-            Rvalue::BinaryOp {
-                op: BinOp::Eq,
-                left: Operand::Copy(Place::Local(local)),
-                right: Operand::Constant(Constant::Null),
-            },
+            Operand::Copy(Place::Local(local)),
+            false,
         );
         self.builder
             .branch(Operand::Copy(Place::Local(test_local)), on_null, on_present);
@@ -7665,110 +7655,188 @@ impl<'db> LoweringContext<'db> {
                 .into_iter()
                 .map(|part| self.lower_to_operand(part))
                 .collect::<Lowered<Vec<_>>>()?;
-            self.builder.assign(dest, Rvalue::ConcatStrings(operands));
+            self.assign_typed(dest, Rvalue::ConcatStrings(operands), &RuntimeTy::String);
             return Ok(());
         }
 
-        // `==`/`!=`: the `baml.ops.equals_equals` driver is the always-correct
-        // general case — it compares the operands' concrete runtime types and
-        // dispatches a custom `Equals` when present. The specialized comparison
-        // opcode is only an equivalent optimization when both operands are the
-        // *same* primitive (value comparison == the native `Equals`), so keep it
-        // there and route everything else through the driver.
-        if matches!(op, AstBinaryOp::Eq | AstBinaryOp::Ne)
-            && !self.equality_uses_primitive_opcode(lhs, rhs)?
-        {
-            self.lower_equality_via_driver(op, lhs, rhs, dest)?;
-            return Ok(());
-        }
-
-        // Arithmetic over non-primitive operands (a user type, or a union /
-        // interface-existential / type variable involving one) dispatches through
-        // the matching `baml.ops` interface, resolved at runtime from the
-        // operands' concrete types by the `__union_*` driver. Primitive operands
-        // keep the specialized/`exec_binop` fast path below.
-        if matches!(
-            op,
-            AstBinaryOp::Add
-                | AstBinaryOp::Sub
-                | AstBinaryOp::Mul
-                | AstBinaryOp::Div
-                | AstBinaryOp::Mod
-        ) && !self.arithmetic_uses_primitive_opcode(lhs, rhs)?
-        {
-            self.lower_arithmetic_via_driver(expr_id, op, lhs, rhs, dest)?;
-            return Ok(());
-        }
-
-        // Ordering over operands the comparison opcodes cannot order (`bool`, an
-        // enum or class implementing `Compare`, or a type variable / `Self` /
-        // projection that realizes to one) dispatches through `baml.ops.Compare`,
-        // resolved at runtime from the receiver's concrete type. Unlike the
-        // arithmetic operators this needs no `__union_*` driver: `Compare` is
-        // *single* dispatch (`other: Self`), so the receiver alone picks the impl.
-        if let Some(method) = Self::ordering_method(op)
-            && !self.ordering_uses_primitive_opcode(lhs, rhs)?
-        {
-            self.lower_ordering_via_virtual_call(method, lhs, rhs, dest)?;
-            return Ok(());
-        }
-
-        // Mixed `int OP bigint` (or `bigint OP int`) operators resolve the
-        // `int` operand to a small local `BigInt` in the VM (the specialized
-        // `*Bigint`/`CmpBigint` opcodes accept a lone `int` operand), without
-        // allocating a heap bigint. `int` is not a subtype of `bigint` and
-        // there is no implicit move coercion — only these operators and the FFI
-        // boundary convert — so lower both operands naturally.
-        let left = self.lower_to_operand(lhs)?;
-        let right = self.lower_to_operand(rhs)?;
-        if let Some(mir_op) = Self::convert_binop(op) {
-            self.builder.assign(
-                dest,
-                Rvalue::BinaryOp {
-                    op: mir_op,
-                    left,
-                    right,
-                },
-            );
-        } else {
-            // Fallback — shouldn't happen for well-typed code
+        let Some(mir_op) = Self::convert_binop(op) else {
             return Err(self.internal_error("unsupported binary op", expr_id));
+        };
+        let lhs_ty = self.expr_ty(lhs)?;
+        let rhs_ty = self.expr_ty(rhs)?;
+
+        // `x == null` is a type test of `x`: `null` is the one value of its
+        // type and equals itself alone, never running a custom `Equals`.
+        if matches!(mir_op, BinOp::Eq | BinOp::Ne)
+            && (matches!(lhs_ty, RuntimeTy::Null) || matches!(rhs_ty, RuntimeTy::Null))
+        {
+            let left = self.lower_to_operand(lhs)?;
+            let right = self.lower_to_operand(rhs)?;
+            let tested = if matches!(lhs_ty, RuntimeTy::Null) {
+                right
+            } else {
+                left
+            };
+            self.assign_null_test(dest, tested, matches!(mir_op, BinOp::Ne));
+            return Ok(());
         }
+
+        if let Some(kind) = Self::typed_operator(mir_op, &lhs_ty, &rhs_ty) {
+            let left = self.lower_to_operand(lhs)?;
+            let right = self.lower_to_operand(rhs)?;
+            self.assign_typed_operator(dest, mir_op, kind, [(left, &lhs_ty), (right, &rhs_ty)]);
+            return Ok(());
+        }
+
+        // Every other operator is a call. `==`/`!=` go through the
+        // `baml.ops.equals_equals` driver, which compares the operands'
+        // concrete runtime types and dispatches a custom `Equals`.
+        if matches!(mir_op, BinOp::Eq | BinOp::Ne) {
+            return self.lower_equality_via_driver(op, lhs, rhs, dest);
+        }
+        // Ordering dispatches `baml.ops.Compare` on the receiver (`bool`, an
+        // enum or class implementing `Compare`, or a type variable / `Self` /
+        // projection that realizes to one). Unlike the arithmetic and bitwise
+        // operators this needs no `__union_*` driver: `Compare` is *single*
+        // dispatch (`other: Self`), so the receiver alone picks the impl.
+        if let Some(method) = Self::ordering_method(op) {
+            return self.lower_ordering_via_virtual_call(method, lhs, rhs, dest);
+        }
+        // Arithmetic and bitwise operators on anything else (a user type, or
+        // a union / interface-existential / type variable involving one)
+        // dispatch through the matching `baml.ops` interface, resolved at
+        // runtime from both operands' concrete types by its `__union_*` driver.
+        let Some(driver) = Self::operator_driver(mir_op) else {
+            return Err(self.internal_error("unsupported binary op", expr_id));
+        };
+        let lhs_op = self.lower_to_operand(lhs)?;
+        let rhs_op = self.lower_to_operand(rhs)?;
+        let result_ty = self.expr_ty(expr_id)?;
+        self.lower_via_ops_driver(driver, vec![lhs_op, rhs_op], &result_ty, dest);
         Ok(())
     }
 
-    /// Whether both operands of an `==`/`!=` are the *same* primitive type, so
-    /// the specialized comparison opcode is equivalent to the `equals_equals`
-    /// driver (value comparison matches the unoverridable native `Equals`).
-    /// Literals widen to their base primitive; everything else (mixed primitives,
-    /// `uint8array`, enums, classes, containers, unions, interfaces, `unknown`)
-    /// goes through the driver.
-    ///
-    /// A `null` operand is the exception: `null` is the one value of its type
-    /// and the driver finds it equal to `null` alone, never running a custom
-    /// `Equals` (that needs two operands of one type). So `x == null` for any
-    /// `x` is a test of `x` against the `null` word, which the emitter turns
-    /// into `IsNull` / `IsNotNull`.
-    fn equality_uses_primitive_opcode(&self, lhs: AstExprId, rhs: AstExprId) -> Lowered<bool> {
-        fn prim_class(ty: &RuntimeTy) -> Option<u8> {
-            use baml_base::Literal;
-            Some(match ty {
-                RuntimeTy::Int | RuntimeTy::Literal(Literal::Int(_), _) => 0,
-                RuntimeTy::Bigint | RuntimeTy::Literal(Literal::Bigint(_), _) => 1,
-                RuntimeTy::Float | RuntimeTy::Literal(Literal::Float(_), _) => 2,
-                RuntimeTy::String | RuntimeTy::Literal(Literal::String(_), _) => 3,
-                RuntimeTy::Bool | RuntimeTy::Literal(Literal::Bool(_), _) => 4,
-                RuntimeTy::Null => 5,
-                _ => return None,
-            })
+    /// The kind of the typed instruction `left op right` is, from the
+    /// checker's types of its operands: both are of a primitive kind
+    /// ([`contract::operand_kind`]: a literal, or a union of one primitive's
+    /// literals, counts as the primitive), and the table has the pair
+    /// ([`BinOp::typed_name`]). A mixed `int`/`float` or `int`/`bigint`
+    /// arithmetic or bitwise operator is the instruction of the wider kind,
+    /// its `int` side converted first. `None` for any other operator: the
+    /// checker resolved it to an implementation that is not one of the
+    /// primitive ones, and it is a call.
+    fn typed_operator(op: BinOp, left: &RuntimeTy, right: &RuntimeTy) -> Option<OperandKind> {
+        use OperandKind::{Bigint, Float, Int};
+        let (left, right) = (
+            contract::operand_kind(left)?,
+            contract::operand_kind(right)?,
+        );
+        let kind = match (left, right) {
+            _ if left == right => left,
+            _ if op.is_comparison() => return None,
+            (Int, Float) | (Float, Int) => Float,
+            (Int, Bigint) | (Bigint, Int) => Bigint,
+            _ => return None,
+        };
+        op.typed_name(kind).map(|_| kind)
+    }
+
+    /// `dest = left op right` as the typed instruction of `kind`
+    /// ([`Self::typed_operator`]), each operand given with the checker's
+    /// type of it: an operand of another kind (an `int`) is converted to
+    /// `kind` first.
+    fn assign_typed_operator(
+        &mut self,
+        dest: Place,
+        op: BinOp,
+        kind: OperandKind,
+        operands: [(Operand<'db>, &RuntimeTy); 2],
+    ) {
+        let [left, right] = operands.map(|(operand, ty)| match contract::operand_kind(ty) {
+            Some(from) if from != kind => {
+                let converted = self.builder.temp(kind.ty());
+                self.builder.assign(
+                    Place::local(converted),
+                    Rvalue::Convert {
+                        from,
+                        to: kind,
+                        operand,
+                    },
+                );
+                Operand::Copy(Place::local(converted))
+            }
+            _ => operand,
+        });
+        self.assign_typed(
+            dest,
+            Rvalue::BinaryOp {
+                op,
+                kind,
+                left,
+                right,
+            },
+            &op.result_ty(kind),
+        );
+    }
+
+    /// Whether a value of type `ty` is written into `dest` as it is: `dest`
+    /// is declared `ty`, or MIR states no type for it. Otherwise the value
+    /// goes into a temporary of `ty` that [`Self::assign_value`] moves into
+    /// `dest`, which narrows or widens it to `dest`'s type.
+    fn holds_as_is(&self, dest: &Place, ty: &RuntimeTy) -> bool {
+        crate::dispatch::place_ty(self.db, self.builder.declared(), dest)
+            .is_none_or(|declared| contract::same_type(self.db, &declared, ty))
+    }
+
+    /// `dest = value`, where `value` is a value of type `ty`, placed as
+    /// [`Self::holds_as_is`] decides.
+    fn assign_typed(&mut self, dest: Place, value: Rvalue<'db>, ty: &RuntimeTy) {
+        if self.holds_as_is(&dest, ty) {
+            self.builder.assign(dest, value);
+        } else {
+            let temp = self.builder.temp(ty.clone());
+            self.builder.assign(Place::local(temp), value);
+            self.assign_value(dest, Operand::Copy(Place::local(temp)), ty);
         }
-        let lhs_ty = self.expr_ty(lhs)?;
-        let rhs_ty = self.expr_ty(rhs)?;
-        if matches!(lhs_ty, RuntimeTy::Null) || matches!(rhs_ty, RuntimeTy::Null) {
-            return Ok(true);
-        }
-        let l = prim_class(&lhs_ty);
-        Ok(l.is_some() && l == prim_class(&rhs_ty))
+    }
+
+    /// `dest = tested == null`, or `!=` when `negate`: the type test of
+    /// `tested` against `null`, negated with `bool_not`.
+    fn assign_null_test(&mut self, dest: Place, tested: Operand<'db>, negate: bool) {
+        let test = Rvalue::IsType {
+            operand: tested,
+            test: TypeTest::Template(TyTemplate::Null),
+        };
+        let value = if negate {
+            let is_null = self.builder.temp(RuntimeTy::Bool);
+            self.builder.assign(Place::local(is_null), test);
+            Rvalue::UnaryOp {
+                op: crate::UnaryOp::Not,
+                operand: Operand::Copy(Place::local(is_null)),
+            }
+        } else {
+            test
+        };
+        self.assign_typed(dest, value, &RuntimeTy::Bool);
+    }
+
+    /// The `baml.ops` driver that dispatches an arithmetic or bitwise
+    /// operator on both operands' runtime types, or `None` for a
+    /// comparison.
+    fn operator_driver(op: BinOp) -> Option<&'static str> {
+        Some(match op {
+            BinOp::Add => "__union_add",
+            BinOp::Sub => "__union_sub",
+            BinOp::Mul => "__union_mul",
+            BinOp::Div => "__union_div",
+            BinOp::Mod => "__union_rem",
+            BinOp::BitAnd => "__union_bit_and",
+            BinOp::BitOr => "__union_bit_or",
+            BinOp::BitXor => "__union_bit_xor",
+            BinOp::Shl => "__union_shl",
+            BinOp::Shr => "__union_shr",
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => return None,
+        })
     }
 
     /// Lower `==`/`!=` through the `baml.ops.equals_equals` driver — the general
@@ -7810,12 +7878,16 @@ impl<'db> LoweringContext<'db> {
         let lhs_op = self.lower_to_operand(lhs)?;
         let rhs_op = self.lower_to_operand(rhs)?;
         let bool_ty = RuntimeTy::Bool;
+        // The checker types `a != b` (`a == b`) as the literal `true`
+        // (`false`) when the operand types can never be equal, so `dest` may
+        // be declared a literal: the call's `bool` then goes to a temporary
+        // that moves into it with a `narrow` (`!=` negates a temporary too).
+        let result = if matches!(op, AstBinaryOp::Eq) {
+            self.call_destination(&dest, &bool_ty)
+        } else {
+            Place::local(self.builder.checked_temp(bool_ty.clone()))
+        };
         if let Some(resolved) = resolved {
-            let result = if matches!(op, AstBinaryOp::Eq) {
-                dest.clone()
-            } else {
-                Place::local(self.builder.checked_temp(bool_ty.clone()))
-            };
             let mut args = self.emit_frame_type_arg_ops(&resolved.frame);
             args.extend([lhs_op, rhs_op]);
             self.emit_direct_call(
@@ -7824,55 +7896,39 @@ impl<'db> LoweringContext<'db> {
                 resolved.frame.len(),
                 None,
                 false,
-                bool_ty,
+                bool_ty.clone(),
                 result.clone(),
             )?;
-            if matches!(op, AstBinaryOp::Ne) {
-                self.builder.assign(
-                    dest,
-                    Rvalue::UnaryOp {
-                        op: crate::UnaryOp::Not,
-                        operand: Operand::Copy(result),
-                    },
-                );
-            }
-            return Ok(());
+        } else {
+            self.lower_via_ops_driver(
+                "equals_equals",
+                vec![lhs_op, rhs_op],
+                &bool_ty,
+                result.clone(),
+            );
         }
-        if matches!(op, AstBinaryOp::Eq) {
-            self.lower_via_ops_driver("equals_equals", vec![lhs_op, rhs_op], bool_ty, dest);
-            return Ok(());
-        }
-        // `!=`: call into a bool temp, then negate into `dest` (`assign` handles
-        // projection destinations, so this covers both local and projection cases).
-        let eq_dest = Place::local(self.builder.checked_temp(bool_ty.clone()));
-        self.lower_via_ops_driver(
-            "equals_equals",
-            vec![lhs_op, rhs_op],
-            bool_ty,
-            eq_dest.clone(),
-        );
-        self.builder.assign(
-            dest,
-            Rvalue::UnaryOp {
+        if matches!(op, AstBinaryOp::Ne) {
+            let value = Rvalue::UnaryOp {
                 op: crate::UnaryOp::Not,
-                operand: Operand::Copy(eq_dest),
-            },
-        );
+                operand: Operand::Copy(result),
+            };
+            self.assign_typed(dest, value, &bool_ty);
+        } else if result != dest {
+            self.assign_value(dest, Operand::Copy(result), &bool_ty);
+        }
         Ok(())
     }
 
     /// Emit `dest = baml.ops.<driver>(args)` — the shared shape of the operator
     /// dispatch drivers (`equals_equals`, `__union_add`, …, `__union_neg`). A
     /// driver may yield (it can call user bytecode), so the call splits the block
-    /// and lowering resumes in a fresh one. The call terminator's destination
-    /// must be a `Place::Local` (the emitter stores its result with
-    /// `emit_store_place`, which only handles locals), so a projection/capture
-    /// `dest` is routed through a `result_ty`-typed temp and copied through.
+    /// and lowering resumes in a fresh one. The call writes where
+    /// [`Self::call_destination`] says.
     fn lower_via_ops_driver(
         &mut self,
         driver: &str,
         args: Vec<Operand<'db>>,
-        result_ty: RuntimeTy,
+        result_ty: &RuntimeTy,
         dest: Place,
     ) {
         let callee = Operand::Constant(Constant::Function(self.lang_function(
@@ -7880,84 +7936,25 @@ impl<'db> LoweringContext<'db> {
             &["ops"],
             driver,
         )));
-        let needs_temp = !matches!(dest, Place::Local(_));
-        let call_dest = if needs_temp {
-            Place::local(self.builder.checked_temp(result_ty))
-        } else {
-            dest.clone()
-        };
+        let call_dest = self.call_destination(&dest, result_ty);
         let resume = self.builder.create_block();
         self.builder.call(callee, args, call_dest.clone(), resume);
         self.builder.set_current_block(resume);
-        if needs_temp {
-            self.assign_operand(dest, Operand::Copy(call_dest));
+        if call_dest != dest {
+            self.assign_value(dest, Operand::Copy(call_dest), result_ty);
         }
     }
 
-    /// Whether `ty` is a primitive the specialized opcodes handle directly —
-    /// int/bigint/float, plus `string` when `include_string` (binary `+`
-    /// concatenates; unary `-` has no string form).
-    /// A literal counts as its base; a union counts only when every member is
-    /// the SAME primitive kind (`int | 3`): a mixed-kind union (`int | float`)
-    /// would let emit pick a single-kind opcode for a value of the other kind —
-    /// UB in the specialized handlers — so it takes the interface route instead,
-    /// as does anything else (a user type, or a union / existential / type
-    /// variable involving one). TIR has already validated the operation through
-    /// the interface registry; this only chooses the lowering route.
-    ///
-    /// Shared by three operator families, which reach different interface routes
-    /// when it says no: arithmetic and unary negation go to the `baml.ops`
-    /// `__union_*` drivers ([`Self::arithmetic_uses_primitive_opcode`],
-    /// [`Self::negate_uses_primitive_opcode`]), while ordering dispatches
-    /// `baml.ops.Compare` directly ([`Self::ordering_uses_primitive_opcode`],
-    /// which additionally rejects `null`). `exec_binop` and `exec_cmpop` are the
-    /// runtime counterparts; ordering is the narrower of the two, so a change to
-    /// either handler's supported set has to be reflected here.
-    fn arith_primitive(lang: baml_base::LangRoots, ty: &RuntimeTy, include_string: bool) -> bool {
-        /// The primitive kind of a non-union member, literal widened to base.
-        /// The builtin wrapper classes (`baml.Float`, etc.) count as their
-        /// primitive — `self` inside their method bodies is class-typed but
-        /// primitive-valued.
-        fn kind(
-            lang: baml_base::LangRoots,
-            ty: &RuntimeTy,
-            include_string: bool,
-        ) -> Option<PrimitiveType> {
-            let primitive = match ty {
-                RuntimeTy::Int => PrimitiveType::Int,
-                RuntimeTy::Bigint => PrimitiveType::Bigint,
-                RuntimeTy::Float => PrimitiveType::Float,
-                RuntimeTy::String => PrimitiveType::String,
-                RuntimeTy::Literal(literal, _) => PrimitiveType::from_literal(literal),
-                RuntimeTy::Class(name, args) if args.is_empty() => name.builtin_primitive(lang)?,
-                _ => return None,
-            };
-            match primitive {
-                PrimitiveType::Int | PrimitiveType::Bigint | PrimitiveType::Float => {
-                    Some(primitive)
-                }
-                PrimitiveType::String if include_string => Some(primitive),
-                _ => None,
-            }
-        }
-        match ty {
-            RuntimeTy::Union(members) => {
-                // `null` members are transparent: only a chain-narrowed
-                // compound-assign target still carries `| null` here (its
-                // null case never reaches the op — the `?.` guard skips it),
-                // and binary operands with a possible `null` are rejected by
-                // TIR before lowering.
-                let mut first = None;
-                members
-                    .iter()
-                    .filter(|m| !matches!(m, RuntimeTy::Null))
-                    .all(|m| match kind(lang, m, include_string) {
-                        Some(kind) => first.get_or_insert(kind) == &kind,
-                        None => false,
-                    })
-                    && first.is_some()
-            }
-            _ => kind(lang, ty, include_string).is_some(),
+    /// Where a call whose result is of type `ty` writes, for a value that
+    /// goes to `dest`: `dest` itself when it is a local that
+    /// [`Self::holds_as_is`] accepts (a call terminator stores only into a
+    /// local), else a new temporary of `ty`, which the caller moves into
+    /// `dest`.
+    fn call_destination(&mut self, dest: &Place, ty: &RuntimeTy) -> Place {
+        if matches!(dest, Place::Local(_)) && self.holds_as_is(dest, ty) {
+            dest.clone()
+        } else {
+            Place::local(self.builder.checked_temp(ty.clone()))
         }
     }
 
@@ -8031,88 +8028,6 @@ impl<'db> LoweringContext<'db> {
         }
     }
 
-    /// Whether both arithmetic operands are [`Self::arith_primitive`] (string
-    /// included: `+` concatenates, and TIR rejects strings under the other ops
-    /// before lowering).
-    fn arithmetic_uses_primitive_opcode(&self, lhs: AstExprId, rhs: AstExprId) -> Lowered<bool> {
-        Ok(
-            Self::arith_primitive(self.lang(), &self.expr_ty(lhs)?, true)
-                && Self::arith_primitive(self.lang(), &self.expr_ty(rhs)?, true),
-        )
-    }
-
-    /// Lower `a OP b` through the `baml.ops.__union_<op>` driver — the general
-    /// case for operands whose static types don't pin a single impl. The driver
-    /// resolves `<typeof a as Op<typeof b>>` at runtime and tail-calls it; its
-    /// `unknown` result is the operator's value, re-typed by `dest`.
-    fn lower_arithmetic_via_driver(
-        &mut self,
-        expr_id: AstExprId,
-        op: AstBinaryOp,
-        lhs: AstExprId,
-        rhs: AstExprId,
-        dest: Place,
-    ) -> Lowered<()> {
-        let driver = match op {
-            AstBinaryOp::Add => "__union_add",
-            AstBinaryOp::Sub => "__union_sub",
-            AstBinaryOp::Mul => "__union_mul",
-            AstBinaryOp::Div => "__union_div",
-            AstBinaryOp::Mod => "__union_rem",
-            _ => unreachable!("lower_arithmetic_via_driver: non-arithmetic op {op:?}"),
-        };
-        let lhs_op = self.lower_to_operand(lhs)?;
-        let rhs_op = self.lower_to_operand(rhs)?;
-        let result_ty = self.expr_ty(expr_id)?;
-        self.lower_via_ops_driver(driver, vec![lhs_op, rhs_op], result_ty, dest);
-        Ok(())
-    }
-
-    /// Whether both ordering operands are primitives the comparison opcodes can
-    /// *order*: int, bigint, float, string. That reduces to
-    /// [`Self::arith_primitive`] with `include_string` — which also admits the
-    /// spellings of those four (a literal, a same-kind union like `int | 3`, and
-    /// the builtin companion classes) — so the predicate is shared rather than
-    /// duplicated. `exec_cmpop` orders exactly those four and treats every other
-    /// pair (`bool`, `uint8array`, enum variants, class instances, …) as
-    /// equality-only. `bool` falls out on its own — `PrimitiveType::Bool` is not
-    /// one of the arithmetic kinds — which is what routes it to the `Compare`
-    /// impl the stdlib declares for it.
-    ///
-    /// Preconditions, both owed by TIR's ordering check and *not* re-derived
-    /// here: the two operands have the same type, and that type implements
-    /// `baml.ops.Compare`. The second is what makes the interface route correct
-    /// for everything this predicate rejects. Note the predicate tests each
-    /// operand independently, so it leans on the first precondition — a mixed
-    /// pair such as `int < string` would take the opcode path and fault, but TIR
-    /// rejects it before lowering.
-    ///
-    /// The `null` guard is defense in depth rather than a fix: `null` has no
-    /// `Compare` impl, so neither route can order it and TIR rejects it outright.
-    /// It is here because [`Self::arith_primitive`] deliberately treats a `null`
-    /// union member as *transparent* — a carve-out for chain-narrowed
-    /// compound-assign targets, which ordering has no form of — and inheriting
-    /// that silently would make `int | null` look opcode-orderable.
-    ///
-    /// Reads `expr_ty` (TIR types), where a `Self`-annotated parameter in a
-    /// concrete `implements` block has already been resolved to the block's
-    /// subject — the *MIR local* type keeps the unresolved `Self` (see
-    /// `lower_signature_runtime_ty`), and reading that instead would deoptimize
-    /// `baml.ops.Compare$for$int.cmp` and friends off the opcode path.
-    fn ordering_uses_primitive_opcode(&self, lhs: AstExprId, rhs: AstExprId) -> Lowered<bool> {
-        /// `arith_primitive`, minus the `null`-transparency carve-out.
-        fn orderable(lang: baml_base::LangRoots, ty: &RuntimeTy) -> bool {
-            let has_null = match ty {
-                RuntimeTy::Union(members) => members.iter().any(|m| matches!(m, RuntimeTy::Null)),
-                RuntimeTy::Null => true,
-                _ => false,
-            };
-            !has_null && LoweringContext::arith_primitive(lang, ty, true)
-        }
-        let lang = self.lang();
-        Ok(orderable(lang, &self.expr_ty(lhs)?) && orderable(lang, &self.expr_ty(rhs)?))
-    }
-
     /// The `baml.ops.Compare` method an ordering operator dispatches, or `None`
     /// for any other operator. Single source for both the route test in
     /// [`Self::lower_binary`] and the dispatched method name, so the two cannot
@@ -8128,9 +8043,9 @@ impl<'db> LoweringContext<'db> {
     }
 
     /// Lower `a OP b` for `<`/`<=`/`>`/`>=` through `baml.ops.Compare`, resolving
-    /// the impl at runtime from the receiver's concrete type. Mirrors
-    /// [`Self::lower_arithmetic_via_driver`], but dispatches directly instead of
-    /// through a `baml.ops` driver function.
+    /// the impl at runtime from the receiver's concrete type. Like the
+    /// arithmetic operators' calls, but dispatched directly instead of through
+    /// a `baml.ops` driver function.
     ///
     /// A driver earns its keep when the compiler cannot *name* the interface to
     /// dispatch on: `equals_equals` because `==` spans operand pairs that share
@@ -8175,6 +8090,7 @@ impl<'db> LoweringContext<'db> {
         // opcode-orderable, so they never reach here. Name it directly rather
         // than reading it back out of `expr_ty`.
         let bool_ty = RuntimeTy::Bool;
+        let call_dest = self.call_destination(&dest, &bool_ty);
         self.emit_virtual_call_with_operands(
             iface,
             method,
@@ -8183,23 +8099,17 @@ impl<'db> LoweringContext<'db> {
             /* self_arg */ 0,
             /* argument_layout */ None,
             /* has_trace */ false,
-            bool_ty,
-            dest,
-        )
-    }
-
-    /// Whether the negation operand is [`Self::arith_primitive`] (the `Neg`
-    /// opcode has no string form).
-    fn negate_uses_primitive_opcode(&self, operand: AstExprId) -> Lowered<bool> {
-        Ok(Self::arith_primitive(
-            self.lang(),
-            &self.expr_ty(operand)?,
-            false,
-        ))
+            bool_ty.clone(),
+            call_dest.clone(),
+        )?;
+        if call_dest != dest && !self.builder.is_current_terminated() {
+            self.assign_value(dest, Operand::Copy(call_dest), &bool_ty);
+        }
+        Ok(())
     }
 
     /// Lower `-a` through the `baml.ops.__union_neg` driver (single dispatch on
-    /// `a`'s runtime type). Mirrors [`Self::lower_arithmetic_via_driver`].
+    /// `a`'s runtime type).
     fn lower_negate_via_driver(
         &mut self,
         expr_id: AstExprId,
@@ -8208,7 +8118,7 @@ impl<'db> LoweringContext<'db> {
     ) -> Lowered<()> {
         let operand_op = self.lower_to_operand(operand)?;
         let result_ty = self.expr_ty(expr_id)?;
-        self.lower_via_ops_driver("__union_neg", vec![operand_op], result_ty, dest);
+        self.lower_via_ops_driver("__union_neg", vec![operand_op], &result_ty, dest);
         Ok(())
     }
 
@@ -8389,13 +8299,10 @@ impl<'db> LoweringContext<'db> {
     }
 
     /// Emit `place = place OP value` — the shared body of both `AssignOp`
-    /// lowerings (plain and `?.`-chain targets). An arithmetic op whose
-    /// operands aren't primitive routes through the `__union_*` driver, exactly
-    /// like the binary-expression form (`v += w` and `v = v + w` must agree);
-    /// everything else emits the raw opcode. Mixed `bigint OP= int` does NOT
-    /// widen the int rhs on the opcode path: the specialized `*Bigint` opcodes
-    /// accept a lone `int` operand and resolve it in the VM without allocating
-    /// a heap bigint.
+    /// lowerings (plain and `?.`-chain targets), exactly like the
+    /// binary-expression form (`v += w` and `v = v + w` must agree): the
+    /// typed instruction when the operands are primitives
+    /// ([`Self::typed_operator`]), else the operator's `__union_*` driver.
     fn emit_assign_op(
         &mut self,
         place: Place,
@@ -8422,33 +8329,26 @@ impl<'db> LoweringContext<'db> {
             return Ok(());
         }
         let mir_op = Self::convert_assign_op(op);
-        let driver = match mir_op {
-            BinOp::Add => Some("__union_add"),
-            BinOp::Sub => Some("__union_sub"),
-            BinOp::Mul => Some("__union_mul"),
-            BinOp::Div => Some("__union_div"),
-            BinOp::Mod => Some("__union_rem"),
-            _ => None,
-        };
-        if let Some(driver) = driver
-            && !self.arithmetic_uses_primitive_opcode(target, value)?
-        {
-            let current = Operand::Copy(place.clone());
-            let rhs = self.lower_to_operand(value)?;
-            let result_ty = self.expr_ty(target)?;
-            self.lower_via_ops_driver(driver, vec![current, rhs], result_ty, place);
-            return Ok(());
-        }
+        let target_ty = self.expr_ty(target)?;
+        let value_ty = self.expr_ty(value)?;
         let current = Operand::Copy(place.clone());
         let rhs = self.lower_to_operand(value)?;
-        self.builder.assign(
-            place,
-            Rvalue::BinaryOp {
-                op: mir_op,
-                left: current,
-                right: rhs,
-            },
-        );
+        match Self::typed_operator(mir_op, &target_ty, &value_ty) {
+            Some(kind) => {
+                self.assign_typed_operator(
+                    place,
+                    mir_op,
+                    kind,
+                    [(current, &target_ty), (rhs, &value_ty)],
+                );
+            }
+            None => {
+                let driver = Self::operator_driver(mir_op).ok_or_else(|| {
+                    self.internal_error("a compound assignment that compares", target)
+                })?;
+                self.lower_via_ops_driver(driver, vec![current, rhs], &target_ty, place);
+            }
+        }
         Ok(())
     }
 
@@ -8572,13 +8472,8 @@ impl<'db> LoweringContext<'db> {
         // access, so a side-effectful subscript isn't evaluated twice.
         let index_op = self.lower_index_operand(index)?;
         if index_ty != index_ty.strip_null() {
-            let is_null = Rvalue::BinaryOp {
-                op: BinOp::Eq,
-                left: index_op.clone(),
-                right: Operand::Constant(Constant::Null),
-            };
             let test_local = self.builder.temp(RuntimeTy::Bool);
-            self.builder.assign(Place::local(test_local), is_null);
+            self.assign_null_test(Place::local(test_local), index_op.clone(), false);
             let bb_real = self.builder.create_block();
             self.builder
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_real);
@@ -8598,13 +8493,8 @@ impl<'db> LoweringContext<'db> {
     ) -> Lowered<()> {
         let callee_op = self.lower_to_operand(callee)?;
 
-        let is_null = Rvalue::BinaryOp {
-            op: BinOp::Eq,
-            left: callee_op,
-            right: Operand::Constant(Constant::Null),
-        };
         let test_local = self.builder.temp(RuntimeTy::Bool);
-        self.builder.assign(Place::local(test_local), is_null);
+        self.assign_null_test(Place::local(test_local), callee_op, false);
 
         let bb_call = self.builder.create_block();
 
@@ -8651,25 +8541,32 @@ impl<'db> LoweringContext<'db> {
                 return Ok(());
             }
         }
-        // Negation of a non-primitive operand (a user type, or a union /
-        // existential / type variable involving one) dispatches through
-        // `baml.ops.Negate`, resolved at runtime from the operand's concrete type.
-        if matches!(op, AstUnaryOp::Neg) && !self.negate_uses_primitive_opcode(expr)? {
-            self.lower_negate_via_driver(expr_id, expr, dest)?;
-            return Ok(());
-        }
-        let operand = self.lower_to_operand(expr)?;
-        let mir_op = match op {
-            AstUnaryOp::Not => crate::UnaryOp::Not,
-            AstUnaryOp::Neg => crate::UnaryOp::Neg,
-        };
-        self.builder.assign(
-            dest,
-            Rvalue::UnaryOp {
-                op: mir_op,
-                operand,
+        match op {
+            // `!a` negates a `bool`: `a` itself, or its truthiness.
+            AstUnaryOp::Not => {
+                let operand = self.lower_condition_operand(expr)?;
+                let value = Rvalue::UnaryOp {
+                    op: crate::UnaryOp::Not,
+                    operand,
+                };
+                self.assign_typed(dest, value, &RuntimeTy::Bool);
+            }
+            AstUnaryOp::Neg => match contract::operand_kind(&self.expr_ty(expr)?) {
+                Some(kind @ (OperandKind::Int | OperandKind::Float | OperandKind::Bigint)) => {
+                    let operand = self.lower_to_operand(expr)?;
+                    let value = Rvalue::UnaryOp {
+                        op: crate::UnaryOp::Neg(kind),
+                        operand,
+                    };
+                    self.assign_typed(dest, value, &kind.ty());
+                }
+                // Negation of a non-primitive operand (a user type, or a
+                // union / existential / type variable involving one)
+                // dispatches through `baml.ops.Negate`, resolved at runtime
+                // from the operand's concrete type.
+                _ => self.lower_negate_via_driver(expr_id, expr, dest)?,
             },
-        );
+        }
         Ok(())
     }
 }
@@ -8797,13 +8694,8 @@ impl<'db> LoweringContext<'db> {
     ) -> Lowered<()> {
         let base_op = self.lower_to_operand(base)?;
 
-        let is_null = Rvalue::BinaryOp {
-            op: BinOp::Eq,
-            left: base_op,
-            right: Operand::Constant(Constant::Null),
-        };
         let test_local = self.builder.temp(RuntimeTy::Bool);
-        self.builder.assign(Place::local(test_local), is_null);
+        self.assign_null_test(Place::local(test_local), base_op, false);
 
         let bb_call = self.builder.create_block();
 
@@ -14637,6 +14529,7 @@ impl<'db> LoweringContext<'db> {
             Place::local(test_local),
             Rvalue::BinaryOp {
                 op: if has_rest { BinOp::Ge } else { BinOp::Eq },
+                kind: OperandKind::Int,
                 left: Operand::Copy(Place::local(len_local)),
                 right: Operand::Copy(Place::local(expected)),
             },
@@ -14668,6 +14561,7 @@ impl<'db> LoweringContext<'db> {
             Place::local(index_local),
             Rvalue::BinaryOp {
                 op: BinOp::Sub,
+                kind: OperandKind::Int,
                 left: Operand::Copy(Place::local(len_local)),
                 right: Operand::Copy(Place::local(offset)),
             },
@@ -14714,6 +14608,7 @@ impl<'db> LoweringContext<'db> {
                 Place::local(end),
                 Rvalue::BinaryOp {
                     op: BinOp::Sub,
+                    kind: OperandKind::Int,
                     left: Operand::Copy(Place::local(len_local)),
                     right: Operand::Copy(Place::local(suffix)),
                 },
@@ -14912,20 +14807,13 @@ impl<'db> LoweringContext<'db> {
                 AstTypeExprKind::Path { .. }
                     if matches!(self.tir_pat_type(pat_id), Some(Tir2Ty::EnumVariant(_, _))) =>
                 {
-                    let Some(Tir2Ty::EnumVariant(qtn, variant)) = self.tir_pat_type(pat_id) else {
+                    // Like a literal: a test of membership in the variant's
+                    // singleton type.
+                    let Some(variant) = self.tir_pat_type(pat_id).cloned() else {
                         unreachable!("guarded by matches! above");
                     };
-                    let enum_ref = self.enum_ref_of(qtn)?;
-                    let index = self.enum_variant_index(enum_ref, variant)?;
-                    let test = Rvalue::BinaryOp {
-                        op: BinOp::Eq,
-                        left: Operand::Copy(Place::Local(scrutinee)),
-                        right: Operand::Constant(Constant::EnumVariant { enum_ref, index }),
-                    };
-                    let test_local = self.builder.temp(RuntimeTy::Bool);
-                    self.builder.assign(Place::local(test_local), test);
-                    self.builder
-                        .branch(Operand::Copy(Place::Local(test_local)), success, failure);
+                    let variant = self.convert_tir_ty_for_runtime(&variant);
+                    self.emit_is_type_branch(scrutinee, variant, success, failure)?;
                 }
                 _ => {
                     // The annotated-bind recursion (`let e: T => …` recurses

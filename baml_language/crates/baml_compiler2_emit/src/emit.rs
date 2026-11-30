@@ -18,8 +18,8 @@ use baml_compiler2_hir_ty::{
 };
 use baml_compiler2_mir::{
     BasicBlock, BinOp, BlockId, Constant, IndexKind, IntrinsicOp, Local, LogLevel, MirFunctionBody,
-    Operand, Place, RealizedTy, RuntimeTy, Rvalue, StatementKind, SwitchKey as MirSwitchKey,
-    Terminator, TyTemplate, TypeTest, UnaryOp,
+    Operand, OperandKind, Place, RealizedTy, RuntimeTy, Rvalue, StatementKind,
+    SwitchKey as MirSwitchKey, Terminator, TyTemplate, TypeTest, UnaryOp,
     memory::{self, CellId},
 };
 use baml_type::DeclName;
@@ -31,18 +31,6 @@ use bex_vm_types::{
         JumpTableData, LineTableEntry, OperandMeta, SwitchKey, SwitchTable,
     },
 };
-
-/// Coarse arithmetic-type classification used by [`try_specialize_binary_op`].
-///
-/// Collapses `RuntimeTy::Int` / `RuntimeTy::Literal(Int(_))` (and similar) into a
-/// single tag so specialization works regardless of whether TIR preserved a
-/// literal type after constant-folding.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ArithTyClass {
-    Int,
-    Float,
-    Bigint,
-}
 
 // ============================================================================
 // Switch Strategy Analysis
@@ -565,43 +553,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         }
     }
 
-    /// Resolve the compile-time type of an operand, if known.
-    fn resolve_operand_type(&self, operand: &Operand<'ctx>) -> Option<RuntimeTy> {
-        match operand {
-            Operand::Constant(c) => match c {
-                Constant::Int(_) => Some(RuntimeTy::int()),
-                Constant::Bigint(_) => Some(RuntimeTy::bigint()),
-                Constant::Float(_) => Some(RuntimeTy::float()),
-                Constant::String(_) => Some(RuntimeTy::string()),
-                Constant::Bool(_) => Some(RuntimeTy::bool()),
-                Constant::Null => Some(RuntimeTy::null()),
-                Constant::OmittedArg => None,
-                _ => None,
-            },
-            Operand::Copy(place) | Operand::Move(place) => self.resolve_place_type(place),
-        }
-    }
-
-    /// Classify a type for binary-op specialization. Returns `None` if the
-    /// type isn't one of the primitive numeric forms we can specialize on.
-    ///
-    /// Both `RuntimeTy::Int` and `RuntimeTy::Literal(Literal::Int(_), _)` map to
-    /// `Int`, and similarly for `Float`/`Bigint`. This lets us specialize
-    /// expressions like `(-1n) & 255n` where the lhs operand carries a
-    /// `RuntimeTy::Literal(Bigint(-1))` after constant-folding in TIR.
-    fn classify_arith_ty(ty: &RuntimeTy) -> Option<ArithTyClass> {
-        use RuntimeTy as T;
-        match ty {
-            T::Int => Some(ArithTyClass::Int),
-            T::Float => Some(ArithTyClass::Float),
-            T::Bigint => Some(ArithTyClass::Bigint),
-            T::Literal(baml_type::Literal::Int(_), _) => Some(ArithTyClass::Int),
-            T::Literal(baml_type::Literal::Float(_), _) => Some(ArithTyClass::Float),
-            T::Literal(baml_type::Literal::Bigint(_), _) => Some(ArithTyClass::Bigint),
-            _ => None,
-        }
-    }
-
     fn local_reads_spawn_captured_local(&self, local: Local, seen: &mut HashSet<Local>) -> bool {
         if self.spawn_captured_locals.contains(&local) {
             return true;
@@ -662,7 +613,8 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             Rvalue::Use(operand)
             | Rvalue::Narrow(operand)
             | Rvalue::Widen(operand)
-            | Rvalue::UnaryOp { operand, .. } => {
+            | Rvalue::UnaryOp { operand, .. }
+            | Rvalue::Convert { operand, .. } => {
                 self.operand_reads_spawn_captured_local(operand, seen)
             }
             Rvalue::BinaryOp { left, right, .. } => {
@@ -724,76 +676,58 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             && !self.operand_reads_spawn_captured_local(right, &mut seen)
     }
 
-    /// Try to emit a specialized instruction for a binary operation based on
-    /// static operand types. Returns `None` when types can't be resolved or
-    /// don't match a specialized form (mixed int/float, strings, bitwise, etc.).
-    fn try_specialize_binary_op(
+    /// The instruction for the typed operator `op` on operands of `kind`:
+    /// the specialized one the kind names, or the generic one where the
+    /// interpreter has no specialized form (`int` bitwise, `float %`,
+    /// `string`, `bool`). An operand read from a cell a spawned closure can
+    /// write takes the generic instruction too: another task may store into
+    /// the cell between the operator's reads, and only the generic
+    /// instructions check what they read.
+    fn binary_instruction(
         &self,
         op: BinOp,
+        kind: OperandKind,
         left: &Operand<'ctx>,
         right: &Operand<'ctx>,
-    ) -> Option<Instruction> {
+    ) -> Instruction {
         if !self.binary_operands_can_use_specialized_op(left, right) {
-            return None;
+            return Self::binop_instruction(op);
         }
-
-        let left_ty = self.resolve_operand_type(left)?;
-        let right_ty = self.resolve_operand_type(right)?;
-
-        let left_class = Self::classify_arith_ty(&left_ty)?;
-        let right_class = Self::classify_arith_ty(&right_ty)?;
-
-        match (left_class, right_class) {
-            (ArithTyClass::Int, ArithTyClass::Int) => match op {
-                BinOp::Add => Some(Instruction::AddInt),
-                BinOp::Sub => Some(Instruction::SubInt),
-                BinOp::Mul => Some(Instruction::MulInt),
-                BinOp::Div => Some(Instruction::DivInt),
-                BinOp::Mod => Some(Instruction::ModInt),
-                BinOp::Eq => Some(Instruction::CmpIntOp(CmpOp::Eq)),
-                BinOp::Ne => Some(Instruction::CmpIntOp(CmpOp::NotEq)),
-                BinOp::Lt => Some(Instruction::CmpIntOp(CmpOp::Lt)),
-                BinOp::Le => Some(Instruction::CmpIntOp(CmpOp::LtEq)),
-                BinOp::Gt => Some(Instruction::CmpIntOp(CmpOp::Gt)),
-                BinOp::Ge => Some(Instruction::CmpIntOp(CmpOp::GtEq)),
-                _ => None, // bitwise ops stay generic
+        let cmp = |op| match op {
+            BinOp::Eq => CmpOp::Eq,
+            BinOp::Ne => CmpOp::NotEq,
+            BinOp::Lt => CmpOp::Lt,
+            BinOp::Le => CmpOp::LtEq,
+            BinOp::Gt => CmpOp::Gt,
+            _ => CmpOp::GtEq,
+        };
+        match (kind, op) {
+            (_, op) if op.is_comparison() => match kind {
+                OperandKind::Int => Instruction::CmpIntOp(cmp(op)),
+                OperandKind::Float => Instruction::CmpFloatOp(cmp(op)),
+                OperandKind::Bigint => Instruction::CmpBigintOp(cmp(op)),
+                OperandKind::String | OperandKind::Bool => Self::binop_instruction(op),
             },
-            (ArithTyClass::Float, ArithTyClass::Float) => match op {
-                BinOp::Add => Some(Instruction::AddFloat),
-                BinOp::Sub => Some(Instruction::SubFloat),
-                BinOp::Mul => Some(Instruction::MulFloat),
-                BinOp::Div => Some(Instruction::DivFloat),
-                BinOp::Eq => Some(Instruction::CmpFloatOp(CmpOp::Eq)),
-                BinOp::Ne => Some(Instruction::CmpFloatOp(CmpOp::NotEq)),
-                BinOp::Lt => Some(Instruction::CmpFloatOp(CmpOp::Lt)),
-                BinOp::Le => Some(Instruction::CmpFloatOp(CmpOp::LtEq)),
-                BinOp::Gt => Some(Instruction::CmpFloatOp(CmpOp::Gt)),
-                BinOp::Ge => Some(Instruction::CmpFloatOp(CmpOp::GtEq)),
-                _ => None,
-            },
-            // A mixed `bigint`/`int` pair routes to the same specialized
-            // opcodes: the VM resolves the lone `int` operand to a small local
-            // `BigInt` without allocating a heap bigint for it.
-            (ArithTyClass::Bigint | ArithTyClass::Int, ArithTyClass::Bigint)
-            | (ArithTyClass::Bigint, ArithTyClass::Int) => match op {
-                BinOp::Add => Some(Instruction::AddBigint),
-                BinOp::Sub => Some(Instruction::SubBigint),
-                BinOp::Mul => Some(Instruction::MulBigint),
-                BinOp::Div => Some(Instruction::DivBigint),
-                BinOp::Mod => Some(Instruction::ModBigint),
-                BinOp::BitAnd => Some(Instruction::BitAndBigint),
-                BinOp::BitOr => Some(Instruction::BitOrBigint),
-                BinOp::BitXor => Some(Instruction::BitXorBigint),
-                BinOp::Shl => Some(Instruction::ShlBigint),
-                BinOp::Shr => Some(Instruction::ShrBigint),
-                BinOp::Eq => Some(Instruction::CmpBigintOp(CmpOp::Eq)),
-                BinOp::Ne => Some(Instruction::CmpBigintOp(CmpOp::NotEq)),
-                BinOp::Lt => Some(Instruction::CmpBigintOp(CmpOp::Lt)),
-                BinOp::Le => Some(Instruction::CmpBigintOp(CmpOp::LtEq)),
-                BinOp::Gt => Some(Instruction::CmpBigintOp(CmpOp::Gt)),
-                BinOp::Ge => Some(Instruction::CmpBigintOp(CmpOp::GtEq)),
-            },
-            _ => None,
+            (OperandKind::Int, BinOp::Add) => Instruction::AddInt,
+            (OperandKind::Int, BinOp::Sub) => Instruction::SubInt,
+            (OperandKind::Int, BinOp::Mul) => Instruction::MulInt,
+            (OperandKind::Int, BinOp::Div) => Instruction::DivInt,
+            (OperandKind::Int, BinOp::Mod) => Instruction::ModInt,
+            (OperandKind::Float, BinOp::Add) => Instruction::AddFloat,
+            (OperandKind::Float, BinOp::Sub) => Instruction::SubFloat,
+            (OperandKind::Float, BinOp::Mul) => Instruction::MulFloat,
+            (OperandKind::Float, BinOp::Div) => Instruction::DivFloat,
+            (OperandKind::Bigint, BinOp::Add) => Instruction::AddBigint,
+            (OperandKind::Bigint, BinOp::Sub) => Instruction::SubBigint,
+            (OperandKind::Bigint, BinOp::Mul) => Instruction::MulBigint,
+            (OperandKind::Bigint, BinOp::Div) => Instruction::DivBigint,
+            (OperandKind::Bigint, BinOp::Mod) => Instruction::ModBigint,
+            (OperandKind::Bigint, BinOp::BitAnd) => Instruction::BitAndBigint,
+            (OperandKind::Bigint, BinOp::BitOr) => Instruction::BitOrBigint,
+            (OperandKind::Bigint, BinOp::BitXor) => Instruction::BitXorBigint,
+            (OperandKind::Bigint, BinOp::Shl) => Instruction::ShlBigint,
+            (OperandKind::Bigint, BinOp::Shr) => Instruction::ShrBigint,
+            _ => Self::binop_instruction(op),
         }
     }
 
@@ -2114,7 +2048,13 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             return false;
         };
 
-        let Rvalue::BinaryOp { op, left, right } = value else {
+        let Rvalue::BinaryOp {
+            op,
+            kind,
+            left,
+            right,
+        } = value
+        else {
             return false;
         };
 
@@ -2128,9 +2068,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         self.emit(Instruction::Copy(0));
         unwrap_infallible(self.load_field(*field, &name, base));
         self.emit_operand_pull(right);
-        let instruction = self
-            .try_specialize_binary_op(*op, left, right)
-            .unwrap_or_else(|| Self::binop_instruction(*op));
+        let instruction = self.binary_instruction(*op, *kind, left, right);
         self.emit(instruction);
         unwrap_infallible(self.store_field_value(*field, &name, base));
         true
@@ -3550,7 +3488,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     fn unaryop_instruction(op: UnaryOp) -> Instruction {
         match op {
             UnaryOp::Not => Instruction::UnaryOp(VmUnaryOp::Not),
-            UnaryOp::Neg => Instruction::UnaryOp(VmUnaryOp::Neg),
+            UnaryOp::Neg(_) => Instruction::UnaryOp(VmUnaryOp::Neg),
             UnaryOp::Truthy => Instruction::UnaryOp(VmUnaryOp::Truthy),
         }
     }
@@ -3790,16 +3728,14 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
         Ok(())
     }
 
-    /// Select a type-specialized binary instruction when operand types permit it.
     fn binary_op(
         &mut self,
         op: BinOp,
+        kind: OperandKind,
         left: &Operand<'ctx>,
         right: &Operand<'ctx>,
     ) -> Result<(), Self::Error> {
-        let instruction = self
-            .try_specialize_binary_op(op, left, right)
-            .unwrap_or_else(|| Self::binop_instruction(op));
+        let instruction = self.binary_instruction(op, kind, left, right);
         self.emit(instruction);
         Ok(())
     }
@@ -3809,12 +3745,26 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
         Ok(())
     }
 
-    fn null_test(&mut self, negate: bool) -> Result<(), Self::Error> {
-        self.emit(if negate {
-            Instruction::IsNotNull
-        } else {
-            Instruction::IsNull
-        });
+    /// `int_to_bigint` is a move: the bigint instructions accept an `int`
+    /// operand.
+    fn convert(&mut self, from: OperandKind, to: OperandKind) -> Result<(), Self::Error> {
+        match (from, to) {
+            (OperandKind::Int, OperandKind::Float) => {
+                self.emit(Instruction::IntToFloat);
+            }
+            (OperandKind::Int, OperandKind::Bigint) => {}
+            _ => unreachable!("no conversion from {from} to {to}"),
+        }
+        Ok(())
+    }
+
+    fn omitted_test(&mut self) -> Result<(), Self::Error> {
+        self.emit(Instruction::CmpOp(CmpOp::Eq));
+        Ok(())
+    }
+
+    fn null_test(&mut self) -> Result<(), Self::Error> {
+        self.emit(Instruction::IsNull);
         Ok(())
     }
 

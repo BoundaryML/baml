@@ -42,6 +42,22 @@ impl BexVm {
         self.tlab.int_value(i)
     }
 
+    /// `IntToFloat`: the `float` nearest the `int` `val`, as the generic
+    /// arithmetic converts an `int` operand.
+    pub fn int_to_float(&mut self, val: Value) -> Result<Value, Box<VmError>> {
+        match val.as_int() {
+            #[allow(clippy::cast_precision_loss)]
+            Some(n) => Ok(self.float_value(n as f64)),
+            None => Err(Box::new(
+                VmInternalError::TypeError {
+                    expected: bex_vm_types::types::Type::Int,
+                    got: self.type_of(&val),
+                }
+                .into(),
+            )),
+        }
+    }
+
     pub fn neg(&mut self, val: Value) -> Result<Value, Box<VmError>> {
         if let Some(n) = val.as_int() {
             let n = self.neg_i64(n)?;
