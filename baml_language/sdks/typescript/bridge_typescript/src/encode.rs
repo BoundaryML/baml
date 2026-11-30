@@ -44,18 +44,8 @@ use napi_derive::napi;
 use num_bigint::BigInt;
 use prost::Message;
 
-struct ProgramFacts {
-    // Generated SDKs register their descriptor separately from loading bytecode.
-    registered: Option<Arc<Facts>>,
-    // Active only while a runtime initialized from source is installed.
-    source: Option<Arc<Facts>>,
-}
-
-/// The declared types of the loaded program, when available.
-static FACTS: RwLock<ProgramFacts> = RwLock::new(ProgramFacts {
-    registered: None,
-    source: None,
-});
+// Generated SDKs register their descriptor separately from loading bytecode.
+static REGISTERED_FACTS: RwLock<Option<Arc<Facts>>> = RwLock::new(None);
 
 thread_local! {
     /// The runtime's adapter object, held on the JavaScript thread. The
@@ -80,25 +70,18 @@ pub fn register_program_descriptor(descriptor: Option<String>) -> napi::Result<(
         }
         None => None,
     };
-    FACTS
+    *REGISTERED_FACTS
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .registered = facts;
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = facts;
     Ok(())
 }
 
-pub(crate) fn set_source_facts(facts: Facts) {
-    FACTS
-        .write()
+pub(crate) fn registered_facts() -> Arc<Facts> {
+    REGISTERED_FACTS
+        .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .source = Some(Arc::new(facts));
-}
-
-pub(crate) fn clear_source_facts() {
-    FACTS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .source = None;
+        .clone()
+        .unwrap_or_default()
 }
 
 /// Install the runtime's adapter: `classOf(value)`, `typeArgsOf(value)`,
@@ -119,18 +102,6 @@ pub fn register_host_adapter(env: Env, adapter: Object<'_>) -> napi::Result<()> 
         }
     })?;
     Ok(())
-}
-
-fn facts() -> Arc<Facts> {
-    let facts = FACTS
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    facts
-        .source
-        .as_ref()
-        .or(facts.registered.as_ref())
-        .cloned()
-        .unwrap_or_default()
 }
 
 /// Fill a call's `kwargs` (and cancel token) from JavaScript values encoded
@@ -157,8 +128,8 @@ pub(crate) fn encode_request<'env>(
     if kwargs.is_none() && cancel.is_none() && call.type_args.is_empty() {
         return Ok(args_proto.to_vec());
     }
-    let facts = facts();
-    let cx = Cx::new(env, sync)?;
+    let facts = bridge_cffi::invocation_metadata_by_id(call.call_id).unwrap_or_default();
+    let cx = Cx::new(env, sync, &facts)?;
     let mut owners = Owners::new(&cx);
     let (target, signature) = target_signature(&facts, call.call_target.as_ref());
     let outcome = (|| -> napi::Result<()> {
@@ -220,17 +191,17 @@ pub(crate) fn encode_result<'env>(
     env: &'env Env,
     value: Unknown<'env>,
     slot: &StatedTy,
+    facts: &Arc<Facts>,
 ) -> Completion<napi::Error> {
-    let facts = facts();
     // The bridge's own setup failing (no adapter registered) is the bridge's
     // failure, never the callable raising.
-    let cx = match Cx::new(env, false) {
+    let cx = match Cx::new(env, false, facts) {
         Ok(cx) => cx,
         Err(error) => return Completion::BridgeFailure(bridge_encode::BridgeFault::Host(error)),
     };
     let mut owners = Owners::new(&cx);
     let result = encode(
-        &facts,
+        facts,
         cx.value(value),
         &SlotTy::from(slot),
         Root::Result,
@@ -252,8 +223,8 @@ pub fn encode_inbound<'env>(
     value: Unknown<'env>,
     name: Option<String>,
 ) -> napi::Result<Buffer> {
-    let facts = facts();
-    let cx = Cx::new(env, false)?;
+    let facts = bridge_cffi::current_runtime_metadata().unwrap_or_else(registered_facts);
+    let cx = Cx::new(env, false, &facts)?;
     let mut owners = Owners::new(&cx);
     let encoded = encode(
         &facts,
@@ -346,6 +317,7 @@ fn target_signature(facts: &Facts, target: Option<&CallTarget>) -> (String, Func
 /// globals it reaches.
 struct Cx<'env> {
     env: &'env Env,
+    facts: Arc<Facts>,
     adapter: Object<'env>,
     /// `Object.keys`, for own enumerable string keys in insertion order; the
     /// values are read one at a time as the walker pulls them.
@@ -356,7 +328,7 @@ struct Cx<'env> {
 }
 
 impl<'env> Cx<'env> {
-    fn new(env: &'env Env, sync: bool) -> napi::Result<Self> {
+    fn new(env: &'env Env, sync: bool, facts: &Arc<Facts>) -> napi::Result<Self> {
         let adapter = ADAPTER.with(|cell| {
             cell.borrow()
                 .as_ref()
@@ -375,6 +347,7 @@ impl<'env> Cx<'env> {
         let array_constructor: Function<'env, (), ()> = global.get_named_property("Array")?;
         Ok(Self {
             env,
+            facts: Arc::clone(facts),
             adapter,
             object_keys: object_constructor.get_named_property("keys")?,
             array_is_array: array_constructor.get_named_property("isArray")?,
@@ -500,7 +473,12 @@ impl<'env> Host<Js<View<'_, 'env>>> for Cx<'env> {
             }
             Some(_) | None => None,
         };
-        crate::host_value::register_callable(dispatch_fn, marker, signature.clone())
+        crate::host_value::register_callable(
+            dispatch_fn,
+            marker,
+            signature.clone(),
+            Arc::clone(&self.facts),
+        )
     }
 
     fn leaf(

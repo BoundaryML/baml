@@ -4,6 +4,7 @@
 //! to a lease; failures and completion retire that lease exactly once.
 
 use std::{
+    any::Any,
     collections::HashMap,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -12,8 +13,11 @@ use bex_project::{Bex, CallId, CancellationToken, FunctionCallContextBuilder};
 
 use crate::BridgeError;
 
+pub(crate) type HostMetadata = Arc<dyn Any + Send + Sync>;
+
 struct Allocation {
     owner: Arc<dyn Bex>,
+    metadata: Option<HostMetadata>,
     cancel: CancellationToken,
     submitted: bool,
 }
@@ -27,6 +31,14 @@ pub struct CallAllocationTable {
 
 impl CallAllocationTable {
     pub fn allocate(&self, owner: Arc<dyn Bex>) -> Result<u64, BridgeError> {
+        self.allocate_with_metadata(owner, None)
+    }
+
+    pub(crate) fn allocate_with_metadata(
+        &self,
+        owner: Arc<dyn Bex>,
+        metadata: Option<HostMetadata>,
+    ) -> Result<u64, BridgeError> {
         // Validate the owning runtime's clock before publishing the allocation.
         owner.invocation_clock_ns()?;
         let id = CallId::next().0;
@@ -42,11 +54,21 @@ impl CallAllocationTable {
                 id,
                 Arc::new(Mutex::new(Allocation {
                     owner,
+                    metadata,
                     cancel: CancellationToken::new(),
                     submitted: false,
                 })),
             );
         Ok(id)
+    }
+
+    pub(crate) fn metadata(&self, id: u64) -> Option<HostMetadata> {
+        let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        let allocation = calls
+            .get(&id)?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        allocation.metadata.clone()
     }
 
     pub fn owner(&self, id: u64) -> Result<Arc<dyn Bex>, BridgeError> {
@@ -192,6 +214,31 @@ mod tests {
         drop(submitted);
         assert!(weak.upgrade().is_none());
         assert!(table.clock_ns(id).is_err());
+    }
+
+    #[test]
+    fn metadata_is_retained_only_for_the_lifetime_of_the_allocation() {
+        let table = Arc::new(CallAllocationTable::default());
+        let metadata = Arc::new(String::from("program types"));
+        let weak = Arc::downgrade(&metadata);
+        let id = table
+            .allocate_with_metadata(runtime(), Some(metadata))
+            .unwrap();
+        assert_eq!(
+            table
+                .metadata(id)
+                .unwrap()
+                .downcast::<String>()
+                .unwrap()
+                .as_str(),
+            "program types"
+        );
+
+        let submitted = table.submit(id).unwrap();
+        assert!(weak.upgrade().is_some());
+        drop(submitted);
+        assert!(table.metadata(id).is_none());
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]
