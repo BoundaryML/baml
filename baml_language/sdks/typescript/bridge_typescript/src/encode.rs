@@ -6,8 +6,8 @@
 //! prompts and type values, and the dispatch wrapper around a user function
 //! all come from a small adapter object the TypeScript runtime registers once
 //! at load (`registerHostAdapter`), and the bridge calls back into it. The
-//! program's declared types come from the generated SDK's descriptor
-//! (`registerProgramDescriptor`, called by `setTypeMap`).
+//! program's declared types come from the loaded source or from the generated
+//! SDK's descriptor (`registerProgramDescriptor`, called by `setTypeMap`).
 //!
 //! Everything here runs on the JavaScript thread: arguments are encoded
 //! before a call's future is spawned, and a callback's result is encoded
@@ -44,9 +44,18 @@ use napi_derive::napi;
 use num_bigint::BigInt;
 use prost::Message;
 
-/// The declared types of the loaded program, from the generated SDK. `None`
-/// until a typemap with a descriptor is installed.
-static FACTS: RwLock<Option<Arc<Facts>>> = RwLock::new(None);
+struct ProgramFacts {
+    // Generated SDKs register their descriptor separately from loading bytecode.
+    registered: Option<Arc<Facts>>,
+    // Active only while a runtime initialized from source is installed.
+    source: Option<Arc<Facts>>,
+}
+
+/// The declared types of the loaded program, when available.
+static FACTS: RwLock<ProgramFacts> = RwLock::new(ProgramFacts {
+    registered: None,
+    source: None,
+});
 
 thread_local! {
     /// The runtime's adapter object, held on the JavaScript thread. The
@@ -65,16 +74,31 @@ pub fn register_program_descriptor(descriptor: Option<String>) -> napi::Result<(
         Some(text) => {
             let descriptor = ProgramDescriptor::decode_embedded(text.as_bytes())
                 .map_err(|error| napi::Error::new(Status::InvalidArg, error.to_string()))?;
-            Some(Arc::new(Facts::from_descriptor(&descriptor).map_err(
-                |error| napi::Error::new(Status::InvalidArg, error.to_string()),
-            )?))
+            let facts = Facts::from_descriptor(&descriptor)
+                .map_err(|error| napi::Error::new(Status::InvalidArg, error.to_string()))?;
+            Some(Arc::new(facts))
         }
         None => None,
     };
-    *FACTS
+    FACTS
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = facts;
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .registered = facts;
     Ok(())
+}
+
+pub(crate) fn set_source_facts(facts: Facts) {
+    FACTS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .source = Some(Arc::new(facts));
+}
+
+pub(crate) fn clear_source_facts() {
+    FACTS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .source = None;
 }
 
 /// Install the runtime's adapter: `classOf(value)`, `typeArgsOf(value)`,
@@ -98,10 +122,14 @@ pub fn register_host_adapter(env: Env, adapter: Object<'_>) -> napi::Result<()> 
 }
 
 fn facts() -> Arc<Facts> {
-    FACTS
+    let facts = FACTS
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    facts
+        .source
+        .as_ref()
+        .or(facts.registered.as_ref())
+        .cloned()
         .unwrap_or_default()
 }
 
@@ -268,7 +296,10 @@ fn target_signature(facts: &Facts, target: Option<&CallTarget>) -> (String, Func
     match target {
         Some(CallTarget::FunctionName(name)) => (
             name.clone(),
-            facts.function(name).cloned().unwrap_or_else(untyped),
+            facts
+                .resolve_function(name)
+                .cloned()
+                .unwrap_or_else(untyped),
         ),
         Some(CallTarget::FunctionHandle(key)) => {
             let entry = TableKey::new(*key).and_then(|key| HANDLE_TABLE.resolve(key));

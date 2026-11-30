@@ -5,10 +5,19 @@
 //! at each call site (mirrors `bridge_python` after 31e-phase4), so this no
 //! longer caches its own clone.
 
+use std::sync::{Mutex, PoisonError};
+
+use baml_sdkgen_types::ProgramDescriptor;
+use bridge_encode::Facts;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
 use crate::errors::bridge_error_to_napi;
+
+// Keep runtime replacement and source facts publication in the same order
+// when different Node workers initialize the process-global runtime.
+// Invocations continue to use the current runtime without taking this lock.
+static INITIALIZING_RUNTIME: Mutex<()> = Mutex::new(());
 
 /// The main BAML runtime. A zero-sized handle (see module docs).
 #[napi]
@@ -17,8 +26,7 @@ pub struct BamlRuntime {}
 #[napi]
 impl BamlRuntime {
     /// Initialize the process-global runtime from in-memory BAML source
-    /// files. `bridge_cffi::initialize_runtime` is a single-slot singleton, so
-    /// a second call replaces the prior runtime; the result is also reachable
+    /// files. A second call replaces the prior runtime; the result is reachable
     /// via the module-level `getRuntime()`. Renamed from `fromFiles` for
     /// parity with `bridge_python`'s sole `initialize_runtime` constructor and
     /// the `initializeRuntime(...)` import the spec docs use.
@@ -27,12 +35,22 @@ impl BamlRuntime {
         root_path: String,
         files: std::collections::HashMap<String, String>,
     ) -> napi::Result<Self> {
-        // `initialize_runtime` stores the `Arc<dyn Bex>` in bridge_cffi's
-        // singleton; we don't keep our own copy.
-        match bridge_cffi::initialize_runtime(&root_path, files) {
-            Ok(_bex) => Ok(BamlRuntime {}),
-            Err(e) => Err(bridge_error_to_napi(e)),
-        }
+        let _initializing = INITIALIZING_RUNTIME
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (_, facts) =
+            bridge_cffi::initialize_runtime_with_source_metadata(&root_path, files, |db, root| {
+                let symbols = baml_ide::build_symbol_pool(db, root);
+                let descriptor = ProgramDescriptor::describe(&symbols);
+                Facts::from_descriptor(&descriptor).map_err(|error| {
+                    bex_project::RuntimeError::Other(format!(
+                        "Failed to read source program types: {error}"
+                    ))
+                })
+            })
+            .map_err(bridge_error_to_napi)?;
+        crate::encode::set_source_facts(facts);
+        Ok(BamlRuntime {})
     }
 
     /// Initialize the process-global runtime from precompiled BAML bytecode:
@@ -47,10 +65,13 @@ impl BamlRuntime {
             Either::A(encoded) => encoded.as_bytes(),
             Either::B(bytes) => bytes.as_ref(),
         };
-        match bridge_cffi::initialize_runtime_from_blob(bytecode, embedded_baml_toml.as_deref()) {
-            Ok(_bex) => Ok(BamlRuntime {}),
-            Err(e) => Err(bridge_error_to_napi(e)),
-        }
+        let _initializing = INITIALIZING_RUNTIME
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        bridge_cffi::initialize_runtime_from_blob(bytecode, embedded_baml_toml.as_deref())
+            .map_err(bridge_error_to_napi)?;
+        crate::encode::clear_source_facts();
+        Ok(BamlRuntime {})
     }
 
     /// Call a BAML function synchronously (blocking).

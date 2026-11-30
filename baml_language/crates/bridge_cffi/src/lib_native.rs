@@ -91,6 +91,19 @@ pub fn initialize_runtime(
     root_path: &str,
     src_files: HashMap<String, String>,
 ) -> Result<Arc<dyn Bex>, BridgeError> {
+    initialize_runtime_with_source_metadata(root_path, src_files, |_, _| Ok(()))
+        .map(|(runtime, ())| runtime)
+}
+
+/// Initialize a source runtime and return host metadata for that program.
+pub fn initialize_runtime_with_source_metadata<T>(
+    root_path: &str,
+    src_files: HashMap<String, String>,
+    read_metadata: impl FnOnce(
+        &baml_db::ProjectDatabase,
+        baml_db::SourceRoot,
+    ) -> Result<T, bex_project::RuntimeError>,
+) -> Result<(Arc<dyn Bex>, T), BridgeError> {
     let physical_fs = vfs::PhysicalFS::new("/");
     let vfs_root = vfs::VfsPath::new(physical_fs);
     // VFS rejects trailing slashes even though they name the same project directory.
@@ -103,10 +116,16 @@ pub fn initialize_runtime(
         .map(|(k, v)| (bex_project::FsPath::from_str(k), v))
         .collect();
 
-    let rt: Arc<dyn Bex> = bex_project::new(vfs_path, bex_project::SysOps::native(), files)?;
+    let (prepared, metadata) = bex_project::prepare_with_source_metadata(
+        vfs_path,
+        bex_project::SysOps::native(),
+        files,
+        read_metadata,
+    )?;
+    let rt: Arc<dyn Bex> = prepared.build()?;
     crate::install_unhandled_spawn_error_handler(&rt);
     replace_runtime(rt.clone())?;
-    Ok(rt)
+    Ok((rt, metadata))
 }
 
 pub(crate) fn replace_runtime(rt: Arc<dyn Bex>) -> Result<(), BridgeError> {
