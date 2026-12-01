@@ -46,31 +46,8 @@ fn run(dir: &Path, args: &[&str]) -> std::process::Output {
 }
 
 fn run_with_env(dir: &Path, args: &[&str], env: Option<(&str, &str)>) -> std::process::Output {
-    run_impl(dir, args, env, true)
-}
-
-fn run_cache_sensitive(
-    dir: &Path,
-    args: &[&str],
-    env: Option<(&str, &str)>,
-) -> std::process::Output {
-    run_impl(dir, args, env, false)
-}
-
-fn run_impl(
-    dir: &Path,
-    args: &[&str],
-    env: Option<(&str, &str)>,
-    share_build_cache: bool,
-) -> std::process::Output {
     let home = dir.join(".baml-home");
     std::fs::create_dir_all(&home).unwrap();
-    if share_build_cache {
-        // These tests exercise profile selection and lazy expansion, not cold
-        // cache behavior: share content-addressed bytecode/stdlib entries
-        // across their otherwise-isolated projects.
-        common::share_build_cache(&home);
-    }
     std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
     let mut command = Command::new(common::baml_cli());
     command
@@ -392,11 +369,11 @@ testset "transient" {
     )
     .unwrap();
 
-    let cold_failure = run_cache_sensitive(tmp.path(), &["test", "--list", "--no-profile"], None);
+    let cold_failure = run_with_env(tmp.path(), &["test", "--list", "--no-profile"], None);
     assert!(cold_failure.status.success());
     assert!(stdout(&cold_failure).contains("(failed to expand)"));
 
-    let retry = run_cache_sensitive(
+    let retry = run_with_env(
         tmp.path(),
         &["test", "--list", "--no-profile", "-i", "*::path/to/case"],
         Some(("PROFILE_EXPAND_OK", "1")),

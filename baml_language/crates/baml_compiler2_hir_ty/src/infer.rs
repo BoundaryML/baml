@@ -1958,16 +1958,10 @@ pub fn infer_body<'db>(
     }
 }
 
-/// Count of body inferences run this process - the bytecode cache's
-/// warm-run evidence counter (a warm compile with full seeds should keep
-/// this near zero for clean files).
-static BODY_INFERENCES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 fn infer_body_impl<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
 ) -> InferenceResult<'db> {
-    BODY_INFERENCES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let body = baml_compiler2_hir::body::body(db, owner);
     // The owner's generic frame makes `T` in body annotations resolve; the
     // signature gives parameter references their types and the body its

@@ -63,11 +63,7 @@ pub trait Db: salsa::Database {
     /// Per-file throw-analysis facts seeded from a previous compile.
     ///
     /// When present, `throw_inference::file_throw_facts` returns the seeded
-    /// facts for a file instead of re-walking its body — the bytecode
-    /// cache's per-file reuse sets this for files whose content is
-    /// unchanged (facts are a pure function of file content + name
-    /// resolution, and the cache's dirty-set analysis re-walks any file
-    /// whose resolution-relevant surroundings changed). Defaults to `None`:
+    /// facts for a file instead of re-walking its body. Defaults to `None`:
     /// every other database compiles honestly.
     fn seeded_throw_facts(&self) -> Option<inputs::SeededThrowFacts> {
         None
@@ -81,9 +77,9 @@ pub trait Db: salsa::Database {
     /// removing the cold-typecheck floor a fresh process otherwise pays to
     /// re-normalize every stdlib signature/class/alias before it can typecheck
     /// user code. The stdlib is a compiler-build constant (no user file can
-    /// contribute to a stdlib package), so the CLI caches this once per compiler
-    /// build under `bex_cache::stdlib_interface_key` and seeds it back on every
-    /// compile. Defaults to `None`: every other database compiles honestly.
+    /// contribute to a stdlib package), so harnesses with a precomputed stdlib
+    /// prefix can seed it once per database. Defaults to `None`: every other
+    /// database compiles honestly.
     fn seeded_stdlib_interface(&self) -> Option<inputs::SeededStdlibInterface> {
         None
     }
@@ -92,12 +88,10 @@ pub trait Db: salsa::Database {
     /// (source path, item-tree `LocalItemId`).
     ///
     /// When present, `callable::callable_throws` returns the seeded `Ty` for a
-    /// clean function instead of inferring its body — the bytecode cache sets
-    /// this for functions the per-file reuse plan proved unchanged (both their
-    /// own body and their transitive throw contributors are stable, per the
-    /// throws-taint closure). Cutting `callable_throws` removes the last cold
-    /// `infer_scope_types` pull a dirty file otherwise forces on its clean
-    /// callees. Defaults to `None`: every other database infers honestly.
+    /// clean function instead of inferring its body. Cutting `callable_throws`
+    /// removes the last cold `infer_scope_types` pull a dirty file otherwise
+    /// forces on its clean callees. Defaults to `None`: every other database
+    /// infers honestly.
     fn seeded_callable_throws(&self) -> Option<inputs::SeededCallableThrows> {
         None
     }

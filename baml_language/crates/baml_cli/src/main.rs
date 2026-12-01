@@ -6,7 +6,7 @@ use std::io::Write as _;
 /// remaining single-threaded CPU in the cold-compile audit. Installing
 /// mimalloc as the global allocator substantially cuts cold `baml check` /
 /// `baml build` wall time. This affects allocation only, not any rendered
-/// bytes, so it is safe with respect to `DEV_BAML_BUILD_CACHE_VERIFY`.
+/// bytes.
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
