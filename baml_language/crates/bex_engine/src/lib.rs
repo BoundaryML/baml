@@ -2090,12 +2090,9 @@ impl BexEngine {
         // Convert the pure bytecode to a VM-ready program with native functions
         // attached. It is lowered below, once float boxing has settled the
         // constants.
-        let bytecode = bex_vm::vm::convert_program_for_load(
-            bytecode_program,
-            auto_telemetry_level.is_some(),
-            None,
-        )
-        .map_err(EngineError::VmInternalError)?;
+        let bytecode =
+            bex_vm::vm::convert_program_for_load(bytecode_program, auto_telemetry_level.is_some())
+                .map_err(EngineError::VmInternalError)?;
 
         // Extract compile-time objects for the heap
         let mut compile_time_objects: Vec<Object> = bytecode.objects.into_iter().collect();
@@ -5771,7 +5768,7 @@ impl BexEngine {
         if i_am_checking {
             let checking = GcCheckGuard(&self.checking_gc);
             // We won the CAS, so we own the GC check.
-            if bex_vm::compiled_rt::collection_due(&self.heap) {
+            if self.heap.should_gc() {
                 let inactive = permit.release();
                 self.collect_garbage_with_reason("automatic").await;
                 permit = inactive.acquire().await;
@@ -5798,7 +5795,7 @@ impl BexEngine {
             .is_ok();
         if i_am_checking {
             let _checking = GcCheckGuard(&self.checking_gc);
-            if bex_vm::compiled_rt::collection_due(&self.heap) {
+            if self.heap.should_gc() {
                 self.collect_garbage_with_reason("automatic").await;
             }
         }

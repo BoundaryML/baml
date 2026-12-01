@@ -21,8 +21,6 @@ fn baml_test() {
 /// `opcodes_the_corpus_never_runs_pass_the_operand_depth_check` runs these
 /// same ones, under the same debug-build checks; keep the two lists equal.
 const OPCODES_RUN_ELSEWHERE: &[&str] = &[
-    // A compiled body's resume stub; the corpus runs bytecode only.
-    "ResumeCompiled",
     // Raises; no correct program reaches it.
     "Unreachable",
     // Kept for older bytecode; the compiler no longer emits them.

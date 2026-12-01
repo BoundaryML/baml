@@ -895,21 +895,15 @@ fn verify_operand_stacks(
         let Object::Function(function) = vm.get_object(ptr) else {
             unreachable!("only functions were collected")
         };
-        let compiled = function.compiled_body.is_some();
-        let mut compact = function
+        let compact = function
             .bytecode
-            .lower_verified(&ctx, function.real_local_count, compiled)
+            .lower_verified(&ctx, function.real_local_count)
             .map_err(|error| {
                 link_error(format!(
                     "function `{}` fails the operand-stack check: {error}",
                     function.name()
                 ))
             })?;
-        if compiled {
-            compact
-                .code
-                .extend(crate::compiled_rt::stub::CODE.map(|op| op as u8));
-        }
         // SAFETY: as in `publish`: nothing reaches the package's objects
         // until its load is published, so no reader observes this write.
         #[expect(unsafe_code, reason = "complete an object before its load is visible")]

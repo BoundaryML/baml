@@ -2,7 +2,7 @@
 //!
 //! Reducible means every loop has one way in: its header dominates every block
 //! of the loop. Structured control flow (`while`, `for`, `break`, `continue`)
-//! produces only such loops, and the Rust backend's structurer depends on it.
+//! produces only such loops.
 //! Lowering alone never makes an irreducible graph, but optimization rewrites
 //! the CFG afterwards, so the debug verifier tests its output here.
 //!

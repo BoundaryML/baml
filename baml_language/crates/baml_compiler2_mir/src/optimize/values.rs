@@ -309,7 +309,7 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody<'_>, arity: usize
         let mut changed = false;
         for &index in &order {
             let block = &body.blocks[index];
-            let (mut live, exceptional) = live_out::<false>(body, block, &live_in);
+            let (mut live, exceptional) = live_out(body, block, &live_in);
             for statement in block.statements.iter().rev() {
                 transfer(statement, &mut live, &exceptional);
             }
@@ -323,7 +323,7 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody<'_>, arity: usize
         }
     }
     for index in 0..body.blocks.len() {
-        let (mut live, exceptional) = live_out::<false>(body, &body.blocks[index], &live_in);
+        let (mut live, exceptional) = live_out(body, &body.blocks[index], &live_in);
         let statements = &mut body.blocks[index].statements;
         for (statement_index, statement) in statements.iter_mut().enumerate().rev() {
             if let StatementKind::Assign {
@@ -348,34 +348,8 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody<'_>, arity: usize
     }
 }
 
-/// Liveness for spilling locals across suspensions: terminator destinations
-/// are definitions only on normal edges, where they were assigned.
-pub fn live_in_precise(body: &MirFunctionBody<'_>) -> Vec<Vec<bool>> {
-    let n = body.locals.len();
-    let mut live_in = vec![vec![false; n]; body.blocks.len()];
-    let order = backward_order(body);
-    loop {
-        let mut changed = false;
-        for &index in &order {
-            let block = &body.blocks[index];
-            let (mut live, exceptional) = live_out::<true>(body, block, &live_in);
-            for statement in block.statements.iter().rev() {
-                transfer(statement, &mut live, &exceptional);
-            }
-            if live != live_in[block.id.0] {
-                live_in[block.id.0] = live;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    live_in
-}
-
-/// In precise mode, kill terminator destinations only on normal edges.
-fn live_out<const PRECISE: bool>(
+/// What is live out of `block`, and what is live into its handler.
+fn live_out(
     body: &MirFunctionBody<'_>,
     block: &crate::BasicBlock<'_>,
     live_in: &[Vec<bool>],
@@ -386,50 +360,8 @@ fn live_out<const PRECISE: bool>(
         union(&mut exceptional, &live_in[handler.0]);
     }
     if let Some(term) = &block.terminator {
-        let (destination, unwind) = match term {
-            Terminator::Call {
-                destination,
-                unwind,
-                ..
-            }
-            | Terminator::VirtualCall {
-                destination,
-                unwind,
-                ..
-            }
-            | Terminator::SysOp {
-                destination,
-                unwind,
-                ..
-            }
-            | Terminator::Await {
-                destination,
-                unwind,
-                ..
-            }
-            | Terminator::AwaitAny {
-                destination,
-                unwind,
-                ..
-            } => (Some(destination), *unwind),
-            Terminator::Spawn { future, .. } => (Some(future), None),
-            _ => (None, None),
-        };
-        let (destination, unwind) = if PRECISE {
-            (destination, unwind)
-        } else {
-            (None, None)
-        };
         for successor in term.successors() {
-            if Some(successor) != unwind {
-                union(&mut live, &live_in[successor.0]);
-            }
-        }
-        if let Some(Place::Local(local)) = destination {
-            live[local.0] = false;
-        }
-        if let Some(unwind) = unwind {
-            union(&mut live, &live_in[unwind.0]);
+            union(&mut live, &live_in[successor.0]);
         }
         let mut uses = vec![0; live.len()];
         super::count_in_terminator(term, &mut uses);
@@ -446,7 +378,7 @@ fn live_out<const PRECISE: bool>(
 
 /// Liveness across one statement, backwards; `exceptional` is live into its
 /// handler, and empty for a block without one.
-pub fn transfer(statement: &Statement<'_>, live: &mut [bool], exceptional: &[bool]) {
+fn transfer(statement: &Statement<'_>, live: &mut [bool], exceptional: &[bool]) {
     if let StatementKind::Assign {
         destination: Place::Local(local),
         ..
