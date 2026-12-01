@@ -239,9 +239,17 @@ use sha2::{Digest, Sha256};
 /// Version 30: a `ProgramPackage` carries the record of the build that
 /// produced it (BEP-088). A cached program names none.
 ///
-/// Version 31: that build record names the build that compiled it at run
-/// time.
-pub const FORMAT_VERSION: u32 = 31;
+/// Version 31: `Bytecode` carries `inline_frames` and `inline_table`, the
+/// calls the optimizer inlined into a function and the PCs each one covers,
+/// which a stack trace expands back into frames.
+///
+/// Version 32: `int` is 64-bit and its arithmetic wraps. An int constant may
+/// lie outside the inline range of a runtime `Value`, folded constants and
+/// compiled bodies change meaning, and `Rng.random_int` draws all 64 bits.
+///
+/// Version 33: the build record a `ProgramPackage` carries names the build
+/// that compiled it at run time.
+pub const FORMAT_VERSION: u32 = 33;
 
 const MAGIC: [u8; 4] = *b"BEXC";
 

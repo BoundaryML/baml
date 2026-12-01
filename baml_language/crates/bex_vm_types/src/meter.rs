@@ -364,6 +364,7 @@ impl Object {
             | Object::Variant(_)
             | Object::Float(_)
             | Object::Instance
+            | Object::Int(_)
             | Object::Tombstone => {}
             #[cfg(feature = "heap_debug")]
             Object::Sentinel(_) => {}
