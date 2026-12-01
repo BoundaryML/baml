@@ -762,7 +762,7 @@ fn relocate_package(
         kind: input.kind,
         edges: input.edges.clone(),
         meta_digest,
-        module_digest: input.module.payload_digest(),
+        module_digest: input.module.semantic_digest(),
         meta: input.meta.clone(),
         file_range: layout.files.clone(),
         type_def_range: layout.type_defs.clone(),
