@@ -118,9 +118,8 @@ pub struct Program {
     /// In-memory metadata, NOT compiled content: it is `borsh(skip)`ped so
     /// program/unit byte-identity oracles compare compiled output only,
     /// and per-file `CompilationUnit`s never carry project-wide state. A
-    /// host that materializes a `Program` from stored bytes restamps it
-    /// (the CLI bytecode cache recomputes from the project files it just
-    /// validated); a host that cannot leaves `None`.
+    /// host that materializes a `Program` from stored bytes can restamp it
+    /// from the project files it validated; a host that cannot leaves `None`.
     #[borsh(skip)]
     pub source_content_hash: Option<[u8; 32]>,
 }

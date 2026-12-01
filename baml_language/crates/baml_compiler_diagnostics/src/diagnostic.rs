@@ -21,8 +21,7 @@ use crate::message::{DiagnosticMessageHighlight, DiagnosticText};
 /// (e.g., in `baml_tests` snapshots).
 ///
 /// The Borsh derives serialize the variant as a declaration-order
-/// discriminant for the per-file diagnostics cache; reordering variants is a
-/// wire-format break gated by the cache's `FORMAT_VERSION`.
+/// discriminant; reordering variants changes the wire format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, BorshSerialize, BorshDeserialize)]
 pub enum DiagnosticPhase {
     /// Parsing phase errors (syntax errors from the parser)
@@ -39,8 +38,7 @@ pub enum DiagnosticPhase {
 /// Unique identifier for a diagnostic category.
 ///
 /// The Borsh derives serialize the variant as a declaration-order
-/// discriminant for the per-file diagnostics cache; reordering variants is a
-/// wire-format break gated by the cache's `FORMAT_VERSION`. A new variant is
+/// discriminant; reordering variants changes the wire format. A new variant is
 /// therefore appended at the end, whichever group below it belongs with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum DiagnosticId {
@@ -657,8 +655,7 @@ impl DiagnosticId {
 /// Severity level of a diagnostic.
 ///
 /// The Borsh derives serialize the variant as a declaration-order
-/// discriminant for the per-file diagnostics cache; reordering variants is a
-/// wire-format break gated by the cache's `FORMAT_VERSION`.
+/// discriminant; reordering variants changes the wire format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum Severity {
     /// An error that prevents compilation.
@@ -944,10 +941,9 @@ mod tests {
 
     #[test]
     fn borsh_discriminants_are_stable() {
-        // The per-file diagnostics cache serializes these fieldless enums as a
-        // declaration-order discriminant. A snapshot of the first few variants
-        // guards against a silent reorder (which must instead bump the cache's
-        // `FORMAT_VERSION`). Borsh writes enum discriminants as a single byte.
+        // Borsh serializes these fieldless enums as a declaration-order
+        // discriminant (single byte). A snapshot of representative variants
+        // guards against a silent reorder.
         assert_eq!(
             borsh::to_vec(&DiagnosticId::UnexpectedEof).unwrap(),
             vec![0]

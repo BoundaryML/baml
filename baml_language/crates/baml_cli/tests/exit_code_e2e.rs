@@ -34,9 +34,6 @@ fn run_baml_cli_with_env(built: &Path, dir: &Path, args: &[&str], env: &[(&str, 
     let home = dir.join(".baml-home");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
-    // Share the build cache across the suite so only the first invocation pays
-    // the stdlib compile; see `common::shared_baml_home`.
-    common::share_build_cache(&home);
     let mut cmd = Command::new(built);
     for arg in args {
         cmd.arg(arg);
@@ -1408,7 +1405,7 @@ test "streams" {
     );
 
     let home = tmp.path().join(".baml-home");
-    common::share_build_cache(&home);
+    std::fs::create_dir_all(&home).unwrap();
     let mut child = Command::new(built)
         .args(["test", "--project-dir", ".", "--log", "INFO"])
         .current_dir(tmp.path())

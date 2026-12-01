@@ -505,7 +505,7 @@ pub struct ObjectIndex {
 }
 
 // The borsh wire format must be identical with and without `heap_debug`, so
-// a serialized `Program` (pack envelope, bytecode cache) written by one build
+// a serialized `Program` (e.g. pack envelope) written by one build
 // is readable by the other — e.g. `baml pack` run from a heap_debug build
 // embeds into a non-heap_debug `baml-pack-host`. `epoch` is a runtime GC-debug
 // tag: every `ObjectIndex` that reaches a serialized payload is a compile-time

@@ -42,8 +42,7 @@ fn pack(built: &BuiltPaths, dir: &Path, pack_args: &[&str]) -> PathBuf {
         .arg(dir)
         .arg("-o")
         .arg(&out_bin);
-    // Share the build cache across the suite so only the first invocation
-    // pays the stdlib compile; see `common::shared_baml_home`.
+    // Isolate BAML_HOME under target/tmp; see `common::shared_baml_home`.
     cmd.env("BAML_HOME", common::shared_baml_home());
     // Ignore inherited agent env (CLAUDECODE/AI_AGENT/…): it would make the
     // agent-skill check apply.

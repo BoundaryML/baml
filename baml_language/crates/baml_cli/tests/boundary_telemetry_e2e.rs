@@ -110,7 +110,6 @@ fn assert_ingest_forbidden(output: &std::process::Output, endpoint: &str) {
 }
 
 fn run(project: &Path, boundary_url: &str, telemetry: &str, expected_success: bool) {
-    common::share_build_cache(&project.join("home"));
     let output = Command::new(common::baml_cli())
         .args(["run", "main"])
         .current_dir(project)
@@ -258,7 +257,6 @@ fn execute_case(
     credential: &str,
     args: &[&str],
 ) -> std::process::Output {
-    common::share_build_cache(&project.join("home"));
     Command::new(common::baml_cli())
         .args(args)
         .current_dir(project)
@@ -315,7 +313,6 @@ async fn telemetry_off_prevents_cloud_requests_for_run_and_test() {
         .unwrap(),
     )
     .unwrap();
-    common::share_build_cache(&home);
     for credential in [None, Some(KEY)] {
         for level in ["off", "0", "false", "no"] {
             for args in [&["run", "main"][..], &["test"][..]] {
@@ -1015,7 +1012,6 @@ async fn telemetry_off_ignores_unused_boundary_configuration() {
         "function main() -> int { 7 }\ntestset \"smoke\" { test \"ok\" { assert.is_true(true) } }\n",
     );
     let home = temp.path().join("home");
-    common::share_build_cache(&home);
     for boundary in [
         "project = 42\napi_url = false",
         "project = \"fixture/app\"\napi_url = \"not a URL\"",

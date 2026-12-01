@@ -4,7 +4,7 @@ use std::{path::Path, sync::Arc};
 use bex_engine::{BexEngine, EngineError, TelemetryRecording};
 use sys_native::SysOpsExt;
 
-/// Use the CLI's resolved project root, including on bytecode-cache hits.
+/// Use the CLI's resolved project root.
 /// Engine telemetry-off mode ignores the destination without creating files.
 pub(crate) fn create_engine(
     program: bex_vm_types::Program,

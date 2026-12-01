@@ -69,8 +69,8 @@ pub struct CheckResult {
 /// and checks every file.
 ///
 /// Per-file narrowing is deliberately not done yet. Callers that hold a per-file
-/// "dirty set" (e.g. from the bytecode-cache reuse plan) must NOT expect this
-/// function to honor it as a filter. Per-file diagnostics invalidation is not yet
+/// "dirty set" must NOT expect this function to honor it as a filter. Per-file
+/// diagnostics invalidation is not yet
 /// proven complete — narrowing the checked set to only the dirty files would risk
 /// surfacing stale diagnostics for clean files that transitively depend on a
 /// changed signature. Until that invalidation is proven sound, every file is
@@ -322,8 +322,7 @@ pub fn collect_package_level_diagnostics(db: &ProjectDatabase) -> Vec<Diagnostic
 }
 
 /// Package-level diagnostics (cross-file name conflicts and namespace shadows),
-/// emitted outside `check_file` and therefore recomputed on every compile —
-/// never served from the per-file diagnostics cache.
+/// emitted outside `check_file` and therefore recomputed on every compile.
 pub(crate) fn package_level_diagnostics(
     db: &ProjectDatabase,
     source_files: &[SourceFile],

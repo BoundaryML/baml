@@ -91,7 +91,7 @@ description = "Run the type-quiz conformance suite (offline profile)"
 # skip exactly the run that matters.
 run = '''
 set -euo pipefail
-# Keep the CLI's home (and the build cache under it) under target/, as
+# Keep the CLI's home under target/, as
 # crates/baml_cli/tests/type_quiz.rs does, so a run leaves nothing in the
 # source tree or in the user's own home.
 # The per-test cap is raised for the same reason it is there: the suite

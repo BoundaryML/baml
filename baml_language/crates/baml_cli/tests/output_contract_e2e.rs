@@ -13,7 +13,6 @@ use std::{
 fn baml(dir: &Path, args: &[&str]) -> Output {
     let home = dir.join(".baml-home");
     std::fs::create_dir_all(&home).unwrap();
-    common::share_build_cache(&home);
     Command::new(common::baml_cli())
         .args(args)
         .current_dir(dir)

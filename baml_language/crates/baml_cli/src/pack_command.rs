@@ -364,8 +364,7 @@ impl PackArgs {
 
     fn load_and_compile(&self) -> Result<(ProjectDatabase, baml_db::SourceRoot, Program, bool)> {
         if let Some(file) = self.file.as_deref() {
-            // Standalone `--file` mode has no project root, so there is no
-            // cache seam — always a cold compile, same as `baml run --file`.
+            // Standalone `--file` mode has no project root, same as `baml run --file`.
             let (db, package, needs_format_hint) = self.load_standalone(file)?;
             let program = {
                 let diagnostics = ProjectDiagnostics::collect(&db);
