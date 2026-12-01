@@ -1,4 +1,4 @@
-pub mod bcu_bridge;
+pub mod bcu;
 mod builder;
 mod dispatch;
 pub mod escape;
@@ -13,20 +13,23 @@ mod reducible;
 mod signature;
 
 pub use baml_type::ResolvedAliases;
-pub use impl_rules::{ImplRule, bound_sort_key, impl_rule};
+pub use bcu::{
+    BcuLookup, BcuResolveError, BcuResolver, ModuleInterner, ResolvedFunc, func_id_for_function,
+    func_id_for_global_init, lower_package, lower_package_local, relative_source_path,
+};
+pub use impl_rules::{bound_sort_key, bound_sort_key_decl};
 pub use ir::*;
 pub use lower::{
     RuntimeLowering, class_display_name, definition_display_name, enum_display_name,
     function_display_name, function_is_interface_body, global_display_name, global_runtime_type,
-    interface_body_link_bounds_suffix, is_io_function, is_model_invoke, lower_function,
-    lower_global_initializer, lower_package_init, native_key_for, resolved_aliases_for_package,
-    tir2_to_template,
+    interface_body_link_bounds_suffix, is_io_function, is_model_invoke, native_key_for,
+    resolved_aliases_for_package, tir2_to_template,
 };
 pub use optimize::{
     contract::{Report, Rule, Site, Subject, Violation, count_violations, operand_kind},
     resolve_dispatches, verify,
 };
-pub use signature::{function_layout, runtime_signature};
+pub use signature::function_layout;
 
 /// Database trait for compiler2 MIR queries.
 #[salsa::db]

@@ -12,14 +12,15 @@ use std::{
 use baml_base::Span;
 use baml_compiler2_hir::loc::DeclRef;
 use baml_compiler2_hir_ty::{
-    extern_loc::{ClassRef, FunctionRef},
+    extern_loc::{ClassRef, EnumRef, FunctionRef},
     layout,
     render::Viewpoint,
 };
 use baml_compiler2_mir::{
-    BasicBlock, BinOp, BlockId, Constant, IndexKind, IntrinsicOp, Local, LogLevel, MirFunctionBody,
-    Operand, OperandKind, Place, RealizedTy, RuntimeTy, Rvalue, StatementKind,
-    SwitchKey as MirSwitchKey, Terminator, TyTemplate, TypeTest, UnaryOp,
+    BasicBlock, BcuLookup, BcuSpan, BinOp, BlockId, Constant, FuncId, IndexKind, InlineScope,
+    InlineScopeId, IntrinsicOp, Local, LogLevel, MirFunctionBody, Operand, OperandKind, Place,
+    RealizedTy, ResolvedFunc, Rvalue, StatementKind, SwitchKey as MirSwitchKey, Terminator,
+    TyTemplate, TypeDefId, TypeTest, UnaryOp,
     memory::{self, CellId},
 };
 use baml_type::DeclName;
@@ -32,6 +33,8 @@ use bex_vm_types::{
         JumpTableData, LineTableEntry, OperandMeta, SwitchKey, SwitchTable,
     },
 };
+
+type DeclRuntimeTy = baml_type::RuntimeTy<DeclName>;
 
 // ============================================================================
 // Switch Strategy Analysis
@@ -136,7 +139,7 @@ fn analyze_switch(arms: &[(SwitchKey, BlockId)]) -> SwitchStrategy {
 /// stack slots and a zero-pull form would orphan it (see `stack_carry`'s
 /// `Terminator::Switch` arm, the sole consumer).
 pub(crate) fn switch_discriminant_pulls(
-    arms: &[(MirSwitchKey<'_>, BlockId)],
+    arms: &[(MirSwitchKey, BlockId)],
     exhaustive: bool,
 ) -> usize {
     // A class arm dispatches through the switch table in every lane (a value
@@ -202,7 +205,9 @@ enum PendingJumpTarget {
 /// MIR to bytecode compiler with stackification.
 struct StackifyCodegen<'db: 'ctx, 'ctx, 'obj, 'w> {
     /// MIR body being compiled.
-    body: &'ctx MirFunctionBody<'ctx>,
+    body: &'ctx MirFunctionBody,
+    /// Flat table of inline call scopes referenced by `BasicBlock::inline`.
+    inline_scopes: &'ctx [InlineScope],
     /// Arity (parameter count) of the function being compiled.
     arity: usize,
     /// Line index for the MIR's source file.
@@ -220,8 +225,8 @@ struct StackifyCodegen<'db: 'ctx, 'ctx, 'obj, 'w> {
     inline_native: Vec<bool>,
     /// The inlined call the instructions being emitted belong to.
     current_inline: Option<u32>,
-    /// The database link names are rendered through at this boundary.
-    db: &'ctx dyn baml_compiler2_mir::Db,
+    /// Symbol lookup over the enclosing `BcuModule` and database.
+    lookup: &'ctx dyn BcuLookup<'db>,
 
     /// The resolution surface every declaration reference goes through; it
     /// outlives the body (`'db: 'ctx`).
@@ -245,7 +250,7 @@ struct StackifyCodegen<'db: 'ctx, 'ctx, 'obj, 'w> {
     string_objects: HashMap<String, usize>,
 
     /// Analysis results (classifications, def-use, etc.).
-    analysis: AnalysisResult<'ctx>,
+    analysis: AnalysisResult,
 
     /// Maps MIR Local -> stack slot index (only for Real locals).
     local_slots: HashMap<Local, usize>,
@@ -301,7 +306,7 @@ struct StackifyCodegen<'db: 'ctx, 'ctx, 'obj, 'w> {
     /// MIR local types, for field-name resolution and instruction
     /// specialization. Kept at the compiler's head: layout facts are read by
     /// declaration, never through an anchored head.
-    local_types: HashMap<Local, RuntimeTy>,
+    local_types: HashMap<Local, DeclRuntimeTy>,
 
     /// Slot index → variable name mapping for debug metadata.
     slot_names: Vec<String>,
@@ -317,7 +322,7 @@ struct StackifyCodegen<'db: 'ctx, 'ctx, 'obj, 'w> {
 
     /// The declared type behind each of this function's captures, indexed
     /// by `Place::Capture` ([`MirFunctionBody::captures`]).
-    capture_types: Vec<Option<RuntimeTy>>,
+    capture_types: Vec<Option<DeclRuntimeTy>>,
 
     /// Set of locals that are captured by child lambdas and need cell wrapping.
     /// Derived from `LocalDecl.is_captured` during `compile()`.
@@ -341,6 +346,32 @@ struct StackifyCodegen<'db: 'ctx, 'ctx, 'obj, 'w> {
 }
 
 impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
+    fn db(&self) -> &'db dyn baml_compiler2_mir::Db {
+        self.lookup.db()
+    }
+
+    fn resolve_class(&self, id: TypeDefId) -> ClassRef<'db> {
+        self.lookup
+            .resolve_class(id)
+            .unwrap_or_else(|| unreachable!("unresolved class TypeDefId({})", id.raw()))
+    }
+
+    fn resolve_enum(&self, id: TypeDefId) -> EnumRef<'db> {
+        self.lookup
+            .resolve_enum(id)
+            .unwrap_or_else(|| unreachable!("unresolved enum TypeDefId({})", id.raw()))
+    }
+
+    fn resolve_function(&self, id: FuncId) -> FunctionRef<'db> {
+        self.lookup
+            .resolve_function_ref(id)
+            .unwrap_or_else(|| unreachable!("unresolved function FuncId({})", id.raw()))
+    }
+
+    fn resolve_span(&self, span: Option<BcuSpan>) -> Option<Span> {
+        span.and_then(|s| self.lookup.resolve_span(s))
+    }
+
     fn display_string_operand(value: &str) -> String {
         format!("{value:?}")
     }
@@ -348,11 +379,12 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     /// Create a new stackification codegen instance.
     #[allow(clippy::needless_pass_by_value)] // ctx is destructured into self fields
     fn new(
-        body: &'ctx MirFunctionBody<'ctx>,
+        body: &'ctx MirFunctionBody,
+        inline_scopes: &'ctx [InlineScope],
         arity: usize,
         line_starts: &'ctx [u32],
         ctx: MirCodegenContext<'db, 'ctx, 'obj, 'w>,
-        analysis: AnalysisResult<'ctx>,
+        analysis: AnalysisResult,
         escape: Option<baml_compiler2_mir::escape::EscapeFacts>,
     ) -> Self {
         // Pre-size the hot output buffers from the MIR's shape. `emit` pushes
@@ -370,9 +402,15 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         let mut bytecode = Bytecode::new();
         bytecode.instructions.reserve(est_instructions);
         bytecode.meta.reserve(est_instructions);
+        let capture_types = body
+            .captures
+            .iter()
+            .map(|ty| ty.as_ref().map(|t| ctx.lookup.resolve_runtime_ty(t)))
+            .collect();
 
         Self {
             body,
+            inline_scopes,
             arity,
             line_starts,
             own_file: None,
@@ -380,7 +418,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             block_inline: Vec::new(),
             inline_native: Vec::new(),
             current_inline: None,
-            db: ctx.db,
+            lookup: ctx.lookup,
             refs: ctx.refs,
             class_fields: ctx.class_fields,
             objects: ctx.objects,
@@ -407,7 +445,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             slot_names: Vec::new(),
             lambda_object_indices: ctx.lambda_object_indices.to_vec(),
             lambda_names: ctx.lambda_names.to_vec(),
-            capture_types: body.captures.clone(),
+            capture_types,
             captured_locals: HashSet::new(),
             spawn_captured_locals: HashSet::new(),
             spawn_captured_captures: ctx.spawn_capture_indices.clone(),
@@ -462,42 +500,54 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     /// A MIR template rendered canonically: what operand metadata prints.
     /// Display only — nothing resolves a declaration from it.
     fn spelled_template(&self, template: &TyTemplate) -> String {
-        let viewpoint = Viewpoint::canonical(self.db);
+        let viewpoint = Viewpoint::canonical(self.db());
         template
-            .map_heads(&mut |decl: &DeclName| viewpoint.wire_head(decl))
+            .map_heads(&mut |id: &TypeDefId| {
+                let decl = self
+                    .lookup
+                    .resolve_type_def(*id)
+                    .unwrap_or_else(|| unreachable!("unresolved TypeDefId({})", id.raw()));
+                viewpoint.wire_head(&decl)
+            })
             .to_string()
     }
 
     /// A declaration's canonical display name: what operand metadata prints
     /// for a class or enum head.
     fn spelled_head(&self, head: &DeclName) -> String {
-        Viewpoint::canonical(self.db)
+        Viewpoint::canonical(self.db())
             .wire_head(head)
             .display_name()
             .to_string()
     }
 
     /// A MIR switch key as this lane's bytecode states it.
-    fn resolve_switch_key(&mut self, key: MirSwitchKey<'ctx>) -> SwitchKey {
+    fn resolve_switch_key(&mut self, key: MirSwitchKey) -> SwitchKey {
         match key {
             MirSwitchKey::Int(value) => SwitchKey::Kind(value),
-            MirSwitchKey::Class(class) => self.refs.switch_key(class),
+            MirSwitchKey::Class(class) => {
+                let class = self.resolve_class(class);
+                self.refs.switch_key(class)
+            }
         }
     }
 
     /// A class's field layout from the read-only snapshot, by declaration.
-    fn class_fields_for<'s, 'a>(&'s self, class: ClassRef<'a>) -> Option<&'s [(String, RuntimeTy)]>
+    fn class_fields_for<'s, 'a>(
+        &'s self,
+        class: ClassRef<'a>,
+    ) -> Option<&'s [(String, DeclRuntimeTy)]>
     where
         'db: 'a,
         'a: 's,
     {
         // The snapshot outlives the body; read it at the body's lifetime.
-        let fields: &'s HashMap<ClassRef<'a>, Vec<(String, RuntimeTy)>> = self.class_fields;
+        let fields: &'s HashMap<ClassRef<'a>, Vec<(String, DeclRuntimeTy)>> = self.class_fields;
         fields.get(&class).map(Vec::as_slice)
     }
 
     /// Resolve the type of a MIR Place by walking from the root local through projections.
-    fn resolve_place_type(&self, place: &Place) -> Option<RuntimeTy> {
+    fn resolve_place_type(&self, place: &Place) -> Option<DeclRuntimeTy> {
         match place {
             // A captured local's declared type is its value's type, so a bare
             // `Local` reports the value type while naming a pointer; nothing
@@ -506,12 +556,12 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             Place::Capture(idx) | Place::Deref(CellId::Capture(idx)) => self
                 .capture_types
                 .get(*idx)
-                .map(|ty| ty.clone().unwrap_or(RuntimeTy::Unknown)),
+                .map(|ty| ty.clone().unwrap_or(DeclRuntimeTy::Unknown)),
             Place::Deref(CellId::Local(local)) => self.local_types.get(local).cloned(),
             Place::Field { base, field } => {
                 let base_ty = self.resolve_place_type(base)?;
                 match &base_ty {
-                    RuntimeTy::Class(tn, _) => self
+                    DeclRuntimeTy::Class(tn, _) => self
                         .class_fields_for(self.refs.class_ref(tn)?)?
                         .get(*field)
                         .map(|(_, field_type)| field_type.clone()),
@@ -529,8 +579,8 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             Place::Index { base, .. } => {
                 let base_ty = self.resolve_place_type(base)?;
                 match base_ty {
-                    RuntimeTy::List(inner) => Some(*inner),
-                    RuntimeTy::Map { value, .. } => Some(*value),
+                    DeclRuntimeTy::List(inner) => Some(*inner),
+                    DeclRuntimeTy::Map { value, .. } => Some(*value),
                     _ => None,
                 }
             }
@@ -539,7 +589,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
     fn constant_index(&self, index: Local) -> Option<i64> {
         let index = self.analysis.resolve_copy_source(index);
-        if let Some(RuntimeTy::Literal(baml_type::Literal::Int(value), _)) =
+        if let Some(DeclRuntimeTy::Literal(baml_type::Literal::Int(value), _)) =
             self.local_types.get(&index)
         {
             return Some(*value);
@@ -594,7 +644,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
     fn operand_reads_spawn_captured_local(
         &self,
-        operand: &Operand<'ctx>,
+        operand: &Operand,
         seen: &mut HashSet<Local>,
     ) -> bool {
         match operand {
@@ -607,7 +657,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
     fn rvalue_reads_spawn_captured_local(
         &self,
-        rvalue: &Rvalue<'ctx>,
+        rvalue: &Rvalue,
         seen: &mut HashSet<Local>,
     ) -> bool {
         match rvalue {
@@ -667,11 +717,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         }
     }
 
-    fn binary_operands_can_use_specialized_op(
-        &self,
-        left: &Operand<'ctx>,
-        right: &Operand<'ctx>,
-    ) -> bool {
+    fn binary_operands_can_use_specialized_op(&self, left: &Operand, right: &Operand) -> bool {
         let mut seen = HashSet::new();
         !self.operand_reads_spawn_captured_local(left, &mut seen)
             && !self.operand_reads_spawn_captured_local(right, &mut seen)
@@ -688,8 +734,8 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         &self,
         op: BinOp,
         kind: OperandKind,
-        left: &Operand<'ctx>,
-        right: &Operand<'ctx>,
+        left: &Operand,
+        right: &Operand,
     ) -> Instruction {
         if !self.binary_operands_can_use_specialized_op(left, right) {
             return Self::binop_instruction(op);
@@ -734,10 +780,11 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
     fn span_for_statement_ref(&self, block: BlockId, statement_ref: StatementRef) -> Option<Span> {
         let block = self.body.block(block);
-        match statement_ref {
+        let span = match statement_ref {
             StatementRef::Statement(index) => block.statements.get(index).and_then(|s| s.span),
             StatementRef::Terminator => block.terminator_span,
-        }
+        };
+        self.resolve_span(span)
     }
 
     fn def_span_for_local(&self, local: Local) -> Option<Span> {
@@ -798,7 +845,8 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
         // Build local type map for field name resolution (debug info).
         for (i, local_decl) in mir.locals.iter().enumerate() {
-            self.local_types.insert(Local(i), local_decl.ty.clone());
+            self.local_types
+                .insert(Local(i), self.lookup.resolve_runtime_ty(&local_decl.ty));
         }
 
         // Build slot name mapping for debug metadata.
@@ -906,7 +954,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         self.build_exception_table(mir);
         self.build_shield_table(mir);
 
-        let debug_locals = Self::build_debug_locals(mir, &self.local_slots);
+        let debug_locals = self.build_debug_locals(mir, &self.local_slots);
 
         // 5. Build the Function
         // `span` is set by `compile_mir_function` from the MIR function span.
@@ -946,7 +994,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     /// Allocate stack slots only for Real locals.
     ///
     /// Virtual locals don't get slots - they're inlined at use sites.
-    fn allocate_real_locals(&mut self, mir: &MirFunctionBody<'ctx>) {
+    fn allocate_real_locals(&mut self, mir: &MirFunctionBody) {
         self.local_slots.clear();
         self.real_local_count = 0;
         let arity = self.arity;
@@ -1021,72 +1069,69 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
     /// Number the inlined calls `mir`'s blocks belong to and describe each as
     /// the frame a stack trace shows for it (`Bytecode::inline_frames`).
-    fn collect_inline_frames(&mut self, mir: &MirFunctionBody<'ctx>) {
-        let mut indices: HashMap<*const baml_compiler2_mir::InlineScope<'ctx>, u32> =
-            HashMap::new();
+    fn collect_inline_frames(&mut self, mir: &MirFunctionBody) {
+        let mut indices: Vec<Option<u32>> = vec![None; self.inline_scopes.len()];
         self.block_inline = mir
             .blocks
             .iter()
             .map(|block| {
                 block
                     .inline
-                    .as_ref()
-                    .map(|scope| self.inline_frame(scope, &mut indices))
+                    .map(|scope_id| self.inline_frame(scope_id, &mut indices))
             })
             .collect();
     }
 
-    /// The index of `scope`'s frame, describing it and its ancestors first
+    /// The index of `scope_id`'s frame, describing it and its ancestors first
     /// when they are new.
-    fn inline_frame(
-        &mut self,
-        scope: &std::sync::Arc<baml_compiler2_mir::InlineScope<'ctx>>,
-        indices: &mut HashMap<*const baml_compiler2_mir::InlineScope<'ctx>, u32>,
-    ) -> u32 {
-        let key = std::sync::Arc::as_ptr(scope);
-        if let Some(&index) = indices.get(&key) {
+    fn inline_frame(&mut self, scope_id: InlineScopeId, indices: &mut [Option<u32>]) -> u32 {
+        if let Some(index) = indices[scope_id.as_usize()] {
             return index;
         }
+        let scope = &self.inline_scopes[scope_id.as_usize()];
         // The parent first: the call's line is read in the parent's file.
         let parent = scope
             .parent
-            .as_ref()
-            .map(|parent| self.inline_frame(parent, indices));
+            .map(|parent_id| self.inline_frame(parent_id, indices));
+        let parent_native = scope
+            .parent
+            .is_some_and(|parent_id| self.inline_scopes[parent_id.as_usize()].native);
         // A call made by a function written in Rust has no line.
-        let call_line = match (&scope.parent, scope.call_span) {
-            (Some(parent), _) if parent.native => 0,
-            (_, Some(span)) => self.span_to_line(span, true),
-            (_, None) => 0,
+        let call_line = match (parent_native, self.resolve_span(scope.call_span)) {
+            (true, _) => 0,
+            (false, Some(span)) => self.span_to_line(span, true),
+            (false, None) => 0,
         };
-        let Some(file) = scope.callee.file(self.db) else {
+        let Some(file) = self.lookup.inline_callee_file(&scope.callee) else {
             unreachable!("only a function written in a file is inlined")
         };
-        let file_id = file.file_id(self.db);
+        let db = self.db();
+        let file_id = file.file_id(db);
         if self.own_file != Some(file_id) {
             self.inlined_line_starts
                 .entry(file_id)
-                .or_insert_with(|| crate::build_line_starts(file.text(self.db)));
+                .or_insert_with(|| crate::build_line_starts(file.text(db)));
         }
         let index = u32::try_from(self.bytecode.inline_frames.len())
             .unwrap_or_else(|_| unreachable!("a function's inlined calls fit in u32"));
         self.bytecode
             .inline_frames
             .push(bex_vm_types::bytecode::InlineFrame {
-                function: crate::refs::function_identity(self.db, &scope.callee),
-                package: (file.source_root(self.db) != self.refs.root).then(|| {
-                    baml_compiler2_hir_ty::render::Viewpoint::canonical(self.db)
-                        .display_label(file.source_root(self.db))
+                function: crate::refs::function_identity(self.lookup, &scope.callee),
+                package: (file.source_root(db) != self.refs.root).then(|| {
+                    baml_compiler2_hir_ty::render::Viewpoint::canonical(db)
+                        .display_label(file.source_root(db))
                 }),
                 source_file: if scope.native {
                     String::new()
                 } else {
-                    crate::relative_source_path(self.db, file)
+                    crate::relative_source_path(db, file)
                 },
                 call_line,
                 parent,
             });
         self.inline_native.push(scope.native);
-        indices.insert(key, index);
+        indices[scope_id.as_usize()] = Some(index);
         index
     }
 
@@ -1612,14 +1657,14 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
     /// Emit a basic block, recording where its statements and terminator
     /// landed (`Bytecode::block_pcs`).
-    fn emit_block(&mut self, block: &BasicBlock<'ctx>) {
+    fn emit_block(&mut self, block: &BasicBlock) {
         self.current_inline = self.block_inline[block.id.0];
         // Emit all statements. A statement's PC is its last instruction,
         // where its final operation runs: the line bytecode reports for an
         // error it raises. One that emits nothing (a definition inlined at its
         // use) gets its PC where it is inlined (`pull_local`).
         for (index, stmt) in block.statements.iter().enumerate() {
-            self.set_debug_span(stmt.span, true);
+            self.set_debug_span(self.resolve_span(stmt.span), true);
             let start = self.current_pc();
             self.emit_statement(&stmt.kind);
             let end = self.current_pc();
@@ -1631,7 +1676,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
         // Emit terminator
         if let Some(term) = &block.terminator {
-            self.set_debug_span(block.terminator_span, true);
+            self.set_debug_span(self.resolve_span(block.terminator_span), true);
             self.terminator_pc = None;
             self.emit_terminator(block.id, term);
             self.bytecode.block_pcs[block.id.0].terminator = self.terminator_pc.take();
@@ -1639,7 +1684,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     }
 
     /// Emit a statement (with virtual assignment skipping).
-    fn emit_statement(&mut self, kind: &StatementKind<'ctx>) {
+    fn emit_statement(&mut self, kind: &StatementKind) {
         match kind {
             StatementKind::Assign { destination, value } => {
                 // Check if this is an assignment to a Virtual, PhiLike, or Dead local
@@ -1700,7 +1745,9 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 // the interface, the value, and the receiver in that order.
                 self.emit_operand_pull(receiver);
                 self.emit_operand_pull(value);
-                let iface_template = self.refs.anchor_template(&iface.to_template());
+                let iface_template = self
+                    .refs
+                    .anchor_mir_template(self.lookup, &iface.to_template());
                 let iface_const = self.add_constant(ConstValue::Type(iface_template));
                 let inst = self.emit(Instruction::LoadType(iface_const));
                 self.set_operand(
@@ -1712,8 +1759,12 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             }
             StatementKind::StoreGlobal { global, value } => {
                 self.emit_operand_pull(value);
-                let name = baml_compiler2_mir::global_display_name(self.db, *global);
-                let slot = self.refs.let_global(*global);
+                let global_ref = self
+                    .lookup
+                    .resolve_global(*global)
+                    .unwrap_or_else(|| unreachable!("unresolved GlobalId({})", global.raw()));
+                let name = baml_compiler2_mir::global_display_name(self.db(), global_ref);
+                let slot = self.refs.let_global(global_ref);
                 let inst = self.emit(Instruction::StoreGlobal(slot));
                 self.set_operand(inst, OperandMeta::Global(name));
             }
@@ -1864,7 +1915,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     ///
     /// For Virtual locals, this recursively emits the definition's rvalue inline.
     /// For Real locals, this emits a `LoadVar` instruction.
-    fn emit_operand_pull(&mut self, operand: &Operand<'ctx>) {
+    fn emit_operand_pull(&mut self, operand: &Operand) {
         unwrap_infallible(pull_semantics::walk_operand_pull(self, operand));
     }
 
@@ -1875,13 +1926,19 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         self.set_operand(inst, OperandMeta::Field(display_fields.join(", ")));
     }
 
-    fn emit_init_instance(&mut self, class: ClassRef<'ctx>, ntypeargs: u16, field_count: usize) {
-        let class_name = &baml_compiler2_mir::class_display_name(self.db, class);
+    fn emit_init_instance(&mut self, class_id: TypeDefId, ntypeargs: u16, field_count: usize) {
+        let class = self.resolve_class(class_id);
+        let class_name = &baml_compiler2_mir::class_display_name(self.db(), class);
         let class_obj_idx = self.refs.class(class);
         let fields = (0..field_count).collect::<Vec<_>>();
         let display_fields = fields
             .iter()
-            .map(|field_idx| format!(".{}", self.class_field_name(class, *field_idx)))
+            .map(|field_idx| {
+                let name = self
+                    .lookup_class_field_name(class, *field_idx)
+                    .unwrap_or_else(|| format!("{field_idx}"));
+                format!(".{name}")
+            })
             .collect::<Vec<_>>();
         let plan_idx = self.bytecode.class_init_plans.len();
         self.bytecode.class_init_plans.push(ClassInitPlan {
@@ -1896,7 +1953,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         );
     }
 
-    fn field_copy_operand<'a>(operand: &'a Operand<'_>) -> Option<(&'a Place, usize)> {
+    fn field_copy_operand(operand: &Operand) -> Option<(&Place, usize)> {
         let place = match operand {
             Operand::Copy(place) | Operand::Move(place) => place,
             Operand::Constant(_) => return None,
@@ -1909,9 +1966,9 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
     fn try_emit_class_aggregate_init_instance(
         &mut self,
-        class: ClassRef<'ctx>,
+        class: TypeDefId,
         type_arg_templates: &[TyTemplate],
-        fields: &[Operand<'ctx>],
+        fields: &[Operand],
     ) -> bool {
         if fields.is_empty()
             || fields
@@ -1968,9 +2025,9 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
     fn try_emit_class_aggregate_field_copy_sets(
         &mut self,
-        class: ClassRef<'ctx>,
+        class: TypeDefId,
         type_arg_templates: &[TyTemplate],
-        fields: &[Operand<'ctx>],
+        fields: &[Operand],
     ) -> bool {
         if !fields
             .iter()
@@ -2044,7 +2101,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     /// lowered compound assignments. Keeping the receiver on the stack and
     /// duplicating it avoids that second receiver evaluation without changing
     /// the VM's existing `StoreField` stack contract.
-    fn emit_copy_aware_field_store(&mut self, destination: &Place, value: &Rvalue<'ctx>) -> bool {
+    fn emit_copy_aware_field_store(&mut self, destination: &Place, value: &Rvalue) -> bool {
         let Place::Field { base, field } = destination else {
             return false;
         };
@@ -2076,7 +2133,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     }
 
     /// Emit an rvalue using the pull model.
-    fn emit_rvalue_pull(&mut self, rvalue: &Rvalue<'ctx>) {
+    fn emit_rvalue_pull(&mut self, rvalue: &Rvalue) {
         // MakeClosure is handled specially: capture operands must load the cell
         // pointer itself (LoadVar), not dereference through the cell (LoadDeref).
         // Set the flag so pull_local emits LoadVar for captured locals.
@@ -2125,8 +2182,9 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             frame,
         } = rvalue
         {
+            let func = self.resolve_function(*func);
             // Resolve the method to its GlobalIndex.
-            let global_idx = self.function_global_index(*func, "MakeBoundMethod: global not found");
+            let global_idx = self.function_global_index(func, "MakeBoundMethod: global not found");
             let function = GlobalIndex::from_raw(global_idx);
             let inst = match frame {
                 baml_compiler2_mir::BoundFrame::Receiver => {
@@ -2138,7 +2196,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                     // frame by `LoadType`), then the receiver on top - the
                     // opcode pops in reverse.
                     for template in type_arg_templates {
-                        let anchored = self.refs.anchor_template(template);
+                        let anchored = self.refs.anchor_mir_template(self.lookup, template);
                         let const_idx = self.add_constant(ConstValue::Type(anchored));
                         let inst = self.emit(Instruction::LoadType(const_idx));
                         self.set_operand(inst, OperandMeta::Const(self.spelled_template(template)));
@@ -2153,7 +2211,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             };
             self.set_operand(
                 inst,
-                OperandMeta::Global(baml_compiler2_mir::function_display_name(self.db, *func)),
+                OperandMeta::Global(baml_compiler2_mir::function_display_name(self.db(), func)),
             );
             return;
         }
@@ -2169,12 +2227,14 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             // by `LoadType`), then the method name — the opcode pops in reverse.
             self.emit_operand_pull(receiver);
             for template in type_args {
-                let anchored = self.refs.anchor_template(template);
+                let anchored = self.refs.anchor_mir_template(self.lookup, template);
                 let const_idx = self.add_constant(ConstValue::Type(anchored));
                 let inst = self.emit(Instruction::LoadType(const_idx));
                 self.set_operand(inst, OperandMeta::Const(self.spelled_template(template)));
             }
-            let iface_template = self.refs.anchor_template(&iface.to_template());
+            let iface_template = self
+                .refs
+                .anchor_mir_template(self.lookup, &iface.to_template());
             let iface_const = self.add_constant(ConstValue::Type(iface_template));
             let inst = self.emit(Instruction::LoadType(iface_const));
             self.set_operand(
@@ -2201,14 +2261,16 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             // `LoadType` temp, a scoped `let type T = …` slot included),
             // then the interface type, then the method name — the opcode pops
             // in reverse.
-            let self_template = self.refs.anchor_template(self_ty);
+            let self_template = self.refs.anchor_mir_template(self.lookup, self_ty);
             let self_const = self.add_constant(ConstValue::Type(self_template));
             let inst = self.emit(Instruction::LoadType(self_const));
             self.set_operand(inst, OperandMeta::Const(self.spelled_template(self_ty)));
             for arg in type_args {
                 self.emit_operand_pull(arg);
             }
-            let iface_template = self.refs.anchor_template(&iface.to_template());
+            let iface_template = self
+                .refs
+                .anchor_mir_template(self.lookup, &iface.to_template());
             let iface_const = self.add_constant(ConstValue::Type(iface_template));
             let inst = self.emit(Instruction::LoadType(iface_const));
             self.set_operand(
@@ -2232,7 +2294,9 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             // Stack: receiver, then the interface type (resolved against the frame
             // by `LoadType`) — the opcode pops the interface, then the receiver.
             self.emit_operand_pull(receiver);
-            let iface_template = self.refs.anchor_template(&iface.to_template());
+            let iface_template = self
+                .refs
+                .anchor_mir_template(self.lookup, &iface.to_template());
             let iface_const = self.add_constant(ConstValue::Type(iface_template));
             let inst = self.emit(Instruction::LoadType(iface_const));
             self.set_operand(
@@ -2251,9 +2315,9 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
     /// Whether `func` is `baml.ops.equals_equals`, the `==` driver, whose
     /// direct calls become [`Instruction::CallEquals`].
-    fn is_equals_driver(&self, func: FunctionRef<'ctx>) -> bool {
+    fn is_equals_driver(&self, func: FunctionRef<'db>) -> bool {
         baml_compiler2_hir_ty::callable::lang_function(
-            self.db,
+            self.db(),
             baml_base::LangPackage::Baml,
             &["ops"],
             "equals_equals",
@@ -2267,15 +2331,15 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     /// intrinsic (never a `Call`); callers fall back or panic per their own
     /// law. An interface body
     /// reaching codegen unslotted is a loud panic, never a fallback.
-    fn try_function_global_index(&mut self, func: FunctionRef<'ctx>) -> Option<usize> {
+    fn try_function_global_index(&mut self, func: FunctionRef<'db>) -> Option<usize> {
         let slot = self.refs.function_slot(func).map(GlobalIndex::raw);
         if slot.is_none()
             && let DeclRef::Source(decl) = func
-            && baml_compiler2_mir::function_is_interface_body(self.db, decl)
+            && baml_compiler2_mir::function_is_interface_body(self.db(), decl)
         {
             panic!(
                 "interface body has no Pass-1 slot: {}",
-                baml_compiler2_mir::function_display_name(self.db, func)
+                baml_compiler2_mir::function_display_name(self.db(), func)
             );
         }
         slot
@@ -2283,11 +2347,11 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
     /// [`Self::try_function_global_index`], panicking with `what` when the
     /// callable does not resolve.
-    fn function_global_index(&mut self, func: FunctionRef<'ctx>, what: &str) -> usize {
+    fn function_global_index(&mut self, func: FunctionRef<'db>, what: &str) -> usize {
         self.try_function_global_index(func).unwrap_or_else(|| {
             panic!(
                 "{what}: {}",
-                baml_compiler2_mir::function_display_name(self.db, func)
+                baml_compiler2_mir::function_display_name(self.db(), func)
             )
         })
     }
@@ -2306,17 +2370,17 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     /// exact serial candidate set and bucket layout.
     fn emit_pooled_function_value(
         &mut self,
-        func: FunctionRef<'ctx>,
+        func: FunctionRef<'db>,
         type_args: &[baml_compiler2_mir::RealizedTy],
     ) {
-        let name_str = baml_compiler2_mir::function_display_name(self.db, func);
+        let name_str = baml_compiler2_mir::function_display_name(self.db(), func);
         let global_idx = self.function_global_index(func, "undefined function");
         let gidx = GlobalIndex::from_raw(global_idx);
         // The pooled object carries runtime heads; anchor once and compare in
         // that space so an existing instantiation is actually recognized.
         let anchored_args: Box<[bex_vm_types::RealizedTy]> = type_args
             .iter()
-            .map(|ty| self.refs.anchor_realized(ty))
+            .map(|ty| self.refs.anchor_mir_realized(self.lookup, ty))
             .collect();
         let existing = self
             .objects
@@ -2344,7 +2408,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         self.set_operand(inst, OperandMeta::Const(meta));
     }
 
-    fn emit_constant(&mut self, constant: &Constant<'ctx>) {
+    fn emit_constant(&mut self, constant: &Constant) {
         match constant {
             Constant::Int(v) => {
                 let idx = self.add_constant(ConstValue::Int(*v));
@@ -2399,13 +2463,18 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 // invariant `value_concrete_ty` / `callable_signature` rely
                 // on. Interning keeps `greet === greet` pointer-stable, as a
                 // direct `LoadGlobal` of the function object did before.
-                self.emit_pooled_function_value(*func, &[]);
+                let func = self.resolve_function(*func);
+                self.emit_pooled_function_value(func, &[]);
             }
             Constant::GlobalItem(binding) => {
                 // A global variable: read
                 // the value `$init` stored in its slot, unwrapped.
-                let name_str = baml_compiler2_mir::global_display_name(self.db, *binding);
-                let global_idx = self.refs.let_global(*binding).raw();
+                let global_ref = self
+                    .lookup
+                    .resolve_global(*binding)
+                    .unwrap_or_else(|| unreachable!("unresolved GlobalId({})", binding.raw()));
+                let name_str = baml_compiler2_mir::global_display_name(self.db(), global_ref);
+                let global_idx = self.refs.let_global(global_ref).raw();
                 let inst = self.emit(Instruction::LoadGlobal(GlobalIndex::from_raw(global_idx)));
                 self.set_operand(inst, OperandMeta::Global(name_str));
             }
@@ -2415,21 +2484,23 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             Constant::GenericFunction { func, type_args } => {
                 // `foo<int>` as a value: the same pooled wrapper, carrying its
                 // concrete type arguments so calling it seeds `frame.type_args`.
-                self.emit_pooled_function_value(*func, type_args);
+                let func = self.resolve_function(*func);
+                self.emit_pooled_function_value(func, type_args);
             }
             Constant::EnumVariant { enum_ref, index } => {
-                let enum_name_str = baml_compiler2_mir::enum_display_name(self.db, *enum_ref);
+                let enum_ref = self.resolve_enum(*enum_ref);
+                let enum_name_str = baml_compiler2_mir::enum_display_name(self.db(), enum_ref);
                 // TIR admitted the enum and MIR resolved it to a declaration
                 // (`enum_ref_of`), so the resolver answers with its object: a
                 // local ordinal for this package's own enum, an import
                 // ordinal for a dependency's. A miss is an internal error,
                 // never a `Null` where a variant belongs.
-                let enum_obj_idx = self.refs.enum_(*enum_ref);
+                let enum_obj_idx = self.refs.enum_(enum_ref);
 
                 // The discriminant travels in the instruction; the name is
                 // rendered from the declaration only for operand metadata.
                 let variant = usize::try_from(*index).expect("u32 fits usize");
-                let variant_str = layout::enum_variants(self.db, *enum_ref)
+                let variant_str = layout::enum_variants(self.db(), enum_ref)
                     .get(variant)
                     .map(ToString::to_string)
                     .unwrap_or_else(|| {
@@ -2515,7 +2586,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         // arg-discriminating check a coarse type tag cannot express (`int[]` ≠
         // `string[]`, `map<string,int>` ≠ `map<string,string>`, a realized `T[]`).
         let emit_structural = |this: &mut Self, template: &TyTemplate| {
-            let anchored = this.refs.anchor_template(template);
+            let anchored = this.refs.anchor_mir_template(this.lookup, template);
             let c = this.add_constant(ConstValue::Type(anchored));
             let inst = this.emit(Instruction::IsType(c));
             this.set_operand(inst, OperandMeta::Const(this.spelled_template(template)));
@@ -2632,12 +2703,18 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 } else if let Some(tag) = realized_type_tag(realized) {
                     let c = self.add_constant(ConstValue::Int(tag));
                     let inst = self.emit(Instruction::IsType(c));
-                    let viewpoint = Viewpoint::canonical(self.db);
+                    let viewpoint = Viewpoint::canonical(self.db());
                     self.set_operand(
                         inst,
                         OperandMeta::Const(
                             realized
-                                .map_heads(&mut |decl: &DeclName| viewpoint.wire_head(decl))
+                                .map_heads(&mut |id: &TypeDefId| {
+                                    let decl =
+                                        self.lookup.resolve_type_def(*id).unwrap_or_else(|| {
+                                            unreachable!("unresolved TypeDefId({})", id.raw())
+                                        });
+                                    viewpoint.wire_head(&decl)
+                                })
                                 .to_string(),
                         ),
                     );
@@ -2652,7 +2729,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     // Terminator Emission
     // ========================================================================
 
-    fn emit_narrow_bind(&mut self, test: &TypeTest<'ctx>, destination: Local) {
+    fn emit_narrow_bind(&mut self, test: &TypeTest, destination: Local) {
         unwrap_infallible(PullSink::is_type(self, test));
         let last = self
             .bytecode
@@ -2669,7 +2746,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     }
 
     /// Emit a terminator.
-    fn emit_terminator(&mut self, block: baml_compiler2_mir::BlockId, term: &Terminator<'ctx>) {
+    fn emit_terminator(&mut self, block: baml_compiler2_mir::BlockId, term: &Terminator) {
         match term {
             Terminator::Goto { target } => {
                 // Skip jump if target is the next block (fall-through)
@@ -2770,10 +2847,18 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 let ntypeargs = u16::try_from(*ntypeargs)
                     .unwrap_or_else(|_| unreachable!("a call's type-argument count fits in u16"));
                 let call_span = self.current_debug_span;
-                if let Operand::Constant(Constant::GlobalInitializer(binding)) = callee {
+                if let Operand::Constant(Constant::GlobalInitializer(init_id)) = callee {
                     // `$init` calling a global's initializer: a direct call
                     // of the slot the tail placed it at.
-                    let Some(&slot) = self.refs.initializers.get(binding) else {
+                    let Some(ResolvedFunc::GlobalInit(DeclRef::Source(binding))) =
+                        self.lookup.resolve_func(*init_id)
+                    else {
+                        unreachable!(
+                            "GlobalInitializer FuncId({}) did not resolve to a local global",
+                            init_id.raw()
+                        );
+                    };
+                    let Some(&slot) = self.refs.initializers.get(&binding) else {
                         unreachable!("an initializer `$init` calls was not placed")
                     };
                     let inst = self.emit(Instruction::Call {
@@ -2782,8 +2867,8 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                     });
                     self.terminator_pc = Some(inst);
                     let global = baml_compiler2_mir::definition_display_name(
-                        self.db,
-                        baml_compiler2_hir::contributions::Definition::Let(*binding),
+                        self.db(),
+                        baml_compiler2_hir::contributions::Definition::Let(binding),
                     );
                     self.set_operand(
                         inst,
@@ -2794,14 +2879,16 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                     return;
                 }
                 let callee_item = match callee {
-                    Operand::Constant(Constant::Function(func)) => Some(*func),
+                    Operand::Constant(Constant::Function(func)) => {
+                        Some(self.resolve_function(*func))
+                    }
                     _ => None,
                 };
                 let global_callee = callee_item
                     .and_then(|func| self.try_function_global_index(func))
                     .map(GlobalIndex::from_raw);
 
-                if is_io_call(self.db, term) {
+                if is_io_call(self.lookup, term) {
                     let (Some(func), Some(global_callee)) = (callee_item, global_callee) else {
                         panic!("an I/O function called directly has a global: {callee:?}")
                     };
@@ -2811,7 +2898,8 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                     self.set_operand(
                         inst,
                         OperandMeta::Callable(baml_compiler2_mir::function_display_name(
-                            self.db, func,
+                            self.db(),
+                            func,
                         )),
                     );
                     self.emit_store_place(destination);
@@ -2827,7 +2915,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
                     let hooked = callee_item.is_some_and(|function| match function {
                         baml_compiler2_hir::loc::DeclRef::Source(function) => {
-                            baml_compiler2_hir::item_data::function_trace_hook(self.db, function)
+                            baml_compiler2_hir::item_data::function_trace_hook(self.db(), function)
                                 .is_some()
                         }
                         baml_compiler2_hir::loc::DeclRef::External(_) => false,
@@ -2872,7 +2960,8 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                         self.set_operand(
                             inst,
                             OperandMeta::Callable(baml_compiler2_mir::function_display_name(
-                                self.db, func,
+                                self.db(),
+                                func,
                             )),
                         );
                     }
@@ -2947,11 +3036,13 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 // `Iterator<Item = T>`, which otherwise rebuilds from the
                 // frame's type arguments on every call.
                 let dispatch_iface = TyTemplate::interface(
-                    iface.name.clone(),
+                    iface.name,
                     iface.generics.clone(),
                     Box::default(),
                 );
-                let iface_template = self.refs.anchor_template(&dispatch_iface);
+                let iface_template = self
+                    .refs
+                    .anchor_mir_template(self.lookup, &dispatch_iface);
                 let iface_const = self.add_constant(ConstValue::Type(iface_template));
                 let inst = self.emit(Instruction::LoadType(iface_const));
                 self.set_operand(
@@ -3163,7 +3254,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     /// `BasicBlock::handling` gives one `HandlerContextEntry` per block the
     /// same way, for the BEP-042 cause chain: a throw there is "during
     /// handling of" the error whose context lives in that handler's landing.
-    fn build_exception_table(&mut self, mir: &MirFunctionBody<'ctx>) {
+    fn build_exception_table(&mut self, mir: &MirFunctionBody) {
         use bex_vm_types::bytecode::{ExceptionTableEntry, HandlerContextEntry};
 
         // (start, end, handler) per emitted, non-empty block.
@@ -3224,7 +3315,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     /// Build the bytecode's shield table from the blocks stamped `shielded`
     /// (the bodies of `defer`s): one exact PC range per emitted block,
     /// coalesced where the layout put them back-to-back, sorted by start.
-    fn build_shield_table(&mut self, mir: &MirFunctionBody<'ctx>) {
+    fn build_shield_table(&mut self, mir: &MirFunctionBody) {
         use bex_vm_types::bytecode::ShieldRange;
 
         let mut ranges: Vec<(usize, usize)> = mir
@@ -3251,11 +3342,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
     /// Where the VM lands for `handler`: its PC and the slots of its error
     /// and context locals (landing locals are always `Real`).
-    fn landing_slots(
-        &self,
-        mir: &MirFunctionBody<'ctx>,
-        handler: BlockId,
-    ) -> (usize, usize, usize) {
+    fn landing_slots(&self, mir: &MirFunctionBody, handler: BlockId) -> (usize, usize, usize) {
         let landing = mir
             .block(handler)
             .landing
@@ -3291,7 +3378,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     /// if all previous comparisons failed, the discriminant must match.
     fn emit_switch_if_else(
         &mut self,
-        discriminant: &Operand<'ctx>,
+        discriminant: &Operand,
         arms: &[(i64, BlockId)],
         otherwise: BlockId,
         exhaustive: bool,
@@ -3336,7 +3423,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     /// Creates a jump table for dense integer ranges.
     fn emit_switch_jump_table(
         &mut self,
-        discriminant: &Operand<'ctx>,
+        discriminant: &Operand,
         arms: &[(i64, BlockId)],
         otherwise: BlockId,
         min: i64,
@@ -3391,7 +3478,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     #[allow(clippy::cast_possible_wrap)]
     fn emit_switch_table(
         &mut self,
-        discriminant: &Operand<'ctx>,
+        discriminant: &Operand,
         arms: &[(SwitchKey, BlockId)],
         otherwise: BlockId,
         name_map: &std::collections::HashMap<SwitchKey, &str>,
@@ -3510,7 +3597,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     ///
     /// Returns a flat `Vec<String>` mapping slot indices to variable names.
     fn build_local_names(
-        mir: &MirFunctionBody<'ctx>,
+        mir: &MirFunctionBody,
         local_slots: &HashMap<Local, usize>,
     ) -> Vec<String> {
         let max_slot = local_slots.values().max().copied().unwrap_or(0);
@@ -3531,7 +3618,8 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
 
     /// Build lexical-scope metadata for user-visible locals.
     fn build_debug_locals(
-        mir: &MirFunctionBody<'ctx>,
+        &self,
+        mir: &MirFunctionBody,
         local_slots: &HashMap<Local, usize>,
     ) -> Vec<DebugLocalScope> {
         let mut locals = Vec::new();
@@ -3541,7 +3629,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
             let Some(name) = decl.name.as_ref() else {
                 continue;
             };
-            let Some(scope_span) = decl.scope_span else {
+            let Some(scope_span) = self.resolve_span(decl.scope_span) else {
                 continue;
             };
             if name.as_str() == "_" {
@@ -3598,15 +3686,15 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     }
 }
 
-impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
+impl<'db: 'ctx, 'ctx> PullSink for StackifyCodegen<'db, 'ctx, '_, '_> {
     type Error = Infallible;
 
-    fn pull_constant(&mut self, constant: &Constant<'ctx>) -> Result<(), Self::Error> {
+    fn pull_constant(&mut self, constant: &Constant) -> Result<(), Self::Error> {
         self.emit_constant(constant);
         Ok(())
     }
 
-    fn pull_local(&mut self, local: Local) -> Result<LocalPullAction<'ctx>, Self::Error> {
+    fn pull_local(&mut self, local: Local) -> Result<LocalPullAction, Self::Error> {
         let classification = self.analysis.classifications[&local];
 
         let action = match classification {
@@ -3745,8 +3833,8 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
         &mut self,
         op: BinOp,
         kind: OperandKind,
-        left: &Operand<'ctx>,
-        right: &Operand<'ctx>,
+        left: &Operand,
+        right: &Operand,
     ) -> Result<(), Self::Error> {
         let instruction = self.binary_instruction(op, kind, left, right);
         self.emit(instruction);
@@ -3815,7 +3903,7 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
         let inst = self.emit(Instruction::LoadConst(idx));
         self.set_operand(inst, OperandMeta::Const(display));
         let deep_copy = baml_compiler2_hir_ty::callable::lang_function(
-            self.db,
+            self.db(),
             baml_base::LangPackage::Baml,
             &[],
             "deep_copy",
@@ -3831,7 +3919,8 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
         self.set_operand(
             inst,
             OperandMeta::Callable(baml_compiler2_mir::function_display_name(
-                self.db, deep_copy,
+                self.db(),
+                deep_copy,
             )),
         );
         Ok(())
@@ -3853,7 +3942,7 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
 
     fn alloc_class_instance(
         &mut self,
-        class: ClassRef<'ctx>,
+        class: TypeDefId,
         ntypeargs: u16,
     ) -> Result<(), Self::Error> {
         self.alloc_instance_of(class, ntypeargs);
@@ -3862,7 +3951,7 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
 
     fn init_class_instance(
         &mut self,
-        class: ClassRef<'ctx>,
+        class: TypeDefId,
         ntypeargs: u16,
         field_count: usize,
     ) -> Result<(), Self::Error> {
@@ -3897,7 +3986,7 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
         Ok(())
     }
 
-    fn is_type(&mut self, test: &TypeTest<'ctx>) -> Result<(), Self::Error> {
+    fn is_type(&mut self, test: &TypeTest) -> Result<(), Self::Error> {
         match test {
             // ── Class check ──────────────────────────────────────────────────
             // Every class (monomorphic `Foo`, concrete `Foo<int>`, or generic
@@ -3905,8 +3994,9 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
             // Non-empty args → `ClassWithTypeArgs` so the VM compares each arg
             // invariantly; empty args → class-pointer identity.
             TypeTest::Class { class, args } => {
-                let class_name = self.spelled_head(&layout::class_head(self.db, *class));
-                let class_obj = self.refs.class(*class);
+                let class = self.resolve_class(*class);
+                let class_name = self.spelled_head(&layout::class_head(self.db(), class));
+                let class_obj = self.refs.class(class);
                 if args.is_empty() {
                     let c = self.add_constant(ConstValue::Object(class_obj));
                     let inst = self.emit(Instruction::IsType(c));
@@ -3914,7 +4004,7 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
                 } else {
                     let type_args_templates = args
                         .iter()
-                        .map(|template| self.refs.anchor_template(template))
+                        .map(|template| self.refs.anchor_mir_template(self.lookup, template))
                         .collect();
                     let c = self.add_constant(ConstValue::ClassWithTypeArgs {
                         class_obj,
@@ -3928,8 +4018,9 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
             // so it discriminates `Color` from `Status` — the shared `ENUM`
             // type tag cannot.
             TypeTest::Enum(enum_ref) => {
-                let enum_name = self.spelled_head(&layout::enum_head(self.db, *enum_ref));
-                let enum_obj = self.refs.enum_(*enum_ref);
+                let enum_ref = self.resolve_enum(*enum_ref);
+                let enum_name = self.spelled_head(&layout::enum_head(self.db(), enum_ref));
+                let enum_obj = self.refs.enum_(enum_ref);
                 let c = self.add_constant(ConstValue::Object(enum_obj));
                 let inst = self.emit(Instruction::IsType(c));
                 self.set_operand(inst, OperandMeta::Const(enum_name));
@@ -3959,7 +4050,7 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
     }
 
     fn load_type(&mut self, template: &TyTemplate) -> Result<(), Self::Error> {
-        let anchored = self.refs.anchor_template(template);
+        let anchored = self.refs.anchor_mir_template(self.lookup, template);
         let const_idx = self.add_constant(ConstValue::Type(anchored));
         let inst = self.emit(Instruction::LoadType(const_idx));
         self.set_operand(inst, OperandMeta::Const(self.spelled_template(template)));
@@ -4003,12 +4094,9 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
         Ok(())
     }
 
-    fn make_generic_function(
-        &mut self,
-        func: FunctionRef<'ctx>,
-        ntypeargs: usize,
-    ) -> Result<(), Self::Error> {
-        let func_name = baml_compiler2_mir::function_display_name(self.db, func);
+    fn make_generic_function(&mut self, func: FuncId, ntypeargs: usize) -> Result<(), Self::Error> {
+        let func = self.resolve_function(func);
+        let func_name = baml_compiler2_mir::function_display_name(self.db(), func);
         let global_idx = self.function_global_index(func, "MakeGenericFunction: global not found");
         let ntypeargs = u16::try_from(ntypeargs).expect("ntypeargs fits u16");
         let inst = self.emit(Instruction::MakeGenericFunction {
@@ -4048,7 +4136,7 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
 
     fn resolve_field_name(&self, base: &Place, field_idx: usize) -> String {
         let class = match self.resolve_place_type(base) {
-            Some(RuntimeTy::Class(tn, _)) => self.refs.class_ref(&tn),
+            Some(DeclRuntimeTy::Class(tn, _)) => self.refs.class_ref(&tn),
             _ => None,
         };
         class
@@ -4056,7 +4144,8 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
             .unwrap_or_else(|| format!("{field_idx}"))
     }
 
-    fn class_field_name(&self, class: ClassRef<'ctx>, field_idx: usize) -> String {
+    fn class_field_name(&self, class: TypeDefId, field_idx: usize) -> String {
+        let class = self.resolve_class(class);
         self.lookup_class_field_name(class, field_idx)
             .unwrap_or_else(|| format!("{field_idx}"))
     }
@@ -4065,8 +4154,9 @@ impl<'db: 'ctx, 'ctx> PullSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
 impl<'db: 'ctx, 'ctx> StackifyCodegen<'db, 'ctx, '_, '_> {
     /// `AllocInstance` for `class`: the `PullSink::alloc_class_instance`
     /// implementation above and the field-copy-set route share it.
-    fn alloc_instance_of(&mut self, class: ClassRef<'ctx>, ntypeargs: u16) {
-        let class_name = &baml_compiler2_mir::class_display_name(self.db, class);
+    fn alloc_instance_of(&mut self, class: TypeDefId, ntypeargs: u16) {
+        let class = self.resolve_class(class);
+        let class_name = &baml_compiler2_mir::class_display_name(self.db(), class);
         let class_obj_idx = self.refs.class(class);
         let inst = self.emit(Instruction::AllocInstance {
             class_obj: class_obj_idx,
@@ -4076,7 +4166,7 @@ impl<'db: 'ctx, 'ctx> StackifyCodegen<'db, 'ctx, '_, '_> {
     }
 }
 
-impl<'db: 'ctx, 'ctx> StackEffectSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '_> {
+impl<'db: 'ctx, 'ctx> StackEffectSink for StackifyCodegen<'db, 'ctx, '_, '_> {
     fn store_field_value(
         &mut self,
         field: usize,
@@ -4112,17 +4202,20 @@ impl<'db: 'ctx, 'ctx> StackEffectSink<'ctx> for StackifyCodegen<'db, 'ctx, '_, '
     }
 }
 
-fn tuple_slot_type(base: &RuntimeTy, index: Option<i64>) -> Option<RuntimeTy> {
+fn tuple_slot_type<N: Clone + PartialEq>(
+    base: &baml_type::RuntimeTy<N>,
+    index: Option<i64>,
+) -> Option<baml_type::RuntimeTy<N>> {
     match base {
-        RuntimeTy::Tuple(elements) => match index {
+        baml_type::RuntimeTy::Tuple(elements) => match index {
             Some(index) => elements.get(usize::try_from(index).ok()?).cloned(),
             None => {
                 let (first, rest) = elements.split_first()?;
                 rest.iter().all(|e| e == first).then(|| first.clone())
             }
         },
-        RuntimeTy::Union(members) => {
-            let mut slots: Vec<RuntimeTy> = Vec::new();
+        baml_type::RuntimeTy::Union(members) => {
+            let mut slots: Vec<baml_type::RuntimeTy<N>> = Vec::new();
             for member in members {
                 let slot = tuple_slot_type(member, index)?;
                 if !slots.contains(&slot) {
@@ -4132,7 +4225,7 @@ fn tuple_slot_type(base: &RuntimeTy, index: Option<i64>) -> Option<RuntimeTy> {
             match slots.len() {
                 0 => None,
                 1 => slots.pop(),
-                _ => Some(RuntimeTy::Union(slots.into())),
+                _ => Some(baml_type::RuntimeTy::Union(slots.into())),
             }
         }
         _ => None,
@@ -4186,7 +4279,7 @@ fn realized_type_tag(ty: &RealizedTy) -> Option<i64> {
 /// arguments). The engine runs the
 /// operation and the frame resumes after it. A call with a checked layout goes
 /// through `Call`, which lays its slots over the callee's.
-fn is_io_call<'db>(db: &'db dyn baml_compiler2_mir::Db, term: &Terminator<'db>) -> bool {
+fn is_io_call<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), term: &Terminator) -> bool {
     matches!(
         term,
         Terminator::Call {
@@ -4194,7 +4287,9 @@ fn is_io_call<'db>(db: &'db dyn baml_compiler2_mir::Db, term: &Terminator<'db>) 
             callee: Operand::Constant(Constant::Function(func)),
             ntypeargs: 0,
             ..
-        } if baml_compiler2_mir::is_io_function(db, *func)
+        } if lookup
+            .resolve_function_ref(*func)
+            .is_some_and(|func_ref| baml_compiler2_mir::is_io_function(lookup.db(), func_ref))
     )
 }
 
@@ -4203,11 +4298,13 @@ fn is_io_call<'db>(db: &'db dyn baml_compiler2_mir::Db, term: &Terminator<'db>) 
 /// This is the main entry point for the optimized MIR-based code generation.
 /// The caller is responsible for filling in `Function::name` after this returns.
 /// If `mir_span` is provided, it is used to set `Function::span`.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn compile_mir_function<'db: 'mir, 'mir>(
     body: &'mir MirFunctionBody,
+    inline_scopes: &'mir [InlineScope],
     arity: usize,
     identity: bex_vm_types::types::FunctionIdentity,
-    mir_span: Option<baml_base::Span>,
+    mir_span: Option<BcuSpan>,
     line_starts: &'mir [u32],
     ctx: MirCodegenContext<'db, 'mir, '_, '_>,
     opt: crate::analysis::OptLevel,
@@ -4217,13 +4314,22 @@ pub(crate) fn compile_mir_function<'db: 'mir, 'mir>(
     #[cfg(debug_assertions)]
     crate::verifier::verify_mir_emit_invariants(body, arity, &analysis);
 
+    let resolved_span = mir_span.and_then(|s| ctx.lookup.resolve_span(s));
     // Compile with stackification
     let escape = (opt != crate::analysis::OptLevel::Zero)
-        .then(|| baml_compiler2_mir::escape::analyze(ctx.db, ctx.refs.root, body, arity, opt));
-    let mut codegen = StackifyCodegen::new(body, arity, line_starts, ctx, analysis, escape);
-    codegen.own_file = mir_span.map(|span| span.file_id);
+        .then(|| baml_compiler2_mir::escape::analyze(ctx.lookup, body, arity, opt));
+    let mut codegen = StackifyCodegen::new(
+        body,
+        inline_scopes,
+        arity,
+        line_starts,
+        ctx,
+        analysis,
+        escape,
+    );
+    codegen.own_file = resolved_span.map(|span| span.file_id);
     let mut f = codegen.compile(identity);
-    if let Some(span) = mir_span {
+    if let Some(span) = resolved_span {
         f.span = span;
     }
     f
@@ -4294,15 +4400,21 @@ mod tests {
         let line_starts = [0];
 
         let db = crate::tests::TestDb::default();
+        let module = baml_compiler2_mir::lower_package(&db, db.workspace(), OptLevel::One)
+            .as_ref()
+            .expect("empty package lowers");
+        let resolver =
+            baml_compiler2_mir::BcuResolver::new(&db, db.workspace(), module).expect("resolver");
         let mut refs = crate::refs::PackageRefs::new(&db, db.workspace(), crate::refs::Own::Tail);
         let function = compile_mir_function(
             &body,
+            &[],
             1,
             bex_vm_types::types::FunctionIdentity::Init,
             None,
             &line_starts,
             MirCodegenContext {
-                db: &db,
+                lookup: &resolver,
                 refs: &mut refs,
                 class_fields: &class_fields,
                 objects: &mut objects,
@@ -4336,7 +4448,7 @@ mod tests {
     #[test]
     fn switch_discriminant_pull_counts_per_strategy() {
         use super::{MirSwitchKey, switch_discriminant_pulls};
-        let arms = |values: &[i64]| -> Vec<(MirSwitchKey<'static>, BlockId)> {
+        let arms = |values: &[i64]| -> Vec<(MirSwitchKey, BlockId)> {
             values
                 .iter()
                 .map(|&v| (MirSwitchKey::Int(v), BlockId(0)))

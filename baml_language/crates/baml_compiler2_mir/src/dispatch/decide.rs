@@ -7,8 +7,8 @@ use baml_compiler2_hir_ty::extern_loc::FunctionRef;
 use baml_type::{DeclName, ParamTy, Ty};
 
 use crate::{
-    CellId, Constant, Declared, MirFunctionBody, Operand, Place, RuntimeLowering, RuntimeTy,
-    TyTemplate, TyTemplateInterface,
+    BcuLookup, CellId, Constant, DeclRuntimeTy, Declared, MirFunctionBody, Operand, Place,
+    RuntimeLowering, TyTemplate, TyTemplateInterface,
 };
 
 /// What a dispatch becomes. See [`decide`].
@@ -340,31 +340,31 @@ struct Selection<'db> {
 /// `body`, with the receiver's declared type. `None` when no declaration
 /// states the operand's type (a capture), which nothing can judge.
 pub(crate) fn decide_dispatch<'db>(
-    db: &'db dyn crate::Db,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     params: &[ParamTy],
-    body: &MirFunctionBody<'_>,
-    receiver: &Operand<'_>,
+    body: &MirFunctionBody,
+    receiver: &Operand,
     iface: &TyTemplateInterface,
     method: &str,
-) -> Option<(RuntimeTy, Decision<'db>)> {
-    let ty = operand_ty(db, body.declared(), receiver)?;
-    let decision = decide_through(db, params, &Ty::from(ty.clone()), iface, method);
+) -> Option<(DeclRuntimeTy, Decision<'db>)> {
+    let ty = operand_ty(lookup, body.declared(), receiver)?;
+    let decision = decide_through(lookup, params, &Ty::from(ty.clone()), iface, method);
     Some((ty, decision))
 }
 
 /// [`decide`] for a type-keyed reference whose `Self` is `self_ty`.
 pub(crate) fn decide_type_keyed<'db>(
-    db: &'db dyn crate::Db,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     params: &[ParamTy],
     self_ty: &TyTemplate,
     iface: &TyTemplateInterface,
     method: &str,
 ) -> Decision<'db> {
-    match frame_ty(self_ty, params) {
+    match frame_ty(lookup, self_ty, params) {
         // A union for `Self` (a generic callee copied in at `T?`) has no
         // value whose member a test could pick: the run-time lookup on the
         // type decides, as it does for a `Self` nothing here sees.
-        Some(self_ty) => match decide_through(db, params, &self_ty, iface, method) {
+        Some(self_ty) => match decide_through(lookup, params, &self_ty, iface, method) {
             Decision::Split(_) => Decision::Stays,
             decision @ (Decision::Stays | Decision::Direct(_)) => decision,
         },
@@ -373,25 +373,28 @@ pub(crate) fn decide_type_keyed<'db>(
 }
 
 fn decide_through<'db>(
-    db: &'db dyn crate::Db,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     params: &[ParamTy],
     receiver: &Ty<DeclName>,
     iface: &TyTemplateInterface,
     method: &str,
 ) -> Decision<'db> {
+    let Some(iface_tn) = lookup.resolve_type_def(iface.name) else {
+        return Decision::Stays;
+    };
     let Some(iface_args) = iface
         .generics
         .iter()
-        .map(|arg| frame_ty(arg, params))
+        .map(|arg| frame_ty(lookup, arg, params))
         .collect::<Option<Vec<_>>>()
     else {
         return Decision::Stays;
     };
     decide(
-        db,
+        lookup.db(),
         params,
         receiver,
-        &iface.name,
+        &iface_tn,
         &iface_args,
         &Name::new(method),
     )
@@ -400,14 +403,19 @@ fn decide_through<'db>(
 /// `template` as a type in a frame whose slots hold `params`, each slot read
 /// as its type variable. `None` when it reads a slot past them (one a
 /// `let type` binding adds while its block runs).
-fn frame_ty(template: &TyTemplate, params: &[ParamTy]) -> Option<Ty<DeclName>> {
+fn frame_ty<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    template: &TyTemplate,
+    params: &[ParamTy],
+) -> Option<Ty<DeclName>> {
     let mut beyond = false;
     template.for_each_type_arg_ref(&mut |slot| beyond |= slot as usize >= params.len());
     if beyond {
         return None;
     }
-    let slots: Vec<RuntimeTy> = params.iter().cloned().map(RuntimeTy::TypeVar).collect();
-    Some(Ty::from(template.substitute_symbolic(&slots)))
+    let resolved = lookup.resolve_template(template);
+    let slots: Vec<DeclRuntimeTy> = params.iter().cloned().map(DeclRuntimeTy::TypeVar).collect();
+    Some(Ty::from(resolved.substitute_symbolic(&slots)))
 }
 
 /// The declared type of what `operand` reads, when a declaration says: a
@@ -415,33 +423,35 @@ fn frame_ty(template: &TyTemplate, params: &[ParamTy]) -> Option<Ty<DeclName>> {
 /// or map value, a class field declared without the class's type
 /// parameters, or a constant's (a global's is its declared type). `None`
 /// where no declaration says ([`place_ty`]) and for a function constant.
-pub(crate) fn operand_ty(
-    db: &dyn crate::Db,
+pub(crate) fn operand_ty<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     declared: Declared<'_>,
-    operand: &Operand<'_>,
-) -> Option<RuntimeTy> {
+    operand: &Operand,
+) -> Option<DeclRuntimeTy> {
+    let db = lookup.db();
     match operand {
-        Operand::Copy(place) | Operand::Move(place) => place_ty(db, declared, place),
+        Operand::Copy(place) | Operand::Move(place) => place_ty(lookup, declared, place),
         Operand::Constant(constant) => match constant {
-            Constant::Int(_) => Some(RuntimeTy::Int),
-            Constant::Bigint(_) => Some(RuntimeTy::Bigint),
-            Constant::Float(_) => Some(RuntimeTy::Float),
-            Constant::String(_) => Some(RuntimeTy::String),
-            Constant::Bool(_) => Some(RuntimeTy::Bool),
-            Constant::Null => Some(RuntimeTy::Null),
-            Constant::EnumVariant { enum_ref, .. } => Some(RuntimeTy::Enum(
-                baml_compiler2_hir_ty::layout::enum_head(db, *enum_ref),
-            )),
+            Constant::Int(_) => Some(DeclRuntimeTy::Int),
+            Constant::Bigint(_) => Some(DeclRuntimeTy::Bigint),
+            Constant::Float(_) => Some(DeclRuntimeTy::Float),
+            Constant::String(_) => Some(DeclRuntimeTy::String),
+            Constant::Bool(_) => Some(DeclRuntimeTy::Bool),
+            Constant::Null => Some(DeclRuntimeTy::Null),
+            Constant::EnumVariant { enum_ref, .. } => {
+                Some(DeclRuntimeTy::Enum(lookup.resolve_type_def(*enum_ref)?))
+            }
             // A global's value has the type its declaration gives every
             // reader, in its own package's aliases.
-            Constant::GlobalItem(global) => {
+            Constant::GlobalItem(global_id) => {
+                let global = lookup.resolve_global(*global_id)?;
                 let (ty, package) = match global {
                     baml_compiler2_hir::loc::DeclRef::Source(binding) => (
-                        baml_compiler2_hir_ty::globals::global_value_type(db, *binding)?,
+                        baml_compiler2_hir_ty::globals::global_value_type(db, binding)?,
                         binding.file(db).source_root(db),
                     ),
                     baml_compiler2_hir::loc::DeclRef::External(binding) => (
-                        baml_compiler2_hir_ty::extern_loc::extern_let_row(db, *binding)
+                        baml_compiler2_hir_ty::extern_loc::extern_let_row(db, binding)
                             .ty
                             .clone(),
                         binding.head(db).root(),
@@ -464,27 +474,32 @@ pub(crate) fn operand_ty(
 /// (read through a base whose `null` was excluded before it). `None` for a
 /// capture's cell itself, a capture whose type lowering did not know, and
 /// anything reached through either.
-pub(crate) fn place_ty(
-    db: &dyn crate::Db,
+pub(crate) fn place_ty<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     declared: Declared<'_>,
     place: &Place,
-) -> Option<RuntimeTy> {
+) -> Option<DeclRuntimeTy> {
     use baml_compiler2_hir_ty::layout;
+    let db = lookup.db();
     match place {
         Place::Local(local) | Place::Deref(CellId::Local(local)) => {
-            Some(declared.locals[local.0].ty.clone())
+            Some(lookup.resolve_runtime_ty(&declared.locals[local.0].ty))
         }
-        Place::Deref(CellId::Capture(capture)) => declared.captures.get(*capture)?.clone(),
+        Place::Deref(CellId::Capture(capture)) => declared
+            .captures
+            .get(*capture)?
+            .as_ref()
+            .map(|ty| lookup.resolve_runtime_ty(ty)),
         Place::Capture(_) => None,
-        Place::Index { base, .. } => match place_ty(db, declared, base)? {
-            RuntimeTy::List(element) => Some(*element),
-            RuntimeTy::Map { value, .. } => Some(*value),
-            RuntimeTy::Uint8Array => Some(RuntimeTy::Int),
+        Place::Index { base, .. } => match place_ty(lookup, declared, base)? {
+            DeclRuntimeTy::List(element) => Some(*element),
+            DeclRuntimeTy::Map { value, .. } => Some(*value),
+            DeclRuntimeTy::Uint8Array => Some(DeclRuntimeTy::Int),
             _ => None,
         },
-        Place::Field { base, field } => match place_ty(db, declared, base)?.strip_null() {
-            RuntimeTy::Tuple(elements) => elements.get(*field).cloned(),
-            RuntimeTy::Class(head, args) => {
+        Place::Field { base, field } => match place_ty(lookup, declared, base)?.strip_null() {
+            DeclRuntimeTy::Tuple(elements) => elements.get(*field).cloned(),
+            DeclRuntimeTy::Class(head, args) => {
                 let class = layout::class_ref_of(db, &head)?;
                 let (_, declared) = layout::class_fields(db, class).into_iter().nth(*field)?;
                 let generics = layout::class_generic_params(db, class);
@@ -493,7 +508,7 @@ pub(crate) fn place_ty(
                     &|ty| matches!(ty, Ty::TypeVar(param) if generics.contains(param)),
                 );
                 if !through_parameter {
-                    return RuntimeTy::try_from(&declared).ok();
+                    return DeclRuntimeTy::try_from(&declared).ok();
                 }
                 if args.len() != generics.len() {
                     return None;
@@ -502,7 +517,7 @@ pub(crate) fn place_ty(
                     &generics,
                     &args.iter().map(Ty::from).collect::<Vec<_>>(),
                 );
-                RuntimeTy::try_from(&baml_type::unify::substitute_ty(&declared, &bindings)).ok()
+                DeclRuntimeTy::try_from(&baml_type::unify::substitute_ty(&declared, &bindings)).ok()
             }
             _ => None,
         },

@@ -5,7 +5,7 @@
 //! code in its caller's context.
 //!
 //! The copy is taken from the callee's own lowering
-//! ([`crate::lower::lower_function_local`]), never from its inlined form, so
+//! ([`crate::lower_package_local`]), never from its inlined form, so
 //! reading a callee cannot depend on the caller's result however the two
 //! call each other. Calls the copy exposes are inlined in turn from the same
 //! pass, bounded by [`MAX_DEPTH`] and [`MAX_GROWTH`], and never a function
@@ -22,19 +22,27 @@
 //! loop. A stack trace still shows the Rust method's frame, which has no
 //! file and no lines ([`crate::InlineScope::native`]).
 
-use std::sync::Arc;
+use std::borrow::Cow;
 
+use baml_base::SourceRoot;
 use baml_compiler2_hir::{
     item_data::{function_data, function_trace_hook},
     loc::{DeclRef, FunctionLoc},
 };
+use rustc_hash::FxHashMap;
 
 use super::{contract, devirtualize};
 use crate::{
-    BasicBlock, BlockId, CellId, Constant, InlineScope, Local, LocalDecl, MirFunction,
-    MirFunctionBody, MirFunctionId, MirFunctionKind, Operand, OptLevel, Place, RuntimeTy, Rvalue,
-    Statement, StatementKind, Terminator, TyTemplate, TypeTest, memory,
+    BasicBlock, BcuLookup, BcuModule, BcuResolver, BlockId, CellId, Constant, DeclRuntimeTy,
+    InlineCallee, InlineScope, InlineScopeId, Local, LocalDecl, MirFunction, MirFunctionBody,
+    MirFunctionKind, ModuleInterner, Operand, OptLevel, Place, RuntimeTy, Rvalue, Statement,
+    StatementKind, SyntheticKind, Terminator, TyTemplate, TypeTest, memory,
 };
+
+/// Per-package cache of foreign (stdlib) local `BcuModule`s and their
+/// `BcuResolver`s, reused across all functions inlined during one package pass.
+pub(crate) type ForeignResolvers<'db> =
+    FxHashMap<SourceRoot, (&'db BcuModule, BcuResolver<'db, 'db>)>;
 
 /// The largest callee copied into a caller, in statements plus terminators.
 pub(crate) const MAX_CALLEE_SIZE: usize = 24;
@@ -50,11 +58,15 @@ pub(crate) const MAX_GROWTH: usize = 400;
 /// `root` is the declared function all of them belong to. Returns whether
 /// any body changed.
 pub(crate) fn inline_function<'db>(
-    db: &'db dyn crate::Db,
+    interner: &mut ModuleInterner<'db>,
+    local_module: &BcuModule,
+    foreign_resolvers: &mut ForeignResolvers<'db>,
     root: FunctionLoc<'db>,
-    function: &mut MirFunction<'db>,
+    callee: &InlineCallee,
+    function: &mut MirFunction,
     opt: OptLevel,
 ) -> bool {
+    let db = interner.db();
     // A traced function's entry calls its hook and waits on the result as a
     // call, and a pass-through function hands its trace to the call it
     // makes: their calls stay calls.
@@ -66,19 +78,44 @@ pub(crate) fn inline_function<'db>(
         kind,
         lambdas,
         arity,
+        inline_scopes,
         ..
     } = function;
     if let MirFunctionKind::Bytecode(body) = kind {
         // A lambda's frame is its enclosing function's, so every body here
         // spells its frame's slots as `root`'s type parameters.
-        let generics: Vec<RuntimeTy> = crate::dispatch::frame_params(db, Some(root))
+        let generics: Vec<DeclRuntimeTy> = crate::dispatch::frame_params(db, Some(root))
             .into_iter()
-            .map(RuntimeTy::TypeVar)
+            .map(DeclRuntimeTy::TypeVar)
             .collect();
-        changed |= inline_body(db, root, body, *arity, &generics, lambdas, opt);
+        changed |= inline_body(
+            interner,
+            local_module,
+            foreign_resolvers,
+            root,
+            callee,
+            body,
+            inline_scopes,
+            *arity,
+            &generics,
+            lambdas,
+            opt,
+        );
     }
-    for lambda in lambdas {
-        changed |= inline_function(db, root, lambda, opt);
+    for (idx, lambda) in lambdas.iter_mut().enumerate() {
+        let (kind, ordinal) = lambda
+            .synthetic
+            .unwrap_or((SyntheticKind::Lambda, u32::try_from(idx).unwrap_or(0)));
+        let lambda_callee = InlineCallee::synthetic(callee.clone(), kind, ordinal);
+        changed |= inline_function(
+            interner,
+            local_module,
+            foreign_resolvers,
+            root,
+            &lambda_callee,
+            lambda,
+            opt,
+        );
     }
     changed
 }
@@ -87,15 +124,21 @@ pub(crate) fn inline_function<'db>(
 /// `lambdas`. `generics` is the type each slot of the body's frame holds, as
 /// the body's own local types spell it. Copied blocks are appended, so the
 /// scan reaches the calls they contain.
+#[allow(clippy::too_many_arguments)]
 fn inline_body<'db>(
-    db: &'db dyn crate::Db,
+    interner: &mut ModuleInterner<'db>,
+    local_module: &BcuModule,
+    foreign_resolvers: &mut ForeignResolvers<'db>,
     root: FunctionLoc<'db>,
-    body: &mut MirFunctionBody<'db>,
+    current_callee: &InlineCallee,
+    body: &mut MirFunctionBody,
+    inline_scopes: &mut Vec<InlineScope>,
     arity: usize,
-    generics: &[RuntimeTy],
-    lambdas: &[MirFunction<'db>],
+    generics: &[DeclRuntimeTy],
+    lambdas: &[MirFunction],
     opt: OptLevel,
 ) -> bool {
+    let db = interner.db();
     let frame = crate::dispatch::Frame::of(db, Some(root), root.file(db));
     let facts = baml_compiler2_hir_ty::facts::Facts::with_bounds(
         db,
@@ -111,11 +154,15 @@ fn inline_body<'db>(
     loop {
         let before = growth;
         let copied = scan(
-            db,
+            interner,
+            local_module,
+            foreign_resolvers,
             root,
+            current_callee,
             &frame,
             &facts,
             body,
+            inline_scopes,
             arity,
             generics,
             lambdas,
@@ -137,14 +184,18 @@ fn inline_body<'db>(
     reason = "the pass's whole state, threaded through one scan"
 )]
 fn scan<'db>(
-    db: &'db dyn crate::Db,
+    interner: &mut ModuleInterner<'db>,
+    local_module: &BcuModule,
+    foreign_resolvers: &mut ForeignResolvers<'db>,
     root: FunctionLoc<'db>,
+    current_callee: &InlineCallee,
     frame: &crate::dispatch::Frame<'_>,
     facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
-    body: &mut MirFunctionBody<'db>,
+    body: &mut MirFunctionBody,
+    inline_scopes: &mut Vec<InlineScope>,
     arity: usize,
-    generics: &[RuntimeTy],
-    lambdas: &[MirFunction<'db>],
+    generics: &[DeclRuntimeTy],
+    lambdas: &[MirFunction],
     opt: OptLevel,
     growth: &mut usize,
     changed: &mut bool,
@@ -153,22 +204,40 @@ fn scan<'db>(
     let mut index = 0;
     while index < body.blocks.len() {
         let site = BlockId(index);
-        *changed |= read_known_fields(db, facts, body, arity, site, growth);
+        *changed |= read_known_fields(interner, facts, body, arity, site, growth);
         // Copied code dispatches on the types the call site instantiated
         // its callee's type parameters at, which may decide the function;
         // naming it here, not only in the final rewrite, lets this pass
         // inline the direct call.
-        crate::dispatch::resolve_block(db, frame, body, site);
+        crate::dispatch::resolve_block(interner, frame, body, site);
         // An interface call on a receiver of a known class is tried as the
         // direct call of what that class provides, and put back if the
         // callee turns out to keep its call.
-        let dispatched = resolve_dispatch(db, frame, body, arity, site, growth);
-        let inlined = if let Some(callee) =
-            callee_of(db, root, body, arity, site, generics, lambdas, opt)
-            && *growth + callee.cost <= MAX_GROWTH
+        let dispatched = resolve_dispatch(interner, frame, body, arity, site, growth);
+        let inlined = if let Some(callee) = callee_of(
+            interner,
+            local_module,
+            foreign_resolvers,
+            root,
+            current_callee,
+            body,
+            inline_scopes,
+            arity,
+            site,
+            generics,
+            lambdas,
+            opt,
+        ) && *growth + callee.cost <= MAX_GROWTH
             && let Some(binding) = bind_arguments(&callee, &body.blocks[index])
-            && splice(db, facts, body, site, &callee, &binding)
-        {
+            && splice(
+                interner,
+                facts,
+                body,
+                inline_scopes,
+                site,
+                &callee,
+                &binding,
+            ) {
             *growth += callee.cost;
             true
         } else {
@@ -186,14 +255,14 @@ fn scan<'db>(
 /// Replace the interface call ending `site` with a direct call of the
 /// function it reaches, when the receiver's class is known there: the
 /// dispatch decision for that class. Returns the interface call it replaced.
-fn resolve_dispatch<'db>(
-    db: &'db dyn crate::Db,
+fn resolve_dispatch(
+    interner: &mut ModuleInterner<'_>,
     frame: &crate::dispatch::Frame<'_>,
-    body: &mut MirFunctionBody<'db>,
+    body: &mut MirFunctionBody,
     arity: usize,
     site: BlockId,
     growth: &mut usize,
-) -> Option<Terminator<'db>> {
+) -> Option<Terminator> {
     let Some(Terminator::VirtualCall {
         iface,
         method,
@@ -208,9 +277,9 @@ fn resolve_dispatch<'db>(
     let at = (site, body.blocks[site.0].statements.len());
     let receiver = args.get(ntypeargs + self_arg)?;
     let class = devirtualize::class_of(body, arity, at, receiver, growth, MAX_GROWTH)?;
-    let class_ty = devirtualize::class_ty(db, &class);
+    let class_ty = devirtualize::class_ty(&class);
     let crate::dispatch::Decision::Direct(resolved) =
-        crate::dispatch::decide_type_keyed(db, frame.params(), &class_ty, &iface, &method)
+        crate::dispatch::decide_type_keyed(interner, frame.params(), &class_ty, &iface, &method)
     else {
         return None;
     };
@@ -227,17 +296,18 @@ fn resolve_dispatch<'db>(
         unreachable!("finding a receiver's class leaves its call in place")
     };
     let receiver = args[ntypeargs + self_arg].clone();
-    let direct = crate::dispatch::direct_call(db, frame, body, site, &resolved, &call, receiver);
+    let direct =
+        crate::dispatch::direct_call(interner, frame, body, site, &resolved, &call, receiver);
     body.blocks[site.0].terminator.replace(direct)
 }
 
 /// Turn each interface field read in `site` whose receiver's class is known
 /// there into a read of the class field the interface field is linked to.
 /// Returns whether any read was.
-fn read_known_fields<'db>(
-    db: &'db dyn crate::Db,
+fn read_known_fields(
+    interner: &ModuleInterner<'_>,
     facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
-    body: &mut MirFunctionBody<'db>,
+    body: &mut MirFunctionBody,
     arity: usize,
     site: BlockId,
     growth: &mut usize,
@@ -262,15 +332,12 @@ fn read_known_fields<'db>(
                 // A slot read names its base's class, and only a class
                 // without type arguments is spelled without a frame.
                 && class.args.is_empty()
-                && let Some(slot) = devirtualize::field_slot(db, &class, &iface, &field)
+                && let Some(slot) = devirtualize::field_slot(interner, &class, &iface, &field)
             {
                 let instance = Local(body.locals.len());
                 body.locals.push(LocalDecl {
                     name: None,
-                    ty: crate::RuntimeTy::Class(
-                        baml_compiler2_hir_ty::layout::class_head(db, class.class),
-                        Box::new([]),
-                    ),
+                    ty: RuntimeTy::Class(class.class, Box::new([])),
                     span: None,
                     scope_span: None,
                     is_captured: false,
@@ -297,7 +364,7 @@ fn read_known_fields<'db>(
                 }));
                 // The receiver is known to be of the class here.
                 let receiver =
-                    contract::move_into(db, facts, body, &Place::Local(instance), receiver);
+                    contract::move_into(interner, facts, body, &Place::Local(instance), receiver);
                 body.blocks[site.0].statements.insert(
                     index,
                     Statement {
@@ -321,7 +388,7 @@ fn read_known_fields<'db>(
 /// again, in `function` and the lambdas lowered inside it: once the calls
 /// through a closure are inlined and the closure itself is gone, its
 /// captured variables are ordinary locals. Returns whether any was.
-pub(crate) fn release_cells(function: &mut MirFunction<'_>) -> bool {
+pub(crate) fn release_cells(function: &mut MirFunction) -> bool {
     let mut released = false;
     if let MirFunctionKind::Bytecode(body) = &mut function.kind {
         released |= release_body_cells(body);
@@ -344,7 +411,7 @@ fn value_place(place: &mut Place, plain: &[bool]) {
     }
 }
 
-fn release_body_cells(body: &mut MirFunctionBody<'_>) -> bool {
+fn release_body_cells(body: &mut MirFunctionBody) -> bool {
     // A cell is shared exactly where a `MakeClosure` names its local bare.
     let mut plain: Vec<bool> = body.locals.iter().map(|local| local.is_captured).collect();
     for block in &body.blocks {
@@ -393,10 +460,70 @@ fn release_body_cells(body: &mut MirFunctionBody<'_>) -> bool {
     true
 }
 
+/// The body of a candidate callee, kept un-remapped until `splice` commits
+/// so rejected inlines never mutate the caller's `ModuleInterner`.
+enum CalleeBody<'a, 'db> {
+    /// Local function or closure: IDs are already in the caller's `ModuleInterner`.
+    Local(&'a MirFunctionBody),
+    /// Foreign (stdlib) function: IDs remain in `resolver`'s space until committed.
+    Foreign {
+        body: &'a MirFunctionBody,
+        resolver: &'a BcuResolver<'db, 'db>,
+    },
+}
+
+impl<'a> CalleeBody<'a, '_> {
+    fn mir_body(&self) -> &'a MirFunctionBody {
+        match self {
+            Self::Local(body) | Self::Foreign { body, .. } => body,
+        }
+    }
+}
+
+/// Identity of a candidate callee, deferring `intern_func` for declared
+/// functions until `splice` commits.
+enum PendingIdentity<'db> {
+    Ready(InlineCallee),
+    Declared(FunctionLoc<'db>),
+}
+
+impl<'db> PendingIdentity<'db> {
+    fn matches_callee(
+        &self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        other: &InlineCallee,
+    ) -> bool {
+        match self {
+            Self::Ready(id) => id == other,
+            Self::Declared(func_loc) => matches!(
+                other,
+                InlineCallee::Func(id)
+                    if lookup.resolve_function_ref(*id) == Some(DeclRef::Source(*func_loc))
+            ),
+        }
+    }
+
+    fn matches_root(&self, root: FunctionLoc<'db>, root_func_id: Option<crate::FuncId>) -> bool {
+        match self {
+            Self::Ready(id) => root_func_id.is_some_and(|rid| *id == InlineCallee::Func(rid)),
+            Self::Declared(func_loc) => *func_loc == root,
+        }
+    }
+
+    fn materialize(&self, interner: &mut ModuleInterner<'db>) -> InlineCallee {
+        match self {
+            Self::Ready(id) => id.clone(),
+            Self::Declared(func_loc) => {
+                InlineCallee::Func(interner.intern_func(DeclRef::Source(*func_loc)))
+            }
+        }
+    }
+}
+
 /// A callee whose body may replace one particular call.
 struct Callee<'a, 'db> {
-    identity: MirFunctionId<'db>,
-    body: &'a MirFunctionBody<'db>,
+    identity: PendingIdentity<'db>,
+    body: CalleeBody<'a, 'db>,
     arity: usize,
     /// The value slots the callee's parameters read.
     declared: baml_type::CallLayout,
@@ -408,9 +535,9 @@ struct Callee<'a, 'db> {
     /// types already read as the caller's do.
     type_params: Option<Vec<baml_type::ParamTy>>,
     /// The type each of those slots holds at this call, as the caller's
-    /// local types spell it, where the call names one. Wider than `frame`:
-    /// a type the caller's own frame decides is named here.
-    type_args: Vec<Option<RuntimeTy>>,
+    /// local types spell it (in `DeclName` space), where the call names one.
+    /// Wider than `frame`: a type the caller's own frame decides is named here.
+    type_args: Vec<Option<DeclRuntimeTy>>,
     /// Whether the body reads its frame's type arguments.
     reads_frame_types: bool,
     /// For a closure, the cell behind each of its captures, as the body the
@@ -418,7 +545,7 @@ struct Callee<'a, 'db> {
     cells: Vec<CellId>,
     /// For a bound method, the receiver it was bound to, which the call
     /// passes ahead of its own arguments.
-    receiver: Option<Operand<'db>>,
+    receiver: Option<Operand>,
     /// Its size in statements plus terminators.
     cost: usize,
     /// Whether the body is the loop form of `identity`, a function written
@@ -427,17 +554,25 @@ struct Callee<'a, 'db> {
 }
 
 /// The callee of the call ending `site`, when that call may be inlined.
+///
+/// Takes `&ModuleInterner` (read-only) so rejected candidates can never leak
+/// dead files, dependencies, types, globals, or functions into `BcuModule`.
 #[allow(clippy::too_many_arguments)]
-fn callee_of<'a, 'db: 'a>(
-    db: &'db dyn crate::Db,
+fn callee_of<'a, 'db>(
+    interner: &ModuleInterner<'db>,
+    local_module: &'a BcuModule,
+    foreign_resolvers: &'a mut ForeignResolvers<'db>,
     root: FunctionLoc<'db>,
-    body: &MirFunctionBody<'db>,
+    current_callee: &InlineCallee,
+    body: &MirFunctionBody,
+    inline_scopes: &[InlineScope],
     arity: usize,
     site: BlockId,
-    generics: &[RuntimeTy],
-    lambdas: &'a [MirFunction<'db>],
+    generics: &[DeclRuntimeTy],
+    lambdas: &'a [MirFunction],
     opt: OptLevel,
 ) -> Option<Callee<'a, 'db>> {
+    let db = interner.db();
     let block = &body.blocks[site.0];
     let (callee, args, ntypeargs) = match &block.terminator {
         Some(Terminator::Call {
@@ -456,46 +591,94 @@ fn callee_of<'a, 'db: 'a>(
         _ => return None,
     };
     let package = root.file(db).source_root(db);
+    let root_func_id = interner.local_func_id(root);
+    let scope = Scope { package, opt };
     let callee = match callee {
-        Operand::Constant(Constant::Function(DeclRef::Source(function))) => {
+        Operand::Constant(Constant::Function(func_id)) => {
+            let Some(DeclRef::Source(function)) = interner.resolve_function_ref(*func_id) else {
+                return None;
+            };
             let type_arguments = args[..*ntypeargs]
                 .iter()
-                .map(|argument| type_argument(body, arity, argument, generics))
+                .map(|argument| type_argument(interner, body, arity, argument, generics))
                 .collect();
             let passed = &args[*ntypeargs..];
-            let scope = Scope { package, opt };
-            named_callee(db, &scope, *function, type_arguments, || {
-                passes_a_closure_to_inline(db, body, arity, site, lambdas, passed)
-            })?
+            named_callee(
+                interner,
+                local_module,
+                foreign_resolvers,
+                &scope,
+                function,
+                type_arguments,
+                |interner| {
+                    passes_a_closure_to_inline(
+                        interner,
+                        current_callee,
+                        body,
+                        arity,
+                        site,
+                        lambdas,
+                        passed,
+                    )
+                },
+            )?
         }
-        Operand::Constant(Constant::GenericFunction {
-            func: DeclRef::Source(function),
-            type_args,
-        }) if *ntypeargs == 0 => {
+        Operand::Constant(Constant::GenericFunction { func, type_args }) if *ntypeargs == 0 => {
+            let Some(DeclRef::Source(function)) = interner.resolve_function_ref(*func) else {
+                return None;
+            };
             let type_arguments = type_args
                 .iter()
                 .cloned()
-                .map(|argument| Some(TypeArgument::concrete(argument)))
+                .map(|argument| Some(TypeArgument::concrete(interner, argument)))
                 .collect();
-            let scope = Scope { package, opt };
-            named_callee(db, &scope, *function, type_arguments, || {
-                passes_a_closure_to_inline(db, body, arity, site, lambdas, args)
-            })?
+            named_callee(
+                interner,
+                local_module,
+                foreign_resolvers,
+                &scope,
+                function,
+                type_arguments,
+                |interner| {
+                    passes_a_closure_to_inline(
+                        interner,
+                        current_callee,
+                        body,
+                        arity,
+                        site,
+                        lambdas,
+                        args,
+                    )
+                },
+            )?
         }
         Operand::Copy(Place::Local(value)) | Operand::Move(Place::Local(value))
             if *ntypeargs == 0 =>
         {
-            let scope = Scope { package, opt };
-            match callable_of(body, arity, site, *value)? {
+            match callable_of(interner, body, arity, site, *value)? {
                 Callable::Closure(closure) => {
-                    closure_callee(db, &lambdas[closure.lambda], closure)?
+                    closure_callee(interner, current_callee, &lambdas[closure.lambda], closure)?
                 }
-                Callable::Function(function, type_arguments) => {
-                    declared_callee(db, &scope, function, type_arguments)?
-                }
+                Callable::Function(function, type_arguments) => declared_callee(
+                    interner,
+                    local_module,
+                    foreign_resolvers,
+                    &scope,
+                    function,
+                    type_arguments,
+                    false,
+                )?,
                 Callable::BoundMethod(function, receiver) => Callee {
                     receiver: Some(receiver),
-                    ..declared_callee(db, &scope, function, Vec::new())?
+                    ..declared_callee(
+                        interner,
+                        local_module,
+                        foreign_resolvers,
+                        &scope,
+                        function,
+                        Vec::new(),
+                        false,
+                    )?
                 },
             }
         }
@@ -503,9 +686,16 @@ fn callee_of<'a, 'db: 'a>(
     };
     // A function calling itself, directly or through the calls already
     // inlined here, would be copied without end.
-    let chain = || block.inline.iter().flat_map(|scope| scope.chain());
-    if callee.identity == MirFunctionId::Declared(root)
-        || chain().any(|scope| scope.callee == callee.identity)
+    let chain = || {
+        block
+            .inline
+            .into_iter()
+            .flat_map(|id| crate::inline_scope_chain(inline_scopes, id))
+    };
+    let calls_root = callee.identity.matches_root(root, root_func_id);
+    if calls_root
+        || callee.identity.matches_callee(interner, current_callee)
+        || chain().any(|scope| callee.identity.matches_callee(interner, &scope.callee))
         || chain().count() >= MAX_DEPTH
         // A loop form is written to be copied, whatever its size.
         || (callee.cost > MAX_CALLEE_SIZE && !callee.native)
@@ -513,7 +703,8 @@ fn callee_of<'a, 'db: 'a>(
         return None;
     }
     // Every type the body reads from its frame must come out whole.
-    (!callee.reads_frame_types || substitutes(callee.body, &callee.frame)).then_some(callee)
+    (!callee.reads_frame_types || substitutes(callee.body.mir_body(), &callee.frame))
+        .then_some(callee)
 }
 
 /// The body a call is written in, as choosing its callee reads it.
@@ -524,35 +715,54 @@ struct Scope {
 
 struct TypeArgument {
     template: TyTemplate,
-    ty: RuntimeTy,
+    ty: DeclRuntimeTy,
 }
 
 impl TypeArgument {
-    fn concrete(ty: crate::RealizedTy) -> Self {
+    fn concrete<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), ty: crate::RealizedTy) -> Self {
+        let decl_ty = lookup.resolve_runtime_ty(&RuntimeTy::from(ty.clone()));
         Self {
-            template: TyTemplate::from(ty.clone()),
-            ty: ty.into(),
+            template: TyTemplate::from(ty),
+            ty: decl_ty,
         }
     }
 }
 
 /// The callee of a call that names `function`: the function itself, or its
 /// loop form when it has one and the call passes a closure to inline.
-fn named_callee<'db>(
-    db: &'db dyn crate::Db,
+fn named_callee<'a, 'db>(
+    interner: &ModuleInterner<'db>,
+    local_module: &'a BcuModule,
+    foreign_resolvers: &'a mut ForeignResolvers<'db>,
     scope: &Scope,
     function: FunctionLoc<'db>,
     type_arguments: Vec<Option<TypeArgument>>,
-    passes_a_closure: impl FnOnce() -> bool,
-) -> Option<Callee<'db, 'db>> {
-    match loop_form(db, function) {
-        Some(form) if passes_a_closure() => Some(Callee {
-            identity: MirFunctionId::Declared(function),
+    passes_a_closure: impl FnOnce(&ModuleInterner<'db>) -> bool,
+) -> Option<Callee<'a, 'db>> {
+    match loop_form(interner.db(), function) {
+        Some(form) if passes_a_closure(interner) => Some(Callee {
+            identity: PendingIdentity::Declared(function),
             native: true,
-            ..declared_callee(db, scope, form, type_arguments)?
+            ..declared_callee(
+                interner,
+                local_module,
+                foreign_resolvers,
+                scope,
+                form,
+                type_arguments,
+                true,
+            )?
         }),
         Some(_) => None,
-        None => declared_callee(db, scope, function, type_arguments),
+        None => declared_callee(
+            interner,
+            local_module,
+            foreign_resolvers,
+            scope,
+            function,
+            type_arguments,
+            false,
+        ),
     }
 }
 
@@ -582,22 +792,24 @@ pub(crate) fn loop_form<'db>(
 /// Whether one of the values the call ending `site` passes is a closure
 /// made in this body that a call through it would inline.
 fn passes_a_closure_to_inline<'db>(
-    db: &'db dyn crate::Db,
-    body: &MirFunctionBody<'db>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    current_callee: &InlineCallee,
+    body: &MirFunctionBody,
     arity: usize,
     site: BlockId,
-    lambdas: &[MirFunction<'db>],
-    passed: &[Operand<'db>],
+    lambdas: &[MirFunction],
+    passed: &[Operand],
 ) -> bool {
     passed.iter().any(|argument| {
         let (Operand::Copy(Place::Local(value)) | Operand::Move(Place::Local(value))) = argument
         else {
             return false;
         };
-        let Some(Callable::Closure(closure)) = callable_of(body, arity, site, *value) else {
+        let Some(Callable::Closure(closure)) = callable_of(lookup, body, arity, site, *value)
+        else {
             return false;
         };
-        closure_callee(db, &lambdas[closure.lambda], closure)
+        closure_callee(lookup, current_callee, &lambdas[closure.lambda], closure)
             .is_some_and(|callee| callee.cost <= MAX_CALLEE_SIZE)
     })
 }
@@ -605,13 +817,18 @@ fn passes_a_closure_to_inline<'db>(
 /// A declared function as the callee of a call that fills its frame's
 /// type-argument slots with `type_arguments`: each a template over the
 /// caller's frame, where the call names one.
-fn declared_callee<'db>(
-    db: &'db dyn crate::Db,
+fn declared_callee<'a, 'db>(
+    interner: &ModuleInterner<'db>,
+    local_module: &'a BcuModule,
+    foreign_resolvers: &'a mut ForeignResolvers<'db>,
     scope: &Scope,
     function: FunctionLoc<'db>,
     type_arguments: Vec<Option<TypeArgument>>,
-) -> Option<Callee<'db, 'db>> {
+    allow_any_size: bool,
+) -> Option<Callee<'a, 'db>> {
+    let db = interner.db();
     let Scope { package, opt } = *scope;
+    let callee_package = function.file(db).source_root(db);
     // A package's code must not depend on the bodies of another package:
     // its cached output is keyed by its own sources and its dependencies'
     // interfaces. The standard library is part of the compiler build, which
@@ -620,18 +837,74 @@ fn declared_callee<'db>(
     if !crate::escape::can_summarize(db, package, function) {
         return None;
     }
-    let cost = (*inline_cost(db, function, opt))?;
-    let mir = crate::lower::lower_function_local(db, function, opt)
-        .as_ref()
-        .ok()?;
-    let MirFunctionKind::Bytecode(body) = &mir.kind else {
+    if traced(db, function) || !baml_compiler2_hir::item_data::function_has_body(db, function) {
         return None;
+    }
+
+    let (body, arity, declared, cost, reads_frame_types) = if callee_package == package {
+        let func_id = interner.local_func_id(function)?;
+        let mir = &local_module.funcs.get_local(func_id)?.body;
+        let MirFunctionKind::Bytecode(body) = &mir.kind else {
+            return None;
+        };
+        if !mir.lambdas.is_empty() || body.locals.iter().any(|local| local.is_captured) {
+            return None;
+        }
+        let (size, reads_frame_types) = body_cost(interner, Some(function), body)?;
+        if size > MAX_CALLEE_SIZE && !allow_any_size {
+            return None;
+        }
+        (
+            CalleeBody::Local(body),
+            mir.arity,
+            mir.layout.clone(),
+            size,
+            reads_frame_types,
+        )
+    } else {
+        let entry = match foreign_resolvers.entry(callee_package) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let foreign_module = crate::lower_package_local(db, callee_package, opt)
+                    .as_ref()
+                    .ok()?;
+                let resolver = BcuResolver::new(db, callee_package, foreign_module).ok()?;
+                slot.insert((foreign_module.as_ref(), resolver))
+            }
+        };
+        let (foreign_module, resolver): (&'db BcuModule, &'a BcuResolver<'db, 'db>) =
+            (entry.0, &entry.1);
+        let foreign_func_id = crate::func_id_for_function(db, callee_package, function)?;
+        let foreign_mir = &foreign_module.funcs.get_local(foreign_func_id)?.body;
+        let MirFunctionKind::Bytecode(foreign_body) = &foreign_mir.kind else {
+            return None;
+        };
+        if !foreign_mir.lambdas.is_empty()
+            || foreign_body.locals.iter().any(|local| local.is_captured)
+        {
+            return None;
+        }
+        let (size, reads_frame_types) = body_cost(resolver, Some(function), foreign_body)?;
+        if size > MAX_CALLEE_SIZE && !allow_any_size {
+            return None;
+        }
+        (
+            CalleeBody::Foreign {
+                body: foreign_body,
+                resolver,
+            },
+            foreign_mir.arity,
+            foreign_mir.layout.clone(),
+            size,
+            reads_frame_types,
+        )
     };
+
     Some(Callee {
-        identity: MirFunctionId::Declared(function),
+        identity: PendingIdentity::Declared(function),
         body,
-        arity: mir.arity,
-        declared: mir.layout.clone(),
+        arity,
+        declared,
         type_params: Some(crate::dispatch::frame_params(db, Some(function))),
         type_args: type_arguments
             .iter()
@@ -647,10 +920,10 @@ fn declared_callee<'db>(
                     .filter(TyTemplate::is_fully_concrete)
             })
             .collect(),
-        reads_frame_types: cost.reads_frame_types,
+        reads_frame_types,
         cells: Vec::new(),
         receiver: None,
-        cost: cost.size,
+        cost,
         native: false,
     })
 }
@@ -658,8 +931,9 @@ fn declared_callee<'db>(
 /// A lambda of the body being compiled as the callee of a call through a
 /// closure known to be made from it.
 fn closure_callee<'a, 'db>(
-    db: &'db dyn crate::Db,
-    lambda: &'a MirFunction<'db>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    current_callee: &InlineCallee,
+    lambda: &'a MirFunction,
     closure: KnownClosure,
 ) -> Option<Callee<'a, 'db>> {
     let MirFunctionKind::Bytecode(body) = &lambda.kind else {
@@ -668,15 +942,23 @@ fn closure_callee<'a, 'db>(
     if !lambda.lambdas.is_empty() || body.locals.iter().any(|local| local.is_captured) {
         return None;
     }
-    let (cost, reads_frame_types) = body_cost(db, None, body)?;
+    let (cost, reads_frame_types) = body_cost(lookup, None, body)?;
     // Its frame is the type arguments captured where it was made, which the
     // enclosing frame may have rebound since.
     if reads_frame_types {
         return None;
     }
+    let (kind, ordinal) = lambda.synthetic.unwrap_or((
+        SyntheticKind::Lambda,
+        u32::try_from(closure.lambda).unwrap_or(0),
+    ));
     Some(Callee {
-        identity: lambda.identity.clone(),
-        body,
+        identity: PendingIdentity::Ready(InlineCallee::synthetic(
+            current_callee.clone(),
+            kind,
+            ordinal,
+        )),
+        body: CalleeBody::Local(body),
         arity: lambda.arity,
         declared: lambda.layout.clone(),
         frame: Vec::new(),
@@ -696,7 +978,7 @@ enum Callable<'db> {
     /// A declared function, with the type arguments the value carries.
     Function(FunctionLoc<'db>, Vec<Option<TypeArgument>>),
     /// A method bound to a receiver.
-    BoundMethod(FunctionLoc<'db>, Operand<'db>),
+    BoundMethod(FunctionLoc<'db>, Operand),
 }
 
 /// A closure a local is known to hold at a call.
@@ -720,7 +1002,8 @@ struct KnownClosure {
 /// `MakeClosure` up to each copy that carries the closure on, and not after
 /// that copy up to the next one or the call.
 fn callable_of<'db>(
-    body: &MirFunctionBody<'db>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    body: &MirFunctionBody,
     arity: usize,
     site: BlockId,
     value: Local,
@@ -787,28 +1070,34 @@ fn callable_of<'db>(
                     cells,
                 }));
             }
-            Rvalue::Use(Operand::Constant(Constant::Function(DeclRef::Source(function)))) => {
-                return Some(Callable::Function(*function, Vec::new()));
+            Rvalue::Use(Operand::Constant(Constant::Function(func_id))) => {
+                let DeclRef::Source(function) = lookup.resolve_function_ref(*func_id)? else {
+                    return None;
+                };
+                return Some(Callable::Function(function, Vec::new()));
             }
-            Rvalue::Use(Operand::Constant(Constant::GenericFunction {
-                func: DeclRef::Source(function),
-                type_args,
-            })) => {
+            Rvalue::Use(Operand::Constant(Constant::GenericFunction { func, type_args })) => {
+                let DeclRef::Source(function) = lookup.resolve_function_ref(*func)? else {
+                    return None;
+                };
                 let frame = type_args
                     .iter()
                     .cloned()
-                    .map(|argument| Some(TypeArgument::concrete(argument)))
+                    .map(|argument| Some(TypeArgument::concrete(lookup, argument)))
                     .collect();
-                return Some(Callable::Function(*function, frame));
+                return Some(Callable::Function(function, frame));
             }
             // The method's frame is the receiver's class arguments, which
             // are not written here: a body that reads them keeps its call.
             Rvalue::MakeBoundMethod {
-                func: DeclRef::Source(function),
+                func,
                 receiver:
                     receiver @ (Operand::Copy(Place::Local(bound)) | Operand::Move(Place::Local(bound))),
                 frame: crate::BoundFrame::Receiver,
             } => {
+                let DeclRef::Source(function) = lookup.resolve_function_ref(*func)? else {
+                    return None;
+                };
                 // The value was bound to what the receiver's local held
                 // then, so the local must hold it still: a parameter never
                 // written, or a local written once.
@@ -819,7 +1108,7 @@ fn callable_of<'db>(
                     written == 1
                 };
                 return (unchanged && !body.locals[bound.0].is_captured)
-                    .then(|| Callable::BoundMethod(*function, receiver.clone()));
+                    .then(|| Callable::BoundMethod(function, receiver.clone()));
             }
             _ => return None,
         }
@@ -835,12 +1124,12 @@ fn callable_of<'db>(
 /// A path may enter `from`'s block again and still not run `from`: a
 /// statement ahead of it throws, and the path leaves by the block's handler.
 fn fresh_cell_between(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     from: (BlockId, usize),
     to: (BlockId, usize),
     locals: &[Local],
 ) -> bool {
-    let fresh = |statements: &[Statement<'_>]| {
+    let fresh = |statements: &[Statement]| {
         statements.iter().any(|statement| {
             matches!(
                 &statement.kind,
@@ -856,7 +1145,7 @@ fn fresh_cell_between(
         return true;
     }
     // A throw or panic anywhere in a block continues at its handler.
-    let successors = |block: &BasicBlock<'_>| {
+    let successors = |block: &BasicBlock| {
         block
             .terminator
             .iter()
@@ -917,11 +1206,12 @@ fn fresh_cell_between(
 /// The type a call passes in `argument`, as a template over the caller's
 /// frame, when the call site says: the operand is a local whose one
 /// definition loads a type.
-fn type_argument(
-    body: &MirFunctionBody<'_>,
+fn type_argument<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    body: &MirFunctionBody,
     arity: usize,
-    argument: &Operand<'_>,
-    generics: &[RuntimeTy],
+    argument: &Operand,
+    generics: &[DeclRuntimeTy],
 ) -> Option<TypeArgument> {
     let (Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))) = argument else {
         return None;
@@ -945,8 +1235,8 @@ fn type_argument(
                 // A copied load can have its template concretized by a prior
                 // inline. In that case, the template is authoritative.
                 let ty = match scoped_ty {
-                    Some(ty) if !template.is_fully_concrete() => ty.as_ref().clone(),
-                    _ => template.substitute_symbolic(generics),
+                    Some(ty) if !template.is_fully_concrete() => lookup.resolve_runtime_ty(ty),
+                    _ => lookup.resolve_template(template).substitute_symbolic(generics),
                 };
                 Some(TypeArgument {
                     template: template.clone(),
@@ -973,7 +1263,7 @@ fn substitute(template: &mut TyTemplate, frame: &[Option<TyTemplate>]) {
 /// type once `frame` is put in its place. One that does not (a projection
 /// the runtime reduces against the frame, or a slot the call does not fill)
 /// keeps the call.
-fn substitutes(body: &MirFunctionBody<'_>, frame: &[Option<TyTemplate>]) -> bool {
+fn substitutes(body: &MirFunctionBody, frame: &[Option<TyTemplate>]) -> bool {
     let mut whole = true;
     let mut check = |template: &mut TyTemplate| {
         let mut reads = false;
@@ -1030,55 +1320,12 @@ fn substitutes(body: &MirFunctionBody<'_>, frame: &[Option<TyTemplate>]) -> bool
 /// Whether `test` is against a type its frame decides. Lowering states a
 /// test against a class or an enum by declaration, which a template with
 /// the frame's type put in place does not do.
-fn tests_a_frame_type(test: &TypeTest<'_>) -> bool {
+fn tests_a_frame_type(test: &TypeTest) -> bool {
     let mut reads = false;
     if let TypeTest::Template(template) = test {
         template.for_each_type_arg_ref(&mut |_| reads = true);
     }
     reads
-}
-
-/// What [`inline_cost`] answers for a function that may be inlined.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct InlineCost {
-    /// The body's size in statements plus terminators.
-    size: usize,
-    /// Whether the body reads its frame's type arguments. A call must then
-    /// name a known type for each slot it reads.
-    reads_frame_types: bool,
-}
-
-/// The size of `function`'s body in statements plus terminators, when a call
-/// of it may be replaced by a copy of that body: `None` for a function that
-/// must keep a frame of its own.
-#[salsa::tracked(returns(ref))]
-pub(crate) fn inline_cost<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-    opt: OptLevel,
-) -> Option<InlineCost> {
-    if traced(db, function) {
-        return None;
-    }
-    if !baml_compiler2_hir::item_data::function_has_body(db, function) {
-        return None;
-    }
-    let mir = crate::lower::lower_function_local(db, function, opt)
-        .as_ref()
-        .ok()?;
-    let MirFunctionKind::Bytecode(body) = &mir.kind else {
-        return None;
-    };
-    // A closure names its enclosing function's lambdas by ordinal and its
-    // locals by cell.
-    if !mir.lambdas.is_empty() || body.locals.iter().any(|local| local.is_captured) {
-        return None;
-    }
-    let (size, reads_frame_types) = body_cost(db, Some(function), body)?;
-    Some(InlineCost {
-        size,
-        reads_frame_types,
-    })
 }
 
 /// Whether the call path does something for `function` beyond running it:
@@ -1095,9 +1342,9 @@ fn traced<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
 /// `None` when the body needs a frame of its own. `function` is the declared
 /// function it is the body of, if any.
 fn body_cost<'db>(
-    db: &'db dyn crate::Db,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     function: Option<FunctionLoc<'db>>,
-    body: &MirFunctionBody<'db>,
+    body: &MirFunctionBody,
 ) -> Option<(usize, bool)> {
     let mut reads_frame_types = false;
     let mut cost = 0;
@@ -1140,7 +1387,7 @@ fn body_cost<'db>(
             | Terminator::Await { .. }
             | Terminator::AwaitAny { .. }
             | Terminator::Rethrow { .. } => return None,
-            terminator if super::calls_io_function(db, terminator) => return None,
+            terminator if super::calls_io_function(lookup, terminator) => return None,
             Terminator::Call {
                 has_trace: true, ..
             }
@@ -1154,14 +1401,16 @@ fn body_cost<'db>(
             Terminator::Call {
                 callee:
                     Operand::Constant(
-                        Constant::Function(DeclRef::Source(callee))
-                        | Constant::GenericFunction {
-                            func: DeclRef::Source(callee),
-                            ..
-                        },
+                        Constant::Function(func_id)
+                        | Constant::GenericFunction { func: func_id, .. },
                     ),
                 ..
-            } if Some(*callee) == function => return None,
+            } if lookup.resolve_function_ref(*func_id).is_some_and(
+                |callee| matches!(callee, DeclRef::Source(loc) if Some(loc) == function),
+            ) =>
+            {
+                return None;
+            }
             _ => {}
         }
         memory::walk_terminator_type_slots(terminator, &mut |_| reads_frame_types = true);
@@ -1199,14 +1448,14 @@ fn body_cost<'db>(
 }
 
 /// Where each of the callee's parameters gets its value from.
-struct Binding<'db> {
-    parameters: Vec<Argument<'db>>,
+struct Binding {
+    parameters: Vec<Argument>,
 }
 
-struct Argument<'db> {
+struct Argument {
     /// The operand of the call that fills the parameter, or `None` for an
     /// optional the call left out (`<omitted>` included).
-    operand: Option<Operand<'db>>,
+    operand: Option<Operand>,
     /// Whether the parameter has a default, which the callee's entry applies
     /// after testing the parameter with `is_omitted`.
     optional: bool,
@@ -1214,7 +1463,7 @@ struct Argument<'db> {
 
 /// Lay the call's value slots over the callee's parameters, as dispatch does
 /// at run time. `None` when they do not line up.
-fn bind_arguments<'db>(callee: &Callee<'_, 'db>, block: &BasicBlock<'db>) -> Option<Binding<'db>> {
+fn bind_arguments(callee: &Callee<'_, '_>, block: &BasicBlock) -> Option<Binding> {
     // A direct call is in its callee's own layout; a call through a value is
     // in the layout of the type it was checked against.
     let (args, mut argument_layout) = match &block.terminator {
@@ -1226,7 +1475,7 @@ fn bind_arguments<'db>(callee: &Callee<'_, 'db>, block: &BasicBlock<'db>) -> Opt
     };
     // A bound method's receiver is its first argument, ahead of the slots
     // the call was checked against.
-    let mut args: Vec<Operand<'db>> = args;
+    let mut args: Vec<Operand> = args;
     if let Some(receiver) = &callee.receiver {
         args.insert(0, receiver.clone());
         if let Some(layout) = &mut argument_layout {
@@ -1266,14 +1515,15 @@ fn bind_arguments<'db>(callee: &Callee<'_, 'db>, block: &BasicBlock<'db>) -> Opt
 /// a callee local's type names a type parameter the call does not give;
 /// returns whether it did.
 fn splice<'db>(
-    db: &'db dyn crate::Db,
-    facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
-    body: &mut MirFunctionBody<'db>,
+    interner: &mut ModuleInterner<'db>,
+    facts: &baml_compiler2_hir_ty::facts::Facts<'db>,
+    body: &mut MirFunctionBody,
+    inline_scopes: &mut Vec<InlineScope>,
     site: BlockId,
     callee: &Callee<'_, 'db>,
-    binding: &Binding<'db>,
+    binding: &Binding,
 ) -> bool {
-    let callee_body = callee.body;
+    let raw_callee_body: &MirFunctionBody = callee.body.mir_body();
     let call_block = &body.blocks[site.0];
     let Some(
         Terminator::Call {
@@ -1293,28 +1543,37 @@ fn splice<'db>(
     let call_span = call_block.terminator_span;
     let (unwind, handling, shielded) =
         (call_block.unwind, call_block.handling, call_block.shielded);
-    let scope = Arc::new(InlineScope {
-        callee: callee.identity.clone(),
-        call_span,
-        parent: call_block.inline.clone(),
-        native: callee.native,
-    });
+    let parent_inline = call_block.inline;
 
-    // The callee's locals become fresh locals of the caller. A required
-    // parameter the callee only reads, filled from a caller local of the same
-    // type, is that local: nothing in the copy can write it.
-    let callee_defs = super::count_local_defs(callee_body);
-    let Some(local_types) = local_types_in_caller(
-        db,
-        body,
-        callee_body,
-        callee.type_params.as_deref(),
-        &callee.type_args,
-        binding
-            .parameters
-            .first()
-            .and_then(|receiver| receiver.operand.as_ref()),
-    ) else {
+    // All eligibility checks run BEFORE mutating `interner`, so a rejected
+    // splice leaves the caller's `BcuModule` import tables completely untouched.
+    let callee_defs = super::count_local_defs(raw_callee_body);
+    let Some(local_decl_types) = (match &callee.body {
+        CalleeBody::Local(cb) => local_types_in_caller(
+            interner,
+            interner,
+            body,
+            cb,
+            callee.type_params.as_deref(),
+            &callee.type_args,
+            binding
+                .parameters
+                .first()
+                .and_then(|receiver| receiver.operand.as_ref()),
+        ),
+        CalleeBody::Foreign { body: cb, resolver } => local_types_in_caller(
+            interner,
+            *resolver,
+            body,
+            cb,
+            callee.type_params.as_deref(),
+            &callee.type_args,
+            binding
+                .parameters
+                .first()
+                .and_then(|receiver| receiver.operand.as_ref()),
+        ),
+    }) else {
         return false;
     };
     // An argument goes into its parameter, and the result into the call's
@@ -1323,12 +1582,18 @@ fn splice<'db>(
     // not of, such as a type argument the caller can only spell `unknown`)
     // keep the call.
     let declared = body.declared();
-    let widens_or_keeps = |from: Option<RuntimeTy>, to: &RuntimeTy| {
+    let widens_or_keeps = |from: Option<DeclRuntimeTy>, to: &DeclRuntimeTy| {
         use baml_type::normalize::TypeContext;
         match from {
-            Some(from) if !matches!(from, RuntimeTy::Unknown) => {
+            Some(from) if !matches!(from, DeclRuntimeTy::Unknown) => {
                 !matches!(
-                    contract::type_change(db, facts, Operand::copy_local(Local(0)), &from, to),
+                    contract::type_change(
+                        interner,
+                        facts,
+                        Operand::copy_local(Local(0)),
+                        &from,
+                        to,
+                    ),
                     Rvalue::Narrow(_)
                 ) || facts.is_subtype(&baml_type::Ty::from(to), &baml_type::Ty::from(&from))
             }
@@ -1345,21 +1610,49 @@ fn splice<'db>(
             argument.operand.as_ref().is_none_or(|operand| {
                 matches!(operand, Operand::Constant(_))
                     || widens_or_keeps(
-                        crate::dispatch::operand_ty(db, declared, operand),
-                        &local_types[index + 1],
+                        crate::dispatch::operand_ty(interner, declared, operand),
+                        &local_decl_types[index + 1],
                     )
             })
         });
     let result_fits = widens_or_keeps(
-        Some(local_types[0].clone()),
-        &crate::dispatch::place_ty(db, declared, &destination)
-            .unwrap_or_else(|| local_types[0].clone()),
+        Some(local_decl_types[0].clone()),
+        &crate::dispatch::place_ty(interner, declared, &destination)
+            .unwrap_or_else(|| local_decl_types[0].clone()),
     );
     if !arguments_fit || !result_fits {
         return false;
     }
+
+    // Point of no return: the inline is committed, so remap any foreign body
+    // and materialize the callee identity into the caller's `ModuleInterner`.
+    let callee_body: Cow<'_, MirFunctionBody> = match &callee.body {
+        CalleeBody::Local(cb) => Cow::Borrowed(cb),
+        CalleeBody::Foreign { body: cb, resolver } => {
+            Cow::Owned(crate::bcu::remap_mir_body(cb, resolver, interner))
+        }
+    };
+    let callee_identity = callee.identity.materialize(interner);
+
+    let local_types: Vec<RuntimeTy> = local_decl_types
+        .iter()
+        .map(|ty| {
+            let bcu = interner.intern_runtime_ty(ty);
+            crate::canonical_ty(interner, bcu)
+        })
+        .collect();
+
+    let scope_id =
+        InlineScopeId::new(u32::try_from(inline_scopes.len()).expect("inline_scopes fit u32"));
+    inline_scopes.push(InlineScope {
+        callee: callee_identity,
+        call_span,
+        parent: parent_inline,
+        native: callee.native,
+    });
+
     let mut local_map: Vec<Option<Local>> = Vec::with_capacity(callee_body.locals.len());
-    let mut binds: Vec<Statement<'db>> = Vec::new();
+    let mut binds: Vec<Statement> = Vec::new();
     for (index, decl) in callee_body.locals.iter().enumerate() {
         let parameter = index
             .checked_sub(1)
@@ -1404,7 +1697,7 @@ fn splice<'db>(
                 kind: StatementKind::Assign {
                     destination: Place::Local(local),
                     value: contract::move_into(
-                        db,
+                        interner,
                         facts,
                         body,
                         &Place::Local(local),
@@ -1415,7 +1708,7 @@ fn splice<'db>(
             });
         }
     }
-    let return_is_read = super::count_local_uses(callee_body)[0] > 0;
+    let return_is_read = super::count_local_uses(&callee_body)[0] > 0;
     // With no handler around the call, nothing can see the destination
     // between the callee's first write of its result and its return: a throw
     // leaves the frame. The callee then writes its result straight into the
@@ -1434,21 +1727,26 @@ fn splice<'db>(
     let returns_in_place = destination == Place::Local(return_local);
     // A value computed into the return place may be computed into the
     // destination instead only when the destination is declared its type.
-    let returns_at_its_type = crate::dispatch::place_ty(db, body.declared(), &destination)
-        .is_some_and(|ty| contract::same_type(db, &ty, &body.locals[return_local.0].ty));
+    let return_decl_ty = interner.resolve_runtime_ty(&body.locals[return_local.0].ty);
+    let returns_at_its_type = crate::dispatch::place_ty(interner, body.declared(), &destination)
+        .is_some_and(|ty| contract::same_type(interner.db(), &ty, &return_decl_ty));
 
     let base = body.blocks.len();
     let block_map: Vec<Option<BlockId>> = (0..callee_body.blocks.len())
         .map(|index| Some(BlockId(base + index)))
         .collect();
     for source in &callee_body.blocks {
+        debug_assert!(
+            source.inline.is_none(),
+            "inlined callee comes from pre-inlining MIR and must have no inline scopes"
+        );
         let mut block = source.clone();
         block.id = BlockId(base + source.id.0);
         // A throw or panic in the copy unwinds as one in the call did.
         block.unwind = unwind;
         block.handling = handling;
         block.shielded = shielded;
-        block.inline = Some(scope.clone());
+        block.inline = Some(scope_id);
         for statement in &mut block.statements {
             // Whether each defaulted parameter was passed is known here: its
             // test is a constant, and its value a plain copy.
@@ -1510,7 +1808,7 @@ fn splice<'db>(
                         kind: StatementKind::Assign {
                             destination: destination.clone(),
                             value: contract::move_into(
-                                db,
+                                interner,
                                 facts,
                                 body,
                                 &destination,
@@ -1558,25 +1856,29 @@ fn splice<'db>(
 }
 
 /// The declared type of each of `callee`'s locals, as `body`, which calls
-/// it, spells it: each of the callee's `type_params` replaced by the type
-/// `type_args` holds for its slot. `None` when a local's type names a
-/// parameter the call says nothing about: its own name means nothing in the
-/// caller, and the call stays a call. With no `type_params` the callee is a
-/// closure, whose types already read as its caller's do. `first_argument`
-/// is what the call passes for the callee's first parameter. Each type is
-/// in its one spelling ([`crate::canonical_ty`]): a substitution can nest a
-/// union or repeat a member.
-fn local_types_in_caller(
-    db: &dyn crate::Db,
-    body: &MirFunctionBody<'_>,
-    callee: &MirFunctionBody<'_>,
+/// it, spells it (in `DeclName` space): each of the callee's `type_params`
+/// replaced by the type `type_args` holds for its slot. `None` when a local's
+/// type names a parameter the call says nothing about: its own name means
+/// nothing in the caller, and the call stays a call. With no `type_params`
+/// the callee is a closure, whose types already read as its caller's do.
+/// `first_argument` is what the call passes for the callee's first parameter.
+fn local_types_in_caller<'db>(
+    caller_lookup: &(impl BcuLookup<'db> + ?Sized),
+    callee_lookup: &(impl BcuLookup<'db> + ?Sized),
+    body: &MirFunctionBody,
+    callee: &MirFunctionBody,
     type_params: Option<&[baml_type::ParamTy]>,
-    type_args: &[Option<RuntimeTy>],
-    first_argument: Option<&Operand<'_>>,
-) -> Option<Vec<RuntimeTy>> {
-    let declared = callee.locals.iter().map(|decl| &decl.ty);
+    type_args: &[Option<DeclRuntimeTy>],
+    first_argument: Option<&Operand>,
+) -> Option<Vec<DeclRuntimeTy>> {
+    let db = caller_lookup.db();
+    let declared: Vec<DeclRuntimeTy> = callee
+        .locals
+        .iter()
+        .map(|decl| callee_lookup.resolve_runtime_ty(&decl.ty))
+        .collect();
     let Some(params) = type_params else {
-        return Some(declared.cloned().collect());
+        return Some(declared);
     };
     let mut args = type_args.to_vec();
     args.resize(params.len(), None);
@@ -1592,11 +1894,15 @@ fn local_types_in_caller(
         && let Some(Operand::Copy(Place::Local(passed)) | Operand::Move(Place::Local(passed))) =
             first_argument
     {
-        bind_type_params(&receiver.ty, &body.locals[passed.0].ty, params, &mut args);
+        let actual_ty = caller_lookup.resolve_runtime_ty(&body.locals[passed.0].ty);
+        bind_type_params(&declared[1], &actual_ty, params, &mut args);
     }
     let mut unbound = false;
     let types = declared
-        .map(|ty| crate::canonical_ty(db, type_in_caller(db, ty, params, &args, &mut unbound)))
+        .iter()
+        .map(|ty| {
+            crate::ir::canonical_decl_ty(db, type_in_caller(db, ty, params, &args, &mut unbound))
+        })
         .collect();
     (!unbound).then_some(types)
 }
@@ -1608,18 +1914,18 @@ fn local_types_in_caller(
 /// against `int[]` gives `T` and `map<K, V>` against `map<string, int>`
 /// gives `K` and `V`.
 fn bind_type_params(
-    declared: &RuntimeTy,
-    actual: &RuntimeTy,
+    declared: &DeclRuntimeTy,
+    actual: &DeclRuntimeTy,
     params: &[baml_type::ParamTy],
-    args: &mut [Option<RuntimeTy>],
+    args: &mut [Option<DeclRuntimeTy>],
 ) {
     #[derive(PartialEq)]
     enum Owner {
         Class(baml_type::DeclName),
         Builtin(baml_type::compiler_aliases::Definition),
     }
-    fn owner(ty: &RuntimeTy) -> Option<(Owner, Vec<RuntimeTy>)> {
-        if let RuntimeTy::Class(class, args) = ty {
+    fn owner(ty: &DeclRuntimeTy) -> Option<(Owner, Vec<DeclRuntimeTy>)> {
+        if let DeclRuntimeTy::Class(class, args) = ty {
             return Some((Owner::Class(class.clone()), args.to_vec()));
         }
         let interned = baml_type::interned::Ty::from_plain(&baml_type::Ty::from(ty));
@@ -1628,12 +1934,12 @@ fn bind_type_params(
             .iter()
             .map(|arg| {
                 let closed = baml_type::interned::ClosedTy::try_from(arg).ok()?;
-                RuntimeTy::try_from(&closed.to_plain()).ok()
+                DeclRuntimeTy::try_from(&closed.to_plain()).ok()
             })
             .collect::<Option<_>>()?;
         Some((Owner::Builtin(definition), args))
     }
-    if let RuntimeTy::TypeVar(param) = declared {
+    if let DeclRuntimeTy::TypeVar(param) = declared {
         if let Some(slot) = params.iter().position(|candidate| candidate == param)
             && args[slot].is_none()
         {
@@ -1660,13 +1966,13 @@ fn bind_type_params(
 /// it: `(T as Iterable).Item` at `T = string` is `string`.
 fn type_in_caller(
     db: &dyn crate::Db,
-    ty: &RuntimeTy,
+    ty: &DeclRuntimeTy,
     params: &[baml_type::ParamTy],
-    args: &[Option<RuntimeTy>],
+    args: &[Option<DeclRuntimeTy>],
     unbound: &mut bool,
-) -> RuntimeTy {
+) -> DeclRuntimeTy {
     match ty {
-        RuntimeTy::TypeVar(param) => params
+        DeclRuntimeTy::TypeVar(param) => params
             .iter()
             .position(|candidate| candidate == param)
             .and_then(|slot| args[slot].clone())
@@ -1674,13 +1980,13 @@ fn type_in_caller(
                 *unbound = true;
                 ty.clone()
             }),
-        RuntimeTy::Union(members) => crate::ir::union_of(
+        DeclRuntimeTy::Union(members) => crate::ir::decl_union_of(
             db,
             members
                 .iter()
                 .map(|member| type_in_caller(db, member, params, args, unbound)),
         ),
-        RuntimeTy::AssociatedTypeProjection { .. } => {
+        DeclRuntimeTy::AssociatedTypeProjection { .. } => {
             let substituted =
                 ty.map_children(&mut |child| type_in_caller(db, child, params, args, unbound));
             let reduced = baml_compiler2_hir_ty::package_interface::reduce_ground_projections(
@@ -1688,7 +1994,7 @@ fn type_in_caller(
                 &baml_type::Ty::from(&substituted),
                 8,
             );
-            RuntimeTy::try_from(&reduced).unwrap_or(substituted)
+            DeclRuntimeTy::try_from(&reduced).unwrap_or(substituted)
         }
         _ => ty.map_children(&mut |child| type_in_caller(db, child, params, args, unbound)),
     }
@@ -1717,11 +2023,7 @@ fn read_through_captured_cell(place: &mut Place, cells: &[CellId]) {
 /// stays for as long as the callee's copy runs: the operand's own local, or
 /// the local that one was copied from earlier in the block. The copy cannot
 /// write a local of its caller, so a parameter may stand for it.
-fn argument_local(
-    body: &MirFunctionBody<'_>,
-    site: BlockId,
-    operand: &Operand<'_>,
-) -> Option<Local> {
+fn argument_local(body: &MirFunctionBody, site: BlockId, operand: &Operand) -> Option<Local> {
     let (Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))) = operand else {
         return None;
     };
@@ -1747,7 +2049,7 @@ fn argument_local(
 }
 
 /// Whether the statement writes `local` or a place inside it.
-pub(super) fn defines(kind: &StatementKind<'_>, local: Local) -> bool {
+pub(super) fn defines(kind: &StatementKind, local: Local) -> bool {
     match kind {
         StatementKind::Assign { destination, .. } => destination.base_local() == Some(local),
         StatementKind::FreshCell { local: cell, .. } => *cell == local,
@@ -1760,7 +2062,7 @@ pub(super) fn defines(kind: &StatementKind<'_>, local: Local) -> bool {
 }
 
 /// Whether the terminator writes `local` or a place inside it.
-pub(super) fn terminator_defines(terminator: &Terminator<'_>, local: Local) -> bool {
+pub(super) fn terminator_defines(terminator: &Terminator, local: Local) -> bool {
     match terminator {
         Terminator::NarrowBind { destination, .. } => *destination == local,
         Terminator::Call { destination, .. }
@@ -1787,11 +2089,7 @@ mod tests {
     use super::*;
     use crate::RuntimeTy;
 
-    fn block(
-        id: usize,
-        statements: Vec<StatementKind<'static>>,
-        terminator: Terminator<'static>,
-    ) -> BasicBlock<'static> {
+    fn block(id: usize, statements: Vec<StatementKind>, terminator: Terminator) -> BasicBlock {
         let mut block = BasicBlock::new(BlockId(id));
         block.statements = statements
             .into_iter()
@@ -1801,13 +2099,13 @@ mod tests {
         block
     }
 
-    fn goto(target: usize) -> Terminator<'static> {
+    fn goto(target: usize) -> Terminator {
         Terminator::Goto {
             target: BlockId(target),
         }
     }
 
-    fn fresh(local: usize) -> StatementKind<'static> {
+    fn fresh(local: usize) -> StatementKind {
         StatementKind::FreshCell {
             local: Local(local),
             carry_value: false,
@@ -1815,7 +2113,7 @@ mod tests {
     }
 
     /// `_2 = closure capturing the cell of _1`.
-    fn make() -> StatementKind<'static> {
+    fn make() -> StatementKind {
         StatementKind::Assign {
             destination: Place::Local(Local(2)),
             value: Rvalue::MakeClosure {
@@ -1827,7 +2125,7 @@ mod tests {
     }
 
     /// `_0 = call_value _2() -> next`.
-    fn call(next: usize) -> Terminator<'static> {
+    fn call(next: usize) -> Terminator {
         Terminator::CallValue {
             has_trace: false,
             layout: baml_type::CallLayout::default(),
@@ -1839,7 +2137,7 @@ mod tests {
         }
     }
 
-    fn body(blocks: Vec<BasicBlock<'static>>) -> MirFunctionBody<'static> {
+    fn body(blocks: Vec<BasicBlock>) -> MirFunctionBody {
         MirFunctionBody {
             blocks,
             entry: BlockId(0),
@@ -1858,9 +2156,12 @@ mod tests {
         }
     }
 
-    fn known(body: &MirFunctionBody<'static>, site: usize) -> bool {
+    fn known(body: &MirFunctionBody, site: usize) -> bool {
+        let db = super::contract::tests::TestDb::default();
+        let root = super::contract::tests::test_root(&db);
+        let lookup = super::contract::tests::TestLookup::new(&db, root);
         matches!(
-            callable_of(body, 0, BlockId(site), Local(2)),
+            callable_of(&lookup, body, 0, BlockId(site), Local(2)),
             Some(Callable::Closure(_))
         )
     }

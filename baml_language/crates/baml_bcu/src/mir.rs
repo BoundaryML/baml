@@ -79,6 +79,26 @@ pub enum OptLevel {
     Two,
 }
 
+impl OptLevel {
+    /// Compact `u8` tag for crossing Salsa/FFI boundaries without depending on `salsa`.
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Self::Zero => 0,
+            Self::One => 1,
+            Self::Two => 2,
+        }
+    }
+
+    /// Reconstruct an [`OptLevel`] from [`Self::as_u8`].
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            0 => Self::Zero,
+            1 => Self::One,
+            _ => Self::Two,
+        }
+    }
+}
+
 // ============================================================================
 // Identifiers
 // ============================================================================
@@ -344,19 +364,37 @@ impl MirFunction {
         &self,
         scope_id: InlineScopeId,
     ) -> impl Iterator<Item = &InlineScope> {
-        let mut current = Some(scope_id);
-        let mut remaining = self.inline_scopes.len();
-        std::iter::from_fn(move || {
-            let id = current?;
-            if remaining == 0 {
-                return None;
-            }
-            remaining -= 1;
-            let scope = self.inline_scopes.get(id.as_usize())?;
-            current = scope.parent;
-            Some(scope)
-        })
+        inline_scope_chain(&self.inline_scopes, scope_id)
     }
+
+    /// Append an [`InlineScope`] to this function's table and return its ID.
+    pub fn push_inline_scope(&mut self, scope: InlineScope) -> InlineScopeId {
+        let id = InlineScopeId::new(
+            u32::try_from(self.inline_scopes.len()).expect("inline_scopes fit u32"),
+        );
+        self.inline_scopes.push(scope);
+        id
+    }
+}
+
+/// Walk `scope_id` and its ancestors in `scopes` (innermost first), bounded
+/// against cycles even on unvalidated input.
+pub fn inline_scope_chain(
+    scopes: &[InlineScope],
+    scope_id: InlineScopeId,
+) -> impl Iterator<Item = &InlineScope> {
+    let mut current = Some(scope_id);
+    let mut remaining = scopes.len();
+    std::iter::from_fn(move || {
+        let id = current?;
+        if remaining == 0 {
+            return None;
+        }
+        remaining -= 1;
+        let scope = scopes.get(id.as_usize())?;
+        current = scope.parent;
+        Some(scope)
+    })
 }
 
 /// Identifies the callee of an [`InlineScope`]: a module-level function or a
@@ -371,6 +409,28 @@ pub enum InlineCallee {
         kind: SyntheticKind,
         ordinal: u32,
     },
+}
+
+impl InlineCallee {
+    /// Construct a synthetic child callee under `parent`.
+    pub fn synthetic(parent: InlineCallee, kind: SyntheticKind, ordinal: u32) -> Self {
+        Self::Synthetic {
+            parent: Box::new(parent),
+            kind,
+            ordinal,
+        }
+    }
+
+    /// The top-level module [`FuncId`] enclosing this callee.
+    pub fn root_func(&self) -> FuncId {
+        let mut current = self;
+        loop {
+            match current {
+                Self::Func(id) => return *id,
+                Self::Synthetic { parent, .. } => current = parent,
+            }
+        }
+    }
 }
 
 /// The call an inlined basic block stands in for.
@@ -1033,7 +1093,12 @@ pub enum Rvalue {
     },
 
     /// Materialize a `Ty` from a `TyTemplate`.
-    LoadType(TyTemplate),
+    LoadType {
+        template: TyTemplate,
+        /// The symbolic type at the load site when scoped bindings are in
+        /// force. A frame slot alone cannot identify a lexical binding.
+        scoped_ty: Option<Box<RuntimeTy>>,
+    },
 
     /// Reify the package lexically enclosing this call site.
     CurrentPackage,
@@ -1115,7 +1180,7 @@ impl Rvalue {
                 read(place, &in_bounds)
             }
             Self::TraceHookSettings { .. } => false,
-            Self::LoadType(_)
+            Self::LoadType { .. }
             | Self::CurrentPackage
             | Self::Uint8Array(_)
             | Self::IsOmitted(_)

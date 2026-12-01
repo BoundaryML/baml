@@ -1,18 +1,18 @@
 //! A declared function's run-time signature: the metadata stamped onto its
-//! compiled function object, as one query every consumer of MIR reads.
+//! compiled function object, built into `baml_bcu::mir::RuntimeSignature`
+//! during package lowering.
 
 use std::collections::HashMap;
 
 use baml_base::Name;
 use baml_compiler2_ast::TypeExpr;
 use baml_compiler2_hir::{
-    file_package::file_package,
     item_data::{GenericParamData, class_data, function_data, interface_data},
     loc::FunctionLoc,
 };
 use baml_type::ParamTy;
 
-use crate::{RuntimeLowering, RuntimeSignature};
+use crate::{BcuLookup, ModuleInterner, RuntimeLowering, RuntimeSignature};
 
 /// The value slots `func` reads, one per declared parameter (`self`
 /// included), a defaulted one named: what a direct call's value arguments
@@ -48,15 +48,17 @@ pub(crate) fn may_call_directly<'db>(
 /// call's leading type-argument count. A trace attachment, if any, comes
 /// last in `values`; an I/O call carries none.
 pub(crate) fn direct_call_operands<'db>(
-    db: &'db dyn crate::Db,
-    callee: &crate::Operand<'db>,
-    type_args: Vec<crate::Operand<'db>>,
-    values: Vec<crate::Operand<'db>>,
-) -> (Vec<crate::Operand<'db>>, usize) {
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    callee: &crate::Operand,
+    type_args: Vec<crate::Operand>,
+    values: Vec<crate::Operand>,
+) -> (Vec<crate::Operand>, usize) {
     let io = matches!(
         callee,
-        crate::Operand::Constant(crate::Constant::Function(function))
-            if crate::is_io_function(db, *function)
+        crate::Operand::Constant(crate::Constant::Function(func_id))
+            if lookup
+                .resolve_function_ref(*func_id)
+                .is_some_and(|function| crate::is_io_function(lookup.db(), function))
     );
     if io {
         let mut operands = values;
@@ -73,12 +75,14 @@ pub(crate) fn direct_call_operands<'db>(
 /// The method `method` of the interface `iface` declares: what a
 /// `virtual_call` on it was checked against.
 pub(crate) fn interface_method<'db>(
-    db: &'db dyn crate::Db,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     iface: &crate::TyTemplateInterface,
     method: &str,
 ) -> Option<baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>> {
     use baml_compiler2_hir::loc::DeclRef;
-    match baml_compiler2_hir_ty::layout::interface_ref_of(db, &iface.name)? {
+    let db = lookup.db();
+    let head = lookup.resolve_type_def(iface.name)?;
+    match baml_compiler2_hir_ty::layout::interface_ref_of(db, &head)? {
         DeclRef::Source(interface) => interface_data(db, interface)
             .methods
             .iter()
@@ -87,35 +91,34 @@ pub(crate) fn interface_method<'db>(
             .map(DeclRef::Source),
         DeclRef::External(_) => baml_compiler2_hir_ty::extern_loc::extern_interface_method(
             db,
-            &iface.name,
+            &head,
             &Name::new(method),
         )
         .map(DeclRef::External),
     }
 }
 
-/// A declared function's run-time signature ([`RuntimeSignature`]), with its
-/// types converted through its own package's alias environment. A lambda's
-/// is recorded by lowering on its `MirFunction` instead.
-#[salsa::tracked(returns(ref))]
-pub fn runtime_signature<'db>(
+/// Build a declared function's run-time signature ([`RuntimeSignature`]),
+/// interning all `TypeDefId`s into `interner`.
+pub(crate) fn build_runtime_signature<'db>(
     db: &'db dyn crate::Db,
     func_loc: FunctionLoc<'db>,
+    interner: &mut ModuleInterner<'db>,
 ) -> RuntimeSignature {
     let cache = RuntimeLowering::of(db, func_loc.file(db).source_root(db));
     let parameter_defaults =
         baml_compiler2_hir::signature::function_parameter_defaults(db, func_loc);
-    compute_function_metadata(db, func_loc, &parameter_defaults, &cache)
+    compute_function_metadata(db, func_loc, &parameter_defaults, &cache, interner)
 }
 
 /// The function's throws type at the runtime boundary: the types its
-/// declared or inferred `throws` clause names, in the runtime's shape. A
-/// method's is read off the method itself, like a free function's.
+/// declared or inferred `throws` clause names, in the runtime's shape.
 fn compute_throws_type<'db>(
     db: &'db dyn crate::Db,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
     cache: &RuntimeLowering<'_>,
     frame_params: &[baml_type::ParamTy],
+    interner: &mut ModuleInterner<'db>,
 ) -> crate::TyTemplate {
     let facts = baml_compiler2_hir_ty::package_interface::runtime_throw_facts(db, func_loc);
     // An empty throw set is `never` — the empty error set — not an absent one.
@@ -125,7 +128,10 @@ fn compute_throws_type<'db>(
 
     let converted: Vec<crate::TyTemplate> = facts
         .iter()
-        .map(|tir_ty| crate::tir2_to_template(tir_ty, cache, frame_params))
+        .map(|tir_ty| {
+            let decl_tmpl = crate::tir2_to_template(tir_ty, cache, frame_params);
+            interner.intern_template(&decl_tmpl)
+        })
         .collect();
 
     if converted.len() == 1 {
@@ -175,6 +181,7 @@ fn compute_function_metadata<'db>(
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
     parameter_defaults: &baml_compiler2_hir::signature::FunctionParameterDefaults,
     cache: &RuntimeLowering<'_>,
+    interner: &mut ModuleInterner<'db>,
 ) -> crate::RuntimeSignature {
     use baml_compiler2_hir::{
         item_data::{MethodOwner, method_owner},
@@ -226,10 +233,6 @@ fn compute_function_metadata<'db>(
         .iter()
         .map(Option::is_some)
         .collect();
-
-    let pkg_info = file_package(db, file);
-    let pkg_id = pkg_info.root;
-    let _pkg_items = baml_compiler2_hir::package::package_items(db, pkg_id);
 
     // The item this method belongs to, via the firewall (mirrors MIR's enclosing
     // lookups; replaces the removed `method_owners`/`implements_for` flat fields).
@@ -484,14 +487,15 @@ fn compute_function_metadata<'db>(
     // and the frames callers seed use — templating against any other list would
     // silently name the wrong types.
     let frame_params = baml_compiler2_hir_ty::lower::function_generic_frame(db, func_loc);
-    let to_template = |tir_ty: &Ty| {
+    let to_template = |tir_ty: &Ty, interner: &mut ModuleInterner<'db>| {
         // Metadata shows what the type IS: a projection over a ground base
         // (`(UserRepository as Repository<Record = UserRecord>).Record`)
         // reduces through the oracle; a rigid-var base stays symbolic
         // (`(T as BoxLike).Item`), rendered as written.
         let tir_ty =
             &baml_compiler2_hir_ty::package_interface::reduce_ground_projections(db, tir_ty, 8);
-        crate::tir2_to_template(tir_ty, cache, &frame_params)
+        let decl_tmpl = crate::tir2_to_template(tir_ty, cache, &frame_params);
+        interner.intern_template(&decl_tmpl)
     };
     let runtime_generic_param_bounds = frame_params
         .iter()
@@ -500,14 +504,23 @@ fn compute_function_metadata<'db>(
                 .get(param)
                 .into_iter()
                 .flatten()
-                .map(|bound| crate::RuntimeInterfaceBound {
-                    interface: bound.name.clone(),
-                    args: bound.generics.iter().map(to_template).collect(),
-                    assoc: bound
+                .map(|bound| {
+                    let interface = interner.intern_type_def(&bound.name);
+                    let args = bound
+                        .generics
+                        .iter()
+                        .map(|t| to_template(t, interner))
+                        .collect();
+                    let assoc = bound
                         .associated_types
                         .iter()
-                        .map(|(name, ty)| (name.clone(), to_template(ty)))
-                        .collect(),
+                        .map(|(name, ty)| (name.clone(), to_template(ty, interner)))
+                        .collect();
+                    crate::RuntimeInterfaceBound {
+                        interface,
+                        args,
+                        assoc,
+                    }
                 })
                 .collect()
         })
@@ -529,16 +542,15 @@ fn compute_function_metadata<'db>(
     for (param, elaborated_param) in func.params.iter().zip(&elaborated.params) {
         if let Some(id) = param.type_ref {
             display_param_types.push(resolve_display_tir(func_store, id).render_with(&vp));
-            param_types.push(to_template(&resolve_display_tir(
-                &elaborated.type_refs,
-                elaborated_param.type_ref,
-            )));
+            let elaborated_ty =
+                resolve_display_tir(&elaborated.type_refs, elaborated_param.type_ref);
+            param_types.push(to_template(&elaborated_ty, interner));
         } else if let Some(tir_ty) = (param.name.as_str() == "self")
             .then(self_param_ty)
             .flatten()
         {
             display_param_types.push(tir_ty.render_with(&vp));
-            param_types.push(to_template(&tir_ty));
+            param_types.push(to_template(&tir_ty, interner));
         } else {
             display_param_types.push("null".to_string());
             param_types.push(null_template());
@@ -547,10 +559,12 @@ fn compute_function_metadata<'db>(
 
     let (return_type, display_return_type) = if let Some(id) = func.return_type {
         let tir_ty = resolve_display_tir(func_store, id);
-        (to_template(&tir_ty), tir_ty.render_with(&vp))
+        (to_template(&tir_ty, interner), tir_ty.render_with(&vp))
     } else {
         (null_template(), "null".to_string())
     };
+
+    let throws_type = compute_throws_type(db, func_loc, cache, &frame_params, interner);
 
     crate::RuntimeSignature {
         param_names,
@@ -559,7 +573,7 @@ fn compute_function_metadata<'db>(
         return_type,
         // TIR's inferred transitive throw set — richer than the declared
         // clause (a declared clause is a firewall the inference respects).
-        throws_type: compute_throws_type(db, func_loc, cache, &frame_params),
+        throws_type,
         docstring: func.docstring.clone(),
         display_type_params,
         type_param_names: baml_type::RuntimeGenericLayout::new(&frame_params)

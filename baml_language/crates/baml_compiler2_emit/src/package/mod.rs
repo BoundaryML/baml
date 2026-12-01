@@ -63,10 +63,23 @@ pub fn emit_package(
     // package emits against any packages whatever the program calls them: two
     // that share a spelling, or one reached under several names, are distinct
     // by construction. A spelling is display data only.
+    let module = baml_compiler2_mir::lower_package(db, root, opt)
+        .as_ref()
+        .map_err(|err| crate::package_lowering_error(db, root, err))?;
+    let resolver = baml_compiler2_mir::BcuResolver::new(db, root, module)
+        .map_err(|err| LoweringError::Internal(format!("resolving BCU module: {err}")))?;
     let class_fields = class_field_snapshot(db, visible_packages(db, root));
     let (types, refs) = type_pass(db, root)?;
-    let bodies = bodies::emit_bodies(db, &class_fields, &types, refs, opt)?;
-    finish::finish(db, &class_fields, types, bodies, opt)
+    let bodies = bodies::emit_bodies(db, &resolver, module, &class_fields, &types, refs, opt);
+    Ok(finish::finish(
+        db,
+        &resolver,
+        module,
+        &class_fields,
+        types,
+        bodies,
+        opt,
+    ))
 }
 
 /// The field layout of every class in `roots`, by declaration: what
