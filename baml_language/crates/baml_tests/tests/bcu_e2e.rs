@@ -270,6 +270,32 @@ function test_thread_local_escape_opt() -> int throws never {
     let arr = [t.weight, t.weight + 1];
     arr.length() * 10 + t.weight
 }
+
+function test_o2_constant_folding() -> string throws never {
+    let n = 6 * 7 + (10 - 2);
+    let label = "bcu" + "_" + "o2";
+    `${label}:${n}`
+}
+
+function test_o2_loop_hoist_and_rotate() -> int throws never {
+    let xs = [10, 20, 30, 40];
+    let i = 0;
+    let sum = 0;
+    while (i < xs.length()) {
+        sum += xs[i];
+        i += 1;
+    }
+    sum
+}
+
+function make_temp_tag(w: int) -> core.Tag throws never {
+    core.Tag { key: "tmp", weight: w }
+}
+
+function test_o2_post_inline_scalar_replace(x: int) -> int throws never {
+    let t = make_temp_tag(x);
+    t.weighted(3) + t.weight
+}
 "#;
 
 /// Build a 3-package (`core` <- `lib` <- `app` + full stdlib) database and check it clean.
@@ -340,16 +366,24 @@ struct SerializedPackage {
     bcu_bytes: Vec<u8>,
 }
 
-async fn call_fn(engine: &Arc<BexEngine>, name: &str) -> BexExternalValue {
+async fn call_fn_args(
+    engine: &Arc<BexEngine>,
+    name: &str,
+    args: Vec<BexExternalValue>,
+) -> BexExternalValue {
     engine
         .call_function(
             name,
-            Vec::new(),
+            args,
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
             true,
         )
         .await
         .unwrap_or_else(|err| panic!("VM execution of `{name}` failed: {err:?}"))
+}
+
+async fn call_fn(engine: &Arc<BexEngine>, name: &str) -> BexExternalValue {
+    call_fn_args(engine, name, Vec::new()).await
 }
 
 async fn run_all_scenarios(program: Program) -> Vec<(&'static str, BexExternalValue)> {
@@ -370,11 +404,22 @@ async fn run_all_scenarios(program: Program) -> Vec<(&'static str, BexExternalVa
         "user.test_class_union_match_switch_table",
         "user.test_generic_function_identity",
         "user.test_thread_local_escape_opt",
+        "user.test_o2_constant_folding",
+        "user.test_o2_loop_hoist_and_rotate",
     ];
-    let mut results = Vec::with_capacity(names.len());
+    let mut results = Vec::with_capacity(names.len() + 1);
     for name in names {
         results.push((name, call_fn(&engine, name).await));
     }
+    results.push((
+        "user.test_o2_post_inline_scalar_replace",
+        call_fn_args(
+            &engine,
+            "user.test_o2_post_inline_scalar_replace",
+            vec![BexExternalValue::Int(7)],
+        )
+        .await,
+    ));
     results
 }
 
@@ -426,6 +471,18 @@ fn assert_expected_results(results: &[(&'static str, BexExternalValue)]) {
         (
             "user.test_thread_local_escape_opt",
             BexExternalValue::Int(31),
+        ),
+        (
+            "user.test_o2_constant_folding",
+            BexExternalValue::String("bcu_o2:50".into()),
+        ),
+        (
+            "user.test_o2_loop_hoist_and_rotate",
+            BexExternalValue::Int(100),
+        ),
+        (
+            "user.test_o2_post_inline_scalar_replace",
+            BexExternalValue::Int(28),
         ),
     ];
 
@@ -538,7 +595,134 @@ async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
         .collect();
 
     let mut linked = baml_mir_linker::link(&inputs, root_idx).expect("MIR link succeeds");
+    let mut linked2 = linked.clone();
     baml_mir_linker::optimize(&mut linked, OptLevel::Two);
+    baml_mir_linker::optimize(&mut linked2, OptLevel::Two);
+    assert_eq!(
+        linked, linked2,
+        "baml_mir_linker::optimize(Two) must be deterministic across parallel runs"
+    );
+
+    // Inspect optimized linked MIR to verify O2 passes actually fired:
+    let find_root_body = |fn_name: &str| -> &baml_bcu::mir::MirFunctionBody {
+        let root_pkg = linked.package(root_idx);
+        for fid_raw in root_pkg.func_range.clone() {
+            let (_, lf) = &linked.funcs[fid_raw as usize];
+            if let baml_bcu::FuncKey::Free(wire) = &lf.key
+                && wire.namespace().is_empty()
+                && wire.name().as_str() == fn_name
+                && let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &lf.body.kind
+            {
+                return body;
+            }
+        }
+        panic!("root function `{fn_name}` not found in linked MIR");
+    };
+
+    // (a) Constant folding: `6 * 7 + (10 - 2)` -> `50` (zero int BinaryOps left!) and
+    // `"bcu" + "_" + "o2"` + `":"` -> `"bcu_o2:"` (materialized into bb0 before to_string call)!
+    let cf_body = find_root_body("test_o2_constant_folding");
+    assert!(
+        !cf_body.blocks.iter().flat_map(|b| &b.statements).any(|s| {
+            matches!(
+                s.kind,
+                baml_bcu::mir::StatementKind::Assign {
+                    value: baml_bcu::mir::Rvalue::BinaryOp {
+                        kind: baml_bcu::mir::OperandKind::Int,
+                        ..
+                    },
+                    ..
+                }
+            )
+        }),
+        "O2 constant folding should eliminate all integer BinaryOp statements in test_o2_constant_folding: {cf_body:#?}"
+    );
+    assert!(
+        cf_body.blocks.iter().flat_map(|b| &b.statements).any(|s| {
+            matches!(
+                &s.kind,
+                baml_bcu::mir::StatementKind::Assign {
+                    value: baml_bcu::mir::Rvalue::Use(baml_bcu::mir::Operand::Constant(
+                        baml_bcu::mir::Constant::String(prefix)
+                    )),
+                    ..
+                } if prefix == "bcu_o2:"
+            )
+        }),
+        "O2 constant folding + fold_concat_parts should fold `\"bcu\" + \"_\" + \"o2\"` and `\":\"` into `\"bcu_o2:\"`"
+    );
+
+    // (b) Loop hoisting + rotation: thread-local `xs.length()` hoisted once, loop rotated (2 branches).
+    let loop_body = find_root_body("test_o2_loop_hoist_and_rotate");
+    let loop_lens = loop_body
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter(|s| {
+            matches!(
+                s.kind,
+                baml_bcu::mir::StatementKind::Assign {
+                    value: baml_bcu::mir::Rvalue::Len(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    let loop_branches = loop_body
+        .blocks
+        .iter()
+        .filter(|b| matches!(b.terminator, Some(baml_bcu::mir::Terminator::Branch { .. })))
+        .count();
+    assert_eq!(
+        loop_lens, 1,
+        "O2 loop hoisting should keep exactly one Rvalue::Len outside the rotated loop"
+    );
+    assert_eq!(
+        loop_branches, 2,
+        "O2 loop rotation should duplicate the loop header branch to the bottom latch"
+    );
+
+    // (c) Post-inline scalar replacement: `make_temp_tag` + `weighted` inline into
+    // `test_o2_post_inline_scalar_replace`, and `core.Tag` is completely scalar-replaced!
+    let sr_body = find_root_body("test_o2_post_inline_scalar_replace");
+    assert!(
+        !sr_body.blocks.iter().flat_map(|b| &b.statements).any(|s| {
+            matches!(
+                s.kind,
+                baml_bcu::mir::StatementKind::Assign {
+                    value: baml_bcu::mir::Rvalue::Aggregate {
+                        kind: baml_bcu::mir::AggregateKind::Class { .. },
+                        ..
+                    },
+                    ..
+                }
+            )
+        }),
+        "O2 post-inline scalar replacement should eliminate core.Tag allocation in test_o2_post_inline_scalar_replace: {sr_body:#?}"
+    );
+
+    // (d) Cleanup finalizer guard: `core.TrackedResource` in `drop_resource` MUST NOT be scalar-replaced!
+    let drop_res_body = find_root_body("drop_resource");
+    assert!(
+        drop_res_body
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .any(|s| {
+                matches!(
+                    s.kind,
+                    baml_bcu::mir::StatementKind::Assign {
+                        value: baml_bcu::mir::Rvalue::Aggregate {
+                            kind: baml_bcu::mir::AggregateKind::Class { .. },
+                            ..
+                        },
+                        ..
+                    }
+                )
+            }),
+        "class with cleanup finalizer (TrackedResource) must NOT be scalar-replaced in drop_resource"
+    );
+
     let program =
         emit_linked_program(&linked, OptLevel::Two).expect("emit_linked_program succeeds");
 

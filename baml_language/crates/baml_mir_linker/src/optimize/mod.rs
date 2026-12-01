@@ -10,51 +10,255 @@
 //!    inlines small direct calls, stdlib `loop_form`s (with `native: true`),
 //!    and direct closure calls in parallel against an immutable pre-inlining
 //!    snapshot of `program.funcs`.
-//! 3. **Post-inline CFG cleanup** ([`cleanup`], O1 & O2):
-//!    prunes unreachable blocks, collapses trivial goto chains, removes dead
-//!    compiler temporaries, and releases uncaptured closure cells.
+//! 3. **Intra-function O1/O2 passes** (parallel via `rayon::par_iter_mut()`):
+//!    - Fixpoint cleanup ([`cleanup`]), trivial drop removal ([`effects`]),
+//!      dead store elimination and scalar constant folding ([`values`]),
+//!      scalar replacement of non-escaping local classes ([`scalar_replace`]).
+//!    - Redundancy elimination ([`redundancy`]: CSE, negated branch folding,
+//!      return threading) and loop optimization ([`loops`]: thread-local
+//!      invariant hoisting via [`escape_local`], loop rotation).
+//!    - Infallible operand-prefix materialization and RPO block reordering.
 
 pub(crate) mod cleanup;
 pub(crate) mod devirtualize;
+pub(crate) mod effects;
+pub(crate) mod escape_local;
 pub(crate) mod inline;
+pub(crate) mod loops;
+pub(crate) mod redundancy;
+pub(crate) mod scalar_replace;
+pub(crate) mod values;
 
 use std::cmp::Ordering;
 
 use baml_base::Name;
-use baml_bcu::mir::{
-    AggregateKind, BlockId, BoundFrame, CellId, Local, MirFunctionBody, Operand, OptLevel, Place,
-    RuntimeInterface, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate,
-    TyTemplateInterface, TypeTest,
+use baml_bcu::{
+    FuncKey, LocalTypeDecl, LocalTypeDef,
+    mir::{
+        AggregateKind, BlockId, BoundFrame, CellId, Local, MirFunction, MirFunctionBody,
+        MirFunctionKind, Operand, OptLevel, Place, RuntimeInterface, RuntimeTy, Rvalue, Statement,
+        StatementKind, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+    },
 };
+use baml_type::RuntimeFunctionParamTy;
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use crate::types::LinkedMirProgram;
+use crate::types::{LinkedMirProgram, PackageIdx};
+
+/// Safety cap on fixpoint iterations per function body so optimization always
+/// terminates cleanly even on adversarial inputs.
+const MAX_FIXPOINT_ITERS: usize = 32;
 
 /// Optimize `program` in place according to `opt`.
 ///
 /// - `OptLevel::Zero`: no-op.
-/// - `OptLevel::One`: parallel open-world devirtualization + CFG cleanup.
+/// - `OptLevel::One`: parallel open-world devirtualization + per-function O1
+///   cleanup fixpoint + operand-prefix materialization + RPO reordering.
 /// - `OptLevel::Two`: parallel open-world devirtualization + cross-package
-///   parallel inlining (including stdlib `loop_form` and closure inlining) +
-///   CFG cleanup.
+///   parallel inlining + second devirtualization pass + per-function O2
+///   fixpoint (constant folding, scalar replacement, effects/dead stores,
+///   copy propagation, cell release, dead locals) + redundancy/loop passes
+///   (CSE, negated branches, return threading, loop invariant hoisting,
+///   loop rotation) + type-change settling + operand-prefix materialization
+///   + RPO reordering.
 pub fn optimize(program: &mut LinkedMirProgram, opt: OptLevel) {
     if opt == OptLevel::Zero {
         return;
     }
 
-    devirtualize::devirtualize_program(program);
+    // Precompute read-only program metadata and `ImplIndex` once before
+    // split-borrowing `program.funcs` mutably across devirt, inlining, and
+    // parallel O1/O2 passes.
+    let func_metas: Vec<devirtualize::FuncCallMeta> = program
+        .funcs
+        .iter()
+        .map(|(_, lf)| devirtualize::FuncCallMeta {
+            layout: lf.body.layout.clone(),
+        })
+        .collect();
+    let escape_meta =
+        (opt >= OptLevel::Two).then(|| escape_local::EscapeProgramMeta::extract(program));
+    let well_known = if opt >= OptLevel::Two {
+        scalar_replace::WellKnownTypes::extract(program)
+    } else {
+        scalar_replace::WellKnownTypes::default()
+    };
 
-    if opt >= OptLevel::Two {
-        inline::inline_program(program);
+    let LinkedMirProgram {
+        type_defs,
+        globals,
+        funcs,
+        impl_rules,
+        ..
+    } = program;
+    let impl_index = devirtualize::ImplIndex::new(impl_rules, type_defs, func_metas);
+
+    devirtualize::devirtualize_funcs(&impl_index, funcs, None);
+
+    if opt == OptLevel::One {
+        funcs.par_iter_mut().for_each(|(_, lf)| {
+            if !matches!(lf.key, FuncKey::PackageInit) {
+                optimize_function_o1(type_defs, &mut lf.body);
+            }
+        });
+    } else {
+        let inlined = inline::inline_funcs(&impl_index, funcs);
+        // Second devirtualization pass only revisits functions where inlining
+        // actually spliced a callee body and could have exposed concrete receivers.
+        if inlined.iter().any(|&changed| changed) {
+            devirtualize::devirtualize_funcs(&impl_index, funcs, Some(&inlined));
+        }
+
+        let type_env = scalar_replace::LinkedTypeEnv {
+            type_defs,
+            globals,
+            impl_index: &impl_index,
+            well_known,
+        };
+        let escape_meta = escape_meta.expect("computed for O2+");
+        let escape_env = escape_meta.env(type_defs);
+
+        funcs.par_iter_mut().for_each(|(_, lf)| {
+            if !matches!(lf.key, FuncKey::PackageInit) {
+                optimize_function_o2(&type_env, &escape_env, &mut lf.body);
+            }
+        });
     }
-
-    cleanup::cleanup_program(program);
 
     if cfg!(debug_assertions)
         && let Err(err) = program.validate()
     {
         panic!("LinkedMirProgram invariant violated after optimize({opt:?}): {err}");
     }
+}
+
+/// Reconcile pre-link conservative `AggregateKind::Class::finalizable` flags
+/// against the authoritative linked `LocalClassDecl::cleanup` table so dead
+/// non-finalizable cross-package allocations can be discarded accurately.
+fn refine_finalizable_flags(type_defs: &[(PackageIdx, LocalTypeDef)], body: &mut MirFunctionBody) {
+    for block in &mut body.blocks {
+        for stmt in &mut block.statements {
+            if let StatementKind::Assign {
+                value:
+                    Rvalue::Aggregate {
+                        kind:
+                            AggregateKind::Class {
+                                class, finalizable, ..
+                            },
+                        ..
+                    },
+                ..
+            } = &mut stmt.kind
+                && *finalizable
+                && let Some((_, td)) = type_defs.get(class.as_usize())
+                && let LocalTypeDecl::Class(cls) = &td.decl
+                && cls.cleanup.is_none()
+            {
+                *finalizable = false;
+            }
+        }
+    }
+}
+
+fn body_size(body: &MirFunctionBody) -> (usize, usize, usize, usize) {
+    let stmt_count: usize = body.blocks.iter().map(|b| b.statements.len()).sum();
+    let captured_count = body.locals.iter().filter(|l| l.is_captured).count();
+    (
+        body.blocks.len(),
+        body.locals.len(),
+        stmt_count,
+        captured_count,
+    )
+}
+
+fn optimize_function_o1(type_defs: &[(PackageIdx, LocalTypeDef)], func: &mut MirFunction) {
+    if let MirFunctionKind::Bytecode(body) = &mut func.kind {
+        refine_finalizable_flags(type_defs, body);
+        optimize_body_o1(body, func.arity);
+    }
+    for lambda in &mut func.lambdas {
+        optimize_function_o1(type_defs, lambda);
+    }
+}
+
+fn optimize_body_o1(body: &mut MirFunctionBody, arity: usize) {
+    if body.blocks.is_empty() {
+        return;
+    }
+
+    for _ in 0..MAX_FIXPOINT_ITERS {
+        let before = body_size(body);
+        cleanup::strip_nops(body);
+        cleanup::eliminate_dead_blocks(body);
+        cleanup::merge_passthrough_blocks(body);
+        cleanup::merge_linear_blocks(body);
+        effects::remove_trivial_drops(body);
+        values::eliminate_dead_stores(body, arity, OptLevel::One);
+        cleanup::propagate_copies(body, arity);
+        cleanup::release_body_cells(body);
+        cleanup::eliminate_dead_locals(body, arity);
+        cleanup::merge_passthrough_blocks(body);
+        if body_size(body) == before {
+            break;
+        }
+    }
+
+    values::materialize_operand_prefixes(body);
+    cleanup::eliminate_dead_blocks(body);
+    cleanup::reorder_blocks_rpo(body);
+}
+
+fn optimize_function_o2(
+    type_env: &scalar_replace::LinkedTypeEnv<'_>,
+    escape_env: &escape_local::EscapeLocalEnv<'_>,
+    func: &mut MirFunction,
+) {
+    if let MirFunctionKind::Bytecode(body) = &mut func.kind {
+        refine_finalizable_flags(type_env.type_defs, body);
+        optimize_body_o2(type_env, escape_env, body, func.arity);
+    }
+    for lambda in &mut func.lambdas {
+        optimize_function_o2(type_env, escape_env, lambda);
+    }
+}
+
+fn optimize_body_o2(
+    type_env: &scalar_replace::LinkedTypeEnv<'_>,
+    escape_env: &escape_local::EscapeLocalEnv<'_>,
+    body: &mut MirFunctionBody,
+    arity: usize,
+) {
+    if body.blocks.is_empty() {
+        return;
+    }
+
+    for _ in 0..MAX_FIXPOINT_ITERS {
+        let before = body_size(body);
+        cleanup::strip_nops(body);
+        cleanup::eliminate_dead_blocks(body);
+        cleanup::merge_passthrough_blocks(body);
+        cleanup::merge_linear_blocks(body);
+        let folded = values::fold_constants(body, arity);
+        cleanup::eliminate_dead_blocks(body);
+        let replaced = scalar_replace::run(type_env, body, arity);
+        effects::remove_trivial_drops(body);
+        values::eliminate_dead_stores(body, arity, OptLevel::Two);
+        cleanup::propagate_copies(body, arity);
+        let settled = scalar_replace::settle_type_changes(type_env, body);
+        cleanup::release_body_cells(body);
+        cleanup::eliminate_dead_locals(body, arity);
+        cleanup::merge_passthrough_blocks(body);
+        if !folded && !replaced && !settled && body_size(body) == before {
+            break;
+        }
+    }
+
+    redundancy::optimize(body, arity, escape_env);
+    scalar_replace::settle_type_changes(type_env, body);
+    values::materialize_operand_prefixes(body);
+    cleanup::eliminate_dead_blocks(body);
+    cleanup::reorder_blocks_rpo(body);
 }
 
 // ============================================================================
@@ -136,101 +340,87 @@ pub(crate) fn terminator_defines(terminator: &Terminator, local: Local) -> bool 
     }
 }
 
-/// Count direct definitions of each local across `body` (assignments,
-/// `FreshCell`, `landing` slots, and terminator destinations).
+/// Count definition sites for each local across all blocks: assignments
+/// (by `base_local`), `FreshCell`, terminator destinations (by `base_local`),
+/// and handler landing slots.
 pub(crate) fn count_local_defs(body: &MirFunctionBody) -> Vec<usize> {
     let mut defs = vec![0usize; body.locals.len()];
+    for (_, landing) in body.handlers() {
+        defs[landing.error_local.0] += 1;
+        defs[landing.context_local.0] += 1;
+    }
     for block in &body.blocks {
-        if let Some(landing) = block.landing {
-            defs[landing.error_local.0] += 1;
-            defs[landing.context_local.0] += 1;
-        }
         for stmt in &block.statements {
             match &stmt.kind {
-                StatementKind::Assign {
-                    destination: Place::Local(l),
-                    ..
+                StatementKind::Assign { destination, .. } => {
+                    if let Some(local) = destination.base_local() {
+                        defs[local.0] += 1;
+                    }
                 }
-                | StatementKind::FreshCell { local: l, .. } => defs[l.0] += 1,
-                StatementKind::Assign { .. }
-                | StatementKind::Drop(_)
+                StatementKind::FreshCell { local, .. } => defs[local.0] += 1,
+                StatementKind::Drop(_)
                 | StatementKind::Intrinsic { .. }
                 | StatementKind::VirtualFieldStore { .. }
                 | StatementKind::StoreGlobal { .. }
                 | StatementKind::Nop => {}
             }
         }
-        if let Some(term) = &block.terminator {
-            match term {
-                Terminator::NarrowBind { destination, .. } => defs[destination.0] += 1,
-                Terminator::Call {
-                    destination: Place::Local(l),
-                    ..
-                }
-                | Terminator::CallValue {
-                    destination: Place::Local(l),
-                    ..
-                }
-                | Terminator::VirtualCall {
-                    destination: Place::Local(l),
-                    ..
-                }
-                | Terminator::Await {
-                    destination: Place::Local(l),
-                    ..
-                }
-                | Terminator::AwaitAny {
-                    destination: Place::Local(l),
-                    ..
-                }
-                | Terminator::Spawn {
-                    future: Place::Local(l),
-                    ..
-                } => defs[l.0] += 1,
-                _ => {}
-            }
+        if let Some(dest) = match &block.terminator {
+            Some(Terminator::NarrowBind { destination, .. }) => Some(*destination),
+            Some(
+                Terminator::Call { destination, .. }
+                | Terminator::CallValue { destination, .. }
+                | Terminator::VirtualCall { destination, .. }
+                | Terminator::Await { destination, .. }
+                | Terminator::AwaitAny { destination, .. },
+            ) => destination.base_local(),
+            Some(Terminator::Spawn { future, .. }) => future.base_local(),
+            _ => None,
+        } {
+            defs[dest.0] += 1;
         }
     }
     defs
 }
 
-fn count_place_reads(place: &Place, counts: &mut [usize]) {
-    match place {
-        Place::Local(l) => counts[l.0] += 1,
-        Place::Field { base, .. } => count_place_reads(base, counts),
-        Place::Index { base, index, .. } => {
-            count_place_reads(base, counts);
-            counts[index.0] += 1;
-        }
-        Place::Capture(_) => {}
-        Place::Deref(CellId::Local(l)) => counts[l.0] += 1,
-        Place::Deref(CellId::Capture(_)) => {}
-    }
-}
-
-/// Count projection-base / index reads inside a destination place (does not
-/// count a bare `Place::Local(l)` write as a read of `l`).
-fn count_destination_reads(place: &Place, counts: &mut [usize]) {
-    match place {
-        Place::Local(_) | Place::Capture(_) => {}
-        Place::Deref(CellId::Local(l)) => counts[l.0] += 1,
-        Place::Deref(CellId::Capture(_)) => {}
-        Place::Field { base, .. } => count_place_reads(base, counts),
-        Place::Index { base, index, .. } => {
-            count_place_reads(base, counts);
-            counts[index.0] += 1;
+fn for_each_place_read_local(place: &Place, f: &mut impl FnMut(Local)) {
+    let mut cur = place;
+    loop {
+        match cur {
+            Place::Local(l) => {
+                f(*l);
+                break;
+            }
+            Place::Capture(_) => break,
+            Place::Deref(cell) => {
+                if let Some(l) = cell.local() {
+                    f(l);
+                }
+                break;
+            }
+            Place::Field { base, .. } => cur = base,
+            Place::Index { base, index, .. } => {
+                f(*index);
+                cur = base;
+            }
         }
     }
 }
 
-fn count_operand_reads(op: &Operand, counts: &mut [usize]) {
+fn for_each_destination_read_local(place: &Place, f: &mut impl FnMut(Local)) {
+    if !matches!(place, Place::Local(_) | Place::Capture(_)) {
+        for_each_place_read_local(place, f);
+    }
+}
+
+fn for_each_operand_read_local(op: &Operand, f: &mut impl FnMut(Local)) {
     match op {
-        Operand::Copy(p) | Operand::Move(p) => count_place_reads(p, counts),
+        Operand::Copy(p) | Operand::Move(p) => for_each_place_read_local(p, f),
         Operand::Constant(_) => {}
     }
 }
 
-fn count_rvalue_reads(rv: &Rvalue, counts: &mut [usize]) {
+fn for_each_rvalue_read_local(rv: &Rvalue, f: &mut impl FnMut(Local)) {
     match rv {
         Rvalue::Use(op)
         | Rvalue::Narrow(op)
@@ -243,10 +433,12 @@ fn count_rvalue_reads(rv: &Rvalue, counts: &mut [usize]) {
         | Rvalue::MakeBoundMethod { receiver: op, .. }
         | Rvalue::MakeVirtualBoundMethod { receiver: op, .. }
         | Rvalue::VirtualFieldAccess { receiver: op, .. }
-        | Rvalue::MakeGenericFunctionFromValue { value: op, .. } => count_operand_reads(op, counts),
+        | Rvalue::MakeGenericFunctionFromValue { value: op, .. } => {
+            for_each_operand_read_local(op, f);
+        }
         Rvalue::BinaryOp { left, right, .. } => {
-            count_operand_reads(left, counts);
-            count_operand_reads(right, counts);
+            for_each_operand_read_local(left, f);
+            for_each_operand_read_local(right, f);
         }
         Rvalue::ConcatStrings(ops)
         | Rvalue::Array(_, ops)
@@ -254,20 +446,20 @@ fn count_rvalue_reads(rv: &Rvalue, counts: &mut [usize]) {
         | Rvalue::MakeClosure { captures: ops, .. }
         | Rvalue::MakeVirtualFunction { type_args: ops, .. } => {
             for op in ops {
-                count_operand_reads(op, counts);
+                for_each_operand_read_local(op, f);
             }
         }
         Rvalue::Map(_, _, entries) => {
             for (k, v) in entries {
-                count_operand_reads(k, counts);
-                count_operand_reads(v, counts);
+                for_each_operand_read_local(k, f);
+                for_each_operand_read_local(v, f);
             }
         }
         Rvalue::IsOmitted(p)
         | Rvalue::Take(p)
         | Rvalue::Discriminant(p)
         | Rvalue::TypeTag(p)
-        | Rvalue::Len(p) => count_place_reads(p, counts),
+        | Rvalue::Len(p) => for_each_place_read_local(p, f),
         Rvalue::TraceHookSettings { .. }
         | Rvalue::Uint8Array(_)
         | Rvalue::MakeGenericFunction { .. }
@@ -276,103 +468,396 @@ fn count_rvalue_reads(rv: &Rvalue, counts: &mut [usize]) {
     }
 }
 
+/// Visit every read local in a single statement without allocating.
+pub(crate) fn for_each_read_local_in_statement(stmt: &Statement, f: &mut impl FnMut(Local)) {
+    match &stmt.kind {
+        StatementKind::Assign { destination, value } => {
+            for_each_destination_read_local(destination, f);
+            for_each_rvalue_read_local(value, f);
+        }
+        StatementKind::Drop(p) => for_each_place_read_local(p, f),
+        StatementKind::FreshCell { local, .. } => f(*local),
+        StatementKind::Intrinsic { args, .. } => {
+            for a in args {
+                for_each_operand_read_local(a, f);
+            }
+        }
+        StatementKind::VirtualFieldStore {
+            receiver, value, ..
+        } => {
+            for_each_operand_read_local(receiver, f);
+            for_each_operand_read_local(value, f);
+        }
+        StatementKind::StoreGlobal { value, .. } => for_each_operand_read_local(value, f),
+        StatementKind::Nop => {}
+    }
+}
+
+/// Visit every read local in a single terminator without allocating.
+pub(crate) fn for_each_read_local_in_terminator(term: &Terminator, f: &mut impl FnMut(Local)) {
+    match term {
+        Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
+        Terminator::Branch { condition, .. } => for_each_operand_read_local(condition, f),
+        Terminator::NarrowBind { source, .. } => for_each_operand_read_local(source, f),
+        Terminator::Switch { discriminant, .. } => for_each_operand_read_local(discriminant, f),
+        Terminator::Call {
+            callee,
+            args,
+            destination,
+            ..
+        }
+        | Terminator::CallValue {
+            callee,
+            args,
+            destination,
+            ..
+        } => {
+            for_each_operand_read_local(callee, f);
+            for a in args {
+                for_each_operand_read_local(a, f);
+            }
+            for_each_destination_read_local(destination, f);
+        }
+        Terminator::VirtualCall {
+            args, destination, ..
+        } => {
+            for a in args {
+                for_each_operand_read_local(a, f);
+            }
+            for_each_destination_read_local(destination, f);
+        }
+        Terminator::Spawn { plan, future, .. } => {
+            for_each_operand_read_local(plan, f);
+            for_each_destination_read_local(future, f);
+        }
+        Terminator::Await {
+            future,
+            destination,
+            ..
+        } => {
+            for_each_place_read_local(future, f);
+            for_each_destination_read_local(destination, f);
+        }
+        Terminator::AwaitAny {
+            futures,
+            destination,
+            ..
+        } => {
+            for_each_operand_read_local(futures, f);
+            for_each_destination_read_local(destination, f);
+        }
+        Terminator::Throw { value } => for_each_operand_read_local(value, f),
+        Terminator::Rethrow { value, context } => {
+            for_each_operand_read_local(value, f);
+            for_each_operand_read_local(context, f);
+        }
+    }
+}
+
+/// Count local read uses in a single statement.
+pub(crate) fn count_in_statement(stmt: &Statement, uses: &mut [usize]) {
+    for_each_read_local_in_statement(stmt, &mut |local| uses[local.0] += 1);
+}
+
+/// Count local read uses in a single terminator.
+pub(crate) fn count_in_terminator(term: &Terminator, uses: &mut [usize]) {
+    for_each_read_local_in_terminator(term, &mut |local| uses[local.0] += 1);
+}
+
 /// Count reads of every local across `body` (a bare `Place::Local` write is not
-/// counted, while reads in projections, derefs, operands, and `Drop` are).
+/// counted, while reads in projections, derefs, operands, `Drop`, `FreshCell`,
+/// and handler landing slots are).
 pub(crate) fn count_local_uses(body: &MirFunctionBody) -> Vec<usize> {
     let mut uses = vec![0usize; body.locals.len()];
     for block in &body.blocks {
         for stmt in &block.statements {
-            match &stmt.kind {
-                StatementKind::Assign { destination, value } => {
-                    count_destination_reads(destination, &mut uses);
-                    count_rvalue_reads(value, &mut uses);
-                }
-                StatementKind::Drop(p) => count_place_reads(p, &mut uses),
-                StatementKind::FreshCell { local, carry_value } => {
-                    if *carry_value {
-                        uses[local.0] += 1;
-                    }
-                }
-                StatementKind::Intrinsic { args, .. } => {
-                    for a in args {
-                        count_operand_reads(a, &mut uses);
-                    }
-                }
-                StatementKind::VirtualFieldStore {
-                    receiver, value, ..
-                } => {
-                    count_operand_reads(receiver, &mut uses);
-                    count_operand_reads(value, &mut uses);
-                }
-                StatementKind::StoreGlobal { value, .. } => {
-                    count_operand_reads(value, &mut uses);
-                }
-                StatementKind::Nop => {}
-            }
+            count_in_statement(stmt, &mut uses);
         }
         if let Some(term) = &block.terminator {
-            match term {
-                Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
-                Terminator::Branch { condition, .. } => count_operand_reads(condition, &mut uses),
-                Terminator::NarrowBind { source, .. } => count_operand_reads(source, &mut uses),
-                Terminator::Switch { discriminant, .. } => {
-                    count_operand_reads(discriminant, &mut uses);
-                }
-                Terminator::Call {
-                    callee,
-                    args,
-                    destination,
-                    ..
-                }
-                | Terminator::CallValue {
-                    callee,
-                    args,
-                    destination,
-                    ..
-                } => {
-                    count_operand_reads(callee, &mut uses);
-                    for a in args {
-                        count_operand_reads(a, &mut uses);
-                    }
-                    count_destination_reads(destination, &mut uses);
-                }
-                Terminator::VirtualCall {
-                    args, destination, ..
-                } => {
-                    for a in args {
-                        count_operand_reads(a, &mut uses);
-                    }
-                    count_destination_reads(destination, &mut uses);
-                }
-                Terminator::Spawn { plan, future, .. } => {
-                    count_operand_reads(plan, &mut uses);
-                    count_destination_reads(future, &mut uses);
-                }
-                Terminator::Await {
-                    future,
-                    destination,
-                    ..
-                } => {
-                    count_place_reads(future, &mut uses);
-                    count_destination_reads(destination, &mut uses);
-                }
-                Terminator::AwaitAny {
-                    futures,
-                    destination,
-                    ..
-                } => {
-                    count_operand_reads(futures, &mut uses);
-                    count_destination_reads(destination, &mut uses);
-                }
-                Terminator::Throw { value } => count_operand_reads(value, &mut uses),
-                Terminator::Rethrow { value, context } => {
-                    count_operand_reads(value, &mut uses);
-                    count_operand_reads(context, &mut uses);
-                }
-            }
+            count_in_terminator(term, &mut uses);
         }
     }
+    for (_, landing) in body.handlers() {
+        uses[landing.error_local.0] += 1;
+        uses[landing.context_local.0] += 1;
+    }
     uses
+}
+
+// ============================================================================
+// Operand substitution helpers (used by copy propagation and constant folding)
+// ============================================================================
+
+fn apply_subst_to_operand(op: &mut Operand, subst: &FxHashMap<Local, Operand>) -> bool {
+    match op {
+        Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
+            if let Some(new_op) = subst.get(l).cloned() {
+                *op = new_op;
+                true
+            } else {
+                false
+            }
+        }
+        Operand::Copy(p) | Operand::Move(p) => apply_subst_to_place_locals(p, subst),
+        Operand::Constant(_) => false,
+    }
+}
+
+fn apply_subst_to_place_locals(p: &mut Place, subst: &FxHashMap<Local, Operand>) -> bool {
+    match p {
+        Place::Local(l) => {
+            if let Some(Operand::Copy(Place::Local(new_l)) | Operand::Move(Place::Local(new_l))) =
+                subst.get(l)
+                && *l != *new_l
+            {
+                *l = *new_l;
+                true
+            } else {
+                false
+            }
+        }
+        Place::Capture(_) => false,
+        Place::Deref(cell) => {
+            if let Some(local) = cell.local() {
+                debug_assert!(!subst.contains_key(&local), "substituting captured {local}");
+            }
+            false
+        }
+        Place::Field { base, .. } => apply_subst_to_place_locals(base, subst),
+        Place::Index { base, index, .. } => {
+            let mut changed = false;
+            if let Some(Operand::Copy(Place::Local(new_l)) | Operand::Move(Place::Local(new_l))) =
+                subst.get(index).cloned()
+                && *index != new_l
+            {
+                *index = new_l;
+                changed = true;
+            }
+            changed |= apply_subst_to_place_locals(base, subst);
+            changed
+        }
+    }
+}
+
+fn apply_subst_to_rvalue(rv: &mut Rvalue, subst: &FxHashMap<Local, Operand>) -> bool {
+    match rv {
+        Rvalue::Use(op)
+        | Rvalue::Narrow(op)
+        | Rvalue::Widen(op)
+        | Rvalue::UnaryOp { operand: op, .. }
+        | Rvalue::Convert { operand: op, .. }
+        | Rvalue::IsType { operand: op, .. }
+        | Rvalue::IsTypeTag { operand: op, .. }
+        | Rvalue::SatisfiesBound { ty: op, .. }
+        | Rvalue::MakeBoundMethod { receiver: op, .. }
+        | Rvalue::MakeVirtualBoundMethod { receiver: op, .. }
+        | Rvalue::VirtualFieldAccess { receiver: op, .. }
+        | Rvalue::MakeGenericFunctionFromValue { value: op, .. } => {
+            apply_subst_to_operand(op, subst)
+        }
+        Rvalue::BinaryOp { left, right, .. } => {
+            let mut changed = apply_subst_to_operand(left, subst);
+            changed |= apply_subst_to_operand(right, subst);
+            changed
+        }
+        Rvalue::Array(_, elems)
+        | Rvalue::ConcatStrings(elems)
+        | Rvalue::Aggregate { fields: elems, .. }
+        | Rvalue::MakeClosure {
+            captures: elems, ..
+        }
+        | Rvalue::MakeVirtualFunction {
+            type_args: elems, ..
+        } => {
+            let mut changed = false;
+            for e in elems {
+                changed |= apply_subst_to_operand(e, subst);
+            }
+            changed
+        }
+        Rvalue::Map(_, _, entries) => {
+            let mut changed = false;
+            for (k, v) in entries {
+                changed |= apply_subst_to_operand(k, subst);
+                changed |= apply_subst_to_operand(v, subst);
+            }
+            changed
+        }
+        Rvalue::Discriminant(p)
+        | Rvalue::TypeTag(p)
+        | Rvalue::Len(p)
+        | Rvalue::IsOmitted(p)
+        | Rvalue::Take(p) => apply_subst_to_place_locals(p, subst),
+        Rvalue::Uint8Array(_)
+        | Rvalue::LoadType(_)
+        | Rvalue::TraceHookSettings { .. }
+        | Rvalue::CurrentPackage
+        | Rvalue::MakeGenericFunction { .. } => false,
+    }
+}
+
+pub(crate) fn apply_subst_to_statement(
+    stmt: &mut Statement,
+    subst: &FxHashMap<Local, Operand>,
+) -> bool {
+    match &mut stmt.kind {
+        StatementKind::Assign { value, .. } => apply_subst_to_rvalue(value, subst),
+        StatementKind::Intrinsic { args, .. } => {
+            let mut changed = false;
+            for arg in args {
+                changed |= apply_subst_to_operand(arg, subst);
+            }
+            changed
+        }
+        StatementKind::VirtualFieldStore {
+            receiver, value, ..
+        } => {
+            let mut changed = apply_subst_to_operand(receiver, subst);
+            changed |= apply_subst_to_operand(value, subst);
+            changed
+        }
+        StatementKind::StoreGlobal { value, .. } => apply_subst_to_operand(value, subst),
+        StatementKind::Drop(_) | StatementKind::FreshCell { .. } | StatementKind::Nop => false,
+    }
+}
+
+pub(crate) fn apply_subst_to_terminator(
+    term: &mut Terminator,
+    subst: &FxHashMap<Local, Operand>,
+) -> bool {
+    match term {
+        Terminator::Branch { condition, .. } => apply_subst_to_operand(condition, subst),
+        Terminator::NarrowBind { source, .. } => apply_subst_to_operand(source, subst),
+        Terminator::Switch { discriminant, .. } => apply_subst_to_operand(discriminant, subst),
+        Terminator::Call { callee, args, .. } | Terminator::CallValue { callee, args, .. } => {
+            let mut changed = apply_subst_to_operand(callee, subst);
+            for arg in args {
+                changed |= apply_subst_to_operand(arg, subst);
+            }
+            changed
+        }
+        Terminator::VirtualCall { args, .. } => {
+            let mut changed = false;
+            for arg in args {
+                changed |= apply_subst_to_operand(arg, subst);
+            }
+            changed
+        }
+        Terminator::Spawn { plan, .. } => apply_subst_to_operand(plan, subst),
+        Terminator::Throw { value } => apply_subst_to_operand(value, subst),
+        Terminator::Rethrow { value, context } => {
+            let mut changed = apply_subst_to_operand(value, subst);
+            changed |= apply_subst_to_operand(context, subst);
+            changed
+        }
+        Terminator::Await { future, .. } => apply_subst_to_place_locals(future, subst),
+        Terminator::AwaitAny { futures, .. } => apply_subst_to_operand(futures, subst),
+        Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => false,
+    }
+}
+
+/// Normalize a union of `RuntimeTy` members: flatten nested unions, drop
+/// `Never`, collapse to `Unknown` if any member is `Unknown`, sort canonically,
+/// and deduplicate.
+pub(crate) fn normalize_runtime_union(members: Vec<RuntimeTy>) -> RuntimeTy {
+    fn push_flat(ty: RuntimeTy, out: &mut Vec<RuntimeTy>, has_unknown: &mut bool) {
+        match ty {
+            RuntimeTy::Union(inner) => {
+                for m in inner {
+                    push_flat(m, out, has_unknown);
+                }
+            }
+            RuntimeTy::Never => {}
+            RuntimeTy::Unknown => *has_unknown = true,
+            other => out.push(other),
+        }
+    }
+
+    let mut flat = Vec::with_capacity(members.len());
+    let mut has_unknown = false;
+    for m in members {
+        push_flat(m, &mut flat, &mut has_unknown);
+    }
+    if has_unknown {
+        return RuntimeTy::Unknown;
+    }
+    flat.sort_by(cmp_runtime_ty);
+    flat.dedup();
+    match flat.len() {
+        0 => RuntimeTy::Never,
+        1 => flat.into_iter().next().expect("single member"),
+        _ => RuntimeTy::Union(flat.into_boxed_slice()),
+    }
+}
+
+/// Recursively canonicalize every union inside `ty`.
+pub(crate) fn canonicalize_runtime_ty(ty: RuntimeTy) -> RuntimeTy {
+    match ty {
+        RuntimeTy::List(inner) => RuntimeTy::List(Box::new(canonicalize_runtime_ty(*inner))),
+        RuntimeTy::Map { key, value } => RuntimeTy::Map {
+            key: Box::new(canonicalize_runtime_ty(*key)),
+            value: Box::new(canonicalize_runtime_ty(*value)),
+        },
+        RuntimeTy::Union(members) => {
+            normalize_runtime_union(members.into_iter().map(canonicalize_runtime_ty).collect())
+        }
+        RuntimeTy::Tuple(members) => {
+            RuntimeTy::Tuple(members.into_iter().map(canonicalize_runtime_ty).collect())
+        }
+        RuntimeTy::Class(id, args) => {
+            RuntimeTy::Class(id, args.into_iter().map(canonicalize_runtime_ty).collect())
+        }
+        RuntimeTy::Interface(id, args, assoc) => RuntimeTy::Interface(
+            id,
+            args.into_iter().map(canonicalize_runtime_ty).collect(),
+            assoc
+                .into_iter()
+                .map(|(n, t)| (n, canonicalize_runtime_ty(t)))
+                .collect(),
+        ),
+        RuntimeTy::Function {
+            params,
+            ret,
+            throws,
+        } => RuntimeTy::Function {
+            params: params
+                .into_iter()
+                .map(|p| RuntimeFunctionParamTy {
+                    name: p.name,
+                    ty: canonicalize_runtime_ty(p.ty),
+                    mode: p.mode,
+                })
+                .collect(),
+            ret: Box::new(canonicalize_runtime_ty(*ret)),
+            throws: Box::new(canonicalize_runtime_ty(*throws)),
+        },
+        RuntimeTy::Future(val, err) => RuntimeTy::Future(
+            Box::new(canonicalize_runtime_ty(*val)),
+            Box::new(canonicalize_runtime_ty(*err)),
+        ),
+        RuntimeTy::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } => RuntimeTy::AssociatedTypeProjection {
+            base: Box::new(canonicalize_runtime_ty(*base)),
+            interface: Box::new(RuntimeInterface::new(
+                interface.name,
+                interface
+                    .generics
+                    .into_iter()
+                    .map(canonicalize_runtime_ty)
+                    .collect(),
+                interface
+                    .associated_types
+                    .into_iter()
+                    .map(|(n, t)| (n, canonicalize_runtime_ty(t)))
+                    .collect(),
+            )),
+            member,
+        },
+        other => other,
+    }
 }
 
 fn for_each_place_in_operand(op: &mut Operand, f: &mut impl FnMut(&mut Place)) {
