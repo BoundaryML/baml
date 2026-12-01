@@ -34,9 +34,11 @@ use std::{cell::RefCell, collections::HashSet};
 
 use rustc_hash::FxHashMap;
 
+#[cfg(feature = "salsa")]
+use crate::DeclName;
 use crate::{
-    DeclName, FunctionParamMode, FunctionParamTy, Head, Interface, Literal, Name, ParamTy, Ty,
-    TypeName,
+    DefaultCompilerHead, FunctionParamMode, FunctionParamTy, Head, Interface, Literal, Name,
+    ParamTy, Ty, TypeName,
 };
 
 /// The declarations the algebra special-cases by identity. Each is a
@@ -87,10 +89,12 @@ impl SpelledHead for TypeName {
 /// compiler cannot use `NoFacts` itself (a [`DeclName`] recovers nothing from
 /// its spelling). Deprecated for the same reason `NoFacts` is: each use marks
 /// a boundary awaiting a real fact context.
+#[cfg(feature = "salsa")]
 #[deprecated = "every LangFacts site is a boundary awaiting a real fact context — supply one (compiler: the scope's Facts) instead of comparing fact-free"]
 #[derive(Debug, Clone, Copy)]
 pub struct LangFacts(pub baml_base::LangRoots);
 
+#[cfg(feature = "salsa")]
 #[expect(
     deprecated,
     reason = "naming `LangFacts` to define its own trait impl fires the lint; this is \
@@ -140,6 +144,7 @@ impl TypeContext<DeclName> for LangFacts {
 /// namespace of the installed `reflect` package, or `None` when it is not
 /// installed. Every compiler-side [`TypeContext`] answers
 /// [`well_known`](TypeContext::well_known) through here.
+#[cfg(feature = "salsa")]
 pub fn well_known_decl(lang: baml_base::LangRoots, head: WellKnownHead) -> Option<DeclName> {
     DeclName::of_lang_item(lang, head.item())
 }
@@ -178,7 +183,7 @@ pub(crate) const PROJECTION_REDUCTION_FUEL: u32 = 256;
 
 /// The result of reducing an associated-type projection `(base as I).member`
 /// through [`TypeContext::project`].
-pub enum ProjectionStep<H: Head = DeclName> {
+pub enum ProjectionStep<H: Head = DefaultCompilerHead> {
     /// The projection *is* this type — the impl's binding or the qualifier's pin.
     /// `(int as Foo).Assoc` with `impl Foo for int { type Assoc = string }` reduces
     /// to `string`; the projection is a pure, side-effect-free type-level operator,
@@ -197,7 +202,7 @@ pub enum ProjectionStep<H: Head = DeclName> {
 /// not" or merely "cannot determine") makes the algebra conservative — it will
 /// not collapse, absorb, or equate what it cannot confirm. A missing fact
 /// therefore degrades only to "not necessarily equivalent / subtype".
-pub trait TypeContext<H: Head = DeclName> {
+pub trait TypeContext<H: Head = DefaultCompilerHead> {
     /// The head this context represents the well-known declaration `head` with.
     ///
     /// The algebra never inspects a head's spelling — heads are opaque values it
@@ -1158,7 +1163,7 @@ impl<H: Head> MuPhase<H> for Canonical {
 /// Ordering (`PartialOrd`/`Ord`) is the canonical sort key for union members; it
 /// has no semantic meaning beyond producing a deterministic canonical form.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum NormalTy<H: Head = DeclName, P: MuPhase<H> = Canonical> {
+enum NormalTy<H: Head = DefaultCompilerHead, P: MuPhase<H> = Canonical> {
     // Primitive leaves
     Int,
     Bigint,
@@ -2833,7 +2838,7 @@ impl<H: Head> NormalParam<H> {
 
 mod mu;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "salsa"))]
 mod tests;
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -3108,15 +3113,15 @@ impl NormalTy {
 /// The interned representation is headed by the compiler's head by construction
 /// (`interned::InferTy::Class(DeclName, ..)`), so this whole ingestion path is
 /// fixed at `H = DeclName`; only the μ-phase varies.
-impl NormalTy<DeclName, Named> {
+impl NormalTy<DefaultCompilerHead, Named> {
     /// [`NormalTy::from_ty`], mirrored over `interned::InferTy`; the interned
     /// `Unknown` is the top type, as the plain enum's is.
     fn from_interned<C: TypeContext>(
         ty: &interned::Ty,
         ctx: &C,
-        expanding: &mut HashSet<DeclName>,
+        expanding: &mut HashSet<DefaultCompilerHead>,
         fuel: u32,
-    ) -> NormalTy<DeclName, Named> {
+    ) -> NormalTy<DefaultCompilerHead, Named> {
         use interned::InferTy as K;
         match ty.kind() {
             K::Int => NormalTy::Int,
@@ -3273,9 +3278,9 @@ impl NormalTy<DeclName, Named> {
     fn from_interned_all<C: TypeContext>(
         tys: &[interned::Ty],
         ctx: &C,
-        expanding: &mut HashSet<DeclName>,
+        expanding: &mut HashSet<DefaultCompilerHead>,
         fuel: u32,
-    ) -> Vec<NormalTy<DeclName, Named>> {
+    ) -> Vec<NormalTy<DefaultCompilerHead, Named>> {
         tys.iter()
             .map(|ty| Self::from_interned(ty, ctx, expanding, fuel))
             .collect()

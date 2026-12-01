@@ -42,7 +42,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use crate::{DeclName, Freshness, FunctionParamMode, Name};
+use crate::{DefaultCompilerHead, Freshness, FunctionParamMode, Name};
 
 // -- Flags --------------------------------------------------------------------
 
@@ -286,7 +286,7 @@ impl InferInterface {
     /// order-insensitivity invariant (and `Interface::new`'s signature —
     /// slices sort in place, no `Vec` needed).
     pub fn new(
-        name: DeclName,
+        name: DefaultCompilerHead,
         generics: Box<[Ty]>,
         mut associated_types: Box<[(Name, Ty)]>,
     ) -> InferInterface {
@@ -800,7 +800,7 @@ impl ClosedInterface {
     /// A reference assembled from closed parts, TOTAL into the closed
     /// world: a reference whose every carried type is closed is closed.
     pub fn new(
-        name: DeclName,
+        name: DefaultCompilerHead,
         generics: Box<[ClosedTy]>,
         associated_types: Box<[(Name, ClosedTy)]>,
     ) -> ClosedInterface {
@@ -1078,7 +1078,7 @@ impl Ty {
 
 // -- Tests --------------------------------------------------------------------
 
-#[cfg(test)]
+#[cfg(all(test, feature = "salsa"))]
 mod tests {
     use super::*;
     use crate::{Literal, ParamTy};

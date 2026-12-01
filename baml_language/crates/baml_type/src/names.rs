@@ -36,7 +36,9 @@
 
 use std::fmt;
 
-use baml_base::{LangItem, LangPackage, LangRoots, Name, SourceRoot};
+use baml_base::{LangItem, Name};
+#[cfg(feature = "salsa")]
+use baml_base::{LangPackage, LangRoots, SourceRoot};
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::{BuiltinTypeName, PrimitiveType};
@@ -134,7 +136,22 @@ pub struct QualifiedTypeName<P = Package> {
 
 /// The compiler's qualified name: the declaring package IS its source root.
 /// Session-local — never rendered without a viewpoint, never serialized.
+#[cfg(feature = "salsa")]
 pub type DeclName = QualifiedTypeName<SourceRoot>;
+
+/// Default head type parameter for compiler-facing type families (`Ty`,
+/// `LoweringTy`, `InferTy`, `TypeContext`, `ResolvedAliases`).
+///
+/// With the default `salsa` feature enabled, this is [`DeclName`]
+/// (`QualifiedTypeName<SourceRoot>`). Without `salsa` (e.g. pure wire
+/// consumers like `baml_bcu`), it falls back to [`TypeName`].
+#[cfg(feature = "salsa")]
+pub type DefaultCompilerHead = DeclName;
+
+/// Default head type parameter for compiler-facing type families when built
+/// without the `salsa` feature.
+#[cfg(not(feature = "salsa"))]
+pub type DefaultCompilerHead = crate::TypeName;
 
 /// A package interface blob's qualified name: the declaring package is a slot
 /// in the blob's own dependency table ([`Locator`](crate::wire::Locator)), and
@@ -223,11 +240,13 @@ impl<P> QualifiedTypeName<P> {
 
     /// Whether this names `name` at the root namespace of `pkg`'s declaring
     /// package — the shape every builtin-recognition predicate shares.
+    #[cfg(feature = "salsa")]
     fn is_root_item(&self, name: &str) -> bool {
         self.namespace.is_empty() && self.name.as_str() == name
     }
 }
 
+#[cfg(feature = "salsa")]
 impl DeclName {
     /// A declaration in `root`'s package.
     pub fn in_root(root: SourceRoot, namespace: Vec<Name>, name: Name) -> Self {

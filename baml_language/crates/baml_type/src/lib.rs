@@ -36,6 +36,7 @@ pub mod call_layout;
 mod codegen_ty;
 pub mod compiler_aliases;
 mod crossing;
+#[cfg(feature = "salsa")]
 pub mod decl_cycles;
 mod declaration_name;
 mod defs;
@@ -48,6 +49,7 @@ pub mod json_tags;
 mod names;
 pub mod normalize;
 mod param;
+#[cfg(feature = "salsa")]
 pub mod pattern_overlap;
 mod primitive;
 mod realized_ty;
@@ -55,11 +57,12 @@ mod runtime_ty;
 pub mod simplify_sap;
 mod structural_interface;
 pub mod template;
-#[cfg(test)]
+#[cfg(all(test, feature = "salsa"))]
 pub(crate) mod test_roots;
 pub mod throw_facts;
 pub mod type_kind;
 pub mod typetag;
+#[cfg(feature = "salsa")]
 pub mod unify;
 pub mod user_facing;
 pub mod wire;
@@ -131,6 +134,39 @@ pub enum Freshness {
 pub enum FunctionParamMode {
     Required,
     Optional,
+}
+
+/// What kind of builtin a function is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum BuiltinKind {
+    /// VM instruction — fast, synchronous, no I/O.
+    Vm,
+    /// I/O operation — may be async, may fail with I/O errors.
+    Io,
+    /// Compiler intrinsic — lowered to `StatementKind::Intrinsic` in MIR,
+    /// not compiled as a callable function.
+    Intrinsic,
+    /// BEP-034 `baml.future.__await_any` — lowered to a `Terminator::AwaitAny`
+    /// suspend point (like `await`), not a normal call. The single argument is
+    /// the array of futures; the result is the `int` index of the first to
+    /// settle.
+    AwaitAny,
+    /// `baml.spawn.__spawn` — lowered to a `Terminator::Spawn` suspend point,
+    /// not a normal call. The single argument is the `baml.spawn.Plan<T, E>`
+    /// to run; the result is the new task's `Future<T, E>`.
+    Spawn,
+}
+
+impl BuiltinKind {
+    /// Whether the builtin is lowered where it is called instead of compiled
+    /// into a callable: it has no function value, so it may only be the callee
+    /// of a direct call.
+    pub const fn lowers_at_call_site(self) -> bool {
+        match self {
+            BuiltinKind::Vm | BuiltinKind::Io => false,
+            BuiltinKind::Intrinsic | BuiltinKind::AwaitAny | BuiltinKind::Spawn => true,
+        }
+    }
 }
 
 /// Flatten, deduplicate, and collapse a vec of widened types into a single `Ty`.
@@ -761,7 +797,7 @@ impl HeadDisplay for crate::DeclarationName {
 /// is the *only* head-specific decision in the walk, and it already lives behind
 /// [`qtn`](TyRenderStrategy::qtn) — so the structure below stays a single
 /// implementation rather than gaining a runtime twin.
-pub trait TyRenderStrategy<N = DeclName> {
+pub trait TyRenderStrategy<N = DefaultCompilerHead> {
     /// Render a head's dotted path (package/namespace/name) *without*
     /// any `<...>` suffix; the renderer appends any type args separately.
     fn qtn(&self, qtn: &N) -> String;

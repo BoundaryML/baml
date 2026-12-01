@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 
 use baml_base::Name;
+pub use baml_bcu::{ExternalCallTarget, ExternalLinkability};
 use baml_compiler2_hir::loc::{DeclRef, FunctionLoc};
 use baml_type::{DeclName, ParamTy};
 
@@ -16,57 +17,6 @@ use crate::extern_loc::{
     ExternFunctionLoc, ExternRowAddr, FunctionRef, extern_function_row, extern_owner_generics,
     extern_signature_ty,
 };
-
-/// The stable, source-location-free identity of a callable exported across a
-/// package boundary.  These names are exactly the material MIR needs to build
-/// its linked item reference; consumers must never fabricate a `FunctionLoc`
-/// for a source-less package.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExternalCallTarget<N: baml_type::Head = baml_type::DeclName> {
-    /// A free function, named as an item: its package (the head's root at
-    /// compile time, a spelling on the wire), namespace, and name.
-    Free { function: N },
-    /// A class-inherent method: the owning class as a head, and the method.
-    Method { class: N, name: baml_base::Name },
-    /// An interface method: the interface as a head, and the method.
-    Interface {
-        interface: N,
-        method: baml_base::Name,
-    },
-}
-
-impl<N: baml_type::Head> ExternalCallTarget<N> {
-    /// This target with every head replaced by what `f` resolves it to: the
-    /// one operation that moves a target between the database's root-headed
-    /// form and the wire's name-headed form.
-    pub fn try_map_heads<M: baml_type::Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExternalCallTarget<M>, E> {
-        Ok(match self {
-            Self::Free { function } => ExternalCallTarget::Free {
-                function: f(function)?,
-            },
-            Self::Method { class, name } => ExternalCallTarget::Method {
-                class: f(class)?,
-                name: name.clone(),
-            },
-            Self::Interface { interface, method } => ExternalCallTarget::Interface {
-                interface: f(interface)?,
-                method: method.clone(),
-            },
-        })
-    }
-}
-
-/// Whether an exported callable has a symbol that a source-less consumer may
-/// link. Builtin bodies currently require source-owned lowering and therefore
-/// remain deliberately reserved until a builtin supplies an explicit ABI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExternalLinkability {
-    Linkable,
-    ReservedBuiltin,
-}
 
 /// A function's effect: plain (ground - inference never leaks variables,
 /// finalize defaults unconstrained effects to `never`). Wrapped for the
