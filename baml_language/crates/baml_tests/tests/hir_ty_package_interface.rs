@@ -14,8 +14,8 @@ use baml_compiler2_hir_ty::{
     },
     impls::{ResolvedImplFacts, impl_facts, package_impl_locs},
     package_interface::{
-        ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType, PackageInterface,
-        ReExport, ResolvedValue, WireInterface, export_interface, exported_takes_self,
+        BcuMeta, ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType,
+        PackageInterface, ReExport, ResolvedValue, export_interface, exported_takes_self,
         import_interface, interface_digest, package_interface, package_resolution_context,
         reduce_ground_projections,
     },
@@ -189,14 +189,14 @@ fn forged_library_blob(forge: impl FnOnce(&mut PackageInterface<TypeName>)) -> V
     encode_wire(&slotted("app", wire.dependencies, interface))
 }
 
-fn encode_wire(wire: &WireInterface) -> Vec<u8> {
+fn encode_wire(wire: &BcuMeta) -> Vec<u8> {
     baml_artifact::encode(baml_artifact::ArtifactKind::PackageInterface, wire)
         .expect("package interface serializes")
 }
 
 /// A blob's rows spelled by the edge name of each head's slot (`Local` for
 /// the exporting package itself): the legible form the forges below edit.
-fn named(wire: &WireInterface) -> PackageInterface<TypeName> {
+fn named(wire: &BcuMeta) -> PackageInterface<TypeName> {
     wire.rows
         .try_map_heads::<_, std::convert::Infallible>(&mut |name: &WireName| {
             Ok(match name.slot().dependency_index() {
@@ -227,7 +227,7 @@ fn locator_spelling(locator: &Locator) -> Name {
 /// Rows spelled by edge name, back onto a dependency table: `own` (and
 /// `Local`) spells the exporting package itself; an edge the table lacks
 /// joins it as a prelude entry — the forges name language packages only.
-fn slotted(own: &str, mut table: Vec<Locator>, rows: PackageInterface<TypeName>) -> WireInterface {
+fn slotted(own: &str, mut table: Vec<Locator>, rows: PackageInterface<TypeName>) -> BcuMeta {
     let rows = rows
         .try_map_heads::<_, std::convert::Infallible>(&mut |name: &TypeName| {
             if name.is_local() || name.package().as_str() == own {
@@ -255,7 +255,7 @@ fn slotted(own: &str, mut table: Vec<Locator>, rows: PackageInterface<TypeName>)
             ))
         })
         .unwrap_or_else(|never| match never {});
-    WireInterface {
+    BcuMeta {
         claimed: baml_base::ClaimedIdentity::default(),
         compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION.to_owned(),
         dependencies: table,

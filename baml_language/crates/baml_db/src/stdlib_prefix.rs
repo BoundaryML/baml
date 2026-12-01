@@ -37,7 +37,7 @@ use crate::{
 /// emit, and a user package emitted against interfaces the served outputs
 /// were not compiled from would not link against them.
 pub struct StdlibPrefix {
-    /// Stdlib package name -> `borsh(WireInterface)`, raw (no artifact
+    /// Stdlib package name -> `borsh(BcuMeta)`, raw (no artifact
     /// envelope): the precompiled stdlib is paired with its build by the
     /// prefix's own key.
     pub interfaces: BTreeMap<String, Vec<u8>>,

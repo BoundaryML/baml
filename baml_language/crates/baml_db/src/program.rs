@@ -171,7 +171,7 @@ impl<'db> CheckedWorld<'db> {
     }
 
     /// The root package's interface as an artifact carries it.
-    pub fn export_interface(&self) -> baml_compiler2_hir_ty::package_interface::WireInterface {
+    pub fn export_interface(&self) -> baml_compiler2_hir_ty::package_interface::BcuMeta {
         baml_compiler2_hir_ty::package_interface::export_interface(self.db, self.root)
     }
 
