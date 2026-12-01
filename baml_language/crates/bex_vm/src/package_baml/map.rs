@@ -310,12 +310,13 @@ impl BamlClassMap for PackageBamlImpl {
         map.iter().flat_map(|(key, value)| [*key, *value]).collect()
     }
 
-    fn _entry_at(vm: &mut BexVm, map: MapView<'_>, index: i64) -> Option<Value> {
+    fn _entry_at(map: MapView<'_>, index: i64) -> Option<bex_vm_types::Tuple> {
         let entry = map.entry_at(usize::try_from(index).ok()?)?;
         let slots = [map.key_ty.clone(), map.value_ty.clone()];
-        let tuple = bex_vm_types::Tuple::new(slots, [entry.key, entry.value])
-            .expect("a map entry has two slots");
-        Some(Value::object(vm.tlab.alloc_tuple(tuple)))
+        Some(
+            bex_vm_types::Tuple::new(slots, [entry.key, entry.value])
+                .expect("a map entry has two slots"),
+        )
     }
 
     fn __entry_has(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {

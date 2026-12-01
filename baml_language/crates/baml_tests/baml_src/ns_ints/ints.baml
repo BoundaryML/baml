@@ -813,7 +813,7 @@ test "int_boxed_values_as_map_keys" {
     assert.equal(m[int_add_(int.min_value(), 0)], "min");
     m[int_add_(4611686018427387903, 1)] = "boundary";
     assert.equal(m[4611686018427387904], "boundary");
-    assert.equal(m.keys(), [int.max_value(), int.min_value(), 4611686018427387904])
+    assert.equal(m.keys().collect(), [int.max_value(), int.min_value(), 4611686018427387904])
 }
 
 test "int_boxed_values_sort" {

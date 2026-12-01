@@ -885,7 +885,6 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
 
     /// (internal) Reads one insertion-ordered pair, or `null` past the end.
     /// The pair's declared slot types and reference sharing are preserved.
-    //baml:mut_vm
     //baml:local_twin
     function _entry_at(self, index: int) -> (K, V)? throws never {
         $rust_function
