@@ -19,7 +19,7 @@ workspace = true
 [dependencies]
 baml_artifact = { workspace = true }
 baml_builtins2 = { workspace = true }
-baml_db = { workspace = true, features = [ "rust_backend" ] }
+baml_db = { workspace = true }
 baml_env = { workspace = true }
 baml_exec = { workspace = true }
 baml_fmt = { workspace = true }
@@ -49,7 +49,6 @@ sys_native = { workspace = true, features = [ "bundle-http" ] }
 anyhow = { workspace = true }
 clap = { workspace = true, features = [ "color", "env", "wrap_help" ] }
 console = { workspace = true }
-dunce = { workspace = true }
 gix = { workspace = true }
 hex = { workspace = true }
 indicatif = { workspace = true }
