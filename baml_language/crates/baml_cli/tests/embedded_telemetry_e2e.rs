@@ -1041,6 +1041,8 @@ function main() -> void {
         "[channels.canary]\nactive_version = \"0.0.79\"\n",
     )
     .unwrap();
+    let passive_checks_disabled = "[update]\nauto_check = false\n";
+    std::fs::write(home.join(".baml/config.toml"), passive_checks_disabled).unwrap();
     let missing = temp
         .path()
         .join("missing-project-sentinel")
@@ -1107,12 +1109,21 @@ function main() -> void {
                 json!({"metadata": {"scenario": scenario}}).to_string(),
             )
             .env("BAML_TOOLCHAIN", toolchain)
-            .env("BAML_MANIFEST_BASE_URL", "invalid://release-source")
+            .env(
+                "BAML_MANIFEST_BASE_URL",
+                if matches!(scenario, "delegated" | "version") {
+                    // Local toolchains also check wrapper freshness now. Keep
+                    // child-status fixtures independent of passive failures.
+                    "http://127.0.0.1:1"
+                } else {
+                    "invalid://release-source"
+                },
+            )
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(code), "{scenario}: {output:?}");
         if scenario == "passive-errors" {
-            std::fs::remove_file(home.join(".baml/config.toml")).unwrap();
+            std::fs::write(home.join(".baml/config.toml"), passive_checks_disabled).unwrap();
         }
         if matches!(scenario, "delegated" | "version" | "passive-errors") {
             assert!(String::from_utf8_lossy(&output.stdout).contains("delegated-output-sentinel"));
@@ -1440,19 +1451,21 @@ function main() -> void {
         assert_eq!(dispatch[5], "no_value", "sys.exit has no returned output");
         assert_eq!(dispatch[6], "no_value", "cancellation has no error payload");
     }
+    // Both the channel and wrapper check recover before and after delegation,
+    // and each has an independent refresh attempt. None captures raw values.
     assert_marker(
         "passive-errors",
         "freshness",
         "invalid_argument",
         "recovered",
-        2,
+        4,
     );
     assert_marker(
         "passive-errors",
         "refresh",
         "invalid_argument",
         "recovered",
-        1,
+        2,
     );
     assert_eq!(
         span(
