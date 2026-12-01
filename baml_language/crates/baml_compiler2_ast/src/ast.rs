@@ -1918,38 +1918,7 @@ pub enum FunctionBodyDef {
     Builtin(BuiltinKind),
 }
 
-/// What kind of builtin a function is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum BuiltinKind {
-    /// VM instruction — fast, synchronous, no I/O.
-    Vm,
-    /// I/O operation — may be async, may fail with I/O errors.
-    Io,
-    /// Compiler intrinsic — lowered to `StatementKind::Intrinsic` in MIR,
-    /// not compiled as a callable function.
-    Intrinsic,
-    /// BEP-034 `baml.future.__await_any` — lowered to a `Terminator::AwaitAny`
-    /// suspend point (like `await`), not a normal call. The single argument is
-    /// the array of futures; the result is the `int` index of the first to
-    /// settle.
-    AwaitAny,
-    /// `baml.spawn.__spawn` — lowered to a `Terminator::Spawn` suspend point,
-    /// not a normal call. The single argument is the `baml.spawn.Plan<T, E>`
-    /// to run; the result is the new task's `Future<T, E>`.
-    Spawn,
-}
-
-impl BuiltinKind {
-    /// Whether the builtin is lowered where it is called instead of compiled
-    /// into a callable: it has no function value, so it may only be the callee
-    /// of a direct call.
-    pub const fn lowers_at_call_site(self) -> bool {
-        match self {
-            BuiltinKind::Vm | BuiltinKind::Io => false,
-            BuiltinKind::Intrinsic | BuiltinKind::AwaitAny | BuiltinKind::Spawn => true,
-        }
-    }
-}
+pub use baml_type::BuiltinKind;
 
 /// Source geometry of an LLM function's prompt literal.
 #[derive(Debug, Clone, PartialEq, Eq)]
