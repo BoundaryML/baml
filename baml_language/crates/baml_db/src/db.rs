@@ -791,21 +791,17 @@ impl ProjectDatabase {
     }
 
     /// A served-from-interface root's bytes must decode: a precompiled stdlib
-    /// package is raw `borsh(WireInterface)`, anything else a versioned
+    /// package is raw `borsh(BcuMeta)`, anything else a versioned
     /// `baml_artifact` — the same distinction `interface_digest` hashes by.
     fn decode_interface(
         kind: SourceRootKind,
         bytes: &[u8],
-    ) -> Result<baml_compiler2_hir_ty::package_interface::WireInterface, SourceRootError> {
-        use baml_compiler2_hir_ty::package_interface::WireInterface;
+    ) -> Result<baml_compiler2_hir_ty::package_interface::BcuMeta, SourceRootError> {
+        use baml_compiler2_hir_ty::package_interface::BcuMeta;
         let decoded = if kind == SourceRootKind::Stdlib {
-            borsh::from_slice::<WireInterface>(bytes).map_err(|error| error.to_string())
+            borsh::from_slice::<BcuMeta>(bytes).map_err(|error| error.to_string())
         } else {
-            baml_artifact::decode::<WireInterface>(
-                baml_artifact::ArtifactKind::PackageInterface,
-                bytes,
-            )
-            .map_err(|error| error.to_string())
+            BcuMeta::decode_artifact(bytes).map_err(|error| error.to_string())
         };
         decoded.map_err(|message| SourceRootError::InvalidInterface { message })
     }
@@ -1697,7 +1693,7 @@ mod tests {
         ));
         let blob = baml_artifact::encode(
             baml_artifact::ArtifactKind::PackageInterface,
-            &baml_compiler2_hir_ty::package_interface::WireInterface {
+            &baml_compiler2_hir_ty::package_interface::BcuMeta {
                 claimed: baml_base::ClaimedIdentity::default(),
                 compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION
                     .to_owned(),
