@@ -635,6 +635,25 @@ pub struct Function {
 }
 
 impl Function {
+    /// The frame's slots by name, in De Bruijn order: the declared generics
+    /// (bounds stripped from `display_type_params`), then the callbacks'
+    /// synthetic effect slots, which trail the frame. A host never names an
+    /// effect slot; the engine binds each from its callback argument's type.
+    pub fn frame_slot_names(&self) -> Vec<String> {
+        self.display_type_params
+            .iter()
+            .map(|p| p.split_whitespace().next().unwrap_or(p).to_string())
+            .chain(
+                self.type_param_names
+                    .iter()
+                    .filter(|n| {
+                        baml_type::is_synthetic_effect_param(&baml_type::Name::new(n.as_str()))
+                    })
+                    .cloned(),
+            )
+            .collect()
+    }
+
     /// The stack slots entering a bytecode frame of this function reserves
     /// past its arguments: its locals, then its operand bound
     /// ([`crate::bytecode::CompactCode::max_stack`]), so the dispatch loop's

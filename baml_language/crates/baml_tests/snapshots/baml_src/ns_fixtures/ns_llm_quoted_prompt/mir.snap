@@ -38,7 +38,7 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt(topic: string, client: null | ai
     }
 
     bb4: {
-        _8 = load_type(unknown);
+        _8 = load_type(#0);
         _7 = call const fn ai.Agent.new<copy _8>(const <omitted>, const <omitted>, copy _2, const <omitted>, copy _3) -> [bb5];
     }
 
@@ -170,7 +170,7 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(topic: string) -> ai.Functi
     }
 
     bb3: {
-        _0 = ai.FunctionSpec<string> { const "QuotedPrompt", const fn user.fixtures.llm_quoted_prompt.QuotedPrompt, copy _2, copy _5, copy _6, copy _8 };
+        _0 = ai.FunctionSpec<string> { const "QuotedPrompt", const fn user.fixtures.llm_quoted_prompt.QuotedPrompt<never>, copy _2, copy _5, copy _6, copy _8 };
         goto -> bb4;
     }
 
@@ -405,9 +405,10 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@stream(topic: string, client: nu
     let _5: bool
     let _6: ai.FunctionSpec<string>
     let _7: null | ai.stream.StreamingClient
-    let _8: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _8: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws __effect_param_0)
     let _9: trace.Options | trace.ReservedSpan
     let _10: reflect.Type
+    let _11: reflect.Type
 
     bb0: {
         _4 = copy _2 == const <omitted>;
@@ -441,7 +442,8 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@stream(topic: string, client: nu
 
     bb6: {
         _10 = load_type(string);
-        _0 = call const fn ai.stream.from_spec<copy _10>(copy _6, copy _7, copy _8, copy _9) -> [bb7];
+        _11 = load_type(#0);
+        _0 = call const fn ai.stream.from_spec<copy _10, copy _11>(copy _6, copy _7, copy _8, copy _9) -> [bb7];
     }
 
     bb7: {
@@ -485,7 +487,7 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt(topic: string, client: null | 
     }
 
     bb4: {
-        _8 = load_type(unknown);
+        _8 = load_type(#0);
         _7 = call const fn ai.Agent.new<copy _8>(const <omitted>, const <omitted>, copy _2, const <omitted>, copy _3) -> [bb5];
     }
 
@@ -619,7 +621,7 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(topic: string) -> ai.Func
     }
 
     bb3: {
-        _0 = ai.FunctionSpec<string> { const "BacktickPrompt", const fn user.fixtures.llm_quoted_prompt.BacktickPrompt, copy _2, copy _6, copy _7, copy _9 };
+        _0 = ai.FunctionSpec<string> { const "BacktickPrompt", const fn user.fixtures.llm_quoted_prompt.BacktickPrompt<never>, copy _2, copy _6, copy _7, copy _9 };
         goto -> bb4;
     }
 
@@ -905,9 +907,10 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@stream(topic: string, client: 
     let _5: bool
     let _6: ai.FunctionSpec<string>
     let _7: null | ai.stream.StreamingClient
-    let _8: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _8: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws __effect_param_0)
     let _9: trace.Options | trace.ReservedSpan
     let _10: reflect.Type
+    let _11: reflect.Type
 
     bb0: {
         _4 = copy _2 == const <omitted>;
@@ -941,7 +944,8 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@stream(topic: string, client: 
 
     bb6: {
         _10 = load_type(string);
-        _0 = call const fn ai.stream.from_spec<copy _10>(copy _6, copy _7, copy _8, copy _9) -> [bb7];
+        _11 = load_type(#0);
+        _0 = call const fn ai.stream.from_spec<copy _10, copy _11>(copy _6, copy _7, copy _8, copy _9) -> [bb7];
     }
 
     bb7: {

@@ -2,7 +2,7 @@ use std::fmt;
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
-use crate::{Name, is_synthetic_effect_param};
+use crate::Name;
 
 /// A generic type parameter in its flattened declaration environment.
 ///
@@ -74,11 +74,9 @@ impl RuntimeGenericLayout {
         Self {
             params: params
                 .iter()
-                // A synthetic effect parameter (`__effect_param_N`, minted
-                // into item signatures) is slot-less by ABI. A block-scoped
-                // binding is told apart by its index bit, never by its name,
-                // so a user's `type __effect_param_0 = …` keeps its slot.
-                .filter(|param| param.is_scoped() || !is_synthetic_effect_param(param.name()))
+                // Every parameter has a slot, synthetic effect parameters
+                // (`__effect_param_N`) included: `E` is realized per call
+                // like any generic, never erased.
                 .cloned()
                 .collect(),
         }
@@ -120,27 +118,16 @@ mod tests {
     }
 
     #[test]
-    fn runtime_layout_omits_effect_params_and_compacts_slots() {
+    fn runtime_layout_gives_effect_params_slots() {
+        // A callback's synthetic effect `E` is realized per call like any
+        // generic, so it has a slot rather than being erased.
         let first = ParamTy::new(0, Name::new("T"));
         let effect = ParamTy::new(1, Name::new("__effect_param_0"));
         let last = ParamTy::new(2, Name::new("U"));
-        // A scoped binding is a slot whatever it is called.
-        let scoped = ParamTy::new(SCOPED_PARAM_BIT | 5, Name::new("__effect_param_0"));
-        let layout = RuntimeGenericLayout::new(&[
-            first.clone(),
-            effect.clone(),
-            last.clone(),
-            scoped.clone(),
-        ]);
+        let layout = RuntimeGenericLayout::new(&[first.clone(), effect.clone(), last.clone()]);
 
-        assert_eq!(
-            layout.params(),
-            &[first.clone(), last.clone(), scoped.clone()]
-        );
         assert_eq!(layout.slot(&first), Some(0));
-        assert_eq!(layout.slot(&effect), None);
-        assert_eq!(layout.slot(&last), Some(1));
-        assert_eq!(layout.slot(&scoped), Some(2));
-        assert_eq!(layout.slots().collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(layout.slot(&effect), Some(1));
+        assert_eq!(layout.slot(&last), Some(2));
     }
 }

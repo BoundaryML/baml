@@ -1426,7 +1426,9 @@ fn walk_closure_vars<N: Clone>(
 ) {
     match ty {
         baml_type::RuntimeTy::TypeVar(name) => {
-            if in_closure {
+            // A callback's synthetic effect `E` occurs only in that callback's
+            // covariant `throws`, so the callback value alone determines it.
+            if in_closure && !baml_type::is_synthetic_effect_param(name.name()) {
                 out.insert(name.to_string());
             }
         }
