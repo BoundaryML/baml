@@ -267,7 +267,10 @@ use sha2::{Digest, Sha256};
 /// `baml.ops` bitwise drivers are gone). No function written in Rust has a
 /// defaulted parameter: a direct call records no argument layout, and a
 /// defaulted parameter is read through a local of its own.
-pub const FORMAT_VERSION: u32 = 36;
+///
+/// Version 37: removing the retired client config diagnostics shifts the
+/// Borsh discriminants for the diagnostics that followed them.
+pub const FORMAT_VERSION: u32 = 37;
 
 const MAGIC: [u8; 4] = *b"BEXC";
 

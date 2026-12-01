@@ -47,7 +47,7 @@ function pick(s: Side) -> int {
 }
 "#;
 
-const CLIENT_BAML: &str = r#"client TestClient = openai.ResponsesClient.new(
+const CLIENT_BAML: &str = r#"const TestClient = openai.ResponsesClient.new(
   model = "unused",
   api_key = "unused",
 );

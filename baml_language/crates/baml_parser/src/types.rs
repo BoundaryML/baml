@@ -42,7 +42,6 @@ pub(crate) const MEMBER_NAME: KindSet = Ident::KINDS.union(KindSet::new(&[
     TokenKind::Extends,
     TokenKind::Requires,
     TokenKind::Interface,
-    TokenKind::Client,
 ]));
 const _: () = assert!(MEMBER_NAME.is_subset(NameToken::KINDS));
 

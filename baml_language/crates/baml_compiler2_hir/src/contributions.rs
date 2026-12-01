@@ -20,7 +20,6 @@ pub enum DefinitionKind {
     Interface,
     TypeAlias,
     Function,
-    Client,
     Let,
 
     // Intra-item members
@@ -40,8 +39,7 @@ impl DefinitionKind {
             Self::Interface => "interface",
             Self::TypeAlias => "type",
             Self::Function => "function",
-            Self::Client => "client",
-            Self::Let => "let",
+            Self::Let => "const",
             Self::Field => "field",
             Self::AssociatedType => "associated type",
             Self::Method => "method",
@@ -108,31 +106,6 @@ impl<'db> Definition<'db> {
     /// Human-readable kind label for diagnostics.
     pub fn kind_name(self) -> &'static str {
         self.kind().as_str()
-    }
-
-    /// The declaration kind as written in BAML source.
-    ///
-    /// Some configuration declarations are lowered to top-level lets before
-    /// HIR. Keep that internal representation from leaking into source-level
-    /// namespace diagnostics.
-    pub fn source_kind(self, db: &'db dyn crate::Db) -> DefinitionKind {
-        let Definition::Let(loc) = self else {
-            return self.kind();
-        };
-        let item_tree = crate::file_item_tree(db, loc.file(db));
-        match item_tree.lets.get(&loc.id(db)).map(|item| item.origin) {
-            Some(baml_compiler2_ast::LetOrigin::Client) => DefinitionKind::Client,
-            Some(
-                baml_compiler2_ast::LetOrigin::Source
-                | baml_compiler2_ast::LetOrigin::TestFile
-                | baml_compiler2_ast::LetOrigin::TestList,
-            )
-            | None => DefinitionKind::Let,
-        }
-    }
-
-    pub fn source_kind_name(self, db: &'db dyn crate::Db) -> &'static str {
-        self.source_kind(db).as_str()
     }
 
     /// Whether this definition is outside BAML's user-facing language surface.

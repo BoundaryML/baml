@@ -28,7 +28,7 @@
 //
 // No `api_key_env` either: `OPENAI_API_KEY` is what `ResponsesClient` falls
 // back to, so naming it would restate the default and invite the two to drift.
-client AlignerBase = openai.ResponsesClient.new(model = "gpt-5.5");
+const AlignerBase = openai.ResponsesClient.new(model = "gpt-5.5");
 
 // `max_attempts` counts attempts, where the old `max_retries: 3` counted
 // retries after the first, so four keeps the previous budget. The backoff
@@ -39,7 +39,7 @@ client AlignerBase = openai.ResponsesClient.new(model = "gpt-5.5");
 // declines to retry — a request the provider rejected does not become valid by
 // resending — so `check_client` gets the provider's own message on the first
 // attempt rather than after four rounds of backoff.
-client Aligner = ai.clients.Retry.new(
+const Aligner = ai.clients.Retry.new(
     AlignerBase,
     max_attempts = 4,
     backoff = ai.clients.Backoff.new(initial_ms = 1000, multiplier = 2),

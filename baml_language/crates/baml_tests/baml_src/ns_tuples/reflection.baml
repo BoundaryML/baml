@@ -223,7 +223,7 @@ test "witness_rejects_a_mismatched_tuple_field" {
 }
 
 
-client TrClient = openai.ResponsesClient.new(
+const TrClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",

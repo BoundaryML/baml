@@ -4843,8 +4843,7 @@ impl<'db> LoweringContext<'db> {
             .map(|ty| self.convert_tir_ty_for_runtime(ty))
     }
 
-    /// The **top-level `let`** this path expression's root names, if any: a
-    /// global variable or a `client` declaration — the same item. The checker records every
+    /// The global variable this path expression's root names, if any. The checker records every
     /// such root (`InferenceResult::global_roots`), qualified (`root.ns.x`,
     /// lowered here as the bare `x` it names — see `with_bare_global_paths`)
     /// or bare.
@@ -7786,7 +7785,7 @@ impl<'db> LoweringContext<'db> {
             return Ok(());
         }
         // A function reference becomes a pooled function-value wrapper at
-        // emit; a top-level `let` (a client, ...) is a plain read of the
+        // emit; a global is a plain read of the
         // global slot `$init` filled.
         let constant = match def {
             Definition::Function(func) => {

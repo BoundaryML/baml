@@ -18,10 +18,9 @@ use baml_syntax::{
         AnyAttrArg, AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyImplMember,
         AnyInterfaceMember, AnyItem, AnyLlmField, AnyPattern, AnyStringLike, AnyTemplatePart,
         AnyType, AssocTypeDecl, AssocTypeDef, AttrArgs, Attribute, BacktickString, Block,
-        BlockAttr, ClassDef, ClientValueDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree,
-        FunctionDef, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, LetItem, LlmBody, MethodSig, RemovedItem, StringLit, TestDef,
-        TypeAliasDef, WithClause,
+        BlockAttr, ClassDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree, FunctionDef,
+        GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
+        LetItem, LlmBody, MethodSig, RemovedItem, StringLit, TestDef, TypeAliasDef, WithClause,
     },
     token::{TokenIdx, TokenKind},
     tree::{Id, List, Missing},
@@ -112,7 +111,6 @@ pub fn lower_file(
             AnyItem::TypeBinding(id) => items.diags.push(LoweringDiagnostic::TopLevelLetType {
                 span: v.range_of(id),
             }),
-            AnyItem::ClientValue(id) => out.push(Item::Let(items.client_value(id))),
             AnyItem::Test(id) => registrations.extend(items.test_registration(id)),
             AnyItem::Removed(id) => items.removed_item(id),
             AnyItem::Bogus(_) => {}
@@ -1200,7 +1198,7 @@ impl<'t> Items<'t> {
         })
     }
 
-    // ── Aliases, globals, clients ────────────────────────────────────────────
+    // ── Aliases and globals ────────────────────────────────────────────
 
     fn type_alias(&mut self, id: Id<TypeAliasDef>) -> Option<ast::TypeAliasDef> {
         let v = self.v;
@@ -1226,30 +1224,6 @@ impl<'t> Items<'t> {
             name_span: v.name_range(name_id),
             docstring: self.docstring(alias.docs),
         })
-    }
-
-    /// `client Name = <expr>;` — a top-level client binding, the same
-    /// [`LetOrigin::Client`] item the legacy config blocks produced, so the
-    /// name resolves from every function body; the initializer is the user's
-    /// own expression (evaluated once at `$init`).
-    fn client_value(&mut self, id: Id<ClientValueDef>) -> LetDef {
-        let v = self.v;
-        let def = *v.node(id);
-        let span = span_from(v.token_range(def.kw.idx), v.range_of(id));
-        let mut ctx = LoweringContext::new();
-        let root = body::expr_or_missing(&mut ctx, v, def.value, span);
-        let (body, source_map, diags, env) = ctx.finish(Some(root));
-        self.diags.extend(diags);
-        self.env_var_refs.extend(env);
-        LetDef {
-            name: v.name(def.name),
-            type_annotation: None,
-            initializer: Some((body, source_map)),
-            origin: LetOrigin::Client,
-            docstring: self.docstring(def.docs),
-            span,
-            name_span: v.name_range(def.name),
-        }
     }
 
     /// A file-scope `let`/`const`: exactly one name, `const NAME = value;`
@@ -1373,36 +1347,6 @@ impl<'t> Items<'t> {
         let span = v.range_of(id);
         let name = item.name.map(|name| v.name(name).to_string());
         match v.tree.tokens().kind(item.kw.idx) {
-            // Legacy `client<llm> Name { ... }` config block: clients are
-            // plain values now. The block's own `provider` names the client
-            // class the suggested replacement constructs.
-            TokenKind::Client => {
-                let tokens = v.tree.tokens();
-                let body: Vec<TokenIdx> = (item.body.start().0..item.body.end().0)
-                    .map(TokenIdx)
-                    .filter(|&idx| !tokens.kind(idx).is_trivia())
-                    .collect();
-                // The value after `provider` runs to the end of its line: a
-                // quoted string, or the usual bare word (`vertex-ai`, which
-                // lexes as several tokens).
-                let provider = body
-                    .windows(2)
-                    .find(|pair| {
-                        tokens.kind(pair[0]) == TokenKind::Word && v.text(pair[0]) == "provider"
-                    })
-                    .map(|pair| {
-                        let start = usize::from(tokens.range(pair[1]).start());
-                        let rest = &v.tree.text()[start..];
-                        let line = rest.split('\n').next().unwrap_or(rest);
-                        let value = line.trim().trim_end_matches(',').trim();
-                        strip_string_delimiters(value)
-                    });
-                self.diags.push(LoweringDiagnostic::ClientBlockRemoved {
-                    name: name.unwrap_or_else(|| "MyClient".to_string()),
-                    provider,
-                    span,
-                });
-            }
             // Legacy `retry_policy` block: retry composes at the client
             // boundary now (ai.Retry).
             TokenKind::RetryPolicy => self.diags.push(LoweringDiagnostic::RetryPolicyRemoved {

@@ -1143,13 +1143,7 @@ function Watch(on_event: ((string) -> void throws never)? = null) -> string {
         db.file(
             root.join("main.baml").as_path(),
             r##"
-client<llm> GPT4 {
-  provider "openai"
-  options {
-    model "gpt-4o"
-    api_key "test"
-  }
-}
+const GPT4 = openai.ResponsesClient.new(model = "gpt-4o", api_key = "test");
 
 function extract(client: string, text: string) -> string {
   client: GPT4

@@ -1,5 +1,5 @@
 // Reflection over a package's globals: `globals()` lists every global
-// variable and `client` declaration with its current value, and
+// variable with its current value, and
 // `get_global<T>` / `find_global<T>` look one up by package-local name,
 // checked against `T`. The corpus is one package, so these globals are
 // `root.global_variables.reflection.NAME` to it.
@@ -14,7 +14,7 @@ const NOTHING: int? = null;
 // Changed through reflection by one test only.
 const SHARED = Endpoint { url: "before" };
 
-client Model = openai.ResponsesClient.new(
+const Model = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -62,7 +62,7 @@ function mismatched_global_message() -> string {
 function compiled_package_globals() -> int {
     let package = reflect.Package.compile(
         {
-            "main.baml": "const BASE = 40;\nclient Local = openai.ResponsesClient.new(model = \"m\", api_key = \"k\", base_url = \"http://localhost:1\");",
+            "main.baml": "const BASE = 40;\nconst Local = openai.ResponsesClient.new(model = \"m\", api_key = \"k\", base_url = \"http://localhost:1\");",
         },
     );
     let globals = package.globals();

@@ -460,48 +460,6 @@ pub fn user_attribute_specs_at(
     schema_attribute_specs_at(position).filter(|spec| !spec.builtin_only)
 }
 
-/// Presentation-neutral identity and signature for a well-known client
-/// configuration key. Provider-specific validation remains owned by the
-/// client-options/type schema.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClientConfigKeySpec {
-    pub name: &'static str,
-    pub signature: &'static str,
-}
-
-pub const CLIENT_CONFIG_KEY_SPECS: &[ClientConfigKeySpec] = &[
-    ClientConfigKeySpec {
-        name: "provider",
-        signature: "provider <name>",
-    },
-    ClientConfigKeySpec {
-        name: "options",
-        signature: "options { ... }",
-    },
-    ClientConfigKeySpec {
-        name: "model",
-        signature: "model <name>",
-    },
-    ClientConfigKeySpec {
-        name: "http",
-        signature: "http { ... }",
-    },
-    ClientConfigKeySpec {
-        name: "request_timeout_ms",
-        signature: "request_timeout_ms <milliseconds>",
-    },
-    ClientConfigKeySpec {
-        name: "retry_policy",
-        signature: "retry_policy <name>",
-    },
-];
-
-pub fn client_config_key_spec(name: &str) -> Option<&'static ClientConfigKeySpec> {
-    CLIENT_CONFIG_KEY_SPECS
-        .iter()
-        .find(|spec| spec.name == name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -647,14 +605,5 @@ mod tests {
         assert!(names_at(AttributePosition::Interface).is_empty());
         assert!(names_at(AttributePosition::Function).is_empty());
         assert!(names_at(AttributePosition::InterfaceField).is_empty());
-    }
-
-    #[test]
-    fn client_config_key_lookup() {
-        assert_eq!(
-            client_config_key_spec("request_timeout_ms").map(|spec| spec.signature),
-            Some("request_timeout_ms <milliseconds>")
-        );
-        assert!(client_config_key_spec("temperature").is_none());
     }
 }
