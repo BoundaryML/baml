@@ -478,11 +478,10 @@ impl<'db> Groups<'db> {
                     }
                     (_, declared) => {
                         let (_, declared) = declared?;
-                        let ty = RuntimeTy::try_from(&baml_type::unify::substitute_ty(
-                            declared,
-                            bindings.as_ref()?,
-                        ))
-                        .ok()?;
+                        let substituted =
+                            baml_type::unify::substitute_ty(declared, bindings.as_ref()?);
+                        let aliases = &crate::resolved_aliases_for_package(scope.db, scope.root).0;
+                        let ty = baml_type::lower_to_runtime(&substituted, aliases).ok()?;
                         let checked_unknown = matches!(ty, RuntimeTy::Unknown);
                         Some((ty, checked_unknown))
                     }

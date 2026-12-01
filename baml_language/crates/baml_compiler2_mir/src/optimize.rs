@@ -2468,10 +2468,10 @@ fn verify_projection(
                 }
                 _ => return,
             };
-            let RuntimeTy::Class(class, _) = outer_ty else {
+            let RuntimeTy::Class(class_head, _) = outer_ty else {
                 return;
             };
-            let Some(class) = layout::class_ref_of(db, class) else {
+            let Some(class) = layout::class_ref_of(db, class_head) else {
                 return;
             };
             let Some((field_name, declared)) =
@@ -2489,14 +2489,31 @@ fn verify_projection(
                 "{base:?} is the field `{field_name}`, declared through a type parameter, and is \
                  projected in {ctx} of MIR function {name}",
             );
-            match RuntimeTy::try_from(&declared) {
+            let aliases = &crate::resolved_aliases_for_package(db, class_head.root()).0;
+            match baml_type::lower_to_runtime(&declared, aliases) {
                 Ok(ty) => ty,
                 Err(_) => return,
             }
         }
         Place::Index { .. } | Place::Capture(_) | Place::Deref(CellId::Capture(_)) => return,
     };
-    let has_field = match &base_ty {
+    let mut resolved_base_ty = base_ty.clone();
+    let mut seen_aliases = Vec::new();
+    while let RuntimeTy::TypeAlias(alias) = &resolved_base_ty {
+        if seen_aliases.contains(alias) {
+            break;
+        }
+        seen_aliases.push(alias.clone());
+        let aliases = &crate::resolved_aliases_for_package(db, alias.root()).0;
+        let Some(target) = aliases.aliases.get(alias) else {
+            break;
+        };
+        let Ok(next) = baml_type::lower_to_runtime(target, aliases) else {
+            return;
+        };
+        resolved_base_ty = next;
+    }
+    let has_field = match &resolved_base_ty {
         RuntimeTy::Class(class, _) => layout::class_ref_of(db, class)
             .is_none_or(|class| field < layout::class_field_count(db, class)),
         RuntimeTy::Tuple(elements) => field < elements.len(),
@@ -3396,6 +3413,91 @@ mod tests {
                 ),
                 "write to {write:?}"
             );
+        }
+    }
+
+    #[test]
+    fn nested_field_projection_through_type_alias_verifies() {
+        use baml_base::{FileId, SourceFile, SourceRoot, SourceRootKind, SourceRootTable};
+        use baml_compiler2_hir::item_data::file_functions;
+        use salsa::Setter;
+
+        #[salsa::db]
+        #[derive(Clone, Default)]
+        struct AliasTestDb {
+            storage: salsa::Storage<Self>,
+            roots: Option<SourceRootTable>,
+        }
+
+        #[salsa::db]
+        impl salsa::Database for AliasTestDb {}
+
+        #[salsa::db]
+        impl baml_compiler2_hir::Db for AliasTestDb {
+            fn source_roots(&self) -> SourceRootTable {
+                self.roots.expect("roots initialized")
+            }
+        }
+
+        #[salsa::db]
+        impl crate::Db for AliasTestDb {}
+
+        let source = r#"
+class Inner {
+    x: int
+}
+
+type InnerAlias = Inner
+
+class Outer {
+    inner: InnerAlias
+}
+
+function read_nested(o: Outer) -> int {
+    o.inner.x
+}
+
+function write_nested(o: Outer) -> int {
+    o.inner.x = 42;
+    o.inner.x
+}
+
+function scalar_replaced_alias() -> int {
+    let o = Outer { inner: Inner { x: 1 } };
+    o.inner = Inner { x: 2 };
+    o.inner.x
+}
+"#;
+        let mut db = AliasTestDb::default();
+        let root = SourceRoot::new(
+            &db,
+            std::path::PathBuf::from("<test>"),
+            SourceRootKind::Workspace,
+            Some(baml_base::Name::new("user")),
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        let file = SourceFile::new(
+            &db,
+            source.to_string(),
+            std::path::PathBuf::from("test.baml"),
+            FileId::new(0),
+            root,
+        );
+        root.set_files(&mut db).to(vec![file]);
+        db.roots = Some(SourceRootTable::new(&db, vec![root]));
+
+        for opt in [crate::OptLevel::Zero, crate::OptLevel::Two] {
+            for &func in file_functions(&db, file) {
+                let mir = crate::lower_function(&db, func, opt)
+                    .as_ref()
+                    .expect("lowering through type alias succeeds");
+                assert!(
+                    matches!(mir.kind, crate::MirFunctionKind::Bytecode(_)),
+                    "expected bytecode body at {opt:?}"
+                );
+            }
         }
     }
 }
