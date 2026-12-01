@@ -1436,3 +1436,12 @@ test "float_signed_zero_literals_stay_distinct" {
     assert.equal(negative.signum(), -1.0);
     assert.equal((0.0).atan2(-0.0), float.pi())
 }
+
+// ─── remainder ────────────────────────────────────────────────────────────────
+// The operands are read from an array, so the remainder is computed when the
+// test runs and not by the compiler.
+test "float_remainder_of_values_read_at_run_time" {
+    let values = [7.5, 2.0, -7.5];
+    assert.equal(values[0] % values[1], 1.5);
+    assert.equal(values[2] % values[1], -1.5)
+}
