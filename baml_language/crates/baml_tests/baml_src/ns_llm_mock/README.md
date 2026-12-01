@@ -172,7 +172,7 @@ one event), or null at end of stream — see
 ## 3. Driving a real client against a mock
 
 The mock's port is ephemeral and only known at runtime, and BAML has no
-`env.set`, so a `client Foo = openai.ResponsesClient.new(base_url = …)`
+`env.set`, so a `const Foo = openai.ResponsesClient.new(base_url = …)`
 *declaration* (evaluated during `$init`) can never point at it. Construct the
 client inside the test function and pass it to the runner explicitly — which is
 exactly what a direct `Fn(args)` call desugars to

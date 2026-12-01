@@ -650,13 +650,6 @@ fn synthesize_register_call<R: TestRegistration>(
     )
 }
 
-// NOTE: the legacy `client<llm>` / `retry_policy` config-block synthesis
-// (client identity lets, `<Client>$new` companions, provider option tables,
-// retry-policy lets) lived here. Both blocks are removed language surface:
-// clients are plain values (`client Name = <expr>;`) and retry composes at
-// the client boundary via `ai.Retry`. Their CST nodes now lower to a single
-// migration diagnostic each, as does `template_string`.
-
 #[cfg(test)]
 mod test_owner_tests {
     use std::path::Path;

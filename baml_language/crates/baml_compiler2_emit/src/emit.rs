@@ -2402,7 +2402,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 self.emit_pooled_function_value(*func, &[]);
             }
             Constant::GlobalItem(binding) => {
-                // A top-level `let` (a global variable, a client, ...): read
+                // A global variable: read
                 // the value `$init` stored in its slot, unwrapped.
                 let name_str = baml_compiler2_mir::global_display_name(self.db, *binding);
                 let global_idx = self.refs.let_global(*binding).raw();

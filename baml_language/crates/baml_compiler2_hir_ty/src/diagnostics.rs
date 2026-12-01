@@ -1391,8 +1391,7 @@ pub enum TirTypeError {
     /// parameters have no generic binder to open an effect parameter on, so they must declare it
     /// explicitly.
     FunctionTypeMissingThrows,
-    /// A top-level declaration's initializer reaches an io sysop. Top-level
-    /// declarations (`client Foo = …`, `let x = …`) are evaluated by the
+    /// A global initializer reaches an io sysop. Global initializers are evaluated by the
     /// synthesized `$init` chainer when the engine is created, on a path that
     /// cannot suspend — so the io does not fail with a catchable BAML error,
     /// it kills engine construction with an opaque `InitFailed`. Detected by
@@ -1400,9 +1399,6 @@ pub enum TirTypeError {
     InitIoNotAllowed {
         /// The declaration's name.
         declaration: Name,
-        /// `client Foo = …` (true) versus a global variable, `const NAME = …`
-        /// (false). Only affects wording.
-        is_client: bool,
         /// Fully-qualified name of the io sysop reached (`baml.env.get`).
         sysop: Name,
         /// The first call hop from the initializer toward `sysop`. `None` when
@@ -1416,9 +1412,6 @@ pub enum TirTypeError {
     InitSuspendNotAllowed {
         /// The declaration's name.
         declaration: Name,
-        /// `client Foo = …` (true) versus a global variable, `const NAME = …`
-        /// (false).
-        is_client: bool,
         /// The suspending operation: `"spawn"` or `"await"`.
         operation: &'static str,
         /// The first call hop from the initializer toward the operation.
@@ -1430,7 +1423,6 @@ pub enum TirTypeError {
     /// from being created, so it must be handled where the value is made.
     InitThrowNotHandled {
         declaration: Name,
-        is_client: bool,
         thrown: Ty,
     },
     /// A member of an LLM function's return type that a model's JSON answer
@@ -1505,8 +1497,6 @@ pub enum TirTypeError {
     /// what it holds may change.
     AssignmentToGlobal {
         name: Name,
-        /// `client Foo = …` (true) versus a global variable (false).
-        is_client: bool,
     },
     /// A `return` written in an expression that is not a function body.
     ReturnOutsideFunctionBody {
@@ -3135,11 +3125,9 @@ impl TirTypeError {
                 }
                 TirTypeError::InitIoNotAllowed {
                     declaration,
-                    is_client,
                     sysop,
                     via,
                 } => {
-                    let kind = if *is_client { "client" } else { "global" };
                     let reach = match via {
                         Some(via) => {
                             format!("reaches `{sysop}`, which performs io, through `{via}`")
@@ -3148,7 +3136,7 @@ impl TirTypeError {
                     };
                     write!(
                         f,
-                        "{kind} `{declaration}` {reach} — top-level declarations are evaluated at \
+                        "global `{declaration}` {reach} — top-level declarations are evaluated at \
                      startup (`$init`), where io is unavailable; resolve at request time \
                      instead — e.g. `env.X`, a late-bound reference read only when the \
                      request is made"
@@ -3156,18 +3144,16 @@ impl TirTypeError {
                 }
                 TirTypeError::InitSuspendNotAllowed {
                     declaration,
-                    is_client,
                     operation,
                     via,
                 } => {
-                    let kind = if *is_client { "client" } else { "global" };
                     let reach = match via {
                         Some(via) => format!("reaches `{operation}` through `{via}`"),
                         None => format!("uses `{operation}`"),
                     };
                     write!(
                         f,
-                        "{kind} `{declaration}` {reach} — top-level declarations are evaluated \
+                        "global `{declaration}` {reach} — top-level declarations are evaluated \
                      once at startup (`$init`), before anything can be scheduled or waited \
                      on; compute the value synchronously, or move the concurrent work into \
                      the function that needs it"
@@ -3249,28 +3235,21 @@ impl TirTypeError {
                 ),
                 TirTypeError::InitThrowNotHandled {
                     declaration,
-                    is_client,
                     thrown,
                 } => {
-                    let kind = if *is_client { "client" } else { "global" };
                     write!(
                         f,
-                        "{kind} `{declaration}` can throw `{}` while it is initialized — globals \
+                        "global `{declaration}` can throw `{}` while it is initialized — globals \
                      are evaluated once, at startup, and an uncaught throw there stops the \
                      program from starting; if that is not intended, handle it in the \
                      initializer with `catch`",
                         thrown.spell(vp)
                     )
                 }
-                TirTypeError::AssignmentToGlobal { name, is_client } => {
-                    let kind = if *is_client {
-                        "client"
-                    } else {
-                        "global variable"
-                    };
+                TirTypeError::AssignmentToGlobal { name } => {
                     write!(
                         f,
-                        "cannot assign to {kind} `{name}` — top-level bindings are set once, at \
+                        "cannot assign to global variable `{name}` — top-level bindings are set once, at \
                      startup, and shared by every call, so they cannot be reassigned; \
                      declare a local (`let x = {name};`) to work with a copy of the binding, \
                      or change what it holds through its fields or elements"

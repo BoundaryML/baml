@@ -2,34 +2,20 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
-  [hir] E0010
+  [parse] E0010
 
-  × `client<llm>` config blocks are removed; declare a client value instead: `client VertexGCP = google.VertexClient.new(model = "...");` (compose reliability with ai.Retry / ai.Fallback /
-  │ ai.RoundRobin)
-    ╭─[test.baml:5:1]
-  5 │ ╭─▶ client<llm> VertexGCP {
-  6 │ │       provider vertex-ai
-  7 │ │       options {
-  8 │ │           model gemini-2.0-flash
-  9 │ │       }
- 10 │ ├─▶ }
-    · ╰──── replace with `client Name = <expr>;`
-    ╰────
+  × unexpected token
+   ╭─[test.baml:9:11]
+ 9 │     client: VertexGCP
+   ·           ┬
+   ·           ╰── expected `expression`, found `':'`
+   ╰────
 
   [parse] E0010
 
   × unexpected token
-    ╭─[test.baml:14:11]
- 14 │     client: VertexGCP
-    ·           ┬
-    ·           ╰── expected `expression`, found `':'`
-    ╰────
-
-  [parse] E0010
-
-  × unexpected token
-    ╭─[test.baml:16:11]
- 16 │     prompt: `
+    ╭─[test.baml:11:11]
+ 11 │     prompt: `
     ·           ┬
     ·           ╰── expected `expression`, found `':'`
     ╰────

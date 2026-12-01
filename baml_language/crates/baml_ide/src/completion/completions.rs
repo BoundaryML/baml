@@ -386,7 +386,6 @@ fn definition_kind(kind: DefinitionKind) -> CompletionKind {
         DefinitionKind::Enum => CompletionKind::Enum,
         DefinitionKind::Interface => CompletionKind::Interface,
         DefinitionKind::TypeAlias => CompletionKind::TypeAlias,
-        DefinitionKind::Client => CompletionKind::Client,
         DefinitionKind::Let => CompletionKind::Local,
         DefinitionKind::Method => CompletionKind::Method,
         DefinitionKind::Field => CompletionKind::Field,

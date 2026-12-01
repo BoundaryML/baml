@@ -58,7 +58,7 @@ pub type InterfaceRef<'db> = DeclRef<InterfaceLoc<'db>, ExternInterfaceLoc<'db>>
 /// name is a spelling device, never an identity — `TYPE_SYSTEM.md`), so the
 /// ref identifies the DECLARATION for enumeration and value reads only.
 pub type AliasRef<'db> = DeclRef<TypeAliasLoc<'db>, ExternTypeAliasLoc<'db>>;
-/// A top-level binding (a global variable or a client), wherever it is
+/// A global variable, wherever it is
 /// declared: in a package checked here, or in one served from its interface.
 pub type GlobalRef<'db> = DeclRef<baml_compiler2_hir::loc::LetLoc<'db>, ExternLetLoc<'db>>;
 /// An `implements` block, wherever it is declared.

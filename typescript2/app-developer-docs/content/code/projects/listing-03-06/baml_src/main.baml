@@ -1,6 +1,6 @@
 // docs:start all
 // docs:start client
-client Fast = openai.ResponsesClient.new(
+const Fast = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = env.OPENAI_API_KEY
 );
