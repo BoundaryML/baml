@@ -52,7 +52,7 @@ impl<'db> NamespaceShadow<'db> {
             .find(|(_, c)| c.definition == def)
             .map(|(_, c)| c.name_span);
 
-        let kind = def.source_kind_name(db);
+        let kind = def.kind_name();
         let message = format!(
             "`{}` is both a root-level {kind} and the namespace `ns_{}/`",
             self.ns_name, self.ns_name

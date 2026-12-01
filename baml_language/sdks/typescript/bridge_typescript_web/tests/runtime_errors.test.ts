@@ -37,7 +37,7 @@ function PhaseSevenWait(callback: () -> string throws never) -> string {
 `;
 
 const SOURCE_INIT_FAILURE = `
-client StartupClient = openai.ResponsesClient.new(model = fail_startup());
+const StartupClient = openai.ResponsesClient.new(model = fail_startup());
 
 function fail_startup() -> string {
   baml.sys.panic("package initializer failed")

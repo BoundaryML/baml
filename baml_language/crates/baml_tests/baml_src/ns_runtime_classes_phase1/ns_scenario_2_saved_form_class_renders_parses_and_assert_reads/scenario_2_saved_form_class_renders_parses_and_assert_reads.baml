@@ -1,4 +1,4 @@
-client TestClient = openai.ResponsesClient.new(
+const TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",

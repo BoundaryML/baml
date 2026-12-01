@@ -1,7 +1,7 @@
 // Native coverage for the language-observable parts of runtime package
 // compilation. Host logger state and BexExternalValue layout remain Rust tests.
 
-client RpcTestClient = openai.ResponsesClient.new(
+const RpcTestClient = openai.ResponsesClient.new(
     model = "unused-network-free-companions",
     api_key = "unused",
 )
@@ -426,7 +426,7 @@ function rpc_generic_package() -> reflect.Package {
     reflect.Package.compile(
         {
             "main.baml": `
-                client Dummy = openai.ResponsesClient.new(
+                const Dummy = openai.ResponsesClient.new(
                     model = "unused-reflection-only",
                     api_key = "unused",
                 )

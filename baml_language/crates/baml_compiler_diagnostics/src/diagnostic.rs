@@ -63,7 +63,7 @@ pub enum DiagnosticId {
     // Name errors (E0011)
     DuplicateName,
 
-    // HIR diagnostics (E0012-E0027)
+    // HIR diagnostics (E0012-E0021)
     DuplicateField,
     DuplicateVariant,
     DuplicateMethod,
@@ -91,32 +91,6 @@ pub enum DiagnosticId {
     InvalidGeneratorPropertyValue,
     ReservedFieldName,
     FieldNameMatchesTypeName,
-    InvalidClientResponseType,
-    HttpConfigNotBlock,
-    UnknownHttpConfigField,
-    NegativeTimeout,
-    MissingProvider,
-    UnknownClientProperty,
-    /// `remap_roles` must be a map.
-    RemapRolesNotMap,
-    /// `remap_role` values must be strings.
-    RemapRoleValueNotString,
-    /// Invalid role not in `allowed_roles` list.
-    RemapRoleNotAllowed,
-    /// `allowed_roles` must not be empty.
-    AllowedRolesEmpty,
-    /// `allowed_roles` values must be strings.
-    AllowedRoleNotString,
-    /// Unknown provider in client definition.
-    UnknownProvider,
-    /// Missing required client option(s).
-    MissingClientOptions,
-    /// Composite client has empty strategy.
-    EmptyStrategy,
-    /// Unknown retry policy reference.
-    UnknownRetryPolicy,
-    /// Strategy array element is not a valid client name.
-    InvalidStrategyElement,
 
     // Pattern matching errors (E0062-E0066)
     NonExhaustiveMatch,
@@ -183,7 +157,7 @@ pub enum DiagnosticId {
     // Namespace diagnostics (E0099)
     NamespaceNameCollision,
 
-    // Lowering diagnostics (E0101-E0105)
+    // Lowering diagnostics (E0103-E0105)
     MissingName,
     UnparseableType,
     MissingConfigBlock,
@@ -527,22 +501,6 @@ impl DiagnosticId {
             DiagnosticId::InvalidGeneratorPropertyValue => "E0019",
             DiagnosticId::ReservedFieldName => "E0020",
             DiagnosticId::FieldNameMatchesTypeName => "E0021",
-            DiagnosticId::InvalidClientResponseType => "E0022",
-            DiagnosticId::HttpConfigNotBlock => "E0023",
-            DiagnosticId::UnknownHttpConfigField => "E0024",
-            DiagnosticId::NegativeTimeout => "E0025",
-            DiagnosticId::MissingProvider => "E0026",
-            DiagnosticId::UnknownClientProperty => "E0027",
-            DiagnosticId::RemapRolesNotMap
-            | DiagnosticId::RemapRoleValueNotString
-            | DiagnosticId::RemapRoleNotAllowed
-            | DiagnosticId::AllowedRolesEmpty
-            | DiagnosticId::AllowedRoleNotString => "E0044",
-            DiagnosticId::UnknownProvider => "E0102",
-            DiagnosticId::MissingClientOptions => "E0101",
-            DiagnosticId::EmptyStrategy => "E0090",
-            DiagnosticId::UnknownRetryPolicy => "E0091",
-            DiagnosticId::InvalidStrategyElement => "E0092",
 
             // Pattern matching errors
             DiagnosticId::NonExhaustiveMatch => "E0062",
@@ -1018,7 +976,7 @@ mod tests {
         // new variants are appended.
         assert_eq!(
             borsh::to_vec(&DiagnosticId::ScopedTypeEscapesBlock).unwrap(),
-            vec![139]
+            vec![123]
         );
         assert_eq!(borsh::to_vec(&Severity::Error).unwrap(), vec![0]);
         assert_eq!(borsh::to_vec(&Severity::Warning).unwrap(), vec![1]);
@@ -1054,17 +1012,6 @@ mod tests {
         // a formality - a new id takes a fresh code.
         const SHARED: &[(&str, &[&str])] = &[
             ("E0010", &["UnexpectedToken", "InvalidSyntax"]),
-            // One error to a reader: the role-remapping config is invalid.
-            (
-                "E0044",
-                &[
-                    "RemapRolesNotMap",
-                    "RemapRoleValueNotString",
-                    "RemapRoleNotAllowed",
-                    "AllowedRolesEmpty",
-                    "AllowedRoleNotString",
-                ],
-            ),
             ("E0093", &["DuplicateMethod", "InvalidCatchBindingType"]),
             ("E0094", &["DuplicateBinding", "NonExhaustiveCatch"]),
             ("E0112", &["IrrefutablePatternInIfLet", "UnknownInterface"]),

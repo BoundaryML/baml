@@ -10,7 +10,7 @@ interface RiwPublicIdentity {
     key: Self.Key,
 }
 
-client RiwTestClient = openai.ResponsesClient.new(
+const RiwTestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",

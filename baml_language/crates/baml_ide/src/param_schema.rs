@@ -863,7 +863,7 @@ mod tests {
     }
 
     const LLM_FIXTURE: &str = r##"
-client GPT4 = openai.ResponsesClient.new(model = "gpt-4o");
+const GPT4 = openai.ResponsesClient.new(model = "gpt-4o");
 
 function extract(text: string) -> string {
   client: GPT4

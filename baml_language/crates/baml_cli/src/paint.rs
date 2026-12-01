@@ -74,7 +74,6 @@ fn kind_style(kind: DefinitionKind) -> Style {
         K::TypeAlias | K::AssociatedType => T::Type,
         K::Function => T::Function,
         K::Method => T::Method,
-        K::Client => T::Struct,
         K::Field => T::Property,
         K::Variant => T::EnumMember,
         K::Parameter => T::Parameter,

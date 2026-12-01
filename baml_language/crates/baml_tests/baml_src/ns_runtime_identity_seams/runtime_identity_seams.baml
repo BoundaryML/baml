@@ -1,7 +1,7 @@
 // B-1605 bug 9: every inbound type-bearing value arm must resolve through
 // the call-local runtime declaration overlay, including empty containers.
 
-client IdentitySeamsTestClient = openai.ResponsesClient.new(
+const IdentitySeamsTestClient = openai.ResponsesClient.new(
     model = "unused",
     api_key = "unused",
 );

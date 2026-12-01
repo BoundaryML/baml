@@ -546,7 +546,7 @@ fn llm_hooks_receive_authored_arguments() {
     assert_eq!(
         errors(
             r#"
-client Local = openai.ResponsesClient.new(model = "gpt-5.4-nano", api_key = "not-used");
+const Local = openai.ResponsesClient.new(model = "gpt-5.4-nano", api_key = "not-used");
 function policy(text: string, settings: trace.Settings) -> trace.Options throws never { trace.timing() }
 /// baml:$trace=policy
 function Demo(text: string) -> string {
