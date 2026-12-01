@@ -340,13 +340,6 @@ impl InstanceRef {
         Self::class_of_header(self.header_word().load(Ordering::Relaxed))
     }
 
-    /// Whether this is an instance of exactly `class`, from its header alone.
-    #[must_use]
-    #[inline(always)]
-    pub fn is_of(self, class: HeapPtr) -> bool {
-        self.header_word().load(Ordering::Relaxed) & !HEADER_FLAGS == Self::header(class)
-    }
-
     /// Point the instance at `class`, keeping its flags: how an allocator
     /// writes a fresh cell's header, and how the collector moves a class.
     ///

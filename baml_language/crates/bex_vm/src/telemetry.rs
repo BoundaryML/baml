@@ -951,19 +951,6 @@ impl TelemetryState {
         }
     }
 
-    /// Whether an untraced call of `function` may record an invocation at
-    /// this level: what [`Self::enter_bytecode_with_trace`] decides before it
-    /// reads any caller fact. A frame record checks this before it boxes the
-    /// call's arguments and reads its caller's identity and pc.
-    #[inline]
-    pub(crate) fn may_record(&self, function: &Function) -> bool {
-        function.telemetry_function_id.is_some()
-            && matches!(function.kind, FunctionKind::Bytecode)
-            && !function.trace_passthrough
-            && (self.auto_level != AutoTelemetryLevel::Low
-                || function.telemetry_policy_id.load() != btel_types::TelemetryPolicyId::NONE)
-    }
-
     #[inline(always)]
     #[allow(
         clippy::too_many_arguments,
@@ -3170,7 +3157,6 @@ mod tests {
             telemetry_registration: bex_vm_types::FunctionRegistration::default(),
             telemetry_policy_id: btel_types::TelemetryPolicyId::none(),
             hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
-            compiled_body: None,
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_type::Span::fake(),

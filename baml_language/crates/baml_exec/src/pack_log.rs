@@ -130,10 +130,6 @@ mod tests {
             ("BAML_LOG = \"BOUNDARY_API_URL\"", "BOUNDARY_API_URL"),
             ("BAML_LOG = \"BAML_CONTEXT\"", "BAML_CONTEXT"),
             ("BAML_LOG = \"baml_home\"", "baml_home"),
-            (
-                "BAML_LOG = \"BAML_COMPILED_BODIES\"",
-                "BAML_COMPILED_BODIES",
-            ),
             // Another binding renamed to this one's name.
             (
                 "BAML_LOG = \"ACME_LOG\"\nBAML_TELEMETRY = \"ACME_LOG\"",

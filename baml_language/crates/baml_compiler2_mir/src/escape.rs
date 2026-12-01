@@ -87,15 +87,6 @@ impl EscapeFacts {
         self.call_args.get(block.0)?.as_deref()
     }
 
-    /// The parameters every object held in a field or element of `local`'s
-    /// objects is thread-local given: an array iterator's array, for one.
-    pub fn contents_needs(&self, local: Local) -> u64 {
-        self.local_node
-            .get(local.0)
-            .and_then(|&node| self.contents[node])
-            .map_or(NEVER, |contents| self.needs[contents])
-    }
-
     /// Whether the object `place` evaluates to is thread-local.
     pub fn object_is_thread_local(&self, place: &Place) -> bool {
         self.object_node(place)

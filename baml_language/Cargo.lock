@@ -602,20 +602,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "baml_compiler2_rust"
-version = "0.0.0-beta"
-dependencies = [
- "baml_base",
- "baml_builtins2_codegen",
- "baml_compiler2_emit",
- "baml_compiler2_hir",
- "baml_compiler2_hir_ty",
- "baml_compiler2_mir",
- "baml_type",
- "bex_vm_types",
-]
-
-[[package]]
 name = "baml_compiler2_visualization"
 version = "0.0.0-beta"
 dependencies = [
@@ -651,7 +637,6 @@ dependencies = [
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
  "baml_compiler2_mir",
- "baml_compiler2_rust",
  "baml_compiler_diagnostics",
  "baml_linker",
  "baml_linker_types",
@@ -860,7 +845,6 @@ name = "baml_pack_host"
 version = "0.0.0-beta"
 dependencies = [
  "baml_artifact",
- "baml_env",
  "baml_exec",
  "bex_engine",
  "bex_events",
@@ -1403,7 +1387,6 @@ dependencies = [
  "btel_types",
  "chacha20poly1305",
  "console",
- "corosensei",
  "forked_google_cloud_auth",
  "getrandom 0.2.17",
  "indexmap",
@@ -2323,19 +2306,6 @@ name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
-
-[[package]]
-name = "corosensei"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6886a0c0f263965933c438626e7179139a62b978a33aa18281cbf0cd5a975f34"
-dependencies = [
- "autocfg",
- "cfg-if",
- "libc",
- "scopeguard",
- "windows-sys 0.59.0",
-]
 
 [[package]]
 name = "countme"
@@ -8980,15 +8950,6 @@ name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
-dependencies = [
- "windows-targets 0.52.6",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.59.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets 0.52.6",
 ]

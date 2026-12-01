@@ -24,8 +24,6 @@ mod redundancy;
 mod scalar_replace;
 mod values;
 
-pub use values::{live_in_precise, transfer as live_transfer};
-
 /// Run all optimization passes on a MIR function.
 pub(crate) fn optimize_function(
     db: &dyn crate::Db,

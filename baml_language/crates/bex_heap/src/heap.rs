@@ -754,13 +754,6 @@ impl BexHeap {
         unsafe { self.make_heap_ptr(raw_ptr) }
     }
 
-    /// The first compile-time object. The array is never resized, so an
-    /// object's address is this base plus its index for the heap's lifetime.
-    #[must_use]
-    pub fn compile_time_base(&self) -> *const Object {
-        self.compile_time.as_ptr()
-    }
-
     /// Determine which generation an object pointer belongs to.
     ///
     /// Only compile-time and Gen2 are checked directly; anything else is
@@ -1168,7 +1161,6 @@ mod tests {
             telemetry_registration: bex_vm_types::FunctionRegistration::default(),
             telemetry_policy_id: bex_vm_types::TelemetryPolicyId::none(),
             hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
-            compiled_body: None,
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_type::Span::fake(),
