@@ -32,6 +32,13 @@ use crate::{Function, Name as TypeName, ParamTy, Symbol, SymbolPool, Ty};
 pub const DESCRIPTOR_FORMAT_VERSION: u32 = 2;
 
 /// Every callable and every declaration a generated SDK can mention.
+///
+/// Positions in it are its numbers; nothing is stored for them. A function's
+/// number is its position in `functions`, a class's or an enum's its position
+/// in `classes` or `enums`, a field's its position in its class's `fields`,
+/// and a variant's its position in its enum's `variants`. The numbers are
+/// valid for one descriptor only (adding a symbol shifts the ones after it),
+/// and [`Self::digest`] names that descriptor.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct ProgramDescriptor {
     /// Sorted by `fqn`.
@@ -214,6 +221,15 @@ impl ProgramDescriptor {
         self.serialize(&mut bytes)
             .expect("writing to a Vec cannot fail");
         bytes
+    }
+
+    /// The descriptor's one digest: SHA-256 of [`Self::encode`], so it covers
+    /// the format version too. Computed, never stored: two descriptors with
+    /// equal digests are the same table, and their numbers mean the same
+    /// things.
+    pub fn digest(&self) -> [u8; 32] {
+        use sha2::{Digest as _, Sha256};
+        Sha256::digest(self.encode()).into()
     }
 
     /// Read a descriptor written by [`Self::encode`] at this format version.
@@ -509,6 +525,33 @@ mod tests {
             ProgramDescriptor::decode_embedded(b"not base64!"),
             Err(DescriptorError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn the_digest_names_the_table_not_the_pool_order() {
+        let digest = ProgramDescriptor::describe(&pool()).digest();
+
+        // The same symbols inserted in the opposite order.
+        let mut entries: Vec<(TypeName, Symbol)> = pool().into_iter().collect();
+        entries.sort_by(|a, b| b.0.cmp(&a.0));
+        let reversed: SymbolPool = entries.into_iter().collect();
+        assert_eq!(ProgramDescriptor::describe(&reversed).digest(), digest);
+
+        // One field's type changes it.
+        let mut retyped = pool();
+        let Some(Symbol::Class(class)) = retyped.get_mut(&type_name("Box")) else {
+            panic!("Box is a class");
+        };
+        class.properties[0].ty = Ty::Int;
+        assert_ne!(ProgramDescriptor::describe(&retyped).digest(), digest);
+
+        // So does one more function.
+        let mut grown = pool();
+        grown.insert(
+            type_name("wave"),
+            Symbol::Function(function("wave", &[], vec![])),
+        );
+        assert_ne!(ProgramDescriptor::describe(&grown).digest(), digest);
     }
 
     #[test]
