@@ -14,8 +14,10 @@ use crate::{
     host::{HostShape, HostValue, Shape},
 };
 
-/// One host value, read once, with its children.
-pub(crate) struct Tree<V> {
+/// One host value, read once, with its children. Only [`read`] makes one,
+/// so a planned value has always been read under the request's limits.
+#[non_exhaustive]
+pub struct Tree<V> {
     /// The live host object: the owner of any handle, string or payload the
     /// wire will carry, kept alive until commit.
     pub value: V,
@@ -31,11 +33,12 @@ pub(crate) const MAX_VALUE_DEPTH: usize = WIRE_NESTING_LIMIT / 2;
 /// How many nodes one request may carry. A shared sub-value is copied per
 /// reference on the wire (the wire carries trees), so a small graph can
 /// expand without bound; this keeps it finite.
-pub(crate) const NODE_BUDGET: usize = 1 << 20;
+pub const NODE_BUDGET: usize = 1 << 20;
 
 /// Read `value` and everything under it. `root` names where it sits, for an
-/// error's path.
-pub(crate) fn read<V: HostValue>(
+/// error's path; `budget` is what is left of the request's [`NODE_BUDGET`],
+/// shared by every value of one request.
+pub fn read<V: HostValue>(
     root: PathSegment,
     value: V,
     budget: &mut usize,

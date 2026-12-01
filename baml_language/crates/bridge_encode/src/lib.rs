@@ -22,6 +22,11 @@
 //!    is recorded in an [`Owners`] guard that releases everything unless the
 //!    caller keeps it once the engine has the request.
 //!
+//! [`encode`] and [`encode_arguments`] run all three. Read ([`read`]) and plan
+//! ([`Planner`]) are public steps of their own: the caller owns the read
+//! [`Tree`]s, the [`Plan`] borrows them, and any emitter walks it through
+//! [`Build`], as commit does for the protobuf wire.
+//!
 //! Every node leaves with its concrete type on the wire. A list, map, class or
 //! callable node states it in `value_type`: the slot's type where the slot is
 //! realized, the type the value itself has where the slot fixes none. A
@@ -39,6 +44,7 @@ use bridge_ctypes::{
     inbound_value_depth,
 };
 
+mod build;
 mod commit;
 mod completion;
 mod error;
@@ -49,6 +55,7 @@ mod plan;
 mod read;
 mod rules;
 
+pub use build::{Build, build};
 pub use completion::{Encoded, bridge_failure, raised};
 pub use error::{
     EncodeError, EncodeErrorKind, Error, FactsError, FaultKind, PathSegment, Root, UnfitKind,
@@ -58,13 +65,11 @@ pub use host::{
     Children, Entries, Fields, Head, Host, HostShape, HostValue, LeafKind, LeafWire, Owner, Scalar,
     Shape, SlotTy, StatedTy,
 };
+pub use plan::{Child, KeyNode, Node, Plan, Planner};
+pub use read::{NODE_BUDGET, Tree, read};
 pub use rules::Rules;
 
-use crate::{
-    error::EncodeErrorKind as Kind,
-    plan::{Node, Planner},
-    read::NODE_BUDGET,
-};
+use crate::error::EncodeErrorKind as Kind;
 
 /// Everything one request created on the host's side. Released on drop
 /// unless [`keep`](Self::keep) is called once the engine has accepted the
@@ -156,15 +161,13 @@ pub fn encode_arguments<V: HostValue, H: Host<V>>(
             .map_or(SlotTy::Unknown, |param| {
                 facts::substitute(&param.ty, &resolve)
             });
-        let tree = read::read(PathSegment::Argument(name.clone()), value, &mut budget)?;
+        let tree = read(PathSegment::Argument(name.clone()), value, &mut budget)?;
         trees.push((name, slot, tree));
     }
     let mut planner = Planner::new(facts);
     let mut nodes = Vec::with_capacity(trees.len());
     for (name, slot, tree) in &trees {
-        let node = planner
-            .plan_root(tree, slot)
-            .map_err(|failure| failure.into_error(PathSegment::Argument(name.clone())))?;
+        let node = planner.plan_value(tree, slot, PathSegment::Argument(name.clone()))?;
         nodes.push((name, node));
     }
     nodes
@@ -206,11 +209,8 @@ pub fn encode<V: HostValue, H: Host<V>>(
     };
     let segment = PathSegment::from(root);
     let mut budget = NODE_BUDGET;
-    let tree = read::read(segment.clone(), value, &mut budget)?;
-    let mut planner = Planner::new(facts);
-    let node = planner
-        .plan_root(&tree, slot)
-        .map_err(|failure| failure.into_error(segment.clone()))?;
+    let tree = read(segment.clone(), value, &mut budget)?;
+    let node = Planner::new(facts).plan_value(&tree, slot, segment.clone())?;
     ship(&node, depth, owners).map_err(|error| rooted(error, segment))
 }
 

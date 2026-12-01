@@ -33,7 +33,10 @@ pub(crate) const FUEL: usize = 1 << 24;
 /// planned a statement is a [`SlotTy`], which may still be open; the plan the
 /// root returns states [`StatedTy`]s only. Children are shared: a node
 /// planned once under a slot is the same node wherever that plan is reused.
-pub(crate) enum Node<'t, V, T = SlotTy> {
+///
+/// An emitter reads a plan through the shared `Rc` it is given, directly or
+/// through [`build`](crate::build()).
+pub enum Node<'t, V, T = SlotTy> {
     Null,
     /// A scalar; the payload of a string or bytes is read from `value` when
     /// the wire is written.
@@ -74,13 +77,13 @@ pub(crate) enum Node<'t, V, T = SlotTy> {
 }
 
 /// A node under a container or class, shared with every plan that reuses it.
-pub(crate) type Child<'t, V, T = SlotTy> = Rc<Node<'t, V, T>>;
+pub type Child<'t, V, T = SlotTy> = Rc<Node<'t, V, T>>;
 
 /// A map key, decided. The boundary carries string keys only for now (the
 /// decoder refuses every other key kind), so this has one variant; a typed
 /// key (`map<Color, V>`, `map<int, V>`) is a new variant here and a new rule
 /// in [`Planner::key`], nowhere else.
-pub(crate) enum KeyNode<'t, V> {
+pub enum KeyNode<'t, V> {
     /// The text of a string key, read from `value` when the wire is written.
     String(&'t Tree<V>),
 }
@@ -248,7 +251,9 @@ impl<'t, V: HostValue> Failure<'t, V> {
 type Planned<'t, V> = Result<Rc<Node<'t, V>>, Box<Failure<'t, V>>>;
 
 /// A whole value's plan: every statement decided and realized.
-pub(crate) type Decided<'t, V> = Result<Rc<Node<'t, V, StatedTy>>, Box<Failure<'t, V>>>;
+pub type Plan<'t, V> = Rc<Node<'t, V, StatedTy>>;
+
+pub(crate) type Decided<'t, V> = Result<Plan<'t, V>, Box<Failure<'t, V>>>;
 
 /// How a shape stands to a union member before planning it: the order
 /// [`Planner::tiebreak`] prefers.
@@ -271,7 +276,8 @@ enum Rank {
 /// stable) and the slot.
 type MemoKey = (usize, SlotTy);
 
-pub(crate) struct Planner<'f, 't, V: HostValue> {
+/// Plans the values of one request: they share its fuel and its memo.
+pub struct Planner<'f, 't, V: HostValue> {
     facts: &'f Facts,
     fuel: usize,
     /// Every plan so far, shared: a union or a solve that plans a node again
@@ -285,7 +291,7 @@ enum Memo<'t, V> {
 }
 
 impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
-    pub(crate) fn new(facts: &'f Facts) -> Self {
+    pub fn new(facts: &'f Facts) -> Self {
         Planner {
             facts,
             fuel: FUEL,
@@ -317,6 +323,18 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
             }));
         }
         self.decide(&node).map_err(Failure::fault)
+    }
+
+    /// Plan a whole value read under `root` against `slot`; a refusal is
+    /// rendered with its path under `root`.
+    pub fn plan_value(
+        &mut self,
+        tree: &'t Tree<V>,
+        slot: &SlotTy,
+        root: PathSegment,
+    ) -> Result<Plan<'t, V>, crate::error::Error<V::Error>> {
+        self.plan_root(tree, slot)
+            .map_err(|failure| failure.into_error(root))
     }
 
     /// `node` with every statement in stated form and realized. The root

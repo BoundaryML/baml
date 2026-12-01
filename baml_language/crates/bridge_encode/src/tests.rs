@@ -23,6 +23,8 @@ use bridge_ctypes::{
 
 use super::*;
 
+mod parity;
+
 /// A host value with Python's rules: `bool` is not `int`, an `int` fits a
 /// `float` by exact conversion and a `bigint` by widening, a string names a
 /// variant, a dict stands in for a class.
@@ -561,17 +563,20 @@ impl Fixture {
         value: Mock,
         slot: impl Into<SlotTy>,
     ) -> Result<InboundValue, Error<String>> {
+        let slot: SlotTy = slot.into();
+        let before = self.host.twin();
         let mut owners = Owners::new(&self.host);
         let result = encode(
             &self.facts,
-            value,
-            &slot.into(),
+            value.clone(),
+            &slot,
             Root::Argument("x".into()),
             &mut owners,
         );
         if result.is_ok() {
             owners.keep();
         }
+        parity::same_wire(&self.facts, &before, value, &slot);
         result
     }
 
@@ -580,17 +585,20 @@ impl Fixture {
         value: Mock,
         slot: impl Into<SlotTy>,
     ) -> Result<InboundValue, Error<String>> {
+        let slot: SlotTy = slot.into();
+        let before = self.host.twin();
         let mut owners = Owners::new(&self.host);
         let result = encode(
             &self.facts,
-            js::Js(JsMock(value)),
-            &slot.into(),
+            js::Js(JsMock(value.clone())),
+            &slot,
             Root::Argument("x".into()),
             &mut owners,
         );
         if result.is_ok() {
             owners.keep();
         }
+        parity::same_wire(&self.facts, &before, js::Js(JsMock(value)), &slot);
         result
     }
 
