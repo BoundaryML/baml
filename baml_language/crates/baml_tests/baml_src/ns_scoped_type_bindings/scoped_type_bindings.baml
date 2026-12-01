@@ -416,7 +416,7 @@ test "a descriptor keeps its own binding past a sibling rebinding" {
 // dispatches through the inherent `Agent.run<Out>` and parses the reflected
 // output type. A scripted `ai.Client` answers with a fixed payload, so the
 // loop runs end to end without a network or an API key.
-client DefaultClient = openai.ResponsesClient.new(
+const DefaultClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",

@@ -102,7 +102,7 @@ pub enum TokenKind {
     #[group(keyword)]
     #[token("function")]
     Function,
-    #[group(keyword)]
+    #[group(contextual)]
     #[token("client")]
     Client,
     #[group(keyword)]
@@ -656,7 +656,7 @@ pub mod sets {
         TestKw = Test | Testset;
         CatchKw = Catch | CatchAll | CatchAllPanics;
         /// The keyword of a removed item form, kept only for its diagnostic.
-        RemovedKw = Client | RetryPolicy | TemplateString | Generator | TypeBuilder | Dynamic | Test;
+        RemovedKw = RetryPolicy | TemplateString | Generator | TypeBuilder | Dynamic | Test;
         LiteralExprToken = Integer | Float | Bigint | True | False | Null;
         /// A string literal, closed or not: the parser accepts an unclosed one
         /// as the literal it was meant to be and reports the missing closer.
@@ -682,14 +682,13 @@ pub mod sets {
     }
 
     /// Any token that may name something: a word, a contextual keyword, or a
-    /// reserved word the grammar accepts as a name in some position (`client`
-    /// as a field, `class` as a path segment, …). Which positions accept which
+    /// reserved word the grammar accepts as a name in some position (`class`
+    /// as a path segment, for example). Which positions accept which
     /// is the parser's decision; the tree records the token it accepted.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct NameToken;
     impl TokenSet for NameToken {
         const KINDS: KindSet = Ident::KINDS.union(KindSet::new(&[
-            TokenKind::Client,
             TokenKind::Class,
             TokenKind::Enum,
             TokenKind::Function,

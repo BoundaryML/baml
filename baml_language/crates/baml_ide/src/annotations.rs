@@ -180,8 +180,7 @@ pub fn file_annotations(
 
     // Global variables: an unannotated global's type, as an unannotated local
     // `let` gets one, and the hints inside its initializer — a body like a
-    // function's. A `client` declaration's type is its constructor's, so it
-    // gets the initializer's hints only.
+    // function's.
     for &let_loc in item_data::file_lets(db, file) {
         let body = baml_compiler2_hir::body::let_body(db, let_loc);
         let baml_compiler2_hir::body::LetBody::Expr(expr_body) = body.as_ref() else {

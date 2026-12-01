@@ -17,7 +17,7 @@ class DifficultyEstimate {
 
 // Difficulty is a judgment call the rest of the pipeline is not; it runs
 // on Opus, the other stages on Triage (Sonnet).
-client Gauge = claude_code.ClaudeCodeClient.new(model = "opus", timeout_ms = 900000);
+const Gauge = claude_code.ClaudeCodeClient.new(model = "opus", timeout_ms = 900000);
 
 function estimate_difficulty(issue: Issue) -> DifficultyEstimate {
     client: Gauge

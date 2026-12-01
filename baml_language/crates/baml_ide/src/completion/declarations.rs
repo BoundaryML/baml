@@ -26,7 +26,6 @@ const TOP_LEVEL: &[(&str, &str)] = &[
     ),
     ("type", "type ${1:Name} = $0"),
     ("const", "const ${1:name} = $0;"),
-    ("client", "client ${1:Name} = $0"),
     ("generator", "generator ${1:name} {\n\t$0\n}"),
     ("test", "test \"${1:name}\" {\n\t$0\n}"),
     ("testset", "testset \"${1:name}\" {\n\t$0\n}"),

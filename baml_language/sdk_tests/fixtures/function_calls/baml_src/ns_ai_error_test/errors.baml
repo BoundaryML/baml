@@ -86,7 +86,7 @@ class SchemaFailureClient {
     }
 }
 
-client InvalidSchema = SchemaFailureClient {};
+const InvalidSchema = SchemaFailureClient {};
 
 function ExtractInt() -> int {
     client: InvalidSchema

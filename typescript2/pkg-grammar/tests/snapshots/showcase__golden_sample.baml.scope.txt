@@ -71,48 +71,48 @@
 22:18-19     ","                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.definition.type.baml
 23:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 25:1-70      "// Clients are ordinary values, wrapped to add retries and fallbacks." source.baml comment.line.double-slash.baml
-26:1-7       "client"           source.baml meta.client.baml keyword.declaration.client.baml
-26:8-12      "Fast"             source.baml meta.client.baml entity.name.client.baml
-26:13-14     "="                source.baml meta.client.baml keyword.operator.assignment.baml
-26:15-21     "openai"           source.baml meta.client.baml meta.function-call.baml variable.other.readwrite.baml
-26:21-22     "."                source.baml meta.client.baml meta.function-call.baml punctuation.accessor.baml
-26:22-37     "ResponsesClient"  source.baml meta.client.baml meta.function-call.baml variable.other.readwrite.baml
-26:37-38     "."                source.baml meta.client.baml meta.function-call.baml punctuation.accessor.baml
-26:38-41     "new"              source.baml meta.client.baml meta.function-call.baml entity.name.function.baml
-26:41-42     "("                source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
-26:42-47     "model"            source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
-26:48-49     "="                source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml keyword.operator.assignment.baml
-26:50-51     "\""               source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.begin.baml
-26:51-61     "gpt-6-luna"       source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml
-26:61-62     "\""               source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
-26:62-63     ","                source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.separator.comma.baml
-26:64-71     "api_key"          source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
-26:72-73     "="                source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml keyword.operator.assignment.baml
-26:74-77     "env"              source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml support.other.namespace.baml
-26:77-78     "."                source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml punctuation.accessor.baml
-26:78-92     "OPENAI_API_KEY"   source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
-26:92-93     ")"                source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
-26:93-94     ";"                source.baml punctuation.terminator.statement.baml
-28:1-7       "client"           source.baml meta.client.baml keyword.declaration.client.baml
-28:8-16      "Reliable"         source.baml meta.client.baml entity.name.client.baml
-28:17-18     "="                source.baml meta.client.baml keyword.operator.assignment.baml
-28:19-21     "ai"               source.baml meta.client.baml meta.function-call.baml variable.other.readwrite.baml
-28:21-22     "."                source.baml meta.client.baml meta.function-call.baml punctuation.accessor.baml
-28:22-29     "clients"          source.baml meta.client.baml meta.function-call.baml variable.other.readwrite.baml
-28:29-30     "."                source.baml meta.client.baml meta.function-call.baml punctuation.accessor.baml
-28:30-35     "Retry"            source.baml meta.client.baml meta.function-call.baml variable.other.readwrite.baml
-28:35-36     "."                source.baml meta.client.baml meta.function-call.baml punctuation.accessor.baml
-28:36-39     "new"              source.baml meta.client.baml meta.function-call.baml entity.name.function.baml
-28:39-40     "("                source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
-28:40-45     "inner"            source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
-28:46-47     "="                source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml keyword.operator.assignment.baml
-28:48-52     "Fast"             source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
-28:52-53     ","                source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.separator.comma.baml
-28:54-66     "max_attempts"     source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
-28:67-68     "="                source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml keyword.operator.assignment.baml
-28:69-70     "3"                source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml constant.numeric.integer.baml
-28:70-71     ")"                source.baml meta.client.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
-28:71-72     ";"                source.baml punctuation.terminator.statement.baml
+26:1-6       "const"            source.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+26:7-11      "Fast"             source.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+26:12-13     "="                source.baml meta.statement.let.baml keyword.operator.assignment.baml
+26:14-20     "openai"           source.baml meta.statement.let.baml meta.function-call.baml variable.other.readwrite.baml
+26:20-21     "."                source.baml meta.statement.let.baml meta.function-call.baml punctuation.accessor.baml
+26:21-36     "ResponsesClient"  source.baml meta.statement.let.baml meta.function-call.baml variable.other.readwrite.baml
+26:36-37     "."                source.baml meta.statement.let.baml meta.function-call.baml punctuation.accessor.baml
+26:37-40     "new"              source.baml meta.statement.let.baml meta.function-call.baml entity.name.function.baml
+26:40-41     "("                source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
+26:41-46     "model"            source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
+26:47-48     "="                source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml keyword.operator.assignment.baml
+26:49-50     "\""               source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.begin.baml
+26:50-60     "gpt-6-luna"       source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml
+26:60-61     "\""               source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
+26:61-62     ","                source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.separator.comma.baml
+26:63-70     "api_key"          source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
+26:71-72     "="                source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml keyword.operator.assignment.baml
+26:73-76     "env"              source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml support.other.namespace.baml
+26:76-77     "."                source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml punctuation.accessor.baml
+26:77-91     "OPENAI_API_KEY"   source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
+26:91-92     ")"                source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
+26:92-93     ";"                source.baml punctuation.terminator.statement.baml
+28:1-6       "const"            source.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+28:7-15      "Reliable"         source.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+28:16-17     "="                source.baml meta.statement.let.baml keyword.operator.assignment.baml
+28:18-20     "ai"               source.baml meta.statement.let.baml meta.function-call.baml variable.other.readwrite.baml
+28:20-21     "."                source.baml meta.statement.let.baml meta.function-call.baml punctuation.accessor.baml
+28:21-28     "clients"          source.baml meta.statement.let.baml meta.function-call.baml variable.other.readwrite.baml
+28:28-29     "."                source.baml meta.statement.let.baml meta.function-call.baml punctuation.accessor.baml
+28:29-34     "Retry"            source.baml meta.statement.let.baml meta.function-call.baml variable.other.readwrite.baml
+28:34-35     "."                source.baml meta.statement.let.baml meta.function-call.baml punctuation.accessor.baml
+28:35-38     "new"              source.baml meta.statement.let.baml meta.function-call.baml entity.name.function.baml
+28:38-39     "("                source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
+28:39-44     "inner"            source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
+28:45-46     "="                source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml keyword.operator.assignment.baml
+28:47-51     "Fast"             source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
+28:51-52     ","                source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.separator.comma.baml
+28:53-65     "max_attempts"     source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
+28:66-67     "="                source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml keyword.operator.assignment.baml
+28:68-69     "3"                source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml constant.numeric.integer.baml
+28:69-70     ")"                source.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
+28:70-71     ";"                source.baml punctuation.terminator.statement.baml
 30:1-9       "function"         source.baml meta.function.baml keyword.declaration.function.baml
 30:10-17     "Extract"          source.baml meta.function.baml entity.name.function.baml
 30:17-18     "("                source.baml meta.function.baml meta.parameters.baml punctuation.definition.parameters.begin.baml

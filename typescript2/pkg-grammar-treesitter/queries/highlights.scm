@@ -233,7 +233,6 @@
 (interface_declaration name: (identifier) @type)
 (type_alias_declaration name: (identifier) @type)
 (client_declaration name: (identifier) @type)
-(client_value_declaration name: (identifier) @constant)
 (generator_declaration name: (identifier) @constant)
 (retry_policy_declaration name: (identifier) @constant)
 (template_string_declaration name: (identifier) @function)

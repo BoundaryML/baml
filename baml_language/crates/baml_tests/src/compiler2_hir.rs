@@ -666,12 +666,12 @@ mod tests {
     }
 
     #[test]
-    fn type_and_client_names_collide_across_files() {
+    fn type_and_global_names_collide_across_files() {
         let mut db = make_db();
         let _type_file = db.file("types.baml", "type Backend = string");
         let _client_file = db.file(
             "clients.baml",
-            r#"client Backend = openai.ResponsesClient.new(model = "gpt-4o-mini");"#,
+            r#"const Backend = openai.ResponsesClient.new(model = "gpt-4o-mini");"#,
         );
 
         let ns_id = NamespaceId::new(&db, db.workspace_root().unwrap(), vec![]);
@@ -681,9 +681,9 @@ mod tests {
             ns.conflicts()[0]
                 .entries
                 .iter()
-                .map(|entry| entry.definition.source_kind_name(&db))
+                .map(|entry| entry.definition.kind_name())
                 .collect::<std::collections::HashSet<_>>(),
-            std::collections::HashSet::from(["type", "client"])
+            std::collections::HashSet::from(["type", "const"])
         );
     }
 
@@ -2193,7 +2193,7 @@ implements MyIface for MyClass {
 
 function MyTemplate(x: string) -> string { `${x}` }
 
-client MyClient = openai.ResponsesClient.new(model = "gpt-4o-mini");
+const MyClient = openai.ResponsesClient.new(model = "gpt-4o-mini");
 
 function target() -> int { 1 }
 "##;
@@ -2252,8 +2252,7 @@ function target() -> int { 1 }
             "MyTemplate"
         );
 
-        // `client Name = <expr>;` desugars to a top-level let, so its name
-        // span comes from the let source map, not a client item query.
+        // A global name span comes from the let source map.
         let find_let = |name: &str| {
             *item_data::file_lets(&db, file)
                 .iter()

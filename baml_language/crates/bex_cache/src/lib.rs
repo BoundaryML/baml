@@ -274,7 +274,10 @@ use sha2::{Digest, Sha256};
 /// the standard library's `baml.ops` drivers for the bitwise operators
 /// (`__union_bit_and` and the rest); an operator on two primitives is the
 /// specialized instruction its kind names.
-pub const FORMAT_VERSION: u32 = 39;
+///
+/// Version 40: removing the retired client config diagnostics shifts the
+/// Borsh discriminants for the diagnostics that followed them.
+pub const FORMAT_VERSION: u32 = 40;
 
 const MAGIC: [u8; 4] = *b"BEXC";
 

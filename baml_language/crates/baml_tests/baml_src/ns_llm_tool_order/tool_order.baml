@@ -42,38 +42,38 @@ function ToolOrderAsk(question: string) -> string {
     tools: [tool_order_zulu, tool_order_alpha, tool_order_mike, tool_order_bravo]
 }
 
-client ToolOrderResponses = openai.ResponsesClient.new(
+const ToolOrderResponses = openai.ResponsesClient.new(
     model = "responses-test",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-client ToolOrderChat = openai.ChatClient.new(
+const ToolOrderChat = openai.ChatClient.new(
     model = "chat-test",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-client ToolOrderAnthropic = anthropic.Client.new(
+const ToolOrderAnthropic = anthropic.Client.new(
     model = "claude-test",
     api_key = "test-key",
     base_url = "http://localhost:1234",
 );
 
-client ToolOrderGemini = google.GeminiClient.new(
+const ToolOrderGemini = google.GeminiClient.new(
     model = "gemini-test",
     api_key = "test-key",
     base_url = "http://localhost:1234",
 );
 
-client ToolOrderVertex = google.VertexClient.new(
+const ToolOrderVertex = google.VertexClient.new(
     model = "gemini-test",
     project_id = "my-project",
     location = "us-central1",
     api_key = "express-key",
 );
 
-client ToolOrderBedrock = aws.BedrockClient.new(
+const ToolOrderBedrock = aws.BedrockClient.new(
     model = "amazon.test",
     endpoint_url = "http://localhost:1234",
 );

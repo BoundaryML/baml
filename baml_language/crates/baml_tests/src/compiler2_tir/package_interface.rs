@@ -1460,7 +1460,7 @@ implement app.Taggable for Mine {
             &[(
                 "main.baml",
                 r##"
-client Dummy = openai.ResponsesClient.new(
+const Dummy = openai.ResponsesClient.new(
     model = "gpt-4o",
     api_key = "test",
 );

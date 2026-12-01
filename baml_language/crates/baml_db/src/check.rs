@@ -615,8 +615,8 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 diagnostics.push(malformed_cleanup_diagnostic(db, file, func_loc));
             }
         }
-        // TOP-LEVEL DECLARATION effect diagnostics: io reachable from a
-        // `client`/`let` initializer, which `$init` cannot run (E0158).
+        // Global initializer effect diagnostics: io reachable from
+        // an initializer, which `$init` cannot run (E0163).
         //
         // Parse-tainted declarations are skipped for the same reason inference
         // findings are above: recovery rebuilds a broken initializer into some

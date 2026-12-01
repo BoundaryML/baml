@@ -1645,7 +1645,7 @@ pub enum Constant<'db> {
     /// items that ARE functions; a top-level `let` read is
     /// [`Constant::GlobalItem`].
     Function(baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>),
-    /// A top-level `let` read (a `client` declaration is one): the value
+    /// A global variable read: the value
     /// the program's `$init` stored in the binding's global slot. Emitted as
     /// a plain `LoadGlobal`, never wrapped — the slot holds an ordinary value
     /// (an instance, a closure, ...), not a `Function` object. The only

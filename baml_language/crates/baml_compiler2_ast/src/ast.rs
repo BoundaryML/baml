@@ -1580,7 +1580,6 @@ pub type Literal = baml_base::Literal;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LetOrigin {
     Source,
-    Client,
     /// The global lowering synthesizes for a file with tests
     /// (`$tests_<file>`): a `testing.TestFile` holding the file's registrar,
     /// listed by the package's `$tests`.
@@ -2247,11 +2246,8 @@ pub struct TypeAliasDef {
     pub docstring: Option<String>,
 }
 
-/// A top-level let binding: a global variable (`const NAME: T = expr;` at file
-/// scope) or a compiler-generated client binding (`client Name = expr;`).
-/// Both share the `$init`
-/// pipeline: the initializer runs once, before any request, and the binding is
-/// immutable afterwards.
+/// A global variable (`const NAME: T = expr;` at file scope). Its initializer
+/// runs once during `$init`, and the binding is immutable afterwards.
 /// Carries an optional `ExprBody` initializer that flows through TIR type-checking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LetDef {

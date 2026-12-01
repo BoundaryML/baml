@@ -2,7 +2,7 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === test.baml ===
-SourceFile@0..319
+SourceFile@0..290
   items: ClassDef@0..28
     kw: Class "class" @0..5
     name: Name@6..8
@@ -15,93 +15,88 @@ SourceFile@0..319
         head: Name@20..26
           token: Word "string" @20..26
     r: RBrace "}" @27..28
-  items: RemovedItem@30..129
-    kw: Client "client" @30..36
-    head: Less "<" @36..37
-    head: Word "llm" @37..40
-    head: Greater ">" @40..41
-    name: Name@42..51
-      token: Word "VertexGCP" @42..51
-    body: LBrace "{" @52..53
-    body: Newline "\n" @53..54
-    body: Whitespace "    " @54..58
-    body: Word "provider" @58..66
-    body: Whitespace " " @66..67
-    body: Word "vertex-ai" @67..76
-    body: Newline "\n" @76..77
-    body: Whitespace "    " @77..81
-    body: Word "options" @81..88
-    body: Whitespace " " @88..89
-    body: LBrace "{" @89..90
-    body: Newline "\n" @90..91
-    body: Whitespace "        " @91..99
-    body: Word "model" @99..104
-    body: Whitespace " " @104..105
-    body: Word "gemini-2" @105..113
-    body: Dot "." @113..114
-    body: Integer "0" @114..115
-    body: Minus "-" @115..116
-    body: Word "flash" @116..121
-    body: Newline "\n" @121..122
-    body: Whitespace "    " @122..126
-    body: RBrace "}" @126..127
-    body: Newline "\n" @127..128
-    body: RBrace "}" @128..129
-  items: FunctionDef@131..319
-    kw: Function "function" @131..139
-    name: Name@140..150
-      token: Word "FetchDatax" @140..150
-    params: ParamList@150..167
-      l: LParen "(" @150..151
-      params: Param@151..166
-        name: Name@151..158
-          token: Word "user_id" @151..158
-        ascription: TypeAscription@158..166
-          colon: Colon ":" @158..159
-          ty: PathType@160..166
-            head: Name@160..166
-              token: Word "string" @160..166
-      r: RParen ")" @166..167
-    ret: ReturnType@168..173
-      arrow: Arrow "->" @168..170
-      ty: PathType@171..173
-        head: Name@171..173
-          token: Word "Hi" @171..173
-    body: LlmBody@174..319
-      l: LBrace "{" @174..175
-      fields: ClientField@212..229
-        kw: Client "client" @212..218
-        colon: Colon ":" @218..219
-        value: PathExpr@220..229
-          head: Name@220..229
-            token: Word "VertexGCP" @220..229
-      fields: PromptField@235..317
-        kw: Prompt "prompt" @235..241
-        colon: Colon ":" @241..242
-        value: BacktickString@243..317
-          open: BacktickStart "`" @243..244
-          parts: TemplateChunk "\n        give short story " @244..270
-          parts: TemplateInterp@270..280
-            open: DollarLBrace "${" @270..272
-            tail: PathExpr@272..279
-              head: Name@272..279
-                token: Word "user_id" @272..279
-            close: RBrace "}" @279..280
-          parts: TemplateChunk "\n        " @280..289
-          parts: TemplateInterp@289..311
-            open: DollarLBrace "${" @289..291
-            tail: CallExpr@291..310
-              callee: PathExpr@291..308
-                head: Name@291..294
-                  token: Word "ctx" @291..294
-                dot: Dot "." @294..295
-                name: Name@295..308
-                  token: Word "output_format" @295..308
-              args: ArgList@308..310
-                l: LParen "(" @308..309
-                r: RParen ")" @309..310
-            close: RBrace "}" @310..311
-          parts: TemplateChunk "\n    " @311..316
-          close: BacktickEnd "`" @316..317
-      r: RBrace "}" @318..319
-error @180..207: a `//#` header is a statement inside a block, or the title directly above a function; it is not allowed here
+  items: LetItem@30..100
+    stmt: LetStmt@30..100
+      introducer: Const "const" @30..35
+      pattern: BindingPattern@36..45
+        name: Name@36..45
+          token: Word "VertexGCP" @36..45
+      eq: Equals "=" @46..47
+      init: CallExpr@48..99
+        callee: PathExpr@48..71
+          head: Name@48..54
+            token: Word "google" @48..54
+          dot: Dot "." @54..55
+          name: Name@55..67
+            token: Word "VertexClient" @55..67
+          dot: Dot "." @67..68
+          name: Name@68..71
+            token: Word "new" @68..71
+        args: ArgList@71..99
+          l: LParen "(" @71..72
+          args: Arg@72..98
+            name: Name@72..77
+              token: Word "model" @72..77
+            eq: Equals "=" @78..79
+            value: StringLit@80..98
+              token: String "\"gemini-2.0-flash\"" @80..98
+          r: RParen ")" @98..99
+      semi: Semicolon ";" @99..100
+  items: FunctionDef@102..290
+    kw: Function "function" @102..110
+    name: Name@111..121
+      token: Word "FetchDatax" @111..121
+    params: ParamList@121..138
+      l: LParen "(" @121..122
+      params: Param@122..137
+        name: Name@122..129
+          token: Word "user_id" @122..129
+        ascription: TypeAscription@129..137
+          colon: Colon ":" @129..130
+          ty: PathType@131..137
+            head: Name@131..137
+              token: Word "string" @131..137
+      r: RParen ")" @137..138
+    ret: ReturnType@139..144
+      arrow: Arrow "->" @139..141
+      ty: PathType@142..144
+        head: Name@142..144
+          token: Word "Hi" @142..144
+    body: LlmBody@145..290
+      l: LBrace "{" @145..146
+      fields: ClientField@183..200
+        kw: Client "client" @183..189
+        colon: Colon ":" @189..190
+        value: PathExpr@191..200
+          head: Name@191..200
+            token: Word "VertexGCP" @191..200
+      fields: PromptField@206..288
+        kw: Prompt "prompt" @206..212
+        colon: Colon ":" @212..213
+        value: BacktickString@214..288
+          open: BacktickStart "`" @214..215
+          parts: TemplateChunk "\n        give short story " @215..241
+          parts: TemplateInterp@241..251
+            open: DollarLBrace "${" @241..243
+            tail: PathExpr@243..250
+              head: Name@243..250
+                token: Word "user_id" @243..250
+            close: RBrace "}" @250..251
+          parts: TemplateChunk "\n        " @251..260
+          parts: TemplateInterp@260..282
+            open: DollarLBrace "${" @260..262
+            tail: CallExpr@262..281
+              callee: PathExpr@262..279
+                head: Name@262..265
+                  token: Word "ctx" @262..265
+                dot: Dot "." @265..266
+                name: Name@266..279
+                  token: Word "output_format" @266..279
+              args: ArgList@279..281
+                l: LParen "(" @279..280
+                r: RParen ")" @280..281
+            close: RBrace "}" @281..282
+          parts: TemplateChunk "\n    " @282..287
+          close: BacktickEnd "`" @287..288
+      r: RBrace "}" @289..290
+error @151..178: a `//#` header is a statement inside a block, or the title directly above a function; it is not allowed here

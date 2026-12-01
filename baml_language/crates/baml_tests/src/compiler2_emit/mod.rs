@@ -197,10 +197,10 @@ fn optional_param_metadata_and_omitted_sentinel_emit() {
 //
 // Note: `set_synthetic_items_for_file` was removed from the DB trait as part of
 // the compiler2 migration (Phase 2). These tests now use actual BAML source
-// declarations (`client Name = <expr>;`) which produce `Item::Let` bindings
+// values (`const Name = <expr>;`) which produce `Item::Let` bindings
 // and exercise the same let-binding infrastructure.
 
-/// Verify that a client declaration:
+/// Verify that a global holding a client:
 /// - Produces a let binding with a global slot
 /// - Gives the user package an `$init`, scheduled in the init order
 #[test]
@@ -209,7 +209,7 @@ fn let_binding_global_slot_and_init_function() {
     db.file(
         "test.baml",
         r#"
-        client MyClient = openai.ResponsesClient.new(model = "gpt-4");
+        const MyClient = openai.ResponsesClient.new(model = "gpt-4");
         function f() -> string { return "x"; }
         "#,
     );
@@ -284,7 +284,7 @@ fn test_blocks_declare_one_test_file_global() {
     assert_eq!(test_globals(&compile(&db)), 0);
 }
 
-/// Verify that multiple client declarations:
+/// Verify that multiple globals holding clients:
 /// - Both own global slots
 /// - `$init` is synthesized to initialize them
 #[test]
@@ -293,8 +293,8 @@ fn multiple_let_bindings_with_valid_dependencies() {
     db.file(
         "test.baml",
         r#"
-        client ClientA = openai.ResponsesClient.new(model = "gpt-4");
-        client ClientB = openai.ResponsesClient.new(model = "gpt-3.5-turbo");
+        const ClientA = openai.ResponsesClient.new(model = "gpt-4");
+        const ClientB = openai.ResponsesClient.new(model = "gpt-3.5-turbo");
         function f() -> string { return "x"; }
         "#,
     );

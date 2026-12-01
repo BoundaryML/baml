@@ -197,7 +197,7 @@ pub enum TypeInfo {
     },
     /// Concise language documentation for a primitive, literal, or keyword.
     Documentation { label: String, detail: String },
-    /// A non-structural top-level item (a `client` or `let` binding).
+    /// A global variable.
     OtherItem { name: String, kind: &'static str },
 }
 
@@ -1366,18 +1366,12 @@ fn type_info_for_source_definition(
 
         Definition::Let(loc) => {
             let data = baml_compiler2_hir::item_data::let_data(db, loc);
-            let kind = match data.origin {
-                baml_compiler2_ast::ast::LetOrigin::Client => "client",
-                baml_compiler2_ast::ast::LetOrigin::Source
-                | baml_compiler2_ast::ast::LetOrigin::TestFile
-                | baml_compiler2_ast::ast::LetOrigin::TestList => "const",
-            };
             // A global reads as the binding it is: its keyword, name, and the
             // one type every reader sees (the annotation, or the widened
             // initializer type).
             let declaration = match baml_compiler2_hir_ty::globals::global_value_type(db, loc) {
-                Some(ty) => format!("{kind} {}: {}", data.name, reader.display_ty(&ty)),
-                None => format!("{kind} {}", data.name),
+                Some(ty) => format!("const {}: {}", data.name, reader.display_ty(&ty)),
+                None => format!("const {}", data.name),
             };
             TypeInfo::Symbol {
                 declaration,
@@ -3176,7 +3170,7 @@ function example(name: string) -> string {
         // query panicked "no entry found for key". All body reads go through
         // HIR's canonical accessors now.
         let test = CursorTest::new(
-            r#"client Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
+            r#"const Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
 
 function helpful_turn(username: string, history: string[]) -> string {
     client: Terra
@@ -3202,7 +3196,7 @@ function helpful_turn(username: string, history: string[]) -> string {
     #[test]
     fn llm_prompt_interpolation_resolves_the_parameter() {
         let test = CursorTest::new(
-            r#"client Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
+            r#"const Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
 
 function helpful_turn(username: string, history: string[]) -> string {
     client: Terra
@@ -3226,7 +3220,7 @@ function helpful_turn(username: string, history: string[]) -> string {
         // `ai.prompt`'s `body` callback signature, and hover reads the same
         // slot.
         let test = CursorTest::new(
-            r#"client Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
+            r#"const Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
 
 function helpful_turn(username: string) -> string {
     client: Terra

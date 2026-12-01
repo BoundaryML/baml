@@ -83,7 +83,7 @@ fn structural_types() {
 #[test]
 fn removed_items_and_recovery() {
     insta::assert_snapshot!(tree(
-        "client<llm> GPT { provider openai }\nretry_policy R { max_retries 3 }\ngenerator g { output_type python }\ntemplate_string Tpl(x: string) #\"hi\"#\ntype_builder { class X { a int } }\ndynamic class D { a int }\ntest Legacy { functions [F] args { a 1 } }\nclasss Oops { a int }\ntyppe Two = int\n"
+        "retry_policy R { max_retries 3 }\ngenerator g { output_type python }\ntemplate_string Tpl(x: string) #\"hi\"#\ntype_builder { class X { a int } }\ndynamic class D { a int }\ntest Legacy { functions [F] args { a 1 } }\nclasss Oops { a int }\ntyppe Two = int\n"
     ));
 }
 
@@ -184,7 +184,7 @@ fn recovery_decides_after_parsing() {
 #[test]
 fn unclosed_bodies_resync_at_the_next_item() {
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n\nclass Foo { a int }\nclient<llm> X {\n provider x\n\nretry_policy R {\n\nenum E { A }\n"
+        "function f() -> int {\n\nclass Foo { a int }\nconst X = 1;\n\nretry_policy R {\n\nenum E { A }\n"
     ));
 }
 

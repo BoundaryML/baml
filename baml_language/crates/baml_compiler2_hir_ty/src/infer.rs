@@ -832,10 +832,6 @@ enum PendingDiag<'db> {
     AssignmentToGlobal {
         target: ExprId,
         name: baml_type::Name,
-        is_client: bool,
-    },
-    TopLevelLetCycle {
-        expr: ExprId,
     },
     UnresolvedMember {
         expr: ExprId,
@@ -1934,11 +1930,9 @@ fn infer_body_impl<'db>(
                 scoped_bindings_floor: 0,
             });
         }
-        ctx.global_initializer = crate::globals::is_source_global(db, binding).then(|| {
-            baml_compiler2_hir::item_data::let_data(db, binding)
-                .name
-                .clone()
-        });
+        let data = baml_compiler2_hir::item_data::let_data(db, binding);
+        ctx.global_initializer =
+            (data.origin == baml_compiler2_ast::LetOrigin::Source).then(|| data.name.clone());
     }
     if let BodyOwnerId::ParameterDefaults(function) = owner {
         // The defaults arena has no single root: each parameter's default
@@ -4448,21 +4442,16 @@ impl<'db> InferenceContext<'db> {
             && let Some(root) = self.result.global_roots.get(&target).copied()
             && root.segments == segments.len()
         {
-            let (name, is_client) = match root.binding {
+            let name = match root.binding {
                 DeclRef::Source(binding) => {
-                    let data = baml_compiler2_hir::item_data::let_data(self.db, binding);
-                    (
-                        data.name.clone(),
-                        matches!(data.origin, baml_compiler2_ast::ast::LetOrigin::Client),
-                    )
+                    baml_compiler2_hir::item_data::let_data(self.db, binding)
+                        .name
+                        .clone()
                 }
-                DeclRef::External(binding) => (binding.head(self.db).name().clone(), false),
+                DeclRef::External(binding) => binding.head(self.db).name().clone(),
             };
-            self.pending_diags.push(PendingDiag::AssignmentToGlobal {
-                target,
-                name,
-                is_client,
-            });
+            self.pending_diags
+                .push(PendingDiag::AssignmentToGlobal { target, name });
         }
         if let Some(declared) = &declared {
             self.result.type_of_expr.insert(target, declared.clone());
@@ -6901,9 +6890,7 @@ impl<'db> InferenceContext<'db> {
                             segments: root_len,
                         },
                     );
-                    let root = self
-                        .global_value_ty(callee, binding)
-                        .unwrap_or_else(Ty::error);
+                    let root = self.global_value_ty(binding).unwrap_or_else(Ty::error);
                     let (receiver, mut steps) =
                         self.walk_path_members(callee, root, &receiver_segments[root_len..]);
                     let (ty, bound, resolution) =
@@ -7731,7 +7718,7 @@ impl<'db> InferenceContext<'db> {
             });
             return Ty::error();
         }
-        // A top-level `let` — a global variable or a client — named by the
+        // A global variable named by the
         // path's leading segments: bare
         // (`x`) in its own namespace, qualified from a package head
         // (`root.ns.x`, `dep.x`) anywhere else; the remaining segments are
@@ -7751,7 +7738,7 @@ impl<'db> InferenceContext<'db> {
                     segments: root_len,
                 },
             );
-            let Some(root_ty) = self.global_value_ty(expr, binding) else {
+            let Some(root_ty) = self.global_value_ty(binding) else {
                 return Ty::error();
             };
             let (ty, steps) = self.walk_path_members(expr, root_ty, &segments[root_len..]);
@@ -11079,11 +11066,7 @@ impl<'db> InferenceContext<'db> {
     ///
     /// `None` (after diagnosing) when an unannotated global's type depends
     /// on itself.
-    fn global_value_ty(
-        &mut self,
-        expr: ExprId,
-        binding: crate::extern_loc::GlobalRef<'db>,
-    ) -> Option<Ty> {
+    fn global_value_ty(&mut self, binding: crate::extern_loc::GlobalRef<'db>) -> Option<Ty> {
         let binding = match binding {
             DeclRef::Source(binding) => binding,
             DeclRef::External(binding) => {
@@ -11104,10 +11087,6 @@ impl<'db> InferenceContext<'db> {
             // reported once, deterministically, as E0181 by
             // `crate::globals`. Reporting it here too would be order-
             // dependent and would advise an annotation that cannot help.
-            if self.member_probe_depth == 0 && !crate::globals::is_source_global(self.db, binding) {
-                self.pending_diags
-                    .push(PendingDiag::TopLevelLetCycle { expr });
-            }
             return None;
         }
         // The initializer's own type is the EXPRESSION type, so a fresh
@@ -13189,7 +13168,6 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::ItemShadowsPackage { expr, name } => {
                         (TirTypeError::ItemShadowsPackage { name }, expr)
                     }
-                    PendingDiag::TopLevelLetCycle { expr } => (TirTypeError::CannotInferType, expr),
                     PendingDiag::UnresolvedMember { expr, base, member } => (
                         TirTypeError::UnresolvedMember {
                             base_type: self.plain_finalized(&base),
@@ -13862,13 +13840,9 @@ impl<'db> InferenceContext<'db> {
                         });
                         continue;
                     }
-                    PendingDiag::AssignmentToGlobal {
-                        target,
-                        name,
-                        is_client,
-                    } => {
+                    PendingDiag::AssignmentToGlobal { target, name } => {
                         diags.push(TirDiagnostic {
-                            error: TirTypeError::AssignmentToGlobal { name, is_client },
+                            error: TirTypeError::AssignmentToGlobal { name },
                             severity: DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(target),
                             related: Vec::new(),

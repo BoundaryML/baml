@@ -460,7 +460,7 @@ mod bytecode_artifact_tests {
         let files = HashMap::from([(
             FsPath::from_str("/p/a.baml".to_string()),
             r#"
-client StartupClient = openai.ResponsesClient.new(model = fail_startup());
+const StartupClient = openai.ResponsesClient.new(model = fail_startup());
 
 function fail_startup() -> string {
     baml.sys.panic("package initializer failed")

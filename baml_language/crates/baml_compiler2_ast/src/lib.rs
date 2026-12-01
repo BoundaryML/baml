@@ -549,46 +549,6 @@ function Extract(client: string, text: string) -> string {
     }
 
     #[test]
-    fn client_block_is_a_migration_error() {
-        let source = r#"
-client<llm> C {
-  provider openai
-  options { model "gpt-4o" }
-}
-"#;
-        let (items, diags) = parse_and_lower_with_diagnostics(source);
-        assert!(items.is_empty(), "client blocks lower to no items");
-        assert!(
-            diags.iter().any(|diag| matches!(
-                diag,
-                crate::LoweringDiagnostic::ClientBlockRemoved { name, .. } if name == "C"
-            )),
-            "expected ClientBlockRemoved, got: {diags:#?}"
-        );
-    }
-
-    #[test]
-    fn client_value_decl_lowers_to_client_let() {
-        use crate::ast::LetOrigin;
-        let source = r#"
-client Fast = openai.ResponsesClient.new(model = "gpt-4o-mini");
-"#;
-        let items = parse_and_lower(source);
-        assert_eq!(items.len(), 1, "expected exactly one item");
-        let Item::Let(let_def) = &items[0] else {
-            panic!("expected Item::Let, got {:?}", items[0]);
-        };
-        assert_eq!(let_def.name.as_str(), "Fast");
-        assert_eq!(let_def.origin, LetOrigin::Client);
-        let (body, _) = let_def.initializer.as_ref().expect("expected initializer");
-        let root = body.root_expr.expect("expected root expr");
-        assert!(
-            matches!(&body.exprs[root], Expr::Call { .. }),
-            "initializer is the user's constructor call"
-        );
-    }
-
-    #[test]
     fn ast_function_def_has_generic_params() {
         let source = r#"
 function deep_copy<T>(value: T) -> T {

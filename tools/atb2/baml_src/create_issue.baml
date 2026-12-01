@@ -3,7 +3,7 @@
 // Repros are checked with reflect.Package.compile, in-process. No
 // subprocess, no VM shellout; the LLM-authored command is never executed.
 
-client Triage = claude_code.ClaudeCodeClient.new(model = "sonnet", timeout_ms = 600000);
+const Triage = claude_code.ClaudeCodeClient.new(model = "sonnet", timeout_ms = 600000);
 
 // ==================== Pipeline ====================
 

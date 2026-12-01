@@ -126,7 +126,7 @@ async fn engine_for(functions: &str, reply: &str) -> (MockServer, Arc<BexEngine>
         .await;
     let source = format!(
         r#"
-client Fake = openai.ResponsesClient.new(model = "fake", api_key = "test-key", base_url = "{base_url}");
+const Fake = openai.ResponsesClient.new(model = "fake", api_key = "test-key", base_url = "{base_url}");
 {functions}
 "#,
         base_url = server.uri()

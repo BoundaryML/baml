@@ -624,7 +624,7 @@ class Package {
     }
 
     //baml:mut_vm
-    /// Global variables and `client` declarations, keyed by package-local
+    /// Global variables, keyed by package-local
     /// name, with their current values. Each value is the global itself,
     /// shared with every reader: changing its contents is visible everywhere.
     function globals(self) -> map<string, unknown> throws never {
@@ -632,7 +632,7 @@ class Package {
     }
 
     //baml:mut_vm
-    /// The value of the global variable or `client` declaration called
+    /// The value of the global variable called
     /// `name`, as `T`. `find_global` returns `null` for a missing name instead
     /// of throwing.
     ///

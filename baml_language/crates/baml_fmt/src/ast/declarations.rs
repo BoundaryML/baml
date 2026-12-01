@@ -83,10 +83,6 @@ impl Printable for AnyItem {
                 printer.print_verbatim(item);
                 PrintInfo::default_multi_lined()
             }
-            AnyItem::ClientValue(item) => {
-                printer.print_verbatim(item);
-                PrintInfo::default_multi_lined()
-            }
             // A removed form parses and is refused by lowering; the
             // formatter leaves it as written.
             AnyItem::Removed(item) => {

@@ -31,8 +31,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0179
 
-  × cannot assign to client `Model` — top-level bindings are set once, at startup, and shared by every call, so they cannot be reassigned; declare a local (`let x = Model;`) to work with a copy of
-  │ the binding, or change what it holds through its fields or elements
+  × cannot assign to global variable `Model` — top-level bindings are set once, at startup, and shared by every call, so they cannot be reassigned; declare a local (`let x = Model;`) to work with a
+  │ copy of the binding, or change what it holds through its fields or elements
     ╭─[assignment.baml:31:5]
  31 │     Model = openai.ChatClient.new(model = "gpt-4o");
     ·     ─────
