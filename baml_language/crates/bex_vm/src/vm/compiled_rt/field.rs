@@ -220,8 +220,8 @@ impl BexVm {
         slot: usize,
         new: i64,
     ) -> Result<(), Box<VmError>> {
-        self.store_slot::<LOCAL>((instance, class, field, slot), new.cast_unsigned(), |_| {
-            Value::int(new)
+        self.store_slot::<LOCAL>((instance, class, field, slot), new.cast_unsigned(), |vm| {
+            vm.int_value(new)
         })
     }
 

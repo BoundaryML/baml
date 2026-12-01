@@ -96,6 +96,8 @@ pub enum BexValue<'a> {
     OwnedValue(Value),
     /// A float field, which an instance holds unboxed.
     Float(f64),
+    /// An int field with no inline encoding, which an instance holds unboxed.
+    Int(i64),
 }
 
 impl<'a> From<&'a BexExternalValue> for BexValue<'a> {
@@ -140,6 +142,7 @@ impl From<Field> for BexValue<'_> {
         match field {
             Field::Value(value) => BexValue::OwnedValue(value),
             Field::Float(float) => BexValue::Float(float),
+            Field::Int(int) => BexValue::Int(int),
         }
     }
 }
@@ -149,7 +152,7 @@ impl<'a> BexValue<'a> {
     pub fn is_null(&self) -> bool {
         match self {
             BexValue::ExternalValue(value) => matches!(value, BexExternalValue::Null),
-            BexValue::HeapPtr(_) | BexValue::Float(_) => false,
+            BexValue::HeapPtr(_) | BexValue::Float(_) | BexValue::Int(_) => false,
             BexValue::Value(value) => value.is_null(),
             BexValue::OwnedValue(value) => value.is_null(),
         }
@@ -159,6 +162,7 @@ impl<'a> BexValue<'a> {
     pub fn type_name(&self) -> String {
         match self {
             BexValue::Float(float) => float.to_string(),
+            BexValue::Int(int) => int.to_string(),
             BexValue::ExternalValue(value) => value.type_name().to_string(),
             BexValue::HeapPtr(ptr) => ptr.to_string(),
             BexValue::Value(value) => value.to_string(),
@@ -169,6 +173,7 @@ impl<'a> BexValue<'a> {
     pub fn as_int(self) -> Result<i64, AccessError> {
         match self {
             BexValue::ExternalValue(BexExternalValue::Int(i)) => Ok(*i),
+            BexValue::Int(int) => Ok(int),
             BexValue::Value(v) => v.as_int().ok_or_else(|| AccessError::TypeMismatch {
                 expected: "int",
                 actual: v.to_string(),
@@ -722,6 +727,7 @@ fn owned_inner(
         }
         BexValue::OwnedValue(v) => owned_inner(BexValue::Value(&v), heap, lossy, path),
         BexValue::Float(float) => Ok(BexExternalValue::Float(float)),
+        BexValue::Int(int) => Ok(BexExternalValue::Int(int)),
     }
 }
 
@@ -929,6 +935,7 @@ fn convert_object_body(
             }
         }
         Object::Float(f) => Ok(BexExternalValue::Float(*f)),
+        Object::Int(i) => Ok(BexExternalValue::Int(*i)),
         Object::Closure(_) => unconvertible("closure"),
         Object::BoundMethod(_) => unconvertible("bound_method"),
         Object::GenericFunction(_) => unconvertible("generic_function"),

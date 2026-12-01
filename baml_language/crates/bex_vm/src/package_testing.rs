@@ -10,7 +10,6 @@ use bex_vm_types::{
 
 use crate::{
     BexVm,
-    errors::VmBamlError,
     package_baml::{NativeCallResult, NativeFunction, NativeFunctionResult},
 };
 
