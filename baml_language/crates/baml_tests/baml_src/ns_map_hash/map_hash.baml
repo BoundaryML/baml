@@ -22,15 +22,15 @@ test "primitive keys use the same operations as string keys" {
     assert.equal(m[2], "two")
     assert.equal(m.set(2, "second"), "two")
     m[3] = "three";
-    assert.equal(m.keys(), [2, 1, 3])
-    assert.equal(m.values(), ["second", "one", "three"])
+    assert.equal(m.keys().collect(), [2, 1, 3])
+    assert.equal(m.values().collect(), ["second", "one", "three"])
     assert.equal(m.get_or_insert(1, "unused"), "one")
     assert.equal(m.get_or_insert(4, "four"), "four")
     assert.equal(m.delete(1), "one")
     assert.equal(m.delete(1), null)
     assert.is_true(!m.has(1))
     assert.equal(m.get(1), null)
-    assert.equal(m.keys(), [2, 3, 4])
+    assert.equal(m.keys().collect(), [2, 3, 4])
     let flags: map<bool, int> = { true: 1, false: 2 };
     assert.equal(flags[false], 2)
     let floats: map<float, int> = {};
@@ -42,8 +42,8 @@ test "primitive keys use the same operations as string keys" {
 
 test "literal duplicate keys replace values without changing order" {
     let m: map<int, string> = { 2: "first", 1: "one", 2: "last" };
-    assert.equal(m.keys(), [2, 1])
-    assert.equal(m.values(), ["last", "one"])
+    assert.equal(m.keys().collect(), [2, 1])
+    assert.equal(m.values().collect(), ["last", "one"])
     let nullable: map<int, string?> = {};
     nullable.set(1, null);
     assert.is_true(nullable.has(1))
@@ -67,15 +67,15 @@ test "custom equality collisions preserve the first key and insertion order acro
     assert.equal(m.set(second, "b"), null)
     assert.equal(m.set(equal, "updated"), "a")
     assert.equal(m.length(), 2)
-    assert.equal(m.keys()[0].label, "first")
-    assert.equal(m.keys()[1].label, "second")
+    assert.equal(m.keys().collect()[0].label, "first")
+    assert.equal(m.keys().collect()[1].label, "second")
     assert.equal(m[equal], "updated")
     assert.equal(m.get_or_insert(equal, "unused"), "updated")
     assert.equal(m.delete(equal), "updated")
-    assert.equal(m.keys()[0].id, 2)
+    assert.equal(m.keys().collect()[0].id, 2)
     m[equal] = "again";
-    assert.equal(m.keys()[1].label, "replacement")
-    assert.equal(m.values(), ["b", "again"])
+    assert.equal(m.keys().collect()[1].label, "replacement")
+    assert.equal(m.values().collect(), ["b", "again"])
 }
 
 class Mutation {
@@ -131,7 +131,7 @@ test "structural class and array keys retain their key values" {
     let arrays: map<int[], string> = {};
     arrays.set([1, 2], "pair");
     assert.equal(arrays[[1, 2]], "pair")
-    assert.equal(arrays.keys(), [[1, 2]])
+    assert.equal(arrays.keys().collect(), [[1, 2]])
     let records: map<Record, int> = {};
     records.set(Record { name: "x", count: 1 }, 7);
     assert.equal(records[Record { name: "x", count: 1 }], 7)
@@ -173,8 +173,8 @@ test "plain keys sharing a bucket with a custom-equality key still find their en
     assert.equal(ints[Key { id: 1, label: "other" }], "key")
     assert.equal(ints.delete(0), "again")
     assert.is_true(!ints.has(0))
-    assert.equal(ints.keys()[1], 1)
-    assert.equal(ints.values(), ["key", "one"])
+    assert.equal(ints.keys().collect()[1], 1)
+    assert.equal(ints.values().collect(), ["key", "one"])
 
     let texts: map<string | Text, int> = {};
     texts.set(Text { value: "a" }, 1);
@@ -197,8 +197,8 @@ test "string and int keys keep insertion order through removal and reinsertion" 
     }
     m["0"] = 1000;
     assert.equal(m.length(), 51)
-    assert.equal(m.keys()[0], "1")
-    assert.equal(m.keys()[50], "0")
+    assert.equal(m.keys().collect()[0], "1")
+    assert.equal(m.keys().collect()[50], "0")
     assert.equal(m["99"], 99)
     assert.is_true(!m.has("98"))
 
@@ -208,7 +208,7 @@ test "string and int keys keep insertion order through removal and reinsertion" 
     }
     assert.equal(ints.delete(0), 0)
     assert.equal(ints.get_or_insert(0, -1), -1)
-    assert.equal(ints.keys()[0], 7)
-    assert.equal(ints.keys()[99], 0)
+    assert.equal(ints.keys().collect()[0], 7)
+    assert.equal(ints.keys().collect()[99], 0)
     assert.equal(ints[693], 99)
 }

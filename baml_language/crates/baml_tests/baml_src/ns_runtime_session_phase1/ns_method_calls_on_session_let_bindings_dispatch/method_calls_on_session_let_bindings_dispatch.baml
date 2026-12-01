@@ -17,7 +17,7 @@ function main() -> string {
     s.eval(`let p = P { name: "ada" }`);
     s.eval(`let cls = reflect.Class.new("R", { "a": string.type() })`);
     s.eval<string>(
-        `` `\${n.abs()}|\${text.to_upper_case()}|\${v.length()}|\${m.length()}|\${v.join("-")}|\${m.keys().join("-")}|\${p.greet()}|\${cls.fields()[0].name}` ``,
+        `` `\${n.abs()}|\${text.to_upper_case()}|\${v.length()}|\${m.length()}|\${v.join("-")}|\${m.keys().collect().join("-")}|\${p.greet()}|\${cls.fields()[0].name}` ``,
     )
 }
 

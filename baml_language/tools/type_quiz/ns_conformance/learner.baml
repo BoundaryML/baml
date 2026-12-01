@@ -394,12 +394,13 @@ function repetition_report() -> string throws never {
     }
     let top = counts
         .keys()
+        .collect()
         .sort_by_key((item) -> { 0 - (counts.get(item) ?? 0) })
         .slice(0, 5)
         .map((item) -> {
             `${item.replace("flow/", "")}=${counts.get(item) ?? 0}`
         });
-    `steps=${sat.served.length()} distinct=${counts.keys().length()} top=${top}`
+    `steps=${sat.served.length()} distinct=${counts.length()} top=${top}`
 }
 
 test "learner: the same item comes round again and again" {

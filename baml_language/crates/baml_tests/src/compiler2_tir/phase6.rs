@@ -109,11 +109,11 @@ function array_at_returns_element_type_string(arr: string[]) -> string? { arr.at
 // array_join_returns_string
 function array_join_returns_string(arr: string[]) -> string { arr.join(",") }
 
-// map_keys_returns_key_type_array
-function map_keys_returns_key_type_array(m: map<string, int>) -> string[] { m.keys() }
+// map_keys_returns_key_type_iterator
+function map_keys_returns_key_type_iterator(m: map<string, int>) -> baml.iter.Iterator<Item = string, Error = never> { m.keys() }
 
-// map_values_returns_value_type_array
-function map_values_returns_value_type_array(m: map<string, int>) -> int[] { m.values() }
+// map_values_returns_value_type_iterator
+function map_values_returns_value_type_iterator(m: map<string, int>) -> baml.iter.Iterator<Item = int, Error = never> { m.values() }
 
 // map_has_returns_bool
 function map_has_returns_bool(m: map<string, int>) -> bool { m.has("x") }
@@ -146,7 +146,7 @@ function let_inferred_from_array_at(arr: int[]) -> int? {
 }
 
 // let_inferred_from_map_keys
-function let_inferred_from_map_keys(m: map<string, int>) -> string[] {
+function let_inferred_from_map_keys(m: map<string, int>) -> baml.iter.Iterator<Item = string, Error = never> {
     let keys = m.keys()
     keys
 }
@@ -1335,15 +1335,15 @@ fn optional_call_builtin_map_method() {
     let file = db.file(
         "test.baml",
         r#"
-function f(m: map<string, int>?) -> string[]? {
+function f(m: map<string, int>?) -> baml.iter.Iterator<Item = string, Error = never>? {
     return m?.keys?.()
 }
 "#,
     );
     insta::assert_snapshot!(render_tir(&db, file), @"
-    function user.f(m: map<string, int> | null) -> string[] | null throws never {
+    function user.f(m: map<string, int> | null) -> baml.iter.Iterator<Error = never, Item = string> | null throws never {
       { : never
-        return m?.keys?.() : string[] | null
+        return m?.keys?.() : baml.iter.Iterator<Error = never, Item = string> | null
       }
     }
     ");
