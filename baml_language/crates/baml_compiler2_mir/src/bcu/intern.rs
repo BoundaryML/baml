@@ -35,6 +35,8 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use super::{
     BcuLookup, BcuResolveError, BcuResolver, DeclBound, DeclImplKey, ResolvedFunc,
     decl_impl_key_for_source_block, decl_impl_key_from_identity, relative_source_path,
+    remap::remap_func_key_with_delta,
+    resolve::{resolve_func_key_with, resolve_global_by_decl},
     runtime_fields,
 };
 use crate::{MirInternalError, RuntimeLowering, tir2_to_template};
@@ -53,6 +55,112 @@ pub(super) enum LocalFuncSpec<'db> {
         global_id: GlobalId,
     },
     PackageInit,
+}
+
+/// Snapshot of a [`ModuleInterner`]'s table lengths before lowering or
+/// inlining a single function on a parallel worker.
+///
+/// Every ID strictly below its corresponding checkpoint length is shared
+/// 1-to-1 with the main interner and needs no remapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct InternerCheckpoint {
+    pub(super) deps: usize,
+    pub(super) files: usize,
+    pub(super) types: usize,
+    pub(super) globals: usize,
+    pub(super) funcs: usize,
+}
+
+/// `'static + Send` record of the new dependencies, foreign files, and imports
+/// interned while a parallel worker lowered or inlined one function, in exact
+/// first-encounter order.
+#[derive(Default)]
+pub(super) struct ImportDelta {
+    pub(super) deps: Vec<SourceRoot>,
+    pub(super) extra_files: Vec<SourceFile>,
+    pub(super) type_imports: Vec<DeclName>,
+    pub(super) global_imports: Vec<DeclName>,
+    pub(super) func_imports: Vec<FuncKey>,
+}
+
+impl ImportDelta {
+    pub(super) fn is_empty(&self) -> bool {
+        self.deps.is_empty()
+            && self.extra_files.is_empty()
+            && self.type_imports.is_empty()
+            && self.global_imports.is_empty()
+            && self.func_imports.is_empty()
+    }
+}
+
+/// Per-function lookup table mapping a parallel worker's item-local import IDs
+/// (`>= base.*`) into the main [`ModuleInterner`]'s ID space.
+pub(super) struct DeltaRemap {
+    base: InternerCheckpoint,
+    deps: Vec<DepSlot>,
+    files: Vec<BcuFileId>,
+    types: Vec<TypeDefId>,
+    globals: Vec<GlobalId>,
+    funcs: Vec<FuncId>,
+    is_identity: bool,
+    types_identity: bool,
+}
+
+impl DeltaRemap {
+    pub(super) fn is_identity(&self) -> bool {
+        self.is_identity
+    }
+
+    pub(super) fn types_are_identity(&self) -> bool {
+        self.types_identity
+    }
+
+    pub(super) fn dep_slot(&self, slot: DepSlot) -> DepSlot {
+        let Some(dep_idx) = slot.dependency_index() else {
+            return DepSlot::SELF;
+        };
+        if dep_idx < self.base.deps {
+            slot
+        } else {
+            self.deps[dep_idx - self.base.deps]
+        }
+    }
+
+    pub(super) fn file(&self, id: BcuFileId) -> BcuFileId {
+        let idx = id.as_usize();
+        if idx < self.base.files {
+            id
+        } else {
+            self.files[idx - self.base.files]
+        }
+    }
+
+    pub(super) fn type_def(&self, id: TypeDefId) -> TypeDefId {
+        let idx = id.as_usize();
+        if idx < self.base.types {
+            id
+        } else {
+            self.types[idx - self.base.types]
+        }
+    }
+
+    pub(super) fn global(&self, id: GlobalId) -> GlobalId {
+        let idx = id.as_usize();
+        if idx < self.base.globals {
+            id
+        } else {
+            self.globals[idx - self.base.globals]
+        }
+    }
+
+    pub(super) fn func(&self, id: FuncId) -> FuncId {
+        let idx = id.as_usize();
+        if idx < self.base.funcs {
+            id
+        } else {
+            self.funcs[idx - self.base.funcs]
+        }
+    }
 }
 
 /// Deterministic, local-first symbol interner for lowering one package into a
@@ -364,6 +472,225 @@ impl<'db> ModuleInterner<'db> {
         Ok(interner)
     }
 
+    /// Record the current table lengths so a parallel worker can drain and
+    /// rewind everything interned while processing one function.
+    pub(super) fn checkpoint(&self) -> InternerCheckpoint {
+        InternerCheckpoint {
+            deps: self.deps.len(),
+            files: self.files.len(),
+            types: self.type_def_decls.len(),
+            globals: self.global_decls.len(),
+            funcs: self.func_targets.len(),
+        }
+    }
+
+    /// Drain every dependency, foreign file, and import added since `cp` into a
+    /// `'static + Send` [`ImportDelta`], rewinding this interner back to `cp`
+    /// in $O(|\Delta|)$ time.
+    pub(super) fn drain_delta(&mut self, cp: InternerCheckpoint) -> ImportDelta {
+        let deps = self.deps.drain_roots_from(cp.deps);
+
+        let mut extra_files = Vec::new();
+        if self.files.len() > cp.files {
+            self.files.truncate(cp.files);
+            extra_files.reserve(self.file_sources.len() - cp.files);
+            for opt_sf in self.file_sources.drain(cp.files..) {
+                let sf = opt_sf.expect("dynamically interned foreign file always has SourceFile");
+                self.file_by_id.remove(&sf.file_id(self.db));
+                extra_files.push(sf);
+            }
+        }
+
+        let mut type_imports = Vec::new();
+        if self.type_def_decls.len() > cp.types {
+            let import_start = cp.types - self.local_type_specs.len();
+            self.type_imports.truncate(import_start);
+            type_imports.reserve(self.type_def_decls.len() - cp.types);
+            for decl in self.type_def_decls.drain(cp.types..) {
+                self.type_import_by_head.remove(&decl);
+                type_imports.push(decl);
+            }
+        }
+
+        let mut global_imports = Vec::new();
+        if self.global_decls.len() > cp.globals {
+            let import_start = cp.globals - self.local_lets.len();
+            self.global_imports.truncate(import_start);
+            self.global_refs.truncate(cp.globals);
+            global_imports.reserve(self.global_decls.len() - cp.globals);
+            for decl in self.global_decls.drain(cp.globals..) {
+                self.global_import_by_head.remove(&decl);
+                global_imports.push(decl);
+            }
+        }
+
+        let mut func_imports = Vec::new();
+        if self.func_targets.len() > cp.funcs {
+            let import_start = cp.funcs - self.local_func_specs.len();
+            for target in self.func_targets.drain(cp.funcs..) {
+                if let ResolvedFunc::Function(func_ref) = target {
+                    self.func_import_by_ref.remove(&func_ref);
+                }
+            }
+            func_imports.reserve(self.func_imports.len() - import_start);
+            for key in self.func_imports.drain(import_start..) {
+                self.func_import_by_key.remove(&key);
+                func_imports.push(key);
+            }
+        }
+
+        debug_assert_eq!(self.deps.len(), cp.deps);
+        debug_assert_eq!(self.files.len(), cp.files);
+        debug_assert_eq!(self.type_def_decls.len(), cp.types);
+        debug_assert_eq!(self.global_decls.len(), cp.globals);
+        debug_assert_eq!(self.func_targets.len(), cp.funcs);
+
+        ImportDelta {
+            deps,
+            extra_files,
+            type_imports,
+            global_imports,
+            func_imports,
+        }
+    }
+
+    /// Replay a worker's per-function [`ImportDelta`] into `self` in exact
+    /// first-encounter order, returning the O(1) [`DeltaRemap`] table for
+    /// rewriting that function's worker-local import IDs (`>= base.*`).
+    ///
+    /// Dependency slots are replayed first (in slot order) before any import
+    /// space, matching `baml_compiler2_emit`'s parallel merge proof: every
+    /// package encountered by the function is interned in the exact order the
+    /// serial pass interns it, regardless of which import space referenced it.
+    pub(super) fn merge_delta(
+        &mut self,
+        base: InternerCheckpoint,
+        delta: ImportDelta,
+    ) -> DeltaRemap {
+        if delta.is_empty() {
+            return DeltaRemap {
+                base,
+                deps: Vec::new(),
+                files: Vec::new(),
+                types: Vec::new(),
+                globals: Vec::new(),
+                funcs: Vec::new(),
+                is_identity: true,
+                types_identity: true,
+            };
+        }
+
+        let mut is_identity = true;
+
+        let mut deps = Vec::with_capacity(delta.deps.len());
+        for (offset, dep_root) in delta.deps.into_iter().enumerate() {
+            let expected = DepSlot::of_dependency_index(base.deps + offset);
+            let mapped = self.deps.slot(self.db, dep_root);
+            if mapped != expected {
+                is_identity = false;
+            }
+            deps.push(mapped);
+        }
+
+        let mut files = Vec::with_capacity(delta.extra_files.len());
+        for (offset, sf) in delta.extra_files.into_iter().enumerate() {
+            let expected =
+                BcuFileId::new(u32::try_from(base.files + offset).expect("files fit u32"));
+            let mapped = self.intern_file(sf);
+            if mapped != expected {
+                is_identity = false;
+            }
+            files.push(mapped);
+        }
+
+        let mut types_identity = true;
+        let mut types = Vec::with_capacity(delta.type_imports.len());
+        for (offset, decl) in delta.type_imports.into_iter().enumerate() {
+            let expected =
+                TypeDefId::new(u32::try_from(base.types + offset).expect("type_defs fit u32"));
+            let mapped = self.intern_type_def(&decl);
+            if mapped != expected {
+                is_identity = false;
+                types_identity = false;
+            }
+            types.push(mapped);
+        }
+
+        let mut globals = Vec::with_capacity(delta.global_imports.len());
+        for (offset, decl) in delta.global_imports.into_iter().enumerate() {
+            let expected =
+                GlobalId::new(u32::try_from(base.globals + offset).expect("globals fit u32"));
+            let mapped = self.intern_global_decl(&decl);
+            if mapped != expected {
+                is_identity = false;
+            }
+            globals.push(mapped);
+        }
+
+        let mut remap = DeltaRemap {
+            base,
+            deps,
+            files,
+            types,
+            globals,
+            funcs: Vec::with_capacity(delta.func_imports.len()),
+            is_identity,
+            types_identity,
+        };
+
+        for (offset, worker_key) in delta.func_imports.into_iter().enumerate() {
+            let expected = FuncId::new(u32::try_from(base.funcs + offset).expect("funcs fit u32"));
+            let main_key = remap_func_key_with_delta(&worker_key, &remap);
+            let mapped = self.intern_remapped_func_key(main_key);
+            if mapped != expected {
+                remap.is_identity = false;
+            }
+            remap.funcs.push(mapped);
+        }
+
+        remap
+    }
+
+    fn intern_global_decl(&mut self, decl: &DeclName) -> GlobalId {
+        if decl.root() == self.root {
+            return *self.local_global_by_head.get(decl).unwrap_or_else(|| {
+                panic!(
+                    "local global `{}` was not pre-registered in ModuleInterner",
+                    decl.name()
+                )
+            });
+        }
+        if let Some(&id) = self.global_import_by_head.get(decl) {
+            return id;
+        }
+        let global_ref = resolve_global_by_decl(self.db, decl)
+            .unwrap_or_else(|| panic!("merge_delta: unresolved imported global `{}`", decl.name()));
+        self.intern_global_by_head(decl, global_ref)
+    }
+
+    fn intern_remapped_func_key(&mut self, key: FuncKey) -> FuncId {
+        if let Some(&id) = self.func_import_by_key.get(&key) {
+            return id;
+        }
+        let target = resolve_func_key_with(
+            self,
+            |slot| {
+                let valid = match slot.dependency_index() {
+                    None => true,
+                    Some(idx) => idx < self.deps.len(),
+                };
+                valid.then(|| self.deps.root_of(slot))
+            },
+            &key,
+        )
+        .unwrap_or_else(|| panic!("merge_delta: unresolved imported FuncKey {key:?}"));
+        let id = self.intern_imported_func_key(key, target);
+        if let ResolvedFunc::Function(func_ref) = target {
+            self.func_import_by_ref.insert(func_ref, id);
+        }
+        id
+    }
+
     /// Look up the local [`FuncId`] of a declared function in this package.
     pub fn local_func_id(&self, loc: FunctionLoc<'db>) -> Option<FuncId> {
         self.local_func_by_loc.get(&loc).copied()
@@ -540,7 +867,9 @@ impl<'db> ModuleInterner<'db> {
             DeclRef::External(ext_fn) => self.extern_func_key(ext_fn),
         };
         let id = self.intern_imported_func_key(key, ResolvedFunc::Function(func));
-        self.func_import_by_ref.insert(func, id);
+        if self.func_targets[id.as_usize()] == ResolvedFunc::Function(func) {
+            self.func_import_by_ref.insert(func, id);
+        }
         id
     }
 

@@ -245,7 +245,15 @@ impl baml_compiler2_hir::Db for ProjectDatabase {
 }
 
 #[salsa::db]
-impl baml_compiler2_mir::Db for ProjectDatabase {}
+impl baml_compiler2_mir::Db for ProjectDatabase {
+    fn parallel_mir_db_handle(&self) -> Option<Box<dyn baml_compiler2_mir::Db + Send>> {
+        // A shared-storage salsa handle (an `Arc` bump — the same handle
+        // cloning `baml_compiler2_emit::Db::parallel_db_handle` relies on):
+        // the clone is MOVED into a MIR worker thread, and all clones share one
+        // memo table.
+        Some(Box::new(self.clone()))
+    }
+}
 
 #[salsa::db]
 impl baml_compiler2_emit::Db for ProjectDatabase {
