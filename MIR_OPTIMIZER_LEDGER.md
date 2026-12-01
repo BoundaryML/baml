@@ -310,7 +310,7 @@ longer ones are unchanged.
 ### Format changes
 
 `Bytecode` gained two serialized fields. `baml_artifact::FORMAT_VERSION` went
-30 to 31 and `bex_cache::FORMAT_VERSION` 27 to 28.
+30 to 31.
 
 ### Snapshots and tests changed
 

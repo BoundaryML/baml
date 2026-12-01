@@ -34,9 +34,6 @@ fn run_baml_cli_with_env(built: &Path, dir: &Path, args: &[&str], env: &[(&str, 
     let home = dir.join(".baml-home");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
-    // Share the build cache across the suite so only the first invocation pays
-    // the stdlib compile; see `common::shared_baml_home`.
-    common::share_build_cache(&home);
     let mut cmd = Command::new(built);
     for arg in args {
         cmd.arg(arg);
@@ -1053,50 +1050,6 @@ fn test_no_tests_succeeds() {
     assert_eq!(report["summary"]["outcome"], "pass", "{report}");
 }
 
-/// A malformed build-cache variable is an error, never a silently different
-/// cache mode; a well-formed one is accepted.
-#[test]
-fn build_cache_env_is_validated() {
-    let built = &common::baml_cli();
-    let tmp = tempfile::tempdir().unwrap();
-    create_project(
-        tmp.path(),
-        "function greet(name: string) -> string {\n  \"Hello, \" + name\n}\n",
-    );
-
-    for (name, value) in [
-        ("BAML_BUILD_CACHE", "maybe"),
-        ("DEV_BAML_BUILD_CACHE_VERIFY", "sometimes"),
-    ] {
-        let output = run_baml_cli_with_env(
-            built,
-            tmp.path(),
-            &["check", "--project-dir", "."],
-            &[(name, value)],
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "{name}={value}: {stderr}");
-        assert!(stderr.contains(name), "{name}={value}: {stderr}");
-    }
-
-    for (name, value) in [
-        ("BAML_BUILD_CACHE", "off"),
-        ("DEV_BAML_BUILD_CACHE_VERIFY", "always"),
-    ] {
-        let output = run_baml_cli_with_env(
-            built,
-            tmp.path(),
-            &["check", "--project-dir", "."],
-            &[(name, value)],
-        );
-        assert!(
-            output.status.success(),
-            "{name}={value}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-}
-
 /// `--test-timeout` fails a test that outlives it; `none` removes the deadline.
 #[test]
 fn test_timeout_flag_bounds_each_test() {
@@ -1452,7 +1405,7 @@ test "streams" {
     );
 
     let home = tmp.path().join(".baml-home");
-    common::share_build_cache(&home);
+    std::fs::create_dir_all(&home).unwrap();
     let mut child = Command::new(built)
         .args(["test", "--project-dir", ".", "--log", "INFO"])
         .current_dir(tmp.path())

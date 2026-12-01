@@ -81,8 +81,8 @@ testset "smoke" { test "ok" { assert.is_true(true) } }
     let home = home(temp.path());
     let nested = project.join("baml_src/nested");
     std::fs::create_dir(&nested).unwrap();
-    // --project-dir must win over both cwd and the baml_src subdirectory. Repeat to
-    // cover a bytecode-cache hit as well as compilation.
+    // --project-dir must win over both cwd and the baml_src subdirectory.
+    // Repeat to verify consecutive runs both record under the project root.
     for count in 1..=2 {
         run(
             cli(temp.path(), &home)
@@ -173,7 +173,7 @@ fn recordings_name_the_program_the_build_and_each_functions_package() {
             true,
         );
     };
-    // A compile, then a bytecode-cache hit.
+    // Two consecutive runs of the same source.
     run_main();
     run_main();
     run(
@@ -268,9 +268,6 @@ BAML_TELEMETRY = "BAML_TELEMETRY"
         )
         .unwrap();
     let home = home(temp.path());
-    // This case checks recording roots, not cold-cache behavior. Reuse the
-    // stdlib compiled by other CLI integration tests.
-    common::share_build_cache(&home.join(".baml"));
     for (index, target) in [vec!["main"], vec!["-f", "main"]].iter().enumerate() {
         let binary = temp.path().join(format!("packed-{index}"));
         run(
@@ -382,7 +379,6 @@ fn packed_http_bodies_false_keeps_bodies_out_of_network_spans() {
             )
             .unwrap();
         let home = home(temp.path());
-        common::share_build_cache(&home.join(".baml"));
         let binary = temp.path().join("packed");
         run(
             cli(temp.path(), &home)

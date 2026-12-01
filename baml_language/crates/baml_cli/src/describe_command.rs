@@ -391,13 +391,10 @@ impl Command for DescribeArgs {
         // baml.String` works anywhere. An empty user-file set is therefore
         // expected, not an error; unresolved names still surface through
         // the per-target "No symbol found" + did-you-mean paths below.
-        let mut session = crate::project_session::ProjectSession::open_lenient(
-            cx.project_dir.as_deref(),
-            crate::project_session::CacheUse::ReadOnly,
-        )?;
-        // Warm seeds (no-delta only) + parallel index prime: describe queries
-        // the whole-package aggregates, which otherwise derive serially.
-        let _ = session.warm_prep();
+        let session =
+            crate::project_session::ProjectSession::open_lenient(cx.project_dir.as_deref())?;
+        // Parallel index prime: describe queries the whole-package aggregates,
+        // which otherwise derive serially.
         session.prime();
         let (db, package, root) = (session.db, session.package, session.resolved.root);
         let name = self.name.as_deref().unwrap_or("");
