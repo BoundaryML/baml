@@ -233,7 +233,6 @@ function _gw_images_input(
         text: joined,
         files: files,
     }
-    GwImagesInput { text: joined, files: files }
 }
 
 function _gw_images_trim_slash(url: string) -> string {
@@ -260,7 +259,9 @@ function _gw_images_with_query(url: string, params: map<string, string>?) -> str
     let pairs: string[] = [];
     if let configured: map<string, string> = params {
         for (let (let key, let entry_value) in configured.entries()) {
-            pairs.push(`${_gw_images_escape_query(key)}=${_gw_images_escape_query(entry_value)}`);
+            pairs.push(
+                `${_gw_images_escape_query(key)}=${_gw_images_escape_query(entry_value)}`,
+            );
         }
     }
     if (pairs.length() == 0) {
@@ -311,7 +312,11 @@ function gateway_images_render(
     }
     let journal = ai.wire.sanitize_for_client(input.journal, "ai-gateway-images", c.model);
     // No schema block: the only thing this endpoint can return is an image.
-    let lowered = _gw_images_input((input.prompt)(ai.internal.build_output_format(input.output_type)), journal, preview = preview);
+    let lowered = _gw_images_input(
+        (input.prompt)(ai.internal.build_output_format(input.output_type)),
+        journal,
+        preview = preview,
+    );
     let files: GwImagesFile[]? = if (lowered.files.length() == 0) {
         null
     } else {

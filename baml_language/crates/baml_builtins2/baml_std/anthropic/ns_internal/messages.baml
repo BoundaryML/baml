@@ -494,7 +494,10 @@ function _lower_prompt(
             null
         };
     }
-    Prompt { system: system, messages: messages }
+    Prompt {
+        system: system,
+        messages: messages,
+    }
 }
 
 // ---------------------------------------------------------------------------

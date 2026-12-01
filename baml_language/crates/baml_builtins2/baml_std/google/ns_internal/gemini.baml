@@ -318,11 +318,7 @@ function _gm_apply_query(url: string, params: map<string, string>?) -> string {
     if let items: map<string, string> = params {
         let out = url;
         for (let (let name, let entry_value) in items.entries()) {
-            let separator = if (out.includes("?")) {
-                "&"
-            } else {
-                "?"
-            };
+            let separator = if (out.includes("?")) { "&" } else { "?" };
             out = `${out}${separator}${_gm_encode_query(name)}=${_gm_encode_query(entry_value)}`;
         }
         out
@@ -524,7 +520,10 @@ function lower_prompt(prompt: ai.Prompt, fetch_url: bool = true, preview: bool =
             null
         };
     }
-    Prompt { system_parts: system_parts, contents: contents }
+    Prompt {
+        system_parts: system_parts,
+        contents: contents,
+    }
 }
 
 /// (internal) ---------------------------------------------------------------------------
@@ -732,10 +731,19 @@ function gemini_build_body(
     let system: GmContent? = null;
     let first_role = contents.at(0)?.role ?? "";
     if (first_role != "user" && lowered.system_parts.length() > 0) {
-        contents = [GmContent { role: "user", parts: lowered.system_parts }].concat(contents);
+        contents = [
+            GmContent {
+                role: "user",
+                parts: lowered.system_parts,
+            },
+        ]
+        .concat(contents);
         null
     } else if (lowered.system_parts.length() > 0) {
-        system = GmContent { role: null, parts: lowered.system_parts };
+        system = GmContent {
+            role: null,
+            parts: lowered.system_parts,
+        };
         null
     } else {
         null

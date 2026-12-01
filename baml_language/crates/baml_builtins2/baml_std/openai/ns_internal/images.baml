@@ -213,7 +213,9 @@ function _oai_images_with_query(url: string, params: map<string, string>?) -> st
     let pairs: string[] = [];
     if let configured: map<string, string> = params {
         for (let (let key, let entry_value) in configured.entries()) {
-            pairs.push(`${_oai_images_escape_query(key)}=${_oai_images_escape_query(entry_value)}`);
+            pairs.push(
+                `${_oai_images_escape_query(key)}=${_oai_images_escape_query(entry_value)}`,
+            );
         }
     }
     if (pairs.length() == 0) {

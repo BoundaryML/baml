@@ -392,7 +392,8 @@ class Agent {
         while (steps < self.max_steps) {
             // Repair re-asks happen inside the step and share this total
             // schema-attempt budget.
-            let (let turn, let text_output) = self._attempt_turn<Out>(selected, spec, j, total, schema_attempts);
+            let (let turn, let text_output) =
+                self._attempt_turn<Out>(selected, spec, j, total, schema_attempts);
             steps = steps + 1;
             self._deliver(j, delivered);
             let calls = turn.tool_uses();

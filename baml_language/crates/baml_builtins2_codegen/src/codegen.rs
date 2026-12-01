@@ -2510,13 +2510,6 @@ fn runtime_ty_expr(ty: &BamlType, generics: &[String]) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        // `Named` is a lossy catch-all: the type parser discards a class's
-        // generic arguments (`Box<int>` → `Named("Box")`) and also funnels
-        // unions/unresolved types through it (`Named("union")`,
-        // `Named("unknown")`). Reconstructing `RuntimeTy::class(name)` would both
-        // drop generics and fabricate a class for the placeholder names, so this
-        // static-`BamlType` path cannot recover a named type — the complete type
-        // lives only on the runtime value's stored `element_ty`.
         // `Named` is lossy: the type parser discards a class's generic
         // arguments (`Box<int>` → `Named("Box")`) and also funnels the types it
         // has no form for through placeholder names (`Named("unknown")`,

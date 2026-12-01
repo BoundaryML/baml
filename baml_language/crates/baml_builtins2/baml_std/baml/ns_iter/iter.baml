@@ -52,7 +52,10 @@ interface Iterable {
     /// Source errors propagate without spending a position. Advancing beyond
     /// the `int` range panics with `baml.panics.IntegerOverflow`.
     function enumerate(self) -> Iterator<Item = (int, Self.Item), Error = Self.Error> throws never {
-        Enumerate<Self.Item, Self.Error> { source: self.iter(), index: 0 }
+        Enumerate<Self.Item, Self.Error> {
+            source: self.iter(),
+            index: 0,
+        }
     }
 
     /// Lazily pairs elements in order, stopping permanently when either side

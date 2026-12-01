@@ -309,7 +309,7 @@ fn resolve_enums(ty: &mut BamlType, package: &str, scope: &str, enums: &PackageE
             resolve_enums(key, package, scope, enums);
             resolve_enums(value, package, scope, enums);
         }
-        BamlType::Union(members) => {
+        BamlType::Union(members) | BamlType::Tuple(members) => {
             for member in members {
                 resolve_enums(member, package, scope, enums);
             }

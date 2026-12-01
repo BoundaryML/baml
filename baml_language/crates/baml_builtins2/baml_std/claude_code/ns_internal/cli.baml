@@ -449,7 +449,11 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
                         empty
                     },
                 };
-                content.push(ai.content.ToolUse { id: id, name: name, args: call_args });
+                content.push(ai.content.ToolUse {
+                    id: id,
+                    name: name,
+                    args: call_args,
+                });
             }
             stop = ai.content.StopReason.ToolUse;
         } else {

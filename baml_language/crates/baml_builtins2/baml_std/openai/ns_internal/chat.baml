@@ -1194,7 +1194,9 @@ function _chat_url(compat: ChatCompat, params: ChatParams) -> string {
     }
     let pairs: string[] = [];
     for (let (let key, let entry_value) in query.entries()) {
-        pairs.push(`${_chat_percent_encode(key)}=${_chat_percent_encode(entry_value)}`);
+        pairs.push(
+            `${_chat_percent_encode(key)}=${_chat_percent_encode(entry_value)}`,
+        );
     }
     `${url}?${pairs.join("&")}`
 }

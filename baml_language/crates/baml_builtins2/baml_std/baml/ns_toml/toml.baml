@@ -195,13 +195,12 @@ function table_from_json(j: root.json.json) -> Table throws root.json.DecodeErro
         map<string, root.json.json> => {
             let items: map<string, Item> = map {};
             for (let (let key, let entry_value) in j.entries()) {
-                items[key]
-                    = match (entry_value) {
-                        null => {
-                            continue;
-                        }, // skip null values
-                        let item => item_from_json(item),
-                    }
+                items[key] = match (entry_value) {
+                    null => {
+                        continue;
+                    }, // skip null values
+                    let item => item_from_json(item),
+                };
             }
             Table { items: items }
         },

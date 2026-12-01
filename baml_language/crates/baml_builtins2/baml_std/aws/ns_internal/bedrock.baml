@@ -818,7 +818,10 @@ function _lower_prompt(
             null
         };
     }
-    BedrockPrompt { system: system, messages: messages }
+    BedrockPrompt {
+        system: system,
+        messages: messages,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -888,7 +891,15 @@ function _push_tool_result(
             return;
         }
     }
-    pending.push((Message { role: "user", content: [block] }, true));
+    pending.push(
+        (
+            Message {
+                role: "user",
+                content: [block],
+            },
+            true,
+        ),
+    );
 }
 
 /// (internal) `ai.RunStarted` / `ai.ToolRequested` / `ai.Usage` / `ai.FinalProduced` are
@@ -904,7 +915,15 @@ function _lower_journal(
             let user: ai.events.UserMessage => {
                 let content = _lower_blocks(user.content, preview = preview);
                 if (content.length() > 0) {
-                    pending.push((Message { role: "user", content: content }, false));
+                    pending.push(
+                        (
+                            Message {
+                                role: "user",
+                                content: content,
+                            },
+                            false,
+                        ),
+                    );
                 }
                 null
             },
@@ -941,7 +960,15 @@ function _lower_journal(
                 // reasoning, so nothing upstream removes it. Mirrors the
                 // Anthropic client's guard in `_lower_journal`.
                 if (content.length() > 0) {
-                    pending.push((Message { role: "assistant", content: content }, false));
+                    pending.push(
+                        (
+                            Message {
+                                role: "assistant",
+                                content: content,
+                            },
+                            false,
+                        ),
+                    );
                 }
                 null
             },
@@ -1284,7 +1311,9 @@ function _apply_query(url: string, params: map<string, string>?) -> string {
         let query: map<string, string> => {
             let pairs: string[] = [];
             for (let (let name, let entry_value) in query.entries()) {
-                pairs.push(`${encode_path_label(name)}=${encode_path_label(entry_value)}`);
+                pairs.push(
+                    `${encode_path_label(name)}=${encode_path_label(entry_value)}`,
+                );
             }
             if (pairs.length() == 0) {
                 url

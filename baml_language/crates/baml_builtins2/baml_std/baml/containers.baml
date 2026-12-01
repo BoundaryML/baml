@@ -890,9 +890,9 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
 
     /// Builds a map from pairs in source order. A repeated key replaces its
     /// value while keeping its first insertion position. Source errors propagate.
-    function from_entries<E>(
-        entries: root.iter.Iterable<Item = (K, V), Error = E>,
-    ) -> map<K, V> throws E {
+    function from_entries<E>(entries: root.iter.Iterable<Item = (K, V), Error = E>) -> map<K, V>
+        throws E
+    {
         let result: map<K, V> = {};
         let iterator = entries.iter();
         while (true) {
