@@ -275,13 +275,26 @@ pub fn canonical_ty<'db>(
         members: Vec<Ty<TypeDefId>>,
     }
 
-    fn canonical(ty: &Ty<TypeDefId>, folds: &[AliasFold]) -> Ty<TypeDefId> {
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+    enum HeadSortKey {
+        Resolved(DeclName),
+        Unresolved(TypeDefId),
+    }
+
+    fn canonical<'db>(
+        ty: &Ty<TypeDefId>,
+        folds: &[AliasFold],
+        lookup: &(impl crate::BcuLookup<'db> + ?Sized),
+    ) -> Ty<TypeDefId> {
         baml_type::unify::rewrite_ty(ty, &mut |node| {
             let Ty::Union(members) = node else {
                 return None;
             };
             let mut flat: Vec<Ty<TypeDefId>> = Vec::new();
-            for member in members.iter().map(|member| canonical(member, folds)) {
+            for member in members
+                .iter()
+                .map(|member| canonical(member, folds, lookup))
+            {
                 let parts = match member {
                     Ty::Union(parts) => parts.into_vec(),
                     member => vec![member],
@@ -306,7 +319,18 @@ pub fn canonical_ty<'db>(
                     }
                 }
             }
-            flat.sort();
+            // Sort by canonical `DeclName` identity (matching `canonical_decl_ty`
+            // and `baml_type::normalize`) rather than module-local `TypeDefId`
+            // numbers so union order is invariant under import interning order
+            // and parallel per-function lowering.
+            if flat.len() > 1 {
+                flat.sort_by_cached_key(|member| {
+                    member.map_heads(&mut |id: &TypeDefId| match lookup.resolve_type_def(*id) {
+                        Some(decl) => HeadSortKey::Resolved(decl),
+                        None => HeadSortKey::Unresolved(*id),
+                    })
+                });
+            }
             Some(match flat.len() {
                 0 => Ty::Never,
                 1 => flat.pop().expect("one member"),
@@ -366,7 +390,7 @@ pub fn canonical_ty<'db>(
                 let mut mapped = Vec::with_capacity(decl_members.len());
                 for member in &decl_members {
                     if let Some(m) = try_map_ty_to_ids(member, lookup) {
-                        mapped.push(canonical(&m, &[]));
+                        mapped.push(canonical(&m, &[], lookup));
                     } else {
                         all_members_in_module = false;
                     }
@@ -379,7 +403,7 @@ pub fn canonical_ty<'db>(
             })
             .collect()
     };
-    RuntimeTy::try_from(&canonical(&ty, &folds))
+    RuntimeTy::try_from(&canonical(&ty, &folds, lookup))
         .expect("respelling a run-time type's unions keeps it a run-time type")
 }
 

@@ -33,4 +33,20 @@ pub use signature::function_layout;
 
 /// Database trait for compiler2 MIR queries.
 #[salsa::db]
-pub trait Db: baml_compiler2_hir::Db {}
+pub trait Db: baml_compiler2_hir::Db {
+    /// Mint an owned database handle that shares this database's storage, for
+    /// moving into a worker thread.
+    ///
+    /// Parallel package lowering (`build_package_local` and `inline_package`)
+    /// clones one handle per worker thread on the calling thread — the database
+    /// type is expected to be `Send` but not `Sync`, so workers can never share
+    /// `&db`. All clones share one salsa memo table, so a query computed by one
+    /// worker is a cache hit for the rest.
+    ///
+    /// The default returns `None`, which keeps MIR lowering and inlining serial
+    /// on the calling thread. `ProjectDatabase` overrides this with `Clone` (an
+    /// `Arc` bump).
+    fn parallel_mir_db_handle(&self) -> Option<Box<dyn Db + Send>> {
+        None
+    }
+}

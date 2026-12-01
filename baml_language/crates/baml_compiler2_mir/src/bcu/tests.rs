@@ -2,7 +2,10 @@
 
 use std::{
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use baml_base::{
@@ -18,13 +21,18 @@ use baml_type::wire::{DepSlot, Locator};
 use rustc_hash::FxHashMap;
 use salsa::Setter;
 
-use super::{BcuLookup, BcuResolver, ResolvedFunc, lower_package, lower_package_local};
+use super::{
+    BcuLookup, BcuResolver, ResolvedFunc,
+    lower::{build_package_local_with_mode, inline_package_with_mode},
+    lower_package, lower_package_local,
+};
 use crate::OptLevel;
 
 #[salsa::db]
+#[derive(Clone)]
 struct BridgeTestDb {
     storage: salsa::Storage<BridgeTestDb>,
-    next_file_id: AtomicU32,
+    next_file_id: Arc<AtomicU32>,
     roots: Option<SourceRootTable>,
     lang_roots: Option<baml_compiler2_hir::inputs::LangRootsInput>,
     prelude: Vec<Dependency>,
@@ -34,7 +42,7 @@ impl BridgeTestDb {
     fn new_with_stdlib() -> (Self, Vec<(String, SourceRoot)>) {
         let mut db = Self {
             storage: salsa::Storage::default(),
-            next_file_id: AtomicU32::new(0),
+            next_file_id: Arc::new(AtomicU32::new(0)),
             roots: None,
             lang_roots: None,
             prelude: Vec::new(),
@@ -231,7 +239,11 @@ impl baml_compiler2_hir::Db for BridgeTestDb {
 }
 
 #[salsa::db]
-impl crate::Db for BridgeTestDb {}
+impl crate::Db for BridgeTestDb {
+    fn parallel_mir_db_handle(&self) -> Option<Box<dyn crate::Db + Send>> {
+        Some(Box::new(self.clone()))
+    }
+}
 
 fn lexically_normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -904,5 +916,501 @@ function no_inline(arr: int[]) -> int[] {
     assert!(
         std::sync::Arc::ptr_eq(local, o2),
         "unchanged O2 package should reuse local Arc<BcuModule> without cloning"
+    );
+}
+
+#[test]
+fn parallel_lowering_and_inlining_match_serial_byte_for_byte() {
+    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+
+    // Transitive dependency `core`: multiple foreign types and small inlineable helpers
+    // so workers encounter foreign types in different orders and unions need re-canonicalization.
+    let pkg_c = db.add_package(
+        "/deps/core",
+        SourceRootKind::Dependency,
+        Some("core"),
+        vec![],
+    );
+    db.add_file(
+        pkg_c,
+        "/deps/core/core.baml",
+        r#"
+class Alpha {
+  a int
+}
+
+class Beta {
+  b string
+}
+
+class Gamma {
+  g bool
+}
+
+const CORE_BIAS: int = 7;
+
+function make_alpha(x: int) -> Alpha {
+  Alpha { a: x + CORE_BIAS }
+}
+
+function make_beta(s: string) -> Beta {
+  Beta { b: s }
+}
+
+function make_gamma(flag: bool) -> Gamma {
+  Gamma { g: flag }
+}
+"#,
+    );
+
+    // Direct dependency `lib`: depends on `core`, defines an interface, a class,
+    // a global, and inlineable wrappers over `core`.
+    let pkg_b = db.add_package(
+        "/deps/lib",
+        SourceRootKind::Dependency,
+        Some("lib"),
+        vec![("core", pkg_c)],
+    );
+    db.add_file(
+        pkg_b,
+        "/deps/lib/lib.baml",
+        r#"
+interface Labelled {
+  function label(self) -> string throws never
+  function tagged(self) -> string throws never {
+    "[" + self.label() + "]"
+  }
+}
+
+class BoxA {
+  x int
+}
+
+class BoxB {
+  y string
+}
+
+class Wrapper {
+  alpha core.Alpha
+  beta core.Beta
+}
+
+const LIB_OFFSET: int = 3;
+
+function wrap_pair(x: int, s: string) -> Wrapper {
+  Wrapper { alpha: core.make_alpha(x + LIB_OFFSET), beta: core.make_beta(s) }
+}
+
+function pick_union(flag: bool) -> core.Alpha | core.Beta {
+  if (flag) { core.make_alpha(1) } else { core.make_beta("x") }
+}
+
+function pick_box(flag: bool) -> BoxA | BoxB {
+  if (flag) { BoxA { x: 1 } } else { BoxB { y: "b" } }
+}
+
+function pick_triple(k: int) -> core.Gamma | core.Alpha | core.Beta {
+  if (k == 0) {
+    core.make_gamma(true)
+  } else if (k == 1) {
+    core.make_alpha(2)
+  } else {
+    core.make_beta("y")
+  }
+}
+"#,
+    );
+
+    // Workspace package `app` with >= 40 functions across multiple files, globals,
+    // foreign impls, foreign unions in varied orders, closures, and O2 inlining.
+    let app = db.add_package(
+        "/app",
+        SourceRootKind::Workspace,
+        Some("app"),
+        vec![("lib", pkg_b)],
+    );
+    db.add_file(
+        app,
+        "/app/base.baml",
+        r#"
+class LocalItem {
+  name string
+  count int
+
+  function score(self) -> int throws never {
+    self.count * 2
+  }
+}
+
+implements lib.Labelled for LocalItem {
+  function label(self) -> string throws never {
+    self.name
+  }
+}
+
+const APP_BASE: int = 100;
+const APP_TOTAL: int = APP_BASE + lib.LIB_OFFSET;
+
+function small_add(x: int, y: int) -> int {
+  x + y
+}
+"#,
+    );
+
+    // Generate 36 diverse functions across 3 files so we comfortably exceed
+    // `PARALLEL_LOWER_THRESHOLD` and exercise every remappable ID kind.
+    for file_idx in 0..3 {
+        let mut src = String::new();
+        for local_idx in 0..12 {
+            let n = file_idx * 12 + local_idx;
+            let body = match n % 6 {
+                0 => format!(
+                    r#"
+function fn_{n}(x: int) -> int {{
+  let w = lib.wrap_pair(x + {n}, "s{n}");
+  small_add(w.alpha.a, APP_TOTAL)
+}}
+"#
+                ),
+                1 => format!(
+                    r#"
+function fn_{n}(flag: bool) -> int {{
+  let _u = lib.pick_union(flag);
+  let b = lib.pick_box(flag);
+  match (b) {{
+    let a: lib.BoxA => a.x + {n}
+    _ => {n}
+  }}
+}}
+"#
+                ),
+                2 => format!(
+                    r#"
+function fn_{n}(arr: int[]) -> int {{
+  let bias = {n};
+  let mapped = arr.map((v: int) -> int {{ small_add(v, bias) }});
+  mapped.length()
+}}
+"#
+                ),
+                3 => format!(
+                    r#"
+function fn_{n}(k: int) -> string {{
+  let item = LocalItem {{ name: "n{n}", count: k + {n} }};
+  let _t = lib.pick_triple(k);
+  item.tagged()
+}}
+"#
+                ),
+                4 => format!(
+                    r#"
+function fn_{n}(x: int) -> int {{
+  let item = LocalItem {{ name: "m{n}", count: x }};
+  let f = (d: int) -> int {{ item.score() + d + {n} }};
+  f(lib.LIB_OFFSET)
+}}
+"#
+                ),
+                _ => format!(
+                    r#"
+function fn_{n}(a: int, b: int) -> int {{
+  let u: lib.BoxB | lib.BoxA | int = if (a > b) {{
+    lib.BoxB {{ y: "hi" }}
+  }} else if (a < b) {{
+    lib.BoxA {{ x: b }}
+  }} else {{
+    a + b + {n}
+  }};
+  let _t = lib.pick_triple(a);
+  match (u) {{
+    let i: int => i
+    _ => {n}
+  }}
+}}
+"#
+                ),
+            };
+            src.push_str(&body);
+        }
+        db.add_file(app, format!("/app/shard_{file_idx}.baml"), &src);
+    }
+
+    // Confirm no type errors before lowering.
+    for &file in app.files(&db) {
+        for &func in file_functions(&db, file) {
+            if is_required_interface_method(&db, func) {
+                continue;
+            }
+            let infer = baml_compiler2_hir_ty::infer::infer_body(
+                &db,
+                baml_compiler2_hir::body::BodyOwnerId::Function(func),
+            );
+            let errs: Vec<_> = infer
+                .diagnostics
+                .iter()
+                .filter(|d| {
+                    d.severity == baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error
+                })
+                .collect();
+            assert!(
+                errs.is_empty(),
+                "function `{}` has type errors: {errs:#?}",
+                function_data(&db, func).name
+            );
+        }
+    }
+
+    // Verify O0 & O2 local lowering: serial == parallel (byte-identical payload digest).
+    for opt in [OptLevel::Zero, OptLevel::Two] {
+        let serial_local = build_package_local_with_mode(&db, app, opt, false)
+            .unwrap_or_else(|e| panic!("serial local lowering at {opt:?} failed: {e}"));
+        assert!(
+            serial_local.funcs.local_len() >= 36,
+            "fixture must exceed parallel threshold (got {} funcs)",
+            serial_local.funcs.local_len()
+        );
+        verify_bcu_module(
+            &db,
+            app,
+            &format!("determinism:serial_local@{opt:?}"),
+            &serial_local,
+            false,
+        );
+        let serial_digest = serial_local.payload_digest();
+
+        // Run parallel multiple times to catch any thread-scheduling nondeterminism.
+        for run in 0..3 {
+            let parallel_local = build_package_local_with_mode(&db, app, opt, true)
+                .unwrap_or_else(|e| panic!("parallel local lowering run {run} at {opt:?}: {e}"));
+            assert_eq!(
+                parallel_local, serial_local,
+                "parallel vs serial local BcuModule diverged at {opt:?} (run {run})"
+            );
+            assert_eq!(
+                parallel_local.payload_digest(),
+                serial_digest,
+                "parallel vs serial local payload_digest diverged at {opt:?} (run {run})"
+            );
+        }
+
+        // Verify O2 inlining: serial == parallel (byte-identical payload digest).
+        if opt == OptLevel::Two {
+            let local_arc = Arc::new(serial_local);
+            let serial_o2 = inline_package_with_mode(&db, app, &local_arc, opt, false);
+            assert!(
+                !Arc::ptr_eq(&local_arc, &serial_o2),
+                "fixture must perform O2 inlining"
+            );
+            verify_bcu_module(&db, app, "determinism:serial_o2", &serial_o2, false);
+            let serial_o2_digest = serial_o2.payload_digest();
+
+            for run in 0..3 {
+                let parallel_o2 = inline_package_with_mode(&db, app, &local_arc, opt, true);
+                assert_eq!(
+                    parallel_o2.as_ref(),
+                    serial_o2.as_ref(),
+                    "parallel vs serial O2 BcuModule diverged (run {run})"
+                );
+                assert_eq!(
+                    parallel_o2.payload_digest(),
+                    serial_o2_digest,
+                    "parallel vs serial O2 payload_digest diverged (run {run})"
+                );
+            }
+
+            // End-to-end Salsa query (`lower_package`) must match serial byte-for-byte.
+            let salsa_o2 = lower_package(&db, app, opt)
+                .as_ref()
+                .expect("salsa O2 lowering succeeds");
+            assert_eq!(salsa_o2.as_ref(), serial_o2.as_ref());
+            assert_eq!(salsa_o2.payload_digest(), serial_o2_digest);
+        }
+    }
+}
+
+#[test]
+fn parallel_stdlib_lowering_and_inlining_match_serial_byte_for_byte() {
+    let (db, stdlib_roots) = BridgeTestDb::new_with_stdlib();
+    for (name, root) in &stdlib_roots {
+        for opt in [OptLevel::Zero, OptLevel::Two] {
+            let serial_local = build_package_local_with_mode(&db, *root, opt, false)
+                .unwrap_or_else(|e| panic!("serial stdlib `{name}`@{opt:?} failed: {e}"));
+            let parallel_local = build_package_local_with_mode(&db, *root, opt, true)
+                .unwrap_or_else(|e| panic!("parallel stdlib `{name}`@{opt:?} failed: {e}"));
+            assert_eq!(
+                parallel_local, serial_local,
+                "stdlib `{name}` local BcuModule diverged at {opt:?}"
+            );
+            assert_eq!(
+                parallel_local.payload_digest(),
+                serial_local.payload_digest(),
+                "stdlib `{name}` local digest diverged at {opt:?}"
+            );
+
+            if opt == OptLevel::Two {
+                let local_arc = Arc::new(serial_local);
+                let serial_o2 = inline_package_with_mode(&db, *root, &local_arc, opt, false);
+                let parallel_o2 = inline_package_with_mode(&db, *root, &local_arc, opt, true);
+                assert_eq!(
+                    parallel_o2.as_ref(),
+                    serial_o2.as_ref(),
+                    "stdlib `{name}` O2 BcuModule diverged"
+                );
+                assert_eq!(
+                    parallel_o2.payload_digest(),
+                    serial_o2.payload_digest(),
+                    "stdlib `{name}` O2 digest diverged"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn parallel_lowering_and_inlining_invalidate_on_body_edits() {
+    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+
+    let core = db.add_package(
+        "/deps/core",
+        SourceRootKind::Dependency,
+        Some("core"),
+        vec![],
+    );
+    db.add_file(
+        core,
+        "/deps/core/core.baml",
+        r#"
+class CoreItem {
+  v int
+}
+"#,
+    );
+
+    let dep = db.add_package(
+        "/deps/dep",
+        SourceRootKind::Dependency,
+        Some("dep"),
+        vec![("core", core)],
+    );
+    db.add_file(
+        dep,
+        "/deps/dep/dep.baml",
+        r#"
+function apply_core(v: int, f: (core.CoreItem) -> int) -> int {
+  f(core.CoreItem { v: v })
+}
+"#,
+    );
+
+    let app = db.add_package(
+        "/app",
+        SourceRootKind::Workspace,
+        Some("app"),
+        vec![("dep", dep)],
+    );
+    let helper_file = db.add_file(
+        app,
+        "/app/helper.baml",
+        r#"
+function local_helper(x: int) -> int {
+  x + 10
+}
+"#,
+    );
+    let mut app_src_v1 = String::from(
+        "function target(x: int) -> int {\n  local_helper(dep.apply_core(x, (c) -> int { c.v })) + 111\n}\n",
+    );
+    for i in 0..20 {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            app_src_v1,
+            "function pad_{i}(x: int) -> int {{\n  local_helper(x) + {i}\n}}"
+        );
+    }
+    let app_file = db.add_file(app, "/app/main.baml", &app_src_v1);
+
+    let o0_before = lower_package(&db, app, OptLevel::Zero)
+        .as_ref()
+        .expect("initial O0 lowers cleanly")
+        .clone();
+    let o2_before = lower_package(&db, app, OptLevel::Two)
+        .as_ref()
+        .expect("initial O2 lowers cleanly")
+        .clone();
+    assert!(
+        o0_before.funcs.local_len() >= 20,
+        "fixture must exceed parallel threshold"
+    );
+    assert!(o0_before.format_text().contains("111"));
+    assert!(o2_before.format_text().contains("111"));
+
+    // 1. Body-only edit in `app/main.baml` (signatures and `interface_digest(app)` unchanged):
+    //    both O0 and O2 `lower_package` must invalidate and reflect `222`.
+    let app_src_v2 = app_src_v1.replace("111", "222");
+    app_file.set_text(&mut db).to(app_src_v2);
+
+    let o0_after_app_edit = lower_package(&db, app, OptLevel::Zero)
+        .as_ref()
+        .expect("O0 after app body edit lowers cleanly")
+        .clone();
+    let o2_after_app_edit = lower_package(&db, app, OptLevel::Two)
+        .as_ref()
+        .expect("O2 after app body edit lowers cleanly")
+        .clone();
+    assert_ne!(
+        o0_after_app_edit.payload_digest(),
+        o0_before.payload_digest()
+    );
+    assert_ne!(
+        o2_after_app_edit.payload_digest(),
+        o2_before.payload_digest()
+    );
+    assert!(o0_after_app_edit.format_text().contains("222"));
+    assert!(!o0_after_app_edit.format_text().contains("111"));
+    assert!(o2_after_app_edit.format_text().contains("222"));
+    assert!(!o2_after_app_edit.format_text().contains("111"));
+
+    // 2. Body-only edit in `app/helper.baml` (signature unchanged, body inlined at O2):
+    //    O2 `lower_package` must invalidate and inline `777` into callers.
+    helper_file.set_text(&mut db).to(r#"
+function local_helper(x: int) -> int {
+  x + 777
+}
+"#
+    .to_owned());
+
+    let o2_after_helper_edit = lower_package(&db, app, OptLevel::Two)
+        .as_ref()
+        .expect("O2 after local helper body edit lowers cleanly")
+        .clone();
+    assert_ne!(
+        o2_after_helper_edit.payload_digest(),
+        o2_after_app_edit.payload_digest()
+    );
+    assert!(o2_after_helper_edit.format_text().contains("777"));
+
+    // 3. `self_name` change on transitive dep `core` (read by `Viewpoint::display_package`
+    //    when rendering the inferred `core.CoreItem` parameter of `target`'s lambda):
+    //    `lower_package` must invalidate and update `display_param_types`.
+    core.set_self_name(&mut db)
+        .to(Some(Name::new("core_renamed")));
+    let o0_after_rename = lower_package(&db, app, OptLevel::Zero)
+        .as_ref()
+        .expect("O0 after core rename lowers cleanly")
+        .clone();
+    let target_fn = o0_after_rename
+        .funcs
+        .locals()
+        .iter()
+        .find(|f| matches!(&f.key, FuncKey::Free(wn) if wn.name().as_str() == "target"))
+        .expect("target local func");
+    let display_param = &target_fn.body.lambdas[0]
+        .signature
+        .as_ref()
+        .expect("lambda signature")
+        .display_param_types[0];
+    assert!(
+        display_param.contains("core_renamed"),
+        "expected updated core self_name in lambda display_param_types, got `{display_param}`"
     );
 }

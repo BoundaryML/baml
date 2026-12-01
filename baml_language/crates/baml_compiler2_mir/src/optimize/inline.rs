@@ -1331,7 +1331,7 @@ fn tests_a_frame_type(test: &TypeTest) -> bool {
 /// Whether the call path does something for `function` beyond running it:
 /// its declared hook, a trace passed through it, or a model call's usage.
 /// Such a function keeps its own frame and its own calls.
-fn traced<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
+pub(crate) fn traced<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
     function_trace_hook(db, function).is_some()
         || function_data(db, function).metadata.trace_passthrough
         || baml_compiler2_hir::item_data::function_llm_meta(db, function).is_some()

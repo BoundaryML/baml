@@ -94,6 +94,185 @@ fn extern_impl_index(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<DeclImpl
     map
 }
 
+/// Resolve a top-level global [`DeclName`] back to its [`HirGlobalRef`].
+pub(super) fn resolve_global_by_decl<'db>(
+    db: &'db dyn crate::Db,
+    decl: &DeclName,
+) -> Option<HirGlobalRef<'db>> {
+    let target_root = decl.root();
+    if is_served_from_interface(db, target_root) {
+        return mounted_let_named(db, target_root, decl.namespace(), decl.name())
+            .map(DeclRef::External);
+    }
+    if let Some(Definition::Let(let_loc)) =
+        package_items(db, target_root).lookup_value(decl.namespace(), decl.name())
+    {
+        return Some(DeclRef::Source(let_loc));
+    }
+    for &file in target_root.files(db) {
+        for &binding in file_lets(db, file) {
+            let head = qualify_def(db, Definition::Let(binding), &let_data(db, binding).name);
+            if head == *decl {
+                return Some(DeclRef::Source(binding));
+            }
+        }
+    }
+    None
+}
+
+fn try_resolve_template_with<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    ty: &bcu_mir::TyTemplate,
+) -> Option<baml_type::TyTemplate<DeclName>> {
+    let mut missing = false;
+    let mapped = ty.map_heads(&mut |id: &TypeDefId| {
+        lookup.resolve_type_def(*id).unwrap_or_else(|| {
+            missing = true;
+            DeclName::in_root(lookup.root(), Vec::new(), Name::new("<unresolved>"))
+        })
+    });
+    (!missing).then_some(mapped)
+}
+
+fn resolve_bound_with<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    bound: &bcu_mir::RuntimeInterfaceBound,
+) -> Option<DeclBound> {
+    Some(DeclBound {
+        interface: lookup.resolve_type_def(bound.interface)?,
+        args: bound
+            .args
+            .iter()
+            .map(|a| try_resolve_template_with(lookup, a))
+            .collect::<Option<Vec<_>>>()?,
+        assoc: bound
+            .assoc
+            .iter()
+            .map(|(n, t)| Some((n.clone(), try_resolve_template_with(lookup, t)?)))
+            .collect::<Option<Vec<_>>>()?,
+    })
+}
+
+fn resolve_impl_key_with<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    key: &bcu_mir::ImplKey,
+) -> Option<DeclImplKey> {
+    Some(DeclImplKey {
+        interface: lookup.resolve_type_def(key.interface)?,
+        for_ty_pattern: try_resolve_template_with(lookup, &key.for_ty_pattern)?,
+        interface_args: key
+            .interface_args
+            .iter()
+            .map(|a| try_resolve_template_with(lookup, a))
+            .collect::<Option<Vec<_>>>()?,
+        generic_param_bounds: key
+            .generic_param_bounds
+            .iter()
+            .map(|bounds| {
+                bounds
+                    .iter()
+                    .map(|b| resolve_bound_with(lookup, b))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .collect::<Option<Vec<_>>>()?,
+    })
+}
+
+/// Resolve a [`FuncKey`] to its [`ResolvedFunc`] using any [`BcuLookup`] and
+/// dependency-slot resolver.
+pub(super) fn resolve_func_key_with<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    resolve_slot: impl Fn(DepSlot) -> Option<SourceRoot>,
+    key: &FuncKey,
+) -> Option<ResolvedFunc<'db>> {
+    let db = lookup.db();
+    match key {
+        FuncKey::Free(wn) => {
+            let target_root = resolve_slot(wn.slot())?;
+            let decl = DeclName::in_root(target_root, wn.namespace().clone(), wn.name().clone());
+            if is_served_from_interface(db, target_root) {
+                return baml_compiler2_hir_ty::extern_loc::extern_function_named(
+                    db,
+                    target_root,
+                    decl.namespace(),
+                    decl.name(),
+                )
+                .map(|ext| ResolvedFunc::Function(DeclRef::External(ext)));
+            }
+            if let Some(Definition::Function(func_loc)) =
+                package_items(db, target_root).lookup_value(decl.namespace(), decl.name())
+            {
+                return Some(ResolvedFunc::Function(DeclRef::Source(func_loc)));
+            }
+            for &file in target_root.files(db) {
+                for &func_loc in file_functions(db, file) {
+                    if method_owner(db, func_loc).is_some() {
+                        continue;
+                    }
+                    let head = qualify_def(
+                        db,
+                        Definition::Function(func_loc),
+                        &function_data(db, func_loc).name,
+                    );
+                    if head == decl {
+                        return Some(ResolvedFunc::Function(DeclRef::Source(func_loc)));
+                    }
+                }
+            }
+            None
+        }
+        FuncKey::Method { class, name } => match lookup.resolve_class(*class)? {
+            DeclRef::Source(class_loc) => class_data(db, class_loc)
+                .methods
+                .iter()
+                .copied()
+                .find(|&m| function_data(db, m).name == *name)
+                .map(|m| ResolvedFunc::Function(DeclRef::Source(m))),
+            DeclRef::External(ext_class) => extern_class_method(db, ext_class.head(db), name)
+                .map(|ext| ResolvedFunc::Function(DeclRef::External(ext))),
+        },
+        FuncKey::InterfaceDefault { interface, name } => match lookup
+            .resolve_interface(*interface)?
+        {
+            DeclRef::Source(iface_loc) => interface_data(db, iface_loc)
+                .methods
+                .iter()
+                .copied()
+                .find(|&m| function_data(db, m).name == *name)
+                .map(|m| ResolvedFunc::Function(DeclRef::Source(m))),
+            DeclRef::External(ext_iface) => extern_interface_method(db, ext_iface.head(db), name)
+                .map(|ext| ResolvedFunc::Function(DeclRef::External(ext))),
+        },
+        FuncKey::ImplMethod {
+            slot,
+            impl_key,
+            name,
+        } => {
+            let target_root = resolve_slot(*slot)?;
+            let target_key = resolve_impl_key_with(lookup, impl_key)?;
+            if is_served_from_interface(db, target_root) {
+                let identity = extern_impl_index(db, target_root).get(&target_key)?;
+                let block = extern_impl_block(db, target_root, identity.clone())?;
+                return extern_impl_method(db, block, name)
+                    .map(|ext| ResolvedFunc::Function(DeclRef::External(ext)));
+            }
+            let &block = source_impl_index(db, target_root).get(&target_key)?;
+            impl_block_data(db, block)
+                .methods
+                .iter()
+                .copied()
+                .find(|&m| function_data(db, m).name == *name)
+                .map(|m| ResolvedFunc::Function(DeclRef::Source(m)))
+        }
+        FuncKey::GlobalInit(global_id) => {
+            let global = lookup.resolve_global(*global_id)?;
+            Some(ResolvedFunc::GlobalInit(global))
+        }
+        FuncKey::PackageInit => Some(ResolvedFunc::PackageInit(lookup.root())),
+        FuncKey::TestInit => Some(ResolvedFunc::TestInit(lookup.root())),
+    }
+}
+
 /// Reverse resolver from a [`BcuModule`]'s flat `u32` IDs back to Salsa/HIR/TIR
 /// database identities (`SourceRoot`, `SourceFile`, `Span`, `DeclName`,
 /// `ClassRef`, `EnumRef`, `InterfaceRef`, `AliasRef`, `GlobalRef`, `FunctionRef`).
@@ -305,29 +484,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
     /// Resolve a [`GlobalId`] to its [`HirGlobalRef`].
     pub fn resolve_global(&self, id: GlobalId) -> Option<HirGlobalRef<'db>> {
         let decl = self.resolve_global_name(id)?;
-        let target_root = decl.root();
-        if is_served_from_interface(self.db, target_root) {
-            return mounted_let_named(self.db, target_root, decl.namespace(), decl.name())
-                .map(DeclRef::External);
-        }
-        if let Some(Definition::Let(let_loc)) =
-            package_items(self.db, target_root).lookup_value(decl.namespace(), decl.name())
-        {
-            return Some(DeclRef::Source(let_loc));
-        }
-        for &file in target_root.files(self.db) {
-            for &binding in file_lets(self.db, file) {
-                let head = qualify_def(
-                    self.db,
-                    Definition::Let(binding),
-                    &let_data(self.db, binding).name,
-                );
-                if head == decl {
-                    return Some(DeclRef::Source(binding));
-                }
-            }
-        }
-        None
+        resolve_global_by_decl(self.db, &decl)
     }
 
     /// Resolve a [`FuncId`] to its [`ResolvedFunc`] (memoized per `FuncId`).
@@ -386,94 +543,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
 
     /// Resolve a [`FuncKey`] to its [`ResolvedFunc`].
     pub fn resolve_func_key(&self, key: &FuncKey) -> Option<ResolvedFunc<'db>> {
-        let db = self.db;
-        match key {
-            FuncKey::Free(wn) => {
-                let decl = self.resolve_wire_name(wn)?;
-                let target_root = decl.root();
-                if is_served_from_interface(db, target_root) {
-                    return baml_compiler2_hir_ty::extern_loc::extern_function_named(
-                        db,
-                        target_root,
-                        decl.namespace(),
-                        decl.name(),
-                    )
-                    .map(|ext| ResolvedFunc::Function(DeclRef::External(ext)));
-                }
-                if let Some(Definition::Function(func_loc)) =
-                    package_items(db, target_root).lookup_value(decl.namespace(), decl.name())
-                {
-                    return Some(ResolvedFunc::Function(DeclRef::Source(func_loc)));
-                }
-                for &file in target_root.files(db) {
-                    for &func_loc in file_functions(db, file) {
-                        if method_owner(db, func_loc).is_some() {
-                            continue;
-                        }
-                        let head = qualify_def(
-                            db,
-                            Definition::Function(func_loc),
-                            &function_data(db, func_loc).name,
-                        );
-                        if head == decl {
-                            return Some(ResolvedFunc::Function(DeclRef::Source(func_loc)));
-                        }
-                    }
-                }
-                None
-            }
-            FuncKey::Method { class, name } => match BcuLookup::resolve_class(self, *class)? {
-                DeclRef::Source(class_loc) => class_data(db, class_loc)
-                    .methods
-                    .iter()
-                    .copied()
-                    .find(|&m| function_data(db, m).name == *name)
-                    .map(|m| ResolvedFunc::Function(DeclRef::Source(m))),
-                DeclRef::External(ext_class) => extern_class_method(db, ext_class.head(db), name)
-                    .map(|ext| ResolvedFunc::Function(DeclRef::External(ext))),
-            },
-            FuncKey::InterfaceDefault { interface, name } => {
-                match BcuLookup::resolve_interface(self, *interface)? {
-                    DeclRef::Source(iface_loc) => interface_data(db, iface_loc)
-                        .methods
-                        .iter()
-                        .copied()
-                        .find(|&m| function_data(db, m).name == *name)
-                        .map(|m| ResolvedFunc::Function(DeclRef::Source(m))),
-                    DeclRef::External(ext_iface) => {
-                        extern_interface_method(db, ext_iface.head(db), name)
-                            .map(|ext| ResolvedFunc::Function(DeclRef::External(ext)))
-                    }
-                }
-            }
-            FuncKey::ImplMethod {
-                slot,
-                impl_key,
-                name,
-            } => {
-                let target_root = self.resolve_slot(*slot)?;
-                let target_key = self.resolve_impl_key(impl_key)?;
-                if is_served_from_interface(db, target_root) {
-                    let identity = extern_impl_index(db, target_root).get(&target_key)?;
-                    let block = extern_impl_block(db, target_root, identity.clone())?;
-                    return extern_impl_method(db, block, name)
-                        .map(|ext| ResolvedFunc::Function(DeclRef::External(ext)));
-                }
-                let &block = source_impl_index(db, target_root).get(&target_key)?;
-                impl_block_data(db, block)
-                    .methods
-                    .iter()
-                    .copied()
-                    .find(|&m| function_data(db, m).name == *name)
-                    .map(|m| ResolvedFunc::Function(DeclRef::Source(m)))
-            }
-            FuncKey::GlobalInit(global_id) => {
-                let global = self.resolve_global(*global_id)?;
-                Some(ResolvedFunc::GlobalInit(global))
-            }
-            FuncKey::PackageInit => Some(ResolvedFunc::PackageInit(self.root)),
-            FuncKey::TestInit => Some(ResolvedFunc::TestInit(self.root)),
-        }
+        resolve_func_key_with(self, |slot| self.resolve_slot(slot), key)
     }
 
     // ── Fallible type reverse-mapping helpers ───────────────────────────────
@@ -532,44 +602,6 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
             })
         });
         (!missing).then_some(mapped)
-    }
-
-    fn resolve_bound(&self, bound: &bcu_mir::RuntimeInterfaceBound) -> Option<DeclBound> {
-        Some(DeclBound {
-            interface: self.resolve_type_def(bound.interface)?,
-            args: bound
-                .args
-                .iter()
-                .map(|a| self.try_resolve_template(a))
-                .collect::<Option<Vec<_>>>()?,
-            assoc: bound
-                .assoc
-                .iter()
-                .map(|(n, t)| Some((n.clone(), self.try_resolve_template(t)?)))
-                .collect::<Option<Vec<_>>>()?,
-        })
-    }
-
-    fn resolve_impl_key(&self, key: &bcu_mir::ImplKey) -> Option<DeclImplKey> {
-        Some(DeclImplKey {
-            interface: self.resolve_type_def(key.interface)?,
-            for_ty_pattern: self.try_resolve_template(&key.for_ty_pattern)?,
-            interface_args: key
-                .interface_args
-                .iter()
-                .map(|a| self.try_resolve_template(a))
-                .collect::<Option<Vec<_>>>()?,
-            generic_param_bounds: key
-                .generic_param_bounds
-                .iter()
-                .map(|bounds| {
-                    bounds
-                        .iter()
-                        .map(|b| self.resolve_bound(b))
-                        .collect::<Option<Vec<_>>>()
-                })
-                .collect::<Option<Vec<_>>>()?,
-        })
     }
 }
 
