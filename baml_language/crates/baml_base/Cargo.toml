@@ -13,12 +13,16 @@ license = { workspace = true }
 [lib]
 doctest = false
 
+[features]
+default = [ "salsa" ]
+salsa = [ "dep:salsa" ]
+
 [lints]
 workspace = true
 
 [dependencies]
 borsh = { workspace = true }
 num-bigint = { workspace = true }
-salsa = { workspace = true }
+salsa = { workspace = true, optional = true }
 smol_str = { workspace = true }
 text-size = { workspace = true }

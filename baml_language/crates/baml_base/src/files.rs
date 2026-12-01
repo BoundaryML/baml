@@ -4,8 +4,10 @@
 //! source-root model that partitions those files into packages
 //! (rust-analyzer's `SourceRoot` shape).
 
+#[cfg(feature = "salsa")]
 use std::path::PathBuf;
 
+#[cfg(feature = "salsa")]
 use crate::{FileId, Name};
 
 /// What kind of package a [`SourceRoot`] holds. Drives editability,
@@ -38,6 +40,7 @@ pub enum SourceRootKind {
 /// and a root needs no name of its own to be depended on. A package's
 /// [`SourceRoot::self_name`] is display metadata and the default edge name a
 /// manifest offers; it is never an identity.
+#[cfg(feature = "salsa")]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Dependency {
     /// The spelling `root`'s items are qualified by inside the depending
@@ -80,6 +83,7 @@ pub struct ClaimedIdentity {
 // until stack overflow the first time anyone logs a file. The root prints
 // id-only (impl below); `SourceFile`'s field-level Debug prints the root as
 // that id and terminates.
+#[cfg(feature = "salsa")]
 #[salsa::input]
 pub struct SourceRoot {
     /// Root directory. A real filesystem path for `Workspace` and on-disk
@@ -137,6 +141,7 @@ pub struct SourceRoot {
     pub dependencies: Vec<Dependency>,
 }
 
+#[cfg(feature = "salsa")]
 impl std::fmt::Debug for SourceRoot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Id-only by design: printing `files` would recurse through
@@ -156,12 +161,14 @@ impl std::fmt::Debug for SourceRoot {
 /// roots in manifest order, then the workspace root, then runtime mounts in
 /// alias order) and is never serialized or rendered: every artifact boundary
 /// spells a root by name and orders by that spelling.
+#[cfg(feature = "salsa")]
 impl PartialOrd for SourceRoot {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
+#[cfg(feature = "salsa")]
 impl Ord for SourceRoot {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         salsa::plumbing::AsId::as_id(self).cmp(&salsa::plumbing::AsId::as_id(other))
@@ -177,6 +184,7 @@ impl Ord for SourceRoot {
 /// keeps the stdlib a stable prefix of every index space independent of user
 /// code — the precondition for splicing a precompiled stdlib `Program` slice
 /// into any project's compile.
+#[cfg(feature = "salsa")]
 #[salsa::input(debug)]
 pub struct SourceRootTable {
     #[returns(ref)]
@@ -188,6 +196,7 @@ pub struct SourceRootTable {
 /// This is a salsa input, which means it's the primary way to provide
 /// source text to the compiler. The struct itself just stores an ID,
 /// with the actual data stored in the salsa database.
+#[cfg(feature = "salsa")]
 #[salsa::input(debug)]
 pub struct SourceFile {
     /// Source text for the file

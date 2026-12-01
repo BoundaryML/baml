@@ -18,7 +18,7 @@ doctest = false
 workspace = true
 
 [dependencies]
-baml_base = { workspace = true }
+baml_base = { workspace = true, features = [ "salsa" ] }
 baml_syntax = { workspace = true }
 bitflags = { workspace = true }
 salsa = { workspace = true }

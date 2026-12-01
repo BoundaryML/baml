@@ -1,12 +1,15 @@
 //! How an instance of a class crosses the host boundary.
 
-use baml_base::{ConcreteMediaKind, LangItem, LangRoots, RustPayloadKind, lang_item};
+#[cfg(feature = "salsa")]
+use baml_base::LangRoots;
+use baml_base::{ConcreteMediaKind, LangItem, RustPayloadKind, lang_item};
 use borsh::{BorshDeserialize, BorshSerialize};
 
+#[cfg(feature = "salsa")]
 use crate::DeclName;
 
 /// How an instance of a class crosses the host boundary, decided once per
-/// declaration by the compiler ([`Self::of_declaration`]) and read by the
+/// declaration by the compiler (`Self::of_declaration`) and read by the
 /// engine, the code generators and the host-side walker alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum ClassCrossing {
@@ -36,6 +39,7 @@ impl ClassCrossing {
     /// rule of its own ([`BoundaryClass`], a media wrapper) crosses by that
     /// rule; any other class crosses by its fields. A `@@rust_type` class
     /// crosses by its kind instead ([`Self::of_kind`]).
+    #[cfg(feature = "salsa")]
     pub fn of_declaration(lang: LangRoots, head: &DeclName) -> Self {
         let is = |item: LangItem| DeclName::of_lang_item(lang, item).as_ref() == Some(head);
         if let Some(kind) = ConcreteMediaKind::ALL

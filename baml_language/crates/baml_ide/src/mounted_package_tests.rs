@@ -456,7 +456,7 @@ fn mounted_enum_variants_interface_fields_and_required_methods_render_from_rows(
 fn a_class_reached_through_a_re_exporting_view_reads_as_the_defining_row() {
     use baml_base::Name;
     use baml_compiler2_hir_ty::package_interface::{
-        FunctionThrowSets, PackageInterface, ReExport, WireInterface, interface_digest,
+        BcuMeta, FunctionThrowSets, PackageInterface, ReExport, interface_digest,
     };
     use baml_type::{
         WireName,
@@ -489,7 +489,7 @@ fn a_class_reached_through_a_re_exporting_view_reads_as_the_defining_row() {
     };
     let blob = baml_artifact::encode(
         baml_artifact::ArtifactKind::PackageInterface,
-        &WireInterface {
+        &BcuMeta {
             claimed: baml_base::ClaimedIdentity::default(),
             compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION.to_owned(),
             dependencies: vec![Locator::Direct {
