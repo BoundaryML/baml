@@ -57,7 +57,7 @@ pub(crate) fn unit_tag(operand: u32) -> baml_type::typetag::TypeTag {
 
 /// A declaration's item path within its package: what every export path is
 /// built from.
-pub fn item_path(head: &DeclName) -> LocalName {
+pub(crate) fn item_path(head: &DeclName) -> LocalName {
     LocalName {
         namespace: head.namespace().clone(),
         name: head.name().clone(),
@@ -234,7 +234,7 @@ pub fn impl_body_path(
 /// The runtime identity of a MIR function ([`bex_vm_types::types::FunctionIdentity`]):
 /// a declared function's path in its package or its body key, a synthetic's
 /// parent and ordinal. What a pooled `Function` carries instead of a name.
-pub fn function_identity<'db>(
+pub(crate) fn function_identity<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     callee: &InlineCallee,
 ) -> bex_vm_types::types::FunctionIdentity {
@@ -318,7 +318,7 @@ pub fn function_identity<'db>(
 
 /// The root that declares a served callable row and the path the row is
 /// exported under.
-pub fn extern_function_coords<'db>(
+pub(crate) fn extern_function_coords<'db>(
     db: &'db dyn baml_compiler2_mir::Db,
     row: ExternFunctionLoc<'db>,
 ) -> (SourceRoot, DeclPath) {

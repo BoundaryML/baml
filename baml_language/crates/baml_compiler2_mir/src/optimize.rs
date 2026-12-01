@@ -26,8 +26,6 @@ mod redundancy;
 mod scalar_replace;
 mod values;
 
-pub use values::live_in_precise;
-
 /// Run all optimization passes on a MIR function.
 pub(crate) fn optimize_function(
     interner: &mut ModuleInterner<'_>,

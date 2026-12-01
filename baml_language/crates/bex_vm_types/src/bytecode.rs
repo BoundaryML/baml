@@ -2458,17 +2458,6 @@ fn inline_frame_in(table: &[InlineTableEntry], pc: usize) -> Option<u32> {
     next.checked_sub(1).and_then(|index| table[index].frame)
 }
 
-/// Instruction indices for a MIR block, with `None` for positions that emit no instruction.
-#[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct BlockPcs {
-    /// Each statement's final instruction, at its use site for deferred computations.
-    pub statements: Vec<Option<usize>>,
-    /// The terminator's instruction, if it calls, suspends, raises or returns.
-    pub terminator: Option<usize>,
-    /// The block's first instruction.
-    pub start: Option<usize>,
-}
-
 /// Whether `pc` lies in one of `ranges` (sorted, non-overlapping).
 fn pc_in_ranges(ranges: &[ShieldRange], pc: usize) -> bool {
     let next = ranges.partition_point(|range| range.start_pc <= pc);
@@ -2691,10 +2680,6 @@ pub struct Bytecode {
     /// inlined. Read only when a stack trace is built.
     pub inline_table: Vec<InlineTableEntry>,
 
-    /// Compile-time instruction positions indexed by MIR `BlockId`, empty after deserialization.
-    #[borsh(skip)]
-    pub block_pcs: Vec<BlockPcs>,
-
     /// Compact bytecode encoding. Populated at engine load time by
     /// `lower_to_compact()`. `None` until lowering runs.
     #[borsh(skip)]
@@ -2724,7 +2709,6 @@ impl Bytecode {
             shield_table: Vec::new(),
             inline_frames: Vec::new(),
             inline_table: Vec::new(),
-            block_pcs: Vec::new(),
             handler_context_table: Vec::new(),
             compact: None,
         }
@@ -3559,7 +3543,6 @@ mod compact_tests {
             shield_table: Vec::new(),
             inline_frames: Vec::new(),
             inline_table: Vec::new(),
-            block_pcs: Vec::new(),
             handler_context_table: Vec::new(),
             compact: None,
         }
@@ -3766,26 +3749,6 @@ mod compact_tests {
             ])
             .is_dispatchable(),
             "bisection needs ascending keys"
-        );
-    }
-
-    #[test]
-    fn block_pcs_are_compile_time_only() {
-        let mut bytecode = make_bytecode(vec![Instruction::Return], vec![]);
-        let without_positions = borsh::to_vec(&bytecode).unwrap();
-        bytecode.block_pcs.push(BlockPcs {
-            statements: vec![Some(0)],
-            terminator: Some(0),
-            start: Some(0),
-        });
-        let serialized = borsh::to_vec(&bytecode).unwrap();
-        assert_eq!(serialized, without_positions);
-        let restored: Bytecode = borsh::from_slice(&serialized).unwrap();
-        assert!(restored.block_pcs.is_empty());
-        assert_eq!(restored.instructions, bytecode.instructions);
-        assert_eq!(
-            restored.lower_to_compact_with_offsets().instruction_offsets,
-            vec![0, 1]
         );
     }
 
@@ -4177,7 +4140,6 @@ mod compact_tests {
             shield_table: Vec::new(),
             inline_frames: Vec::new(),
             inline_table: Vec::new(),
-            block_pcs: Vec::new(),
             handler_context_table: Vec::new(),
             compact: None,
         };
@@ -4213,7 +4175,6 @@ mod compact_tests {
             shield_table: Vec::new(),
             inline_frames: Vec::new(),
             inline_table: Vec::new(),
-            block_pcs: Vec::new(),
             handler_context_table: vec![HandlerContextEntry {
                 start_pc: 2,
                 end_pc: 3, // one past the last instruction → mapped to total byte length

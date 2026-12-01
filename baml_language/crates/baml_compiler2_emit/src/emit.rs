@@ -28,8 +28,8 @@ use bex_vm_types::{
     BinOp as VmBinOp, Bytecode, CmpOp, ConstValue, Function, FunctionKind, FunctionOrigin,
     GlobalIndex, Instruction, Object, ObjectIndex, ObjectPool, UnaryOp as VmUnaryOp,
     bytecode::{
-        BlockPcs, ClassInitPlan, DebugLocalScope, FieldCopy, FieldCopySet, InstructionMeta,
-        JumpTableData, LineTableEntry, OperandMeta, SwitchKey, SwitchTable,
+        ClassInitPlan, DebugLocalScope, FieldCopy, FieldCopySet, InstructionMeta, JumpTableData,
+        LineTableEntry, OperandMeta, SwitchKey, SwitchTable,
     },
 };
 
@@ -396,14 +396,6 @@ struct StackifyCodegen<'ctx, 'obj, T: EmitTarget> {
     /// Instruction index where the currently emitted basic block starts.
     current_block_start: usize,
 
-    /// The instruction performing the terminator being emitted (a call, a
-    /// suspension, a raise, a return), for `Bytecode::block_pcs`.
-    terminator_pc: Option<usize>,
-    /// The `block_pcs` statement slots set in the current block since its
-    /// start or the last superinstruction fusion, as `(block, statement)`:
-    /// the only ones a later fusion can still replace (see `fuse_tail`).
-    current_block_statement_pcs: Vec<(usize, usize)>,
-
     /// Slot index → variable name mapping for debug metadata.
     slot_names: Vec<String>,
 
@@ -487,8 +479,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             next_line_discriminator: HashMap::new(),
             next_block: None,
             current_block_start: 0,
-            terminator_pc: None,
-            current_block_statement_pcs: Vec::new(),
             slot_names: Vec::new(),
             lambda_object_indices: buffers.lambda_object_indices.to_vec(),
             lambda_names: buffers.lambda_names.to_vec(),
@@ -735,25 +725,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             .and_then(|def| self.span_for_statement_ref(def.block, def.statement_ref))
     }
 
-    /// Give the statement defining the virtual `local`, which emitted
-    /// nothing, the PC of its value inlined here from `start` on: the last
-    /// instruction, as for any statement (`emit_block`), at its first use.
-    fn note_inlined_definition(&mut self, local: Local, start: usize) {
-        let end = self.current_pc();
-        let def = self
-            .analysis
-            .def_use
-            .get(&local)
-            .and_then(|du| du.def.as_ref());
-        if let Some(def) = def
-            && let StatementRef::Statement(index) = def.statement_ref
-            && end > start
-        {
-            self.bytecode.block_pcs[def.block.0].statements[index].get_or_insert(end - 1);
-            self.current_block_statement_pcs.push((def.block.0, index));
-        }
-    }
-
     /// Compile a MIR function to bytecode.
     fn compile(mut self, identity: bex_vm_types::types::FunctionIdentity) -> Function {
         let mir = self.body;
@@ -843,14 +814,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             }
         }
 
-        self.bytecode.block_pcs = mir
-            .blocks
-            .iter()
-            .map(|block| BlockPcs {
-                statements: vec![None; block.statements.len()],
-                ..BlockPcs::default()
-            })
-            .collect();
         for (i, &block_id) in rpo.iter().enumerate() {
             // Track the next *emitted* block for fall-through optimization.
             self.next_block = next_emitted_after[i];
@@ -866,14 +829,9 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             let block_start = self.current_pc();
             self.block_addresses.insert(block_id, block_start);
             self.current_block_start = block_start;
-            self.current_block_statement_pcs.clear();
             let block = mir.block(block_id);
             self.emit_block(block);
-            let block_end = self.current_pc();
-            self.block_end_addresses.insert(block_id, block_end);
-            if block_end > block_start {
-                self.bytecode.block_pcs[block_id.0].start = Some(block_start);
-            }
+            self.block_end_addresses.insert(block_id, self.current_pc());
         }
 
         // If any pending edges target dead-unreachable MIR blocks, patch them
@@ -1314,28 +1272,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         } else {
             inline
         };
-        // A statement whose final instruction was replaced now ends in the
-        // superinstruction, which runs that instruction's operation.
-        let end = self.bytecode.instructions.len();
-        let replaced_pcs = first + 1..end;
-        if !replaced_pcs.is_empty() {
-            for &(block, statement) in &self.current_block_statement_pcs {
-                if let Some(pc) = &mut self.bytecode.block_pcs[block].statements[statement]
-                    && replaced_pcs.contains(pc)
-                {
-                    *pc = first;
-                }
-            }
-        }
-        // No later fusion reaches back past the superinstruction at `first`:
-        // every fused shape is made of plain instructions only. The slots
-        // seen so far are settled, so each is visited at most once.
-        self.current_block_statement_pcs.clear();
-        if let Some(pc) = &mut self.terminator_pc
-            && replaced_pcs.contains(pc)
-        {
-            *pc = first;
-        }
         self.bytecode.line_table.truncate(from);
         self.bytecode.instructions.truncate(first);
         self.bytecode.meta.truncate(first);
@@ -1571,31 +1507,19 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
     // Block Emission
     // ========================================================================
 
-    /// Emit a basic block, recording where its statements and terminator
-    /// landed (`Bytecode::block_pcs`).
+    /// Emit a basic block.
     fn emit_block(&mut self, block: &BasicBlock) {
         self.current_inline = self.block_inline[block.id.0];
-        // Emit all statements. A statement's PC is its last instruction,
-        // where its final operation runs: the line bytecode reports for an
-        // error it raises. One that emits nothing (a definition inlined at its
-        // use) gets its PC where it is inlined (`pull_local`).
-        for (index, stmt) in block.statements.iter().enumerate() {
+        // Emit all statements
+        for stmt in &block.statements {
             self.set_debug_span(self.resolve_span(stmt.span), true);
-            let start = self.current_pc();
             self.emit_statement(&stmt.kind);
-            let end = self.current_pc();
-            if end > start {
-                self.bytecode.block_pcs[block.id.0].statements[index] = Some(end - 1);
-                self.current_block_statement_pcs.push((block.id.0, index));
-            }
         }
 
         // Emit terminator
         if let Some(term) = &block.terminator {
             self.set_debug_span(self.resolve_span(block.terminator_span), true);
-            self.terminator_pc = None;
             self.emit_terminator(block.id, term);
-            self.bytecode.block_pcs[block.id.0].terminator = self.terminator_pc.take();
         }
     }
 
@@ -2655,7 +2579,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             Terminator::Return => {
                 // Use pull model for return value - if _0 is Virtual, inline it
                 unwrap_infallible(pull_semantics::walk_return_value(self));
-                self.terminator_pc = Some(self.emit(Instruction::Return));
+                self.emit(Instruction::Return);
             }
 
             Terminator::Call {
@@ -2679,7 +2603,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                         callee: slot,
                         ntypeargs,
                     });
-                    self.terminator_pc = Some(inst);
                     self.set_operand(inst, OperandMeta::Callable(helper_name));
                     self.emit_store_place(destination);
                     self.emit_jump_unless_fallthrough(*target);
@@ -2698,7 +2621,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                     };
                     unwrap_infallible(pull_semantics::walk_call_direct_args(self, args));
                     let inst = self.emit(Instruction::SysOp(global_callee));
-                    self.terminator_pc = Some(inst);
                     self.set_operand(inst, OperandMeta::Callable(func_name));
                     self.emit_store_place(destination);
                     self.emit_jump_unless_fallthrough(*target);
@@ -2748,7 +2670,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                     // the offending call rather than its final nested operand.
                     self.set_debug_span(call_span, false);
                     let inst = self.emit(instruction);
-                    self.terminator_pc = Some(inst);
                     self.set_operand(inst, OperandMeta::Callable(func_name));
                     self.emit_store_place(destination);
                     self.emit_jump_unless_fallthrough(*target);
@@ -2762,8 +2683,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                         self.emit(Instruction::SetCallTrace);
                     }
                     self.set_debug_span(call_span, false);
-                    let inst = self.emit(Instruction::CallIndirect);
-                    self.terminator_pc = Some(inst);
+                    self.emit(Instruction::CallIndirect);
                     self.emit_store_place(destination);
                     self.emit_jump_unless_fallthrough(*target);
                 }
@@ -2787,7 +2707,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 }
                 self.set_debug_span(call_span, false);
                 let inst = self.emit(Instruction::CallIndirect);
-                self.terminator_pc = Some(inst);
                 // The run time reconciles these slots with the callee's.
                 self.record_call_layout(inst, layout);
                 self.emit_store_place(destination);
@@ -2841,7 +2760,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                     self_arg,
                 };
                 let inst = self.emit(instruction);
-                self.terminator_pc = Some(inst);
                 self.record_call_layout(inst, layout);
                 self.set_operand(inst, OperandMeta::Callable(method.clone()));
                 self.emit_store_place(destination);
@@ -2853,7 +2771,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 // This should never happen - if it does, there's a bug in the
                 // compiler or type system (e.g., non-exhaustive match incorrectly
                 // marked as exhaustive).
-                self.terminator_pc = Some(self.emit(Instruction::Unreachable));
+                self.emit(Instruction::Unreachable);
             }
 
             Terminator::Spawn {
@@ -2867,7 +2785,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 let spawn_span = self.current_debug_span;
                 self.emit_operand_pull(plan);
                 self.restore_debug_span(spawn_span);
-                self.terminator_pc = Some(self.emit(Instruction::Spawn));
+                self.emit(Instruction::Spawn);
                 self.emit_store_place(future);
                 self.emit_jump_unless_fallthrough(*resume);
             }
@@ -2881,7 +2799,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 let await_span = self.current_debug_span;
                 unwrap_infallible(pull_semantics::walk_await_future(self, future));
                 self.restore_debug_span(await_span);
-                self.terminator_pc = Some(self.emit(Instruction::Await));
+                self.emit(Instruction::Await);
 
                 self.emit_store_place(destination);
                 self.emit_jump_unless_fallthrough(*target);
@@ -2896,7 +2814,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 // Push the array of futures, then AWAIT_ANY pops it and pushes
                 // the winning `int` index (BEP-034 `baml.future.__await_any`).
                 self.emit_operand_pull(futures);
-                self.terminator_pc = Some(self.emit(Instruction::AwaitAny));
+                self.emit(Instruction::AwaitAny);
 
                 self.emit_store_place(destination);
                 self.emit_jump_unless_fallthrough(*target);
@@ -2908,14 +2826,14 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 let throw_span = self.current_debug_span;
                 self.emit_operand_pull(value);
                 self.restore_debug_span(throw_span);
-                self.terminator_pc = Some(self.emit(Instruction::Throw));
+                self.emit(Instruction::Throw);
             }
             Terminator::Rethrow { value, context } => {
                 let throw_span = self.current_debug_span;
                 self.emit_operand_pull(value);
                 self.emit_operand_pull(context);
                 self.restore_debug_span(throw_span);
-                self.terminator_pc = Some(self.emit(Instruction::Rethrow));
+                self.emit(Instruction::Rethrow);
             }
         }
     }
@@ -3059,9 +2977,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
         for (start_pc, end_pc, handler) in coalesced {
             let (handler_pc, error_slot, context_slot) = self.landing_slots(mir, handler);
-            // A landing can be an empty redirect block. Native catches need
-            // the same resolved handler address as the exception table.
-            self.bytecode.block_pcs[handler.0].start = Some(handler_pc);
             self.bytecode.exception_table.push(ExceptionTableEntry {
                 start_pc,
                 end_pc,
@@ -3483,7 +3398,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
                 if let Some(def) = self.analysis.def_use[&local].def.as_ref() {
                     self.current_inline = self.block_inline[def.block.0];
                 }
-                let start = self.current_pc();
                 // Inline the definition rvalue at use site.
                 let rvalue = self.analysis.def_use[&local]
                     .def
@@ -3511,7 +3425,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
                 } else {
                     pull_semantics::walk_rvalue_pull(self, &rvalue)?;
                 }
-                self.note_inlined_definition(local, start);
                 self.restore_debug_span(consumer_span);
                 self.current_inline = consumer_inline;
                 LocalPullAction::Done

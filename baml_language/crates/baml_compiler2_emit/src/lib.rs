@@ -29,9 +29,7 @@ use bex_vm_types::{
 pub(crate) use emit::compile_mir_function;
 pub use linked_emit::emit_linked_program;
 pub use package::emit_package;
-pub use refs::{
-    extern_function_coords, function_identity, function_path, impl_body_path, item_path,
-};
+pub use refs::{function_path, impl_body_path};
 
 /// Read-only snapshot of class field metadata: a class's fields (name +
 /// type, in field order) by the class's identity.
