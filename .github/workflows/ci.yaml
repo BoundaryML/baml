@@ -569,6 +569,9 @@ jobs:
       - name: "Test release contracts and workflow graph"
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
+      - name: "Test release notifications"
+        run: uv run --project tools --locked pytest tools/bctl_src/tests/test_release_notification.py -q
+
       - name: "Validate canary/nightly version computation"
         env:
           BAML_LANGUAGE_VERSION_DATE: "20260522"

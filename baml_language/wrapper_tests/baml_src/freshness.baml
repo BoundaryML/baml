@@ -11,10 +11,10 @@ testset "passive update checks" {
         fixture.channel("canary", NEXT_VERSION);
         fixture.manage(candidate, ["toolchain", "status"]);
         fixture.check(candidate, BASE_VERSION, expected_stderr = warning);
-        let requests = fixture.requests().length();
+        let requests = fixture.channel_requests().length();
         root.harness.require(requests == 1, "unexpected freshness request count");
         fixture.check(candidate, BASE_VERSION, expected_stderr = warning);
-        root.harness.require(fixture.requests().length() == requests, "freshness attempt was not throttled");
+        root.harness.require(fixture.channel_requests().length() == requests, "freshness attempt was not throttled");
     }
 
     test "cached current channel emits no warning" {
@@ -23,10 +23,10 @@ testset "passive update checks" {
         fixture.project("canary", key = "channel");
         fixture.manage(candidate, ["toolchain", "status"]);
         fixture.check(candidate, BASE_VERSION, expected_stderr = "");
-        let requests = fixture.requests().length();
+        let requests = fixture.channel_requests().length();
         root.harness.require(requests == 1, "unexpected freshness request count");
         fixture.check(candidate, BASE_VERSION, expected_stderr = "");
-        root.harness.require(fixture.requests().length() == requests, "freshness attempt was not throttled");
+        root.harness.require(fixture.channel_requests().length() == requests, "freshness attempt was not throttled");
     }
 
     test "passive refresh warns and is throttled" {
@@ -43,10 +43,10 @@ testset "passive update checks" {
             `,
         );
         fixture.check(candidate, BASE_VERSION, expected_stderr = warning);
-        let requests = fixture.requests().length();
+        let requests = fixture.channel_requests().length();
         root.harness.require(requests == 1, "unexpected freshness request count");
         fixture.check(candidate, BASE_VERSION, expected_stderr = warning);
-        root.harness.require(fixture.requests().length() == requests, "freshness attempt was not throttled");
+        root.harness.require(fixture.channel_requests().length() == requests, "freshness attempt was not throttled");
     }
 
     test "offline passive refresh is throttled" {
@@ -62,10 +62,10 @@ testset "passive update checks" {
         );
         fixture.write("server/canary.json.status", "500");
         fixture.check(candidate, BASE_VERSION, expected_stderr = "");
-        let requests = fixture.requests().length();
+        let requests = fixture.channel_requests().length();
         root.harness.require(requests == 1, "unexpected freshness request count");
         fixture.check(candidate, BASE_VERSION, expected_stderr = "");
-        root.harness.require(fixture.requests().length() == requests, "freshness attempt was not throttled");
+        root.harness.require(fixture.channel_requests().length() == requests, "freshness attempt was not throttled");
     }
 
     test "disabled passive refresh uses no network" {
@@ -73,10 +73,10 @@ testset "passive update checks" {
         defer { fixture.close(); }
         fixture.project("canary", key = "channel");
         fixture.check(candidate, BASE_VERSION, expected_stderr = "");
-        let requests = fixture.requests().length();
+        let requests = fixture.channel_requests().length();
         root.harness.require(requests == 0, "unexpected freshness request count");
         fixture.check(candidate, BASE_VERSION, expected_stderr = "");
-        root.harness.require(fixture.requests().length() == requests, "freshness attempt was not throttled");
+        root.harness.require(fixture.channel_requests().length() == requests, "freshness attempt was not throttled");
     }
 
     test "passive refresh reuses status cache" {
@@ -92,10 +92,10 @@ testset "passive update checks" {
             `,
         );
         fixture.check(candidate, BASE_VERSION, expected_stderr = "");
-        let requests = fixture.requests().length();
+        let requests = fixture.channel_requests().length();
         root.harness.require(requests == 1, "unexpected freshness request count");
         fixture.check(candidate, BASE_VERSION, expected_stderr = "");
-        root.harness.require(fixture.requests().length() == requests, "freshness attempt was not throttled");
+        root.harness.require(fixture.channel_requests().length() == requests, "freshness attempt was not throttled");
     }
 
     test "passive refresh skips local selection" {
@@ -110,7 +110,7 @@ testset "passive update checks" {
         );
         fixture.project("./build/baml-cli", key = "path");
         fixture.check(candidate, PROJECT_TOOLCHAIN_IDENTITY);
-        root.harness.require(fixture.requests().length() == 0, "non-channel selection refreshed metadata");
+        root.harness.require(fixture.channel_requests().length() == 0, "non-channel selection refreshed metadata");
     }
 
     test "passive refresh skips exact version" {
@@ -125,6 +125,6 @@ testset "passive update checks" {
         );
         fixture.project(BASE_VERSION);
         fixture.check(candidate, BASE_VERSION);
-        root.harness.require(fixture.requests().length() == 0, "non-channel selection refreshed metadata");
+        root.harness.require(fixture.channel_requests().length() == 0, "non-channel selection refreshed metadata");
     }
 }
