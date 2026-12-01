@@ -34,7 +34,7 @@ Each effect ID is classified exactly once. A PR may have distinct effects in dif
 
 ## [#5764](https://github.com/BoundaryML/baml/pull/5764)
 
-- `upcast` — **BREAKING_CHANGE**: BAML interface views use value.upcast<Interface>() instead of value.as<Interface>. Empty parentheses are required. Update BAML call sites; host SDK casts and associated-type projections keep their names.
+- `upcast` — **BREAKING_CHANGE**: BAML interface views use `value.upcast<Interface>()` instead of `value.as<Interface>`. Empty parentheses are required. Update BAML call sites; host SDK casts and associated-type projections keep their names.
 - Evidence for `upcast`: baml_parser UpcastExpr; baml_fmt; interface runtime fixtures; SDK host APIs are unchanged.
 
 ## [#5767](https://github.com/BoundaryML/baml/pull/5767)
@@ -103,7 +103,7 @@ Each effect ID is classified exactly once. A PR may have distinct effects in dif
 
 ## [#5682](https://github.com/BoundaryML/baml/pull/5682)
 
-- `tuple-adapters` — **FEATURE**: Maps implement Iterable<Item = (K, V), Error = never>. entries(), enumerate(), zip(), partition(), unzip(), and baml.Map.from_entries use tuple pairs. Adapters preserve nullable items and source errors. zip pulls left first and can consume an unmatched left item.
+- `tuple-adapters` — **FEATURE**: Maps implement `Iterable<Item = (K, V), Error = never>`. entries(), enumerate(), zip(), partition(), unzip(), and baml.Map.from_entries use tuple pairs. Adapters preserve nullable items and source errors. zip pulls left first and can consume an unmatched left item.
 - Evidence for `tuple-adapters`: baml_std/baml/ns_iter/iter.baml and containers.baml final signatures. Public provider request records remain records. Compiler/SDK tuple metadata changes support these APIs.
 
 - `lazy-map-migration` — **BREAKING_CHANGE**: Map.keys and Map.values return lazy iterators rather than arrays. Add collect() for arrays and snapshots. Prevent map writes from any task during traversal. Creating adapters does not copy the whole map.
