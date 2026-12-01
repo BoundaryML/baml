@@ -1491,18 +1491,31 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
                     args: vec![Operand::Copy(Place::Local(Local(1)))],
                     ntypeargs: 0,
                     self_arg: 0,
-                    destination: Place::Local(Local(0)),
+                    destination: Place::Local(Local(3)),
                     target: BlockId(1),
                     unwind: None,
                 },
             ),
-            simple_block(1, vec![], Terminator::Return),
+            simple_block(
+                1,
+                vec![stmt(StatementKind::Assign {
+                    destination: Place::Local(Local(0)),
+                    value: Rvalue::BinaryOp {
+                        op: BinOp::Add,
+                        kind: OperandKind::Int,
+                        left: Operand::Copy(Place::Local(Local(3))),
+                        right: Operand::Copy(Place::Local(Local(2))),
+                    },
+                })],
+                Terminator::Return,
+            ),
         ],
         entry: BlockId(0),
         locals: vec![
             local_decl(None, RuntimeTy::Int),
             local_decl(Some("w"), RuntimeTy::Class(c_widget_id, Box::new([]))),
             local_decl(Some("lbl"), RuntimeTy::Int),
+            local_decl(Some("res"), RuntimeTy::Int),
         ],
         captures: Vec::new(),
     };
@@ -2210,7 +2223,7 @@ fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
             0,
             vec![stmt(StatementKind::Assign {
                 destination: Place::Local(Local(0)),
-                value: Rvalue::Use(Operand::Constant(Constant::Int(1))),
+                value: Rvalue::TypeTag(Place::Local(Local(1))),
             })],
             Terminator::Return,
         )],
@@ -2290,12 +2303,24 @@ fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
                     callee: Operand::Constant(Constant::Function(FuncId::new(1))),
                     args: vec![Operand::Copy(Place::Local(Local(1)))],
                     ntypeargs: 1,
-                    destination: Place::Local(Local(0)),
+                    destination: Place::Local(Local(5)),
                     target: BlockId(2),
                     unwind: None,
                 },
             ),
-            simple_block(2, vec![], Terminator::Return),
+            simple_block(
+                2,
+                vec![stmt(StatementKind::Assign {
+                    destination: Place::Local(Local(0)),
+                    value: Rvalue::BinaryOp {
+                        op: BinOp::Add,
+                        kind: OperandKind::Int,
+                        left: Operand::Copy(Place::Local(Local(4))),
+                        right: Operand::Copy(Place::Local(Local(5))),
+                    },
+                })],
+                Terminator::Return,
+            ),
         ],
         entry: BlockId(0),
         locals: vec![
@@ -2304,6 +2329,7 @@ fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
             local_decl(None, RuntimeTy::Type),
             local_decl(None, RuntimeTy::Type),
             local_decl(Some("r1"), RuntimeTy::Int),
+            local_decl(Some("r2"), RuntimeTy::Int),
         ],
         captures: Vec::new(),
     };
@@ -2875,10 +2901,25 @@ fn p1_union_normalization_and_ground_projection_reduction_in_inline() {
     let callee_body = MirFunctionBody {
         blocks: vec![simple_block(
             0,
-            vec![stmt(StatementKind::Assign {
-                destination: Place::Local(Local(0)),
-                value: Rvalue::Use(Operand::Constant(Constant::Int(1))),
-            })],
+            vec![
+                stmt(StatementKind::Assign {
+                    destination: Place::Local(Local(3)),
+                    value: Rvalue::TypeTag(Place::Local(Local(1))),
+                }),
+                stmt(StatementKind::Assign {
+                    destination: Place::Local(Local(4)),
+                    value: Rvalue::TypeTag(Place::Local(Local(2))),
+                }),
+                stmt(StatementKind::Assign {
+                    destination: Place::Local(Local(0)),
+                    value: Rvalue::BinaryOp {
+                        op: BinOp::Add,
+                        kind: OperandKind::Int,
+                        left: Operand::Copy(Place::Local(Local(3))),
+                        right: Operand::Copy(Place::Local(Local(4))),
+                    },
+                }),
+            ],
             Terminator::Return,
         )],
         entry: BlockId(0),
@@ -2907,6 +2948,8 @@ fn p1_union_normalization_and_ground_projection_reduction_in_inline() {
                     member: Name::new("Item"),
                 },
             ),
+            local_decl(None, RuntimeTy::Int),
+            local_decl(None, RuntimeTy::Int),
         ],
         captures: Vec::new(),
     };

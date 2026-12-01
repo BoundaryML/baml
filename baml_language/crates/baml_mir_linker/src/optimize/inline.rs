@@ -13,7 +13,7 @@
 //! when specialized.
 
 use baml_bcu::{
-    FuncId,
+    FuncId, FuncKey, LocalFunc,
     mir::{
         BasicBlock, BlockId, BoundFrame, BuiltinKind, CallLayout, CellId, Constant, InlineCallee,
         InlineScope, InlineScopeId, IntrinsicOp, Local, LocalDecl, MirFunction, MirFunctionBody,
@@ -27,14 +27,15 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
-    cmp_runtime_ty, count_local_defs, count_local_uses, defines,
-    devirtualize::{self, FuncCallMeta, ImplIndex},
+    count_local_defs, count_local_uses, defines,
+    devirtualize::{self, ImplIndex},
     for_each_place_in_statement, for_each_place_in_terminator, for_each_statement_template,
     for_each_statement_template_mut, for_each_terminator_template,
-    for_each_terminator_template_mut, rewrite_block_ids_in_terminator, rewrite_locals_in_statement,
-    rewrite_locals_in_terminator, walk_statement_type_slots, walk_terminator_type_slots,
+    for_each_terminator_template_mut, normalize_runtime_union, rewrite_block_ids_in_terminator,
+    rewrite_locals_in_statement, rewrite_locals_in_terminator, walk_statement_type_slots,
+    walk_terminator_type_slots,
 };
-use crate::types::LinkedMirProgram;
+use crate::types::PackageIdx;
 
 /// The largest callee copied into a caller, in statements plus terminators.
 pub const MAX_CALLEE_SIZE: usize = 24;
@@ -68,14 +69,18 @@ struct CalleeSnapshot {
 struct InlineContext<'a> {
     meta: Vec<FuncInlineMeta>,
     callees: FxHashMap<FuncId, CalleeSnapshot>,
-    impl_index: ImplIndex<'a>,
+    impl_index: &'a ImplIndex<'a>,
 }
 
-/// Run cross-package parallel inlining across every function in `program`.
-pub(crate) fn inline_program(program: &mut LinkedMirProgram) {
+/// Run cross-package parallel inlining across every non-init function in
+/// `funcs`, reusing a prebuilt [`ImplIndex`]. Returns a per-function mask of
+/// whether inlining modified that function (or any of its lambdas).
+pub(crate) fn inline_funcs(
+    impl_index: &ImplIndex<'_>,
+    funcs: &mut [(PackageIdx, LocalFunc)],
+) -> Vec<bool> {
     // 1. Parallel pre-pass: extract compact metadata for every function.
-    let meta: Vec<FuncInlineMeta> = program
-        .funcs
+    let meta: Vec<FuncInlineMeta> = funcs
         .par_iter()
         .map(|(_, lf)| {
             let mir = &lf.body;
@@ -93,26 +98,17 @@ pub(crate) fn inline_program(program: &mut LinkedMirProgram) {
         })
         .collect();
 
-    let func_metas: Vec<FuncCallMeta> = program
-        .funcs
-        .iter()
-        .map(|(_, lf)| FuncCallMeta {
-            layout: lf.body.layout.clone(),
-        })
-        .collect();
-
     // Mark every function referenced as a stdlib `loop_form` (copied regardless
     // of `MAX_CALLEE_SIZE`).
     let loop_form_targets: FxHashSet<FuncId> = meta.iter().filter_map(|m| m.loop_form).collect();
 
     // 2. Parallel snapshot pass: clone ONLY eligible inlineable callee bodies.
-    let eligible: Vec<(FuncId, CalleeSnapshot)> = program
-        .funcs
+    let eligible: Vec<(FuncId, CalleeSnapshot)> = funcs
         .par_iter()
         .enumerate()
         .filter_map(|(idx, (_, lf))| {
             let func_id = FuncId::new(u32::try_from(idx).expect("func index fits u32"));
-            if meta[idx].is_traced {
+            if meta[idx].is_traced || matches!(lf.key, FuncKey::PackageInit) {
                 return None;
             }
             let mir = &lf.body;
@@ -150,22 +146,22 @@ pub(crate) fn inline_program(program: &mut LinkedMirProgram) {
     let ctx = InlineContext {
         meta,
         callees,
-        impl_index: ImplIndex::new(&program.impl_rules, &program.type_defs, func_metas),
+        impl_index,
     };
 
     // 3. Parallel inlining pass over every function and its lambdas.
-    program
-        .funcs
+    funcs
         .par_iter_mut()
         .enumerate()
-        .for_each(|(idx, (_, lf))| {
-            if ctx.meta[idx].is_traced {
-                return;
+        .map(|(idx, (_, lf))| {
+            if ctx.meta[idx].is_traced || matches!(lf.key, FuncKey::PackageInit) {
+                return false;
             }
             let root_id = FuncId::new(u32::try_from(idx).expect("func index fits u32"));
             let root_callee = InlineCallee::Func(root_id);
-            inline_function(&ctx, root_id, &root_callee, &mut lf.body, false);
-        });
+            inline_function(&ctx, root_id, &root_callee, &mut lf.body, false)
+        })
+        .collect()
 }
 
 /// Whether `func` participates in tracing (`trace_passthrough`, `body_meta`
@@ -256,7 +252,7 @@ fn inline_body(
 
         // Newly spliced blocks may expose concrete virtual dispatches;
         // devirtualize them here so they can be inlined in the same pass.
-        if devirtualize::devirtualize_block(&ctx.impl_index, body, arity, site, &mut preds_cache) {
+        if devirtualize::devirtualize_block(ctx.impl_index, body, arity, site, &mut preds_cache) {
             defs_cache = None;
         }
 
@@ -272,14 +268,7 @@ fn inline_body(
             &mut defs_cache,
         ) && growth + callee.cost <= MAX_GROWTH
             && let Some(binding) = bind_arguments(&callee, &body.blocks[index])
-            && splice(
-                &ctx.impl_index,
-                body,
-                inline_scopes,
-                site,
-                &callee,
-                &binding,
-            )
+            && splice(ctx.impl_index, body, inline_scopes, site, &callee, &binding)
         {
             growth += callee.cost;
             preds_cache = None;
@@ -1415,40 +1404,6 @@ fn bind_type_params(
             bind_type_params(de, ae, param_names, args);
         }
         _ => {}
-    }
-}
-
-/// Normalize a union of substituted `RuntimeTy` members: flatten nested unions,
-/// drop `Never`, collapse to `Unknown` if any member is `Unknown`, sort
-/// canonically, and deduplicate.
-fn normalize_runtime_union(members: Vec<RuntimeTy>) -> RuntimeTy {
-    fn push_flat(ty: RuntimeTy, out: &mut Vec<RuntimeTy>, has_unknown: &mut bool) {
-        match ty {
-            RuntimeTy::Union(inner) => {
-                for m in inner {
-                    push_flat(m, out, has_unknown);
-                }
-            }
-            RuntimeTy::Never => {}
-            RuntimeTy::Unknown => *has_unknown = true,
-            other => out.push(other),
-        }
-    }
-
-    let mut flat = Vec::with_capacity(members.len());
-    let mut has_unknown = false;
-    for m in members {
-        push_flat(m, &mut flat, &mut has_unknown);
-    }
-    if has_unknown {
-        return RuntimeTy::Unknown;
-    }
-    flat.sort_by(cmp_runtime_ty);
-    flat.dedup();
-    match flat.len() {
-        0 => RuntimeTy::Never,
-        1 => flat.into_iter().next().expect("single member"),
-        _ => RuntimeTy::Union(flat.into_boxed_slice()),
     }
 }
 

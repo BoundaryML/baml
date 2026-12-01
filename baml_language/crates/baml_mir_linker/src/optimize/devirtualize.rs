@@ -17,7 +17,7 @@
 
 use baml_base::Name;
 use baml_bcu::{
-    FuncId, LocalTypeDecl, LocalTypeDef, TypeDefId,
+    FuncId, FuncKey, LocalFunc, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
         AggregateKind, BlockId, CallLayout, Constant, ImplRule, Local, LocalDecl, MirFunction,
         MirFunctionBody, MirFunctionKind, Operand, Place, RealizedTy, RuntimeTy, Rvalue, Statement,
@@ -28,7 +28,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use super::{defines, predecessors, terminator_defines, terminator_unwind};
-use crate::types::{LinkedMirProgram, PackageIdx};
+use crate::types::PackageIdx;
 
 /// How far back a receiver is traced within single-predecessor chains.
 const MAX_TRACE: usize = 64;
@@ -108,7 +108,7 @@ impl<'a> ImplIndex<'a> {
         self.resolve_rule_realized(concrete, iface.name, &req_args, &req_assoc, 0)
     }
 
-    fn resolve_rule_realized(
+    pub(crate) fn resolve_rule_realized(
         &self,
         concrete: &RealizedTy,
         iface_id: TypeDefId,
@@ -318,20 +318,24 @@ impl<'a> ImplIndex<'a> {
     }
 }
 
-/// Run open-world coherence devirtualization across all functions in `program`
-/// in parallel.
-pub(crate) fn devirtualize_program(program: &mut LinkedMirProgram) {
-    let func_metas: Vec<FuncCallMeta> = program
-        .funcs
-        .iter()
-        .map(|(_, lf)| FuncCallMeta {
-            layout: lf.body.layout.clone(),
-        })
-        .collect();
-    let index = ImplIndex::new(&program.impl_rules, &program.type_defs, func_metas);
-
-    program.funcs.par_iter_mut().for_each(|(_, lf)| {
-        devirtualize_function(&index, &mut lf.body);
+/// Run open-world coherence devirtualization across functions in parallel,
+/// reusing a prebuilt [`ImplIndex`]. When `filter` is `Some(mask)`, only
+/// functions with `mask[idx] == true` are revisited.
+pub(crate) fn devirtualize_funcs(
+    index: &ImplIndex<'_>,
+    funcs: &mut [(PackageIdx, LocalFunc)],
+    filter: Option<&[bool]>,
+) {
+    funcs.par_iter_mut().enumerate().for_each(|(idx, (_, lf))| {
+        if matches!(lf.key, FuncKey::PackageInit) {
+            return;
+        }
+        if let Some(mask) = filter
+            && !mask[idx]
+        {
+            return;
+        }
+        devirtualize_function(index, &mut lf.body);
     });
 }
 
