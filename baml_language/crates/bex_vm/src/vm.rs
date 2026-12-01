@@ -3793,7 +3793,7 @@ impl BexVm {
             return;
         };
         // SAFETY: SendEvent executes under the heap permit and roots its frame.
-        let function = unsafe { self.heap.register_telemetry_function(function) }
+        let function = unsafe { self.define_telemetry_function(function) }
             .expect("observed callee must support telemetry");
         let context = self.current_context().clone();
         let state = self.telemetry.as_mut().unwrap();
@@ -10238,25 +10238,57 @@ impl BexVm {
         callee: HeapPtr,
         late: &mut crate::telemetry::LateDefinitions,
     ) -> (Option<btel_types::FunctionId>, btel_types::FunctionId) {
-        // The recording's startup table holds only compile-time functions, so
-        // a function of a package compiled at run time is defined here.
-        let mut register = |ptr: HeapPtr| {
-            // SAFETY: the running VM excludes GC and points only at linked objects.
-            let id = unsafe { heap.register_telemetry_function(ptr) }?;
-            if !heap.is_compile_time_ptr(ptr) {
-                late.define(id, || {
-                    // SAFETY: as above; registration returned an ID only for a function.
-                    let Object::Function(function) = (unsafe { ptr.get() }) else {
-                        return None;
-                    };
-                    function.runtime_metadata()
-                });
-            }
-            Some(id)
-        };
+        // SAFETY: the running VM excludes GC and points only at linked objects.
+        let mut register = |ptr: HeapPtr| unsafe { Self::register_defining(heap, ptr, late) };
         let caller = caller.and_then(&mut register);
         let callee = register(callee).expect("observed callee must support telemetry");
         (caller, callee)
+    }
+
+    /// Register the function at `ptr` for telemetry. The recording's startup
+    /// table holds only compile-time functions, so one of a package compiled
+    /// at run time also has its definition queued in `late`.
+    ///
+    /// # Safety
+    /// The caller holds the heap permit and `ptr` is a linked, rooted object.
+    unsafe fn register_defining(
+        heap: &BexHeap,
+        ptr: HeapPtr,
+        late: &mut crate::telemetry::LateDefinitions,
+    ) -> Option<btel_types::FunctionId> {
+        // SAFETY: guaranteed by the caller.
+        let id = unsafe { heap.register_telemetry_function(ptr) }?;
+        if !heap.is_compile_time_ptr(ptr) {
+            late.define(id, || {
+                // SAFETY: as above; registration returned an ID only for a function.
+                let Object::Function(function) = (unsafe { ptr.get() }) else {
+                    return None;
+                };
+                function.runtime_metadata()
+            });
+        }
+        Some(id)
+    }
+
+    /// Register the function at `ptr` before a record outside the call-path
+    /// table names it, writing its definition first when the recording's
+    /// startup table does not hold it.
+    ///
+    /// # Safety
+    /// The caller holds the heap permit and `ptr` is a linked, rooted object.
+    pub(crate) unsafe fn define_telemetry_function(
+        &mut self,
+        ptr: HeapPtr,
+    ) -> Option<btel_types::FunctionId> {
+        let heap = &self.heap;
+        match &mut self.telemetry {
+            // SAFETY: guaranteed by the caller.
+            Some(state) => {
+                state.define_late(|late| unsafe { Self::register_defining(heap, ptr, late) })
+            }
+            // SAFETY: guaranteed by the caller.
+            None => unsafe { heap.register_telemetry_function(ptr) },
+        }
     }
 
     /// The build of the code now running, when its package carries one

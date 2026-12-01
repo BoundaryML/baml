@@ -180,10 +180,10 @@ impl BexVm {
     }
 
     /// Register and return the frame's function ID before a record names it.
-    fn frame_registered_function(&self, frame: FrameAt) -> Option<FunctionId> {
+    fn frame_registered_function(&mut self, frame: FrameAt) -> Option<FunctionId> {
         let ptr = self.frame_identity(frame)?;
         // SAFETY: unwinding holds the heap permit and the frame roots `ptr`.
-        unsafe { self.heap.register_telemetry_function(ptr) }
+        unsafe { self.define_telemetry_function(ptr) }
     }
 
     fn raise_kind(
@@ -281,7 +281,7 @@ impl BexVm {
 
     /// Live stack, innermost first: the same frames and PCs the unwinder and
     /// diagnostic traces use. Only for raises without a call path.
-    fn error_frames(&self, raise_frame: Option<usize>) -> Vec<ErrorFrame> {
+    fn error_frames(&mut self, raise_frame: Option<usize>) -> Vec<ErrorFrame> {
         let frames = self.stack_view();
         let live = raise_frame.and_then(|level| match frames.get(level) {
             Some(FrameAt::Vm(idx)) => Some(*idx),
@@ -297,16 +297,19 @@ impl BexVm {
                     .any(|hook| hook.frame == *idx && hook.evaluating))
             })
             .take(MAX_ERROR_FRAMES)
+            .collect::<Vec<_>>()
+            .into_iter()
             .map(|frame| match frame {
                 FrameAt::Vm(idx) if matches!(self.frames[idx], Frame::Native(_)) => {
                     let Frame::Native(native) = &self.frames[idx] else {
                         unreachable!()
                     };
+                    let function = native.function;
                     ErrorFrame {
-                        function: match self.get_object(native.function) {
+                        function: match self.get_object(function) {
                             // SAFETY: as above; native frames root their function.
                             Object::Function(_) => unsafe {
-                                self.heap.register_telemetry_function(native.function)
+                                self.define_telemetry_function(function)
                             },
                             _ => None,
                         },

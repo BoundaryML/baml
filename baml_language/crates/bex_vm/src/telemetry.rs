@@ -684,6 +684,17 @@ impl TelemetryState {
         }
     }
 
+    /// Run `define` against the functions this thread has defined itself,
+    /// then write the definitions it queued, so each precedes the first
+    /// record that names its function.
+    pub fn define_late<R>(&mut self, define: impl FnOnce(&mut LateDefinitions) -> R) -> R {
+        let result = define(&mut self.late_definitions);
+        for metadata in self.late_definitions.take_pending() {
+            self.write_span(SpanRecord::FunctionDefined(Box::new(metadata)));
+        }
+        result
+    }
+
     /// Capture a point event without promoting its invocation to a span.
     ///
     /// # Safety
@@ -1790,10 +1801,7 @@ impl TelemetryState {
         // Registration precedes publishing any definition that references it.
         // Existing paths return above without even loading a registration flag.
         let (visible_caller, callee) =
-            register(key.visible_caller, key.callee, &mut self.late_definitions);
-        for metadata in self.late_definitions.take_pending() {
-            self.write_span(SpanRecord::FunctionDefined(Box::new(metadata)));
-        }
+            self.define_late(|late| register(key.visible_caller, key.callee, late));
         let id = allocate_call_path_id(&LAST_CALL_PATH_ID);
         self.call_paths.insert(key, id);
         self.call_path_keys.insert(id, key);

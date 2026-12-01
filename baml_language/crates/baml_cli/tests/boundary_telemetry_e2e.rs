@@ -1399,3 +1399,107 @@ function nested() -> int throws unknown {
                 == Some(&hex_of(&program["build"]["build_id"]))
     }));
 }
+
+/// A function of a package compiled at run time that no span observes is
+/// still defined before a record names it: the log it emits and the frames
+/// of an error raised through it resolve to its metadata and its build.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unobserved_runtime_compiled_function_is_defined_before_its_log_and_error_name_it() {
+    use btel_recorder::proto::{function_definition::Resolution, span_event::Event};
+
+    let temp = fixture(
+        r#"type Speak = () -> int throws never
+type Fail = () -> int throws string
+
+function main() -> int throws unknown {
+  let compiled = reflect.Package.compile({"speak.baml": `
+function speak() -> int {
+  log.info("hi")
+  1
+}
+
+function fail() -> int throws string {
+  throw "boom"
+}
+`})
+  let speak = compiled.get_function<Speak>("root.speak")
+  let fail = compiled.get_function<Fail>("root.fail")
+  let caught = fail($trace = trace.hidden()) catch (e) {
+    _ => 2
+  }
+  speak($trace = trace.hidden()) + caught
+}
+"#,
+    );
+    let server = MockServer::start().await;
+    serve_builds(&server).await;
+    let output = execute_case(temp.path(), &server.uri(), KEY, &["run", "main"]);
+    assert!(output.status.success(), "{output:?}");
+
+    let requests = server.received_requests().await.unwrap();
+    let dynamic = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/builds")
+        .map(|request| serde_json::from_slice::<serde_json::Value>(&request.body).unwrap())
+        .find(|build| build["build"]["origin"] == "dynamic")
+        .expect("the compiled package registers a build");
+    let dynamic_build = hex::decode(dynamic["build"]["build_id"].as_str().unwrap()).unwrap();
+    let recordings: Vec<btel_recorder::proto::RecordingFile> = requests
+        .iter()
+        .filter(|request| request.method == "PUT" && request.url.path() != "/build-source")
+        .filter_map(|request| {
+            UploadEnvelope::decode(request.body.as_slice())
+                .unwrap()
+                .recording_file
+        })
+        .map(|bytes| btel_recorder::proto::RecordingFile::decode(bytes.as_slice()).unwrap())
+        .collect();
+    let metadata_of = |id: u64| {
+        recordings
+            .iter()
+            .filter_map(|recording| recording.definitions.as_ref())
+            .flat_map(|definitions| &definitions.functions)
+            .filter(|function| function.function_id == id)
+            .find_map(|function| match &function.resolution {
+                Some(Resolution::Metadata(metadata)) => Some(metadata.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("function {id} is defined"))
+    };
+
+    let logs: Vec<u64> = recordings
+        .iter()
+        .filter_map(|recording| recording.spans.as_ref())
+        .flat_map(|spans| &spans.sections)
+        .flat_map(|section| &section.events)
+        .filter_map(|event| match &event.event {
+            Some(Event::Log(log)) => Some(log.function_id),
+            _ => None,
+        })
+        .collect();
+    let [log] = logs[..] else {
+        panic!("one log: {logs:?}")
+    };
+    let speak = metadata_of(log);
+    assert_eq!(speak.fqn, "user.speak");
+    assert_eq!(speak.build_id.as_deref(), Some(dynamic_build.as_slice()));
+
+    let raised: Vec<u64> = recordings
+        .iter()
+        .filter_map(|recording| recording.errors.as_ref())
+        .flat_map(|errors| &errors.raises)
+        .flat_map(|raise| {
+            raise
+                .function_id
+                .into_iter()
+                .chain(raise.frames.iter().filter_map(|frame| frame.function_id))
+        })
+        .collect();
+    assert!(!raised.is_empty(), "the throw records its raise");
+    let fail = raised
+        .iter()
+        .map(|id| metadata_of(*id))
+        .find(|metadata| metadata.fqn == "user.fail")
+        .expect("the raise names user.fail");
+    assert_eq!(fail.build_id.as_deref(), Some(dynamic_build.as_slice()));
+}
