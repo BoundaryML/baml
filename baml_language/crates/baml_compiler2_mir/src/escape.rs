@@ -2410,7 +2410,7 @@ fn walk_oracle<'a, O: EscapeOracle + ?Sized>(
 ///
 /// Strongly connected components are visited in reverse topological order
 /// (callees before callers); recursive components are solved together in one
-/// shared unification graph, matching [`component_summaries_tracked`].
+/// shared unification graph, matching `component_summaries_tracked`.
 pub fn compute_linked_summaries<'a, O: EscapeOracle + ?Sized>(
     num_funcs: usize,
     get_func: impl Fn(FuncId) -> Option<&'a MirFunction>,
