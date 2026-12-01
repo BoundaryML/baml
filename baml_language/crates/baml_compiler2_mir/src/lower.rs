@@ -6619,6 +6619,42 @@ impl LoweringContext<'_, '_> {
             self.assign_value(dest, Operand::Copy(place), &declared);
             return;
         }
+        if matches!(read_ty, RuntimeTy::Never) {
+            let declared =
+                crate::dispatch::place_ty(self.interner, self.builder.declared(), &place)
+                    .unwrap_or(RuntimeTy::Unknown);
+            // A `catch_all` binding over a non-throwing body is typed `never`
+            // by TIR while its MIR landing local holds `baml.panics.Panic`.
+            // Copy at `declared` only when `dest` is compatible (equal,
+            // supertype, or subtype) so `contract::type_change` never emits an
+            // illegal `Narrow` between unrelated types in an unreachable
+            // `never`-typed branch.
+            if !matches!(declared, RuntimeTy::Never) {
+                let compatible = match crate::dispatch::place_ty(
+                    self.interner,
+                    self.builder.declared(),
+                    &dest,
+                ) {
+                    None => true,
+                    Some(to) => {
+                        use baml_type::normalize::TypeContext;
+                        let facts = self.hir_facts();
+                        let (from_ty, to_ty) = (Tir2Ty::from(&declared), Tir2Ty::from(&to));
+                        contract::same_type(self.db, &declared, &to)
+                            || facts.is_subtype(&from_ty, &to_ty)
+                            || facts.is_subtype(&to_ty, &from_ty)
+                    }
+                };
+                if compatible {
+                    self.assign_value(dest, Operand::Copy(place), &declared);
+                    return;
+                }
+            }
+            self.builder.unreachable();
+            let dead = self.builder.create_block();
+            self.builder.set_current_block(dead);
+            return;
+        }
         let value = self.value_at(place, read_ty.clone());
         self.assign_value(dest, Operand::Copy(value), read_ty);
     }
@@ -10844,6 +10880,26 @@ impl<'db> LoweringContext<'_, 'db> {
 impl<'db> LoweringContext<'_, 'db> {
     fn lower_to_operand(&mut self, expr_id: AstExprId) -> Lowered<Operand> {
         let mut ty = self.expr_ty(expr_id)?;
+        // A `catch_all` binding over a non-throwing body is typed `never` by
+        // TIR, while its MIR landing local holds `baml.panics.Panic` (the
+        // runtime panics the clause traps). Keep the local's MIR type instead
+        // of materializing a `never`-typed temporary that `Rule::NeverRead`
+        // forbids reading.
+        if matches!(ty, RuntimeTy::Never)
+            && let Some(name) = match &self.body.exprs[expr_id] {
+                AstExpr::Path(path) => match path.segments() {
+                    [name] => Some(name.clone()),
+                    _ => None,
+                },
+                _ => None,
+            }
+            && let Some(place) = self.place_for_path(expr_id, &name)
+            && let Some(local_ty) =
+                crate::dispatch::place_ty(self.interner, self.builder.declared(), &place)
+            && !matches!(local_ty, RuntimeTy::Never)
+        {
+            ty = local_ty;
+        }
         // The negation of a literal is typed by its value; the temporary
         // holding it is declared the value's primitive.
         if let AstExpr::Unary {
@@ -16251,6 +16307,7 @@ pub(crate) fn lower_global_initializer_direct<'db>(
         origin: crate::FunctionOrigin::default(),
         body_meta: None,
         trace_passthrough: false,
+        has_trace_hook: false,
         loop_form: None,
         inline_scopes: Vec::new(),
     };
@@ -16356,6 +16413,7 @@ pub(crate) fn lower_package_init_direct<'db>(
         origin: crate::FunctionOrigin::default(),
         body_meta: None,
         trace_passthrough: false,
+        has_trace_hook: false,
         loop_form: None,
         inline_scopes: Vec::new(),
     };
@@ -16546,6 +16604,7 @@ pub(crate) fn lower_function_direct<'db>(
                 origin: crate::FunctionOrigin::default(),
                 body_meta: None,
                 trace_passthrough: false,
+                has_trace_hook: false,
                 loop_form: None,
                 inline_scopes: Vec::new(),
             };
@@ -16607,6 +16666,7 @@ pub(crate) fn lower_function_direct<'db>(
                 origin: crate::FunctionOrigin::default(),
                 body_meta: None,
                 trace_passthrough: false,
+                has_trace_hook: false,
                 loop_form: None,
                 inline_scopes: Vec::new(),
             })

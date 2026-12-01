@@ -33,8 +33,8 @@ pub use optimize::{
     optimize,
 };
 pub use types::{
-    LinkedMirProgram, LinkedPackage, MirLinkError, MirPackageInput, PackageEdge, PackageIdx,
-    PackageKind,
+    LinkedFile, LinkedMirProgram, LinkedPackage, MirLinkError, MirPackageInput, PackageEdge,
+    PackageIdx, PackageKind,
 };
 
 /// Link a closed set of compiled [`baml_bcu::BcuModule`] packages into a

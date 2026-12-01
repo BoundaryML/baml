@@ -170,7 +170,8 @@ impl Validator<'_> {
         }
 
         // Verify ownership tags on global tables match ranges.
-        for (i, &(owner, _)) in p.files.iter().enumerate() {
+        for (i, file) in p.files.iter().enumerate() {
+            let owner = file.package;
             let raw = u32::try_from(i).expect("fits u32");
             if owner.as_usize() >= p.packages.len() || !p.package(owner).file_range.contains(&raw) {
                 return Err(fail(format!(

@@ -7,13 +7,20 @@
 //! outputs it is handed; neither sees the other. A driver that emits
 //! packages in parallel across the dependency DAG changes only this file.
 
+use std::{collections::HashMap, sync::Arc};
+
 use baml_base::{FileId, Name, SourceRoot};
+use baml_bcu::{BcuMeta, BcuModule};
 use baml_compiler_diagnostics::{Diagnostic, Severity};
-use baml_compiler2_emit::{LoweringError, OptLevel, emit_package, project_source_content_hash};
+use baml_compiler2_emit::{
+    LoweringError, OptLevel, emit_linked_program, emit_package, package_lowering_error,
+    project_source_content_hash,
+};
 use baml_compiler2_hir::package::{edge_table, world_files, world_roots};
-use baml_compiler2_hir_ty::render::Viewpoint;
+use baml_compiler2_hir_ty::{package_interface::export_interface_ref, render::Viewpoint};
 use baml_linker::{LinkError, LinkPackage, LinkPackageId, LinkSet, link};
 pub use baml_linker_types::EmittedPackage;
+use baml_mir_linker::{MirLinkError, MirPackageInput, PackageEdge, PackageIdx};
 use bex_vm_types::Program;
 
 use crate::{ProjectDatabase, check::ProjectDiagnostics};
@@ -144,19 +151,32 @@ impl<'db> CheckedWorld<'db> {
         self.root
     }
 
-    /// The program of the world: every package emitted on its own and the
-    /// outputs linked.
+    /// The program of the world: every package lowered to pure per-package O0
+    /// `.bmeta` + `.bcu`, linked and optimized by `baml_mir_linker`, and
+    /// emitted Salsa-free via `emit_linked_program`.
     ///
     /// # Errors
     ///
-    /// [`CompileProgramError`]: a package that fails to emit, or outputs that
-    /// fail to bind.
+    /// [`CompileProgramError`]: a package that fails to lower/emit, or modules
+    /// that fail to link.
     pub fn compile(&self, opt: OptLevel) -> Result<Program, CompileProgramError> {
-        self.compile_with(opt, &NoCache)
+        self.compile_bcu(opt)
     }
 
-    /// [`Self::compile`] with each package served from `cache` when it holds
-    /// the package's current output, and offered to it when it does not.
+    /// Compile the world through the pure `.bmeta` + O0 `.bcu` →
+    /// `baml_mir_linker` → Salsa-free `emit_linked_program` pipeline.
+    ///
+    /// # Errors
+    ///
+    /// [`CompileProgramError`]: a package that fails to lower/emit, a served
+    /// package with no source, or a MIR link failure.
+    pub fn compile_bcu(&self, opt: OptLevel) -> Result<Program, CompileProgramError> {
+        compile_program_bcu(self.db, self.root, opt)
+    }
+
+    /// Compile the world using per-package `emit_package` + `baml_linker`,
+    /// serving each package from `cache` when it holds the package's current
+    /// output, and offering it to `cache` when it does not.
     ///
     /// # Errors
     ///
@@ -254,6 +274,8 @@ pub enum CompileProgramError {
     Emit(LoweringError),
     /// The packages failed to link.
     Link(LinkError),
+    /// The `.bcu` MIR modules failed to link.
+    MirLink(MirLinkError),
     /// A package served from its interface — one with no source to emit —
     /// has no compiled output in the store, so nothing can stand in the
     /// program for it.
@@ -267,7 +289,9 @@ impl CompileProgramError {
     pub fn describe(&self, db: &ProjectDatabase) -> String {
         match self {
             Self::WorldHasErrors(refused) => refused.summary(db),
-            Self::Emit(_) | Self::Link(_) | Self::ServedWithoutOutput { .. } => self.to_string(),
+            Self::Emit(_) | Self::Link(_) | Self::MirLink(_) | Self::ServedWithoutOutput { .. } => {
+                self.to_string()
+            }
         }
     }
 }
@@ -278,6 +302,7 @@ impl std::fmt::Display for CompileProgramError {
             Self::WorldHasErrors(error) => write!(f, "{error}"),
             Self::Emit(error) => write!(f, "{error}"),
             Self::Link(error) => write!(f, "{error}"),
+            Self::MirLink(error) => write!(f, "{error}"),
             Self::ServedWithoutOutput { package } => write!(
                 f,
                 "package `{package}` is served from its interface, but no store holds its \
@@ -305,6 +330,109 @@ impl From<LinkError> for CompileProgramError {
     fn from(error: LinkError) -> Self {
         Self::Link(error)
     }
+}
+
+impl From<MirLinkError> for CompileProgramError {
+    fn from(error: MirLinkError) -> Self {
+        Self::MirLink(error)
+    }
+}
+
+struct LoweredBcuPackage<'db> {
+    display_name: Name,
+    kind: baml_mir_linker::PackageKind,
+    edges: Vec<(Name, SourceRoot)>,
+    meta: &'db BcuMeta,
+    module: Arc<BcuModule>,
+}
+
+/// Compile `root`'s world through the pure per-package O0 `.bmeta` + `.bcu` →
+/// `baml_mir_linker` → Salsa-free `emit_linked_program` pipeline.
+fn compile_program_bcu(
+    db: &dyn baml_compiler2_emit::Db,
+    root: SourceRoot,
+    opt: OptLevel,
+) -> Result<Program, CompileProgramError> {
+    let viewpoint = Viewpoint::user_facing(db, root);
+    let mut raw_roots = Vec::new();
+    for &package in world_roots(db, root) {
+        if package != root && package.files(db).is_empty() {
+            if package.interface(db).is_some() {
+                return Err(CompileProgramError::ServedWithoutOutput {
+                    package: viewpoint.display_label(package),
+                });
+            }
+            continue;
+        }
+        raw_roots.push(package);
+    }
+
+    let ordered_roots = baml_compiler2_hir::package::program_order(db, root, &raw_roots);
+    let lang = baml_compiler2_hir::package::lang_roots(db);
+
+    let mut positions: HashMap<SourceRoot, PackageIdx> =
+        HashMap::with_capacity(ordered_roots.len());
+    let mut lowered: Vec<LoweredBcuPackage<'_>> = Vec::with_capacity(ordered_roots.len());
+    for (idx, pkg_root) in ordered_roots.into_iter().enumerate() {
+        positions.insert(
+            pkg_root,
+            PackageIdx::new(u32::try_from(idx).expect("package count fits u32")),
+        );
+        let meta = export_interface_ref(db, pkg_root);
+        let module = baml_compiler2_mir::lower_package_local(db, pkg_root, OptLevel::Zero)
+            .as_ref()
+            .map_err(|err| CompileProgramError::Emit(package_lowering_error(db, pkg_root, err)))?
+            .clone();
+        let kind = match lang.package_of(pkg_root) {
+            Some(language) => baml_mir_linker::PackageKind::Language(language),
+            None => {
+                debug_assert_ne!(
+                    pkg_root.kind(db),
+                    baml_base::SourceRootKind::Stdlib,
+                    "a stdlib root is installed as a language package"
+                );
+                baml_mir_linker::PackageKind::Ordinary
+            }
+        };
+        lowered.push(LoweredBcuPackage {
+            display_name: viewpoint.display_label(pkg_root),
+            kind,
+            edges: edge_table(db, pkg_root).clone(),
+            meta,
+            module,
+        });
+    }
+
+    let root_idx = positions
+        .get(&root)
+        .copied()
+        .unwrap_or_else(|| unreachable!("the root is always in the program"));
+
+    let inputs: Vec<MirPackageInput<'_>> = lowered
+        .iter()
+        .map(|pkg| MirPackageInput {
+            display_name: pkg.display_name.clone(),
+            kind: pkg.kind,
+            edges: pkg
+                .edges
+                .iter()
+                .filter_map(|(name, target)| {
+                    Some(PackageEdge {
+                        name: name.clone(),
+                        target: positions.get(target).copied()?,
+                    })
+                })
+                .collect(),
+            meta: pkg.meta,
+            module: &pkg.module,
+        })
+        .collect();
+
+    let mut linked = baml_mir_linker::link(&inputs, root_idx)?;
+    baml_mir_linker::optimize(&mut linked, opt);
+    let mut program = emit_linked_program(&linked, opt)?;
+    program.source_content_hash = Some(project_source_content_hash(db, root));
+    Ok(program)
 }
 
 /// The runnable image of `root`'s program: the root and its dependency

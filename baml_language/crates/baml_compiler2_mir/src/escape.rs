@@ -29,7 +29,7 @@ use baml_type::Literal;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::{
-    BcuLookup, BcuResolver, Constant, IntrinsicOp, Local, MirFunction, MirFunctionBody,
+    BcuLookup, BcuResolver, Constant, FuncId, IntrinsicOp, Local, MirFunction, MirFunctionBody,
     MirFunctionKind, Operand, OptLevel, Place, RuntimeTy, Rvalue, StatementKind, Terminator,
     TypeDefId,
 };
@@ -468,7 +468,7 @@ fn build<'a, 'db, L: BcuLookup<'db> + ?Sized>(
     opt: OptLevel,
     current: Option<FunctionLoc<'db>>,
     types: &'a Types<'a, 'db, L>,
-) -> Graph<'a, 'db, L> {
+) -> Graph<'a, Types<'a, 'db, L>> {
     let mut graph = Graph::new(body.locals.len(), types);
     let callees = Callees::Summarized {
         current,
@@ -499,7 +499,7 @@ enum Callees<'a, 'db> {
 /// Add `body`'s constraints to `graph`, whose locals for it start at
 /// `graph.offset` and whose types are `body`'s.
 fn walk<'a, 'db, L: BcuLookup<'db> + ?Sized>(
-    graph: &mut Graph<'a, 'db, L>,
+    graph: &mut Graph<'_, Types<'a, 'db, L>>,
     lookup: &'a L,
     body: &'a MirFunctionBody,
     opt: OptLevel,
@@ -838,6 +838,29 @@ pub struct Summary {
     ret: usize,
 }
 
+/// Minimal type-classification oracle shared by [`Graph`] across both the
+/// Salsa per-package lane ([`Types`]) and the Salsa-free linked lane
+/// ([`OracleTypes`]).
+trait TypeInfo {
+    fn may_finalize(&self, class: TypeDefId) -> bool;
+    fn immutable(&self, place: &Place) -> bool;
+    fn primitive_map_keys(&self, place: &Place) -> bool;
+}
+
+impl<'db, L: BcuLookup<'db> + ?Sized> TypeInfo for Types<'_, 'db, L> {
+    fn may_finalize(&self, class: TypeDefId) -> bool {
+        Types::may_finalize(self, class)
+    }
+
+    fn immutable(&self, place: &Place) -> bool {
+        Types::immutable(self, place)
+    }
+
+    fn primitive_map_keys(&self, place: &Place) -> bool {
+        Types::primitive_map_keys(self, place)
+    }
+}
+
 /// Static types of a body's places, as far as escape analysis needs them.
 struct Types<'a, 'db, L: BcuLookup<'db> + ?Sized> {
     lookup: &'a L,
@@ -1005,7 +1028,7 @@ struct Walker<'a, 'db, L: BcuLookup<'db> + ?Sized> {
 }
 
 impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Walker<'a, 'db, L> {
-    fn terminator(&self, graph: &mut Graph<'_, 'db, L>, terminator: &Terminator) {
+    fn terminator<T: TypeInfo + ?Sized>(&self, graph: &mut Graph<'_, T>, terminator: &Terminator) {
         match terminator {
             Terminator::Goto { .. }
             | Terminator::Branch { .. }
@@ -1596,9 +1619,9 @@ impl<'db> Builtins<'db> {
 }
 
 /// Union-find over abstract nodes, each with a shared bit and a contents node.
-struct Graph<'a, 'db, L: BcuLookup<'db> + ?Sized> {
+struct Graph<'a, T: TypeInfo + ?Sized> {
     /// Static types: values of immutable types need no tracking.
-    types: &'a Types<'a, 'db, L>,
+    types: &'a T,
     parent: Vec<usize>,
     shared: Vec<bool>,
     contents: Vec<Option<usize>>,
@@ -1612,8 +1635,8 @@ struct Graph<'a, 'db, L: BcuLookup<'db> + ?Sized> {
     offset: usize,
 }
 
-impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Graph<'a, 'db, L> {
-    fn new(locals: usize, types: &'a Types<'a, 'db, L>) -> Self {
+impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
+    fn new(locals: usize, types: &'a T) -> Self {
         Self {
             types,
             parent: (0..locals).collect(),
@@ -2087,4 +2110,458 @@ impl Resolved {
         }
         needs
     }
+}
+
+// ============================================================================
+// Salsa-Free Linked Escape Analysis (`EscapeOracle`)
+// ============================================================================
+
+/// Read-only, Salsa-free oracle supplying the type and callee metadata
+/// escape analysis needs across a linked MIR program.
+pub trait EscapeOracle {
+    /// Whether an instance of `class` may have a `cleanup` finalizer.
+    fn class_may_finalize(&self, class: TypeDefId) -> bool;
+
+    /// Whether slot `field` of `class` holds an immutable value.
+    fn field_is_immutable(&self, class: TypeDefId, field: usize) -> bool;
+
+    /// Whether slot `field` of `class` holds a map with primitive keys.
+    fn field_has_primitive_map_keys(&self, class: TypeDefId, field: usize) -> bool;
+
+    /// The declared builtin effect of `func`, if it is a modeled VM builtin.
+    fn builtin_effect(&self, func: FuncId) -> Option<&'static Effect>;
+
+    /// Whether `func` is `baml.ops.equals_equals`.
+    fn is_equals_equals(&self, func: FuncId) -> bool;
+
+    /// Whether `func` is a compiled bytecode function (eligible for locality
+    /// mask arguments at call sites).
+    fn is_bytecode_function(&self, func: FuncId) -> bool;
+}
+
+/// Look up the declared escape effect for a VM builtin's `native_key`.
+pub fn lookup_effect(native_key: &str) -> Option<&'static Effect> {
+    EFFECTS
+        .iter()
+        .find(|(name, _)| *name == native_key)
+        .map(|(_, effect)| effect)
+}
+
+/// Whether a class field's lowered runtime type holds only immutable values
+/// (matching `immutable_ty(&baml_type::Ty)`).
+pub fn field_ty_is_immutable(ty: &RuntimeTy) -> bool {
+    immutable_value(ty)
+}
+
+/// Whether a class field's lowered runtime type is a map with primitive keys.
+pub fn field_ty_has_primitive_map_keys(ty: &RuntimeTy) -> bool {
+    matches!(ty, RuntimeTy::Map { key, .. } if is_primitive(key))
+}
+
+struct OracleTypes<'a, O: EscapeOracle + ?Sized> {
+    oracle: &'a O,
+    body: &'a MirFunctionBody,
+}
+
+impl<'a, O: EscapeOracle + ?Sized> OracleTypes<'a, O> {
+    fn local_ty(&self, place: &Place) -> Option<&'a RuntimeTy> {
+        match place {
+            Place::Local(local) if !self.body.locals[local.0].is_captured => {
+                Some(&self.body.locals[local.0].ty)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl<O: EscapeOracle + ?Sized> TypeInfo for OracleTypes<'_, O> {
+    fn may_finalize(&self, class: TypeDefId) -> bool {
+        self.oracle.class_may_finalize(class)
+    }
+
+    fn immutable(&self, place: &Place) -> bool {
+        match place {
+            Place::Local(local) => {
+                let decl = &self.body.locals[local.0];
+                !decl.is_captured && immutable(&decl.ty)
+            }
+            Place::Deref(crate::CellId::Local(local)) => immutable(&self.body.locals[local.0].ty),
+            Place::Field { base, field } => {
+                if let Place::Local(_) = base.as_ref()
+                    && let Some(RuntimeTy::Class(class_id, _)) = self.local_ty(base)
+                {
+                    self.oracle.field_is_immutable(*class_id, *field)
+                } else {
+                    false
+                }
+            }
+            Place::Index { base, .. } => match self.local_ty(base) {
+                Some(RuntimeTy::List(element)) => immutable(element),
+                Some(RuntimeTy::Map { value, .. }) => immutable(value),
+                _ => false,
+            },
+            Place::Capture(_) | Place::Deref(crate::CellId::Capture(_)) => false,
+        }
+    }
+
+    fn primitive_map_keys(&self, place: &Place) -> bool {
+        match place {
+            Place::Field { base, field } => {
+                if let Place::Local(_) = base.as_ref()
+                    && let Some(RuntimeTy::Class(class_id, _)) = self.local_ty(base)
+                {
+                    self.oracle.field_has_primitive_map_keys(*class_id, *field)
+                } else {
+                    false
+                }
+            }
+            _ => {
+                matches!(self.local_ty(place), Some(RuntimeTy::Map { key, .. }) if is_primitive(key))
+            }
+        }
+    }
+}
+
+fn static_callee_id(callee: &Operand) -> Option<FuncId> {
+    match callee {
+        Operand::Constant(Constant::Function(func) | Constant::GenericFunction { func, .. }) => {
+            Some(*func)
+        }
+        _ => None,
+    }
+}
+
+fn direct_callee_ids(function: &MirFunction, visit: &mut impl FnMut(FuncId)) {
+    if let MirFunctionKind::Bytecode(body) = &function.kind {
+        for block in &body.blocks {
+            if let Some(Terminator::Call { callee, .. }) = &block.terminator
+                && let Some(fid) = static_callee_id(callee)
+            {
+                visit(fid);
+            }
+        }
+    }
+    for lambda in &function.lambdas {
+        direct_callee_ids(lambda, visit);
+    }
+}
+
+struct OracleWalker<'a, O: EscapeOracle + ?Sized> {
+    oracle: &'a O,
+    summaries: &'a [Option<Summary>],
+    component: Option<&'a FxHashMap<FuncId, (usize, usize)>>,
+    types: &'a OracleTypes<'a, O>,
+}
+
+impl<O: EscapeOracle + ?Sized> OracleWalker<'_, O> {
+    fn terminator<T: TypeInfo + ?Sized>(&self, graph: &mut Graph<'_, T>, terminator: &Terminator) {
+        match terminator {
+            Terminator::Goto { .. }
+            | Terminator::Branch { .. }
+            | Terminator::Switch { .. }
+            | Terminator::Return
+            | Terminator::Unreachable => {}
+            Terminator::NarrowBind {
+                source,
+                destination,
+                ..
+            } => {
+                let value = graph.operand(source);
+                let destination = graph.local(destination.0);
+                graph.flow(Some(destination), value);
+            }
+            Terminator::Call {
+                has_trace,
+                callee,
+                args,
+                ntypeargs,
+                destination,
+                ..
+            } => {
+                let positional = !has_trace;
+                let values = args.get(*ntypeargs..).unwrap_or_default();
+                let fid = static_callee_id(callee);
+                if positional && self.compares_against_immutable(fid, values) {
+                    // Reads both operands; the result is a bool.
+                } else if let Some(effect) = fid
+                    .and_then(|f| self.oracle.builtin_effect(f))
+                    .filter(|effect| positional && self.matches_builtin(effect, values))
+                {
+                    let result = graph.apply_builtin(effect, values);
+                    graph.write(destination, result);
+                } else if let Some(&(offset, arity)) = fid
+                    .and_then(|f| self.component?.get(&f))
+                    .filter(|&&(_, arity)| positional && arity == values.len())
+                {
+                    for (index, value) in values.iter().take(arity).enumerate() {
+                        let value = graph.operand(value);
+                        graph.flow(Some(offset + 1 + index), value);
+                    }
+                    graph.write(destination, Some(offset));
+                } else if let Some(summary) = fid
+                    .filter(|f| self.component.is_none_or(|c| !c.contains_key(f)))
+                    .and_then(|f| self.summaries.get(f.as_usize())?.as_ref())
+                    .filter(|summary| positional && summary.params.len() == values.len())
+                {
+                    graph.apply_summary(summary, values, destination);
+                } else {
+                    graph.unknown(args, destination, Some(callee));
+                }
+            }
+            Terminator::CallValue {
+                callee,
+                args,
+                destination,
+                ..
+            } => graph.unknown(args, destination, Some(callee)),
+            Terminator::VirtualCall {
+                args, destination, ..
+            } => graph.unknown(args, destination, None),
+            Terminator::Spawn { plan, future, .. } => {
+                graph.leak(plan);
+                graph.write_shared(future);
+            }
+            Terminator::Await { destination, .. } => graph.write_shared(destination),
+            Terminator::AwaitAny {
+                futures,
+                destination,
+                ..
+            } => {
+                graph.leak(futures);
+                graph.write_shared(destination);
+            }
+            Terminator::Throw { value } => graph.leak(value),
+            Terminator::Rethrow { value, context } => {
+                graph.leak(value);
+                graph.leak(context);
+            }
+        }
+    }
+
+    fn compares_against_immutable(&self, fid: Option<FuncId>, values: &[Operand]) -> bool {
+        fid.is_some_and(|f| self.oracle.is_equals_equals(f))
+            && values.len() == 2
+            && values.iter().any(|value| match value {
+                Operand::Constant(Constant::GlobalItem(_)) => false,
+                Operand::Constant(_) => true,
+                Operand::Copy(place) | Operand::Move(place) => self.types.immutable(place),
+            })
+    }
+
+    fn matches_builtin(&self, effect: &Effect, args: &[Operand]) -> bool {
+        let Some(Operand::Copy(receiver) | Operand::Move(receiver)) = args.first() else {
+            return false;
+        };
+        args.len() == effect.arity
+            && (!effect.compares_keys || self.types.primitive_map_keys(receiver))
+    }
+}
+
+fn walk_oracle<'a, O: EscapeOracle + ?Sized>(
+    graph: &mut Graph<'a, OracleTypes<'a, O>>,
+    oracle: &'a O,
+    summaries: &'a [Option<Summary>],
+    body: &'a MirFunctionBody,
+    component: Option<&'a FxHashMap<FuncId, (usize, usize)>>,
+) {
+    let walker = OracleWalker {
+        oracle,
+        summaries,
+        component,
+        types: graph.types,
+    };
+    graph.cause = Reason::Captured;
+    for (index, decl) in body.locals.iter().enumerate() {
+        if decl.is_captured {
+            let node = graph.local(index);
+            graph.mark_shared(node);
+        }
+    }
+    graph.cause = Reason::Handler;
+    for (_, landing) in body.handlers() {
+        let (error, context) = (
+            graph.local(landing.error_local.0),
+            graph.local(landing.context_local.0),
+        );
+        graph.mark_shared(error);
+        graph.mark_shared(context);
+    }
+    for (block_index, block) in body.blocks.iter().enumerate() {
+        for (statement_index, statement) in block.statements.iter().enumerate() {
+            graph.cause = Reason::At {
+                block: block_index,
+                statement: Some(statement_index),
+            };
+            graph.statement(&statement.kind);
+        }
+        if let Some(terminator) = &block.terminator {
+            graph.cause = Reason::At {
+                block: block_index,
+                statement: None,
+            };
+            walker.terminator(graph, terminator);
+        }
+    }
+    graph.cause = Reason::Parameter;
+}
+
+/// Compute bottom-up interprocedural escape [`Summary`] values for all
+/// `FuncId(0..num_funcs)` in a linked MIR program with zero Salsa queries.
+///
+/// Strongly connected components are visited in reverse topological order
+/// (callees before callers); recursive components are solved together in one
+/// shared unification graph, matching [`component_summaries_tracked`].
+pub fn compute_linked_summaries<'a, O: EscapeOracle + ?Sized>(
+    num_funcs: usize,
+    get_func: impl Fn(FuncId) -> Option<&'a MirFunction>,
+    oracle: &O,
+) -> Vec<Option<Summary>> {
+    let edges: Vec<Vec<usize>> = (0..num_funcs)
+        .map(|idx| {
+            let fid = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
+            let mut callees = Vec::new();
+            if let Some(mir) = get_func(fid) {
+                direct_callee_ids(mir, &mut |callee| {
+                    let target = callee.as_usize();
+                    if target < num_funcs {
+                        callees.push(target);
+                    }
+                });
+            }
+            callees
+        })
+        .collect();
+
+    let sccs = baml_compiler2_hir_ty::globals::strongly_connected_components(&edges);
+    let mut summaries: Vec<Option<Summary>> = vec![None; num_funcs];
+
+    for mut scc in sccs {
+        let is_recursive = scc.len() > 1 || edges[scc[0]].contains(&scc[0]);
+        if !is_recursive {
+            let idx = scc[0];
+            let fid = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
+            let Some(mir) = get_func(fid) else {
+                continue;
+            };
+            let MirFunctionKind::Bytecode(body) = &mir.kind else {
+                continue;
+            };
+            let types = OracleTypes { oracle, body };
+            let mut graph = Graph::new(body.locals.len(), &types);
+            walk_oracle(&mut graph, oracle, &summaries, body, None);
+            summaries[idx] = Some(graph.summary(0, mir.arity));
+            continue;
+        }
+
+        // Deterministic node numbering inside multi-function recursive SCCs.
+        scc.sort_unstable();
+        let members: Vec<(FuncId, &MirFunction, &MirFunctionBody)> = scc
+            .iter()
+            .filter_map(|&idx| {
+                let fid = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
+                let mir = get_func(fid)?;
+                let MirFunctionKind::Bytecode(body) = &mir.kind else {
+                    return None;
+                };
+                Some((fid, mir, body))
+            })
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+
+        let types: Vec<OracleTypes<'_, O>> = members
+            .iter()
+            .map(|&(_, _, body)| OracleTypes { oracle, body })
+            .collect();
+        let mut offsets: FxHashMap<FuncId, (usize, usize)> =
+            FxHashMap::with_capacity_and_hasher(members.len(), FxBuildHasher);
+        let mut total = 0;
+        for &(fid, mir, body) in &members {
+            offsets.insert(fid, (total, mir.arity));
+            total += body.locals.len();
+        }
+        let mut graph = Graph::new(total, &types[0]);
+        for (index, &(fid, _, body)) in members.iter().enumerate() {
+            graph.offset = offsets[&fid].0;
+            graph.types = &types[index];
+            walk_oracle(&mut graph, oracle, &summaries, body, Some(&offsets));
+        }
+        let component_results: Vec<(usize, Summary)> = members
+            .iter()
+            .map(|&(fid, mir, _)| (fid.as_usize(), graph.summary(offsets[&fid].0, mir.arity)))
+            .collect();
+        for (idx, summary) in component_results {
+            summaries[idx] = Some(summary);
+        }
+    }
+
+    summaries
+}
+
+/// Salsa-free counterpart to [`analyze`] for emitting a linked MIR program.
+pub fn analyze_with_oracle<O: EscapeOracle + ?Sized>(
+    oracle: &O,
+    summaries: &[Option<Summary>],
+    body: &MirFunctionBody,
+    arity: usize,
+) -> EscapeFacts {
+    let types = OracleTypes { oracle, body };
+    let mut graph = Graph::new(body.locals.len(), &types);
+    walk_oracle(&mut graph, oracle, summaries, body, None);
+    let mut facts = graph.finish(arity);
+
+    let calls: Vec<_> = body
+        .blocks
+        .iter()
+        .map(|block| match &block.terminator {
+            Some(Terminator::Call {
+                has_trace: false,
+                callee,
+                args,
+                ntypeargs,
+                ..
+            }) => Some((callee, args.get(*ntypeargs..).unwrap_or_default())),
+            _ => None,
+        })
+        .collect();
+    facts.twin_needs = calls
+        .iter()
+        .map(|call| match call {
+            Some((callee, values))
+                if static_callee_id(callee)
+                    .and_then(|f| oracle.builtin_effect(f))
+                    .is_some_and(|effect| effect.arity > 0) =>
+            {
+                match values.first() {
+                    Some(Operand::Copy(receiver) | Operand::Move(receiver)) => {
+                        facts.object_needs(receiver)
+                    }
+                    _ => NEVER,
+                }
+            }
+            _ => NEVER,
+        })
+        .collect();
+    facts.call_args = calls
+        .iter()
+        .map(|call| {
+            let (callee, values) = call.as_ref()?;
+            let fid = static_callee_id(callee)?;
+            if !oracle.is_bytecode_function(fid) || oracle.builtin_effect(fid).is_some() {
+                return None;
+            }
+            let needs: Box<[u64]> = values
+                .iter()
+                .map(|value| match value {
+                    Operand::Copy(place) | Operand::Move(place) if !types.immutable(place) => {
+                        facts.operand_needs(value)
+                    }
+                    _ => NEVER,
+                })
+                .collect();
+            needs.iter().any(|&needs| needs != NEVER).then_some(needs)
+        })
+        .collect();
+    facts
 }

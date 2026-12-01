@@ -171,7 +171,7 @@ pub(crate) fn inline_program(program: &mut LinkedMirProgram) {
 /// Whether `func` participates in tracing (`trace_passthrough`, `body_meta`
 /// LLM/ModelInvoke, or a `@trace(...)` declaration hook intrinsic/settings).
 fn is_traced(func: &MirFunction) -> bool {
-    if func.trace_passthrough || func.body_meta.is_some() {
+    if func.trace_passthrough || func.has_trace_hook || func.body_meta.is_some() {
         return true;
     }
     if let MirFunctionKind::Bytecode(body) = &func.kind {

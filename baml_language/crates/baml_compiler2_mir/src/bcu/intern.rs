@@ -177,6 +177,7 @@ pub struct ModuleInterner<'db> {
     // Source files (package files first, plus any foreign files reached by O2
     // cross-package inlining spans).
     pub(super) files: Vec<String>,
+    pub(super) file_line_starts: Vec<Vec<u32>>,
     file_sources: Vec<Option<SourceFile>>,
     file_by_id: FxHashMap<FileId, BcuFileId>,
     known_files: FxHashMap<FileId, SourceFile>,
@@ -219,12 +220,14 @@ impl<'db> ModuleInterner<'db> {
         // 1. Files: own package's files first; also index visible packages'
         //    files so O2 cross-package inlining spans can be interned cleanly.
         let mut files = Vec::with_capacity(root_files.len());
+        let mut file_line_starts = Vec::with_capacity(root_files.len());
         let mut file_sources = Vec::with_capacity(root_files.len());
         let mut file_by_id = FxHashMap::with_capacity_and_hasher(root_files.len(), FxBuildHasher);
         let mut known_files = FxHashMap::default();
         for &file in &root_files {
             let bcu_id = BcuFileId::new(u32::try_from(files.len()).expect("files fit u32"));
             files.push(relative_source_path(db, file));
+            file_line_starts.push(build_line_starts(file.text(db)));
             file_sources.push(Some(file));
             file_by_id.insert(file.file_id(db), bcu_id);
             known_files.insert(file.file_id(db), file);
@@ -364,6 +367,7 @@ impl<'db> ModuleInterner<'db> {
             root,
             deps: DependencyTable::new(root),
             files,
+            file_line_starts,
             file_sources,
             file_by_id,
             known_files,
@@ -419,6 +423,9 @@ impl<'db> ModuleInterner<'db> {
             let bcu_id = BcuFileId::new(u32::try_from(idx).expect("files fit u32"));
             let source_file = resolver.resolve_file(bcu_id);
             interner.files.push(rel_path.clone());
+            interner
+                .file_line_starts
+                .push(module.file_line_starts[idx].clone());
             interner.file_sources.push(source_file);
             if let Some(sf) = source_file {
                 interner.file_by_id.entry(sf.file_id(db)).or_insert(bcu_id);
@@ -493,6 +500,7 @@ impl<'db> ModuleInterner<'db> {
         let mut extra_files = Vec::new();
         if self.files.len() > cp.files {
             self.files.truncate(cp.files);
+            self.file_line_starts.truncate(cp.files);
             extra_files.reserve(self.file_sources.len() - cp.files);
             for opt_sf in self.file_sources.drain(cp.files..) {
                 let sf = opt_sf.expect("dynamically interned foreign file always has SourceFile");
@@ -719,6 +727,8 @@ impl<'db> ModuleInterner<'db> {
         );
         let id = BcuFileId::new(u32::try_from(self.files.len()).expect("files fit u32"));
         self.files.push(rel_path);
+        self.file_line_starts
+            .push(build_line_starts(file.text(self.db)));
         self.file_sources.push(Some(file));
         self.file_by_id.insert(fid, id);
         self.known_files.entry(fid).or_insert(file);
@@ -1402,4 +1412,16 @@ impl<'db> BcuLookup<'db> for ModuleInterner<'db> {
             text_size::TextRange::new(span.start.into(), span.end.into()),
         ))
     }
+}
+
+/// Build the byte-offset table of line starts (`[0, pos_after_nl_1, ...]`).
+#[allow(clippy::cast_possible_truncation)]
+fn build_line_starts(text: &str) -> Vec<u32> {
+    let mut starts = vec![0u32];
+    for (i, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            starts.push((i + 1) as u32);
+        }
+    }
+    starts
 }
