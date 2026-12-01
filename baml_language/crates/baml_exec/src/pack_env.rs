@@ -5,12 +5,7 @@ use btel_settings::artifact::PACK_ENVVAR_FIELDS;
 
 /// Read by the packed host under these names, which a publisher cannot
 /// rename, so no binding may take them.
-const FIXED: &[&str] = &[
-    "BOUNDARY_API_URL",
-    crate::CONTEXT_ENV,
-    "BAML_HOME",
-    "BAML_COMPILED_BODIES",
-];
+const FIXED: &[&str] = &["BOUNDARY_API_URL", crate::CONTEXT_ENV, "BAML_HOME"];
 
 /// The names a binding in `own` may not take: every other binding's standard
 /// name and the name the manifest renames it to, and the fixed variables.
