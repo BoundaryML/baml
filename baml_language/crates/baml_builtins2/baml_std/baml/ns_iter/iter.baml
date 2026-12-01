@@ -802,6 +802,7 @@ class MapIterator<K extends root.Hash & root.ops.Equals, V> {
     implements Iterable {
         type Item = (K, V);
         type Error = never;
+        /// baml:$trace=trace.hidden
         function iter(self) -> Iterator<Item = (K, V), Error = never> throws never {
             self
         }
@@ -810,12 +811,17 @@ class MapIterator<K extends root.Hash & root.ops.Equals, V> {
     implements Iterator {
         type Item = (K, V);
         type Error = never;
+        /// baml:$trace=trace.hidden
         function next(self) -> (K, V) | Done throws never {
-            let pair: (K, V) = self.source._entry_at(self.index) else {
-                return Done {};
-            };
-            self.index += 1;
-            pair
+            // Test only the outer null sentinel. A type test on `(K, V)`
+            // needlessly walks recursive slot types such as `baml.json.json`.
+            match (self.source._entry_at(self.index)) {
+                null => Done {},
+                let pair => {
+                    self.index += 1;
+                    pair
+                },
+            }
         }
     }
 }
@@ -1562,6 +1568,7 @@ implement<K extends root.Hash & root.ops.Equals, V> Iterable for map<K, V> {
 
     /// Returns a fresh iterator over this map's pairs without copying them.
     /// The caller must prevent writes to the map throughout iteration.
+    /// baml:$trace=trace.hidden
     function iter(self) -> Iterator<Item = (K, V), Error = never> throws never {
         MapIterator<K, V> {
             source: self,

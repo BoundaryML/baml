@@ -394,6 +394,7 @@ function repetition_report() -> string throws never {
     }
     let top = counts
         .keys()
+        .collect()
         .sort_by_key((item) -> { 0 - (counts.get(item) ?? 0) })
         .slice(0, 5)
         .map((item) -> {

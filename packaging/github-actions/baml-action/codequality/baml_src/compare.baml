@@ -134,6 +134,7 @@ class Comparison {
         let base_functions = base.functions_by_key();
         let head_functions = head.functions_by_key();
         let changed = head_functions.values()
+            .iter()
             .filter_map((after) -> {
                 match (base_functions.get(after.key())) {
                     null => null,
@@ -156,6 +157,7 @@ class Comparison {
                 }),
             ),
             added: head_functions.values()
+                .iter()
                 .filter((f) -> {
                     !base_functions.has(f.key())
                 })
@@ -167,6 +169,7 @@ class Comparison {
                     }
                 }),
             removed: base_functions.keys()
+                .iter()
                 .filter((key) -> {
                     !head_functions.has(key)
                 })

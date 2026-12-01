@@ -1335,15 +1335,15 @@ fn optional_call_builtin_map_method() {
     let file = db.file(
         "test.baml",
         r#"
-function f(m: map<string, int>?) -> string[]? {
+function f(m: map<string, int>?) -> baml.iter.Iterator<Item = string, Error = never>? {
     return m?.keys?.()
 }
 "#,
     );
     insta::assert_snapshot!(render_tir(&db, file), @"
-    function user.f(m: map<string, int> | null) -> string[] | null throws never {
+    function user.f(m: map<string, int> | null) -> baml.iter.Iterator<Error = never, Item = string> | null throws never {
       { : never
-        return m?.keys?.() : string[] | null
+        return m?.keys?.() : baml.iter.Iterator<Error = never, Item = string> | null
       }
     }
     ");

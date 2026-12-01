@@ -236,7 +236,7 @@ function fact_shaped_functions() -> string[] throws never {
     let derived = root.engine.Rolled<root.algebra.Derivation>.type();
     let seed = root.engine.Seed.type();
     let functions = reflect.Package.current().functions();
-    functions.keys().filter((name) -> {
+    functions.keys().collect().filter((name) -> {
         match (functions.get(name)) {
             let f: reflect.Function => {
                 let params = f.params();
@@ -307,7 +307,7 @@ type RuleFn = () -> root.engine.Rule throws never;
 function rule_shaped_functions() -> string[] throws never {
     let produces = root.engine.Rule.type();
     let functions = reflect.Package.current().functions();
-    functions.keys().filter((name) -> {
+    functions.keys().collect().filter((name) -> {
         match (functions.get(name)) {
             let f: reflect.Function => { f.return_type() == produces && f.params().length() == 0 },
             null => false,
