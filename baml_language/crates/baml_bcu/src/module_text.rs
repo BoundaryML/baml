@@ -396,8 +396,14 @@ fn fmt_local_class(
     if class.redact {
         flags.push("redact");
     }
-    if class.media {
-        flags.push("media");
+    if let Some(media_kind) = class.media {
+        flags.push(match media_kind {
+            baml_type::MediaKind::Image => "media(image)",
+            baml_type::MediaKind::Audio => "media(audio)",
+            baml_type::MediaKind::Video => "media(video)",
+            baml_type::MediaKind::Pdf => "media(pdf)",
+            baml_type::MediaKind::Generic => "media(generic)",
+        });
     }
     match class.declared_crossing {
         ClassCrossing::Fields => {}
@@ -1573,7 +1579,7 @@ mod tests {
                     stream_done: false,
                     redact: false,
                     declared_crossing: ClassCrossing::Fields,
-                    media: false,
+                    media: None,
                     generic_param_count: 1,
                     methods: vec![
                         (Name::new("greet"), user_greet_fn),
@@ -2036,6 +2042,7 @@ mod tests {
         assert_eq!(
             funcs.push_local(LocalFunc {
                 key: FuncKey::Free(WireName::own(Vec::new(), Name::new("main"))),
+                file: Some(BcuFileId::new(0)),
                 body: main_mir,
             }),
             main_fn
@@ -2046,6 +2053,7 @@ mod tests {
                     class: user_id,
                     name: Name::new("greet"),
                 },
+                file: Some(BcuFileId::new(0)),
                 body: trivial_return(RuntimeTy::String),
             }),
             user_greet_fn
@@ -2056,6 +2064,7 @@ mod tests {
                     class: user_id,
                     name: Name::new("cleanup"),
                 },
+                file: Some(BcuFileId::new(0)),
                 body: trivial_return(RuntimeTy::Null),
             }),
             user_cleanup_fn
@@ -2066,6 +2075,7 @@ mod tests {
                     interface: show_id,
                     name: Name::new("describe"),
                 },
+                file: Some(BcuFileId::new(0)),
                 body: trivial_return(RuntimeTy::String),
             }),
             show_default_fn
@@ -2073,6 +2083,7 @@ mod tests {
         assert_eq!(
             funcs.push_local(LocalFunc {
                 key: FuncKey::Free(WireName::own(Vec::new(), Name::new("_equals_default"))),
+                file: None,
                 body: MirFunction {
                     arity: 2,
                     span: None,
@@ -2100,6 +2111,7 @@ mod tests {
                     impl_key: Box::new(impl_key),
                     name: Name::new("show"),
                 },
+                file: Some(BcuFileId::new(0)),
                 body: trivial_return(RuntimeTy::String),
             }),
             impl_show_fn
@@ -2107,6 +2119,7 @@ mod tests {
         assert_eq!(
             funcs.push_local(LocalFunc {
                 key: FuncKey::GlobalInit(answer_global),
+                file: Some(BcuFileId::new(0)),
                 body: MirFunction {
                     arity: 0,
                     span: Some(BcuSpan::new(BcuFileId::new(0), 0, 16)),
@@ -2149,6 +2162,7 @@ mod tests {
         assert_eq!(
             funcs.push_local(LocalFunc {
                 key: FuncKey::PackageInit,
+                file: None,
                 body: MirFunction {
                     arity: 0,
                     span: None,
@@ -2218,6 +2232,7 @@ mod tests {
         assert_eq!(
             funcs.push_local(LocalFunc {
                 key: FuncKey::TestInit,
+                file: None,
                 body: trivial_return(RuntimeTy::Null),
             }),
             test_init_fn
