@@ -96,6 +96,30 @@ pub fn fmt_bcu_meta(meta: &BcuMeta, f: &mut impl fmt::Write) -> fmt::Result {
     writeln!(f, "}}")
 }
 
+pub(crate) fn slot_prefix(dependencies: &[Locator], slot: DepSlot) -> String {
+    slot_prefix_bounded(dependencies, slot, dependencies.len() + 1)
+}
+
+fn slot_prefix_bounded(dependencies: &[Locator], slot: DepSlot, fuel: usize) -> String {
+    let Some(index) = slot.dependency_index() else {
+        return "root".to_owned();
+    };
+    if fuel == 0 {
+        return format!("slot_{}", slot.0);
+    }
+    let Some(locator) = dependencies.get(index) else {
+        return format!("slot_{}", slot.0);
+    };
+    match locator {
+        Locator::Direct { edge, .. } => edge.as_str().to_owned(),
+        Locator::Prelude(lang) => lang.manifest_name().to_owned(),
+        Locator::Transitive { via, edge } => {
+            let parent = slot_prefix_bounded(dependencies, *via, fuel - 1);
+            format!("{parent}.{}", edge.as_str())
+        }
+    }
+}
+
 struct WireTyRenderer<'a> {
     dependencies: &'a [Locator],
 }
@@ -106,27 +130,7 @@ impl<'a> WireTyRenderer<'a> {
     }
 
     fn slot_prefix(&self, slot: DepSlot) -> String {
-        self.slot_prefix_bounded(slot, self.dependencies.len() + 1)
-    }
-
-    fn slot_prefix_bounded(&self, slot: DepSlot, fuel: usize) -> String {
-        let Some(index) = slot.dependency_index() else {
-            return "root".to_owned();
-        };
-        if fuel == 0 {
-            return format!("slot_{}", slot.0);
-        }
-        let Some(locator) = self.dependencies.get(index) else {
-            return format!("slot_{}", slot.0);
-        };
-        match locator {
-            Locator::Direct { edge, .. } => edge.as_str().to_owned(),
-            Locator::Prelude(lang) => lang.manifest_name().to_owned(),
-            Locator::Transitive { via, edge } => {
-                let parent = self.slot_prefix_bounded(*via, fuel - 1);
-                format!("{parent}.{}", edge.as_str())
-            }
-        }
+        slot_prefix(self.dependencies, slot)
     }
 
     fn render_interface(&self, iface: &Interface<WireName>) -> String {
@@ -182,7 +186,7 @@ fn claimed_label(claimed: &baml_base::ClaimedIdentity) -> Option<String> {
     }
 }
 
-fn hex_digest(digest: &Digest) -> String {
+pub(crate) fn hex_digest(digest: &Digest) -> String {
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {
         let _ = write!(out, "{byte:02x}");
