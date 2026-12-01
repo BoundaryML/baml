@@ -174,13 +174,26 @@ fn install_runtime(
     runtime: Arc<dyn Bex>,
     metadata: Option<HostMetadata>,
 ) -> Result<(), BridgeError> {
-    let mut guard = RUNTIME_INSTANCE
-        .write()
-        .map_err(|_| BridgeError::LockPoisoned)?;
-    let previous = guard.replace(InstalledRuntime { runtime, metadata });
+    install_runtime_in(
+        &RUNTIME_INSTANCE,
+        InstalledRuntime { runtime, metadata },
+        get_tokio_runtime,
+    )
+}
+
+fn install_runtime_in(
+    slot: &RwLock<Option<InstalledRuntime>>,
+    next: InstalledRuntime,
+    prepare_shutdown: impl FnOnce() -> Result<Arc<Runtime>, BridgeError>,
+) -> Result<(), BridgeError> {
+    let mut guard = slot.write().map_err(|_| BridgeError::LockPoisoned)?;
+    // If replacement fails, the existing runtime and its metadata must
+    // remain installed. Only a replacement needs a shutdown executor.
+    let executor = guard.is_some().then(prepare_shutdown).transpose()?;
+    let previous = guard.replace(next);
     drop(guard);
-    if let Some(previous) = previous {
-        get_tokio_runtime()?.spawn(previous.runtime.shutdown(None));
+    if let Some((previous, executor)) = previous.zip(executor) {
+        executor.spawn(previous.runtime.shutdown(None));
     }
     Ok(())
 }
@@ -190,6 +203,50 @@ pub(crate) fn take_runtime() -> Result<Option<Arc<dyn Bex>>, BridgeError> {
         .write()
         .map_err(|_| BridgeError::LockPoisoned)
         .map(|mut runtime| runtime.take().map(|installed| installed.runtime))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installed(value: i32) -> InstalledRuntime {
+        let runtime = bex_project::new(
+            vfs::VfsPath::new(vfs::MemoryFS::new()),
+            bex_project::SysOps::native(),
+            HashMap::from([(
+                bex_project::FsPath::from_str("main.baml".into()),
+                format!("function value() -> int throws never {{ {value} }}"),
+            )]),
+        )
+        .unwrap();
+        InstalledRuntime {
+            runtime,
+            metadata: Some(Arc::new(value)),
+        }
+    }
+
+    #[test]
+    fn shutdown_executor_failure_keeps_the_previously_installed_runtime() {
+        let slot = RwLock::new(None);
+        let original = installed(1);
+        install_runtime_in(&slot, original.clone(), || {
+            panic!("first installation does not need an executor")
+        })
+        .unwrap();
+
+        let result = install_runtime_in(&slot, installed(2), || {
+            Err(BridgeError::Internal("executor unavailable".into()))
+        });
+        assert!(matches!(result, Err(BridgeError::Internal(_))));
+
+        let guard = slot.read().unwrap();
+        let current = guard.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&current.runtime, &original.runtime));
+        assert_eq!(
+            current.metadata.as_deref().unwrap().downcast_ref::<i32>(),
+            Some(&1),
+        );
+    }
 }
 
 pub(crate) fn dispatch_unhandled_spawn_error(content: Vec<u8>, cancelled: bool) {
