@@ -7964,7 +7964,7 @@ impl<'db> InferenceContext<'db> {
                     specialization_syntax_available: true,
                 });
             }
-            if !data.generic_params.is_empty() {
+            if !instantiation.is_empty() {
                 // A function VALUE has no call site to seed its frame: the
                 // instantiation inference settles rides with the value, and
                 // its bounds are judged where the value is taken, as a

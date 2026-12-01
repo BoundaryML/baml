@@ -1658,14 +1658,13 @@ fn declared_symbolic(
 ) -> bex_vm_types::RuntimeTy {
     // `display_type_params` is De Bruijn ordered, so a param's position *is* its
     // frame slot — the index a `ParamTy` identity carries.
-    let slot_vars: Vec<bex_vm_types::RuntimeTy> = func
-        .display_type_params
+    let slot_vars: Vec<bex_vm_types::RuntimeTy> = func.frame_slot_names()
         .iter()
         .enumerate()
         .map(|(i, p)| {
             bex_vm_types::RuntimeTy::TypeVar(baml_type::ParamTy::new(
                 u32::try_from(i).unwrap_or(u32::MAX),
-                baml_type::Name::new(p.split_whitespace().next().unwrap_or(p)),
+                baml_type::Name::new(p.as_str()),
             ))
         })
         .collect();
@@ -3992,16 +3991,20 @@ impl BexEngine {
         // (unsubstituted) `return_type` is used; self-receiver substitution does
         // not change whether the callee is generic.
         let declared_generic_params = Self::function_generic_params_of(function_index);
-        if let Some(stray) = host_named
-            .iter()
-            .find(|name| !declared_generic_params.iter().any(|p| p == *name))
-        {
+        if let Some(stray) = host_named.iter().find(|name| {
+            is_synthetic_effect_slot(name) || !declared_generic_params.iter().any(|p| p == *name)
+        }) {
             return Err(EngineError::TypeMismatch {
                 message: format!(
                     "`{}` declares no type parameter `{}`; its type parameters are [{}]",
                     host_display_name(function_name),
                     bex_external_types::Bounded::text(stray),
-                    declared_generic_params.join(", ")
+                    declared_generic_params
+                        .iter()
+                        .filter(|p| !is_synthetic_effect_slot(p))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             });
         }
@@ -4054,6 +4057,7 @@ impl BexEngine {
                 function_name,
             )?;
         }
+        default_unbound_effects(&declared_generic_params, &mut type_args);
 
         // Strict generic handling — full-binding enforcement (Gate A) — applies
         // to *every* generic call: free functions, instance methods, and static
@@ -4987,15 +4991,10 @@ impl BexEngine {
                         // stripped to the bare TypeVar. A seeded slot past the
                         // declared params (a closure's inherited frame) is named by
                         // its index.
-                        let slot_names: Vec<String> =
-                            (0..func.display_type_params.len().max(seed_type_args.len()))
-                                .map(|i| {
-                                    func.display_type_params.get(i).map_or_else(
-                                        || i.to_string(),
-                                        |p| p.split_whitespace().next().unwrap_or(p).to_string(),
-                                    )
-                                })
-                                .collect();
+                        let named = Self::function_generic_params_of(*function);
+                        let slot_names: Vec<String> = (0..named.len().max(seed_type_args.len()))
+                            .map(|i| named.get(i).cloned().unwrap_or_else(|| i.to_string()))
+                            .collect();
                         // The stored signature is templated over this callee's
                         // frame slots. Fill each slot with the seeded type where
                         // the caller supplied one, and otherwise with that slot's
@@ -5156,6 +5155,7 @@ impl BexEngine {
                 "the callable",
             )?;
         }
+        default_unbound_effects(&slot_names, &mut type_args);
         let signature = match callee {
             Callee::Host { signature, .. } => *signature,
             Callee::Function(function) => match thread.vm.get_object(function) {
@@ -5588,13 +5588,7 @@ impl BexEngine {
     fn function_generic_params_of(function: HeapPtr) -> Vec<String> {
         // SAFETY: a resolved function is a compile-time object.
         match unsafe { function.get() } {
-            Object::Function(func) => func
-                .display_type_params
-                .iter()
-                // `display_type_params` may render bounds ("T extends Foo"); the
-                // bare TypeVar name is the leading whitespace-free token.
-                .map(|p| p.split_whitespace().next().unwrap_or(p).to_string())
-                .collect(),
+            Object::Function(func) => func.frame_slot_names(),
             _ => vec![],
         }
     }
@@ -9294,3 +9288,23 @@ mod trace_control_tests {
         other.shutdown().await;
     }
 }
+
+/// Whether a frame slot name is a callback's synthetic effect parameter.
+fn is_synthetic_effect_slot(name: &str) -> bool {
+    baml_type::is_synthetic_effect_param(&baml_type::Name::new(name))
+}
+
+/// A callback's effect slot that no argument bound (an omitted optional
+/// callback, or `null`) is `never`: the checker's default for an
+/// unconstrained `E`, not an erasure.
+fn default_unbound_effects(
+    slot_names: &[String],
+    type_args: &mut IndexMap<String, bex_vm_types::RuntimeTy>,
+) {
+    for name in slot_names.iter().filter(|n| is_synthetic_effect_slot(n)) {
+        type_args
+            .entry(name.clone())
+            .or_insert(bex_vm_types::RuntimeTy::Never);
+    }
+}
+

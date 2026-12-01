@@ -6526,30 +6526,23 @@ impl BexVm {
     /// [`Self::set_entry_point_with_type_args`]. Empty when the entry has no
     /// generic params or its function object can't be resolved.
     fn entry_point_generic_param_names(&self, function: HeapPtr) -> Vec<String> {
-        let display_type_params = match self.get_object(function) {
-            Object::Function(f) => Some(&f.display_type_params),
+        let function = match self.get_object(function) {
+            Object::Function(f) => Some(f),
             Object::Closure(closure) => match unsafe { closure.function.get() } {
-                Object::Function(f) => Some(&f.display_type_params),
+                Object::Function(f) => Some(f),
                 _ => None,
             },
             Object::GenericFunction(gf) => {
                 let target = self.generic_function_authored_ptr(gf).ok();
                 match target.map(|p| unsafe { p.get() }) {
-                    Some(Object::Function(f)) => Some(&f.display_type_params),
+                    Some(Object::Function(f)) => Some(f),
                     _ => None,
                 }
             }
             _ => None,
         };
-        display_type_params
-            .map(|params| {
-                params
-                    .iter()
-                    // `display_type_params` may render bounds ("T extends Foo");
-                    // the bare TypeVar name is the leading whitespace-free token.
-                    .map(|p| p.split_whitespace().next().unwrap_or(p).to_string())
-                    .collect()
-            })
+        function
+            .map(|f| f.frame_slot_names())
             .unwrap_or_default()
     }
 

@@ -437,7 +437,18 @@ async fn child_internal_error_settles_and_finishes_both_threads() {
     let cancel = CancellationToken::new();
     // Bypass host argument validation to exercise a VM-internal callee error
     // inside a dispatched child and propagation through its parent's await.
-    let thread = entry(&engine, &cancel, &[Value::int(7)]).await;
+    // `f`'s inferred effect `E` is a frame slot; a host entry binds it from
+    // the callback, so seed it here as `never`.
+    let mut thread = engine.new_root_thread(cancel.clone()).await;
+    let (function, _) =
+        &engine.resolved_function_names[engine.resolve_function_name("Main").unwrap()];
+    thread.vm.set_entry_point_with_type_args(
+        *function,
+        &[Value::int(7)],
+        [("__effect_param_0".to_string(), bex_vm_types::RealizedTy::Never)]
+            .into_iter()
+            .collect(),
+    );
     let result = engine
         .run_thread_event_loop(
             engine.hold_ty(bex_vm_types::RealizedTy::Int),

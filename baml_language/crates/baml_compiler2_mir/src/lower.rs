@@ -624,8 +624,8 @@ impl<'a> RuntimeLowering<'a> {
 /// parameters are still told apart by their name, so a block-scoped
 /// `type __effect_param_0 = …` — a user binding that always has a slot — is
 /// excluded by its identity, not its spelling.
-fn is_slotless_effect_param(param: &ParamTy) -> bool {
-    !param.is_scoped() && baml_type::is_synthetic_effect_param(param.name())
+fn is_slotless_effect_param(_param: &ParamTy) -> bool {
+    false
 }
 
 /// Convert a `Tir2Ty` to `TyTemplate`, mapping each type variable to its
@@ -5603,19 +5603,34 @@ impl<'db> LoweringContext<'db> {
         let closure_op =
             self.build_tagged_body_closure(expr_id, body, &body_params, closure_ty, static_layout)?;
 
-        // ── Emit `tag(closure)` → dest. The result is the template's value. ──
+        // ── Emit `tag(closure)` → dest. The result is the template's value.
+        //    The tag's own frame (its callback effect `E`) is the instantiation
+        //    TIR recorded at the tag reference. ──
         let callee = Operand::Constant(Constant::Function(tag_callee));
+        let mut args = Vec::new();
+        for template in self
+            .inferred_value_type_arg_templates(tag, tag_callee)?
+            .unwrap_or_default()
+        {
+            let temp = self.builder.temp(RuntimeTy::type_type());
+            self.builder
+                .assign(Place::local(temp), Rvalue::LoadType(template));
+            args.push(Operand::Copy(Place::local(temp)));
+        }
+        let ntypeargs = args.len();
+        args.push(closure_op);
         let target = self.builder.create_block();
         match &dest {
             Place::Local(_) => {
-                self.builder.call(callee, vec![closure_op], dest, target);
+                self.builder
+                    .call_with_type_args(callee, args, ntypeargs, dest, target);
                 self.builder.set_current_block(target);
             }
             _ => {
                 let ty = self.expr_ty(expr_id)?;
                 let tmp = self.builder.temp(ty);
                 self.builder
-                    .call(callee, vec![closure_op], Place::local(tmp), target);
+                    .call_with_type_args(callee, args, ntypeargs, Place::local(tmp), target);
                 self.builder.set_current_block(target);
                 self.builder
                     .assign(dest, Rvalue::Use(Operand::Copy(Place::local(tmp))));
@@ -10077,6 +10092,13 @@ impl<'db> LoweringContext<'db> {
                 self.builder
                     .assign(Place::local(temp), Rvalue::LoadType(template));
                 operands.push(Operand::Copy(Place::local(temp)));
+            }
+            // Synthetic effect params are never written; they trail the
+            // callee's own frame and the checker solved them regardless.
+            if max_count.is_none() {
+                let effects = &plan.type_args[(plan.own_offset + plan.slots.len()).min(plan.type_args.len())..];
+                let effects: Vec<_> = effects.iter().map(|ty| ty.clone().widen_fresh()).collect();
+                operands.extend(self.emit_frame_type_arg_ops(&effects));
             }
             return operands;
         }
