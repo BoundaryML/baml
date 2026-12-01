@@ -26,6 +26,7 @@ baml fmt
   -n, --dry-run [default: false]
   <paths>
 baml test
+  --changed-since <REV>
   --list [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --max-concurrency <N>

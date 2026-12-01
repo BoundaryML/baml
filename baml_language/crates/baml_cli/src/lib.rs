@@ -16,6 +16,7 @@ pub(crate) mod build_record;
 pub(crate) mod bytecode_cache;
 #[cfg(test)]
 mod cache_test_support;
+pub(crate) mod changed_since;
 pub(crate) mod check_command;
 mod cloud_config;
 pub(crate) mod codequality_command;

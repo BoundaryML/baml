@@ -1,0 +1,20 @@
+//! Test impact analysis: which tests a change can affect.
+//!
+//! [`ImpactGraph::build`] analyzes one revision of a package and
+//! [`ImpactGraph::snapshot`] records, for every test and global initializer, a
+//! fingerprint of everything it can reach. [`select()`] compares a base and a
+//! head snapshot and returns the head tests whose behavior the change can
+//! affect.
+//!
+//! The analysis over-approximates: a selected test may turn out to be
+//! unaffected, but a test that is not selected cannot observe the change.
+//! Whatever the analysis cannot vouch for (a syntax error, a dependency
+//! package, a different toolchain) selects every test.
+
+mod analyze;
+pub mod select;
+pub mod snapshot;
+
+pub use analyze::ImpactGraph;
+pub use select::{Reason, SelectedTests, Selection, select};
+pub use snapshot::{Fingerprint, ImpactSnapshot, RootKind, RootSnapshot};

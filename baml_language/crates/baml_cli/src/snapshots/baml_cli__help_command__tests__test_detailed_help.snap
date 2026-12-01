@@ -46,6 +46,16 @@ Selection options:
   -x, --exclude <EXCLUDE>
           Exclude tests matching a selector. Exclusions take precedence
 
+      --changed-since <REV>
+          Run only the tests that changes since a git revision can affect.
+
+          Compares the commit REV names with the working tree, including staged, unstaged and
+          untracked files, and runs every test whose code, or code it reaches, changed. A test that
+          shares mutable global state, files or other outside state with a changed test also runs. A
+          test that reads input from outside the source (environment variables, the clock,
+          randomness, processes, the network) always runs. Runs every test when a non-`.baml` file
+          under the project root changed. Composes with `--include` and `--exclude`.
+
 Test output options:
       --log <LEVEL>
           Set the BAML log level; overrides BAML_LOG [default: info] [possible values: off, error,

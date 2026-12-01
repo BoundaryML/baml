@@ -102,6 +102,19 @@ pub struct TestArgs {
     /// Exclude tests matching a selector. Exclusions take precedence.
     pub exclude: Vec<String>,
 
+    /// Run only the tests that changes since a git revision can affect.
+    ///
+    /// Compares the commit REV names with the working tree, including staged,
+    /// unstaged and untracked files, and runs every test whose code, or code
+    /// it reaches, changed. A test that shares mutable global state, files or
+    /// other outside state with a changed test also runs. A test that reads
+    /// input from outside the source (environment variables, the clock,
+    /// randomness, processes, the network) always runs. Runs every test when
+    /// a non-`.baml` file under the project root changed. Composes with
+    /// `--include` and `--exclude`.
+    #[arg(long, value_name = "REV", help_heading = "Selection options")]
+    changed_since: Option<String>,
+
     /// Explicit global output options, injected by the top-level parser so
     /// direct scalar values can override the selected profile's values.
     #[arg(skip)]
@@ -157,6 +170,7 @@ pub struct TestArgs {
 #[derive(Debug)]
 struct TestInvocation {
     list: bool,
+    changed_since: Option<String>,
     profile_include: Vec<String>,
     profile_exclude: Vec<String>,
     cli_include: Vec<String>,
@@ -440,7 +454,14 @@ impl TestArgs {
         // under DEV_BAML_BUILD_CACHE_VERIFY=always (the oracle must run honest
         // discovery); any miss/corruption falls through to the
         // honest path below.
-        if invocation.list {
+        // `--changed-since` analyzes the change on its own thread while the
+        // engine compiles and starts.
+        let impact = invocation
+            .changed_since
+            .as_deref()
+            .map(|rev| crate::changed_since::spawn(&session.resolved, rev));
+
+        if invocation.list && impact.is_none() {
             if let Some(names) = self.try_cached_list(session.cache.as_ref(), &invocation) {
                 return Ok(list_tests(&reporter, names, report));
             }
@@ -587,6 +608,30 @@ impl TestArgs {
             }
         };
 
+        // Narrow the registry to the tests the change can affect.
+        if let Some(impact) = impact {
+            let impact = impact
+                .join()
+                .map_err(|_| anyhow!("the test impact analysis panicked"))
+                .and_then(|result| result);
+            match impact {
+                Ok(impact) => {
+                    if let Some(reg) = &registry
+                        && let Err(e) = apply_impact(&run_ctx, &reporter, reg, &impact)
+                    {
+                        crate::reporter::print_error(format_args!("{e}"));
+                        finish_engine(&run_ctx, &reporter, bex_engine::ProcessStatus::Error);
+                        return Ok(crate::ExitCode::Failure);
+                    }
+                }
+                Err(e) => {
+                    crate::reporter::print_anyhow_error(&e);
+                    finish_engine(&run_ctx, &reporter, bex_engine::ProcessStatus::Error);
+                    return Ok(crate::ExitCode::Failure);
+                }
+            }
+        }
+
         // 5. List mode
         if invocation.list {
             let testset_names = match &registry {
@@ -618,6 +663,7 @@ impl TestArgs {
             // invocation through the fast path above.
             if let Some(ctx) = &session.cache
                 && !invocation.has_filters()
+                && invocation.changed_since.is_none()
                 && !testset_names
                     .iter()
                     .any(|name| name.ends_with("::(failed to expand)"))
@@ -786,6 +832,11 @@ impl TestArgs {
             // options should use clap value-source tracking so an explicit CLI
             // value overrides the profile value.
             list: self.list || profile_args.as_ref().is_some_and(|p| p.test.list),
+            changed_since: self.changed_since.clone().or_else(|| {
+                profile_args
+                    .as_ref()
+                    .and_then(|p| p.test.changed_since.clone())
+            }),
             profile_include: profile_args
                 .as_ref()
                 .map(|p| p.test.include.clone())
@@ -963,6 +1014,88 @@ fn run_filtered_report(
         logs.as_ref(),
     );
     result.map_err(|e| anyhow!("run_filtered failed: {e}"))
+}
+
+/// Report `impact`'s selection and, when it narrows, keep only the selected
+/// tests in the registry.
+fn apply_impact(
+    ctx: &RunCtx,
+    reporter: &Reporter,
+    registry: &BexExternalValue,
+    impact: &crate::changed_since::Impact,
+) -> Result<()> {
+    let rev = &impact.rev;
+    let selected = match &impact.selection {
+        baml_test_impact::Selection::All { reasons } => {
+            for reason in reasons {
+                reporter.warning(format_args!(
+                    "running every test, since changes since `{rev}` cannot be narrowed: {reason}"
+                ));
+            }
+            return Ok(());
+        }
+        baml_test_impact::Selection::Some(selected) => selected,
+    };
+    crate::reporter::print_note(format_args!(
+        "{} of {} test declarations can be affected by changes since `{rev}`{}",
+        selected.sites.len(),
+        selected.total,
+        reason_breakdown(&selected.reasons),
+    ));
+    let call_ctx = FunctionCallContextBuilder::new(CallId::next())
+        .with_cancel_token(ctx.cancel.clone())
+        .build();
+    ctx.rt
+        .block_on(ctx.engine.call_function(
+            "testing.TestRegistry.retain_sites",
+            vec![
+                registry.clone(),
+                string_array(&selected.sites),
+                selected
+                    .known
+                    .as_deref()
+                    .map_or(BexExternalValue::Null, string_array),
+            ],
+            call_ctx,
+            true,
+        ))
+        .map_err(|e| anyhow!("retain_sites failed: {e}"))?;
+    Ok(())
+}
+
+/// How many selected tests each kind of reason accounts for, as
+/// ` (1 new, 2 reach changed code, 3 share mutable state)`, or nothing when
+/// no test was selected.
+fn reason_breakdown(
+    reasons: &std::collections::BTreeMap<String, baml_test_impact::Reason>,
+) -> String {
+    use baml_test_impact::Reason;
+    let (mut added, mut changed, mut environment, mut sources, mut shared) = (0, 0, 0, 0, 0);
+    for reason in reasons.values() {
+        match reason {
+            Reason::Added => added += 1,
+            Reason::Changed => changed += 1,
+            Reason::ReadsEnvironment => environment += 1,
+            Reason::ReadsSources => sources += 1,
+            Reason::SharedState { .. } => shared += 1,
+        }
+    }
+    let parts: Vec<String> = [
+        (added, "new"),
+        (changed, "reach changed code"),
+        (environment, "read outside input"),
+        (sources, "read files"),
+        (shared, "share mutable state"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{n} {what}"))
+    .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", parts.join(", "))
+    }
 }
 
 fn list_selected_testset_names(

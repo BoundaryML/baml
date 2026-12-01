@@ -3,14 +3,14 @@ source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
 class            testing.TestRegistration         <builtin>/testing/registry.baml:5
-class            testing.TestSetRegistration      <builtin>/testing/registry.baml:11
-class            testing.InvalidTestName          <builtin>/testing/registry.baml:20
-class            testing.TestCollector            <builtin>/testing/registry.baml:24
-function         testing.$invoke_collector        <builtin>/testing/registry.baml:148
-class            testing.SerializedTest           <builtin>/testing/registry.baml:154
-class            testing.SerializedTestSet        <builtin>/testing/registry.baml:159
-type             testing.SerializedTestDef        <builtin>/testing/registry.baml:165
-class            testing.TestRegistry             <builtin>/testing/registry.baml:169
+class            testing.TestSetRegistration      <builtin>/testing/registry.baml:14
+class            testing.InvalidTestName          <builtin>/testing/registry.baml:26
+class            testing.TestCollector            <builtin>/testing/registry.baml:30
+function         testing.$invoke_collector        <builtin>/testing/registry.baml:181
+class            testing.SerializedTest           <builtin>/testing/registry.baml:187
+class            testing.SerializedTestSet        <builtin>/testing/registry.baml:192
+type             testing.SerializedTestDef        <builtin>/testing/registry.baml:198
+class            testing.TestRegistry             <builtin>/testing/registry.baml:202
 function         testing.Quorum                   <builtin>/testing/runners.baml:14
 function         testing.Retry                    <builtin>/testing/runners.baml:49
 function         testing.PassRate                 <builtin>/testing/runners.baml:83
