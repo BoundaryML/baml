@@ -142,7 +142,8 @@ class Comparison {
             })
             .filter((c) -> {
                 c.changes.length() > 0
-            });
+            })
+            .collect();
         Comparison {
             worse: by_largest_move(
                 changed.filter((c) -> {
@@ -158,6 +159,7 @@ class Comparison {
                 .filter((f) -> {
                     !base_functions.has(f.key())
                 })
+                .collect()
                 .sort_by((a, b) -> {
                     match (b.cognitive.cmp(a.cognitive)) {
                         baml.ops.Ordering.Equal => a.name.cmp(b.name),
@@ -168,7 +170,7 @@ class Comparison {
                 .filter((key) -> {
                     !head_functions.has(key)
                 })
-                .length(),
+                .count(),
             before: base.summary(),
             after: head.summary(),
         }
