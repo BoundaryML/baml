@@ -177,7 +177,7 @@ def wrapper_release_notice(repository: str) -> str | None:
         url = f"https://github.com/{repository}/releases/tag/baml-wrapper-{version}"
         return (
             f"BAML wrapper <{url}|{version}> is available. "
-            "Update with `baml self update` or your package manager."
+            "Update with `baml self-update` or your package manager."
         )
     return (
         f"BAML wrapper {version} publication did not complete "

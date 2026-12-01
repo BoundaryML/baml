@@ -72,7 +72,7 @@ class WrapperFreshness {
             return false;
         }
         baml.io.eprintln(
-            `warning: BAML wrapper ${current} is outdated (${release.version} available). ${wrapper_update_instructions()}`,
+            `info: BAML wrapper ${release.version} is now available (currently ${current}) - ${wrapper_update_instructions()}`,
         );
         true
     }
@@ -106,13 +106,13 @@ class WrapperFreshness {
 
 function wrapper_update_instructions() -> string {
     if (self_update_enabled()) {
-        return "Update it with baml self update.";
+        return "update using `baml self-update`";
     }
     if (windows()) {
-        return "Update BAML with your package manager (WinGet: winget upgrade --id BoundaryML.BAML).";
+        return "update using `winget upgrade --id BoundaryML.BAML`";
     }
     if (baml.sys.host_target().includes("apple")) {
-        return "Update BAML with your package manager (Homebrew: brew upgrade baml).";
+        return "update using `brew upgrade baml`";
     }
-    "Update BAML with your package manager (Arch Linux: sudo pacman -Syu baml)."
+    "update using `sudo pacman -Syu baml`"
 }

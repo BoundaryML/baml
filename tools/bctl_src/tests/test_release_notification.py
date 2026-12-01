@@ -64,7 +64,7 @@ def test_published_wrapper_is_included_in_slack_message(notifier, language_succe
     message = slack.chat_postMessage.call_args.kwargs
     assert message["channel"] == "#test"
     assert "baml-wrapper-0.5.0|0.5.0> is available" in message["text"]
-    assert "baml self update" in message["text"]
+    assert "baml self-update" in message["text"]
     assert "package manager" in message["text"]
     assert any(
         "baml-wrapper-0.5.0" in block.get("text", {}).get("text", "")
@@ -98,4 +98,4 @@ def test_incomplete_publication_never_announces_availability(
     assert "0.5.0 publication did not complete" in notice
     assert f"release assets: {assets}, manifest: {manifest}" in notice
     assert "is available" not in notice
-    assert "baml self update" not in notice
+    assert "baml self-update" not in notice

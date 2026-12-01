@@ -1,14 +1,14 @@
 function wrapper_warning(candidate: root.harness.Candidate) -> string {
     let instructions = if (candidate.self_update) {
-        "Update it with baml self update."
+        "update using `baml self-update`"
     } else if ((baml.env.get("OS") ?? "") == "Windows_NT") {
-        "Update BAML with your package manager (WinGet: winget upgrade --id BoundaryML.BAML)."
+        "update using `winget upgrade --id BoundaryML.BAML`"
     } else if (baml.sys.host_target().includes("apple")) {
-        "Update BAML with your package manager (Homebrew: brew upgrade baml)."
+        "update using `brew upgrade baml`"
     } else {
-        "Update BAML with your package manager (Arch Linux: sudo pacman -Syu baml)."
+        "update using `sudo pacman -Syu baml`"
     };
-    `warning: BAML wrapper ${candidate.version ?? "0.4.0"} is outdated (9.9.9 available). ${instructions}\n`
+    `info: BAML wrapper 9.9.9 is now available (currently ${candidate.version ?? "0.4.0"}) - ${instructions}\n`
 }
 
 testset "wrapper update checks" {
