@@ -5,7 +5,7 @@ use std::fmt;
 
 use baml_base::Name;
 use baml_type::{
-    ClassCrossing, StructuralInterface, WireName,
+    ClassCrossing, MediaKind, StructuralInterface, WireName,
     wire::{DepSlot, Digest, Locator},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -13,8 +13,8 @@ use sha2::Digest as _;
 
 use crate::{
     ids::{
-        BcuSpan, Func, FuncId, Global, GlobalId, GlobalRef, SymbolTable, TypeDef, TypeDefId,
-        TypeDefRef,
+        BcuFileId, BcuSpan, Func, FuncId, Global, GlobalId, GlobalRef, SymbolTable, TypeDef,
+        TypeDefId, TypeDefRef,
     },
     mir::{
         BasicBlock, BlockId, BoundFrame, CellId, Constant, ImplKey, ImplRule, InlineCallee, Local,
@@ -123,7 +123,7 @@ pub struct LocalClassDecl {
     pub stream_done: bool,
     pub redact: bool,
     pub declared_crossing: ClassCrossing,
-    pub media: bool,
+    pub media: Option<MediaKind>,
     pub generic_param_count: u32,
     /// Inherent methods in declaration order.
     pub methods: Vec<(Name, FuncId)>,
@@ -225,10 +225,15 @@ pub struct LocalGlobal {
     pub span: Option<BcuSpan>,
 }
 
-/// A locally-defined callable paired with its [`FuncKey`] and [`MirFunction`].
+/// A locally-defined callable paired with its [`FuncKey`], optional source file,
+/// and [`MirFunction`].
 #[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct LocalFunc {
     pub key: FuncKey,
+    /// Declaring source file in [`BcuModule::files`], when written in a file
+    /// (`None` for synthesized package-wide hooks such as `$init` or builtins
+    /// without a source file).
+    pub file: Option<BcuFileId>,
     pub body: MirFunction,
 }
 
@@ -427,6 +432,9 @@ impl Validator<'_> {
         // 4. Func table.
         for (id, local_func) in self.module.funcs.iter_locals() {
             let ctx = format!("local func {}", id.raw());
+            if let Some(file) = local_func.file {
+                self.check_file_id(file, &ctx)?;
+            }
             self.validate_local_func_key(&local_func.key, &ctx)?;
             self.validate_mir_function(&local_func.body, &ctx)?;
         }
@@ -551,19 +559,25 @@ impl Validator<'_> {
         }
     }
 
+    fn check_file_id(&self, id: BcuFileId, context: &str) -> Result<(), BcuValidationError> {
+        if id.as_usize() < self.module.files.len() {
+            Ok(())
+        } else {
+            Err(BcuValidationError::FileOutOfBounds {
+                context: context.to_owned(),
+                id: id.raw(),
+                len: self.module.files.len(),
+            })
+        }
+    }
+
     fn check_opt_span(
         &self,
         span: Option<BcuSpan>,
         context: &str,
     ) -> Result<(), BcuValidationError> {
         if let Some(span) = span {
-            if span.file.as_usize() >= self.module.files.len() {
-                return Err(BcuValidationError::FileOutOfBounds {
-                    context: context.to_owned(),
-                    id: span.file.raw(),
-                    len: self.module.files.len(),
-                });
-            }
+            self.check_file_id(span.file, context)?;
             if span.start > span.end {
                 return Err(BcuValidationError::InvalidSpanRange {
                     context: context.to_owned(),
