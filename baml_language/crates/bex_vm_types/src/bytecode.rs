@@ -1443,9 +1443,6 @@ pub enum OpCode {
     // discriminants.
     ConcatStrings,
 
-    /// Resume a compiled body through a stub appended at load time, never serialized.
-    ResumeCompiled,
-
     // Lock-free container access for thread-local containers, appended to
     // preserve discriminants.
     LoadArrayElementLocal,
@@ -1643,7 +1640,6 @@ impl OpCode {
             | Self::TraceHookRich
             | Self::TraceHookEmptySpan
             | Self::SatisfiesBound
-            | Self::ResumeCompiled
             | Self::LoadArrayElementLocal
             | Self::StoreArrayElementLocal
             | Self::ContainerLenLocal
@@ -1831,7 +1827,6 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::TraceHookEmptySpan as u8 => Ok(Self::TraceHookEmptySpan),
             x if x == Self::SatisfiesBound as u8 => Ok(Self::SatisfiesBound),
             x if x == Self::MakeGenericBoundMethod as u8 => Ok(Self::MakeGenericBoundMethod),
-            x if x == Self::ResumeCompiled as u8 => Ok(Self::ResumeCompiled),
             x if x == Self::LoadArrayElementLocal as u8 => Ok(Self::LoadArrayElementLocal),
             x if x == Self::StoreArrayElementLocal as u8 => Ok(Self::StoreArrayElementLocal),
             x if x == Self::ContainerLenLocal as u8 => Ok(Self::ContainerLenLocal),
@@ -1871,7 +1866,6 @@ impl std::fmt::Display for OpCode {
             Self::TraceHookRich => "TRACE_HOOK_RICH",
             Self::TraceHookEmptySpan => "TRACE_HOOK_EMPTY_SPAN",
             Self::SatisfiesBound => "SATISFIES_BOUND",
-            Self::ResumeCompiled => "RESUME_COMPILED",
             Self::LoadArrayElementLocal => "LOAD_ARRAY_ELEMENT_LOCAL",
             Self::StoreArrayElementLocal => "STORE_ARRAY_ELEMENT_LOCAL",
             Self::ContainerLenLocal => "CONTAINER_LEN_LOCAL",
@@ -2691,8 +2685,6 @@ pub struct CompactCode {
     /// Jump tables with offsets translated to byte offsets.
     /// Parallel to `Bytecode::jump_tables`.
     pub jump_tables: Vec<CompactJumpTable>,
-    /// Instruction byte offsets retained by [`Bytecode::lower_to_compact_with_offsets`].
-    pub instruction_offsets: Vec<usize>,
     /// The most operand values a frame running this code holds above its
     /// locals, proven by [`Bytecode::verify_stack`]; a frame reserves that
     /// many slots on entry. Code not lowered by [`Bytecode::lower_verified`]
@@ -2714,11 +2706,6 @@ pub struct CompactCode {
 }
 
 impl CompactCode {
-    /// The byte-offset PC of instruction `index`, when the offsets were kept.
-    pub fn offset_of(&self, index: usize) -> Option<usize> {
-        self.instruction_offsets.get(index).copied()
-    }
-
     /// Get the source mapping entry for a byte-offset PC.
     pub fn line_entry_for_pc(&self, pc: usize) -> Option<&LineTableEntry> {
         if self.line_table.is_empty() {
@@ -2945,12 +2932,7 @@ impl Bytecode {
     ///
     /// Also translates `line_table` and `exception_table` PCs to byte offsets.
     pub fn lower_to_compact(&self) -> CompactCode {
-        self.lower_with_layout(false).0
-    }
-
-    /// Lower to compact bytecode and retain [`CompactCode::instruction_offsets`].
-    pub fn lower_to_compact_with_offsets(&self) -> CompactCode {
-        self.lower_with_layout(true).0
+        self.lower_with_layout().0
     }
 
     #[allow(
@@ -2962,7 +2944,7 @@ impl Bytecode {
     /// Lower to compact code, also returning each instruction's byte offset
     /// (with the end of the code as a last entry). The code's `max_stack` is
     /// unverified; see [`Self::lower_verified`].
-    pub(crate) fn lower_with_layout(&self, keep_offsets: bool) -> (CompactCode, Vec<usize>) {
+    pub(crate) fn lower_with_layout(&self) -> (CompactCode, Vec<usize>) {
         let n = self.instructions.len();
         // index_to_offset[i] = byte offset of instruction i
         // index_to_offset[n] = total byte count (sentinel for end-of-code)
@@ -3494,11 +3476,6 @@ impl Bytecode {
             inline_table,
             jump_tables,
             field_sites: FieldSites::new(field_sites.min(usize::from(FieldSites::NONE))),
-            instruction_offsets: if keep_offsets {
-                index_to_offset.clone()
-            } else {
-                Vec::new()
-            },
             max_stack: crate::stack_effect::UNVERIFIED_MAX_STACK,
             frame_slots: crate::stack_effect::UNVERIFIED_MAX_STACK,
             #[cfg(debug_assertions)]
@@ -3957,10 +3934,6 @@ mod compact_tests {
         let restored: Bytecode = borsh::from_slice(&serialized).unwrap();
         assert!(restored.block_pcs.is_empty());
         assert_eq!(restored.instructions, bytecode.instructions);
-        assert_eq!(
-            restored.lower_to_compact_with_offsets().instruction_offsets,
-            vec![0, 1]
-        );
     }
 
     #[test]

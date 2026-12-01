@@ -394,7 +394,6 @@ pub(crate) mod tests {
             telemetry_registration: crate::FunctionRegistration::default(),
             telemetry_policy_id: crate::TelemetryPolicyId::none(),
             hotswap_redirect: crate::types::HotswapRedirect::default(),
-            compiled_body: None,
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_base::Span::fake(),

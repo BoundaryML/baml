@@ -924,15 +924,6 @@ fn escape_coverage() {
         );
     }
 
-    let mut db = make_db();
-    let probes: Vec<_> = baml_files(&manifest.join("rust_diff/baml_src"))
-        .iter()
-        .map(|(name, text)| db.file(name, text))
-        .collect();
-    let mut tally = Tally::default();
-    tally.files(&db, &probes, "rust_differential");
-    tally.print("rust_differential probes");
-
     // Discover tracked programs, avoiding build products and other worktrees.
     let repo = manifest.join("../../..");
     let listing = std::process::Command::new("git")
@@ -994,6 +985,7 @@ fn escape_coverage() {
     }
     examples.print("repository examples and baml wrapper");
 
+    let db = make_db();
     let roots = baml_compiler2_hir::package::lang_roots(&db);
     let mut tally = Tally::default();
     for package in baml_base::LangPackage::ALL {

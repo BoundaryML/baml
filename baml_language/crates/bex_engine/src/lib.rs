@@ -97,8 +97,6 @@ mod telemetry;
 #[cfg(not(target_arch = "wasm32"))]
 pub use bcs_api::diagnostics::Diagnostic as CloudAuthorizationFailure;
 mod thread;
-/// Compiled bodies supplied through [`EngineConfig::compiled_bodies`].
-pub use bex_vm::{CompiledBodies, CompiledBodyTable, compiled_rt::STACKFUL_FIBERS_SUPPORTED};
 #[cfg(not(target_arch = "wasm32"))]
 pub use btel_types::ProcessStatus;
 #[cfg(all(not(target_arch = "wasm32"), feature = "telemetry_diagnostics"))]
@@ -1135,8 +1133,6 @@ pub struct EngineConfig {
     pub artifact_telemetry: Option<btel_settings::artifact::ArtifactTelemetry>,
     #[cfg(not(target_arch = "wasm32"))]
     pub recording: Option<TelemetryRecording>,
-    /// Compiled bodies and the verified digest of the artifact containing `program`.
-    pub compiled_bodies: Option<bex_vm::CompiledBodies>,
     /// The heap's collection policy before the environment: baked values and
     /// the variable names that override them (`BAML_GC_*` by default).
     pub gc: GcConfig,
@@ -1152,7 +1148,6 @@ impl Default for EngineConfig {
             artifact_telemetry: None,
             #[cfg(not(target_arch = "wasm32"))]
             recording: None,
-            compiled_bodies: None,
             gc: GcConfig::default(),
         }
     }
@@ -2025,7 +2020,6 @@ impl BexEngine {
             artifact_telemetry,
             #[cfg(not(target_arch = "wasm32"))]
             recording,
-            compiled_bodies,
             gc,
         } = config;
         // Before any other work: a bad GC variable stops startup here.
@@ -2096,12 +2090,9 @@ impl BexEngine {
         // Convert the pure bytecode to a VM-ready program with native functions
         // attached. It is lowered below, once float boxing has settled the
         // constants.
-        let bytecode = bex_vm::vm::convert_program_for_load(
-            bytecode_program,
-            auto_telemetry_level.is_some(),
-            compiled_bodies,
-        )
-        .map_err(EngineError::VmInternalError)?;
+        let bytecode =
+            bex_vm::vm::convert_program_for_load(bytecode_program, auto_telemetry_level.is_some())
+                .map_err(EngineError::VmInternalError)?;
 
         // Extract compile-time objects for the heap
         let mut compile_time_objects: Vec<Object> = bytecode.objects.into_iter().collect();
@@ -5777,7 +5768,7 @@ impl BexEngine {
         if i_am_checking {
             let checking = GcCheckGuard(&self.checking_gc);
             // We won the CAS, so we own the GC check.
-            if bex_vm::compiled_rt::collection_due(&self.heap) {
+            if self.heap.should_gc() {
                 let inactive = permit.release();
                 self.collect_garbage_with_reason("automatic").await;
                 permit = inactive.acquire().await;
@@ -5804,7 +5795,7 @@ impl BexEngine {
             .is_ok();
         if i_am_checking {
             let _checking = GcCheckGuard(&self.checking_gc);
-            if bex_vm::compiled_rt::collection_due(&self.heap) {
+            if self.heap.should_gc() {
                 self.collect_garbage_with_reason("automatic").await;
             }
         }
