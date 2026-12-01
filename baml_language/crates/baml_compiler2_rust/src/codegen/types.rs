@@ -1,31 +1,37 @@
 //! Rust expressions for realized types.
 
-use baml_compiler2_mir::TyTemplate;
+use baml_compiler2_mir::{BcuLookup, TyTemplate};
 use baml_type::Literal;
 
 use crate::index::ProgramIndex;
 
 /// Frame references require a running function; unsupported templates return `None`.
-pub(crate) fn realized_expr(
+pub(crate) fn realized_expr<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     index: &ProgramIndex,
     template: &TyTemplate,
     frame: bool,
 ) -> Option<String> {
-    build_type(index, template, frame).ok()
+    build_type(lookup, index, template, frame).ok()
 }
 
-pub(crate) fn template_blocker(index: &ProgramIndex, template: &TyTemplate) -> &'static str {
-    build_type(index, template, true)
+pub(crate) fn template_blocker<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    index: &ProgramIndex,
+    template: &TyTemplate,
+) -> &'static str {
+    build_type(lookup, index, template, true)
         .err()
         .unwrap_or("a type this backend does not build")
 }
 
-fn build_type(
+fn build_type<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     index: &ProgramIndex,
     template: &TyTemplate,
     frame: bool,
 ) -> Result<String, &'static str> {
-    let part = |part: &TyTemplate| build_type(index, part, frame);
+    let part = |part: &TyTemplate| build_type(lookup, index, part, frame);
     let parts = |parts: &[TyTemplate]| {
         parts
             .iter()
@@ -57,8 +63,10 @@ fn build_type(
         TyTemplate::Tuple(elements) => {
             format!("RealizedTy::Tuple(Box::new([{}]))", parts(elements)?)
         }
-        TyTemplate::Class(name, args) => {
-            let (object, _) = index.class_at(name).ok_or("a class not in the program")?;
+        TyTemplate::Class(id, args) => {
+            let (object, _) = index
+                .class_id(lookup, *id)
+                .ok_or("a class not in the program")?;
             if args.is_empty() {
                 format!("vm.class_type(vm.record_object(fr, ObjectIndex::from_raw({object})))")
             } else {
@@ -68,13 +76,15 @@ fn build_type(
                 )
             }
         }
-        TyTemplate::Enum(name) => {
-            let object = index.enum_at(name).ok_or("an enum not in the program")?;
+        TyTemplate::Enum(id) => {
+            let object = index
+                .enum_id(lookup, *id)
+                .ok_or("an enum not in the program")?;
             format!("vm.enum_type(vm.record_object(fr, ObjectIndex::from_raw({object})))")
         }
-        TyTemplate::Interface(name, args, assoc) => {
+        TyTemplate::Interface(id, args, assoc) => {
             let object = index
-                .interface_at(name)
+                .interface_id(lookup, *id)
                 .ok_or("an interface not in the program")?;
             let args = parts(args)?;
             let assoc = assoc

@@ -6,8 +6,8 @@ use baml_compiler2_mir::{BlockId, CellId, Operand, Place};
 use super::{Expr, Gen, Generator, unsupported};
 use crate::{admit::Rejection, analysis::Repr, render::coerce};
 
-impl<'db> Generator<'_, 'db> {
-    pub(super) fn operand(&mut self, block: BlockId, operand: &Operand<'db>) -> Gen<Expr> {
+impl Generator<'_, '_> {
+    pub(super) fn operand(&mut self, block: BlockId, operand: &Operand) -> Gen<Expr> {
         let expr = match operand {
             Operand::Copy(place) | Operand::Move(place) => self.load(block, place)?,
             Operand::Constant(constant) => self.constant(block, constant)?,

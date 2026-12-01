@@ -1,16 +1,15 @@
 //! Admission and reachability for Rust emission.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 
 use baml_base::SourceRoot;
-use baml_compiler2_hir::{
-    file_package::file_package,
-    item_data::{file_functions, file_lets, is_required_interface_method},
-    package::world_files,
-};
+use baml_compiler2_hir::{loc::DeclRef, package::world_files};
 use baml_compiler2_mir::{
-    MirFunction, MirFunctionBody, MirFunctionKind, OptLevel, lower_function,
-    lower_global_initializer, lower_package_init,
+    BcuLookup, BcuModule, BcuResolver, FuncKey, InlineCallee, MirFunction, MirFunctionBody,
+    MirFunctionKind, OptLevel, ResolvedFunc, lower_package,
 };
 use bex_vm_types::{FunctionKind, Program};
 
@@ -109,8 +108,13 @@ pub fn compile_program(
     if entries.is_some() {
         retain_reachable(&index, &mut lowered);
     }
-    let (bodies, functions, builtins) =
-        admission_fixpoint(db, &index, &mut lowered.units, &mut lowered.rejected);
+    let (bodies, functions, builtins) = admission_fixpoint(
+        db,
+        &index,
+        &lowered.modules,
+        &mut lowered.units,
+        &mut lowered.rejected,
+    );
 
     let source = render_module(&bodies, &functions, &builtins, artifact_path, fingerprint);
     Ok(RustModule {
@@ -120,106 +124,190 @@ pub fn compile_program(
     })
 }
 
-struct LoweredProgram<'db> {
-    units: BTreeMap<usize, Unit<'db>>,
+struct LoweredProgram {
+    modules: HashMap<SourceRoot, Arc<BcuModule>>,
+    units: BTreeMap<usize, Unit>,
     rejected: Vec<(String, Rejection)>,
     refs: HashMap<usize, BTreeSet<usize>>,
     seeds: BTreeSet<usize>,
 }
 
-fn lower_program<'db>(
-    db: &'db dyn baml_compiler2_mir::Db,
+fn lower_program(
+    db: &dyn baml_compiler2_mir::Db,
     root: SourceRoot,
     program: &Program,
     index: &ProgramIndex,
     opt: OptLevel,
     entries: Option<&[usize]>,
-) -> LoweredProgram<'db> {
+) -> LoweredProgram {
     // Rendered names can collide across and within packages.
-    let mut units: BTreeMap<usize, Unit<'db>> = BTreeMap::new();
+    let mut units: BTreeMap<usize, Unit> = BTreeMap::new();
     let mut rejected: Vec<(String, Rejection)> = Vec::new();
     // Rejected bodies still contribute edges to reachability.
     let mut refs: HashMap<usize, BTreeSet<usize>> = HashMap::new();
     let mut seeds: BTreeSet<usize> = entries.into_iter().flatten().copied().collect();
 
+    let mut seen_roots: HashSet<SourceRoot> = HashSet::new();
+    let mut source_roots: Vec<SourceRoot> = Vec::new();
+    for &file in world_files(db, root) {
+        let pkg_root = file.source_root(db);
+        if seen_roots.insert(pkg_root) {
+            source_roots.push(pkg_root);
+        }
+    }
+
+    // Lower every source-backed package once so `BcuResolver` can be bound once
+    // per package and shared across both the body pass and the `$init` pass.
+    let mut modules: HashMap<SourceRoot, Arc<BcuModule>> = HashMap::new();
+    let mut lowered_roots: Vec<SourceRoot> = Vec::new();
+    for pkg_root in source_roots {
+        match lower_package(db, pkg_root, opt) {
+            Ok(module) => {
+                modules.insert(pkg_root, Arc::clone(module));
+                lowered_roots.push(pkg_root);
+            }
+            Err(error) => {
+                reject(
+                    &mut rejected,
+                    pkg_root.path(db).display().to_string(),
+                    Rejection::Invalid(format!("lowering failed: {error:?}")),
+                );
+            }
+        }
+    }
+
+    let mut failed_bind: Vec<SourceRoot> = Vec::new();
+    let mut resolvers: HashMap<SourceRoot, BcuResolver<'_, '_>> = HashMap::new();
+    for &pkg_root in &lowered_roots {
+        match BcuResolver::new(db, pkg_root, &modules[&pkg_root]) {
+            Ok(resolver) => {
+                resolvers.insert(pkg_root, resolver);
+            }
+            Err(error) => {
+                reject(
+                    &mut rejected,
+                    pkg_root.path(db).display().to_string(),
+                    Rejection::Invalid(format!("resolving BCU module failed: {error}")),
+                );
+                failed_bind.push(pkg_root);
+            }
+        }
+    }
+
     let mut admission = Admission {
-        db,
-        root,
         opt,
         index,
         units: &mut units,
         rejected: &mut rejected,
     };
 
-    for &file in world_files(db, root) {
-        admission.root = file.source_root(db);
-        let package = index.package_of(file_package(db, file).root);
-        for &function in file_functions(db, file) {
-            if is_required_interface_method(db, function) {
-                continue;
-            }
-            let mir = match lower_function(db, function, opt) {
-                Ok(mir) => mir,
-                Err(error) => {
-                    reject(
-                        admission.rejected,
-                        format!("{function:?}"),
-                        Rejection::Invalid(format!("lowering failed: {error:?}")),
+    for &pkg_root in &lowered_roots {
+        let Some(resolver) = resolvers.get(&pkg_root) else {
+            continue;
+        };
+        let module = &modules[&pkg_root];
+        let package = index.package_of(pkg_root);
+
+        for (func_id, local_func) in module.funcs.iter_locals() {
+            let mir = &local_func.body;
+            let callee = InlineCallee::Func(func_id);
+            match &local_func.key {
+                FuncKey::Free { .. }
+                | FuncKey::Method { .. }
+                | FuncKey::InterfaceDefault { .. }
+                | FuncKey::ImplMethod { .. } => {
+                    let MirFunctionKind::Bytecode(body) = &mir.kind else {
+                        continue;
+                    };
+                    // Lambdas are admitted independently of their parent.
+                    admission.admit_lambdas(resolver, &callee, body, &mir.lambdas, &[], package);
+                    let Some(ResolvedFunc::Function(DeclRef::Source(function))) =
+                        resolver.resolve_func(func_id)
+                    else {
+                        reject(
+                            admission.rejected,
+                            resolver.func_display_name(func_id),
+                            Rejection::Invalid("local function did not resolve to source".into()),
+                        );
+                        continue;
+                    };
+                    let Some(object) = index.declared(db, function) else {
+                        reject(
+                            admission.rejected,
+                            resolver.func_display_name(func_id),
+                            Rejection::Invalid(
+                                "no function of this identity in the program".into(),
+                            ),
+                        );
+                        continue;
+                    };
+                    if entries.is_some() {
+                        refs.insert(
+                            object,
+                            references(resolver, index, &callee, body, &mir.lambdas),
+                        );
+                    }
+                    admission.admit_unit(
+                        resolver,
+                        callee,
+                        object,
+                        mir.arity,
+                        body,
+                        &mir.lambdas,
+                        Vec::new(),
+                        package,
                     );
-                    continue;
                 }
-            };
-            let MirFunctionKind::Bytecode(body) = &mir.kind else {
-                continue;
-            };
-            // Lambdas are admitted independently of their parent.
-            admission.admit_lambdas(body, &mir.lambdas, &[], package);
-            let Some(object) = index.declared(db, function) else {
-                reject(
-                    admission.rejected,
-                    mir.identity.display_name(db),
-                    Rejection::Invalid("no function of this identity in the program".into()),
-                );
-                continue;
-            };
-            if entries.is_some() {
-                refs.insert(object, references(db, index, body, &mir.lambdas));
-            }
-            admission.admit_unit(object, mir.arity, body, &mir.lambdas, Vec::new(), package);
-        }
-        for &binding in file_lets(db, file) {
-            let name = baml_compiler2_mir::definition_display_name(
-                db,
-                baml_compiler2_hir::contributions::Definition::Let(binding),
-            );
-            let mir = match lower_global_initializer(db, binding, opt) {
-                Ok(mir) => mir,
-                Err(error) => {
-                    reject(
-                        admission.rejected,
-                        bex_vm_types::init_let_helper_name(&name),
-                        Rejection::Invalid(format!("lowering failed: {error:?}")),
+                FuncKey::GlobalInit(_) => {
+                    let name = resolver.func_display_name(func_id);
+                    let Some(ResolvedFunc::GlobalInit(DeclRef::Source(binding))) =
+                        resolver.resolve_func(func_id)
+                    else {
+                        reject(
+                            admission.rejected,
+                            name,
+                            Rejection::Invalid(
+                                "local initializer did not resolve to source".into(),
+                            ),
+                        );
+                        continue;
+                    };
+                    let Some(object) = index.let_helper(db, binding) else {
+                        reject(
+                            admission.rejected,
+                            name,
+                            Rejection::Invalid(
+                                "no initializer of this identity in the program".into(),
+                            ),
+                        );
+                        continue;
+                    };
+                    let MirFunctionKind::Bytecode(body) = &mir.kind else {
+                        continue;
+                    };
+                    if entries.is_some() {
+                        seeds.insert(object);
+                        refs.insert(
+                            object,
+                            references(resolver, index, &callee, body, &mir.lambdas),
+                        );
+                    }
+                    admission.admit_lambdas(resolver, &callee, body, &mir.lambdas, &[], package);
+                    admission.admit_unit(
+                        resolver,
+                        callee,
+                        object,
+                        0,
+                        body,
+                        &mir.lambdas,
+                        Vec::new(),
+                        package,
                     );
-                    continue;
                 }
-            };
-            let Some(object) = index.let_helper(db, binding) else {
-                reject(
-                    admission.rejected,
-                    bex_vm_types::init_let_helper_name(&name),
-                    Rejection::Invalid("no initializer of this identity in the program".into()),
-                );
-                continue;
-            };
-            let MirFunctionKind::Bytecode(body) = &mir.kind else {
-                continue;
-            };
-            if entries.is_some() {
-                seeds.insert(object);
-                refs.insert(object, references(db, index, body, &mir.lambdas));
+                FuncKey::PackageInit | FuncKey::TestInit => {
+                    // PackageInit is handled in the sorted `$init` pass below; TestInit is not emitted here.
+                }
             }
-            admission.admit_lambdas(body, &mir.lambdas, &[], package);
-            admission.admit_unit(object, 0, body, &mir.lambdas, Vec::new(), package);
         }
     }
 
@@ -233,37 +321,57 @@ fn lower_program<'db>(
         .collect();
     inits.sort_unstable();
     for (object, package_root, ordinal) in inits {
-        let mir = match lower_package_init(db, package_root) {
-            Ok(Some(mir)) => mir,
-            Ok(None) => {
-                reject(
-                    admission.rejected,
-                    index.display(object).to_owned(),
-                    Rejection::Invalid("a `$init` for a package without globals".into()),
-                );
-                continue;
-            }
-            Err(error) => {
-                reject(
-                    admission.rejected,
-                    index.display(object).to_owned(),
-                    Rejection::Invalid(format!("lowering failed: {error:?}")),
-                );
-                continue;
-            }
+        let Some(resolver) = resolvers.get(&package_root) else {
+            continue;
         };
+        let module = &modules[&package_root];
+        let Some(init_func_id) = module.init_func else {
+            reject(
+                admission.rejected,
+                index.display(object).to_owned(),
+                Rejection::Invalid("a `$init` for a package without globals".into()),
+            );
+            continue;
+        };
+        let Some(local_func) = module.funcs.get_local(init_func_id) else {
+            reject(
+                admission.rejected,
+                index.display(object).to_owned(),
+                Rejection::Invalid("`$init` FuncId missing from BcuModule".into()),
+            );
+            continue;
+        };
+        let mir = &local_func.body;
         let MirFunctionKind::Bytecode(body) = &mir.kind else {
             continue;
         };
+        let callee = InlineCallee::Func(init_func_id);
         if entries.is_some() {
             seeds.insert(object);
-            refs.insert(object, references(db, index, body, &mir.lambdas));
+            refs.insert(
+                object,
+                references(resolver, index, &callee, body, &mir.lambdas),
+            );
         }
-        admission.root = package_root;
-        admission.admit_unit(object, 0, body, &mir.lambdas, Vec::new(), Some(ordinal));
+        admission.admit_unit(
+            resolver,
+            callee,
+            object,
+            0,
+            body,
+            &mir.lambdas,
+            Vec::new(),
+            Some(ordinal),
+        );
+    }
+
+    drop(resolvers);
+    for pkg_root in failed_bind {
+        modules.remove(&pkg_root);
     }
 
     LoweredProgram {
+        modules,
         units,
         rejected,
         refs,
@@ -271,12 +379,13 @@ fn lower_program<'db>(
     }
 }
 
-fn retain_reachable(index: &ProgramIndex, lowered: &mut LoweredProgram<'_>) {
+fn retain_reachable(index: &ProgramIndex, lowered: &mut LoweredProgram) {
     let LoweredProgram {
         units,
         rejected,
         refs,
         seeds,
+        ..
     } = lowered;
     seeds.extend(index.user_methods.iter().copied());
     let reached = reachable(std::mem::take(seeds), refs);
@@ -296,9 +405,22 @@ fn retain_reachable(index: &ProgramIndex, lowered: &mut LoweredProgram<'_>) {
 fn admission_fixpoint(
     db: &dyn baml_compiler2_mir::Db,
     index: &ProgramIndex,
-    units: &mut BTreeMap<usize, Unit<'_>>,
+    modules: &HashMap<SourceRoot, Arc<BcuModule>>,
+    units: &mut BTreeMap<usize, Unit>,
     rejected: &mut Vec<(String, Rejection)>,
 ) -> (String, Vec<CompiledFunction>, BTreeMap<String, usize>) {
+    let resolvers: HashMap<SourceRoot, BcuResolver<'_, '_>> = modules
+        .iter()
+        .map(|(&pkg_root, module)| {
+            let resolver = BcuResolver::new(db, pkg_root, module).unwrap_or_else(|err| {
+                unreachable!(
+                    "module for `{}` already bound in lower_program: {err}",
+                    pkg_root.path(db).display()
+                )
+            });
+            (pkg_root, resolver)
+        })
+        .collect();
     // Every failed round removes at least one unit.
     loop {
         let graph: BTreeMap<usize, BTreeSet<usize>> = units
@@ -351,7 +473,6 @@ fn admission_fixpoint(
         let mut failed = Vec::new();
         for (&object, unit) in units.iter() {
             let program = ProgramContext {
-                db,
                 index,
                 symbols: &symbols,
                 pausing: &pausing,
@@ -359,7 +480,8 @@ fn admission_fixpoint(
                 signatures: &signatures,
                 masks: &masks,
             };
-            let mut generator = Generator::new(&program, &mut builtins, object, unit);
+            let lookup: &dyn BcuLookup<'_> = &resolvers[&unit.root];
+            let mut generator = Generator::new(&program, lookup, &mut builtins, object, unit);
             match generator.function(&symbols[&object]) {
                 Ok(code) => {
                     let Ok(slots) = u32::try_from(generator.slots) else {
@@ -396,22 +518,23 @@ fn admission_fixpoint(
     }
 }
 
-struct Admission<'a, 'db> {
-    root: SourceRoot,
-    db: &'db dyn baml_compiler2_mir::Db,
+struct Admission<'a> {
     opt: OptLevel,
     index: &'a ProgramIndex<'a>,
-    units: &'a mut BTreeMap<usize, Unit<'db>>,
+    units: &'a mut BTreeMap<usize, Unit>,
     rejected: &'a mut Vec<(String, Rejection)>,
 }
 
-impl<'db> Admission<'_, 'db> {
-    fn admit_unit(
+impl Admission<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn admit_unit<'db>(
         &mut self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        callee: InlineCallee,
         object: usize,
         arity: usize,
-        body: &MirFunctionBody<'db>,
-        lambdas: &[MirFunction<'db>],
+        body: &MirFunctionBody,
+        lambdas: &[MirFunction],
         captures: Vec<Repr>,
         package: Option<u32>,
     ) {
@@ -419,13 +542,13 @@ impl<'db> Admission<'_, 'db> {
         if !matches!(info.kind, FunctionKind::Bytecode) {
             return;
         }
-        match Analysis::new(
-            self.db, self.opt, self.index, arity, body, captures, self.root,
-        ) {
+        match Analysis::new(lookup, self.opt, self.index, arity, body, captures) {
             Ok(analysis) => {
                 self.units.insert(
                     object,
                     Unit {
+                        root: lookup.root(),
+                        callee,
                         body: body.clone(),
                         lambdas: lambdas.to_vec(),
                         analysis,
@@ -443,10 +566,12 @@ impl<'db> Admission<'_, 'db> {
     }
 
     /// Admit nested lambdas with their enclosing capture representations.
-    fn admit_lambdas(
+    fn admit_lambdas<'db>(
         &mut self,
-        parent_body: &MirFunctionBody<'db>,
-        lambdas: &[MirFunction<'db>],
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        parent_callee: &InlineCallee,
+        parent_body: &MirFunctionBody,
+        lambdas: &[MirFunction],
         captures: &[Repr],
         package: Option<u32>,
     ) {
@@ -455,17 +580,35 @@ impl<'db> Admission<'_, 'db> {
             let MirFunctionKind::Bytecode(body) = &lambda.kind else {
                 continue;
             };
-            let captures = capture_reprs(parent_body, lambda_idx, &values, captures);
-            let Some(object) = self.index.lambda(self.db, &lambda.identity) else {
+            let Some((kind, ordinal)) = lambda.synthetic else {
                 reject(
                     self.rejected,
-                    lambda.identity.display_name(self.db),
+                    format!("{parent_callee:?}[{lambda_idx}]"),
+                    Rejection::Invalid("lambda missing synthetic identity metadata".into()),
+                );
+                continue;
+            };
+            let lambda_callee = InlineCallee::synthetic(parent_callee.clone(), kind, ordinal);
+            let captures = capture_reprs(parent_body, lambda_idx, &values, captures);
+            let Some(object) = self.index.lambda(lookup, &lambda_callee) else {
+                reject(
+                    self.rejected,
+                    lookup.inline_callee_display_name(&lambda_callee),
                     Rejection::Invalid("no function of this identity in the program".into()),
                 );
                 continue;
             };
-            self.admit_lambdas(body, &lambda.lambdas, &captures, package);
+            self.admit_lambdas(
+                lookup,
+                &lambda_callee,
+                body,
+                &lambda.lambdas,
+                &captures,
+                package,
+            );
             self.admit_unit(
+                lookup,
+                lambda_callee,
                 object,
                 lambda.arity,
                 body,
@@ -480,7 +623,7 @@ impl<'db> Admission<'_, 'db> {
 /// Per compiled body, the locality-mask bits some compiled caller can set:
 /// the least fixed point over direct calls, from entries the VM makes with
 /// mask 0. Only pruning: the mask a call passes at run time decides.
-fn mask_bits(units: &BTreeMap<usize, Unit<'_>>) -> HashMap<usize, u64> {
+fn mask_bits(units: &BTreeMap<usize, Unit>) -> HashMap<usize, u64> {
     let mut bits: HashMap<usize, u64> = HashMap::new();
     loop {
         let mut changed = false;
@@ -525,10 +668,12 @@ fn symbol_for(name: &str, object: usize) -> String {
     format!("{symbol}_{object}")
 }
 
-pub(crate) struct Unit<'db> {
+pub(crate) struct Unit {
+    pub(crate) root: SourceRoot,
+    pub(crate) callee: InlineCallee,
     pub(crate) recursive: bool,
-    pub(crate) body: MirFunctionBody<'db>,
-    pub(crate) lambdas: Vec<MirFunction<'db>>,
+    pub(crate) body: MirFunctionBody,
+    pub(crate) lambdas: Vec<MirFunction>,
     pub(crate) analysis: Analysis,
     /// Ordinal of the package that owns the function.
     pub(crate) package: Option<u32>,
@@ -587,7 +732,7 @@ fn recursive_functions(graph: &BTreeMap<usize, BTreeSet<usize>>) -> BTreeSet<usi
 }
 
 /// Propagate a call effect until the set stops growing.
-fn propagate_pausing(units: &BTreeMap<usize, Unit<'_>>, set: &mut BTreeSet<usize>) {
+fn propagate_pausing(units: &BTreeMap<usize, Unit>, set: &mut BTreeSet<usize>) {
     loop {
         let grown: Vec<usize> = units
             .iter()

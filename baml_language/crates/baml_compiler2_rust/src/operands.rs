@@ -2,9 +2,9 @@
 
 use baml_compiler2_mir::{Operand, Rvalue, StatementKind, Terminator};
 
-pub(crate) fn walk_statement_operands<'a, 'db>(
-    statement: &'a StatementKind<'db>,
-    f: &mut impl FnMut(&'a Operand<'db>),
+pub(crate) fn walk_statement_operands<'a>(
+    statement: &'a StatementKind,
+    f: &mut impl FnMut(&'a Operand),
 ) {
     match statement {
         StatementKind::Assign { value, .. } => walk_rvalue_operands(value, f),
@@ -20,7 +20,7 @@ pub(crate) fn walk_statement_operands<'a, 'db>(
     }
 }
 
-fn walk_rvalue_operands<'a, 'db>(value: &'a Rvalue<'db>, f: &mut impl FnMut(&'a Operand<'db>)) {
+fn walk_rvalue_operands<'a>(value: &'a Rvalue, f: &mut impl FnMut(&'a Operand)) {
     match value {
         Rvalue::Use(x)
         | Rvalue::Narrow(x)
@@ -69,9 +69,9 @@ fn walk_rvalue_operands<'a, 'db>(value: &'a Rvalue<'db>, f: &mut impl FnMut(&'a 
     }
 }
 
-pub(crate) fn walk_terminator_operands<'a, 'db>(
-    terminator: &'a Terminator<'db>,
-    f: &mut impl FnMut(&'a Operand<'db>),
+pub(crate) fn walk_terminator_operands<'a>(
+    terminator: &'a Terminator,
+    f: &mut impl FnMut(&'a Operand),
 ) {
     match terminator {
         Terminator::Call { callee, args, .. } | Terminator::CallValue { callee, args, .. } => {

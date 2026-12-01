@@ -7,7 +7,7 @@ use std::{
 };
 
 use baml_compiler2_mir::{
-    Constant, IntrinsicOp, Local, MirFunctionBody, Operand, Place, RuntimeTy, Rvalue,
+    BcuLookup, Constant, IntrinsicOp, Local, MirFunctionBody, Operand, Place, RuntimeTy, Rvalue,
     StatementKind, Terminator, TyTemplate, UnaryOp,
     memory::{Resources, place_reads, walk_operand_places, walk_rvalue_places},
 };
@@ -101,7 +101,7 @@ pub(crate) struct Analysis {
 
 impl Analysis {
     /// Captured parameters enter as `Value`; type locals have no value binding.
-    pub(crate) fn signature(&self, body: &MirFunctionBody<'_>) -> Signature {
+    pub(crate) fn signature(&self, body: &MirFunctionBody) -> Signature {
         let params = (1..=self.arity)
             .map(|i| {
                 if i >= body.locals.len() || self.is_type_local(i) || body.locals[i].is_captured {
@@ -120,13 +120,12 @@ impl Analysis {
     }
 
     pub(crate) fn new<'db>(
-        db: &'db dyn baml_compiler2_mir::Db,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
         opt: baml_compiler2_mir::OptLevel,
         index: &ProgramIndex,
         arity: usize,
-        body: &MirFunctionBody<'db>,
+        body: &MirFunctionBody,
         captures: Vec<Repr>,
-        root: baml_base::SourceRoot,
     ) -> Result<Self, Rejection> {
         if arity + 1 > body.locals.len() {
             return Err(Rejection::Invalid("fewer locals than parameters".into()));
@@ -136,7 +135,7 @@ impl Analysis {
         }
         let values = value_reprs(body);
         let reprs = slot_reprs(body, &values);
-        let (static_types, deferred_types, intrinsics) = type_locals(index, body);
+        let (static_types, deferred_types, intrinsics) = type_locals(lookup, index, body);
         let mut cfg = Cfg {
             entry: body.entry.0,
             flows: Vec::with_capacity(body.blocks.len()),
@@ -153,13 +152,13 @@ impl Analysis {
             cfg.flows.push(flow_of(terminator));
             cfg.unwinds.push(block.unwind.map(|b| b.0));
             if let Terminator::Call { callee, .. } = terminator
-                && let Some(callee) = user_callee(db, index, callee)
+                && let Some(callee) = user_callee(lookup, index, callee)
             {
                 user_callees.insert(callee);
                 user_callees_at.insert(block.id.0, callee);
             }
             suspends |= suspends_directly(
-                db,
+                lookup,
                 index,
                 body,
                 terminator,
@@ -186,7 +185,7 @@ impl Analysis {
             hooked: intrinsics.hooked,
             binds_types: intrinsics.binds_types,
             hook_results: intrinsics.hook_results,
-            escape: baml_compiler2_mir::escape::analyze(db, root, body, arity, opt),
+            escape: baml_compiler2_mir::escape::analyze(lookup, body, arity, opt),
         })
     }
 
@@ -207,7 +206,7 @@ struct Intrinsics {
     hook_results: BTreeSet<usize>,
 }
 
-fn slot_reprs(body: &MirFunctionBody<'_>, values: &[Repr]) -> Vec<Repr> {
+fn slot_reprs(body: &MirFunctionBody, values: &[Repr]) -> Vec<Repr> {
     values
         .iter()
         .zip(&body.locals)
@@ -221,9 +220,10 @@ fn slot_reprs(body: &MirFunctionBody<'_>, values: &[Repr]) -> Vec<Repr> {
         .collect()
 }
 
-fn type_locals(
+fn type_locals<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     index: &ProgramIndex,
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
 ) -> (
     HashMap<usize, StaticTy>,
     HashMap<usize, TyTemplate>,
@@ -266,7 +266,7 @@ fn type_locals(
                 written.insert(local.0);
                 continue;
             };
-            if let Some(code) = static_realized(index, template) {
+            if let Some(code) = static_realized(lookup, index, template) {
                 let primitive = is_primitive(template);
                 static_types.insert(local.0, StaticTy { code, primitive });
             } else {
@@ -292,13 +292,13 @@ fn type_locals(
     (static_types, deferred_types, intrinsics)
 }
 
-fn destination<'a>(terminator: &'a Terminator<'_>) -> Option<&'a Place> {
+fn destination(terminator: &Terminator) -> Option<&Place> {
     continuation(terminator).map(|(place, _)| place)
 }
 
-pub(crate) fn continuation<'a>(
-    terminator: &'a Terminator<'_>,
-) -> Option<(&'a Place, baml_compiler2_mir::BlockId)> {
+pub(crate) fn continuation(
+    terminator: &Terminator,
+) -> Option<(&Place, baml_compiler2_mir::BlockId)> {
     match terminator {
         Terminator::Call {
             destination,
@@ -337,7 +337,7 @@ fn mentions(place: &Place, local: usize) -> bool {
     reads.locals.contains(&Local(local))
 }
 
-fn statement_reads(statement: &StatementKind<'_>, local: usize) -> bool {
+fn statement_reads(statement: &StatementKind, local: usize) -> bool {
     let mut reads = false;
     match statement {
         StatementKind::Assign { value, .. } => {
@@ -351,7 +351,7 @@ fn statement_reads(statement: &StatementKind<'_>, local: usize) -> bool {
 }
 
 /// Whether `terminator` reads or writes `local`.
-fn terminator_mentions(terminator: &Terminator<'_>, local: usize) -> bool {
+fn terminator_mentions(terminator: &Terminator, local: usize) -> bool {
     let mut found = destination(terminator).is_some_and(|place| mentions(place, local))
         || matches!(terminator, Terminator::NarrowBind { destination, .. } if destination.0 == local);
     walk_terminator_places(terminator, &mut |place| found |= mentions(place, local));
@@ -361,7 +361,7 @@ fn terminator_mentions(terminator: &Terminator<'_>, local: usize) -> bool {
 /// Whether every read of `local` follows its load at (`block`, `statement`)
 /// in that block, with no type binding between the load and the read.
 fn read_only_after_load(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     local: usize,
     block: usize,
     statement: usize,
@@ -396,7 +396,7 @@ fn read_only_after_load(
 
 /// A parameter that may hold "omitted" and an in-place bool coercion's
 /// local, which must keep its uncoerced value, both need `Value` slots.
-pub(crate) fn value_reprs(body: &MirFunctionBody<'_>) -> Vec<Repr> {
+pub(crate) fn value_reprs(body: &MirFunctionBody) -> Vec<Repr> {
     let mut values: Vec<Repr> = body
         .locals
         .iter()
@@ -431,7 +431,7 @@ pub(crate) fn value_reprs(body: &MirFunctionBody<'_>) -> Vec<Repr> {
 
 /// Captures inherit their value representation from a parent local or capture.
 pub(crate) fn capture_reprs(
-    parent: &MirFunctionBody<'_>,
+    parent: &MirFunctionBody,
     lambda_idx: usize,
     values: &[Repr],
     captures: &[Repr],
@@ -469,7 +469,7 @@ pub(crate) fn capture_reprs(
     Vec::new()
 }
 
-fn flow_of(terminator: &Terminator<'_>) -> Flow {
+fn flow_of(terminator: &Terminator) -> Flow {
     match terminator {
         Terminator::Goto { target } => Flow::Goto(target.0),
         Terminator::Branch {
@@ -506,10 +506,10 @@ fn flow_of(terminator: &Terminator<'_>) -> Flow {
 
 /// Direct suspension excludes user callees, handled by the admission fixpoint.
 pub(crate) fn suspends_directly<'db>(
-    db: &'db dyn baml_compiler2_mir::Db,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     index: &ProgramIndex,
-    body: &MirFunctionBody<'db>,
-    terminator: &Terminator<'db>,
+    body: &MirFunctionBody,
+    terminator: &Terminator,
     static_types: &HashMap<usize, StaticTy>,
     hook_results: &BTreeSet<usize>,
 ) -> bool {
@@ -537,7 +537,7 @@ pub(crate) fn suspends_directly<'db>(
                 return true;
             };
             // Generation rejects missing callees.
-            let Some((_, info)) = index.function(db, *func) else {
+            let Some((_, info)) = index.func_id(lookup, *func) else {
                 return false;
             };
             match info.kind {
@@ -558,14 +558,14 @@ pub(crate) fn suspends_directly<'db>(
 }
 
 pub(crate) fn user_callee<'db>(
-    db: &'db dyn baml_compiler2_mir::Db,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     index: &ProgramIndex,
-    callee: &Operand<'db>,
+    callee: &Operand,
 ) -> Option<usize> {
     let Operand::Constant(Constant::Function(func)) = callee else {
         return None;
     };
-    let (object, info) = index.function(db, *func)?;
+    let (object, info) = index.func_id(lookup, *func)?;
     matches!(info.kind, FunctionKind::Bytecode).then_some(object)
 }
 
@@ -581,13 +581,13 @@ pub(crate) struct CallShape {
 }
 
 pub(crate) fn call_shape(
-    body: &MirFunctionBody<'_>,
-    args: &[Operand<'_>],
+    body: &MirFunctionBody,
+    args: &[Operand],
     ntypeargs: usize,
     static_types: &HashMap<usize, StaticTy>,
 ) -> CallShape {
     let ntypeargs = ntypeargs.min(args.len());
-    let local_of = |arg: &Operand<'_>| match arg {
+    let local_of = |arg: &Operand| match arg {
         Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => Some(local.0),
         _ => None,
     };
@@ -614,7 +614,7 @@ pub(crate) fn call_shape(
 }
 
 /// The static type of a local or scalar constant operand.
-pub(crate) fn operand_ty(body: &MirFunctionBody<'_>, operand: &Operand<'_>) -> Option<RuntimeTy> {
+pub(crate) fn operand_ty(body: &MirFunctionBody, operand: &Operand) -> Option<RuntimeTy> {
     match operand {
         Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => {
             Some(body.locals[local.0].ty.clone())
@@ -732,8 +732,12 @@ fn is_primitive(template: &TyTemplate) -> bool {
     }
 }
 
-pub(crate) fn static_realized(index: &ProgramIndex, template: &TyTemplate) -> Option<String> {
-    realized_expr(index, template, false)
+pub(crate) fn static_realized<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    index: &ProgramIndex,
+    template: &TyTemplate,
+) -> Option<String> {
+    realized_expr(lookup, index, template, false)
 }
 
 pub(crate) fn reads_frame(template: &TyTemplate) -> bool {
@@ -742,7 +746,7 @@ pub(crate) fn reads_frame(template: &TyTemplate) -> bool {
     reads
 }
 
-fn walk_terminator_places<'a>(terminator: &'a Terminator<'_>, f: &mut impl FnMut(&'a Place)) {
+fn walk_terminator_places<'a>(terminator: &'a Terminator, f: &mut impl FnMut(&'a Place)) {
     walk_terminator_operands(terminator, &mut |operand| walk_operand_places(operand, f));
     if let Terminator::Await { future, .. } = terminator {
         f(future);

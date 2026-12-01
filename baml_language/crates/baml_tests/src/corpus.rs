@@ -37,7 +37,10 @@ use std::{
 
 use baml_base::SourceFile;
 use baml_compiler2_hir::item_data::{file_functions, function_source_map};
-use baml_compiler2_mir::{OptLevel, lower_function, pretty::display_function};
+use baml_compiler2_mir::{
+    BcuResolver, InlineCallee, OptLevel, func_id_for_function, lower_package,
+    pretty::display_function,
+};
 use baml_db::ProjectDatabase;
 use bex_vm::debug::{BytecodeFormat, display_program};
 use bex_vm_types::Function;
@@ -172,6 +175,11 @@ fn validate_snapshot_policy(files: &[(String, String)]) {
 /// MIR for selected functions in source order. Everything else is still
 /// lowered by full-corpus bytecode emission, but does not get a textual dump.
 fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], out: &mut String) {
+    let root = file.source_root(db);
+    let module = lower_package(db, root, OptLevel::Two)
+        .as_ref()
+        .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
+    let resolver = BcuResolver::new(db, root, module).expect("resolver binds");
     let mut functions = file_functions(db, file).to_vec();
     functions.sort_by_key(|loc| function_source_map(db, *loc).span.start());
     let mut found = std::collections::BTreeSet::new();
@@ -180,10 +188,19 @@ fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], o
         let name = &file.text(db)[name_span];
         if names.contains(&name) {
             found.insert(name.to_owned());
-            let mir = lower_function(db, func_loc, OptLevel::Two)
-                .as_ref()
-                .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
-            writeln!(out, "{}", display_function(db, mir)).unwrap();
+            let func_id = func_id_for_function(db, root, func_loc)
+                .unwrap_or_else(|| panic!("MIR snapshot function {name} has no FuncId"));
+            let mir = &module
+                .funcs
+                .get_local(func_id)
+                .expect("local function exists")
+                .body;
+            writeln!(
+                out,
+                "{}",
+                display_function(&resolver, &InlineCallee::Func(func_id), mir)
+            )
+            .unwrap();
         }
     }
     for name in names {

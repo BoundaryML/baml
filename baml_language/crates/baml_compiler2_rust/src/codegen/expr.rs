@@ -1,8 +1,8 @@
 //! Rvalues: operators, type tests, and aggregates.
 
 use baml_compiler2_mir::{
-    AggregateKind, BinOp, BlockId, BoundFrame, Operand, OperandKind, Rvalue, TyTemplate, TypeTest,
-    UnaryOp, class_display_name, enum_display_name, function_display_name,
+    AggregateKind, BinOp, BlockId, BoundFrame, InlineCallee, Operand, OperandKind, Rvalue,
+    TyTemplate, TypeTest, UnaryOp, class_display_name, enum_display_name,
 };
 use baml_type::typetag;
 use bex_vm_types::ConstValue;
@@ -14,8 +14,8 @@ use crate::{
     render::{binop_name, cmp_name, object_value},
 };
 
-impl<'db> Generator<'_, 'db> {
-    pub(super) fn rvalue(&mut self, block: BlockId, rvalue: &Rvalue<'db>) -> Gen<Expr> {
+impl Generator<'_, '_> {
+    pub(super) fn rvalue(&mut self, block: BlockId, rvalue: &Rvalue) -> Gen<Expr> {
         let code = match rvalue {
             // A change of type moves the value; the store converts its
             // representation to the destination's, as for any value.
@@ -133,8 +133,11 @@ impl<'db> Generator<'_, 'db> {
                     },
                 fields,
             } => {
-                let name = class_display_name(self.db, *class);
-                let Some((object, field_count)) = self.index.class(self.db, *class) else {
+                let name = self.lookup.resolve_class(*class).map_or_else(
+                    || format!("class#{}", class.raw()),
+                    |c| class_display_name(self.db(), c),
+                );
+                let Some((object, field_count)) = self.index.class_id(self.lookup, *class) else {
                     return unsupported(format!("class `{name}` not found in the program"));
                 };
                 if fields.len() != field_count {
@@ -176,13 +179,13 @@ impl<'db> Generator<'_, 'db> {
                     ));
                 };
                 let deep_copy = baml_compiler2_hir_ty::callable::lang_function(
-                    self.db,
+                    self.db(),
                     baml_base::LangPackage::Baml,
                     &[],
                     "deep_copy",
                 );
                 let Some((_, info)) =
-                    deep_copy.and_then(|function| self.index.function(self.db, function))
+                    deep_copy.and_then(|function| self.index.function(self.db(), function))
                 else {
                     return unsupported("`baml.deep_copy` not found in the program");
                 };
@@ -220,8 +223,12 @@ impl<'db> Generator<'_, 'db> {
                         self.lambdas.len()
                     )));
                 };
-                let Some(object) = self.index.lambda(self.db, &lambda.identity) else {
-                    let name = lambda.identity.display_name(self.db);
+                let (kind, ordinal) = lambda.synthetic.ok_or_else(|| {
+                    Rejection::Invalid("lambda missing synthetic identity metadata".into())
+                })?;
+                let lambda_callee = InlineCallee::synthetic(self.callee.clone(), kind, ordinal);
+                let Some(object) = self.index.lambda(self.lookup, &lambda_callee) else {
+                    let name = self.lookup.inline_callee_display_name(&lambda_callee);
                     return unsupported(format!("lambda `{name}` not found in the program"));
                 };
                 let types = self.realized_all(type_arg_templates)?;
@@ -238,8 +245,8 @@ impl<'db> Generator<'_, 'db> {
                 receiver,
                 frame: BoundFrame::Receiver,
             } => {
-                let name = function_display_name(self.db, *func);
-                let Some((object, _)) = self.index.function(self.db, *func) else {
+                let name = self.lookup.func_display_name(*func);
+                let Some((object, _)) = self.index.func_id(self.lookup, *func) else {
                     return unsupported(format!("method `{name}` not found in the program"));
                 };
                 let receiver = self.value_operand(block, receiver)?;
@@ -255,8 +262,8 @@ impl<'db> Generator<'_, 'db> {
                 receiver,
                 frame: BoundFrame::Explicit(type_arg_templates),
             } => {
-                let name = function_display_name(self.db, *func);
-                let Some((object, _)) = self.index.function(self.db, *func) else {
+                let name = self.lookup.func_display_name(*func);
+                let Some((object, _)) = self.index.func_id(self.lookup, *func) else {
                     return unsupported(format!("method `{name}` not found in the program"));
                 };
                 let type_args = self.realized_all(type_arg_templates)?;
@@ -271,8 +278,8 @@ impl<'db> Generator<'_, 'db> {
                 func,
                 type_arg_templates,
             } => {
-                let name = function_display_name(self.db, *func);
-                let Some((object, _)) = self.index.function(self.db, *func) else {
+                let name = self.lookup.func_display_name(*func);
+                let Some((object, _)) = self.index.func_id(self.lookup, *func) else {
                     return unsupported(format!("function `{name}` not found in the program"));
                 };
                 let Some(&global) = self.index.globals.get(&object) else {
@@ -370,11 +377,14 @@ impl<'db> Generator<'_, 'db> {
         Ok(Expr::new(code, Repr::Value))
     }
 
-    pub(super) fn type_test(&mut self, value: &str, test: &TypeTest<'db>) -> Gen<String> {
+    pub(super) fn type_test(&mut self, value: &str, test: &TypeTest) -> Gen<String> {
         match test {
             TypeTest::Class { class, args } => {
-                let Some((object, _)) = self.index.class(self.db, *class) else {
-                    let name = class_display_name(self.db, *class);
+                let Some((object, _)) = self.index.class_id(self.lookup, *class) else {
+                    let name = self.lookup.resolve_class(*class).map_or_else(
+                        || format!("class#{}", class.raw()),
+                        |c| class_display_name(self.db(), c),
+                    );
                     return unsupported(format!("class `{name}` not found in the program"));
                 };
                 if args.is_empty() {
@@ -390,8 +400,11 @@ impl<'db> Generator<'_, 'db> {
                 ))
             }
             TypeTest::Enum(enum_ref) => {
-                let Some(object) = self.index.enum_(self.db, *enum_ref) else {
-                    let name = enum_display_name(self.db, *enum_ref);
+                let Some(object) = self.index.enum_id(self.lookup, *enum_ref) else {
+                    let name = self.lookup.resolve_enum(*enum_ref).map_or_else(
+                        || format!("enum#{}", enum_ref.raw()),
+                        |e| enum_display_name(self.db(), e),
+                    );
                     return unsupported(format!("enum `{name}` not found in the program"));
                 };
                 Ok(format!(
@@ -428,7 +441,7 @@ impl<'db> Generator<'_, 'db> {
             TyTemplate::Type => return Ok(tag(typetag::TYPE)),
             TyTemplate::Literal(literal, _) => ConstValue::Literal(literal.clone()),
             _ => {
-                let Some(anchored) = self.index.anchor(template) else {
+                let Some(anchored) = self.index.anchor(self.lookup, template) else {
                     return unsupported(
                         "structural type test naming a declaration outside the program",
                     );
@@ -451,10 +464,10 @@ impl<'db> Generator<'_, 'db> {
         if reads_frame(template) {
             return self.realized(template);
         }
-        if let Some(code) = static_realized(self.index, template) {
+        if let Some(code) = static_realized(self.lookup, self.index, template) {
             return Ok(code);
         }
-        let Some(anchored) = self.index.anchor(template) else {
+        let Some(anchored) = self.index.anchor(self.lookup, template) else {
             return unsupported("type naming a declaration outside the program");
         };
         let Some(index) = self

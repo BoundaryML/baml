@@ -26,30 +26,28 @@
 //! let mir = builder.build();
 //! ```
 
-use baml_base::{Name, Span};
+use baml_base::Name;
 
 use crate::{
-    BasicBlock, BlockId, FunctionOwner, Landing, Local, LocalDecl, MirFunction, MirFunctionBody,
-    MirFunctionKind, Operand, Place, RuntimeTy, Rvalue, Statement, StatementKind, SwitchKey,
-    Terminator, TypeTest,
+    BasicBlock, BcuLookup, BcuSpan, BlockId, FunctionOrigin, InlineCallee, Landing, Local,
+    LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue,
+    Statement, StatementKind, SwitchKey, Terminator, TypeTest,
 };
 
 /// Builder for constructing MIR functions.
-pub(crate) struct MirBuilder<'db> {
-    db: &'db dyn crate::Db,
+pub(crate) struct MirBuilder {
     /// Whose body this builder lowers; the built function's identity, and
-    /// the only thing a nested synthetic function or a diagnostic names this
-    /// body by.
-    owner: FunctionOwner<'db>,
+    /// what nested synthetic children or diagnostics name this body by.
+    callee: InlineCallee,
     arity: usize,
-    blocks: Vec<BasicBlock<'db>>,
+    blocks: Vec<BasicBlock>,
     locals: Vec<LocalDecl>,
     /// See [`MirFunctionBody::captures`].
     captures: Vec<Option<RuntimeTy>>,
     current_block: Option<BlockId>,
-    span: Option<Span>,
+    span: Option<BcuSpan>,
     /// Current source span for tagging statements/terminators.
-    pub(crate) current_source_span: Option<Span>,
+    pub(crate) current_source_span: Option<BcuSpan>,
     /// The handler a throw or panic at the current lowering position unwinds
     /// to: the innermost enclosing `catch` handler or `defer` landing pad.
     /// Every block is stamped with it at creation (`BasicBlock::unwind`), and
@@ -88,12 +86,11 @@ pub(crate) struct Shield {
     depth: u32,
 }
 
-impl<'db> MirBuilder<'db> {
+impl MirBuilder {
     /// Create a new MIR builder for a function.
-    pub(crate) fn new(db: &'db dyn crate::Db, owner: FunctionOwner<'db>, arity: usize) -> Self {
+    pub(crate) fn new(callee: InlineCallee, arity: usize) -> Self {
         Self {
-            db,
-            owner,
+            callee,
             arity,
             blocks: Vec::new(),
             locals: Vec::new(),
@@ -107,12 +104,12 @@ impl<'db> MirBuilder<'db> {
         }
     }
 
-    pub(crate) fn owner(&self) -> &FunctionOwner<'db> {
-        &self.owner
+    pub(crate) fn callee(&self) -> &InlineCallee {
+        &self.callee
     }
 
     /// Set the source span for the function.
-    pub(crate) fn set_span(&mut self, span: Span) {
+    pub(crate) fn set_span(&mut self, span: BcuSpan) {
         self.span = Some(span);
     }
 
@@ -120,8 +117,7 @@ impl<'db> MirBuilder<'db> {
     // Local Management
     // ========================================================================
 
-    /// Declare a new local variable or temporary, at `ty`'s canonical
-    /// spelling ([`crate::canonical_ty`]).
+    /// Declare a new local variable or temporary.
     ///
     /// Returns the Local ID. Convention:
     /// - `_0` is the return place
@@ -131,12 +127,12 @@ impl<'db> MirBuilder<'db> {
         &mut self,
         name: Option<Name>,
         ty: RuntimeTy,
-        span: Option<Span>,
+        span: Option<BcuSpan>,
     ) -> Local {
         let id = Local(self.locals.len());
         self.locals.push(LocalDecl {
             name,
-            ty: crate::canonical_ty(self.db, ty),
+            ty,
             span,
             scope_span: None,
             is_captured: false,
@@ -168,12 +164,12 @@ impl<'db> MirBuilder<'db> {
         &mut self,
         name: Option<Name>,
         ty: RuntimeTy,
-        span: Option<Span>,
+        span: Option<BcuSpan>,
     ) -> Local {
         let local = Local(self.locals.len());
         self.locals.push(LocalDecl {
             name,
-            ty: crate::canonical_ty(self.db, ty),
+            ty,
             span,
             scope_span: None,
             is_captured: true,
@@ -233,7 +229,7 @@ impl<'db> MirBuilder<'db> {
         if self.captures.len() <= index {
             self.captures.resize(index + 1, None);
         }
-        self.captures[index] = ty.map(|ty| crate::canonical_ty(self.db, ty));
+        self.captures[index] = ty;
     }
 
     /// The declarations this body's places are typed by so far.
@@ -423,7 +419,7 @@ impl<'db> MirBuilder<'db> {
     // Statement Emission
     // ========================================================================
 
-    fn current_block_mut(&mut self) -> &mut BasicBlock<'db> {
+    fn current_block_mut(&mut self) -> &mut BasicBlock {
         self.check_current_protection();
         let id = self.current_block.expect("no current block set");
         &mut self.blocks[id.0]
@@ -452,7 +448,7 @@ impl<'db> MirBuilder<'db> {
     }
 
     /// Push a statement to the current block.
-    pub(crate) fn push_statement(&mut self, kind: StatementKind<'db>, span: Option<Span>) {
+    pub(crate) fn push_statement(&mut self, kind: StatementKind, span: Option<BcuSpan>) {
         let span = span.or(self.current_source_span);
         let block = self.current_block_mut();
         assert!(
@@ -463,7 +459,7 @@ impl<'db> MirBuilder<'db> {
     }
 
     /// Emit an assignment: `dest = value`
-    pub(crate) fn assign(&mut self, destination: Place, value: Rvalue<'db>) {
+    pub(crate) fn assign(&mut self, destination: Place, value: Rvalue) {
         self.push_statement(StatementKind::Assign { destination, value }, None);
     }
 
@@ -471,10 +467,10 @@ impl<'db> MirBuilder<'db> {
     pub(crate) fn virtual_field_store(
         &mut self,
         iface: crate::TyTemplateInterface,
-        receiver: Operand<'db>,
+        receiver: Operand,
         field_index: u32,
         field: baml_base::Name,
-        value: Operand<'db>,
+        value: Operand,
     ) {
         self.push_statement(
             StatementKind::VirtualFieldStore {
@@ -508,7 +504,7 @@ impl<'db> MirBuilder<'db> {
     // Terminator Emission
     // ========================================================================
 
-    fn set_terminator(&mut self, terminator: Terminator<'db>) {
+    fn set_terminator(&mut self, terminator: Terminator) {
         let terminator_span = self.current_source_span;
         let block = self.current_block_mut();
         assert!(block.terminator.is_none(), "block already has a terminator");
@@ -522,12 +518,7 @@ impl<'db> MirBuilder<'db> {
     }
 
     /// Emit a conditional branch.
-    pub(crate) fn branch(
-        &mut self,
-        condition: Operand<'db>,
-        then_block: BlockId,
-        else_block: BlockId,
-    ) {
+    pub(crate) fn branch(&mut self, condition: Operand, then_block: BlockId, else_block: BlockId) {
         self.set_terminator(Terminator::Branch {
             condition,
             then_block,
@@ -537,8 +528,8 @@ impl<'db> MirBuilder<'db> {
 
     pub(crate) fn narrow_bind(
         &mut self,
-        source: Operand<'db>,
-        test: TypeTest<'db>,
+        source: Operand,
+        test: TypeTest,
         destination: Local,
         then_block: BlockId,
         else_block: BlockId,
@@ -558,11 +549,11 @@ impl<'db> MirBuilder<'db> {
     /// allowing the last arm's comparison to be skipped during codegen.
     pub(crate) fn switch(
         &mut self,
-        discriminant: Operand<'db>,
-        arms: Vec<(SwitchKey<'db>, BlockId)>,
+        discriminant: Operand,
+        arms: Vec<(SwitchKey, BlockId)>,
         otherwise: BlockId,
         exhaustive: bool,
-        arm_names: Vec<(SwitchKey<'db>, String)>,
+        arm_names: Vec<(SwitchKey, String)>,
     ) {
         self.set_terminator(Terminator::Switch {
             discriminant,
@@ -582,8 +573,8 @@ impl<'db> MirBuilder<'db> {
     /// in the callee's own layout.
     pub(crate) fn call(
         &mut self,
-        callee: Operand<'db>,
-        args: Vec<Operand<'db>>,
+        callee: Operand,
+        args: Vec<Operand>,
         destination: Place,
         target: BlockId,
     ) {
@@ -595,8 +586,8 @@ impl<'db> MirBuilder<'db> {
     /// own layout, and the trace attachment last when `has_trace`.
     pub(crate) fn call_with_type_args(
         &mut self,
-        callee: Operand<'db>,
-        args: Vec<Operand<'db>>,
+        callee: Operand,
+        args: Vec<Operand>,
         ntypeargs: usize,
         has_trace: bool,
         destination: Place,
@@ -622,8 +613,8 @@ impl<'db> MirBuilder<'db> {
     /// against, and the trace attachment last when `has_trace`.
     pub(crate) fn call_value(
         &mut self,
-        callee: Operand<'db>,
-        args: Vec<Operand<'db>>,
+        callee: Operand,
+        args: Vec<Operand>,
         layout: baml_type::CallLayout,
         has_trace: bool,
         destination: Place,
@@ -650,7 +641,7 @@ impl<'db> MirBuilder<'db> {
         &mut self,
         iface: crate::TyTemplateInterface,
         method: String,
-        args: Vec<Operand<'db>>,
+        args: Vec<Operand>,
         ntypeargs: usize,
         self_arg: usize,
         (layout, has_trace): (baml_type::CallLayout, bool),
@@ -688,14 +679,14 @@ impl<'db> MirBuilder<'db> {
     }
 
     /// Emit a throw terminator (unwind with error value).
-    pub(crate) fn throw(&mut self, value: Operand<'db>) {
+    pub(crate) fn throw(&mut self, value: Operand) {
         self.set_terminator(Terminator::Throw { value });
     }
 
     /// Emit a rethrow terminator for a caught error value, carrying the
     /// context its landing wrote into `context` (a landing local, never
     /// captured).
-    pub(crate) fn rethrow(&mut self, value: Operand<'db>, context: Local) {
+    pub(crate) fn rethrow(&mut self, value: Operand, context: Local) {
         self.set_terminator(Terminator::Rethrow {
             value,
             context: Operand::Copy(Place::Local(context)),
@@ -722,7 +713,7 @@ impl<'db> MirBuilder<'db> {
 
     /// BEP-034: emit an `await_any` terminator — suspend until the first of
     /// the `futures` array settles and bind its `int` index into `destination`.
-    pub(crate) fn await_any(&mut self, futures: Operand<'db>, destination: Place, target: BlockId) {
+    pub(crate) fn await_any(&mut self, futures: Operand, destination: Place, target: BlockId) {
         debug_assert!(
             matches!(destination, Place::Local(_)),
             "AwaitAny destination must be a local place"
@@ -737,7 +728,7 @@ impl<'db> MirBuilder<'db> {
 
     /// Emit a spawn terminator — start `plan` as a new task and bind its
     /// `Future<T, E>` handle into `future`.
-    pub(crate) fn spawn(&mut self, plan: Operand<'db>, future: Place, resume: BlockId) {
+    pub(crate) fn spawn(&mut self, plan: Operand, future: Place, resume: BlockId) {
         debug_assert!(
             matches!(future, Place::Local(_)),
             "Spawn future handle place must be local"
@@ -750,40 +741,62 @@ impl<'db> MirBuilder<'db> {
     }
 
     // ========================================================================
-    // Convenience Helpers
-    // ========================================================================
-
-    // ========================================================================
     // Build
     // ========================================================================
 
-    /// Consume the builder and produce the MIR function, under the identity
-    /// the builder was opened with.
+    fn canonicalize_types<'db>(&mut self, lookup: &(impl BcuLookup<'db> + ?Sized)) {
+        for local in &mut self.locals {
+            let ty = std::mem::replace(&mut local.ty, RuntimeTy::Never);
+            local.ty = crate::canonical_ty(lookup, ty);
+        }
+        for cap in &mut self.captures {
+            if let Some(ty) = cap.take() {
+                *cap = Some(crate::canonical_ty(lookup, ty));
+            }
+        }
+    }
+
+    /// Consume the builder and produce the MIR function.
     ///
     /// Panics if:
     /// - No blocks were created
     /// - Any block is unterminated
-    pub(crate) fn build(self, layout: baml_type::CallLayout) -> MirFunction<'db> {
+    pub(crate) fn build<'db>(
+        mut self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        layout: baml_type::CallLayout,
+    ) -> MirFunction {
         assert!(!self.blocks.is_empty(), "function has no blocks");
         self.assert_regions_closed();
+        self.canonicalize_types(lookup);
 
         for (i, block) in self.blocks.iter().enumerate() {
             assert!(block.terminator.is_some(), "block bb{i} is not terminated");
         }
 
+        let synthetic = match self.callee {
+            InlineCallee::Func(_) => None,
+            InlineCallee::Synthetic { kind, ordinal, .. } => Some((kind, ordinal)),
+        };
+
         MirFunction {
             arity: self.arity,
             span: self.span,
-            identity: self.owner.into_identity(),
             kind: MirFunctionKind::Bytecode(MirFunctionBody {
                 blocks: self.blocks,
                 entry: BlockId(0),
                 locals: self.locals,
                 captures: self.captures,
             }),
-            layout,
             lambdas: vec![],
+            synthetic,
+            layout,
             signature: None,
+            origin: FunctionOrigin::default(),
+            body_meta: None,
+            trace_passthrough: false,
+            loop_form: None,
+            inline_scopes: Vec::new(),
         }
     }
 
@@ -791,9 +804,13 @@ impl<'db> MirBuilder<'db> {
     ///
     /// Used when building a let-binding initializer, which is a body and
     /// never a `MirFunction` of its own.
-    pub(crate) fn build_body(self) -> MirFunctionBody<'db> {
+    pub(crate) fn build_body<'db>(
+        mut self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+    ) -> MirFunctionBody {
         assert!(!self.blocks.is_empty(), "let body has no blocks");
         self.assert_regions_closed();
+        self.canonicalize_types(lookup);
         for (i, block) in self.blocks.iter().enumerate() {
             assert!(block.terminator.is_some(), "block bb{i} is not terminated");
         }

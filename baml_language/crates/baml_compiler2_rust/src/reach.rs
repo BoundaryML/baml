@@ -4,8 +4,8 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use baml_compiler2_mir::{
-    Constant, MirFunction, MirFunctionBody, MirFunctionKind, Operand, Rvalue, StatementKind,
-    Terminator,
+    BcuLookup, Constant, FuncId, InlineCallee, MirFunction, MirFunctionBody, MirFunctionKind,
+    Operand, Rvalue, StatementKind, Terminator,
 };
 
 use crate::{
@@ -14,35 +14,36 @@ use crate::{
 };
 
 /// The function objects `body` (and the lambdas lowered inside it) refer to.
-pub(crate) fn references<'db>(
-    db: &'db dyn baml_compiler2_mir::Db,
+pub(crate) fn references(
+    lookup: &dyn BcuLookup<'_>,
     index: &ProgramIndex,
-    body: &MirFunctionBody<'db>,
-    lambdas: &[MirFunction<'db>],
+    callee: &InlineCallee,
+    body: &MirFunctionBody,
+    lambdas: &[MirFunction],
 ) -> BTreeSet<usize> {
     let mut collector = Collector {
-        db,
+        lookup,
         index,
         out: BTreeSet::new(),
     };
-    collector.body(body, lambdas);
+    collector.body(callee, body, lambdas);
     collector.out
 }
 
 struct Collector<'a, 'db> {
-    db: &'db dyn baml_compiler2_mir::Db,
+    lookup: &'a dyn BcuLookup<'db>,
     index: &'a ProgramIndex<'a>,
     out: BTreeSet<usize>,
 }
 
-impl<'db> Collector<'_, 'db> {
-    fn function(&mut self, func: baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>) {
-        if let Some((object, _)) = self.index.function(self.db, func) {
+impl Collector<'_, '_> {
+    fn function(&mut self, func: FuncId) {
+        if let Some((object, _)) = self.index.func_id(self.lookup, func) {
             self.out.insert(object);
         }
     }
 
-    fn operand(&mut self, operand: &Operand<'db>) {
+    fn operand(&mut self, operand: &Operand) {
         if let Operand::Constant(
             Constant::Function(func) | Constant::GenericFunction { func, .. },
         ) = operand
@@ -55,7 +56,12 @@ impl<'db> Collector<'_, 'db> {
         self.out.extend(self.index.methods_named(method));
     }
 
-    fn body(&mut self, body: &MirFunctionBody<'db>, lambdas: &[MirFunction<'db>]) {
+    fn body(
+        &mut self,
+        parent_callee: &InlineCallee,
+        body: &MirFunctionBody,
+        lambdas: &[MirFunction],
+    ) {
         for block in &body.blocks {
             for statement in &block.statements {
                 walk_statement_operands(&statement.kind, &mut |operand| self.operand(operand));
@@ -63,11 +69,15 @@ impl<'db> Collector<'_, 'db> {
                     match value {
                         Rvalue::MakeClosure { lambda_idx, .. } => {
                             // Include closure bodies even if their calls cannot be resolved statically.
-                            if let Some(lambda) = lambdas.get(*lambda_idx) {
+                            if let Some(lambda) = lambdas.get(*lambda_idx)
+                                && let Some((kind, ordinal)) = lambda.synthetic
+                            {
+                                let lambda_callee =
+                                    InlineCallee::synthetic(parent_callee.clone(), kind, ordinal);
                                 self.out
-                                    .extend(self.index.lambda(self.db, &lambda.identity));
+                                    .extend(self.index.lambda(self.lookup, &lambda_callee));
                                 if let MirFunctionKind::Bytecode(body) = &lambda.kind {
-                                    self.body(body, &lambda.lambdas);
+                                    self.body(&lambda_callee, body, &lambda.lambdas);
                                 }
                             }
                         }

@@ -51,7 +51,7 @@ struct Rotation {
 
 /// Rotate every loop whose header is a small test reached by an unconditional
 /// back edge.
-pub(super) fn rotate_loops(body: &mut MirFunctionBody<'_>, arity: usize) {
+pub(super) fn rotate_loops(body: &mut MirFunctionBody, arity: usize) {
     // A rotation retires every unconditional back edge of one header and
     // creates none, so the loop count bounds the work; the block count bounds
     // that.
@@ -63,7 +63,7 @@ pub(super) fn rotate_loops(body: &mut MirFunctionBody<'_>, arity: usize) {
     }
 }
 
-fn find_rotation(body: &MirFunctionBody<'_>) -> Option<Rotation> {
+fn find_rotation(body: &MirFunctionBody) -> Option<Rotation> {
     let entry = body.entry.0;
     let succs: Vec<Vec<usize>> = body
         .blocks
@@ -192,7 +192,7 @@ fn find_rotation(body: &MirFunctionBody<'_>) -> Option<Rotation> {
     })
 }
 
-fn rotate(body: &mut MirFunctionBody<'_>, arity: usize, rotation: &Rotation) {
+fn rotate(body: &mut MirFunctionBody, arity: usize, rotation: &Rotation) {
     let header = rotation.test[0];
     let bottom = BlockId(body.blocks.len());
     let head = &body.blocks[header];
@@ -328,9 +328,9 @@ fn rotate(body: &mut MirFunctionBody<'_>, arity: usize, rotation: &Rotation) {
 /// Another task may write a shared object while this one loops, and a loop
 /// that waits for such a write would never see it through a hoisted read.
 pub(super) fn hoist_invariants(
-    body: &mut MirFunctionBody<'_>,
+    body: &mut MirFunctionBody,
     arity: usize,
-    thread_local: &mut dyn FnMut(&MirFunctionBody<'_>, &Place) -> bool,
+    thread_local: &mut dyn FnMut(&MirFunctionBody, &Place) -> bool,
 ) {
     // Each hoist empties one test of its invariants; a test is never refilled.
     for _ in 0..body.blocks.len() {
@@ -363,9 +363,9 @@ struct LoopWrites {
 }
 
 fn find_hoist(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     arity: usize,
-    thread_local: &mut dyn FnMut(&MirFunctionBody<'_>, &Place) -> bool,
+    thread_local: &mut dyn FnMut(&MirFunctionBody, &Place) -> bool,
 ) -> Option<Hoist> {
     let entry = body.entry.0;
     let succs: Vec<Vec<usize>> = body
@@ -530,7 +530,7 @@ fn find_hoist(
 }
 
 fn loop_writes(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     model: memory::ClobberModel,
     in_loop: &[bool],
 ) -> LoopWrites {
@@ -573,11 +573,11 @@ fn loop_writes(
 /// Whether a place reads the same value on every trip. An index read is left
 /// out: it is bounds-checked, and its element may be the one the loop sorts.
 fn place_is_invariant(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     place: &Place,
     writes: &LoopWrites,
     defined: &HashSet<Local>,
-    thread_local: &mut dyn FnMut(&MirFunctionBody<'_>, &Place) -> bool,
+    thread_local: &mut dyn FnMut(&MirFunctionBody, &Place) -> bool,
 ) -> bool {
     match place {
         Place::Local(local) => !writes.locals.contains(local) || defined.contains(local),
@@ -592,13 +592,13 @@ fn place_is_invariant(
 }
 
 fn rvalue_is_invariant(
-    body: &MirFunctionBody<'_>,
-    value: &Rvalue<'_>,
+    body: &MirFunctionBody,
+    value: &Rvalue,
     writes: &LoopWrites,
     defined: &HashSet<Local>,
-    thread_local: &mut dyn FnMut(&MirFunctionBody<'_>, &Place) -> bool,
+    thread_local: &mut dyn FnMut(&MirFunctionBody, &Place) -> bool,
 ) -> bool {
-    let mut operand = |operand: &Operand<'_>| match operand {
+    let mut operand = |operand: &Operand| match operand {
         Operand::Constant(_) => true,
         Operand::Copy(place) => place_is_invariant(body, place, writes, defined, thread_local),
         // A move consumes its source.
@@ -620,7 +620,7 @@ fn rvalue_is_invariant(
     }
 }
 
-fn hoist_into_preheader(body: &mut MirFunctionBody<'_>, hoist: &Hoist) {
+fn hoist_into_preheader(body: &mut MirFunctionBody, hoist: &Hoist) {
     let preheader = BlockId(body.blocks.len());
     let head = &body.blocks[hoist.header];
     // The hoisted statements trap, if they trap, where the header's did:
@@ -658,7 +658,7 @@ mod tests {
     use super::*;
     use crate::{BinOp, Constant, Landing, LocalDecl, Operand, RuntimeTy, Rvalue, Statement};
 
-    fn body(blocks: Vec<BasicBlock<'static>>, locals: usize) -> MirFunctionBody<'static> {
+    fn body(blocks: Vec<BasicBlock>, locals: usize) -> MirFunctionBody {
         MirFunctionBody {
             blocks,
             entry: BlockId(0),
@@ -677,18 +677,14 @@ mod tests {
         }
     }
 
-    fn block(
-        id: usize,
-        statements: Vec<Statement<'static>>,
-        terminator: Terminator<'static>,
-    ) -> BasicBlock<'static> {
+    fn block(id: usize, statements: Vec<Statement>, terminator: Terminator) -> BasicBlock {
         let mut block = BasicBlock::new(BlockId(id));
         block.statements = statements;
         block.terminator = Some(terminator);
         block
     }
 
-    fn set(destination: usize, value: Rvalue<'static>) -> Statement<'static> {
+    fn set(destination: usize, value: Rvalue) -> Statement {
         Statement {
             kind: StatementKind::Assign {
                 destination: Place::Local(Local(destination)),
@@ -698,7 +694,7 @@ mod tests {
         }
     }
 
-    fn binary(op: BinOp, left: usize, right: Operand<'static>) -> Rvalue<'static> {
+    fn binary(op: BinOp, left: usize, right: Operand) -> Rvalue {
         Rvalue::BinaryOp {
             op,
             kind: crate::OperandKind::Int,
@@ -707,13 +703,13 @@ mod tests {
         }
     }
 
-    fn goto(target: usize) -> Terminator<'static> {
+    fn goto(target: usize) -> Terminator {
         Terminator::Goto {
             target: BlockId(target),
         }
     }
 
-    fn call(destination: usize, target: usize) -> Terminator<'static> {
+    fn call(destination: usize, target: usize) -> Terminator {
         Terminator::CallValue {
             has_trace: false,
             layout: baml_type::CallLayout::default(),
@@ -725,7 +721,7 @@ mod tests {
         }
     }
 
-    fn branch(condition: usize, then_block: usize, else_block: usize) -> Terminator<'static> {
+    fn branch(condition: usize, then_block: usize, else_block: usize) -> Terminator {
         Terminator::Branch {
             condition: Operand::copy_local(Local(condition)),
             then_block: BlockId(then_block),
@@ -735,7 +731,7 @@ mod tests {
 
     /// `i = 0; while i < n { i = i + 1 }; return i`, with `n` in `_1`, `i` in
     /// `_2`, and the test in `_3`.
-    fn counting_loop() -> MirFunctionBody<'static> {
+    fn counting_loop() -> MirFunctionBody {
         body(
             vec![
                 block(
@@ -876,7 +872,7 @@ mod tests {
     }
 
     /// header: `_4 = call` -> bb4: `_3 = i < _4; branch`.
-    fn call_tested_loop() -> MirFunctionBody<'static> {
+    fn call_tested_loop() -> MirFunctionBody {
         let mut body = counting_loop();
         body.blocks[1].statements.clear();
         body.blocks[1].terminator = Some(call(4, 4));
@@ -889,7 +885,7 @@ mod tests {
         body
     }
 
-    fn call_destination(block: &BasicBlock<'static>) -> Local {
+    fn call_destination(block: &BasicBlock) -> Local {
         match &block.terminator {
             Some(Terminator::CallValue {
                 destination: Place::Local(local),
@@ -987,7 +983,7 @@ mod tests {
 
     /// `i = 0; while i < len(xs) - 1 { i = i + 1 }`, with `xs` in `_1`, `i`
     /// in `_2`, and the test's temporaries in `_3` to `_5`.
-    fn len_loop() -> MirFunctionBody<'static> {
+    fn len_loop() -> MirFunctionBody {
         let mut body = counting_loop();
         body.blocks[1].statements = vec![
             set(3, Rvalue::Len(Place::Local(Local(1)))),
@@ -1003,7 +999,7 @@ mod tests {
         body
     }
 
-    fn hoist(body: &mut MirFunctionBody<'static>, thread_local: bool) {
+    fn hoist(body: &mut MirFunctionBody, thread_local: bool) {
         hoist_invariants(body, 1, &mut |_, _| thread_local);
     }
 

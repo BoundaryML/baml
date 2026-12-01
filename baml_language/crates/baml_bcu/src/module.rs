@@ -13,8 +13,8 @@ use sha2::Digest as _;
 
 use crate::{
     ids::{
-        BcuFileId, BcuSpan, Func, FuncId, Global, GlobalId, GlobalRef, SymbolTable, TypeDef,
-        TypeDefId, TypeDefRef,
+        BcuFileId, BcuSpan, Func, FuncId, Global, GlobalId, GlobalRef, SymbolTable, TableEntry,
+        TypeDef, TypeDefId, TypeDefRef,
     },
     mir::{
         BasicBlock, BlockId, BoundFrame, CellId, Constant, ImplKey, ImplRule, InlineCallee, Local,
@@ -334,6 +334,8 @@ pub enum BcuValidationError {
     },
     #[error("{context}: InlineScopeId({id}) participates in a parent cycle")]
     InlineScopeCycle { context: String, id: u32 },
+    #[error("{context}: {message}")]
+    InvalidConstantFuncKind { context: String, message: String },
 }
 
 impl BcuModule {
@@ -377,6 +379,16 @@ impl BcuModule {
     /// `.bcu` artifact using plain BAML syntax and MIR bodies.
     pub fn format_text(&self) -> String {
         crate::module_text::format_bcu_module(self)
+    }
+
+    /// Look up a local function by its [`FuncId`].
+    pub fn local_func(&self, id: FuncId) -> Option<&LocalFunc> {
+        self.funcs.get_local(id)
+    }
+
+    /// Find a local function matching `key`.
+    pub fn find_local_func(&self, key: &FuncKey) -> Option<(FuncId, &LocalFunc)> {
+        self.funcs.iter_locals().find(|(_, lf)| &lf.key == key)
     }
 }
 
@@ -1445,8 +1457,41 @@ impl Validator<'_> {
             | Constant::Bool(_)
             | Constant::Null
             | Constant::OmittedArg => Ok(()),
-            Constant::Function(func_id) | Constant::GlobalInitializer(func_id) => {
-                self.check_func_id(*func_id, context)
+            Constant::Function(func_id) => {
+                self.check_func_id(*func_id, context)?;
+                let key = match self.module.funcs.get(*func_id) {
+                    Some(TableEntry::Local(local)) => &local.key,
+                    Some(TableEntry::Import(key)) => key,
+                    None => unreachable!("check_func_id verified bounds"),
+                };
+                if matches!(key, FuncKey::GlobalInit(_)) {
+                    return Err(BcuValidationError::InvalidConstantFuncKind {
+                        context: context.to_owned(),
+                        message: format!(
+                            "Constant::Function(FuncId({})) must not reference a GlobalInit key",
+                            func_id.raw()
+                        ),
+                    });
+                }
+                Ok(())
+            }
+            Constant::GlobalInitializer(func_id) => {
+                self.check_func_id(*func_id, context)?;
+                let key = match self.module.funcs.get(*func_id) {
+                    Some(TableEntry::Local(local)) => &local.key,
+                    Some(TableEntry::Import(key)) => key,
+                    None => unreachable!("check_func_id verified bounds"),
+                };
+                if !matches!(key, FuncKey::GlobalInit(_)) {
+                    return Err(BcuValidationError::InvalidConstantFuncKind {
+                        context: context.to_owned(),
+                        message: format!(
+                            "Constant::GlobalInitializer(FuncId({})) must reference a GlobalInit key",
+                            func_id.raw()
+                        ),
+                    });
+                }
+                Ok(())
             }
             Constant::GlobalItem(global_id) => self.check_global_id(*global_id, context),
             Constant::GenericFunction { func, type_args } => {

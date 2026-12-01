@@ -2450,6 +2450,38 @@ mod tests {
                 ..
             })
         ));
+
+        // 9. Constant::Function rejects GlobalInit keys; Constant::GlobalInitializer requires GlobalInit.
+        let mut bad_fn_const = sample_module();
+        let init_fn_id = bad_fn_const.global_init_order[0].0;
+        let pkg_init_id = bad_fn_const.init_func.expect("sample has init_func");
+        if let MirFunctionKind::Bytecode(body) = &mut bad_fn_const.funcs.locals_mut()
+            [pkg_init_id.as_usize()]
+        .body
+        .kind
+            && let Some(Terminator::Call { callee, .. }) = &mut body.blocks[0].terminator
+        {
+            *callee = Operand::Constant(Constant::Function(init_fn_id));
+        }
+        assert!(matches!(
+            bad_fn_const.validate(false),
+            Err(BcuValidationError::InvalidConstantFuncKind { .. })
+        ));
+
+        let mut bad_init_const = sample_module();
+        let pkg_init_id = bad_init_const.init_func.expect("sample has init_func");
+        if let MirFunctionKind::Bytecode(body) = &mut bad_init_const.funcs.locals_mut()
+            [pkg_init_id.as_usize()]
+        .body
+        .kind
+            && let Some(Terminator::Call { callee, .. }) = &mut body.blocks[0].terminator
+        {
+            *callee = Operand::Constant(Constant::GlobalInitializer(FuncId::new(0)));
+        }
+        assert!(matches!(
+            bad_init_const.validate(false),
+            Err(BcuValidationError::InvalidConstantFuncKind { .. })
+        ));
     }
 
     #[test]

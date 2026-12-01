@@ -4,11 +4,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use baml_type::{Literal, RuntimeTy};
+use baml_type::Literal;
 
 use crate::{
-    BinOp, Constant, IndexKind, Local, MirFunctionBody, Operand, OperandKind, Place, Rvalue,
-    StatementKind, Terminator, UnaryOp, memory,
+    BinOp, Constant, IndexKind, Local, MirFunctionBody, Operand, OperandKind, Place, RuntimeTy,
+    Rvalue, StatementKind, Terminator, UnaryOp, memory,
 };
 
 const MIN: i64 = baml_type::int::MIN;
@@ -136,7 +136,7 @@ impl Facts {
         self.aliases.get(&local).copied().unwrap_or(local)
     }
 
-    fn read_key(&self, place: &Place, body: &MirFunctionBody<'_>) -> Option<ReadKey> {
+    fn read_key(&self, place: &Place, body: &MirFunctionBody) -> Option<ReadKey> {
         let key = match place {
             Place::Local(local) => {
                 // A bare captured local is its cell pointer, which no value
@@ -169,7 +169,7 @@ impl Facts {
         )
     }
 
-    fn number(&self, operand: &Operand<'_>, body: &MirFunctionBody<'_>) -> Option<Number> {
+    fn number(&self, operand: &Operand, body: &MirFunctionBody) -> Option<Number> {
         match operand {
             Operand::Constant(Constant::Int(n)) => Some(Number::Constant(*n)),
             Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => {
@@ -210,7 +210,7 @@ impl Facts {
         }
     }
 
-    fn length_value(&self, value: &Rvalue<'_>, body: &MirFunctionBody<'_>) -> Option<(Local, i64)> {
+    fn length_value(&self, value: &Rvalue, body: &MirFunctionBody) -> Option<(Local, i64)> {
         match value {
             Rvalue::Len(place) => match self.read_key(place, body)? {
                 ReadKey::Local(local) => Some((local, 0)),
@@ -237,7 +237,7 @@ impl Facts {
         }
     }
 
-    fn integer_value(&self, value: &Rvalue<'_>, body: &MirFunctionBody<'_>) -> Option<Range> {
+    fn integer_value(&self, value: &Rvalue, body: &MirFunctionBody) -> Option<Range> {
         match value {
             Rvalue::Use(operand) => Some(self.range(self.number(operand, body)?)),
             Rvalue::Len(_) => Some(Range::LENGTH),
@@ -257,7 +257,7 @@ impl Facts {
         }
     }
 
-    fn condition(&self, operand: &Operand<'_>) -> Option<Condition> {
+    fn condition(&self, operand: &Operand) -> Option<Condition> {
         match operand {
             Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => {
                 self.conditions.get(local).copied()
@@ -282,7 +282,7 @@ impl Facts {
         });
     }
 
-    fn statement(&mut self, statement: &StatementKind<'_>, body: &MirFunctionBody<'_>) {
+    fn statement(&mut self, statement: &StatementKind, body: &MirFunctionBody) {
         match statement {
             StatementKind::Assign {
                 destination: Place::Local(local),
@@ -460,7 +460,7 @@ impl Facts {
         }
     }
 
-    fn in_bounds(&self, place: &Place, body: &MirFunctionBody<'_>) -> bool {
+    fn in_bounds(&self, place: &Place, body: &MirFunctionBody) -> bool {
         let Place::Index {
             base,
             index,
@@ -495,7 +495,7 @@ impl Facts {
         index.lo >= -length.lo && index.hi < length.lo
     }
 
-    fn can_discard(&self, value: &Rvalue<'_>, body: &MirFunctionBody<'_>) -> bool {
+    fn can_discard(&self, value: &Rvalue, body: &MirFunctionBody) -> bool {
         value.can_discard_with(|place| self.in_bounds(place, body))
             || matches!(
                 value,
@@ -554,7 +554,7 @@ pub(super) struct Analysis {
 }
 
 impl Analysis {
-    pub(super) fn new(body: &MirFunctionBody<'_>) -> Self {
+    pub(super) fn new(body: &MirFunctionBody) -> Self {
         let handlers: HashSet<_> = body.handlers().map(|(handler, _)| handler).collect();
         let clobber_model = memory::ClobberModel::for_body(body);
         let mut entries = vec![None; body.blocks.len()];
@@ -639,7 +639,7 @@ impl Analysis {
 /// A local read used only to discard its result has no effect itself. Removing
 /// these sinks lets DCE reconsider their producers; potentially trapping
 /// producers will get an explicit discard again in `eliminate_dead_locals`.
-pub(super) fn remove_trivial_drops(body: &mut MirFunctionBody<'_>) {
+pub(super) fn remove_trivial_drops(body: &mut MirFunctionBody) {
     let analysis = Analysis::new(body);
     for block in &mut body.blocks {
         let mut index = 0;

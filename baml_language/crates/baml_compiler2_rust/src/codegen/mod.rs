@@ -13,8 +13,8 @@ use std::{
 };
 
 use baml_compiler2_mir::{
-    BlockId, Constant, Local, MirFunction, MirFunctionBody, Operand, Place, Terminator,
-    function_display_name,
+    BcuLookup, BlockId, Constant, InlineCallee, Local, MirFunction, MirFunctionBody, Operand,
+    Place, Terminator,
 };
 use types::{realized_expr, template_blocker};
 
@@ -51,8 +51,7 @@ impl Expr {
     }
 }
 
-pub(crate) struct ProgramContext<'a, 'db> {
-    pub(crate) db: &'db dyn baml_compiler2_mir::Db,
+pub(crate) struct ProgramContext<'a> {
     pub(crate) index: &'a ProgramIndex<'a>,
     pub(crate) symbols: &'a HashMap<usize, String>,
     /// Functions that may suspend, so a call to one roots the caller's live values.
@@ -67,10 +66,11 @@ pub(crate) struct ProgramContext<'a, 'db> {
 }
 
 pub(crate) struct Generator<'a, 'db> {
-    pub(crate) db: &'db dyn baml_compiler2_mir::Db,
+    pub(crate) lookup: &'a dyn BcuLookup<'db>,
     pub(crate) index: &'a ProgramIndex<'a>,
     /// Function object whose constant pool and package this body uses.
     pub(crate) object: usize,
+    pub(crate) callee: &'a InlineCallee,
     pub(crate) package: Option<u32>,
     pub(crate) symbols: &'a HashMap<usize, String>,
     pub(crate) pausing: &'a BTreeSet<usize>,
@@ -86,8 +86,8 @@ pub(crate) struct Generator<'a, 'db> {
     pub(crate) pauses: bool,
     pub(crate) recursive: bool,
     pub(crate) builtins: &'a mut BTreeMap<String, usize>,
-    pub(crate) body: &'a MirFunctionBody<'db>,
-    pub(crate) lambdas: &'a [MirFunction<'db>],
+    pub(crate) body: &'a MirFunctionBody,
+    pub(crate) lambdas: &'a [MirFunction],
     pub(crate) analysis: &'a Analysis,
     pub(crate) positions: &'a bex_vm_types::Bytecode,
     /// Source location and shielding last recorded in this leaf.
@@ -115,15 +115,17 @@ type Gen<T> = Result<T, Rejection>;
 
 impl<'a, 'db> Generator<'a, 'db> {
     pub(crate) fn new(
-        program: &ProgramContext<'a, 'db>,
+        program: &ProgramContext<'a>,
+        lookup: &'a dyn BcuLookup<'db>,
         builtins: &'a mut BTreeMap<String, usize>,
         object: usize,
-        unit: &'a crate::admit::Unit<'db>,
+        unit: &'a crate::admit::Unit,
     ) -> Self {
         Self {
-            db: program.db,
+            lookup,
             index: program.index,
             object,
+            callee: &unit.callee,
             package: unit.package,
             symbols: program.symbols,
             pausing: program.pausing,
@@ -153,6 +155,11 @@ impl<'a, 'db> Generator<'a, 'db> {
             static_value_sites: Vec::new(),
         }
     }
+
+    #[inline]
+    pub(super) fn db(&self) -> &'db dyn baml_compiler2_mir::Db {
+        self.lookup.db()
+    }
 }
 
 /// Loop iterations between polls for a yield; see `Generator::loop_check`.
@@ -168,7 +175,7 @@ fn unsupported<T>(what: impl Into<String>) -> Gen<T> {
     Err(Rejection::Unsupported(what.into()))
 }
 
-impl<'db> Generator<'_, 'db> {
+impl Generator<'_, '_> {
     fn repr(&self, local: Local) -> Repr {
         self.analysis.reprs[local.0]
     }
@@ -358,7 +365,7 @@ impl<'db> Generator<'_, 'db> {
     /// when it reads the frame, else read from the function's pooled template.
     pub(super) fn realized(&mut self, template: &baml_compiler2_mir::TyTemplate) -> Gen<String> {
         let frame = reads_frame(template);
-        let Some(code) = realized_expr(self.index, template, frame) else {
+        let Some(code) = realized_expr(self.lookup, self.index, template, frame) else {
             return self.pooled_type(template);
         };
         if !frame {
@@ -385,10 +392,10 @@ impl<'db> Generator<'_, 'db> {
         let blocked = || {
             unsupported(format!(
                 "type template with {}",
-                template_blocker(self.index, template)
+                template_blocker(self.lookup, self.index, template)
             ))
         };
-        let Some(anchored) = self.index.anchor(template) else {
+        let Some(anchored) = self.index.anchor(self.lookup, template) else {
             return blocked();
         };
         let Some(index) = self.index.pooled_constant(
@@ -422,7 +429,7 @@ impl<'db> Generator<'_, 'db> {
     }
 
     /// Type locals rebuild their templates; other locals hold `reflect.Type` values.
-    fn type_operand(&mut self, what: &str, operand: &Operand<'db>) -> Gen<String> {
+    fn type_operand(&mut self, what: &str, operand: &Operand) -> Gen<String> {
         let local = match operand {
             Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => *local,
             Operand::Constant(_) | Operand::Copy(_) | Operand::Move(_) => {
@@ -585,7 +592,7 @@ impl<'db> Generator<'_, 'db> {
         self.attach_trace(&out)
     }
 
-    fn request(&mut self, block: BlockId, terminator: &Terminator<'db>) -> Gen<String> {
+    fn request(&mut self, block: BlockId, terminator: &Terminator) -> Gen<String> {
         Ok(match terminator {
             Terminator::Call {
                 callee,
@@ -608,8 +615,8 @@ impl<'db> Generator<'_, 'db> {
                 };
                 let args = self.trace_attachment(block, args, *has_trace)?;
                 self.callee_ptr(block, callee, None)?;
-                let name = function_display_name(self.db, *func);
-                let Some((_, info)) = self.index.function(self.db, *func) else {
+                let name = self.lookup.func_display_name(*func);
+                let Some((_, info)) = self.index.func_id(self.lookup, *func) else {
                     return unsupported(format!("callee `{name}` not found in the program"));
                 };
                 // The arguments are in the callee's own slots.
@@ -707,9 +714,9 @@ impl<'db> Generator<'_, 'db> {
     fn trace_attachment<'b>(
         &mut self,
         block: BlockId,
-        args: &'b [Operand<'db>],
+        args: &'b [Operand],
         traced: bool,
-    ) -> Gen<&'b [Operand<'db>]> {
+    ) -> Gen<&'b [Operand]> {
         if !traced {
             return Ok(args);
         }
@@ -767,7 +774,7 @@ impl<'db> Generator<'_, 'db> {
         Expr::atom(name, expr.repr)
     }
 
-    fn value_operand(&mut self, block: BlockId, operand: &Operand<'db>) -> Gen<String> {
+    fn value_operand(&mut self, block: BlockId, operand: &Operand) -> Gen<String> {
         let operand = self.operand(block, operand)?;
         Ok(self.value_arg(&operand))
     }
@@ -814,9 +821,9 @@ impl<'db> Generator<'_, 'db> {
     }
 
     /// Calls the VM must make: anything but a compiled callee entered directly.
-    fn call_suspends(&self, terminator: &Terminator<'db>) -> bool {
+    fn call_suspends(&self, terminator: &Terminator) -> bool {
         if suspends_directly(
-            self.db,
+            self.lookup,
             self.index,
             self.body,
             terminator,
@@ -828,7 +835,7 @@ impl<'db> Generator<'_, 'db> {
         let Terminator::Call { callee, .. } = terminator else {
             return false;
         };
-        user_callee(self.db, self.index, callee)
+        user_callee(self.lookup, self.index, callee)
             .is_some_and(|object| !self.symbols.contains_key(&object))
     }
 }
