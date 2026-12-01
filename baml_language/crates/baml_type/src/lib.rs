@@ -65,7 +65,7 @@ pub mod user_facing;
 pub mod wire;
 mod wire_head;
 pub use call_layout::{CallLayout, LayoutMismatch};
-pub use crossing::{BoundaryClass, ClassCrossing};
+pub use crossing::{BoundaryClass, ClassCrossing, HostVerdict, Reason, Uncrossable, type_crossing};
 pub use declaration_name::DeclarationName;
 pub use defs::*;
 pub use family::*;

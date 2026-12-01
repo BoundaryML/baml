@@ -8,8 +8,9 @@
 use std::collections::HashMap;
 
 use baml_base::SourceRoot;
-use baml_compiler2_ast::{self as ast, FunctionOrigin};
+use baml_compiler2_ast as ast;
 use baml_compiler2_hir::{compiler2_all_files, file_package, loc::FunctionLoc};
+use baml_compiler2_hir_ty::host_exports::{HostExport, HostParam, host_exports};
 use baml_db::{Name, ProjectDatabase};
 use baml_sdkgen_types::{self as cg, Origin, SymbolPool};
 use baml_type::{DeclName, Freshness, ParamTy, Ty as TirTy};
@@ -77,24 +78,6 @@ fn split_companion(name: &str) -> Option<(&str, &str)> {
     Some((&name[..pos], &name[pos + 1..]))
 }
 
-/// `baml.sync` has no host surface: its functions and methods are not part of
-/// generated SDKs, and its classes cross only as opaque handles. Every host
-/// call is its own task, so a key `atomic` held for it would be released as
-/// the call returned, and a host callback run inside `atomic` could deadlock
-/// re-entering BAML for the same key.
-fn host_has_no_operations(pkg: &baml_type::Package, ns_path: &[Name]) -> bool {
-    matches!(pkg, baml_type::Package::Dep(label) if label.as_str() == "baml")
-        && matches!(ns_path, [ns] if ns.as_str() == "sync")
-}
-
-/// Only the spec and stream callable companions are part of generated host
-/// SDKs. The remaining companions stay available inside BAML through their
-/// ordinary `@...` function symbols.
-fn hide_from_host_sdk(name: &str) -> bool {
-    name.split_once('@')
-        .is_some_and(|(_, suffix)| !matches!(suffix, "spec" | "stream"))
-}
-
 // ---------------------------------------------------------------------------
 // Build SymbolPool
 // ---------------------------------------------------------------------------
@@ -103,7 +86,8 @@ fn hide_from_host_sdk(name: &str) -> bool {
 ///
 /// Walks every file visible to compiler2 (user files + stdlib stubs),
 /// extracts classes/enums/type aliases/functions/methods, resolves their
-/// types, and converts to codegen types.
+/// types, and converts to codegen types. The functions and methods are the
+/// ones a host may call ([`host_exports`]), whatever their verdict.
 pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool {
     enum MethodKind {
         Static,
@@ -131,6 +115,11 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
     > = HashMap::new();
 
     let mut pending_methods: Vec<PendingMethod> = Vec::new();
+
+    let exports: HashMap<FunctionLoc<'_>, &HostExport<'_>> = host_exports(db, viewer)
+        .iter()
+        .map(|export| (export.loc, export))
+        .collect();
 
     for source_file in compiler2_all_files(db) {
         let pkg_info = file_package::file_package(db, source_file);
@@ -163,34 +152,6 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
         let recursive_aliases: &std::collections::HashSet<DeclName> = recursive_aliases;
 
         let source_file_path: String = source_file.path(db).to_string_lossy().into_owned();
-
-        // Collect function locs that are not package-level functions so the
-        // free-function walk below can skip them. Class methods, interface
-        // default methods, and out-of-body implements methods are all functions,
-        // but none of them are directly callable as `<pkg>.<ns>.<method>` from
-        // generated SDKs.
-        let mut non_free_function_locs: std::collections::HashSet<FunctionLoc> =
-            std::collections::HashSet::new();
-        for &class_loc in baml_compiler2_hir::item_data::file_classes(db, source_file) {
-            for &m in &baml_compiler2_hir::item_data::class_data(db, class_loc).methods {
-                non_free_function_locs.insert(m);
-            }
-        }
-        for &iface_loc in baml_compiler2_hir::item_data::file_interfaces(db, source_file) {
-            // ALL interface methods: default (with a body) and required
-            // (bodyless items under the unified method model) alike - a
-            // required signature is an interface slot, not a callable.
-            for &m in &baml_compiler2_hir::item_data::interface_data(db, iface_loc).methods {
-                non_free_function_locs.insert(m);
-            }
-        }
-        // ALL implements blocks, in-class and out-of-body alike: their
-        // methods are Impl-owned (never in `class_data.methods`).
-        for &impl_loc in baml_compiler2_hir::item_data::file_impls(db, source_file) {
-            for &m in &baml_compiler2_hir::item_data::impl_block_data(db, impl_loc).methods {
-                non_free_function_locs.insert(m);
-            }
-        }
 
         // Classes
         for &class_loc in baml_compiler2_hir::item_data::file_classes(db, source_file) {
@@ -229,44 +190,10 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
             // sit alongside their parent method in the same vec; their
             // shared span keeps them adjacent after sorting.
             for &method_loc in &class.methods {
+                let Some(export) = exports.get(&method_loc) else {
+                    continue;
+                };
                 let method = baml_compiler2_hir::item_data::function_data(db, method_loc);
-
-                // Auto-derived methods (`to_json` / `from_json` synthesized
-                // by `auto_derive_json`) are language-level plumbing, not
-                // user-facing API. Skip them so client SDKs don't surface
-                // them as static / instance methods on every class.
-                if method.metadata.is_language_internal
-                    || matches!(method.metadata.origin, FunctionOrigin::AutoDerive)
-                {
-                    continue;
-                }
-
-                if hide_from_host_sdk(method.name.as_str())
-                    || host_has_no_operations(&pkg, &ns_path)
-                {
-                    continue;
-                }
-
-                // Interface-impl methods are not part of the generated surface.
-                // Interfaces themselves are never emitted — host languages differ
-                // too much on trait/protocol/interface semantics — so a method
-                // that only exists to satisfy one has nothing to attach to.
-                // `class.methods` already excludes them: an `implements`-block
-                // method (in-body or out-of-body) is Impl-owned and never lands
-                // here.
-                debug_assert!(
-                    baml_compiler2_hir::item_data::method_interface_target(db, method_loc)
-                        .is_none(),
-                    "interface targets are recorded on impl-block methods, which never appear \
-                     in `class.methods`",
-                );
-
-                if matches!(
-                    baml_compiler2_hir::body::function_body(db, method_loc).as_ref(),
-                    baml_compiler2_hir::body::FunctionBody::Builtin(ast::BuiltinKind::Intrinsic)
-                ) {
-                    continue;
-                }
 
                 let is_instance = method
                     .params
@@ -293,31 +220,21 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                 let method_defaults =
                     baml_compiler2_hir::signature::function_parameter_defaults(db, method_loc);
 
-                // The compiler injects a `client` override on LLM methods and
-                // on the `@build_request`/`@stream` companions. It is an
-                // interface-typed BAML implementation detail and must not leak
-                // into generated host SDK method signatures. Strip it BY NAME
-                // (the injected `on_event` listener sits after it, so it is no
-                // longer the last param); `on_event` stays — its function type
-                // is representable and part of the SDK surface.
-                let strips_injected_client =
-                    baml_compiler2_hir::item_data::function_llm_meta(db, method_loc).is_some()
-                        || method.name.as_str().ends_with("@stream")
-                        || method.name.as_str().ends_with("@build_request");
-
+                // The injected `client` override never reaches a host; the
+                // injected `on_event` listener does, marked as injected.
                 let arguments: Vec<cg::FunctionArgument> = signature
                     .params
                     .iter()
                     .enumerate()
                     .skip(usize::from(is_instance))
                     .filter(|(_, param)| {
-                        !(strips_injected_client && param.name.as_str() == "client")
+                        export.param(param.name.as_str()) != HostParam::InjectedClient
                     })
                     .map(|(index, param)| {
                         let ty = to_codegen(&param.ty);
                         cg::FunctionArgument {
-                            injected: strips_injected_client
-                                && param.name.as_str() == "on_event"
+                            injected: export.param(param.name.as_str())
+                                == HostParam::InjectedListener
                                 && ty_is_function_shaped(&ty),
                             name: param.name.clone(),
                             docstring: None,
@@ -464,38 +381,21 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
         // flow through as their own pool entries; parent and companion alike are
         // inserted directly, keyed on the suffixed name.
         for &func_loc in baml_compiler2_hir::item_data::file_functions(db, source_file) {
-            if non_free_function_locs.contains(&func_loc) {
+            let Some(export) = exports
+                .get(&func_loc)
+                .filter(|export| export.class.is_none())
+            else {
                 continue;
-            }
+            };
             let func = baml_compiler2_hir::item_data::function_data(db, func_loc);
-
-            // Internal-origin functions (e.g. `<Client>$new` synthesized for
-            // primitive clients) are runtime plumbing, not user-callable —
-            // skip them so they don't end up as Python factory bindings.
-            if func.metadata.is_language_internal
-                || matches!(func.metadata.origin, FunctionOrigin::Internal)
-            {
-                continue;
-            }
-
-            if hide_from_host_sdk(func.name.as_str()) || host_has_no_operations(&pkg, &ns_path) {
-                continue;
-            }
-
-            if matches!(
-                baml_compiler2_hir::body::function_body(db, func_loc).as_ref(),
-                baml_compiler2_hir::body::FunctionBody::Builtin(ast::BuiltinKind::Intrinsic)
-            ) {
-                continue;
-            }
 
             // Companion functions arrive as their own pool entries (names
             // containing `$`); they share the parent's span so
             // `group_and_sort` keeps them contiguous. No further
             // parent-vs-companion gating needed: companion validity is
             // encoded by the suffix; non-LLM parents (pure-expression
-            // bodies, etc.) are valid too. `FunctionOrigin::Internal` is
-            // already filtered above.
+            // bodies, etc.) are valid too. Internal functions never reach
+            // here: `host_exports` leaves them out.
 
             // The signature is the checker's own (`function_signature`, the one
             // signature road), read rather than lowered again here. It is the
@@ -523,29 +423,20 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
             // The compiler injects a `client: ai.Client? = null` override onto
             // every LLM function (and its `@stream`/`@build_request`
             // companions, where it is retyped `ai.stream.StreamingClient?`).
-            // It is a BAML-side concern typed as an INTERFACE, which no target
-            // language can represent — leaving it in makes the whole function
-            // "unsupported" and the generator drops it, so the SDK would
-            // expose no LLM functions at all. Strip it BY NAME (the injected
-            // `on_event` listener now sits after it, so it is no longer the
-            // last param; a user param cannot be named `client` on these
-            // functions — the compiler reserves it). `on_event` stays: its
-            // function type is representable and it is part of the SDK
-            // surface.
-            let strips_injected_client =
-                baml_compiler2_hir::item_data::function_llm_meta(db, func_loc).is_some()
-                    || func.name.as_str().ends_with("@stream")
-                    || func.name.as_str().ends_with("@build_request");
+            // It is typed as an INTERFACE, which no target language can
+            // represent, so it never reaches a host ([`HostParam`]); leaving it
+            // in would make every generator drop the function. The injected
+            // `on_event` listener stays, marked as injected: its function type
+            // is representable and it is part of the SDK surface.
             let arguments: Vec<cg::FunctionArgument> = signature
                 .params
                 .iter()
                 .enumerate()
-                .filter(|(_, param)| !(strips_injected_client && param.name.as_str() == "client"))
+                .filter(|(_, param)| export.param(param.name.as_str()) != HostParam::InjectedClient)
                 .map(|(index, param)| {
                     let ty = to_codegen(&param.ty);
                     cg::FunctionArgument {
-                        injected: strips_injected_client
-                            && param.name.as_str() == "on_event"
+                        injected: export.param(param.name.as_str()) == HostParam::InjectedListener
                             && ty_is_function_shaped(&ty),
                         name: param.name.clone(),
                         docstring: None,
@@ -854,71 +745,67 @@ mod tests {
 
     // ── Integration tests using ProjectDatabase ─────────────────────────────
 
-    /// Verifies that companions land in the pool as their own
-    /// `Symbol::Function` entries keyed on the suffixed name. A BAML
-    /// declarative function causes `@spec`, `@build_request`, `@render_prompt`,
-    /// `@parse`, and `@stream` companion functions to be synthesized by the
-    /// companion expander.
+    /// The pool's functions and methods are exactly the functions a host may
+    /// call ([`host_exports`], whose own tests pin the visibility rules),
+    /// named as the program descriptor names them: companions, class
+    /// methods, interface and `implements` methods, `baml.sync` and the
+    /// standard library alike.
     #[test]
-    fn test_companions_inserted_as_independent_pool_entries() {
-        let root = Path::new("/tmp/bep030_companions");
+    fn pool_functions_are_the_host_exports() {
+        let root = Path::new("/tmp/pool_agrees_with_host_exports");
         let mut db = ProjectDatabase::new();
         db.workspace(root);
         db.file(
             root.join("main.baml").as_path(),
-            "class Resume { name string }\nfunction extract_resume(resume: string) -> Resume {\n    client: \"openai/gpt-4o\"\n    prompt: `extract resume from ${resume} ${ctx.output_format()}`\n}\n",
+            r#"
+class Resume {
+  name string
+
+  function rename(self, name: string) -> Resume { Resume { name: name } }
+  function blank() -> Resume { Resume { name: "" } }
+}
+
+function extract_resume(resume: string) -> Resume {
+  client: "openai/gpt-4o"
+  prompt: `extract resume from ${resume} ${ctx.output_format()}`
+}
+
+interface Callable {
+  function run(self) -> int throws never { 1 }
+}
+
+class Box {
+  implements Callable {}
+}
+
+implements Callable for int {
+  function run(self) -> int throws never { self }
+}
+
+function top() -> int { 0 }
+"#,
         );
 
-        let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
-
-        // Only the parent, spec, and stream functions cross into generated
-        // host SDKs. The remaining companions stay internal BAML callables.
-        for expected in [
-            "extract_resume",
-            "extract_resume@spec",
-            "extract_resume@stream",
-        ] {
-            let key = pool
-                .keys()
-                .find(|k| k.name().as_str() == expected)
-                .unwrap_or_else(|| panic!("{expected} must be in the pool"));
-            assert!(
-                matches!(pool.get(key), Some(cg::Symbol::Function(_))),
-                "{expected} must be a Function symbol",
-            );
-        }
-    }
-
-    /// Nothing in `baml.sync` is callable from a host SDK, and its classes
-    /// reach hosts as opaque handles with no methods.
-    #[test]
-    fn sync_has_no_host_operations() {
-        let root = Path::new("/tmp/sync_host_surface");
-        let mut db = ProjectDatabase::new();
-        db.workspace(root);
-        db.file(
-            root.join("main.baml").as_path(),
-            "class Counter {\n    n int\n}\n",
+        let viewer = db.workspace_root().unwrap();
+        let pool = build_symbol_pool(&db, viewer);
+        let mut in_pool: Vec<String> = cg::ProgramDescriptor::describe(&pool)
+            .functions
+            .into_iter()
+            .map(|function| function.fqn)
+            .collect();
+        let mut exports: Vec<String> = host_exports(&db, viewer)
+            .iter()
+            .map(|export| export.fqn.clone())
+            .collect();
+        in_pool.sort();
+        exports.sort();
+        assert_eq!(in_pool, exports);
+        assert!(in_pool.iter().any(|fqn| fqn == "user.Resume.rename"));
+        assert!(
+            in_pool
+                .iter()
+                .any(|fqn| fqn == "user.extract_resume@stream")
         );
-
-        let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
-        let in_sync = |name: &cg::Name| {
-            name.package().as_str() == "baml"
-                && name.namespace().iter().map(Name::as_str).eq(["sync"])
-        };
-        for (name, symbol) in &pool {
-            if !in_sync(name) {
-                continue;
-            }
-            match symbol {
-                cg::Symbol::Class(class) => assert!(
-                    class.static_methods.is_empty() && class.instance_methods.is_empty(),
-                    "{name} must reach hosts without methods",
-                ),
-                cg::Symbol::Function(_) => panic!("{name} must not reach hosts"),
-                _ => {}
-            }
-        }
     }
 
     /// The unit type reaches generators as `Null` however it is spelled, so a
@@ -1632,51 +1519,6 @@ class GenericMirror<T> {
         assert!(
             matches!(pool.get(key), Some(cg::Symbol::Function(_))),
             "return_int must be a Function symbol",
-        );
-    }
-
-    #[test]
-    fn test_interface_and_implements_methods_do_not_reach_free_function_pool() {
-        let root = Path::new("/tmp/interface_methods_not_free_codegen_functions");
-        let mut db = ProjectDatabase::new();
-        db.workspace(root);
-        db.file(
-            root.join("main.baml").as_path(),
-            r#"
-interface Callable {
-  function run(self) -> int throws never { 1 }
-}
-
-class Box {
-  implements Callable {}
-}
-
-implements Callable for int {
-  function run(self) -> int throws never { self }
-}
-
-function top() -> int { 0 }
-"#,
-        );
-
-        let diagnostics = workspace_diagnostics(&db);
-        assert!(diagnostics.is_empty(), "diagnostics: {diagnostics:#?}");
-
-        let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
-
-        assert!(
-            !pool
-                .keys()
-                .any(|k| k.name().as_str() == "run" && k.namespace().is_empty()),
-            "interface/default-impl methods must not become free SDK functions"
-        );
-        let key = pool
-            .keys()
-            .find(|k| k.name().as_str() == "top")
-            .expect("top must be in the pool");
-        assert!(
-            matches!(pool.get(key), Some(cg::Symbol::Function(_))),
-            "ordinary free functions should still reach the pool"
         );
     }
 

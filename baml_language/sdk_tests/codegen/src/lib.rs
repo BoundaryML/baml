@@ -39,6 +39,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use baml_base::SourceRoot;
 use baml_db::{ProjectDatabase, SourceRootSpec, baml_compiler_diagnostics::Severity};
 use baml_sdkgen_types::{GeneratedOutputFile, SymbolPool, write_generated_output};
 
@@ -150,6 +151,36 @@ pub struct LoadedFixture {
 /// the fixture name in the message on any compile error so a broken
 /// `.baml` source doesn't masquerade as a codegen bug.
 pub fn load_fixture(fixtures_root: &Path, fixture: &str) -> LoadedFixture {
+    let (db, root, canonical) = fixture_db(fixtures_root, fixture);
+    let source_files = db.workspace_files();
+
+    let pool = baml_ide::build_symbol_pool(&db, root);
+    let program = db
+        .get_bytecode(root)
+        .unwrap_or_else(|e| panic!("fixture `{fixture}`: bytecode compilation failed: {e:?}"));
+    let baml_bytecode = baml_artifact::encode(baml_artifact::ArtifactKind::Program, &program)
+        .unwrap_or_else(|e| panic!("fixture `{fixture}`: bytecode serialization failed: {e}"));
+    let user_baml_files: Vec<UserBamlFile> = source_files
+        .iter()
+        .map(|sf| {
+            let path = sf.path(&db);
+            let rel = path.strip_prefix(&canonical).unwrap_or(&path).to_path_buf();
+            (rel, sf.text(&db).to_string())
+        })
+        .collect();
+
+    LoadedFixture {
+        baml_src: canonical,
+        pool,
+        user_baml_files,
+        baml_bytecode,
+    }
+}
+
+/// One fixture's sources in a stdlib-equipped database, as its own
+/// workspace root, gated on diagnostics like [`load_fixture`]: the database,
+/// the root, and the canonical `baml_src` path.
+pub fn fixture_db(fixtures_root: &Path, fixture: &str) -> (ProjectDatabase, SourceRoot, PathBuf) {
     let baml_src = fixtures_root.join(fixture).join("baml_src");
     let canonical = fs::canonicalize(&baml_src)
         .unwrap_or_else(|_| panic!("baml_src not found at {}", baml_src.display()));
@@ -174,7 +205,6 @@ pub fn load_fixture(fixtures_root: &Path, fixture: &str) -> LoadedFixture {
         db.add_or_update_file_in(root, file_path, &content);
     }
 
-    let source_files = db.workspace_files();
     let diagnostics = baml_db::collect_diagnostics(&db);
     let errors: Vec<_> = diagnostics
         .iter()
@@ -188,27 +218,7 @@ pub fn load_fixture(fixtures_root: &Path, fixture: &str) -> LoadedFixture {
         );
     }
 
-    let pool = baml_ide::build_symbol_pool(&db, root);
-    let program = db
-        .get_bytecode(root)
-        .unwrap_or_else(|e| panic!("fixture `{fixture}`: bytecode compilation failed: {e:?}"));
-    let baml_bytecode = baml_artifact::encode(baml_artifact::ArtifactKind::Program, &program)
-        .unwrap_or_else(|e| panic!("fixture `{fixture}`: bytecode serialization failed: {e}"));
-    let user_baml_files: Vec<UserBamlFile> = source_files
-        .iter()
-        .map(|sf| {
-            let path = sf.path(&db);
-            let rel = path.strip_prefix(&canonical).unwrap_or(&path).to_path_buf();
-            (rel, sf.text(&db).to_string())
-        })
-        .collect();
-
-    LoadedFixture {
-        baml_src: canonical,
-        pool,
-        user_baml_files,
-        baml_bytecode,
-    }
+    (db, root, canonical)
 }
 
 /// Recursively copy `customizable_dir` into `dst_dir`. Used by the Go, Java,
@@ -593,4 +603,72 @@ pub fn write_if_changed(path: &Path, contents: &[u8]) {
     }
     fs::write(path, contents)
         .unwrap_or_else(|error| panic!("failed to write {}: {error}", path.display()));
+}
+
+#[cfg(test)]
+mod host_exports_tests {
+    //! The symbol pool lists exactly what `host_exports` says a host may call,
+    //! on the shared fixtures, and the verdicts on their functions.
+
+    use std::path::PathBuf;
+
+    use baml_compiler2_hir_ty::host_exports::{HostExport, host_exports};
+    use baml_sdkgen_types::ProgramDescriptor;
+    use baml_type::HostVerdict;
+
+    const FIXTURES: [&str; 3] = ["unsupported_only", "llm_functions", "function_calls"];
+
+    fn fixtures_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures")
+    }
+
+    #[test]
+    fn the_pool_lists_exactly_the_host_exports() {
+        for fixture in FIXTURES {
+            let (db, root, _) = super::fixture_db(&fixtures_root(), fixture);
+            let pool = baml_ide::build_symbol_pool(&db, root);
+            let mut in_pool: Vec<String> = ProgramDescriptor::describe(&pool)
+                .functions
+                .into_iter()
+                .map(|function| function.fqn)
+                .collect();
+            let mut exports: Vec<String> = host_exports(&db, root)
+                .iter()
+                .map(|export| export.fqn.clone())
+                .collect();
+            in_pool.sort();
+            exports.sort();
+            assert_eq!(in_pool, exports, "fixture `{fixture}`");
+        }
+    }
+
+    #[test]
+    fn every_fixture_function_crosses() {
+        // Nothing in these fixtures has a map with non-string keys or a
+        // `never` parameter: a nested class (`default_args_matrix` returns
+        // `DefaultArgsMatrixResult`, which holds a `Person`), a `never`
+        // result (`DoPanic`), a generic and an LLM function all cross.
+        for fixture in FIXTURES {
+            let (db, root, _) = super::fixture_db(&fixtures_root(), fixture);
+            let exports = host_exports(&db, root);
+            let withheld: Vec<&HostExport<'_>> = exports
+                .iter()
+                .filter(|export| export.local && export.verdict != HostVerdict::Crosses)
+                .collect();
+            assert!(withheld.is_empty(), "fixture `{fixture}`: {withheld:#?}");
+            assert!(
+                exports.iter().any(|export| export.local),
+                "fixture `{fixture}`"
+            );
+        }
+        let (db, root, _) = super::fixture_db(&fixtures_root(), "function_calls");
+        for fqn in ["user.default_args_matrix", "user.throws_test.DoPanic"] {
+            assert!(
+                host_exports(&db, root)
+                    .iter()
+                    .any(|export| export.fqn == fqn && export.verdict == HostVerdict::Crosses),
+                "{fqn} must be an export that crosses"
+            );
+        }
+    }
 }

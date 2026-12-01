@@ -54,5 +54,9 @@ baml_ide = { workspace = true }
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
 
+[dev-dependencies]
+baml_compiler2_hir_ty = { workspace = true }
+baml_type = { workspace = true }
+
 [package.metadata.ci]
 wasm_support = false
