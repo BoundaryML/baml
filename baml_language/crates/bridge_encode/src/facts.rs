@@ -188,6 +188,13 @@ impl Facts {
         self.functions.get(fqn)
     }
 
+    /// Resolve a callable name using the engine's exact and shorthand rules.
+    pub fn resolve_function(&self, name: &str) -> Option<&FunctionSig> {
+        sys_types::resolve_name(&self.functions, name)
+            .found()
+            .map(|(_, signature)| signature)
+    }
+
     /// The class `name` declares; `None` for a name the descriptor does not
     /// reach (a declaration the program made at run time), which the host
     /// names as it has it and the engine judges.
