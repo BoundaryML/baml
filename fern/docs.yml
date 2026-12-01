@@ -836,6 +836,9 @@ navigation:
           - page: "LM Studio (openai-generic)"
             slug: lmstudio
             path: 03-reference/baml/clients/providers/lmstudio.mdx
+          - page: "Morse (openai-generic)"
+            slug: morse
+            path: 03-reference/baml/clients/providers/morse.mdx
           - page: "Ollama (openai-generic)"
             slug: ollama
             path: 03-reference/baml/clients/providers/ollama.mdx
