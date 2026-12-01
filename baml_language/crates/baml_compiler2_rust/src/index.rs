@@ -5,12 +5,11 @@ use std::collections::{HashMap, VecDeque, hash_map::Entry};
 use baml_base::SourceRoot;
 use baml_compiler2_emit::{function_identity, item_path};
 use baml_compiler2_hir::{
-    file_package::file_package,
     loc::{DeclRef, FunctionLoc, LetLoc},
     package::edge_table,
 };
 use baml_compiler2_hir_ty::extern_loc::{ClassRef, EnumRef, FunctionRef, GlobalRef};
-use baml_compiler2_mir::{FunctionOwner, MirFunctionId};
+use baml_compiler2_mir::{BcuLookup, FuncId, GlobalId, InlineCallee, ResolvedFunc, TypeDefId};
 use baml_type::{DeclName, typetag::TypeTag};
 use bex_vm_types::{
     Bytecode, ConstValue, DeclPath, FnPath, Object, ObjectIndex, Program, TypeHead,
@@ -166,11 +165,11 @@ impl<'p> ProgramIndex<'p> {
 
     pub(crate) fn lambda<'db>(
         &self,
-        db: &'db dyn baml_compiler2_mir::Db,
-        identity: &MirFunctionId<'db>,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        callee: &InlineCallee,
     ) -> Option<usize> {
-        let package = *self.packages.get(&identity_root(db, identity))?;
-        let key = (package, function_identity(db, identity));
+        let package = *self.packages.get(&lookup.root())?;
+        let key = (package, function_identity(lookup, callee));
         self.lambdas.get(&key).copied().flatten()
     }
 
@@ -191,12 +190,30 @@ impl<'p> ProgramIndex<'p> {
         Some((object, self.info(object)))
     }
 
+    pub(crate) fn func_id<'db>(
+        &self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        id: FuncId,
+    ) -> Option<(usize, &bex_vm_types::types::Function)> {
+        let func = lookup.resolve_function_ref(id)?;
+        self.function(lookup.db(), func)
+    }
+
     pub(crate) fn class<'db>(
         &self,
         db: &'db dyn baml_compiler2_mir::Db,
         class: ClassRef<'db>,
     ) -> Option<(usize, usize)> {
         self.class_fields(class_coords(db, class))
+    }
+
+    pub(crate) fn class_id<'db>(
+        &self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        id: TypeDefId,
+    ) -> Option<(usize, usize)> {
+        let class = lookup.resolve_class(id)?;
+        self.class(lookup.db(), class)
     }
 
     pub(crate) fn class_at(&self, head: &baml_type::DeclName) -> Option<(usize, usize)> {
@@ -207,8 +224,26 @@ impl<'p> ProgramIndex<'p> {
         self.lookup(interface_head_coords(head))
     }
 
+    pub(crate) fn interface_id<'db>(
+        &self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        id: TypeDefId,
+    ) -> Option<usize> {
+        let head = lookup.resolve_type_def(id)?;
+        self.interface_at(&head)
+    }
+
     pub(crate) fn enum_at(&self, head: &baml_type::DeclName) -> Option<usize> {
         self.lookup(enum_head_coords(head))
+    }
+
+    pub(crate) fn enum_id<'db>(
+        &self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        id: TypeDefId,
+    ) -> Option<usize> {
+        let enum_ref = lookup.resolve_enum(id)?;
+        self.enum_(lookup.db(), enum_ref)
     }
 
     fn class_fields(&self, coords: DeclCoords) -> Option<(usize, usize)> {
@@ -220,22 +255,24 @@ impl<'p> ProgramIndex<'p> {
     }
 
     /// Find a pooled generic function with the program's anchored type arguments.
-    pub(crate) fn pooled_generic_function(
+    pub(crate) fn pooled_generic_function<'db>(
         &self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
         object: usize,
         type_args: &[baml_compiler2_mir::RealizedTy],
     ) -> Option<usize> {
         let global = *self.globals.get(&object)?;
-        let head_of = |decl: &baml_type::DeclName| {
+        let head_of = |id: &TypeDefId| {
+            let decl = lookup.resolve_type_def(*id)?;
             let object = self
-                .class_at(decl)
+                .class_at(&decl)
                 .map(|(object, _)| object)
-                .or_else(|| self.enum_at(decl))?;
+                .or_else(|| self.enum_at(&decl))?;
             self.head_tag(object)
         };
         let mut known = true;
         for ty in type_args {
-            ty.visit_heads(&mut |decl| known &= head_of(decl).is_some());
+            ty.visit_heads(&mut |id| known &= head_of(id).is_some());
         }
         if !known {
             return None;
@@ -243,8 +280,8 @@ impl<'p> ProgramIndex<'p> {
         let anchored: Vec<bex_vm_types::RealizedTy> = type_args
             .iter()
             .map(|ty| {
-                ty.map_heads(&mut |decl| {
-                    bex_vm_types::TypeHead::unresolved(head_of(decl).expect("checked above"))
+                ty.map_heads(&mut |id| {
+                    bex_vm_types::TypeHead::unresolved(head_of(id).expect("checked above"))
                 })
             })
             .collect();
@@ -270,6 +307,15 @@ impl<'p> ProgramIndex<'p> {
         self.lookup(let_coords(db, binding))
     }
 
+    pub(crate) fn global_slot<'db>(
+        &self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        id: GlobalId,
+    ) -> Option<usize> {
+        let binding = lookup.resolve_global(id)?;
+        self.let_slot(lookup.db(), binding)
+    }
+
     pub(crate) fn let_helper<'db>(
         &self,
         db: &'db dyn baml_compiler2_mir::Db,
@@ -278,6 +324,17 @@ impl<'p> ProgramIndex<'p> {
         self.let_helpers
             .get(&self.key(let_coords(db, DeclRef::Source(binding)))?)
             .copied()
+    }
+
+    pub(crate) fn global_init_helper<'db>(
+        &self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        id: FuncId,
+    ) -> Option<usize> {
+        let ResolvedFunc::GlobalInit(DeclRef::Source(binding)) = lookup.resolve_func(id)? else {
+            return None;
+        };
+        self.let_helper(lookup.db(), binding)
     }
 
     pub(crate) fn package_of(&self, root: SourceRoot) -> Option<u32> {
@@ -312,13 +369,16 @@ impl<'p> ProgramIndex<'p> {
 
     /// Replace declaration heads with their linked tags for constant-pool lookup.
     /// Return `None` if any declaration is absent.
-    pub(crate) fn anchor(
+    pub(crate) fn anchor<'db>(
         &self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
         template: &baml_compiler2_mir::TyTemplate,
     ) -> Option<bex_vm_types::TyTemplate> {
         let mut known = true;
-        let anchored = template.map_heads(&mut |head: &DeclName| {
-            let object = self.head_object(head);
+        let anchored = template.map_heads(&mut |id: &TypeDefId| {
+            let object = lookup
+                .resolve_type_def(*id)
+                .and_then(|head| self.head_object(&head));
             known &= object.is_some();
             TypeHead::unresolved(TypeTag::of_static_index(object.unwrap_or(0)))
         });
@@ -404,21 +464,6 @@ impl<'p> ProgramIndex<'p> {
             }
         };
         Some(object.raw())
-    }
-}
-
-/// Follow synthetic owners to their enclosing declaration's source root.
-fn identity_root(db: &dyn baml_compiler2_mir::Db, identity: &MirFunctionId<'_>) -> SourceRoot {
-    match identity {
-        MirFunctionId::Declared(function) => file_package(db, function.file(db)).root,
-        MirFunctionId::Initializer(binding) => file_package(db, binding.file(db)).root,
-        MirFunctionId::PackageInit(root) => *root,
-        MirFunctionId::Synthetic { parent, .. } => match parent.as_ref() {
-            FunctionOwner::Function(function) => file_package(db, function.file(db)).root,
-            FunctionOwner::Let(binding) => file_package(db, binding.file(db)).root,
-            FunctionOwner::PackageInit(root) => *root,
-            FunctionOwner::Synthetic(owner) => identity_root(db, owner),
-        },
     }
 }
 

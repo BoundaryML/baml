@@ -106,7 +106,7 @@ pub struct ClobberModel {
 }
 
 impl ClobberModel {
-    pub fn for_body(body: &MirFunctionBody<'_>) -> Self {
+    pub fn for_body(body: &MirFunctionBody) -> Self {
         Self {
             registers_observed: body.handlers().next().is_some(),
         }
@@ -118,7 +118,7 @@ impl ClobberModel {
 // ---------------------------------------------------------------------------
 
 /// Walk every place an operand names, calling `f` for each.
-pub fn walk_operand_places<'a>(operand: &'a Operand<'_>, f: &mut impl FnMut(&'a Place)) {
+pub fn walk_operand_places<'a>(operand: &'a Operand, f: &mut impl FnMut(&'a Place)) {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => f(place),
         Operand::Constant(_) => {}
@@ -128,7 +128,7 @@ pub fn walk_operand_places<'a>(operand: &'a Operand<'_>, f: &mut impl FnMut(&'a 
 /// Walk every place an rvalue reads, calling `f` for each. The one traversal
 /// every reader of an rvalue's operands goes through, so no two can disagree
 /// about which operands evaluating it touches.
-pub fn walk_rvalue_places<'a>(rvalue: &'a Rvalue<'_>, f: &mut impl FnMut(&'a Place)) {
+pub fn walk_rvalue_places<'a>(rvalue: &'a Rvalue, f: &mut impl FnMut(&'a Place)) {
     match rvalue {
         Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
             walk_operand_places(operand, f);
@@ -200,7 +200,7 @@ pub fn walk_rvalue_places<'a>(rvalue: &'a Rvalue<'_>, f: &mut impl FnMut(&'a Pla
 /// Matched exhaustively on purpose, like [`rvalue_can_trap`]: a template
 /// carried by a new variant must be listed here, or a rebinding between its
 /// definition and its use goes unseen.
-pub fn walk_rvalue_type_slots(rvalue: &Rvalue<'_>, f: &mut impl FnMut(u32)) {
+pub fn walk_rvalue_type_slots(rvalue: &Rvalue, f: &mut impl FnMut(u32)) {
     match rvalue {
         Rvalue::Array(element, _) => element.for_each_type_arg_ref(f),
         Rvalue::Map(key, value, _) => {
@@ -280,7 +280,7 @@ pub fn walk_rvalue_type_slots(rvalue: &Rvalue<'_>, f: &mut impl FnMut(u32)) {
 /// Every template an rvalue carries, for rewriting in place. Arm for arm the
 /// mutable sibling of [`walk_rvalue_type_slots`], and exhaustive for the
 /// same reason.
-pub fn for_each_rvalue_template_mut(rvalue: &mut Rvalue<'_>, f: &mut impl FnMut(&mut TyTemplate)) {
+pub fn for_each_rvalue_template_mut(rvalue: &mut Rvalue, f: &mut impl FnMut(&mut TyTemplate)) {
     match rvalue {
         Rvalue::Array(element, _) => f(element),
         Rvalue::Map(key, value, _) => {
@@ -347,7 +347,7 @@ pub fn for_each_rvalue_template_mut(rvalue: &mut Rvalue<'_>, f: &mut impl FnMut(
 
 /// Every template a statement carries, for rewriting in place.
 pub fn for_each_statement_template_mut(
-    kind: &mut StatementKind<'_>,
+    kind: &mut StatementKind,
     f: &mut impl FnMut(&mut TyTemplate),
 ) {
     match kind {
@@ -363,7 +363,7 @@ pub fn for_each_statement_template_mut(
 
 /// Every template a terminator carries, for rewriting in place.
 pub fn for_each_terminator_template_mut(
-    terminator: &mut Terminator<'_>,
+    terminator: &mut Terminator,
     f: &mut impl FnMut(&mut TyTemplate),
 ) {
     match terminator {
@@ -385,7 +385,7 @@ pub fn for_each_terminator_template_mut(
 }
 
 /// Walk every frame type-arg slot a statement reads, calling `f` for each.
-pub fn walk_statement_type_slots(kind: &StatementKind<'_>, f: &mut impl FnMut(u32)) {
+pub fn walk_statement_type_slots(kind: &StatementKind, f: &mut impl FnMut(u32)) {
     match kind {
         StatementKind::Assign { value, .. } => walk_rvalue_type_slots(value, f),
         StatementKind::VirtualFieldStore { iface, .. } => iface.for_each_type_arg_ref(f),
@@ -399,7 +399,7 @@ pub fn walk_statement_type_slots(kind: &StatementKind<'_>, f: &mut impl FnMut(u3
 }
 
 /// Walk every frame type-arg slot a terminator reads, calling `f` for each.
-pub fn walk_terminator_type_slots(terminator: &Terminator<'_>, f: &mut impl FnMut(u32)) {
+pub fn walk_terminator_type_slots(terminator: &Terminator, f: &mut impl FnMut(u32)) {
     match terminator {
         Terminator::NarrowBind { test, .. } => test.for_each_type_arg_ref(f),
         Terminator::VirtualCall { iface, .. } => iface.for_each_type_arg_ref(f),
@@ -434,7 +434,7 @@ pub fn place_cell(place: &Place) -> Option<CellId> {
 }
 
 /// Whether evaluating an rvalue reads through a cell anywhere.
-pub fn rvalue_reads_cell(rvalue: &Rvalue<'_>) -> bool {
+pub fn rvalue_reads_cell(rvalue: &Rvalue) -> bool {
     let mut reads = false;
     walk_rvalue_places(rvalue, &mut |place| reads |= place_cell(place).is_some());
     reads
@@ -451,27 +451,27 @@ pub fn rvalue_reads_cell(rvalue: &Rvalue<'_>) -> bool {
 /// followed through its single definition, and a cell holding a closure
 /// through every store into it. Emit's arithmetic specialization declines on
 /// these cells: another task may write them at any point.
-pub fn spawn_shared_cells<'a, 'db>(body: &'a MirFunctionBody<'db>) -> HashSet<CellId> {
+pub fn spawn_shared_cells(body: &MirFunctionBody) -> HashSet<CellId> {
     /// Where a value can have come from, indexed by what holds it.
     #[expect(
         clippy::struct_field_names,
         reason = "each field names the SITE it indexes, which is the distinction"
     )]
-    struct Defs<'a, 'db> {
-        local_defs: HashMap<Local, Vec<&'a Rvalue<'db>>>,
-        cell_stores: HashMap<CellId, Vec<&'a Rvalue<'db>>>,
+    struct Defs<'a> {
+        local_defs: HashMap<Local, Vec<&'a Rvalue>>,
+        cell_stores: HashMap<CellId, Vec<&'a Rvalue>>,
         /// The argument operands of every call whose result a local holds.
-        call_args: HashMap<Local, Vec<&'a Operand<'db>>>,
+        call_args: HashMap<Local, Vec<&'a Operand>>,
     }
-    struct Walk<'a, 'db> {
-        pending: Vec<&'a Rvalue<'db>>,
+    struct Walk<'a> {
+        pending: Vec<&'a Rvalue>,
         followed_locals: HashSet<Local>,
         followed_cells: HashSet<CellId>,
     }
-    impl<'a, 'db> Walk<'a, 'db> {
+    impl<'a> Walk<'a> {
         // Reach the closure value an operand holds: a local's single
         // definition, or the stores into the cell the operand reads through.
-        fn follow_operand(&mut self, defs: &Defs<'a, 'db>, operand: &Operand<'db>) {
+        fn follow_operand(&mut self, defs: &Defs<'a>, operand: &Operand) {
             let (Operand::Copy(place) | Operand::Move(place)) = operand else {
                 return;
             };
@@ -493,7 +493,7 @@ pub fn spawn_shared_cells<'a, 'db>(body: &'a MirFunctionBody<'db>) -> HashSet<Ce
             }
         }
 
-        fn follow_cell(&mut self, defs: &Defs<'a, 'db>, cell: CellId) {
+        fn follow_cell(&mut self, defs: &Defs<'a>, cell: CellId) {
             if self.followed_cells.insert(cell) {
                 self.pending
                     .extend(defs.cell_stores.get(&cell).into_iter().flatten());
@@ -501,8 +501,8 @@ pub fn spawn_shared_cells<'a, 'db>(body: &'a MirFunctionBody<'db>) -> HashSet<Ce
         }
     }
 
-    let mut local_defs: HashMap<Local, Vec<&'a Rvalue<'db>>> = HashMap::new();
-    let mut cell_stores: HashMap<CellId, Vec<&'a Rvalue<'db>>> = HashMap::new();
+    let mut local_defs: HashMap<Local, Vec<&Rvalue>> = HashMap::new();
+    let mut cell_stores: HashMap<CellId, Vec<&Rvalue>> = HashMap::new();
     for block in &body.blocks {
         for stmt in &block.statements {
             let StatementKind::Assign { destination, value } = &stmt.kind else {
@@ -516,7 +516,7 @@ pub fn spawn_shared_cells<'a, 'db>(body: &'a MirFunctionBody<'db>) -> HashSet<Ce
         }
     }
 
-    let mut call_args: HashMap<Local, Vec<&'a Operand<'db>>> = HashMap::new();
+    let mut call_args: HashMap<Local, Vec<&Operand>> = HashMap::new();
     for block in &body.blocks {
         if let Some(
             Terminator::Call {
@@ -612,7 +612,7 @@ pub fn place_reads(place: &Place, out: &mut Resources) {
 /// is the expensive part of this function and only matters in a body that
 /// rebinds a slot, and every other body would pay it for an answer that
 /// cannot matter.
-pub fn rvalue_reads(rvalue: &Rvalue<'_>, track_type_slots: bool) -> Resources {
+pub fn rvalue_reads(rvalue: &Rvalue, track_type_slots: bool) -> Resources {
     let mut out = Resources::default();
     walk_rvalue_places(rvalue, &mut |place| place_reads(place, &mut out));
     // Reads beyond the operands themselves. Exhaustive so a new variant that
@@ -691,7 +691,7 @@ fn place_writes(place: &Place, out: &mut Resources) {
 }
 
 /// The resources a statement writes.
-pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind<'_>) -> Resources {
+pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> Resources {
     let mut out = Resources::default();
     match kind {
         StatementKind::Assign { destination, value } => {
@@ -747,7 +747,7 @@ pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind<'_>) -> Reso
 /// A call, await, or spawn runs code this frame cannot see (a closure
 /// holding one of its cells, another task, a host operation), so it writes
 /// every heap location; a throw is an event.
-pub fn terminator_clobbers(model: ClobberModel, terminator: &Terminator<'_>) -> Resources {
+pub fn terminator_clobbers(model: ClobberModel, terminator: &Terminator) -> Resources {
     let mut out = Resources::default();
     match terminator {
         Terminator::Goto { .. }
@@ -784,7 +784,7 @@ pub fn terminator_clobbers(model: ClobberModel, terminator: &Terminator<'_>) -> 
 
 /// The resources the VM writes when control enters `block`: a catch handler
 /// receives its error and context bindings with no statement saying so.
-pub fn block_entry_clobbers(body: &MirFunctionBody<'_>, block: crate::BlockId) -> Resources {
+pub fn block_entry_clobbers(body: &MirFunctionBody, block: crate::BlockId) -> Resources {
     let mut out = Resources::default();
     if let Some(landing) = body.blocks[block.0].landing {
         out.locals.insert(landing.error_local);
@@ -802,7 +802,7 @@ pub fn block_entry_clobbers(body: &MirFunctionBody<'_>, block: crate::BlockId) -
 /// evaluating it more times than the program does is itself observable.
 ///
 /// Matched exhaustively on purpose: a wrong `false` silently miscompiles.
-pub fn rvalue_allocates_identity(rvalue: &Rvalue<'_>) -> bool {
+pub fn rvalue_allocates_identity(rvalue: &Rvalue) -> bool {
     match rvalue {
         Rvalue::Map(..)
         | Rvalue::Array(..)
@@ -855,7 +855,7 @@ pub fn rvalue_allocates_identity(rvalue: &Rvalue<'_>) -> bool {
 /// Matched exhaustively on purpose. This is a soundness predicate, and a
 /// wrong `false` miscompiles silently — so a new `Rvalue` variant must fail to
 /// compile here rather than default into the infallible group.
-pub fn rvalue_can_trap(rvalue: &Rvalue<'_>) -> bool {
+pub fn rvalue_can_trap(rvalue: &Rvalue) -> bool {
     match rvalue {
         // Treat this state transition as an ordering event even when the
         // selected hook needs no allocating snapshot.

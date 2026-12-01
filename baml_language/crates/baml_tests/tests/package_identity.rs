@@ -52,7 +52,7 @@ fn mir_keeps_a_head_as_its_declaration_whatever_the_package_is_called() {
     let point_of = |root| baml_type::DeclName::in_root(root, Vec::new(), Name::new("Point"));
     let lowered_root =
         |root| match crossing.convert(&baml_type::Ty::Class(point_of(root), Box::new([]))) {
-            baml_compiler2_mir::RuntimeTy::Class(head, _) => head.root(),
+            baml_type::RuntimeTy::Class(head, _) => head.root(),
             other => panic!("a class lowers to a class, got {other:?}"),
         };
     assert_eq!(

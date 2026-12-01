@@ -1,6 +1,6 @@
 //! Generates constant expressions and resolves pooled objects.
 
-use baml_compiler2_mir::{BlockId, Constant, enum_display_name, function_display_name};
+use baml_compiler2_mir::{BlockId, Constant, enum_display_name};
 
 use super::{Expr, Gen, Generator, unsupported};
 use crate::{
@@ -9,8 +9,8 @@ use crate::{
     render::{float_literal, int_literal, object_value},
 };
 
-impl<'db> Generator<'_, 'db> {
-    pub(super) fn constant(&mut self, block: BlockId, constant: &Constant<'db>) -> Gen<Expr> {
+impl Generator<'_, '_> {
+    pub(super) fn constant(&mut self, block: BlockId, constant: &Constant) -> Gen<Expr> {
         let code = match constant {
             Constant::Int(n) => return Ok(Expr::atom(int_literal(*n), Repr::Int)),
             Constant::Float(f) => return Ok(Expr::atom(float_literal(*f), Repr::Float)),
@@ -31,22 +31,25 @@ impl<'db> Generator<'_, 'db> {
             },
             // Pool function wrappers so repeated reads preserve identity.
             Constant::Function(func) => {
-                let Some((object, _)) = self.index.function(self.db, *func) else {
-                    let name = function_display_name(self.db, *func);
+                let Some((object, _)) = self.index.func_id(self.lookup, *func) else {
+                    let name = self.lookup.func_display_name(*func);
                     return unsupported(format!("function `{name}` not found in the program"));
                 };
                 let object = self
                     .index
-                    .pooled_generic_function(object, &[])
+                    .pooled_generic_function(self.lookup, object, &[])
                     .unwrap_or(object);
                 object_value(object)
             }
             Constant::GenericFunction { func, type_args } => {
-                let name = function_display_name(self.db, *func);
-                let Some((object, _)) = self.index.function(self.db, *func) else {
+                let name = self.lookup.func_display_name(*func);
+                let Some((object, _)) = self.index.func_id(self.lookup, *func) else {
                     return unsupported(format!("function `{name}` not found in the program"));
                 };
-                let Some(object) = self.index.pooled_generic_function(object, type_args) else {
+                let Some(object) =
+                    self.index
+                        .pooled_generic_function(self.lookup, object, type_args)
+                else {
                     return unsupported(format!(
                         "generic function `{name}` used as a value with type arguments the program does not pool"
                     ));
@@ -54,7 +57,7 @@ impl<'db> Generator<'_, 'db> {
                 object_value(object)
             }
             Constant::GlobalItem(binding) => {
-                let Some(slot) = self.index.let_slot(self.db, *binding) else {
+                let Some(slot) = self.index.global_slot(self.lookup, *binding) else {
                     return unsupported("top-level let not found in the program");
                 };
                 return self.fallible_expr(
@@ -73,8 +76,11 @@ impl<'db> Generator<'_, 'db> {
                 ));
             }
             Constant::EnumVariant { enum_ref, index } => {
-                let Some(object) = self.index.enum_(self.db, *enum_ref) else {
-                    let name = enum_display_name(self.db, *enum_ref);
+                let Some(object) = self.index.enum_id(self.lookup, *enum_ref) else {
+                    let name = self.lookup.resolve_enum(*enum_ref).map_or_else(
+                        || format!("enum#{}", enum_ref.raw()),
+                        |e| enum_display_name(self.db(), e),
+                    );
                     return unsupported(format!("enum `{name}` not found in the program"));
                 };
                 let variants = self.index.enum_variants(object);

@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use baml_compiler2_mir::{BlockId, Constant, Operand, TyTemplateInterface, function_display_name};
+use baml_compiler2_mir::{BlockId, Constant, Operand, TyTemplateInterface};
 use bex_vm_types::{FunctionKind, types::Function};
 
 use super::{Expr, Gen, Generator, unsupported};
@@ -12,12 +12,12 @@ use crate::{
     render::coerce,
 };
 
-impl<'db> Generator<'_, 'db> {
+impl Generator<'_, '_> {
     pub(super) fn call(
         &mut self,
         block: BlockId,
-        callee: &Operand<'db>,
-        args: &[Operand<'db>],
+        callee: &Operand,
+        args: &[Operand],
         ntypeargs: usize,
     ) -> Gen<Expr> {
         let Operand::Constant(Constant::Function(func)) = callee else {
@@ -25,8 +25,8 @@ impl<'db> Generator<'_, 'db> {
                 "call through a function value emitted inline".into(),
             ));
         };
-        let name = function_display_name(self.db, *func);
-        let Some((object, info)) = self.index.function(self.db, *func) else {
+        let name = self.lookup.func_display_name(*func);
+        let Some((object, info)) = self.index.func_id(self.lookup, *func) else {
             return unsupported(format!("callee `{name}` not found in the program"));
         };
         if let Some(test) = self.null_test(block, info, ntypeargs, args)? {
@@ -94,7 +94,7 @@ impl<'db> Generator<'_, 'db> {
         symbol: &str,
         name: &str,
         info: &Function,
-        args: &[Operand<'db>],
+        args: &[Operand],
         types: &[String],
     ) -> Gen<Expr> {
         let site = self.site_pc(block);
@@ -236,7 +236,7 @@ impl<'db> Generator<'_, 'db> {
         block: BlockId,
         name: &str,
         info: &Function,
-        args: &[Operand<'db>],
+        args: &[Operand],
     ) -> Gen<Vec<Option<Expr>>> {
         callee_arity(name, info, args.len())?;
         args.iter()
@@ -255,7 +255,7 @@ impl<'db> Generator<'_, 'db> {
         block: BlockId,
         info: &Function,
         ntypeargs: usize,
-        args: &[Operand<'db>],
+        args: &[Operand],
     ) -> Gen<Option<Expr>> {
         if info.native_key.as_deref() != Some(EQUALS_EQUALS) || ntypeargs != 0 {
             return Ok(None);
@@ -263,8 +263,7 @@ impl<'db> Generator<'_, 'db> {
         let [lhs, rhs] = args else {
             return Ok(None);
         };
-        let is_null =
-            |arg: &Operand<'db>| operand_ty(self.body, arg).is_some_and(|ty| ty.is_null());
+        let is_null = |arg: &Operand| operand_ty(self.body, arg).is_some_and(|ty| ty.is_null());
         let other = if is_null(rhs) {
             lhs
         } else if is_null(lhs) {
@@ -280,19 +279,19 @@ impl<'db> Generator<'_, 'db> {
     pub(super) fn callee_ptr(
         &mut self,
         block: BlockId,
-        callee: &Operand<'db>,
-        trace: Option<&Operand<'db>>,
+        callee: &Operand,
+        trace: Option<&Operand>,
     ) -> Gen<()> {
         let code = match callee {
             Operand::Constant(Constant::Function(func)) => {
-                let Some((object, _)) = self.index.function(self.db, *func) else {
-                    let name = function_display_name(self.db, *func);
+                let Some((object, _)) = self.index.func_id(self.lookup, *func) else {
+                    let name = self.lookup.func_display_name(*func);
                     return unsupported(format!("callee `{name}` not found in the program"));
                 };
                 format!("vm.record_object(fr, ObjectIndex::from_raw({object}))")
             }
             Operand::Constant(Constant::GlobalInitializer(binding)) => {
-                let Some(object) = self.index.let_helper(self.db, *binding) else {
+                let Some(object) = self.index.global_init_helper(self.lookup, *binding) else {
                     return unsupported("a global's initializer not found in the program");
                 };
                 format!("vm.record_object(fr, ObjectIndex::from_raw({object}))")
@@ -322,23 +321,19 @@ impl<'db> Generator<'_, 'db> {
         block: BlockId,
         name: &str,
         info: &Function,
-        args: &[Operand<'db>],
+        args: &[Operand],
     ) -> Gen<Vec<String>> {
         callee_arity(name, info, args.len())?;
         self.arg_values(block, args)
     }
 
-    pub(super) fn arg_values(&mut self, block: BlockId, args: &[Operand<'db>]) -> Gen<Vec<String>> {
+    pub(super) fn arg_values(&mut self, block: BlockId, args: &[Operand]) -> Gen<Vec<String>> {
         args.iter()
             .map(|arg| self.value_operand(block, arg))
             .collect()
     }
 
-    pub(super) fn type_operands(
-        &mut self,
-        what: &str,
-        operands: &[Operand<'db>],
-    ) -> Gen<Vec<String>> {
+    pub(super) fn type_operands(&mut self, what: &str, operands: &[Operand]) -> Gen<Vec<String>> {
         operands
             .iter()
             .map(|operand| self.type_operand(what, operand))
@@ -350,8 +345,11 @@ impl<'db> Generator<'_, 'db> {
         &mut self,
         iface: &TyTemplateInterface,
     ) -> Gen<(String, String)> {
-        let name = decl_display_name(self.db, &iface.name);
-        let Some(object) = self.index.interface_at(&iface.name) else {
+        let Some(object) = self.index.interface_id(self.lookup, iface.name) else {
+            let name = self.lookup.resolve_type_def(iface.name).map_or_else(
+                || format!("interface#{}", iface.name.raw()),
+                |decl| decl_display_name(self.db(), &decl),
+            );
             return unsupported(format!("interface `{name}` not found in the program"));
         };
         let args = self.realized_all(&iface.generics)?;
@@ -369,7 +367,7 @@ impl<'db> Generator<'_, 'db> {
         block: BlockId,
         iface: &TyTemplateInterface,
         method: &str,
-        args: &[Operand<'db>],
+        args: &[Operand],
         traced: bool,
         ntypeargs: usize,
         self_arg: usize,

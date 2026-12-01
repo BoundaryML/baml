@@ -441,27 +441,41 @@ impl TestDbExt for ProjectDatabase {
 
 #[cfg(test)]
 mod contract_rules {
+    use std::sync::Arc;
+
     use baml_compiler2_hir::contributions::Definition;
     use baml_compiler2_mir::{
-        MirFunction, MirFunctionKind, Operand, Place, Rule, RuntimeTy, Rvalue, StatementKind,
-        Subject, Terminator,
+        BcuLookup, BcuModule, BcuResolver, FuncId, InlineCallee, MirFunction, MirFunctionKind,
+        ModuleInterner, Operand, Place, Rule, RuntimeTy, Rvalue, StatementKind, Subject,
+        Terminator,
     };
 
     use super::*;
 
-    /// Run `test` on a copy of `name`'s MIR at `O0`, from `source`.
-    fn with_lowered(
-        source: &str,
-        name: &str,
-        test: impl FnOnce(&ProjectDatabase, MirFunction<'_>),
-    ) {
-        let db = setup_test_db(source);
-        assert_no_diagnostic_errors(&db);
-        test(&db, lowered(&db, name));
+    struct LoweredFunc {
+        root: SourceRoot,
+        module: Arc<BcuModule>,
+        func_id: FuncId,
+        mir: MirFunction,
     }
 
-    /// A copy of `name`'s MIR at `O0`.
-    fn lowered<'db>(db: &'db ProjectDatabase, name: &str) -> MirFunction<'db> {
+    impl LoweredFunc {
+        fn callee(&self) -> InlineCallee {
+            InlineCallee::Func(self.func_id)
+        }
+    }
+
+    /// Run `test` on a copy of `name`'s MIR at `O0`, from `source`.
+    fn with_lowered(source: &str, name: &str, test: impl FnOnce(&ProjectDatabase, LoweredFunc)) {
+        let db = setup_test_db(source);
+        assert_no_diagnostic_errors(&db);
+        let lowered = lowered(&db, name);
+        test(&db, lowered);
+    }
+
+    /// A copy of `name`'s MIR at `O0`, along with its package's [`BcuModule`]
+    /// and [`FuncId`].
+    fn lowered(db: &ProjectDatabase, name: &str) -> LoweredFunc {
         let root = db.workspace_files()[0].source_root(db);
         let Some(Definition::Function(function)) =
             baml_compiler2_hir::package::package_items(db, root)
@@ -469,16 +483,41 @@ mod contract_rules {
         else {
             panic!("the source declares `{name}`")
         };
-        baml_compiler2_mir::lower_function(db, function, OptLevel::Zero)
+        let module = baml_compiler2_mir::lower_package(db, root, OptLevel::Zero)
             .as_ref()
             .unwrap_or_else(|error| panic!("`{name}` lowers: {error:?}"))
-            .clone()
+            .clone();
+        let func_id = baml_compiler2_mir::func_id_for_function(db, root, function)
+            .unwrap_or_else(|| panic!("`{name}` has a FuncId"));
+        let mir = module
+            .funcs
+            .get_local(func_id)
+            .unwrap_or_else(|| panic!("`{name}` is a local function"))
+            .body
+            .clone();
+        LoweredFunc {
+            root,
+            module,
+            func_id,
+            mir,
+        }
     }
 
     /// Whether the verifier rejects `mir` for `rule`.
-    fn rejects(db: &ProjectDatabase, mir: &MirFunction<'_>, rule: Rule) -> bool {
+    fn rejects<'db>(
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        callee: &InlineCallee,
+        mir: &MirFunction,
+        rule: Rule,
+    ) -> bool {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            baml_compiler2_mir::verify(db, Subject::Function(mir));
+            baml_compiler2_mir::verify(
+                lookup,
+                Subject::Function {
+                    callee,
+                    function: mir,
+                },
+            );
         }))
         .is_err_and(|panic| {
             panic
@@ -488,7 +527,7 @@ mod contract_rules {
     }
 
     /// The local `mir`'s one dispatch dispatches on.
-    fn receiver_of<'a>(mir: &'a mut MirFunction<'_>) -> &'a mut RuntimeTy {
+    fn receiver_of(mir: &mut MirFunction) -> &mut RuntimeTy {
         let MirFunctionKind::Bytecode(body) = &mut mir.kind else {
             panic!("the function has a body")
         };
@@ -522,15 +561,15 @@ mod contract_rules {
                       function g(a: Sq, b: Sq | Rc) -> int { 0 }\n";
         with_lowered(source, "f", |db, f| {
             let g = lowered(db, "g");
-            let declared = |index: usize| match &g.kind {
+            let declared = |index: usize| match &g.mir.kind {
                 MirFunctionKind::Bytecode(body) => body.locals[index].ty.clone(),
-                MirFunctionKind::Builtin(_) => panic!("`g` has a body"),
+                MirFunctionKind::Builtin { .. } => panic!("`g` has a body"),
             };
             let scoped = RuntimeTy::TypeVar(baml_type::ParamTy::new(
                 baml_type::SCOPED_PARAM_BIT,
                 Name::new("T"),
             ));
-            let shape = receiver_of(&mut f.clone()).clone();
+            let shape = receiver_of(&mut f.mir.clone()).clone();
             // Unions the checker would absorb into one member are written out.
             let union = |members: [RuntimeTy; 2]| RuntimeTy::Union(members.into());
             // Each receiver type, and whether the dispatch is resolved: an
@@ -549,15 +588,25 @@ mod contract_rules {
                     false,
                 ),
             ];
+            let callee = f.callee();
             for (name, ty, resolved) in cases {
-                let mut mir = f.clone();
+                let mut mir = f.mir.clone();
                 *receiver_of(&mut mir) = ty;
-                let reported = rejects(db, &mir, Rule::DispatchOperand);
-                let changed = baml_compiler2_mir::resolve_dispatches(db, &mut mir);
+                let mut interner = ModuleInterner::from_module(db, f.root, &f.module)
+                    .expect("freshly lowered module binds");
+                let reported = rejects(&interner, &callee, &mir, Rule::DispatchOperand);
+                let changed =
+                    baml_compiler2_mir::resolve_dispatches(&mut interner, &callee, &mut mir);
                 assert_eq!(reported, resolved, "the rule on a receiver `{name}`");
                 assert_eq!(changed, resolved, "the rewrite on a receiver `{name}`");
                 let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    baml_compiler2_mir::verify(db, Subject::Function(&mir));
+                    baml_compiler2_mir::verify(
+                        &interner,
+                        Subject::Function {
+                            callee: &callee,
+                            function: &mir,
+                        },
+                    );
                 }));
                 assert!(verified.is_ok(), "the rewritten `{name}` verifies");
             }
@@ -575,23 +624,27 @@ mod contract_rules {
                       function g<T>(s: baml.ToString, b: Box<T>) -> string { s.to_string() }\n";
         with_lowered(source, "f", |db, f| {
             let g = lowered(db, "g");
-            let declared = |mir: &MirFunction<'_>, index: usize| match &mir.kind {
+            let declared = |mir: &MirFunction, index: usize| match &mir.kind {
                 MirFunctionKind::Bytecode(body) => body.locals[index].ty.clone(),
-                MirFunctionKind::Builtin(_) => panic!("the function has a body"),
+                MirFunctionKind::Builtin { .. } => panic!("the function has a body"),
             };
             // `Cell<T>` through its blanket impl is one function for every
             // `T`; `Box<T>` has an impl only for `Box<int>`, and `ToString`
             // on it has only the structural default, so both stay.
             let cases = [
-                ("Shape on Cell<T>", &f, declared(&f, 2), true),
-                ("Shape on Box<T>", &f, declared(&f, 3), false),
-                ("ToString on Box<T>", &g, declared(&g, 2), false),
+                ("Shape on Cell<T>", &f, declared(&f.mir, 2), true),
+                ("Shape on Box<T>", &f, declared(&f.mir, 3), false),
+                ("ToString on Box<T>", &g, declared(&g.mir, 2), false),
             ];
             for (name, function, ty, resolved) in cases {
-                let mut mir = function.clone();
+                let mut mir = function.mir.clone();
                 *receiver_of(&mut mir) = ty;
-                let reported = rejects(db, &mir, Rule::DispatchOperand);
-                let changed = baml_compiler2_mir::resolve_dispatches(db, &mut mir);
+                let callee = function.callee();
+                let mut interner = ModuleInterner::from_module(db, function.root, &function.module)
+                    .expect("freshly lowered module binds");
+                let reported = rejects(&interner, &callee, &mir, Rule::DispatchOperand);
+                let changed =
+                    baml_compiler2_mir::resolve_dispatches(&mut interner, &callee, &mut mir);
                 assert_eq!(reported, resolved, "the rule on {name}");
                 assert_eq!(changed, resolved, "the rewrite on {name}");
             }
@@ -611,9 +664,18 @@ mod contract_rules {
         // `1 | 2` widens to one key type; `1 | "a"` is split on the key.
         for (name, keys) in [("f", &["int"][..]), ("g", &["int", "string"])] {
             // Lowering ends with the dispatch rewrite, so each is a direct call.
-            let mir = lowered(&db, name);
-            baml_compiler2_mir::verify(&db, Subject::Function(&mir));
-            let text = baml_compiler2_mir::pretty::display_function(&db, &mir);
+            let func = lowered(&db, name);
+            let resolver = BcuResolver::new(&db, func.root, &func.module)
+                .expect("freshly lowered module binds");
+            let callee = func.callee();
+            baml_compiler2_mir::verify(
+                &resolver,
+                Subject::Function {
+                    callee: &callee,
+                    function: &func.mir,
+                },
+            );
+            let text = baml_compiler2_mir::pretty::display_function(&resolver, &callee, &func.mir);
             for key in keys {
                 assert!(
                     text.contains(&index(key)),
@@ -631,10 +693,13 @@ mod contract_rules {
     #[test]
     fn a_direct_call_without_its_type_arguments_is_rejected() {
         let source = "function f(m: map<string, int>) -> int { m[\"k\"] }\n";
-        with_lowered(source, "f", |db, mut mir| {
-            assert!(!rejects(db, &mir, Rule::TypeArguments));
+        with_lowered(source, "f", |db, mut func| {
+            let resolver = BcuResolver::new(db, func.root, &func.module)
+                .expect("freshly lowered module binds");
+            let callee = func.callee();
+            assert!(!rejects(&resolver, &callee, &func.mir, Rule::TypeArguments));
             // The `m["k"]` call with its `K` and `V` left out.
-            let MirFunctionKind::Bytecode(body) = &mut mir.kind else {
+            let MirFunctionKind::Bytecode(body) = &mut func.mir.kind else {
                 panic!("`f` has a body")
             };
             let (args, ntypeargs) = body
@@ -649,7 +714,7 @@ mod contract_rules {
                 .expect("`m[\"k\"]` passes `K` and `V`");
             args.drain(..2);
             *ntypeargs = 0;
-            assert!(rejects(db, &mir, Rule::TypeArguments));
+            assert!(rejects(&resolver, &callee, &func.mir, Rule::TypeArguments));
         });
     }
 
@@ -660,11 +725,14 @@ mod contract_rules {
                       for (let x in xs) { t += x; }\n\
                       t\n\
                       }\n";
-        with_lowered(source, "f", |db, mut mir| {
-            assert!(!rejects(db, &mir, Rule::NextUnknown));
+        with_lowered(source, "f", |db, mut func| {
+            let resolver = BcuResolver::new(db, func.root, &func.module)
+                .expect("freshly lowered module binds");
+            let callee = func.callee();
+            assert!(!rejects(&resolver, &callee, &func.mir, Rule::NextUnknown));
             // The loop's `next` result declared `unknown` instead of
             // `int | baml.iter.Done`.
-            let MirFunctionKind::Bytecode(body) = &mut mir.kind else {
+            let MirFunctionKind::Bytecode(body) = &mut func.mir.kind else {
                 panic!("`f` has a body")
             };
             let result = body
@@ -680,7 +748,7 @@ mod contract_rules {
                 })
                 .expect("the loop calls `next`");
             body.locals[result.0].ty = RuntimeTy::Unknown;
-            assert!(rejects(db, &mir, Rule::NextUnknown));
+            assert!(rejects(&resolver, &callee, &func.mir, Rule::NextUnknown));
         });
     }
 
@@ -688,11 +756,14 @@ mod contract_rules {
     fn a_defaulted_parameter_read_as_a_value_is_rejected() {
         let source = "function f(a: int, b: int = a * 2) -> int { a + b }
 ";
-        with_lowered(source, "f", |db, mut mir| {
-            assert!(!rejects(db, &mir, Rule::MaybeOmitted));
+        with_lowered(source, "f", |db, mut func| {
+            let resolver = BcuResolver::new(db, func.root, &func.module)
+                .expect("freshly lowered module binds");
+            let callee = func.callee();
+            assert!(!rejects(&resolver, &callee, &func.mir, Rule::MaybeOmitted));
             // The prologue's `take(_2)` read as a plain copy, so the body
             // could see "omitted" as an int.
-            let MirFunctionKind::Bytecode(body) = &mut mir.kind else {
+            let MirFunctionKind::Bytecode(body) = &mut func.mir.kind else {
                 panic!("`f` has a body")
             };
             let take = body
@@ -710,7 +781,7 @@ mod contract_rules {
                 unreachable!("found a take")
             };
             *take = Rvalue::Use(Operand::Copy(place));
-            assert!(rejects(db, &mir, Rule::MaybeOmitted));
+            assert!(rejects(&resolver, &callee, &func.mir, Rule::MaybeOmitted));
         });
     }
 
@@ -721,10 +792,26 @@ mod contract_rules {
         // default, stands as one.
         let source = "function f(a: int, b: int = 1) -> int { a + b }
 ";
-        with_lowered(source, "f", |db, mut mir| {
-            assert!(!rejects(db, &mir, Rule::RustFunctionDefault));
-            mir.kind = MirFunctionKind::Builtin(baml_compiler2_ast::BuiltinKind::Vm);
-            assert!(rejects(db, &mir, Rule::RustFunctionDefault));
+        with_lowered(source, "f", |db, mut func| {
+            let resolver = BcuResolver::new(db, func.root, &func.module)
+                .expect("freshly lowered module binds");
+            let callee = func.callee();
+            assert!(!rejects(
+                &resolver,
+                &callee,
+                &func.mir,
+                Rule::RustFunctionDefault
+            ));
+            func.mir.kind = MirFunctionKind::Builtin {
+                kind: baml_compiler2_ast::BuiltinKind::Vm,
+                native_key: None,
+            };
+            assert!(rejects(
+                &resolver,
+                &callee,
+                &func.mir,
+                Rule::RustFunctionDefault
+            ));
         });
     }
 

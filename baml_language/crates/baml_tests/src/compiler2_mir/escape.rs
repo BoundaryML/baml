@@ -5,7 +5,9 @@
 //! backend drops the lock, so most cases pin down a way an object leaves.
 
 use baml_compiler2_hir::item_data::{file_functions, function_data};
-use baml_compiler2_mir::{MirFunctionKind, OptLevel, escape, lower_function};
+use baml_compiler2_mir::{
+    BcuLookup, BcuResolver, MirFunctionKind, OptLevel, escape, func_id_for_function, lower_package,
+};
 use baml_db::testing::assert_no_diagnostic_errors;
 
 use super::make_db;
@@ -85,17 +87,21 @@ fn classify_file_at_opt(
     opt: OptLevel,
 ) -> Vec<(String, bool)> {
     assert_no_diagnostic_errors(db);
+    let root = file.source_root(db);
     let loc = *file_functions(db, file)
         .iter()
         .find(|&&loc| function_data(db, loc).name.as_str() == function)
         .unwrap_or_else(|| panic!("no function `{function}`"));
-    let mir = lower_function(db, loc, opt)
+    let module = lower_package(db, root, opt)
         .as_ref()
         .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
+    let resolver = BcuResolver::new(db, root, module).expect("resolver binds");
+    let func_id = func_id_for_function(db, root, loc).expect("function has FuncId");
+    let mir = &module.funcs.get_local(func_id).unwrap().body;
     let MirFunctionKind::Bytecode(body) = &mir.kind else {
         panic!("`{function}` must lower to bytecode")
     };
-    let facts = escape::analyze(db, file.source_root(db), body, mir.arity, opt);
+    let facts = escape::analyze(&resolver, body, mir.arity, opt);
     let mut seen = std::collections::HashSet::new();
     body.locals
         .iter()
@@ -119,19 +125,23 @@ fn needs(source: &str, function: &str) -> (Vec<(String, u64)>, Vec<Vec<u64>>) {
     let mut db = make_db();
     let file = db.file("test.baml", source);
     assert_no_diagnostic_errors(&db);
+    let root = file.source_root(&db);
     let loc = *file_functions(&db, file)
         .iter()
         .find(|&&loc| function_data(&db, loc).name.as_str() == function)
         .unwrap_or_else(|| panic!("no function `{function}`"));
     // At `One`, where a call to a small function is still a call: what a
     // caller proves about its arguments is the subject here.
-    let mir = lower_function(&db, loc, OptLevel::One)
+    let module = lower_package(&db, root, OptLevel::One)
         .as_ref()
         .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
+    let resolver = BcuResolver::new(&db, root, module).expect("resolver binds");
+    let func_id = func_id_for_function(&db, root, loc).expect("function has FuncId");
+    let mir = &module.funcs.get_local(func_id).unwrap().body;
     let MirFunctionKind::Bytecode(body) = &mir.kind else {
         panic!("`{function}` must lower to bytecode")
     };
-    let facts = escape::analyze(&db, file.source_root(&db), body, mir.arity, OptLevel::One);
+    let facts = escape::analyze(&resolver, body, mir.arity, OptLevel::One);
     let mut seen = std::collections::HashSet::new();
     let locals = body
         .locals
@@ -650,15 +660,14 @@ fn escape_coverage() {
 
     impl Tally {
         fn collect<'db>(
-            db: &'db baml_db::ProjectDatabase,
+            lookup: &dyn BcuLookup<'db>,
             loc: Option<FunctionLoc<'db>>,
-            root: baml_base::SourceRoot,
-            mir: &MirFunction<'db>,
+            mir: &MirFunction,
             name: String,
             out: &mut Vec<Body<'db>>,
         ) {
             if let MirFunctionKind::Bytecode(body) = &mir.kind {
-                let facts = escape::analyze(db, root, body, mir.arity, OptLevel::Two);
+                let facts = escape::analyze(lookup, body, mir.arity, OptLevel::Two);
                 let calls = body
                     .blocks
                     .iter()
@@ -667,19 +676,21 @@ fn escape_coverage() {
                             has_trace: false,
                             callee:
                                 Operand::Constant(
-                                    Constant::Function(DeclRef::Source(callee))
-                                    | Constant::GenericFunction {
-                                        func: DeclRef::Source(callee),
-                                        ..
-                                    },
+                                    Constant::Function(func_id)
+                                    | Constant::GenericFunction { func: func_id, .. },
                                 ),
                             args,
                             ntypeargs,
                             ..
                         }) => {
+                            let Some(DeclRef::Source(callee)) =
+                                lookup.resolve_function_ref(*func_id)
+                            else {
+                                return None;
+                            };
                             let values = args.get(*ntypeargs..).unwrap_or_default();
                             Some((
-                                *callee,
+                                callee,
                                 values.iter().map(|arg| facts.operand_needs(arg)).collect(),
                             ))
                         }
@@ -689,15 +700,14 @@ fn escape_coverage() {
                 out.push(Body {
                     loc,
                     name: name.clone(),
-                    accesses: escape::coverage(db, root, body, mir.arity, OptLevel::Two),
+                    accesses: escape::coverage(lookup, body, mir.arity, OptLevel::Two),
                     calls,
                 });
             }
             for (index, lambda) in mir.lambdas.iter().enumerate() {
                 Self::collect(
-                    db,
+                    lookup,
                     None,
-                    root,
                     lambda,
                     format!("{name}::<lambda {index}>"),
                     out,
@@ -713,11 +723,21 @@ fn escape_coverage() {
         ) {
             let mut bodies = Vec::new();
             for &file in files {
+                let root = file.source_root(db);
+                let Ok(module) = lower_package(db, root, OptLevel::Two) else {
+                    continue;
+                };
+                let Ok(resolver) = BcuResolver::new(db, root, module) else {
+                    continue;
+                };
                 for &loc in file_functions(db, file) {
-                    if let Ok(mir) = lower_function(db, loc, OptLevel::Two) {
+                    let Some(func_id) = func_id_for_function(db, root, loc) else {
+                        continue;
+                    };
+                    if let Some(local_func) = module.funcs.get_local(func_id) {
                         let name =
                             baml_compiler2_mir::function_display_name(db, DeclRef::Source(loc));
-                        Self::collect(db, Some(loc), file.source_root(db), mir, name, &mut bodies);
+                        Self::collect(&resolver, Some(loc), &local_func.body, name, &mut bodies);
                     }
                 }
             }

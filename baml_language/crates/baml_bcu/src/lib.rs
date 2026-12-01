@@ -1,15 +1,29 @@
 //! Pure, target-independent, Salsa-free wire format for BAML compilation units.
 //!
 //! This crate owns the serialized representations of BAML package artifacts —
-//! starting with `.bmeta` ([`BcuMeta`] and [`PackageInterface`]) — along with
-//! canonical artifact envelope encoding/decoding, payload digests, and a
-//! deterministic human-readable text printer.
+//! both `.bmeta` ([`BcuMeta`] and [`PackageInterface`]) and `.bcu`
+//! ([`BcuModule`] and [`mir`]) — along with canonical artifact envelope
+//! encoding/decoding, payload digests, structural validation, and deterministic
+//! sigil-free human-readable text printers.
 
+pub mod ids;
 pub mod meta;
+pub mod mir;
+pub mod module;
+pub mod module_text;
 pub mod text;
 
+pub use ids::{
+    BcuFileId, BcuSpan, Func, FuncId, Global, GlobalId, GlobalRef, Id, SymbolTable, TableEntry,
+    TypeDef, TypeDefId, TypeDefRef, WireRef,
+};
 pub use meta::{
     BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedFieldAttrs, ExportedFunction,
     ExportedImpl, ExportedImplOrigin, ExportedType, ExportedValue, ExternalCallTarget,
     ExternalLinkability, FunctionThrowSets, PackageInterface, ReExport, ThrowFact, throw_set_key,
+};
+pub use module::{
+    BcuModule, BcuValidationError, FuncKey, LocalClassDecl, LocalClassField, LocalEnumDecl,
+    LocalEnumVariant, LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField,
+    LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef,
 };

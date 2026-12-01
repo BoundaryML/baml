@@ -8,7 +8,7 @@ use baml_compiler2_mir::{
 use super::{Expr, Gen, Generator, YIELD_EVERY, pc_arg, unsupported};
 use crate::{admit::Rejection, analysis::Repr, render::coerce, structure::Stmt};
 
-impl<'db> Generator<'_, 'db> {
+impl Generator<'_, '_> {
     pub(super) fn stmts(&mut self, stmts: &[Stmt]) -> Gen<()> {
         for stmt in stmts {
             self.stmt(stmt)?;
@@ -82,12 +82,15 @@ impl<'db> Generator<'_, 'db> {
     }
 
     /// Class keys use dispatch tags; enum keys use variant indices.
-    pub(super) fn switch_pattern(&self, key: &SwitchKey<'_>) -> Gen<String> {
+    pub(super) fn switch_pattern(&self, key: &SwitchKey) -> Gen<String> {
         Ok(match key {
             SwitchKey::Int(key) => format!("{key}i64"),
             SwitchKey::Class(class) => {
-                let Some((object, _)) = self.index.class(self.db, *class) else {
-                    let name = class_display_name(self.db, *class);
+                let Some((object, _)) = self.index.class_id(self.lookup, *class) else {
+                    let name = self.lookup.resolve_class(*class).map_or_else(
+                        || format!("class#{}", class.raw()),
+                        |c| class_display_name(self.db(), c),
+                    );
                     return unsupported(format!("class `{name}` not found in the program"));
                 };
                 format!("{}i64", self.index.class_tag(object))
@@ -156,7 +159,7 @@ impl<'db> Generator<'_, 'db> {
     fn block_statement(
         &mut self,
         id: BlockId,
-        statement: &StatementKind<'db>,
+        statement: &StatementKind,
         pc: Option<usize>,
     ) -> Gen<()> {
         let code = match statement {
@@ -265,7 +268,7 @@ impl<'db> Generator<'_, 'db> {
                 format!("{code};")
             }
             StatementKind::StoreGlobal { global, value } => {
-                let Some(slot) = self.index.let_slot(self.db, *global) else {
+                let Some(slot) = self.index.global_slot(self.lookup, *global) else {
                     return unsupported("top-level let not found in the program");
                 };
                 let value = self.value_operand(id, value)?;
