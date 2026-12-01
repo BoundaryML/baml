@@ -32,11 +32,6 @@ pub fn baml_home() -> PathBuf {
     baml_env::baml_home_from(baml_env::os_var("BAML_HOME"), dirs::home_dir())
 }
 
-/// Content-addressed build cache shared by all projects.
-pub fn build_cache_dir() -> PathBuf {
-    baml_home().join("build").join("cache")
-}
-
 pub const MANIFEST_SCHEMA: u32 = 1;
 pub const DEFAULT_MANIFEST_BASE_URL: &str = "https://pkg.boundaryml.com/manifest/v1";
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_mins(10);

@@ -33,10 +33,7 @@ impl Command for CheckArgs {
 
     fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
         let reporter = Reporter::new();
-        let mut session = crate::project_session::ProjectSession::open(
-            cx.project_dir.as_deref(),
-            crate::project_session::CacheUse::ReadWrite,
-        )?;
+        let session = crate::project_session::ProjectSession::open(cx.project_dir.as_deref())?;
         if session.is_empty() {
             crate::reporter::print_error(format_args!(
                 "no .baml files found in {}",
@@ -45,44 +42,10 @@ impl Command for CheckArgs {
             return Ok(Outcome::new((), ExitCode::Failure));
         }
         let file_count = session.file_count();
-
-        // The manifest can only advance alongside a stored program, so a clean
-        // check *seeds* the cache below by running the same compile-and-store
-        // path as run/test (gated to checks that actually have something to
-        // advance). That turns a check-only workflow warm instead of leaving
-        // it on the full-compile path forever.
-        let warmth = session.warm_prep();
-        let (served, stdlib_interface_hit) = (warmth.served, warmth.stdlib_interface_hit);
-        let (db, package, cache) = (&session.db, session.package, &session.cache);
+        let (db, package) = (&session.db, session.package);
 
         reporter.spin("Checking", format!("{file_count} file(s)"));
-        // With a cache, collect through the incremental collector so the fresh
-        // per-file blobs are available for seeding below; its merged set is
-        // identical to the read-only collector's.
-        let (diagnostics, fresh_diagnostics) = match cache {
-            Some(ctx) => {
-                let incremental = ctx.collect_diagnostics_incremental(db, package, served.as_ref());
-                (incremental.merged, Some(incremental.fresh_by_file))
-            }
-            None => (ProjectDiagnostics::collect(db), None),
-        };
-        if let Some(cache) = cache {
-            cache.verify_diagnostics(db, package)?;
-            cache.verify_stdlib_diagnostics(db)?;
-            // Sampled field verification (rustc-style 1-in-32): `baml check`
-            // serves the check rows and seeds their throws, so it is a warm
-            // serving path like run/test. After the served result exists, ~1
-            // run in 32 re-derives one served file on a fresh, un-seeded
-            // database and hard-errors on any drift.
-            cache.maybe_sampled_verify(served.as_ref(), || session.honest_db())?;
-            // Materialize the per-toolchain builtin-diagnostics blob on a miss.
-            // Unlike the manifest, this blob is a build constant (keyed only by
-            // the compiler fingerprint), so a read-only `check` may safely write
-            // it — letting a check-only workflow drop the builtin re-inference
-            // tail on its second run. Self-gates on blob presence, and the honest
-            // re-derivation is Salsa-memoized against the check just performed.
-            cache.store_stdlib_diagnostics(db);
-        }
+        let diagnostics = ProjectDiagnostics::collect(db);
         if !diagnostics.is_empty() {
             let rendered = render_project_diagnostics(db, &diagnostics);
             #[allow(clippy::print_stderr)]
@@ -92,48 +55,8 @@ impl Command for CheckArgs {
         }
 
         // Every diagnostic is rendered above; the world's check is the verdict.
-        let Ok(world) = CheckedWorld::check(&diagnostics, package) else {
+        if CheckedWorld::check(&diagnostics, package).is_err() {
             return Ok(Outcome::new((), ExitCode::Failure));
-        };
-
-        // Seed the bytecode cache from this clean check — the same
-        // compile-and-store path run/test use — but only when it advances the
-        // manifest: a project whose rows were served is the one the manifest
-        // already describes, so there is nothing to store, and skipping keeps
-        // the no-op check emit-free. Seeding is an optimization: a failed
-        // emit on a diagnostics-clean project is not a check failure, except
-        // an internal lowering error, which is a compiler bug.
-        if let Some(ctx) = cache {
-            if served.is_none() {
-                match crate::bytecode_cache::compile_program(&world, cache.as_ref()) {
-                    Ok(program) => {
-                        let fresh = fresh_diagnostics
-                            .as_ref()
-                            .expect("a cache is present, so fresh diagnostics were computed");
-                        ctx.verify_and_store(
-                            &session,
-                            &program,
-                            fresh,
-                            served.as_ref(),
-                            stdlib_interface_hit,
-                        )?;
-                    }
-                    // An internal lowering error is a compiler bug the checked
-                    // program would hit on every `run`/`test`, not a cold
-                    // cache: report it rather than pass the check.
-                    Err(baml_db::CompileProgramError::Emit(
-                        baml_db::baml_compiler2_emit::LoweringError::Internal(message),
-                    )) => {
-                        crate::reporter::print_error(format_args!(
-                            "internal compiler error: {message}"
-                        ));
-                        return Ok(Outcome::new((), ExitCode::Failure));
-                    }
-                    // Any other failed emit leaves the cache cold and is not
-                    // an error.
-                    Err(_) => {}
-                }
-            }
         }
 
         reporter.finish("Finished", format!("checked {file_count} file(s)"));

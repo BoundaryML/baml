@@ -134,9 +134,8 @@ pub(crate) fn load_project_from_reporting(
 
 /// Lenient counterpart to [`resolve_project_sources`] for introspection
 /// sessions: `Ok(None)` when no project root is found (instead of an error),
-/// and a present `baml.toml` is read **raw, unvalidated** — its bytes still
-/// key the bytecode cache identically to the strict path, but a broken
-/// manifest must not lock an agent out of introspection.
+/// and a present `baml.toml` is read **raw, unvalidated** so a broken
+/// manifest does not lock an agent out of introspection.
 pub(crate) fn resolve_project_sources_lenient(
     from: Option<&Path>,
 ) -> Result<Option<ResolvedProject>> {
@@ -329,11 +328,8 @@ impl LoadedProject {
 /// A resolved project with every source read into memory but no
 /// [`ProjectDatabase`] built yet.
 ///
-/// This is the seam the bytecode cache needs: computing a cache key requires
-/// the root, manifest, and file contents — but *not* a database. On a cache
-/// hit the database (and everything downstream of it: typecheck, emit) is
-/// skipped entirely; on a miss [`build_db_from_sources`] reuses these
-/// already-read contents instead of re-reading from disk.
+/// [`build_db_from_sources`] reuses these already-read contents instead of
+/// re-reading from disk.
 pub(crate) struct ResolvedProject {
     /// Canonical settings root: the directory holding the effective
     /// `baml.toml`, or the explicit standalone source root without a manifest.
