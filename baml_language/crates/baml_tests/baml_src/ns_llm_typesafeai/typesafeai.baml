@@ -569,7 +569,7 @@ function nested_report() -> bool {
         assert.equal(report.agent.angry, false);
         assert.equal(report.mood, "angry");
         let questions = baml.json.path<map<string, baml.json.json>>(mock.last_request().json(), ".questions");
-        assert.equal(questions.keys().length(), 6);
+        assert.equal(questions.length(), 6);
         let customer = baml.json.path<string>(questions.get("customer.angry"), ".instructions");
         assert.contains(customer, "You are triaging support tickets.");
         assert.contains(customer, "the customer.angry: Is the customer angry?");
@@ -843,7 +843,7 @@ function skipped_subset() -> bool {
         baml.json.parse(req.body),
         ".questions.result.criteria",
     );
-    choices.keys().length() == 2 && !choices.has("Hidden")
+    choices.length() == 2 && !choices.has("Hidden")
 }
 
 test "skip applies to enum variant subsets" {
@@ -862,7 +862,7 @@ function skipped_fields() -> bool {
         assert.equal(value.flag, null);
         assert.equal(value.media, null);
         let questions = baml.json.path<map<string, baml.json.json>>(mock.last_request().json(), ".questions");
-        assert.equal(questions.keys().length(), 1);
+        assert.equal(questions.length(), 1);
         assert.is_true(questions.has("route"));
         true
     })

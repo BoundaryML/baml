@@ -303,14 +303,6 @@ impl BamlClassMap for PackageBamlImpl {
         map.len() as i64
     }
 
-    fn keys(_vm: &mut BexVm, map: MapView<'_>) -> Vec<Value> {
-        map.keys().copied().collect()
-    }
-
-    fn values(map: MapView<'_>) -> Vec<Value> {
-        map.values().copied().collect()
-    }
-
     /// `[key0, value0, key1, value1, ...]`. The glue hands this one view of
     /// the map, read under its lock, so every key is beside the value it had
     /// in that state: the one snapshot a map spread copies from.
@@ -318,15 +310,12 @@ impl BamlClassMap for PackageBamlImpl {
         map.iter().flat_map(|(key, value)| [*key, *value]).collect()
     }
 
-    fn entries(vm: &mut BexVm, map: MapView<'_>) -> Vec<Value> {
+    fn _entry_at(vm: &mut BexVm, map: MapView<'_>, index: i64) -> Option<Value> {
+        let entry = map.entry_at(usize::try_from(index).ok()?)?;
         let slots = [map.key_ty.clone(), map.value_ty.clone()];
-        map.entries()
-            .map(|(_, entry)| {
-                let tuple = bex_vm_types::Tuple::new(slots.clone(), [entry.key, entry.value])
-                    .expect("a map entry has two slots");
-                Value::object(vm.tlab.alloc_tuple(tuple))
-            })
-            .collect()
+        let tuple = bex_vm_types::Tuple::new(slots, [entry.key, entry.value])
+            .expect("a map entry has two slots");
+        Some(Value::object(vm.tlab.alloc_tuple(tuple)))
     }
 
     fn __entry_has(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {

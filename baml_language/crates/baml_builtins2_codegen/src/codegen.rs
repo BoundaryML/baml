@@ -2793,20 +2793,20 @@ mod tests {
     use crate::extract::{extract_native_builtins, extract_native_builtins_for};
 
     #[test]
-    fn map_entries_keeps_generic_tuple_slots_in_native_return_metadata() {
+    fn map_entry_at_keeps_generic_tuple_slots_in_native_return_metadata() {
         let (builtins, _, _) = extract_native_builtins().unwrap();
         let entries = builtins
             .iter()
-            .find(|b| b.path == "baml.Map.entries")
+            .find(|b| b.path == "baml.Map._entry_at")
             .unwrap();
         assert_eq!(
             entries.return_type,
-            BamlType::List(Box::new(BamlType::Tuple(vec![
+            BamlType::Optional(Box::new(BamlType::Tuple(vec![
                 BamlType::Generic("K".into()),
                 BamlType::Generic("V".into()),
             ])))
         );
-        let BamlType::List(element) = &entries.return_type else {
+        let BamlType::Optional(element) = &entries.return_type else {
             unreachable!();
         };
         let metadata = runtime_ty_expr(element, &["K".into(), "V".into()]);

@@ -34,7 +34,7 @@ class ArgMatcher {
 
     // The ids given on the command line, in the order first seen.
     function explicit_ids(self) -> string[] {
-        self.matches.args.keys().filter(self.check_explicit)
+        self.matches.args.keys().filter(self.check_explicit).collect()
     }
 
     // Removes the arg. True when it had been given on the command line.

@@ -263,7 +263,7 @@ class WrapperInvocation {
             return null;
         }
         baml.io.println(`selected version: ${result.version ?? "unknown"}`);
-        for (let name in result.available_releases.keys().sort()) {
+        for (let name in result.available_releases.keys().collect().sort()) {
             baml.io.println(`latest ${name}: ${result.available_releases[name]}`);
         }
         if (channel(result.selector)) {
@@ -430,7 +430,7 @@ class ToolchainInventory {
         let recorded: map<string, string> = {};
         let state = document(state_path());
         if let channels: baml.toml.Table = table_at(state, "channels", state_path()) {
-            for (let name in channels.items.keys().sort()) {
+            for (let name in channels.items.keys().collect().sort()) {
                 if let entry: baml.toml.Table = table_at(channels, name, state_path()) {
                     let concrete = string_at(entry, "active_version", state_path()) ?? "";
                     version(concrete);
@@ -473,7 +473,7 @@ class ToolchainInventory {
                 .concat(
                     self.channels.keys().map((name) -> string {
                         `${name}: ${self.channels[name]}`
-                    }),
+                    }).collect(),
                 )
                 .concat(installed)
                 .concat(["Remote versions were not checked."])

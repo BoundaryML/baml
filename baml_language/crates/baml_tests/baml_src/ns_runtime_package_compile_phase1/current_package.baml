@@ -8,11 +8,11 @@ test "current package inside a compiled package is the compiled package" {
             class Own { id int }
 
             function names() -> string {
-                reflect.Package.current().classes().keys().join("|")
+                reflect.Package.current().classes().keys().collect().join("|")
             }
 
             function via_closure() -> string {
-                let f = () -> { reflect.Package.current().classes().keys().join("|") };
+                let f = () -> { reflect.Package.current().classes().keys().collect().join("|") };
                 f()
             }
         `,
@@ -22,5 +22,5 @@ test "current package inside a compiled package is the compiled package" {
     assert.equal(names(), "root.Own");
     assert.equal(via_closure(), "root.Own");
     // The static caller's own package is a different one.
-    assert.is_true(reflect.Package.current().classes().keys().join("|") != "root.Own")
+    assert.is_true(reflect.Package.current().classes().keys().collect().join("|") != "root.Own")
 }

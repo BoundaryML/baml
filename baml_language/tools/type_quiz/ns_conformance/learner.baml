@@ -399,7 +399,7 @@ function repetition_report() -> string throws never {
         .map((item) -> {
             `${item.replace("flow/", "")}=${counts.get(item) ?? 0}`
         });
-    `steps=${sat.served.length()} distinct=${counts.keys().length()} top=${top}`
+    `steps=${sat.served.length()} distinct=${counts.length()} top=${top}`
 }
 
 test "learner: the same item comes round again and again" {

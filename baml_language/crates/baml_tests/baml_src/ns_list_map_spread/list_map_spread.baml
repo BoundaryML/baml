@@ -410,7 +410,7 @@ function lms_alias_typed_field_operand() -> bool {
     let values: baml.json.json[] = [...holder.values, null];
     let counts = { ...holder.counts, "b": 2 };
     values.length() == 3
-        && counts.keys() == ["a", "b"]
+        && counts.keys().collect() == ["a", "b"]
         && holder.values.length() == 2
         && holder.counts.length() == 1
 }
@@ -525,39 +525,39 @@ test "list_spread_of_a_diverging_operand" {
 function lms_map_first() -> bool {
     let common = { "type": 1, "id": 2 };
     let out = { ...common, "extra": 3 };
-    out.keys() == ["type", "id", "extra"] && out.values() == [1, 2, 3]
+    out.keys().collect() == ["type", "id", "extra"] && out.values().collect() == [1, 2, 3]
 }
 
 function lms_map_middle() -> bool {
     let common = { "type": 1, "id": 2 };
     let out = { "a": 0, ...common, "z": 9 };
-    out.keys() == ["a", "type", "id", "z"] && out.values() == [0, 1, 2, 9]
+    out.keys().collect() == ["a", "type", "id", "z"] && out.values().collect() == [0, 1, 2, 9]
 }
 
 function lms_map_last() -> bool {
     let common = { "type": 1, "id": 2 };
     let out = { "a": 0, ...common };
-    out.keys() == ["a", "type", "id"]
+    out.keys().collect() == ["a", "type", "id"]
 }
 
 function lms_map_only() -> bool {
     let common = { "type": 1, "id": 2 };
     let out = { ...common };
-    out.keys() == ["type", "id"] && out == common
+    out.keys().collect() == ["type", "id"] && out == common
 }
 
 function lms_map_later_entry_overrides_spread() -> bool {
     let common = { "type": 1, "id": 2 };
     let out = { ...common, "type": 3 };
     // The overridden key keeps the position the spread gave it.
-    out.keys() == ["type", "id"] && out["type"] == 3 && out["id"] == 2
+    out.keys().collect() == ["type", "id"] && out["type"] == 3 && out["id"] == 2
 }
 
 function lms_map_later_spread_overrides_entry() -> bool {
     let common = { "type": 1, "id": 2 };
     let out = { "id": 0, "z": 9, ...common };
     // `id` was set first, so it stays first; `type` is new and goes last.
-    out.keys() == ["id", "z", "type"] && out["id"] == 2 && out["type"] == 1
+    out.keys().collect() == ["id", "z", "type"] && out["id"] == 2 && out["type"] == 1
 }
 
 function lms_map_later_spread_overrides_spread() -> bool {
@@ -565,23 +565,23 @@ function lms_map_later_spread_overrides_spread() -> bool {
     let b = { "y": 20, "z": 30 };
     let ab = { ...a, ...b };
     let ba = { ...b, ...a };
-    ab.keys() == ["x", "y", "z"]
-        && ab.values() == [1, 20, 30]
-        && ba.keys() == ["y", "z", "x"]
-        && ba.values() == [2, 30, 1]
+    ab.keys().collect() == ["x", "y", "z"]
+        && ab.values().collect() == [1, 20, 30]
+        && ba.keys().collect() == ["y", "z", "x"]
+        && ba.values().collect() == [2, 30, 1]
 }
 
 function lms_map_nested() -> bool {
     let a = { "x": 1 };
     let out: map<string, int> = { ...{ ...a, "y": 2 }, ...{} };
     let outer = { "inner": { ...a }, ...{ "copy": { ...a, "z": 3 } } };
-    out.keys() == ["x", "y"] && outer["inner"] == a && outer["copy"].length() == 2
+    out.keys().collect() == ["x", "y"] && outer["inner"] == a && outer["copy"].length() == 2
 }
 
 function lms_map_with_keyword() -> bool {
     let a = { "x": 1 };
     let out = map { ...a, "y": 2 };
-    out.keys() == ["x", "y"]
+    out.keys().collect() == ["x", "y"]
 }
 
 function lms_map_many_entries() -> bool {
@@ -591,7 +591,7 @@ function lms_map_many_entries() -> bool {
     }
     let copy = { "k7": -1, ...big, "k49": -49 };
     copy.length() == 50
-        && copy.keys()[0] == "k7"
+        && copy.keys().collect()[0] == "k7"
         && copy["k7"] == 7
         && copy["k49"] == -49
         && copy["k25"] == 25
@@ -643,7 +643,7 @@ test "map_spread_copies_every_entry" {
 function lms_map_operand_unchanged() -> bool {
     let common = { "type": 1, "id": 2 };
     let out = { ...common, "type": 3, "extra": 4 };
-    common.keys() == ["type", "id"] && common["type"] == 1 && out.length() == 3
+    common.keys().collect() == ["type", "id"] && common["type"] == 1 && out.length() == 3
 }
 
 function lms_map_result_does_not_alias_operand() -> bool {
@@ -652,9 +652,9 @@ function lms_map_result_does_not_alias_operand() -> bool {
     copy["added"] = 2;
     copy["type"] = 100;
     common["later"] = 3;
-    common.keys() == ["type", "later"]
+    common.keys().collect() == ["type", "later"]
         && common["type"] == 1
-        && copy.keys() == ["type", "added"]
+        && copy.keys().collect() == ["type", "added"]
         && copy["type"] == 100
 }
 
@@ -662,7 +662,7 @@ function lms_map_empty_operands() -> bool {
     let none: map<string, int> = {};
     let only_empty: map<string, int> = { ...none };
     let between = { "a": 1, ...none, "b": 2, ...none };
-    only_empty.length() == 0 && between.keys() == ["a", "b"]
+    only_empty.length() == 0 && between.keys().collect() == ["a", "b"]
 }
 
 function lms_map_shallow_copy() -> bool {
@@ -715,7 +715,7 @@ function lms_map_evaluates_each_operand_once() -> bool {
         ...lms_map(log, "a", { "x": 1 }),
         ...lms_map(log, "b", { "y": 2 }),
     };
-    log.events == ["a", "b"] && out.keys() == ["x", "y"]
+    log.events == ["a", "b"] && out.keys().collect() == ["x", "y"]
 }
 
 function lms_map_evaluates_left_to_right() -> bool {
@@ -726,7 +726,7 @@ function lms_map_evaluates_left_to_right() -> bool {
         "k3": lms_item(log, "3", 3),
         ...lms_map(log, "4", { "k4": 4 }),
     };
-    log.events == ["1", "2", "3", "4"] && out.keys() == ["k1", "k2", "k3", "k4"]
+    log.events == ["1", "2", "3", "4"] && out.keys().collect() == ["k1", "k2", "k3", "k4"]
 }
 
 function lms_shrink(m: map<string, int>) -> int {
@@ -739,7 +739,7 @@ function lms_map_copies_at_the_spread_position() -> bool {
     let m = { "kept": 1, "gone": 2 };
     // `m` is copied where the spread stands, before `lms_shrink` changes it.
     let out = { ...m, "call": lms_shrink(m) };
-    out.keys() == ["kept", "gone", "call"] && m.keys() == ["kept", "late"]
+    out.keys().collect() == ["kept", "gone", "call"] && m.keys().collect() == ["kept", "late"]
 }
 
 test "map_spread_evaluates_each_operand_once" {
@@ -817,11 +817,11 @@ function lms_map_copy_is_one_state_of_the_operand() -> bool {
     tamper.armed = true;
     // The first `set` of the copy hashes `first`, which empties `source`.
     let copy = { ...source };
-    let ids = copy.keys().map((key: LmsTamperKey) -> int { key.id });
+    let ids = copy.keys().collect().map((key: LmsTamperKey) -> int { key.id });
     tamper.armed == false
         && source.length() == 0
         && ids == [1, 2, 3]
-        && copy.values() == [10, 20, 30]
+        && copy.values().collect() == [10, 20, 30]
         && copy[second] == 20
 }
 
@@ -834,13 +834,13 @@ test "map_spread_copy_is_one_state_of_the_operand" {
 function lms_map_int_keys() -> bool {
     let by_int = { 1: "a", 2: "b" };
     let out = { 2: "z", ...by_int, 3: "c" };
-    out.keys() == [2, 1, 3] && out[2] == "b"
+    out.keys().collect() == [2, 1, 3] && out[2] == "b"
 }
 
 function lms_map_enum_keys() -> bool {
     let warm = { LmsColor.Red: 1 };
     let out = { ...warm, LmsColor.Blue: 3, ...{ LmsColor.Red: 10 } };
-    out.keys() == [LmsColor.Red, LmsColor.Blue] && out[LmsColor.Red] == 10
+    out.keys().collect() == [LmsColor.Red, LmsColor.Blue] && out[LmsColor.Red] == 10
 }
 
 function lms_map_literal_key_type() -> bool {
@@ -848,19 +848,19 @@ function lms_map_literal_key_type() -> bool {
     // A literal-keyed operand fits a literal-keyed target and a wider one.
     let same: map<"a" | "b", int> = { ...narrow, "b": 2 };
     let wide: map<string, int> = { ...narrow, "anything": 3 };
-    same.length() == 2 && wide.keys() == ["a", "anything"]
+    same.length() == 2 && wide.keys().collect() == ["a", "anything"]
 }
 
 function lms_map_alias_operand() -> bool {
     let base: LmsDict = { "a": 1 };
     let out: LmsDict = { ...base, "b": 2 };
-    out.keys() == ["a", "b"]
+    out.keys().collect() == ["a", "b"]
 }
 
 function lms_map_generic_spread() -> bool {
     let merged = lms_merge<string, int>({ "a": 1, "b": 2 }, { "b": 20, "c": 30 });
     let by_int = lms_merge<int, string>({ 1: "a" }, { 2: "b" });
-    merged.keys() == ["a", "b", "c"] && merged["b"] == 20 && by_int.keys() == [1, 2]
+    merged.keys().collect() == ["a", "b", "c"] && merged["b"] == 20 && by_int.keys().collect() == [1, 2]
 }
 
 function lms_map_narrowed(m: map<string, int>?) -> map<string, int> {
@@ -871,7 +871,7 @@ function lms_map_narrowed(m: map<string, int>?) -> map<string, int> {
 }
 
 function lms_map_narrowed_operand() -> bool {
-    lms_map_narrowed({ "a": 1 }).keys() == ["a", "seen"] && lms_map_narrowed(null).length() == 0
+    lms_map_narrowed({ "a": 1 }).keys().collect() == ["a", "seen"] && lms_map_narrowed(null).length() == 0
 }
 
 function lms_map_in_match_arm(n: int, m: map<string, int>) -> map<string, int> {
@@ -907,12 +907,12 @@ test "map_spread_of_narrowed_optional" {
 }
 
 test "map_spread_in_match_arm" {
-    assert.is_true(lms_map_in_match_arm(0, { "k": 1 }).keys() == ["k"]);
-    assert.is_true(lms_map_in_match_arm(2, { "k": 1 }).keys() == ["k", "n"])
+    assert.is_true(lms_map_in_match_arm(0, { "k": 1 }).keys().collect() == ["k"]);
+    assert.is_true(lms_map_in_match_arm(2, { "k": 1 }).keys().collect() == ["k", "n"])
 }
 
 test "map_spread_in_global" {
-    assert.is_true(LMS_TUNED.keys() == ["retries", "timeout"]);
+    assert.is_true(LMS_TUNED.keys().collect() == ["retries", "timeout"]);
     assert.is_true(LMS_TUNED["timeout"] == 5);
     assert.is_true(LMS_DEFAULTS["timeout"] == 30)
 }
@@ -938,7 +938,7 @@ function lms_map_diverging_operand() -> bool {
     let out: map<string, int> = { "a": 1, ...lms_diverge() } catch (e) {
         let boom: LmsBoom => ({ "caught": boom.message.length() }),
     };
-    out.keys() == ["caught"]
+    out.keys().collect() == ["caught"]
 }
 
 test "map_spread_throwing_operand_is_catchable" {

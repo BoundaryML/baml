@@ -131,7 +131,7 @@ function pin_map_order() -> string[][] {
     m["a"] = 4;
     let copy = baml.deep_copy(m);
     baml.sys.collect_garbage();
-    [m.keys(), copy.keys()]
+    [m.keys().collect(), copy.keys().collect()]
 }
 
 test "map key order survives delete, re-insert, deep_copy and gc" {

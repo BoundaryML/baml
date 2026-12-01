@@ -1389,8 +1389,6 @@ pub enum Returns {
     /// A new container of the receiver's elements and those of these
     /// arguments.
     Fresh(&'static [usize]),
-    /// A new array of fresh key/value tuples holding the receiver's contents.
-    EntryPairs,
 }
 
 /// Effects by native key, with argument 0 the receiver. `keeps` flows the
@@ -1565,36 +1563,13 @@ pub const EFFECTS: &[(&str, Effect)] = &[
             leaks_contents: false,
         },
     ),
-    // Copies receiver keys into a fresh array.
+    // A fresh pair holds the receiver's key and value, retaining their sharing.
     (
-        "baml.Map.keys",
+        "baml.Map._entry_at",
         Effect {
-            arity: 1,
+            arity: 2,
             keeps: &[],
             returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Copies receiver values into a fresh array.
-    (
-        "baml.Map.values",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Copies receiver entries into fresh tuples in a fresh array. The keys
-    // and values retain the receiver's sharing, as for `keys` and `values`.
-    (
-        "baml.Map.entries",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::EntryPairs,
             compares_keys: false,
             leaks_contents: false,
         },
@@ -2103,13 +2078,6 @@ impl<'a, 'db> Graph<'a, 'db> {
                     self.flow(copy_contents, source_contents);
                 }
                 Some(copy)
-            }
-            Returns::EntryPairs => {
-                let array = self.fresh();
-                let tuples = self.contents_of(Some(array));
-                let slots = self.contents_of(Some(tuples));
-                self.flow(Some(slots), contents);
-                Some(array)
             }
         }
     }

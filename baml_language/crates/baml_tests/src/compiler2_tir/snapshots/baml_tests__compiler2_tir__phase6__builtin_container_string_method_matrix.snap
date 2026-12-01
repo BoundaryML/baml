@@ -22,14 +22,14 @@ function user.array_join_returns_string(arr: string[]) -> string throws never {
     arr.join(",") : string
   }
 }
-function user.map_keys_returns_key_type_array(m: map<string, int>) -> string[] throws never {
-  { : string[]
-    m.keys() : string[]
+function user.map_keys_returns_key_type_iterator(m: map<string, int>) -> baml.iter.Iterator<Error = never, Item = string> throws never {
+  { : baml.iter.Iterator<Error = never, Item = string>
+    m.keys() : baml.iter.Iterator<Error = never, Item = string>
   }
 }
-function user.map_values_returns_value_type_array(m: map<string, int>) -> int[] throws never {
-  { : int[]
-    m.values() : int[]
+function user.map_values_returns_value_type_iterator(m: map<string, int>) -> baml.iter.Iterator<Error = never, Item = int> throws never {
+  { : baml.iter.Iterator<Error = never, Item = int>
+    m.values() : baml.iter.Iterator<Error = never, Item = int>
   }
 }
 function user.map_has_returns_bool(m: map<string, int>) -> bool throws never {
@@ -74,16 +74,16 @@ function user.let_inferred_from_array_at(arr: int[]) -> int | null throws never 
     x : int | null
   }
 }
-function user.let_inferred_from_map_keys(m: map<string, int>) -> string[] throws never {
-  { : string[]
-    let keys = m.keys() : string[]
-    keys : string[]
+function user.let_inferred_from_map_keys(m: map<string, int>) -> baml.iter.Iterator<Error = never, Item = string> throws never {
+  { : baml.iter.Iterator<Error = never, Item = string>
+    let keys = m.keys() : baml.iter.Iterator<Error = never, Item = string>
+    keys : baml.iter.Iterator<Error = never, Item = string>
   }
 }
 function user.snapshot_builtin_method_calls(arr: string[], m: map<string, int>, s: string) -> int throws never {
   { : int
     let len = arr.length() : int
-    let keys = m.keys() : string[]
+    let keys = m.keys() : baml.iter.Iterator<Error = never, Item = string>
     let parts = s.split(",") : string[]
     len : int
   }

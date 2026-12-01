@@ -255,6 +255,7 @@ function allowed_mcp_tools(c: root.ClaudeCodeClient) -> string {
     c.mcp_servers
         .keys()
         .map((n: string) -> { `mcp__${n}` })
+        .collect()
         .join(",")
 }
 

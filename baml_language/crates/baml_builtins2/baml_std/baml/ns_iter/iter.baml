@@ -790,6 +790,36 @@ class ArrayIterator<T> {
     }
 }
 
+/// The lazy insertion-ordered iterator returned by `Map.entries` and map
+/// iteration. It holds the map by reference and reads only the next pair on
+/// each pull. The caller must prevent writes during traversal; mutation can
+/// change which entries are visited. As with other iterators, pulls must be
+/// sequential, including across tasks.
+class MapIterator<K extends root.Hash & root.ops.Equals, V> {
+    source: map<K, V>,
+    index: int,
+
+    implements Iterable {
+        type Item = (K, V);
+        type Error = never;
+        function iter(self) -> Iterator<Item = (K, V), Error = never> throws never {
+            self
+        }
+    }
+
+    implements Iterator {
+        type Item = (K, V);
+        type Error = never;
+        function next(self) -> (K, V) | Done throws never {
+            let pair: (K, V) = self.source._entry_at(self.index) else {
+                return Done {};
+            };
+            self.index += 1;
+            pair
+        }
+    }
+}
+
 /// An iterator over the integers from `min` up to but excluding `max`.
 ///
 /// The upper bound is exclusive, so `Range.new(0, 3)` yields `0`, `1`, `2`.
@@ -1523,6 +1553,20 @@ implement<T> Iterable for T[] {
     /// baml:$trace=trace.hidden
     function iter(self) -> Iterator<Item = T, Error = never> throws never {
         ArrayIterator.new(self)
+    }
+}
+
+implement<K extends root.Hash & root.ops.Equals, V> Iterable for map<K, V> {
+    type Item = (K, V);
+    type Error = never;
+
+    /// Returns a fresh iterator over this map's pairs without copying them.
+    /// The caller must prevent writes to the map throughout iteration.
+    function iter(self) -> Iterator<Item = (K, V), Error = never> throws never {
+        MapIterator<K, V> {
+            source: self,
+            index: 0,
+        }
     }
 }
 

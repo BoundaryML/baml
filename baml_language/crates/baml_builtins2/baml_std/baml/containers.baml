@@ -843,26 +843,22 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
         $rust_function
     }
 
-    /// Returns the keys, in insertion order.
-    ///
-    /// The array is a snapshot, not a live view: later `set` and `delete` calls
-    /// do not change it, and mutating it does not change the map. Iterating it
-    /// while mutating the map is therefore safe.
-    //baml:mut_vm
-    //baml:local_twin
-    function keys(self) -> K[] throws never {
-        $rust_function
+    /// Lazily yields keys in insertion order. The map is read as the iterator
+    /// advances; call `collect()` to capture an array. The caller must prevent
+    /// writes to the map during iteration, including writes from other tasks.
+    function keys(self) -> root.iter.Iterator<Item = K, Error = never> throws never {
+        self.entries().map((pair: (K, V)) -> K throws never {
+            pair.0
+        })
     }
 
-    /// Returns the values, in the same order as `keys()` — so `keys()[i]` maps
-    /// to `values()[i]`.
-    ///
-    /// The array is a snapshot, but the values are not copied: a reference type
-    /// is shared with the map, so mutating a value obtained here also mutates
-    /// the one the map holds.
-    //baml:local_twin
-    function values(self) -> V[] throws never {
-        $rust_function
+    /// Lazily yields values in insertion order, sharing reference values with
+    /// the map. Call `collect()` to capture an array. The caller must prevent
+    /// writes to the map during iteration, including writes from other tasks.
+    function values(self) -> root.iter.Iterator<Item = V, Error = never> throws never {
+        self.entries().map((pair: (K, V)) -> V throws never {
+            pair.1
+        })
     }
 
     /// (internal) Returns every entry in one step, as the flat array
@@ -879,12 +875,19 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
         $rust_function
     }
 
-    /// Returns `(key, value)` pairs in insertion order, captured together in
-    /// one snapshot. Later map updates do not replace snapshot slots; mutable
-    /// keys and values retain their ordinary sharing with the map.
+    /// Lazily yields `(key, value)` pairs in insertion order. Each pair is read
+    /// when the iterator advances; creating the iterator does not copy entries.
+    /// Call `collect()` to capture an array. The caller must prevent writes to
+    /// the map during iteration, including writes from other tasks.
+    function entries(self) -> root.iter.Iterator<Item = (K, V), Error = never> throws never {
+        self.iter()
+    }
+
+    /// (internal) Reads one insertion-ordered pair, or `null` past the end.
+    /// The pair's declared slot types and reference sharing are preserved.
     //baml:mut_vm
     //baml:local_twin
-    function entries(self) -> (K, V)[] throws never {
+    function _entry_at(self, index: int) -> (K, V)? throws never {
         $rust_function
     }
 

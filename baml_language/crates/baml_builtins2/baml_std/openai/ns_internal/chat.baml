@@ -357,7 +357,7 @@ class ChatExtraPart {
                     for (let (let key, let entry_value) in object.entries()) {
                         let _ = out.set(key, entry_value);
                     }
-                    if (self.extra.keys().length() > 0) {
+                    if (self.extra.length() > 0) {
                         let _ = out.set(_chat_directives_key(), baml.json.from(self.extra));
                     }
                     out
@@ -1189,7 +1189,7 @@ function _chat_url(compat: ChatCompat, params: ChatParams) -> string {
         }
     }
     let url = `${compat.base_url}${compat.path}`;
-    if (query.keys().length() == 0) {
+    if (query.length() == 0) {
         return url;
     }
     let pairs: string[] = [];

@@ -181,10 +181,11 @@ function _as_field_rows(
 ) -> map<string, root.Type | root.WithMeta<root.Type>> throws never {
     let rows: map<string, root.Type | root.WithMeta<root.Type>> = {};
     // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
-    let names = fields.keys();
-    for (let i = 0; i < names.length(); i += 1) {
-        let name = names[i];
-        rows[name] = match (fields[name]) {
+    for (let i = 0; i < fields.length(); i += 1) {
+        let pair: (string, root.TypeView | root.WithMeta<root.Type>) = fields._entry_at(i) else {
+            continue;
+        };
+        rows[pair.0] = match (pair.1) {
             let view: root.TypeView => view.as_type(),
             let row => row,
         };
@@ -538,9 +539,11 @@ class Package {
     {
         let mounted: map<string, root.Type> = {};
         // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
-        let names = types.keys();
-        for (let i = 0; i < names.length(); i += 1) {
-            mounted[names[i]] = types[names[i]].as_type();
+        for (let i = 0; i < types.length(); i += 1) {
+            let pair: (string, root.TypeView) = types._entry_at(i) else {
+                continue;
+            };
+            mounted[pair.0] = pair.1.as_type();
         }
         self._with_types(mounted)
     }
