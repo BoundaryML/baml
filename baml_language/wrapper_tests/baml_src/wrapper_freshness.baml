@@ -72,6 +72,7 @@ testset "wrapper update checks" {
         defer {
             fixture.close();
         }
+        fixture.project(BASE_VERSION);
         fixture.wrapper_archive();
         fixture.write(USER_CONFIG_FILE, "[update]\nauto_check = true\n");
         fixture.check(
@@ -97,6 +98,7 @@ testset "wrapper update checks" {
         defer {
             fixture.close();
         }
+        fixture.project(BASE_VERSION);
         fixture.wrapper_archive();
         fixture.check(candidate, BASE_VERSION, expected_stderr = "");
         root.harness.require(
@@ -117,6 +119,7 @@ testset "wrapper update checks" {
             defer {
                 fixture.close();
             }
+            fixture.project(BASE_VERSION);
             fixture.wrapper_archive(version = version);
             fixture.write(USER_CONFIG_FILE, "[update]\nauto_check = true\n");
             fixture.check(candidate, BASE_VERSION, expected_stderr = "");
@@ -133,6 +136,7 @@ testset "wrapper update checks" {
             defer {
                 fixture.close();
             }
+            fixture.project(BASE_VERSION);
             fixture.wrapper_archive();
             fixture.write(USER_CONFIG_FILE, "[update]\nauto_check = true\n");
             match (mode) {
@@ -187,6 +191,7 @@ testset "wrapper update checks" {
         defer {
             fixture.close();
         }
+        fixture.project(BASE_VERSION);
         fixture.wrapper_archive();
         fixture.write(USER_CONFIG_FILE, "[update]\nauto_check = true\n");
         fixture.check(
@@ -223,6 +228,7 @@ testset "wrapper update checks" {
         defer {
             fixture.close();
         }
+        fixture.project(BASE_VERSION);
         baml.fs.mkdir(fixture.manifest_cache(), baml.fs.MkdirOptions {
             recursive: true,
         });
@@ -239,6 +245,7 @@ testset "wrapper update checks" {
         defer {
             fixture.close();
         }
+        fixture.project(BASE_VERSION);
         fixture.wrapper_archive();
         fixture.write(USER_CONFIG_FILE, "[update]\nauto_check = true\n");
         fixture.check(
