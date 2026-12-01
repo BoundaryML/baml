@@ -333,45 +333,48 @@ fn emit_bodies_parallel<'db>(
             let seeds = &seeds;
             s.spawn(move |_| {
                 let worker_db: &dyn crate::Db = &*handle;
-                let resolver = BcuResolver::new(worker_db, root, module).unwrap_or_else(|err| {
-                    unreachable!("main thread already bound BcuResolver: {err}")
-                });
-                loop {
-                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    if idx >= seeds.len() {
-                        break;
-                    }
-                    let seed = &seeds[idx];
-                    let mir = &local_funcs[idx].body;
-                    let item = match &mir.kind {
-                        MirFunctionKind::Bytecode(body) => {
-                            let mut refs = PackageRefs::new(worker_db, root, Own::Unit(tables));
-                            let mut fragment = ObjectPool::default();
-                            let callee = InlineCallee::Func(seed.func_id);
-                            let function = compile_body(
-                                &resolver,
-                                &mut refs,
-                                class_fields,
-                                &mut fragment,
-                                base,
-                                &callee,
-                                mir,
-                                body,
-                                &seed.line_starts,
-                                &seed.source_file,
-                                opt,
-                            );
-                            Some(WorkerItem {
-                                function,
-                                fragment,
-                                refs: RefTables::of(refs),
-                            })
+                salsa::attach_allow_change(worker_db, || {
+                    let resolver =
+                        BcuResolver::new(worker_db, root, module).unwrap_or_else(|err| {
+                            unreachable!("main thread already bound BcuResolver: {err}")
+                        });
+                    loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= seeds.len() {
+                            break;
                         }
-                        // Builtins mint nothing; the serial merge constructs them.
-                        MirFunctionKind::Builtin { .. } => None,
-                    };
-                    out.push((idx, item));
-                }
+                        let seed = &seeds[idx];
+                        let mir = &local_funcs[idx].body;
+                        let item = match &mir.kind {
+                            MirFunctionKind::Bytecode(body) => {
+                                let mut refs = PackageRefs::new(worker_db, root, Own::Unit(tables));
+                                let mut fragment = ObjectPool::default();
+                                let callee = InlineCallee::Func(seed.func_id);
+                                let function = compile_body(
+                                    &resolver,
+                                    &mut refs,
+                                    class_fields,
+                                    &mut fragment,
+                                    base,
+                                    &callee,
+                                    mir,
+                                    body,
+                                    &seed.line_starts,
+                                    &seed.source_file,
+                                    opt,
+                                );
+                                Some(WorkerItem {
+                                    function,
+                                    fragment,
+                                    refs: RefTables::of(refs),
+                                })
+                            }
+                            // Builtins mint nothing; the serial merge constructs them.
+                            MirFunctionKind::Builtin { .. } => None,
+                        };
+                        out.push((idx, item));
+                    }
+                });
             });
         }
     });
@@ -500,15 +503,12 @@ fn merge_item(
             }
         });
         visit_object_heads_mut(&mut object, &mut remap_head);
+        let index = base + code.len();
         if let Object::GenericFunction(generic) = &object
-            && let Some(existing) = intern.get(generic)
+            && let Some(existing) = intern.get_or_insert(generic, index)
         {
             index_map.push(existing);
             continue;
-        }
-        let index = base + code.len();
-        if let Object::GenericFunction(generic) = &object {
-            intern.insert_if_absent(generic, index);
         }
         appended.push(code.len());
         code.push(object);

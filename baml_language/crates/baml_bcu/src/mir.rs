@@ -349,6 +349,9 @@ pub struct MirFunction {
     pub body_meta: Option<FunctionMeta>,
     /// Compiler/stdlib forwarding entry: hold controls without an automatic span.
     pub trace_passthrough: bool,
+    /// Whether this function carries a `@trace(...)` declaration hook
+    /// (direct calls emit `Instruction::CallHooked`).
+    pub has_trace_hook: bool,
     /// Optional BAML loop-form counterpart of a Rust-bound stdlib method
     /// (used by the post-link inliner when a closure argument is passed).
     pub loop_form: Option<FuncId>,

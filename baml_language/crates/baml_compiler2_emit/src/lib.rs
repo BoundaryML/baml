@@ -5,6 +5,7 @@
 mod analysis;
 mod emit;
 mod items;
+mod linked_emit;
 mod package;
 mod pull_semantics;
 mod refs;
@@ -26,6 +27,7 @@ use bex_vm_types::{
     Bytecode, Function, FunctionKind, FunctionMeta, FunctionOrigin, Object, ObjectPool,
 };
 pub(crate) use emit::compile_mir_function;
+pub use linked_emit::emit_linked_program;
 pub use package::emit_package;
 pub use refs::{
     extern_function_coords, function_identity, function_path, impl_body_path, item_path,
@@ -283,7 +285,7 @@ fn collect_lambda_capture_infos(
 
 /// Convert a package-lowering [`MirInternalError`](baml_compiler2_mir::MirInternalError)
 /// into a [`LoweringError`], located by file and line when a span is present.
-pub(crate) fn package_lowering_error(
+pub fn package_lowering_error(
     db: &dyn baml_compiler2_mir::Db,
     root: baml_base::SourceRoot,
     error: &baml_compiler2_mir::MirInternalError,
@@ -305,34 +307,28 @@ pub(crate) fn package_lowering_error(
     LoweringError::Internal(format!("lowering package ({at}): {error}"))
 }
 
-/// Interning table for pooled `Object::GenericFunction`s, bucketed by target
-/// global slot. Mirrors the serial `emit_constant` scan's equality exactly:
-/// same `function` slot and `==` on the `type_args` slice, first pooled match
-/// wins.
+/// Interning table for pooled `Object::GenericFunction`s, keyed by
+/// `(function_slot, type_args)` with $O(1)$ lookup/insert. Mirrors the serial
+/// `emit_constant` scan's equality exactly: same `function` slot and `==` on
+/// the `type_args` slice, first pooled match wins.
 #[derive(Default)]
 struct GenericFunctionInterner {
-    by_function: HashMap<usize, Vec<InternedGenericFunction>>,
+    entries: HashMap<(usize, Box<[bex_vm_types::RealizedTy]>), usize>,
 }
 
-/// One interned instantiation: its type arguments and its final pool index.
-type InternedGenericFunction = (Box<[bex_vm_types::RealizedTy]>, usize);
-
 impl GenericFunctionInterner {
-    fn get(&self, gf: &bex_vm_types::GenericFunction) -> Option<usize> {
-        self.by_function
-            .get(&gf.function.raw())?
-            .iter()
-            .find(|(args, _)| args.as_ref() == gf.type_args.as_ref())
-            .map(|(_, idx)| *idx)
-    }
-
-    fn insert_if_absent(&mut self, gf: &bex_vm_types::GenericFunction, idx: usize) {
-        let bucket = self.by_function.entry(gf.function.raw()).or_default();
-        if !bucket
-            .iter()
-            .any(|(args, _)| args.as_ref() == gf.type_args.as_ref())
+    /// Return `Some(existing)` if `gf` is already interned; otherwise record
+    /// `idx` in a single probe and return `None`.
+    fn get_or_insert(&mut self, gf: &bex_vm_types::GenericFunction, idx: usize) -> Option<usize> {
+        match self
+            .entries
+            .entry((gf.function.raw(), gf.type_args.clone()))
         {
-            bucket.push((gf.type_args.clone(), idx));
+            std::collections::hash_map::Entry::Occupied(entry) => Some(*entry.get()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(idx);
+                None
+            }
         }
     }
 }

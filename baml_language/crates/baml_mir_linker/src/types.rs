@@ -70,6 +70,7 @@ pub struct LinkedPackage {
     pub kind: PackageKind,
     pub edges: Vec<PackageEdge>,
     pub meta_digest: Digest,
+    pub module_digest: Digest,
     pub meta: BcuMeta,
     pub file_range: Range<u32>,
     pub type_def_range: Range<u32>,
@@ -78,6 +79,16 @@ pub struct LinkedPackage {
     pub global_init_order: Vec<(FuncId, GlobalId)>,
     pub init_func: Option<FuncId>,
     pub test_init: Option<FuncId>,
+}
+
+/// One source file in a [`LinkedMirProgram`], pairing its owning package,
+/// package-relative display path, and line-start byte offsets for exact
+/// Salsa-free stack-trace line attribution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedFile {
+    pub package: PackageIdx,
+    pub path: String,
+    pub line_starts: Vec<u32>,
 }
 
 /// A fully linked, global-ID-addressed MIR program across all packages in the
@@ -91,7 +102,7 @@ pub struct LinkedMirProgram {
     pub packages: Vec<LinkedPackage>,
     pub init_order: Vec<PackageIdx>,
     pub root_package: PackageIdx,
-    pub files: Vec<(PackageIdx, String)>,
+    pub files: Vec<LinkedFile>,
     pub type_defs: Vec<(PackageIdx, LocalTypeDef)>,
     pub globals: Vec<(PackageIdx, LocalGlobal)>,
     pub funcs: Vec<(PackageIdx, LocalFunc)>,
@@ -119,8 +130,8 @@ impl LinkedMirProgram {
         &self.globals[id.as_usize()]
     }
 
-    /// Look up a source file path paired with its owning package.
-    pub fn file(&self, id: BcuFileId) -> &(PackageIdx, String) {
+    /// Look up a source file entry by its global [`BcuFileId`].
+    pub fn file(&self, id: BcuFileId) -> &LinkedFile {
         &self.files[id.as_usize()]
     }
 

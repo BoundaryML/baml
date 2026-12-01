@@ -1760,6 +1760,7 @@ mod tests {
             origin: FunctionOrigin::UserDefined,
             body_meta: None,
             trace_passthrough: false,
+            has_trace_hook: false,
             loop_form: None,
             inline_scopes: Vec::new(),
         };
@@ -1991,6 +1992,7 @@ mod tests {
             origin: FunctionOrigin::UserDefined,
             body_meta: Some(FunctionMeta::Llm),
             trace_passthrough: false,
+            has_trace_hook: false,
             loop_form: None,
             inline_scopes: vec![InlineScope {
                 callee: InlineCallee::Func(user_greet_fn),
@@ -2027,6 +2029,7 @@ mod tests {
             origin: FunctionOrigin::UserDefined,
             body_meta: None,
             trace_passthrough: false,
+            has_trace_hook: false,
             loop_form: None,
             inline_scopes: Vec::new(),
         };
@@ -2098,6 +2101,7 @@ mod tests {
                     origin: FunctionOrigin::Builtin,
                     body_meta: None,
                     trace_passthrough: true,
+                    has_trace_hook: false,
                     loop_form: Some(user_greet_fn),
                     inline_scopes: Vec::new(),
                 },
@@ -2153,6 +2157,7 @@ mod tests {
                     origin: FunctionOrigin::Internal,
                     body_meta: None,
                     trace_passthrough: false,
+                    has_trace_hook: false,
                     loop_form: None,
                     inline_scopes: Vec::new(),
                 },
@@ -2223,6 +2228,7 @@ mod tests {
                     origin: FunctionOrigin::Internal,
                     body_meta: None,
                     trace_passthrough: false,
+                    has_trace_hook: false,
                     loop_form: None,
                     inline_scopes: Vec::new(),
                 },
@@ -2274,6 +2280,7 @@ mod tests {
                 },
             ],
             files: vec!["src/main.baml".to_owned()],
+            file_line_starts: vec![vec![0]],
             type_defs,
             globals,
             funcs,
@@ -2373,6 +2380,24 @@ mod tests {
         assert!(matches!(
             bad_func.validate(false),
             Err(BcuValidationError::FuncOutOfBounds { id: 88, .. })
+        ));
+
+        // 3b. Invalid file_line_starts (empty, non-zero first, non-ascending).
+        let mut bad_starts = sample_module();
+        bad_starts.file_line_starts[0] = vec![];
+        assert!(matches!(
+            bad_starts.validate(false),
+            Err(BcuValidationError::InvalidFileLineStarts { file_idx: 0 })
+        ));
+        bad_starts.file_line_starts[0] = vec![1, 5];
+        assert!(matches!(
+            bad_starts.validate(false),
+            Err(BcuValidationError::InvalidFileLineStarts { file_idx: 0 })
+        ));
+        bad_starts.file_line_starts[0] = vec![0, 5, 5];
+        assert!(matches!(
+            bad_starts.validate(false),
+            Err(BcuValidationError::InvalidFileLineStarts { file_idx: 0 })
         ));
 
         // 4. Non-local FuncId in init_func (index 9 is an import).

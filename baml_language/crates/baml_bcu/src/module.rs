@@ -42,6 +42,9 @@ pub struct BcuModule {
     // ── Local-first flat u32 symbol tables ─────────────────────────────────
     /// Package-relative source file paths (indexed by [`BcuFileId`]).
     pub files: Vec<String>,
+    /// Line-start byte offsets (`[0, pos_after_nl_1, ...]`) for each file in
+    /// [`Self::files`], parallel to [`Self::files`].
+    pub file_line_starts: Vec<Vec<u32>>,
     /// Nominal type definitions (`Class` | `Enum` | `Interface` | `RecursiveTypeAlias`).
     ///
     /// `locals` carry [`LocalTypeDef`] (path + runtime declaration metadata omitted
@@ -290,6 +293,15 @@ pub enum BcuValidationError {
         id: u32,
         len: usize,
     },
+    #[error("file_line_starts len ({line_starts_len}) != files len ({files_len})")]
+    FileLineStartsLenMismatch {
+        files_len: usize,
+        line_starts_len: usize,
+    },
+    #[error(
+        "file_line_starts[{file_idx}] must be non-empty, start with 0, and be strictly ascending"
+    )]
+    InvalidFileLineStarts { file_idx: usize },
     #[error("{context}: invalid span range start ({start}) > end ({end})")]
     InvalidSpanRange {
         context: String,
@@ -417,6 +429,20 @@ impl Validator<'_> {
                         via: via.0,
                     });
                 }
+            }
+        }
+
+        // 1b. File line-starts table matches files table 1-to-1 and each entry
+        // is non-empty, starts with 0, and is strictly ascending.
+        if self.module.file_line_starts.len() != self.module.files.len() {
+            return Err(BcuValidationError::FileLineStartsLenMismatch {
+                files_len: self.module.files.len(),
+                line_starts_len: self.module.file_line_starts.len(),
+            });
+        }
+        for (file_idx, starts) in self.module.file_line_starts.iter().enumerate() {
+            if starts.first() != Some(&0) || starts.windows(2).any(|w| w[0] >= w[1]) {
+                return Err(BcuValidationError::InvalidFileLineStarts { file_idx });
             }
         }
 

@@ -19,7 +19,9 @@ use baml_type::wire::Digest;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use crate::types::{LinkedMirProgram, LinkedPackage, MirLinkError, MirPackageInput, PackageIdx};
+use crate::types::{
+    LinkedFile, LinkedMirProgram, LinkedPackage, MirLinkError, MirPackageInput, PackageIdx,
+};
 
 /// Global-ID-addressed canonical key for exported callables across all packages.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -58,7 +60,7 @@ struct PackageLayout {
 
 struct RelocatedPackage {
     linked: LinkedPackage,
-    files: Vec<(PackageIdx, String)>,
+    files: Vec<LinkedFile>,
     type_defs: Vec<(PackageIdx, LocalTypeDef)>,
     globals: Vec<(PackageIdx, LocalGlobal)>,
     funcs: Vec<(PackageIdx, LocalFunc)>,
@@ -712,7 +714,16 @@ fn relocate_package(
     };
 
     // 2. Relocate all tables and metadata into global ID space.
-    let files = m.files.iter().map(|path| (pkg, path.clone())).collect();
+    let files = m
+        .files
+        .iter()
+        .zip(&m.file_line_starts)
+        .map(|(path, line_starts)| LinkedFile {
+            package: pkg,
+            path: path.clone(),
+            line_starts: line_starts.clone(),
+        })
+        .collect();
     let type_defs = m
         .type_defs
         .locals()
@@ -751,6 +762,7 @@ fn relocate_package(
         kind: input.kind,
         edges: input.edges.clone(),
         meta_digest,
+        module_digest: input.module.payload_digest(),
         meta: input.meta.clone(),
         file_range: layout.files.clone(),
         type_def_range: layout.type_defs.clone(),
@@ -1087,6 +1099,7 @@ impl Relocator<'_> {
             origin: func.origin,
             body_meta: func.body_meta,
             trace_passthrough: func.trace_passthrough,
+            has_trace_hook: func.has_trace_hook,
             loop_form: func.loop_form.map(|f| self.func(f)),
             inline_scopes: func
                 .inline_scopes

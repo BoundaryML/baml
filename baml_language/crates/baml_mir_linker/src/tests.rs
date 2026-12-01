@@ -48,6 +48,7 @@ fn empty_module(meta: &BcuMeta) -> BcuModule {
         compiler_version: COMPILER_VERSION.to_owned(),
         dependencies: Vec::new(),
         files: Vec::new(),
+        file_line_starts: Vec::new(),
         type_defs: SymbolTable::new(),
         globals: SymbolTable::new(),
         funcs: SymbolTable::new(),
@@ -100,6 +101,7 @@ fn mir_func(arity: usize, body: MirFunctionBody) -> MirFunction {
         origin: FunctionOrigin::UserDefined,
         body_meta: None,
         trace_passthrough: false,
+        has_trace_hook: false,
         loop_form: None,
         inline_scopes: Vec::new(),
     }
@@ -211,6 +213,7 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     // ── baml prelude ────────────────────────────────────────────────────────
     let mut baml_mod = empty_module(&baml_meta);
     baml_mod.files.push("baml/prelude.baml".to_owned());
+    baml_mod.file_line_starts.push(vec![0]);
     let baml_helper_body = MirFunctionBody {
         blocks: vec![simple_block(
             0,
@@ -233,11 +236,13 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     // ── reflect prelude ─────────────────────────────────────────────────────
     let mut reflect_mod = empty_module(&reflect_meta);
     reflect_mod.files.push("reflect/reflect.baml".to_owned());
+    reflect_mod.file_line_starts.push(vec![0]);
 
     // ── core package ────────────────────────────────────────────────────────
     // Declares: Enum Color, Interface Show (with default method `fmt`), Global ANSWER + GlobalInit, $init
     let mut core_mod = empty_module(&core_meta);
     core_mod.files.push("core/types.baml".to_owned());
+    core_mod.file_line_starts.push(vec![0]);
     let color_id = core_mod.type_defs.push_local(LocalTypeDef {
         namespace: vec![],
         name: Name::new("Color"),
@@ -332,6 +337,7 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     // Depends directly on core. Declares Class Boxed + inherent method `get` + implements Show for Boxed.
     let mut lib_mod = empty_module(&lib_meta);
     lib_mod.files.push("lib/boxed.baml".to_owned());
+    lib_mod.file_line_starts.push(vec![0]);
     lib_mod.dependencies.push(Locator::Direct {
         edge: Name::new("core"),
         digest: core_meta.payload_digest(),
@@ -435,6 +441,7 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     //   DepSlot(3): Transitive { via: DepSlot(2), edge: "core" }
     let mut app_mod = empty_module(&app_meta);
     app_mod.files.push("app/main.baml".to_owned());
+    app_mod.file_line_starts.push(vec![0]);
     app_mod
         .dependencies
         .push(Locator::Prelude(LangPackage::Baml));
@@ -670,7 +677,7 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     let (owner, main_func) = program.func(main_id);
     assert_eq!(*owner, PackageIdx(2));
     assert_eq!(
-        program.file(main_func.file.expect("file")).1,
+        program.file(main_func.file.expect("file")).path,
         "app/main.baml"
     );
 
@@ -934,6 +941,7 @@ fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
     let b_meta = make_meta("pkg_b");
     let mut b_mod = empty_module(&b_meta);
     b_mod.files.push("pkg_b/math.baml".to_owned());
+    b_mod.file_line_starts.push(vec![0]);
     let b_stmt_span = BcuSpan::new(BcuFileId(0), 10, 20);
     let add_one_body = MirFunctionBody {
         blocks: vec![simple_block(
@@ -969,6 +977,7 @@ fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
     let a_meta = make_meta("pkg_a");
     let mut a_mod = empty_module(&a_meta);
     a_mod.files.push("pkg_a/main.baml".to_owned());
+    a_mod.file_line_starts.push(vec![0]);
     a_mod.dependencies.push(Locator::Direct {
         edge: Name::new("pkg_b"),
         digest: b_meta.payload_digest(),
@@ -1087,6 +1096,7 @@ fn post_link_o2_stdlib_loop_form_and_closure_inlining() {
     let stdlib_meta = make_meta("baml");
     let mut stdlib_mod = empty_module(&stdlib_meta);
     stdlib_mod.files.push("baml/array.baml".to_owned());
+    stdlib_mod.file_line_starts.push(vec![0]);
 
     let mut builtin_map = MirFunction {
         arity: 2,
@@ -1102,6 +1112,7 @@ fn post_link_o2_stdlib_loop_form_and_closure_inlining() {
         origin: FunctionOrigin::Builtin,
         body_meta: None,
         trace_passthrough: false,
+        has_trace_hook: false,
         loop_form: Some(FuncId::new(1)),
         inline_scopes: Vec::new(),
     };
@@ -1150,6 +1161,7 @@ fn post_link_o2_stdlib_loop_form_and_closure_inlining() {
     let app_meta = make_meta("app");
     let mut app_mod = empty_module(&app_meta);
     app_mod.files.push("app/main.baml".to_owned());
+    app_mod.file_line_starts.push(vec![0]);
     app_mod
         .dependencies
         .push(Locator::Prelude(LangPackage::Baml));
@@ -1316,6 +1328,7 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
     let a_meta = make_meta("iface_pkg");
     let mut a_mod = empty_module(&a_meta);
     a_mod.files.push("a/show.baml".to_owned());
+    a_mod.file_line_starts.push(vec![0]);
     a_mod.type_defs.push_local(LocalTypeDef {
         namespace: vec![],
         name: Name::new("Show"),
@@ -1330,6 +1343,7 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
     let b_meta = make_meta("impl_pkg");
     let mut b_mod = empty_module(&b_meta);
     b_mod.files.push("b/widget.baml".to_owned());
+    b_mod.file_line_starts.push(vec![0]);
     b_mod.dependencies.push(Locator::Direct {
         edge: Name::new("iface_pkg"),
         digest: a_meta.payload_digest(),
@@ -1409,6 +1423,7 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
     let c_meta = make_meta("app_pkg");
     let mut c_mod = empty_module(&c_meta);
     c_mod.files.push("c/app.baml".to_owned());
+    c_mod.file_line_starts.push(vec![0]);
     c_mod.dependencies.push(Locator::Direct {
         edge: Name::new("impl_pkg"),
         digest: b_meta.payload_digest(),
@@ -1703,6 +1718,7 @@ fn parallel_link_and_o2_are_deterministic() {
     let lib_meta = make_meta("lib");
     let mut lib_mod = empty_module(&lib_meta);
     lib_mod.files.push("lib/helpers.baml".to_owned());
+    lib_mod.file_line_starts.push(vec![0]);
     for i in 0..16 {
         let body = MirFunctionBody {
             blocks: vec![simple_block(
@@ -1735,6 +1751,7 @@ fn parallel_link_and_o2_are_deterministic() {
     let app_meta = make_meta("app");
     let mut app_mod = empty_module(&app_meta);
     app_mod.files.push("app/callers.baml".to_owned());
+    app_mod.file_line_starts.push(vec![0]);
     app_mod.dependencies.push(Locator::Direct {
         edge: Name::new("lib"),
         digest: lib_meta.payload_digest(),
@@ -1817,6 +1834,7 @@ fn post_link_o2_recursion_guard_and_generic_template_substitution() {
     let b_meta = make_meta("pkg_b");
     let mut b_mod = empty_module(&b_meta);
     b_mod.files.push("b/lib.baml".to_owned());
+    b_mod.file_line_starts.push(vec![0]);
 
     // func 0: `type_of<T>() -> Type { LoadType(TypeArgRef(0)) }`
     let generic_body = MirFunctionBody {
@@ -1845,6 +1863,7 @@ fn post_link_o2_recursion_guard_and_generic_template_substitution() {
     let a_meta = make_meta("pkg_a");
     let mut a_mod = empty_module(&a_meta);
     a_mod.files.push("a/main.baml".to_owned());
+    a_mod.file_line_starts.push(vec![0]);
     a_mod.dependencies.push(Locator::Direct {
         edge: Name::new("pkg_b"),
         digest: b_meta.payload_digest(),
@@ -2015,6 +2034,7 @@ fn post_link_devirtualization_falls_back_to_interface_default_method() {
     let meta = make_meta("pkg");
     let mut module = empty_module(&meta);
     module.files.push("main.baml".to_owned());
+    module.file_line_starts.push(vec![0]);
 
     // TypeDef 0: Interface Greet with default method `hi` = FuncId(0)
     // TypeDef 1: Class Person implementing Greet with NO provided `hi`
@@ -2183,6 +2203,7 @@ fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
     let meta = make_meta("pkg");
     let mut module = empty_module(&meta);
     module.files.push("main.baml".to_owned());
+    module.file_line_starts.push(vec![0]);
 
     let compacted_body = MirFunctionBody {
         blocks: vec![simple_block(
@@ -2353,6 +2374,7 @@ fn p0_devirtualize_does_not_cross_landing_pad_or_unwind_edge() {
     let meta = make_meta("pkg");
     let mut module = empty_module(&meta);
     module.files.push("main.baml".to_owned());
+    module.file_line_starts.push(vec![0]);
 
     let show_id = module.type_defs.push_local(LocalTypeDef {
         namespace: vec![],
@@ -2559,6 +2581,7 @@ fn p0_traced_declaration_hook_is_not_inlined_into() {
     let meta = make_meta("pkg");
     let mut module = empty_module(&meta);
     module.files.push("main.baml".to_owned());
+    module.file_line_starts.push(vec![0]);
 
     // Func 0: tiny helper
     module.funcs.push_local(LocalFunc {
@@ -2671,6 +2694,7 @@ fn p1_impl_key_union_and_assoc_order_canonicalization() {
     let a_meta = make_meta("pkg_a");
     let mut a_mod = empty_module(&a_meta);
     a_mod.files.push("a.baml".to_owned());
+    a_mod.file_line_starts.push(vec![0]);
 
     let iface_id = a_mod.type_defs.push_local(LocalTypeDef {
         namespace: vec![],
@@ -2731,6 +2755,7 @@ fn p1_impl_key_union_and_assoc_order_canonicalization() {
     let b_meta = make_meta("pkg_b");
     let mut b_mod = empty_module(&b_meta);
     b_mod.files.push("b.baml".to_owned());
+    b_mod.file_line_starts.push(vec![0]);
     b_mod.dependencies.push(Locator::Direct {
         edge: Name::new("pkg_a"),
         digest: a_meta.payload_digest(),
@@ -2814,6 +2839,7 @@ fn p1_union_normalization_and_ground_projection_reduction_in_inline() {
     let meta = make_meta("pkg");
     let mut module = empty_module(&meta);
     module.files.push("main.baml".to_owned());
+    module.file_line_starts.push(vec![0]);
 
     let has_item = module.type_defs.push_local(LocalTypeDef {
         namespace: vec![],
@@ -2977,6 +3003,7 @@ fn p1_optional_arg_inlining_folds_constant_bool_branch_and_eliminates_take() {
     let meta = make_meta("pkg");
     let mut module = empty_module(&meta);
     module.files.push("main.baml".to_owned());
+    module.file_line_starts.push(vec![0]);
 
     // Func 0: `with_default(y: int = 42) -> int`
     //   bb0: `_2 = IsOmitted(_1); Branch(_2, then=bb1, else=bb2)`

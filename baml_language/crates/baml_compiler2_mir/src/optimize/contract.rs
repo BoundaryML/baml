@@ -2364,6 +2364,7 @@ pub(crate) mod tests {
             origin: crate::FunctionOrigin::default(),
             body_meta: None,
             trace_passthrough: false,
+            has_trace_hook: false,
             loop_form: None,
             inline_scopes: Vec::new(),
         }
@@ -2747,6 +2748,7 @@ pub(crate) mod tests {
             origin: crate::FunctionOrigin::default(),
             body_meta: None,
             trace_passthrough: false,
+            has_trace_hook: false,
             loop_form: None,
             inline_scopes: Vec::new(),
         }

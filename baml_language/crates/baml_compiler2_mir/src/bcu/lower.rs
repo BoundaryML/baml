@@ -285,6 +285,7 @@ fn build_package_local_inner(
         compiler_version: COMPILER_VERSION.to_owned(),
         dependencies,
         files: interner.files,
+        file_line_starts: interner.file_line_starts,
         type_defs: SymbolTable::from_parts(local_type_defs, interner.type_imports),
         globals: SymbolTable::from_parts(local_globals, interner.global_imports),
         funcs: SymbolTable::from_parts(local_funcs, interner.func_imports),
@@ -336,6 +337,8 @@ fn lower_one_local_func<'db>(
                 None
             };
             mir.trace_passthrough = func_data.metadata.trace_passthrough;
+            mir.has_trace_hook =
+                baml_compiler2_hir::item_data::function_trace_hook(db, func_loc).is_some();
             if let bcu_mir::MirFunctionKind::Builtin { native_key, .. } = &mut mir.kind {
                 *native_key = is_stdlib_root.then(|| native_key_for(db, func_loc));
             }
@@ -797,6 +800,7 @@ fn finalize_inlined_module(
         compiler_version: local_module.compiler_version.clone(),
         dependencies,
         files: interner.files,
+        file_line_starts: interner.file_line_starts,
         type_defs: SymbolTable::from_parts(
             local_module.type_defs.locals().to_vec(),
             interner.type_imports,
