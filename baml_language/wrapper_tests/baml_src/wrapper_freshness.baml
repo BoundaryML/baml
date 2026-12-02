@@ -6,7 +6,7 @@ function wrapper_warning(candidate: root.harness.Candidate) -> string {
     } else if (baml.sys.host_target().includes("apple")) {
         "update using `brew upgrade baml`"
     } else {
-        "update using `sudo pacman -Syu baml`"
+        "update using your package manager"
     };
     `info: BAML wrapper 9.9.9 is now available (currently ${candidate.version ?? "0.4.0"}) - ${instructions}\n`
 }

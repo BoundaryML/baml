@@ -114,5 +114,5 @@ function wrapper_update_instructions() -> string {
     if (baml.sys.host_target().includes("apple")) {
         return "update using `brew upgrade baml`";
     }
-    "update using `sudo pacman -Syu baml`"
+    "update using your package manager"
 }
