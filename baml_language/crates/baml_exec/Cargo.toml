@@ -39,7 +39,10 @@ toml = { workspace = true }
 tokio = { workspace = true, features = [ "macros", "signal" ] }
 
 [target.'cfg(unix)'.dependencies]
+futures = { workspace = true }
 libc = { workspace = true }
+signal-hook = { workspace = true }
+signal-hook-tokio = { workspace = true }
 
 [dev-dependencies]
 baml_tests = { workspace = true }
