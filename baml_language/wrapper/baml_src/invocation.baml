@@ -350,12 +350,18 @@ class WrapperInvocation {
         let active = self.selection();
         let binary = active.ensure_installed(telemetry = self.telemetry);
         let warned = active.warn_if_outdated();
+        let wrapper_warned = WrapperFreshness.warn_if_outdated();
         let refresh = spawn { active.refresh_channel() };
+        let wrapper_refresh = spawn { WrapperFreshness.refresh() };
         WrapperTelemetry.finish(self.telemetry);
         let result = run_toolchain(binary, forwarded, $trace = trace.span(inputs = false, output = true, error = false));
         await refresh;
         if (!warned) {
             active.warn_if_outdated();
+        }
+        await wrapper_refresh;
+        if (!wrapper_warned) {
+            WrapperFreshness.warn_if_outdated();
         }
         baml.sys.exit(result.exit_code)
     }

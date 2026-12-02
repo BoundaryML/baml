@@ -472,8 +472,17 @@ class Fixture {
     function wrapper_archive(
         self,
         mode: "valid" | "checksum" | "not-executable" = "valid",
+        version: string = "9.9.9",
     ) -> null {
-        self.os(["wrapper", mode])
+        self.os(["wrapper", mode, version])
+    }
+    function manifest_cache(self) -> string {
+        let digest = baml.crypto.Sha256.new();
+        digest.update(self.env["BAML_MANIFEST_BASE_URL"].to_utf8());
+        `${self.root}/baml/manifest-cache/baml/${digest.finish().to_hex()}`
+    }
+    function channel_requests(self) -> string[] {
+        self.requests().filter((path) -> bool { path != "/wrapper.json" })
     }
     function chmod(self, path: string, mode: FixturePermissions) -> null {
         self.os(["chmod", path, mode])

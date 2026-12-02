@@ -3,6 +3,13 @@
 testset "wrapper self update" {
     let candidate = root.harness.Candidate.from_environment();
 
+    test "self-update alias validates output format before updating" {
+        let fixture = root.harness.Fixture.start();
+        defer { fixture.close(); }
+        fixture.manage(candidate, ["self-update", "--output-format", "invalid"], success = false, diagnostic = "invalid");
+        root.harness.require(!fixture.requests(), "invalid output format downloaded a wrapper");
+    }
+
     if (candidate.supports([root.harness.Capability.NoSelfUpdate])) {
         test "disabled self update reports package manager guidance" {
             let fixture = root.harness.Fixture.start();
@@ -17,6 +24,8 @@ testset "wrapper self update" {
                 fixture.requests().length() == 0,
                 "disabled self-update downloaded",
             );
+            fixture.manage(candidate, ["self-update"], success = false, diagnostic = "package manager");
+            root.harness.require(!fixture.requests(), "disabled self-update alias downloaded a wrapper");
         }
     }
 
@@ -41,7 +50,7 @@ testset "wrapper self update" {
             let state = fixture.read(CHANNEL_STATE_FILE);
             let updated = fixture.manage(
                 copy,
-                ["self", "update", "--output-format", "json"],
+                ["self-update", "--output-format", "json"],
                 success = true,
             );
             root.harness.require(updated.stdout.to_string() == "", "update report reached stdout");

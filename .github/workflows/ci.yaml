@@ -121,6 +121,8 @@ jobs:
             ':scripts/baml-release-platforms' \
             ':scripts/baml_release_platforms.py' \
             ':tools/baml_nightly_select.py' \
+            ':tools/notify-release-failure.py' \
+            ':tools/bctl_src/tests/test_release_notification.py' \
             ':scripts/baml-bridge-cffi-hygiene' \
             ':scripts/tests/**' \
             ':release/platforms.json' \
@@ -568,6 +570,14 @@ jobs:
 
       - name: "Test release contracts and workflow graph"
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
+      - name: "Install release notification test tools"
+        uses: ./.github/actions/setup-mise
+        with:
+          install_args: uv
+
+      - name: "Test release notifications"
+        run: uv run --project tools --locked pytest tools/bctl_src/tests/test_release_notification.py -q
 
       - name: "Validate canary/nightly version computation"
         env:

@@ -2514,4 +2514,8 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           CHANNEL: ${{ needs.plan.outputs.channel || inputs.channel }}
           RELEASE_SUCCEEDED: ${{ needs.publish-pkg-channel.result == 'success' }}
+          WRAPPER_CHANGED: ${{ needs.plan.outputs.wrapper_changed }}
+          WRAPPER_VERSION: ${{ needs.plan.outputs.wrapper_version }}
+          WRAPPER_RELEASE_RESULT: ${{ needs.publish-wrapper-release.result }}
+          WRAPPER_MANIFEST_RESULT: ${{ needs.publish-pkg-boundaryml-com.result }}
         run: uv run --script tools/notify-release-failure.py
