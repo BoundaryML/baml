@@ -205,6 +205,9 @@ async fn untrusted_upload_locations_and_expired_tokens_never_receive_a_credentia
                 .await
                 .is_err()
         );
+        let requests = servers.api.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, reqwest::Method::POST);
         assert!(
             servers
                 .storage
