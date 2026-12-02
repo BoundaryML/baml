@@ -143,9 +143,12 @@ async fn publication_uses_separate_credentials_and_exact_bytes_for_create_and_up
         let control = servers.api.received_requests().await.unwrap();
         assert_eq!(control.len(), 2);
         assert!(
-            control.iter().filter(|request| request.method != reqwest::Method::PUT).all(
-                |request| !String::from_utf8_lossy(&request.body).contains("Private dashboard")
-            )
+            control
+                .iter()
+                .filter(|request| request.method != reqwest::Method::PUT)
+                .all(
+                    |request| !String::from_utf8_lossy(&request.body).contains("Private dashboard")
+                )
         );
         servers.credentials("upload-secret").await;
     }
