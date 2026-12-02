@@ -103,6 +103,14 @@ fn build_isa(
     flag_builder
         .set("probestack_strategy", "inline")
         .map_err(|e| CompileError::Codegen(format!("failed to set probestack_strategy: {e}")))?;
+    // Reserve the target pinned register (`x21` on AArch64, `r15` on x86_64)
+    // to carry `mutator: *mut Mutator` across internal BAML calls without
+    // passing it as an explicit argument. Both registers are callee-saved in
+    // AppleAarch64, SystemV, and WindowsFastcall and are saved/restored by
+    // every C->BAML entry stub in `trampoline.rs`.
+    flag_builder
+        .set("enable_pinned_reg", "true")
+        .map_err(|e| CompileError::Codegen(format!("failed to set enable_pinned_reg: {e}")))?;
 
     let mut isa_builder = isa::lookup(triple.clone()).map_err(|e| CompileError::InvalidTarget {
         triple: target.0.clone(),

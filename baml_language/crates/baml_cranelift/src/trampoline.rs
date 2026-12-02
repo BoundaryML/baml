@@ -28,12 +28,154 @@ use cranelift_module::FuncId as ClFuncId;
 
 use crate::{
     UnsupportedMir,
-    reach::{CompiledFuncSpec, ReachableSet, TypeKey},
+    reach::{CallValAbi, CompiledFuncSpec, ReachableSet, TypeKey},
     symbols::{
         CompiledSymbols, RuntimeCallSpec, cleanup_hook_sig, eq_hook_sig, program_init_sig,
         trampoline_sig, unary_hook_sig,
     },
 };
+
+/// Pushes a `(hdr: I64, pay: I64)` runtime `Value` onto `call_args` adapted to `abi`.
+fn push_adapted_value_parts(
+    builder: &mut FunctionBuilder<'_>,
+    abi: CallValAbi,
+    hdr: ir::Value,
+    pay: ir::Value,
+    call_args: &mut Vec<ir::Value>,
+) {
+    match abi {
+        CallValAbi::Boxed => {
+            call_args.push(hdr);
+            call_args.push(pay);
+        }
+        CallValAbi::Int => {
+            call_args.push(pay);
+        }
+        CallValAbi::Float => {
+            let f = builder.ins().bitcast(types::F64, MemFlagsData::new(), pay);
+            call_args.push(f);
+        }
+        CallValAbi::Bool => {
+            let b = builder.ins().ireduce(types::I8, pay);
+            call_args.push(b);
+        }
+    }
+}
+
+/// Pushes a missing/omitted argument placeholder onto `call_args` adapted to `abi`.
+fn push_adapted_omitted(
+    builder: &mut FunctionBuilder<'_>,
+    abi: CallValAbi,
+    omitted_hdr: ir::Value,
+    zero: ir::Value,
+    call_args: &mut Vec<ir::Value>,
+) {
+    match abi {
+        CallValAbi::Boxed => {
+            call_args.push(omitted_hdr);
+            call_args.push(zero);
+        }
+        CallValAbi::Int => {
+            call_args.push(zero);
+        }
+        CallValAbi::Float => {
+            let zf = builder.ins().f64const(0.0);
+            call_args.push(zf);
+        }
+        CallValAbi::Bool => {
+            let zb = builder.ins().iconst(types::I8, 0);
+            call_args.push(zb);
+        }
+    }
+}
+
+/// Reboxes the return value(s) of a `CallConv::Tail` internal BAML call into
+/// `(ret_hdr: I64, ret_pay: I64)`.
+fn rebox_call_return(
+    builder: &mut FunctionBuilder<'_>,
+    ret_abi: CallValAbi,
+    call: ir::Inst,
+) -> (ir::Value, ir::Value) {
+    let results = builder.inst_results(call);
+    match ret_abi {
+        CallValAbi::Boxed => (results[0], results[1]),
+        CallValAbi::Int => {
+            let pay = results[0];
+            let hdr = builder.ins().iconst(types::I64, i64::from(tag::INT));
+            (hdr, pay)
+        }
+        CallValAbi::Float => {
+            let f = results[0];
+            let pay = builder.ins().bitcast(types::I64, MemFlagsData::new(), f);
+            let hdr = builder.ins().iconst(types::I64, i64::from(tag::FLOAT));
+            (hdr, pay)
+        }
+        CallValAbi::Bool => {
+            let b = results[0];
+            let pay = builder.ins().uextend(types::I64, b);
+            let hdr = builder.ins().iconst(types::I64, i64::from(tag::BOOL));
+            (hdr, pay)
+        }
+    }
+}
+
+/// Stores `(ret_hdr, ret_pay)` into `*out_ptr` when `out_ptr != null` and
+/// returns from the C-ABI stub.
+///
+/// For unboxed scalar returns (`ret_abi != CallValAbi::Boxed`), checks
+/// `mutator.header.has_exception` first so exceptions still write `Value::NULL`
+/// `(0, 0)` into `*out_ptr` (cold path) rather than a synthetic `0`/`0.0`/`false`.
+fn store_out_and_return(
+    builder: &mut FunctionBuilder<'_>,
+    mutator: ir::Value,
+    ret_abi: CallValAbi,
+    ret_hdr: ir::Value,
+    ret_pay: ir::Value,
+    out_ptr: ir::Value,
+) {
+    let mem = MemFlagsData::trusted();
+    let hdr_off = i32::try_from(VALUE_HEADER_OFFSET).unwrap();
+    let pay_off = i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap();
+
+    let is_non_null = builder.ins().icmp_imm_s(IntCC::NotEqual, out_ptr, 0);
+    let store_bb = builder.create_block();
+    let done_bb = builder.create_block();
+    builder.ins().brif(is_non_null, store_bb, &[], done_bb, &[]);
+
+    builder.switch_to_block(store_bb);
+    builder.seal_block(store_bb);
+
+    if ret_abi == CallValAbi::Boxed {
+        builder.ins().store(mem, ret_hdr, out_ptr, hdr_off);
+        builder.ins().store(mem, ret_pay, out_ptr, pay_off);
+        builder.ins().jump(done_bb, &[]);
+    } else {
+        let exc_off = i32::try_from(MUTATOR_HAS_EXCEPTION_OFFSET).unwrap();
+        let has_exc = builder.ins().load(types::I64, mem, mutator, exc_off);
+        let is_exc = builder.ins().icmp_imm_s(IntCC::NotEqual, has_exc, 0);
+        let exc_out_bb = builder.create_block();
+        let ok_out_bb = builder.create_block();
+        builder.set_cold_block(exc_out_bb);
+        builder.ins().brif(is_exc, exc_out_bb, &[], ok_out_bb, &[]);
+
+        builder.switch_to_block(exc_out_bb);
+        builder.seal_block(exc_out_bb);
+        let zero = builder.ins().iconst(types::I64, 0);
+        builder.ins().store(mem, zero, out_ptr, hdr_off);
+        builder.ins().store(mem, zero, out_ptr, pay_off);
+        builder.ins().jump(done_bb, &[]);
+
+        builder.switch_to_block(ok_out_bb);
+        builder.seal_block(ok_out_bb);
+        builder.ins().store(mem, ret_hdr, out_ptr, hdr_off);
+        builder.ins().store(mem, ret_pay, out_ptr, pay_off);
+        builder.ins().jump(done_bb, &[]);
+    }
+
+    builder.switch_to_block(done_bb);
+    builder.seal_block(done_bb);
+    builder.ins().return_(&[]);
+}
 
 /// Pushes a stack-allocated `AnchorSegment` onto `mutator.header.anchor_head`,
 /// bounding GC stack walking at this C->BAML entry stub's own frame pointer.
@@ -135,6 +277,7 @@ pub(crate) fn build_anchor_stub(
 
         let anchored_bb = builder.create_block();
         let unanchored_bb = builder.create_block();
+        builder.set_cold_block(unanchored_bb);
         builder
             .ins()
             .brif(has_seg, anchored_bb, &[], unanchored_bb, &[]);
@@ -231,14 +374,16 @@ pub(crate) fn build_trampoline(
         let argc = params[2];
         let out_ptr = params[3];
 
+        let saved_pinned = builder.ins().get_pinned_reg(types::I64);
         let prev_anchor = push_anchor_segment(&mut builder, mutator);
+        builder.ins().set_pinned_reg(mutator);
 
         let mem = MemFlagsData::trusted();
         let zero = builder.ins().iconst(types::I64, 0);
         let omitted_hdr = builder.ins().iconst(types::I64, i64::from(tag::OMITTED));
 
-        let mut call_args = Vec::with_capacity(2 + (spec.type_arity + spec.arity) * 2);
-        call_args.push(mutator);
+        let mut call_args =
+            Vec::with_capacity(usize::from(spec.is_closure) + (spec.type_arity + spec.arity) * 2);
 
         let arg_base_idx = if spec.is_closure {
             // `args[0]` holds the ClosureObject Value; pass its payload pointer as `closure_ptr`.
@@ -251,7 +396,6 @@ pub(crate) fn build_trampoline(
             call_args.push(clo_ptr);
             1usize
         } else {
-            call_args.push(zero);
             0usize
         };
 
@@ -265,6 +409,7 @@ pub(crate) fn build_trampoline(
         }
 
         for p_idx in 0..spec.arity {
+            let abi = spec.param_abis[p_idx];
             let slot_idx = arg_base_idx + p_idx;
             let idx_val = builder
                 .ins()
@@ -274,73 +419,112 @@ pub(crate) fn build_trampoline(
             let load_bb = builder.create_block();
             let omitted_bb = builder.create_block();
             let merge_bb = builder.create_block();
-            builder.append_block_param(merge_bb, types::I64);
-            builder.append_block_param(merge_bb, types::I64);
+            builder.set_cold_block(omitted_bb);
 
-            builder.ins().brif(in_bounds, load_bb, &[], omitted_bb, &[]);
-
-            builder.switch_to_block(load_bb);
-            builder.seal_block(load_bb);
             let byte_off = i32::try_from(slot_idx * VALUE_SIZE).unwrap();
-            let hdr = builder.ins().load(
-                types::I64,
-                mem,
-                args_ptr,
-                byte_off + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
-            );
-            let pay = builder.ins().load(
-                types::I64,
-                mem,
-                args_ptr,
-                byte_off + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
-            );
-            builder.ins().jump(merge_bb, &[hdr.into(), pay.into()]);
+            let pay_off = byte_off + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap();
 
-            builder.switch_to_block(omitted_bb);
-            builder.seal_block(omitted_bb);
-            builder
-                .ins()
-                .jump(merge_bb, &[omitted_hdr.into(), zero.into()]);
+            match abi {
+                CallValAbi::Boxed => {
+                    builder.append_block_param(merge_bb, types::I64);
+                    builder.append_block_param(merge_bb, types::I64);
+                    builder.ins().brif(in_bounds, load_bb, &[], omitted_bb, &[]);
 
-            builder.switch_to_block(merge_bb);
-            builder.seal_block(merge_bb);
-            let a_hdr = builder.block_params(merge_bb)[0];
-            let a_pay = builder.block_params(merge_bb)[1];
-            call_args.push(a_hdr);
-            call_args.push(a_pay);
+                    builder.switch_to_block(load_bb);
+                    builder.seal_block(load_bb);
+                    let hdr = builder.ins().load(
+                        types::I64,
+                        mem,
+                        args_ptr,
+                        byte_off + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
+                    );
+                    let pay = builder.ins().load(types::I64, mem, args_ptr, pay_off);
+                    builder.ins().jump(merge_bb, &[hdr.into(), pay.into()]);
+
+                    builder.switch_to_block(omitted_bb);
+                    builder.seal_block(omitted_bb);
+                    builder
+                        .ins()
+                        .jump(merge_bb, &[omitted_hdr.into(), zero.into()]);
+
+                    builder.switch_to_block(merge_bb);
+                    builder.seal_block(merge_bb);
+                    let a_hdr = builder.block_params(merge_bb)[0];
+                    let a_pay = builder.block_params(merge_bb)[1];
+                    call_args.push(a_hdr);
+                    call_args.push(a_pay);
+                }
+                CallValAbi::Int => {
+                    builder.append_block_param(merge_bb, types::I64);
+                    builder.ins().brif(in_bounds, load_bb, &[], omitted_bb, &[]);
+
+                    builder.switch_to_block(load_bb);
+                    builder.seal_block(load_bb);
+                    let pay = builder.ins().load(types::I64, mem, args_ptr, pay_off);
+                    builder.ins().jump(merge_bb, &[pay.into()]);
+
+                    builder.switch_to_block(omitted_bb);
+                    builder.seal_block(omitted_bb);
+                    builder.ins().jump(merge_bb, &[zero.into()]);
+
+                    builder.switch_to_block(merge_bb);
+                    builder.seal_block(merge_bb);
+                    call_args.push(builder.block_params(merge_bb)[0]);
+                }
+                CallValAbi::Float => {
+                    builder.append_block_param(merge_bb, types::F64);
+                    builder.ins().brif(in_bounds, load_bb, &[], omitted_bb, &[]);
+
+                    builder.switch_to_block(load_bb);
+                    builder.seal_block(load_bb);
+                    let f = builder.ins().load(types::F64, mem, args_ptr, pay_off);
+                    builder.ins().jump(merge_bb, &[f.into()]);
+
+                    builder.switch_to_block(omitted_bb);
+                    builder.seal_block(omitted_bb);
+                    let zf = builder.ins().f64const(0.0);
+                    builder.ins().jump(merge_bb, &[zf.into()]);
+
+                    builder.switch_to_block(merge_bb);
+                    builder.seal_block(merge_bb);
+                    call_args.push(builder.block_params(merge_bb)[0]);
+                }
+                CallValAbi::Bool => {
+                    builder.append_block_param(merge_bb, types::I8);
+                    builder.ins().brif(in_bounds, load_bb, &[], omitted_bb, &[]);
+
+                    builder.switch_to_block(load_bb);
+                    builder.seal_block(load_bb);
+                    let pay = builder.ins().load(types::I64, mem, args_ptr, pay_off);
+                    let b = builder.ins().ireduce(types::I8, pay);
+                    builder.ins().jump(merge_bb, &[b.into()]);
+
+                    builder.switch_to_block(omitted_bb);
+                    builder.seal_block(omitted_bb);
+                    let zb = builder.ins().iconst(types::I8, 0);
+                    builder.ins().jump(merge_bb, &[zb.into()]);
+
+                    builder.switch_to_block(merge_bb);
+                    builder.seal_block(merge_bb);
+                    call_args.push(builder.block_params(merge_bb)[0]);
+                }
+            }
         }
 
         let call = builder.ins().call(callee_ref, &call_args);
-        let ret_hdr = builder.inst_results(call)[0];
-        let ret_pay = builder.inst_results(call)[1];
+        let (ret_hdr, ret_pay) = rebox_call_return(&mut builder, spec.ret_abi, call);
 
         pop_anchor_segment(&mut builder, mutator, prev_anchor);
+        builder.ins().set_pinned_reg(saved_pinned);
 
-        // Store return Value into `*out` if `out != null`.
-        let is_non_null = builder.ins().icmp_imm_s(IntCC::NotEqual, out_ptr, 0);
-        let store_bb = builder.create_block();
-        let done_bb = builder.create_block();
-        builder.ins().brif(is_non_null, store_bb, &[], done_bb, &[]);
-
-        builder.switch_to_block(store_bb);
-        builder.seal_block(store_bb);
-        builder.ins().store(
-            mem,
+        store_out_and_return(
+            &mut builder,
+            mutator,
+            spec.ret_abi,
             ret_hdr,
-            out_ptr,
-            i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
-        );
-        builder.ins().store(
-            mem,
             ret_pay,
             out_ptr,
-            i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
         );
-        builder.ins().jump(done_bb, &[]);
-
-        builder.switch_to_block(done_bb);
-        builder.seal_block(done_bb);
-        builder.ins().return_(&[]);
         builder.finalize(frontend_config);
     }
 
@@ -395,14 +579,18 @@ pub(crate) fn build_unary_hook_adapter(
         let arg_pay = params[2];
         let out_ptr = params[3];
 
+        let saved_pinned = builder.ins().get_pinned_reg(types::I64);
         let prev_anchor = push_anchor_segment(&mut builder, mutator);
+        builder.ins().set_pinned_reg(mutator);
 
         let zero = builder.ins().iconst(types::I64, 0);
         let omitted_hdr = builder.ins().iconst(types::I64, i64::from(tag::OMITTED));
-        let mut call_args =
-            Vec::with_capacity(2 + (callee_spec.type_arity + callee_spec.arity) * 2);
-        call_args.push(mutator);
-        call_args.push(zero);
+        let mut call_args = Vec::with_capacity(
+            usize::from(callee_spec.is_closure) + (callee_spec.type_arity + callee_spec.arity) * 2,
+        );
+        if callee_spec.is_closure {
+            call_args.push(zero);
+        }
         if let Some(gv) = unknown_ty_gv {
             let ty_hdr = builder.ins().iconst(types::I64, i64::from(tag::TYPE));
             let ty_ptr = builder.ins().symbol_value(types::I64, gv);
@@ -411,44 +599,37 @@ pub(crate) fn build_unary_hook_adapter(
                 call_args.push(ty_ptr);
             }
         }
-        call_args.push(arg_hdr);
-        call_args.push(arg_pay);
-        for _ in 1..callee_spec.arity {
-            call_args.push(omitted_hdr);
-            call_args.push(zero);
+        push_adapted_value_parts(
+            &mut builder,
+            callee_spec.param_abis[0],
+            arg_hdr,
+            arg_pay,
+            &mut call_args,
+        );
+        for p_idx in 1..callee_spec.arity {
+            push_adapted_omitted(
+                &mut builder,
+                callee_spec.param_abis[p_idx],
+                omitted_hdr,
+                zero,
+                &mut call_args,
+            );
         }
 
         let call = builder.ins().call(callee_ref, &call_args);
-        let ret_hdr = builder.inst_results(call)[0];
-        let ret_pay = builder.inst_results(call)[1];
+        let (ret_hdr, ret_pay) = rebox_call_return(&mut builder, callee_spec.ret_abi, call);
 
         pop_anchor_segment(&mut builder, mutator, prev_anchor);
+        builder.ins().set_pinned_reg(saved_pinned);
 
-        let mem = MemFlagsData::trusted();
-        let is_non_null = builder.ins().icmp_imm_s(IntCC::NotEqual, out_ptr, 0);
-        let store_bb = builder.create_block();
-        let done_bb = builder.create_block();
-        builder.ins().brif(is_non_null, store_bb, &[], done_bb, &[]);
-
-        builder.switch_to_block(store_bb);
-        builder.seal_block(store_bb);
-        builder.ins().store(
-            mem,
+        store_out_and_return(
+            &mut builder,
+            mutator,
+            callee_spec.ret_abi,
             ret_hdr,
-            out_ptr,
-            i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
-        );
-        builder.ins().store(
-            mem,
             ret_pay,
             out_ptr,
-            i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
         );
-        builder.ins().jump(done_bb, &[]);
-
-        builder.switch_to_block(done_bb);
-        builder.seal_block(done_bb);
-        builder.ins().return_(&[]);
         builder.finalize(frontend_config);
     }
 
@@ -505,14 +686,18 @@ pub(crate) fn build_eq_hook_adapter(
         let rhs_pay = params[4];
         let out_ptr = params[5];
 
+        let saved_pinned = builder.ins().get_pinned_reg(types::I64);
         let prev_anchor = push_anchor_segment(&mut builder, mutator);
+        builder.ins().set_pinned_reg(mutator);
 
         let zero = builder.ins().iconst(types::I64, 0);
         let omitted_hdr = builder.ins().iconst(types::I64, i64::from(tag::OMITTED));
-        let mut call_args =
-            Vec::with_capacity(2 + (callee_spec.type_arity + callee_spec.arity) * 2);
-        call_args.push(mutator);
-        call_args.push(zero);
+        let mut call_args = Vec::with_capacity(
+            usize::from(callee_spec.is_closure) + (callee_spec.type_arity + callee_spec.arity) * 2,
+        );
+        if callee_spec.is_closure {
+            call_args.push(zero);
+        }
         if let Some(gv) = unknown_ty_gv {
             let ty_hdr = builder.ins().iconst(types::I64, i64::from(tag::TYPE));
             let ty_ptr = builder.ins().symbol_value(types::I64, gv);
@@ -521,46 +706,44 @@ pub(crate) fn build_eq_hook_adapter(
                 call_args.push(ty_ptr);
             }
         }
-        call_args.push(lhs_hdr);
-        call_args.push(lhs_pay);
-        call_args.push(rhs_hdr);
-        call_args.push(rhs_pay);
-        for _ in 2..callee_spec.arity {
-            call_args.push(omitted_hdr);
-            call_args.push(zero);
+        push_adapted_value_parts(
+            &mut builder,
+            callee_spec.param_abis[0],
+            lhs_hdr,
+            lhs_pay,
+            &mut call_args,
+        );
+        push_adapted_value_parts(
+            &mut builder,
+            callee_spec.param_abis[1],
+            rhs_hdr,
+            rhs_pay,
+            &mut call_args,
+        );
+        for p_idx in 2..callee_spec.arity {
+            push_adapted_omitted(
+                &mut builder,
+                callee_spec.param_abis[p_idx],
+                omitted_hdr,
+                zero,
+                &mut call_args,
+            );
         }
 
         let call = builder.ins().call(callee_ref, &call_args);
-        let ret_hdr = builder.inst_results(call)[0];
-        let ret_pay = builder.inst_results(call)[1];
+        let (ret_hdr, ret_pay) = rebox_call_return(&mut builder, callee_spec.ret_abi, call);
 
         pop_anchor_segment(&mut builder, mutator, prev_anchor);
+        builder.ins().set_pinned_reg(saved_pinned);
 
-        let mem = MemFlagsData::trusted();
-        let is_non_null = builder.ins().icmp_imm_s(IntCC::NotEqual, out_ptr, 0);
-        let store_bb = builder.create_block();
-        let done_bb = builder.create_block();
-        builder.ins().brif(is_non_null, store_bb, &[], done_bb, &[]);
-
-        builder.switch_to_block(store_bb);
-        builder.seal_block(store_bb);
-        builder.ins().store(
-            mem,
+        store_out_and_return(
+            &mut builder,
+            mutator,
+            callee_spec.ret_abi,
             ret_hdr,
-            out_ptr,
-            i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
-        );
-        builder.ins().store(
-            mem,
             ret_pay,
             out_ptr,
-            i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
         );
-        builder.ins().jump(done_bb, &[]);
-
-        builder.switch_to_block(done_bb);
-        builder.seal_block(done_bb);
-        builder.ins().return_(&[]);
         builder.finalize(frontend_config);
     }
 
@@ -613,15 +796,19 @@ pub(crate) fn build_cleanup_hook_adapter(
         let mutator = params[0];
         let obj_ptr = params[1];
 
+        let saved_pinned = builder.ins().get_pinned_reg(types::I64);
         let prev_anchor = push_anchor_segment(&mut builder, mutator);
+        builder.ins().set_pinned_reg(mutator);
 
         let zero = builder.ins().iconst(types::I64, 0);
         let inst_hdr = builder.ins().iconst(types::I64, i64::from(tag::INSTANCE));
         let omitted_hdr = builder.ins().iconst(types::I64, i64::from(tag::OMITTED));
-        let mut call_args =
-            Vec::with_capacity(2 + (callee_spec.type_arity + callee_spec.arity) * 2);
-        call_args.push(mutator);
-        call_args.push(zero);
+        let mut call_args = Vec::with_capacity(
+            usize::from(callee_spec.is_closure) + (callee_spec.type_arity + callee_spec.arity) * 2,
+        );
+        if callee_spec.is_closure {
+            call_args.push(zero);
+        }
         if let Some(gv) = unknown_ty_gv {
             let ty_hdr = builder.ins().iconst(types::I64, i64::from(tag::TYPE));
             let ty_ptr = builder.ins().symbol_value(types::I64, gv);
@@ -630,16 +817,27 @@ pub(crate) fn build_cleanup_hook_adapter(
                 call_args.push(ty_ptr);
             }
         }
-        call_args.push(inst_hdr);
-        call_args.push(obj_ptr);
-        for _ in 1..callee_spec.arity {
-            call_args.push(omitted_hdr);
-            call_args.push(zero);
+        push_adapted_value_parts(
+            &mut builder,
+            callee_spec.param_abis[0],
+            inst_hdr,
+            obj_ptr,
+            &mut call_args,
+        );
+        for p_idx in 1..callee_spec.arity {
+            push_adapted_omitted(
+                &mut builder,
+                callee_spec.param_abis[p_idx],
+                omitted_hdr,
+                zero,
+                &mut call_args,
+            );
         }
 
         let _ = builder.ins().call(callee_ref, &call_args);
 
         pop_anchor_segment(&mut builder, mutator, prev_anchor);
+        builder.ins().set_pinned_reg(saved_pinned);
         builder.ins().return_(&[]);
         builder.finalize(frontend_config);
     }
@@ -685,9 +883,10 @@ pub(crate) fn build_program_init(
         builder.seal_block(entry);
 
         let mutator = builder.block_params(entry)[0];
+        let saved_pinned = builder.ins().get_pinned_reg(types::I64);
         let prev_anchor = push_anchor_segment(&mut builder, mutator);
+        builder.ins().set_pinned_reg(mutator);
 
-        let zero = builder.ins().iconst(types::I64, 0);
         let unknown_ty = unknown_ty_gv.map(|gv| {
             let hdr = builder.ins().iconst(types::I64, i64::from(tag::TYPE));
             let ptr = builder.ins().symbol_value(types::I64, gv);
@@ -697,11 +896,14 @@ pub(crate) fn build_program_init(
         let exc_off = i32::try_from(MUTATOR_HAS_EXCEPTION_OFFSET).unwrap();
 
         let exit_bb = builder.create_block();
+        let exc_exit_bb = (!init_targets.is_empty()).then(|| {
+            let bb = builder.create_block();
+            builder.set_cold_block(bb);
+            bb
+        });
 
         for (fref, type_arity) in init_targets {
-            let mut call_args = Vec::with_capacity(2 + type_arity * 2);
-            call_args.push(mutator);
-            call_args.push(zero);
+            let mut call_args = Vec::with_capacity(type_arity * 2);
             if let Some((ty_hdr, ty_ptr)) = unknown_ty {
                 for _ in 0..type_arity {
                     call_args.push(ty_hdr);
@@ -712,15 +914,29 @@ pub(crate) fn build_program_init(
             let has_exc = builder.ins().load(types::I64, mem, mutator, exc_off);
             let exc_set = builder.ins().icmp_imm_s(IntCC::NotEqual, has_exc, 0);
             let next_bb = builder.create_block();
-            builder.ins().brif(exc_set, exit_bb, &[], next_bb, &[]);
+            builder.ins().brif(
+                exc_set,
+                exc_exit_bb.expect("exc_exit_bb allocated when init_targets is non-empty"),
+                &[],
+                next_bb,
+                &[],
+            );
             builder.switch_to_block(next_bb);
             builder.seal_block(next_bb);
         }
 
         builder.ins().jump(exit_bb, &[]);
+
+        if let Some(exc_bb) = exc_exit_bb {
+            builder.switch_to_block(exc_bb);
+            builder.seal_block(exc_bb);
+            builder.ins().jump(exit_bb, &[]);
+        }
+
         builder.switch_to_block(exit_bb);
         builder.seal_block(exit_bb);
         pop_anchor_segment(&mut builder, mutator, prev_anchor);
+        builder.ins().set_pinned_reg(saved_pinned);
         builder.ins().return_(&[]);
         builder.finalize(frontend_config);
     }

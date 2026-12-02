@@ -15,7 +15,7 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     CompileError,
-    reach::{CompiledFuncId, ReachableSet},
+    reach::{CallValAbi, CompiledFuncId, CompiledFuncSpec, ReachableSet},
 };
 
 type EmitResult<T> = Result<T, CompileError>;
@@ -407,22 +407,52 @@ pub(crate) struct CompiledSymbols {
     pub decls: SymbolDecls,
 }
 
-/// Builds the internal BAML calling convention signature:
-/// `(mutator: I64, closure_ptr: I64, targ0_hdr, targ0_pay, ..., arg0_hdr, arg0_pay, ...) -> (ret_hdr: I64, ret_pay: I64)`.
-pub(crate) fn internal_baml_sig(call_conv: CallConv, type_arity: usize, arity: usize) -> Signature {
-    let mut sig = Signature::new(call_conv);
-    sig.params.push(AbiParam::new(types::I64)); // mutator
-    sig.params.push(AbiParam::new(types::I64)); // closure_ptr
-    for _ in 0..type_arity {
+/// Builds the internal BAML calling convention signature (`CallConv::Tail`):
+/// `([closure_ptr: I64 if is_closure], targ0_hdr, targ0_pay, ..., param0.., ...) -> ret`.
+///
+/// `mutator` is carried in the target pinned register (`x21` on `AArch64`, `r15` on `x86_64`).
+pub(crate) fn internal_baml_sig(spec: &CompiledFuncSpec) -> Signature {
+    let mut sig = Signature::new(CallConv::Tail);
+    if spec.is_closure {
+        sig.params.push(AbiParam::new(types::I64)); // closure_ptr
+    }
+    for _ in 0..spec.type_arity {
         sig.params.push(AbiParam::new(types::I64)); // type_arg_hdr
         sig.params.push(AbiParam::new(types::I64)); // type_arg_pay
     }
-    for _ in 0..arity {
-        sig.params.push(AbiParam::new(types::I64)); // arg_hdr
-        sig.params.push(AbiParam::new(types::I64)); // arg_pay
+    debug_assert_eq!(spec.param_abis.len(), spec.arity);
+    for &abi in &spec.param_abis {
+        match abi {
+            CallValAbi::Boxed => {
+                sig.params.push(AbiParam::new(types::I64)); // arg_hdr
+                sig.params.push(AbiParam::new(types::I64)); // arg_pay
+            }
+            CallValAbi::Int => {
+                sig.params.push(AbiParam::new(types::I64));
+            }
+            CallValAbi::Float => {
+                sig.params.push(AbiParam::new(types::F64));
+            }
+            CallValAbi::Bool => {
+                sig.params.push(AbiParam::new(types::I8));
+            }
+        }
     }
-    sig.returns.push(AbiParam::new(types::I64)); // ret_hdr
-    sig.returns.push(AbiParam::new(types::I64)); // ret_pay
+    match spec.ret_abi {
+        CallValAbi::Boxed => {
+            sig.returns.push(AbiParam::new(types::I64)); // ret_hdr
+            sig.returns.push(AbiParam::new(types::I64)); // ret_pay
+        }
+        CallValAbi::Int => {
+            sig.returns.push(AbiParam::new(types::I64));
+        }
+        CallValAbi::Float => {
+            sig.returns.push(AbiParam::new(types::F64));
+        }
+        CallValAbi::Bool => {
+            sig.returns.push(AbiParam::new(types::I8));
+        }
+    }
     sig
 }
 
@@ -487,7 +517,7 @@ impl CompiledSymbols {
         // 1. Internal compiled BAML functions.
         let mut internal_funcs = Vec::with_capacity(reach.funcs.len());
         for spec in &reach.funcs {
-            let sig = internal_baml_sig(c_conv, spec.type_arity, spec.arity);
+            let sig = internal_baml_sig(spec);
             let cl_id = module.declare_function(&spec.symbol_name, Linkage::Local, &sig)?;
             internal_funcs.push(cl_id);
         }
