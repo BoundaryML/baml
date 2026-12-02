@@ -5,6 +5,7 @@ mod common;
 
 use std::{
     fs::File,
+    io::Write as _,
     os::{
         fd::FromRawFd as _,
         unix::process::{CommandExt as _, ExitStatusExt as _},
@@ -74,13 +75,10 @@ fn wait(parent: &mut Child) -> ExitStatus {
     }
 }
 
-fn send(pid: u32, signal: i32, group: bool) {
+fn send(pid: u32, signal: i32) {
     let pid = libc::pid_t::try_from(pid).unwrap();
-    #[expect(
-        unsafe_code,
-        reason = "signal a live fixture PID or its dedicated process group"
-    )]
-    let result = unsafe { libc::kill(if group { -pid } else { pid }, signal) };
+    #[expect(unsafe_code, reason = "signal a live fixture PID")]
+    let result = unsafe { libc::kill(pid, signal) };
     assert_eq!(
         result,
         0,
@@ -103,8 +101,7 @@ fn command(binary: &Path, directory: &Path) -> Command {
         .env_remove("BAML_CONTEXT")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .process_group(0);
+        .stderr(Stdio::piped());
     cmd
 }
 
@@ -146,7 +143,7 @@ fn spawn(binary: &Path, directory: &Path, packed: bool) -> ProcessGroup {
     if !packed {
         cmd.args(["run", "main"]);
     }
-    ProcessGroup(cmd.spawn().unwrap())
+    ProcessGroup(cmd.process_group(0).spawn().unwrap())
 }
 
 fn assert_forwarding(operation: &str, packed: bool) {
@@ -158,7 +155,7 @@ fn assert_forwarding(operation: &str, packed: bool) {
         let (tmp, binary) = fixture(operation, "", packed);
         let mut parent = spawn(&binary, tmp.path(), packed);
         wait_for(&tmp.path().join("ready"), &mut parent.0);
-        send(parent.0.id(), signal, false);
+        send(parent.0.id(), signal);
         wait_for(&tmp.path().join("received"), &mut parent.0);
         assert!(
             parent.0.try_wait().unwrap().is_none(),
@@ -225,13 +222,12 @@ fn child_exit_restores_root_signal_cancellation() {
     );
     let mut parent = spawn(&binary, tmp.path(), false);
     wait_for(&tmp.path().join("waiting"), &mut parent.0);
-    send(parent.0.id(), libc::SIGTERM, false);
+    send(parent.0.id(), libc::SIGTERM);
     assert_eq!(wait(&mut parent.0).signal(), Some(libc::SIGTERM));
     assert!(tmp.path().join("root-cleanup").exists());
 }
 
-#[test]
-fn terminal_group_sigint_is_not_delivered_twice() {
+fn assert_pty_sigint(from_terminal: bool) {
     let (tmp, binary) = fixture(
         r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#,
         "",
@@ -253,13 +249,51 @@ fn terminal_group_sigint_is_not_delivered_twice() {
             ),
             0
         );
+        // No consumer drains terminal echo. On macOS a session leader can
+        // block in exit until that output is consumed, so disable echo here.
+        let mut settings: libc::termios = std::mem::zeroed();
+        assert_eq!(libc::tcgetattr(slave, &raw mut settings), 0);
+        settings.c_lflag |= libc::ISIG;
+        settings.c_lflag &= !(libc::ECHO | libc::ECHONL);
+        settings.c_cc[libc::VINTR] = 3;
+        assert_eq!(
+            libc::tcsetattr(slave, libc::TCSANOW, &raw const settings),
+            0
+        );
+        assert_ne!(libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC), -1);
+        assert_ne!(libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC), -1);
         (File::from_raw_fd(master), File::from_raw_fd(slave))
     };
     let mut cmd = command(&binary, tmp.path());
     cmd.args(["run", "main"]).stdin(slave);
+    #[allow(
+        clippy::useless_conversion,
+        reason = "ioctl request types differ on macOS and Linux"
+    )]
+    #[expect(
+        unsafe_code,
+        reason = "pre-exec uses only session/TTY syscalls and reads errno"
+    )]
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1
+                || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY.into(), 0) == -1
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     let mut parent = ProcessGroup(cmd.spawn().unwrap());
+    drop(cmd); // Release the builder's copy of the slave descriptor.
+    // Drop the master before the process guard on a panic, unblocking any TTY drain.
+    let mut master = master;
     wait_for(&tmp.path().join("ready"), &mut parent.0);
-    send(parent.0.id(), libc::SIGINT, true);
+    if from_terminal {
+        master.write_all(&[3]).unwrap(); // The terminal's VINTR (Ctrl-C).
+    } else {
+        send(parent.0.id(), libc::SIGINT);
+    }
     wait_for(&tmp.path().join("received"), &mut parent.0);
     std::thread::sleep(Duration::from_millis(200));
     assert!(parent.0.try_wait().unwrap().is_none());
@@ -270,4 +304,14 @@ fn terminal_group_sigint_is_not_delivered_twice() {
         "INT\n"
     );
     drop(master);
+}
+
+#[test]
+fn terminal_ctrl_c_is_not_delivered_twice() {
+    assert_pty_sigint(true);
+}
+
+#[test]
+fn host_only_sigint_is_forwarded_with_terminal_stdin() {
+    assert_pty_sigint(false);
 }

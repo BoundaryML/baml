@@ -232,9 +232,9 @@ class WritePipe {
 /// null values remove them. `inherit_env = false` starts with an empty environment.
 /// With `forward_signals = true`, Unix SIGINT, SIGTERM and SIGHUP are forwarded
 /// to this direct child until it exits. The CLI/pack host keeps waiting instead
-/// of cancelling the root call. When stdin is a terminal and the child shares
-/// the parent's process group, SIGINT is assumed to be a terminal group event
-/// and is not forwarded a second time (including a direct SIGINT to the parent).
+/// of cancelling the root call. Terminal SIGINT already reaches children in
+/// the same foreground process group and is not duplicated. A SIGINT sent
+/// directly to the host is forwarded even when stdin is a terminal.
 /// On Windows, console Ctrl-C/Break handling is left to the attached child.
 /// Signal handling is process-wide: multiple opted-in children all receive it.
 /// SIGKILL, abrupt host death and descendant termination are not covered.
