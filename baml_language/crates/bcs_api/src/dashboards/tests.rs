@@ -38,13 +38,7 @@ impl Servers {
                 &format!("Bearer {}", if bundle { storage_token } else { REFRESH })
             );
         }
-        for request in self.storage.received_requests().await.unwrap() {
-            assert_eq!(
-                request.headers.get("authorization").unwrap(),
-                &format!("Bearer {storage_token}")
-            );
-            assert!(!format!("{:?}", request.headers).contains(REFRESH));
-        }
+        assert!(self.storage.received_requests().await.unwrap().is_empty());
     }
 }
 fn client(api: &str) -> DashboardClient {
@@ -198,7 +192,7 @@ async fn untrusted_upload_locations_and_expired_tokens_never_receive_a_credentia
         ("expiresAt", json!(0)),
     ] {
         let servers = Servers::start().await;
-        let mut response = pending(&servers.storage.uri());
+        let mut response = pending(&servers.api.uri());
         response[field] = value;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(201).set_body_json(response))
@@ -219,6 +213,60 @@ async fn untrusted_upload_locations_and_expired_tokens_never_receive_a_credentia
                 .unwrap()
                 .is_empty()
         );
+    }
+}
+
+#[tokio::test]
+async fn a_response_cannot_send_html_or_capabilities_to_a_different_endpoint() {
+    for upload in [true, false] {
+        let servers = Servers::start().await;
+        if upload {
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(201).set_body_json(pending(&servers.storage.uri())),
+                )
+                .mount(&servers.api)
+                .await;
+        } else {
+            Mock::given(method("GET"))
+                .and(path(format!("/v1/dashboards/{DASHBOARD}")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"dashboard":metadata(b"private HTML",1)})),
+                )
+                .mount(&servers.api)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("/v1/dashboards/{DASHBOARD}/bundle-access")))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(read_access(&servers.storage.uri())),
+                )
+                .mount(&servers.api)
+                .await;
+        }
+        let error = servers
+            .run(move |client| {
+                if upload {
+                    client
+                        .publish_dashboard(&publication(Some(1)), b"private HTML".to_vec())
+                        .unwrap_err()
+                } else {
+                    client
+                        .get_dashboard(&DashboardLookup::Id(DASHBOARD.into()), true)
+                        .err()
+                        .unwrap()
+                }
+            })
+            .await;
+        assert!(
+            servers
+                .storage
+                .received_requests()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(matches!(error, Error::Protocol(_)));
     }
 }
 
@@ -251,7 +299,7 @@ async fn get_downloads_exact_bytes_with_only_the_read_capability_and_delete_uses
     Mock::given(method("GET"))
         .and(path(format!("/v1/dashboards/{DASHBOARD}/bundle-access")))
         .and(query_param("version", "2"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(read_access(&servers.storage.uri())))
+        .respond_with(ResponseTemplate::new(200).set_body_json(read_access(&servers.api.uri())))
         .expect(1)
         .mount(&servers.api)
         .await;
@@ -259,7 +307,7 @@ async fn get_downloads_exact_bytes_with_only_the_read_capability_and_delete_uses
         .and(path(format!("/v1/dashboard-versions/{VERSION}/bundle")))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(html.as_slice()))
         .expect(1)
-        .mount(&servers.storage)
+        .mount(&servers.api)
         .await;
     Mock::given(method("POST"))
         .and(path(format!("/v1/dashboards/{DASHBOARD}/delete")))
@@ -308,7 +356,7 @@ async fn invalid_read_capabilities_and_tampered_downloads_are_rejected() {
             .expect(1)
             .mount(&servers.api)
             .await;
-        let mut access = read_access(&servers.storage.uri());
+        let mut access = read_access(&servers.api.uri());
         match invalid {
             "url" => access["dataPlaneUrl"] = json!("http://remote.example.test"),
             "id" => access["bundleId"] = json!("../secret"),
@@ -322,6 +370,7 @@ async fn invalid_read_capabilities_and_tampered_downloads_are_rejected() {
             .mount(&servers.api)
             .await;
         Mock::given(method("GET"))
+            .and(path(format!("/v1/dashboard-versions/{VERSION}/bundle")))
             .respond_with(
                 ResponseTemplate::new(200).set_body_string(if invalid == "hash" {
                     "xxxx"
@@ -330,7 +379,7 @@ async fn invalid_read_capabilities_and_tampered_downloads_are_rejected() {
                 }),
             )
             .expect(u64::from(matches!(invalid, "hash" | "size")))
-            .mount(&servers.storage)
+            .mount(&servers.api)
             .await;
         let error = servers
             .run(|client| {
@@ -414,7 +463,7 @@ async fn publication_rejects_metadata_for_a_different_bundle_or_project() {
     for field in ["version", "project"] {
         let servers = Servers::start().await;
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(201).set_body_json(pending(&servers.storage.uri())))
+            .respond_with(ResponseTemplate::new(201).set_body_json(pending(&servers.api.uri())))
             .expect(1)
             .mount(&servers.api)
             .await;
@@ -427,7 +476,7 @@ async fn publication_rejects_metadata_for_a_different_bundle_or_project() {
         Mock::given(method("PUT"))
             .respond_with(ResponseTemplate::new(200).set_body_json(published))
             .expect(1)
-            .mount(&servers.storage)
+            .mount(&servers.api)
             .await;
         assert!(
             servers
@@ -451,7 +500,7 @@ async fn management_and_storage_redirects_never_receive_credentials() {
         let servers = Servers::start().await;
         let redirected = MockServer::start().await;
         let preparation = if storage_redirect {
-            ResponseTemplate::new(201).set_body_json(pending(&servers.storage.uri()))
+            ResponseTemplate::new(201).set_body_json(pending(&servers.api.uri()))
         } else {
             ResponseTemplate::new(307).insert_header("Location", redirected.uri())
         };
@@ -463,7 +512,7 @@ async fn management_and_storage_redirects_never_receive_credentials() {
         Mock::given(method("PUT"))
             .respond_with(ResponseTemplate::new(307).insert_header("Location", redirected.uri()))
             .expect(u64::from(storage_redirect))
-            .mount(&servers.storage)
+            .mount(&servers.api)
             .await;
         let error = servers
             .run(|client| client.publish_dashboard(&publication(Some(1)), b"html".to_vec()))

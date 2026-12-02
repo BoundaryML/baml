@@ -263,8 +263,8 @@ impl DashboardClient {
     fn dashboard_storage(&self, url: &str, expires_at: u64) -> Result<(Endpoint, Duration)> {
         let storage = Endpoint::parse(url)?;
         require(
-            !self.endpoint.as_str().starts_with("https:") || storage.as_str().starts_with("https:"),
-            "Boundary dashboard transfer cannot downgrade HTTPS",
+            storage.as_str() == self.endpoint.as_str(),
+            "Boundary dashboard transfers must use the configured API endpoint",
         )?;
         let remaining = Duration::from_secs(expires_at)
             .checked_sub(

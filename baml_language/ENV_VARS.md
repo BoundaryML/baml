@@ -59,6 +59,8 @@ Get metadata with `baml cloud dashboard get --project acme/app --key overview`; 
 
 Downloads use owner-only `0600` permissions on Unix. On Windows, downloads inherit the target directory's ACL, so privacy depends on that directory's access permissions.
 
+An interrupted upload expires automatically if it never publishes. If a publication or deletion commits but its response is lost, the command can report a transport error after the change takes effect. Use `get` with `dashboards:read` to check the current version before retrying an update.
+
 ## Memory
 
 BAML's heap is garbage collected. After each collection, the next one waits until the heap has grown by `growth` times the data that survived, and by at least `min_growth`. Memory in use is then roughly the live data plus the allowed growth, and a collection needs extra room while it copies the survivors. Lower values use less memory and more collector time: collector work per allocated byte is about `1 / growth`, so `growth = 1` does about four times the collector work of the default `4`, and values below `1` are allowed but costly. Programs that allocate little barely notice either setting. `min_growth` keeps small programs from collecting constantly; lower it, together with `growth`, where memory is tight (AWS Lambda, small containers). These are not a hard memory limit.
