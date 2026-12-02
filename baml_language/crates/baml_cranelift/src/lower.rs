@@ -15,7 +15,7 @@
 use baml_bcu::{
     FuncId, LocalTypeDecl, TypeDefId,
     mir::{
-        AggregateKind, BinOp, BlockId, CellId, Constant, IndexKind, MirFunctionBody,
+        AggregateKind, BinOp, BlockId, CellId, Constant, IndexKind, Local, MirFunctionBody,
         MirFunctionKind, Operand, OperandKind, Place, RuntimeTy, Rvalue, StatementKind, SwitchKey,
         Terminator, TyTemplate, TypeTest, UnaryOp,
     },
@@ -54,9 +54,9 @@ use rustc_hash::FxHashMap;
 use crate::{
     RuntimeProfile, UnsupportedMir,
     reach::{
-        CompiledFuncKey, CompiledFuncSpec, RUNTIME_PANIC_DIV_BY_ZERO, RUNTIME_PANIC_NEG_SHIFT,
-        RUNTIME_PANIC_TUPLE_OOB, ReachableSet, TypeKey, realized_ty_to_type_key,
-        template_contains_type_arg_ref, template_to_type_key,
+        CallValAbi, CompiledFuncKey, CompiledFuncSpec, RUNTIME_PANIC_DIV_BY_ZERO,
+        RUNTIME_PANIC_NEG_SHIFT, RUNTIME_PANIC_TUPLE_OOB, ReachableSet, TypeKey,
+        realized_ty_to_type_key, template_contains_type_arg_ref, template_to_type_key,
     },
     symbols::{CompiledSymbols, internal_baml_sig, trampoline_sig},
 };
@@ -73,7 +73,7 @@ pub(crate) fn lower_mir_function(
     frontend_config: TargetFrontendConfig,
 ) -> Result<ir::Function, UnsupportedMir> {
     let cl_id = symbols.internal_func_id(spec.id);
-    let sig = internal_baml_sig(symbols.c_conv, spec.type_arity, spec.arity);
+    let sig = internal_baml_sig(spec);
     let mut func =
         ir::Function::with_name_signature(ir::UserFuncName::user(0, cl_id.as_u32()), sig);
 
@@ -88,7 +88,6 @@ pub(crate) fn lower_mir_function(
         body,
         profile,
         builder: &mut builder,
-        mutator: ir::Value::from_u32(0),
         closure_var: None,
         type_arg_vars: Vec::with_capacity(spec.type_arity),
         local_vars: Vec::with_capacity(body.locals.len()),
@@ -154,7 +153,6 @@ struct FuncLowerer<'a, 'b> {
     profile: RuntimeProfile,
     builder: &'b mut FunctionBuilder<'a>,
 
-    mutator: ir::Value,
     closure_var: Option<Variable>,
     type_arg_vars: Vec<Variable>,
     local_vars: Vec<Variable>,
@@ -166,6 +164,14 @@ struct FuncLowerer<'a, 'b> {
 }
 
 impl<'a> FuncLowerer<'a, '_> {
+    /// Reads the `mutator: *mut Mutator` pointer from the target pinned register
+    /// (`x21` on `AArch64`, `r15` on `x86_64`) without keeping a live SSA value
+    /// across calls.
+    #[inline]
+    fn mutator(&mut self) -> ir::Value {
+        self.builder.ins().get_pinned_reg(types::I64)
+    }
+
     fn unsupported(
         &self,
         construct: impl Into<String>,
@@ -377,10 +383,11 @@ impl<'a> FuncLowerer<'a, '_> {
         // 3. Emit entry prologue.
         self.builder.switch_to_block(prologue);
         let params: Vec<ir::Value> = self.builder.block_params(prologue).to_vec();
-        self.mutator = params[0];
-        let closure_ptr_param = params[1];
+        let mut param_cursor = 0usize;
 
         if self.spec.is_closure {
+            let closure_ptr_param = params[param_cursor];
+            param_cursor += 1;
             let cvar = self.builder.declare_var(types::I64);
             self.builder.declare_var_needs_stack_map(cvar);
             self.builder.def_var(cvar, closure_ptr_param);
@@ -389,8 +396,9 @@ impl<'a> FuncLowerer<'a, '_> {
 
         // Copy incoming runtime type arguments into `type_arg_vars[0..type_arity]`.
         for t_idx in 0..self.spec.type_arity {
-            let hdr = params[2 + t_idx * 2];
-            let pay = params[2 + t_idx * 2 + 1];
+            let hdr = params[param_cursor];
+            let pay = params[param_cursor + 1];
+            param_cursor += 2;
             let tval = self.pack_val(hdr, pay);
             self.builder.def_var(self.type_arg_vars[t_idx], tval);
         }
@@ -401,17 +409,38 @@ impl<'a> FuncLowerer<'a, '_> {
             self.builder.def_var(self.local_vars[idx], null);
         }
 
-        // Copy incoming arguments into `Local(1..=arity)`.
-        let val_param_base = 2 + self.spec.type_arity * 2;
+        // Copy incoming arguments into `Local(1..=arity)`, boxing any unboxed
+        // call-boundary scalar parameters into uniform GC-tracked `I128` locals.
         for p_idx in 0..self.spec.arity {
-            let hdr = params[val_param_base + p_idx * 2];
-            let pay = params[val_param_base + p_idx * 2 + 1];
-            let val = self.pack_val(hdr, pay);
+            let val = match self.spec.param_abis[p_idx] {
+                CallValAbi::Boxed => {
+                    let hdr = params[param_cursor];
+                    let pay = params[param_cursor + 1];
+                    param_cursor += 2;
+                    self.pack_val(hdr, pay)
+                }
+                CallValAbi::Int => {
+                    let pay = params[param_cursor];
+                    param_cursor += 1;
+                    self.int_val(pay)
+                }
+                CallValAbi::Float => {
+                    let f = params[param_cursor];
+                    param_cursor += 1;
+                    self.float_val(f)
+                }
+                CallValAbi::Bool => {
+                    let b = params[param_cursor];
+                    param_cursor += 1;
+                    self.bool_val(b)
+                }
+            };
             let local_idx = 1 + p_idx;
             if local_idx < self.local_vars.len() {
                 self.builder.def_var(self.local_vars[local_idx], val);
             }
         }
+        debug_assert_eq!(param_cursor, params.len());
 
         // Wrap any captured parameter in a fresh `CellObject` (matching VM preamble semantics).
         for p_idx in 0..self.spec.arity {
@@ -419,10 +448,9 @@ impl<'a> FuncLowerer<'a, '_> {
             if local_idx < self.body.locals.len() && self.body.locals[local_idx].is_captured {
                 let incoming = self.builder.use_var(self.local_vars[local_idx]);
                 let (ih, ip) = self.unpack_val(incoming);
-                let cell = self.call_rt_out(
-                    self.symbols.runtime.alloc_cell.call_target(),
-                    &[self.mutator, ih, ip],
-                );
+                let m = self.mutator();
+                let cell =
+                    self.call_rt_out(self.symbols.runtime.alloc_cell.call_target(), &[m, ih, ip]);
                 self.builder.def_var(self.local_vars[local_idx], cell);
             }
         }
@@ -458,14 +486,13 @@ impl<'a> FuncLowerer<'a, '_> {
     fn emit_exception_check(&mut self, unwind_block: Option<BlockId>) {
         let mem = MemFlagsData::trusted();
         let exc_off = i32::try_from(MUTATOR_HAS_EXCEPTION_OFFSET).unwrap();
-        let has_exc = self
-            .builder
-            .ins()
-            .load(types::I64, mem, self.mutator, exc_off);
+        let m = self.mutator();
+        let has_exc = self.builder.ins().load(types::I64, mem, m, exc_off);
         let is_exc = self.builder.ins().icmp_imm_s(IntCC::NotEqual, has_exc, 0);
 
         let exc_bb = self.builder.create_block();
         let cont_bb = self.builder.create_block();
+        self.builder.set_cold_block(exc_bb);
         self.builder.ins().brif(is_exc, exc_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(exc_bb);
@@ -478,14 +505,11 @@ impl<'a> FuncLowerer<'a, '_> {
     fn emit_unwind_transfer(&mut self, unwind_block: Option<BlockId>) {
         if let Some(handler_id) = unwind_block {
             let mem = MemFlagsData::trusted();
-            let err_val = self.load_value_at(
-                self.mutator,
-                i32::try_from(MUTATOR_THROWN_VALUE_OFFSET).unwrap(),
-            );
-            let ctx_val = self.load_value_at(
-                self.mutator,
-                i32::try_from(MUTATOR_THROWN_CONTEXT_OFFSET).unwrap(),
-            );
+            let m = self.mutator();
+            let err_val =
+                self.load_value_at(m, i32::try_from(MUTATOR_THROWN_VALUE_OFFSET).unwrap());
+            let ctx_val =
+                self.load_value_at(m, i32::try_from(MUTATOR_THROWN_CONTEXT_OFFSET).unwrap());
             if let Some(landing) = self.body.block(handler_id).landing {
                 self.builder
                     .def_var(self.local_vars[landing.error_local.0], err_val);
@@ -494,13 +518,9 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             // Clear pending exception on mutator before entering catch handler.
             let null = self.null_val();
+            self.store_value_at(m, i32::try_from(MUTATOR_THROWN_VALUE_OFFSET).unwrap(), null);
             self.store_value_at(
-                self.mutator,
-                i32::try_from(MUTATOR_THROWN_VALUE_OFFSET).unwrap(),
-                null,
-            );
-            self.store_value_at(
-                self.mutator,
+                m,
                 i32::try_from(MUTATOR_THROWN_CONTEXT_OFFSET).unwrap(),
                 null,
             );
@@ -508,13 +528,29 @@ impl<'a> FuncLowerer<'a, '_> {
             self.builder.ins().store(
                 mem,
                 zero,
-                self.mutator,
+                m,
                 i32::try_from(MUTATOR_HAS_EXCEPTION_OFFSET).unwrap(),
             );
             self.builder.ins().jump(self.blocks[handler_id.0], &[]);
         } else {
-            let zero = self.builder.ins().iconst(types::I64, 0);
-            self.builder.ins().return_(&[zero, zero]);
+            match self.spec.ret_abi {
+                CallValAbi::Boxed => {
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    self.builder.ins().return_(&[zero, zero]);
+                }
+                CallValAbi::Int => {
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    self.builder.ins().return_(&[zero]);
+                }
+                CallValAbi::Float => {
+                    let zero = self.builder.ins().f64const(0.0);
+                    self.builder.ins().return_(&[zero]);
+                }
+                CallValAbi::Bool => {
+                    let zero = self.builder.ins().iconst(types::I8, 0);
+                    self.builder.ins().return_(&[zero]);
+                }
+            }
         }
     }
 
@@ -537,19 +573,19 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.null_val()
                 };
                 let (ih, ip) = self.unpack_val(init_val);
-                let cell = self.call_rt_out(
-                    self.symbols.runtime.alloc_cell.call_target(),
-                    &[self.mutator, ih, ip],
-                );
+                let m = self.mutator();
+                let cell =
+                    self.call_rt_out(self.symbols.runtime.alloc_cell.call_target(), &[m, ih, ip]);
                 self.builder.def_var(self.local_vars[local.0], cell);
             }
             StatementKind::StoreGlobal { global, value } => {
                 let val = self.lower_operand(value, unwind)?;
                 let mem = MemFlagsData::trusted();
+                let m = self.mutator();
                 let globals_ptr = self.builder.ins().load(
                     types::I64,
                     mem,
-                    self.mutator,
+                    m,
                     i32::try_from(MUTATOR_GLOBALS_PTR_OFFSET).unwrap(),
                 );
                 let slot_off = i32::try_from(global.as_usize() * VALUE_SIZE).unwrap();
@@ -571,11 +607,12 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I32, i64::from(*field_index));
+                let m = self.mutator();
                 let fref = self.func_ref(self.symbols.runtime.virtual_field_set.call_target());
                 let _ = self
                     .builder
                     .ins()
-                    .call(fref, &[self.mutator, rh, rp, iface_ptr, fidx, vh, vp]);
+                    .call(fref, &[m, rh, rp, iface_ptr, fidx, vh, vp]);
                 self.emit_exception_check(unwind);
             }
             StatementKind::Drop(_) | StatementKind::Nop => {}
@@ -585,8 +622,9 @@ impl<'a> FuncLowerer<'a, '_> {
                         if let Some(first) = args.first() {
                             let val = self.lower_operand(first, unwind)?;
                             let (vh, vp) = self.unpack_val(val);
+                            let m = self.mutator();
                             let fref = self.func_ref(self.symbols.runtime.eprintln.call_target());
-                            let _ = self.builder.ins().call(fref, &[self.mutator, vh, vp]);
+                            let _ = self.builder.ins().call(fref, &[m, vh, vp]);
                             self.emit_exception_check(unwind);
                         }
                     }
@@ -692,10 +730,11 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             Constant::GlobalItem(gid) => {
                 let mem = MemFlagsData::trusted();
+                let m = self.mutator();
                 let globals_ptr = self.builder.ins().load(
                     types::I64,
                     mem,
-                    self.mutator,
+                    m,
                     i32::try_from(MUTATOR_GLOBALS_PTR_OFFSET).unwrap(),
                 );
                 let slot_off = i32::try_from(gid.as_usize() * VALUE_SIZE).unwrap();
@@ -872,9 +911,10 @@ impl<'a> FuncLowerer<'a, '_> {
                     IndexKind::Array => {
                         let (ah, ap) = self.unpack_val(base_val);
                         let (_, idx_i64) = self.unpack_val(idx_val);
+                        let m = self.mutator();
                         let res = self.call_rt_out(
                             self.symbols.runtime.array_get.call_target(),
-                            &[self.mutator, ah, ap, idx_i64],
+                            &[m, ah, ap, idx_i64],
                         );
                         self.emit_exception_check(unwind);
                         Ok(res)
@@ -882,9 +922,10 @@ impl<'a> FuncLowerer<'a, '_> {
                     IndexKind::Map => {
                         let (mh, mp) = self.unpack_val(base_val);
                         let (kh, kp) = self.unpack_val(idx_val);
+                        let m = self.mutator();
                         let res = self.call_rt_out(
                             self.symbols.runtime.map_get.call_target(),
-                            &[self.mutator, mh, mp, kh, kp],
+                            &[m, mh, mp, kh, kp],
                         );
                         self.emit_exception_check(unwind);
                         Ok(res)
@@ -950,11 +991,9 @@ impl<'a> FuncLowerer<'a, '_> {
                         let (ah, ap) = self.unpack_val(base_val);
                         let (_, idx_i64) = self.unpack_val(idx_val);
                         let (vh, vp) = self.unpack_val(val);
+                        let m = self.mutator();
                         let fref = self.func_ref(self.symbols.runtime.array_set.call_target());
-                        let _ = self
-                            .builder
-                            .ins()
-                            .call(fref, &[self.mutator, ah, ap, idx_i64, vh, vp]);
+                        let _ = self.builder.ins().call(fref, &[m, ah, ap, idx_i64, vh, vp]);
                         self.emit_exception_check(unwind);
                         Ok(())
                     }
@@ -962,11 +1001,9 @@ impl<'a> FuncLowerer<'a, '_> {
                         let (mh, mp) = self.unpack_val(base_val);
                         let (kh, kp) = self.unpack_val(idx_val);
                         let (vh, vp) = self.unpack_val(val);
+                        let m = self.mutator();
                         let fref = self.func_ref(self.symbols.runtime.map_set.call_target());
-                        let _ = self
-                            .builder
-                            .ins()
-                            .call(fref, &[self.mutator, mh, mp, kh, kp, vh, vp]);
+                        let _ = self.builder.ins().call(fref, &[m, mh, mp, kh, kp, vh, vp]);
                         self.emit_exception_check(unwind);
                         Ok(())
                     }
@@ -1039,9 +1076,10 @@ impl<'a> FuncLowerer<'a, '_> {
             Rvalue::ConcatStrings(operands) => {
                 if operands.is_empty() {
                     let empty = self.builder.ins().iconst(types::I64, 0);
+                    let m = self.mutator();
                     return Ok(self.call_rt_out(
                         self.symbols.runtime.alloc_string.call_target(),
-                        &[self.mutator, empty, empty],
+                        &[m, empty, empty],
                     ));
                 }
                 let mut vals = Vec::with_capacity(operands.len());
@@ -1052,9 +1090,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 for &rhs in &vals[1..] {
                     let (ah, ap) = self.unpack_val(acc);
                     let (bh, bp) = self.unpack_val(rhs);
+                    let m = self.mutator();
                     acc = self.call_rt_out(
                         self.symbols.runtime.string_concat.call_target(),
-                        &[self.mutator, ah, ap, bh, bp],
+                        &[m, ah, ap, bh, bp],
                     );
                 }
                 Ok(acc)
@@ -1070,18 +1109,17 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I64, i64::try_from(eval_elems.len()).unwrap());
+                let m = self.mutator();
                 let arr = self.call_rt_out(
                     self.symbols.runtime.alloc_array.call_target(),
-                    &[self.mutator, cap, elem_ty_ptr],
+                    &[m, cap, elem_ty_ptr],
                 );
                 for elem in eval_elems {
                     let (ah, ap) = self.unpack_val(arr);
                     let (eh, ep) = self.unpack_val(elem);
+                    let m = self.mutator();
                     let fref = self.func_ref(self.symbols.runtime.array_push.call_target());
-                    let _ = self
-                        .builder
-                        .ins()
-                        .call(fref, &[self.mutator, ah, ap, eh, ep]);
+                    let _ = self.builder.ins().call(fref, &[m, ah, ap, eh, ep]);
                 }
                 Ok(arr)
             }
@@ -1100,19 +1138,18 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I64, i64::try_from(eval_entries.len()).unwrap());
+                let m = self.mutator();
                 let map = self.call_rt_out(
                     self.symbols.runtime.alloc_map.call_target(),
-                    &[self.mutator, cap, k_ptr, v_ptr],
+                    &[m, cap, k_ptr, v_ptr],
                 );
                 for (kv, vv) in eval_entries {
                     let (mh, mp) = self.unpack_val(map);
                     let (kh, kp) = self.unpack_val(kv);
                     let (vh, vp) = self.unpack_val(vv);
+                    let m = self.mutator();
                     let fref = self.func_ref(self.symbols.runtime.map_set.call_target());
-                    let _ = self
-                        .builder
-                        .ins()
-                        .call(fref, &[self.mutator, mh, mp, kh, kp, vh, vp]);
+                    let _ = self.builder.ins().call(fref, &[m, mh, mp, kh, kp, vh, vp]);
                     self.emit_exception_check(unwind);
                 }
                 Ok(map)
@@ -1220,16 +1257,10 @@ impl<'a> FuncLowerer<'a, '_> {
 
                 let frame_ptr = self.builder.ins().iconst(types::I64, 0);
                 let layout_id = self.builder.ins().iconst(types::I32, 0);
+                let m = self.mutator();
                 Ok(self.call_rt_out(
                     self.symbols.runtime.alloc_closure.call_target(),
-                    &[
-                        self.mutator,
-                        fn_ptr,
-                        frame_ptr,
-                        layout_id,
-                        caps_ptr,
-                        cap_count,
-                    ],
+                    &[m, fn_ptr, frame_ptr, layout_id, caps_ptr, cap_count],
                 ))
             }
             Rvalue::MakeBoundMethod {
@@ -1268,9 +1299,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 let recv = self.lower_operand(receiver, unwind)?;
                 let (rh, rp) = self.unpack_val(recv);
                 let layout_id = self.builder.ins().iconst(types::I32, 0);
+                let m = self.mutator();
                 Ok(self.call_rt_out(
                     self.symbols.runtime.alloc_bound_method.call_target(),
-                    &[self.mutator, fn_ptr, layout_id, rh, rp],
+                    &[m, fn_ptr, layout_id, rh, rp],
                 ))
             }
             Rvalue::VirtualFieldAccess {
@@ -1286,9 +1318,10 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I32, i64::from(*field_index));
+                let m = self.mutator();
                 let res = self.call_rt_out(
                     self.symbols.runtime.virtual_field_get.call_target(),
-                    &[self.mutator, rh, rp, iface_ptr, fidx],
+                    &[m, rh, rp, iface_ptr, fidx],
                 );
                 self.emit_exception_check(unwind);
                 Ok(res)
@@ -1410,25 +1443,27 @@ impl<'a> FuncLowerer<'a, '_> {
                 // finalizers and fires `BAML_GC_STRESS=1` on every alloc).
                 let inst_val =
                     if *finalizable || has_cleanup || self.profile == RuntimeProfile::Checked {
+                        let m = self.mutator();
                         self.call_rt_out(
                             self.symbols.runtime.alloc_instance.call_target(),
-                            &[self.mutator, class_ptr],
+                            &[m, class_ptr],
                         )
                     } else {
                         // Inline bump-allocation fast path -> `baml_anchor_alloc` slow path.
                         // Compute `rem = limit_ptr - cur_ptr` and check `rem >= alloc_size`
                         // (unsigned) to prevent pointer-addition overflow wrap-around.
                         let mem = MemFlagsData::trusted();
+                        let m = self.mutator();
                         let cur_ptr = self.builder.ins().load(
                             types::I64,
                             mem,
-                            self.mutator,
+                            m,
                             i32::try_from(MUTATOR_ALLOC_PTR_OFFSET).unwrap(),
                         );
                         let limit_ptr = self.builder.ins().load(
                             types::I64,
                             mem,
-                            self.mutator,
+                            m,
                             i32::try_from(MUTATOR_ALLOC_LIMIT_OFFSET).unwrap(),
                         );
                         let alloc_sz_val = self
@@ -1445,6 +1480,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         let fast_bb = self.builder.create_block();
                         let slow_bb = self.builder.create_block();
                         let done_bb = self.builder.create_block();
+                        self.builder.set_cold_block(slow_bb);
                         self.builder.append_block_param(done_bb, types::I64);
 
                         self.builder.ins().brif(fits, fast_bb, &[], slow_bb, &[]);
@@ -1454,14 +1490,15 @@ impl<'a> FuncLowerer<'a, '_> {
                         self.builder.ins().store(
                             mem,
                             next_ptr,
-                            self.mutator,
+                            m,
                             i32::try_from(MUTATOR_ALLOC_PTR_OFFSET).unwrap(),
                         );
                         self.builder.ins().jump(done_bb, &[cur_ptr.into()]);
 
                         self.builder.switch_to_block(slow_bb);
+                        let m_slow = self.mutator();
                         let fref = self.func_ref(self.symbols.runtime.alloc.call_target());
-                        let call = self.builder.ins().call(fref, &[self.mutator, alloc_sz_val]);
+                        let call = self.builder.ins().call(fref, &[m_slow, alloc_sz_val]);
                         let slow_ptr = self.builder.inst_results(call)[0];
                         self.builder.ins().jump(done_bb, &[slow_ptr.into()]);
 
@@ -1523,9 +1560,10 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                     base
                 };
+                let m = self.mutator();
                 Ok(self.call_rt_out(
                     self.symbols.runtime.alloc_tuple.call_target(),
-                    &[self.mutator, elems_ptr, len_val],
+                    &[m, elems_ptr, len_val],
                 ))
             }
             AggregateKind::Array => {
@@ -1539,18 +1577,17 @@ impl<'a> FuncLowerer<'a, '_> {
                     .iconst(types::I64, i64::try_from(eval_elems.len()).unwrap());
                 let elem_ty_ptr = self
                     .data_addr(self.symbols.type_data[self.reach.type_index(&TypeKey::Unknown)]);
+                let m = self.mutator();
                 let arr = self.call_rt_out(
                     self.symbols.runtime.alloc_array.call_target(),
-                    &[self.mutator, cap, elem_ty_ptr],
+                    &[m, cap, elem_ty_ptr],
                 );
                 for ev in eval_elems {
                     let (ah, ap) = self.unpack_val(arr);
                     let (eh, ep) = self.unpack_val(ev);
+                    let m = self.mutator();
                     let fref = self.func_ref(self.symbols.runtime.array_push.call_target());
-                    let _ = self
-                        .builder
-                        .ins()
-                        .call(fref, &[self.mutator, ah, ap, eh, ep]);
+                    let _ = self.builder.ins().call(fref, &[m, ah, ap, eh, ep]);
                 }
                 Ok(arr)
             }
@@ -1605,6 +1642,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         let is_neg = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
                         let neg_bb = self.builder.create_block();
                         let non_neg_bb = self.builder.create_block();
+                        self.builder.set_cold_block(neg_bb);
                         self.builder
                             .ins()
                             .brif(is_neg, neg_bb, &[], non_neg_bb, &[]);
@@ -1649,6 +1687,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         let is_zero = self.builder.ins().icmp_imm_s(IntCC::Equal, r, 0);
                         let zero_bb = self.builder.create_block();
                         let nonzero_bb = self.builder.create_block();
+                        self.builder.set_cold_block(zero_bb);
                         self.builder
                             .ins()
                             .brif(is_zero, zero_bb, &[], nonzero_bb, &[]);
@@ -1664,6 +1703,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         let ovf_bb = self.builder.create_block();
                         let normal_bb = self.builder.create_block();
                         let merge_bb = self.builder.create_block();
+                        self.builder.set_cold_block(ovf_bb);
                         self.builder.append_block_param(merge_bb, types::I64);
                         self.builder.ins().brif(is_ovf, ovf_bb, &[], normal_bb, &[]);
 
@@ -1768,10 +1808,13 @@ impl<'a> FuncLowerer<'a, '_> {
                 let (lh, lp) = self.unpack_val(lv);
                 let (rh, rp) = self.unpack_val(rv);
                 match op {
-                    BinOp::Add => Ok(self.call_rt_out(
-                        self.symbols.runtime.string_concat.call_target(),
-                        &[self.mutator, lh, lp, rh, rp],
-                    )),
+                    BinOp::Add => {
+                        let m = self.mutator();
+                        Ok(self.call_rt_out(
+                            self.symbols.runtime.string_concat.call_target(),
+                            &[m, lh, lp, rh, rp],
+                        ))
+                    }
                     BinOp::Eq => {
                         let fref = self.func_ref(self.symbols.runtime.string_eq.call_target());
                         let call = self.builder.ins().call(fref, &[lh, lp, rh, rp]);
@@ -1959,6 +2002,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .icmp(IntCC::UnsignedLessThan, idx_i64, len);
         let ok_bb = self.builder.create_block();
         let oob_bb = self.builder.create_block();
+        self.builder.set_cold_block(oob_bb);
         self.builder.ins().brif(in_bounds, ok_bb, &[], oob_bb, &[]);
 
         self.builder.switch_to_block(oob_bb);
@@ -1983,11 +2027,9 @@ impl<'a> FuncLowerer<'a, '_> {
             .builder
             .ins()
             .iconst(types::I64, i64::try_from(msg.len()).unwrap());
+        let m = self.mutator();
         let fref = self.func_ref(self.symbols.runtime.panic.call_target());
-        let _ = self
-            .builder
-            .ins()
-            .call(fref, &[self.mutator, data_ptr, len_v]);
+        let _ = self.builder.ins().call(fref, &[m, data_ptr, len_v]);
         self.emit_unwind_transfer(unwind);
     }
 
@@ -2182,11 +2224,9 @@ impl<'a> FuncLowerer<'a, '_> {
             }
         };
         let (vh, vp) = self.unpack_val(val);
+        let m = self.mutator();
         let fref = self.func_ref(self.symbols.runtime.is_type.call_target());
-        let call = self
-            .builder
-            .ins()
-            .call(fref, &[self.mutator, vh, vp, ty_ptr]);
+        let call = self.builder.ins().call(fref, &[m, vh, vp, ty_ptr]);
         Ok(self.builder.inst_results(call)[0])
     }
 
@@ -2360,8 +2400,29 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             Terminator::Return => {
                 let ret_val = self.builder.use_var(self.local_vars[0]);
-                let (rh, rp) = self.unpack_val(ret_val);
-                self.builder.ins().return_(&[rh, rp]);
+                match self.spec.ret_abi {
+                    CallValAbi::Boxed => {
+                        let (rh, rp) = self.unpack_val(ret_val);
+                        self.builder.ins().return_(&[rh, rp]);
+                    }
+                    CallValAbi::Int => {
+                        let (_, rp) = self.unpack_val(ret_val);
+                        self.builder.ins().return_(&[rp]);
+                    }
+                    CallValAbi::Float => {
+                        let (_, rp) = self.unpack_val(ret_val);
+                        let f = self
+                            .builder
+                            .ins()
+                            .bitcast(types::F64, MemFlagsData::new(), rp);
+                        self.builder.ins().return_(&[f]);
+                    }
+                    CallValAbi::Bool => {
+                        let (_, rp) = self.unpack_val(ret_val);
+                        let b = self.builder.ins().ireduce(types::I8, rp);
+                        self.builder.ins().return_(&[b]);
+                    }
+                }
             }
             Terminator::Unreachable => {
                 self.builder.ins().trap(ir::TrapCode::unwrap_user(2));
@@ -2369,8 +2430,9 @@ impl<'a> FuncLowerer<'a, '_> {
             Terminator::Throw { value } => {
                 let val = self.lower_operand(value, block_unwind)?;
                 let (vh, vp) = self.unpack_val(val);
+                let m = self.mutator();
                 let fref = self.func_ref(self.symbols.runtime.throw.call_target());
-                let _ = self.builder.ins().call(fref, &[self.mutator, vh, vp]);
+                let _ = self.builder.ins().call(fref, &[m, vh, vp]);
                 self.emit_unwind_transfer(block_unwind);
             }
             Terminator::Rethrow { value, context } => {
@@ -2378,11 +2440,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 let ctx = self.lower_operand(context, block_unwind)?;
                 let (vh, vp) = self.unpack_val(val);
                 let (ch, cp) = self.unpack_val(ctx);
+                let m = self.mutator();
                 let fref = self.func_ref(self.symbols.runtime.rethrow.call_target());
-                let _ = self
-                    .builder
-                    .ins()
-                    .call(fref, &[self.mutator, vh, vp, ch, cp]);
+                let _ = self.builder.ins().call(fref, &[m, vh, vp, ch, cp]);
                 self.emit_unwind_transfer(block_unwind);
             }
             Terminator::Call {
@@ -2398,8 +2458,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 let effective_len = args.len().saturating_sub(usize::from(*has_trace));
                 let type_arg_ops = &args[..(*ntypeargs).min(effective_len)];
                 let value_arg_ops = &args[(*ntypeargs).min(effective_len)..effective_len];
+                let tail_ctx = eff_unwind.is_none().then_some((destination, *target));
 
-                let res = match callee {
+                let maybe_res = match callee {
                     Operand::Constant(Constant::GenericFunction {
                         func: fid,
                         type_args,
@@ -2420,7 +2481,13 @@ impl<'a> FuncLowerer<'a, '_> {
                             }
                             vals
                         };
-                        self.lower_direct_call(*fid, &type_vals, value_arg_ops, eff_unwind)?
+                        self.lower_direct_call(
+                            *fid,
+                            &type_vals,
+                            value_arg_ops,
+                            eff_unwind,
+                            tail_ctx,
+                        )?
                     }
                     Operand::Constant(
                         Constant::Function(fid) | Constant::GlobalInitializer(fid),
@@ -2429,7 +2496,13 @@ impl<'a> FuncLowerer<'a, '_> {
                         for op in type_arg_ops {
                             type_vals.push(self.lower_operand(op, eff_unwind)?);
                         }
-                        self.lower_direct_call(*fid, &type_vals, value_arg_ops, eff_unwind)?
+                        self.lower_direct_call(
+                            *fid,
+                            &type_vals,
+                            value_arg_ops,
+                            eff_unwind,
+                            tail_ctx,
+                        )?
                     }
                     other => {
                         if !type_arg_ops.is_empty() {
@@ -2439,11 +2512,13 @@ impl<'a> FuncLowerer<'a, '_> {
                             ));
                         }
                         let callee_val = self.lower_operand(other, eff_unwind)?;
-                        self.lower_indirect_call(callee_val, value_arg_ops, eff_unwind)?
+                        Some(self.lower_indirect_call(callee_val, value_arg_ops, eff_unwind)?)
                     }
                 };
-                self.write_place(destination, res, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                if let Some(res) = maybe_res {
+                    self.write_place(destination, res, eff_unwind)?;
+                    self.builder.ins().jump(self.blocks[target.0], &[]);
+                }
             }
             Terminator::CallValue {
                 has_trace,
@@ -2539,17 +2614,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 let (rh, rp) = self.unpack_val(recv);
                 let iface_ptr = self.data_addr(self.symbols.interface_data[&iface.name]);
                 let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
+                let m = self.mutator();
                 let res = self.call_rt_out(
                     self.symbols.runtime.virtual_call.call_target(),
-                    &[
-                        self.mutator,
-                        rh,
-                        rp,
-                        iface_ptr,
-                        midx_val,
-                        extra_ptr,
-                        extra_argc,
-                    ],
+                    &[m, rh, rp, iface_ptr, midx_val, extra_ptr, extra_argc],
                 );
                 self.emit_exception_check(eff_unwind);
                 self.write_place(destination, res, eff_unwind)?;
@@ -2599,13 +2667,97 @@ impl<'a> FuncLowerer<'a, '_> {
             })
     }
 
+    fn block_trivially_returns(&self, mut bb_id: BlockId) -> bool {
+        for _ in 0..8 {
+            let bb = &self.body.blocks[bb_id.0];
+            if bb.unwind.is_some()
+                || !bb
+                    .statements
+                    .iter()
+                    .all(|s| matches!(s.kind, StatementKind::Nop | StatementKind::Drop(_)))
+            {
+                return false;
+            }
+            match bb.terminator {
+                Some(Terminator::Return) => return true,
+                Some(Terminator::Goto { target }) => bb_id = target,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    fn block_copies_to_ret_and_returns(&self, bb_id: BlockId, src: Local) -> bool {
+        let bb = &self.body.blocks[bb_id.0];
+        if bb.unwind.is_some() {
+            return false;
+        }
+        let mut copied = false;
+        for stmt in &bb.statements {
+            match &stmt.kind {
+                StatementKind::Nop | StatementKind::Drop(_) => {}
+                StatementKind::Assign {
+                    destination: Place::Local(Local(0)),
+                    value:
+                        Rvalue::Use(Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l))),
+                } if !copied && *l == src => {
+                    copied = true;
+                }
+                _ => return false,
+            }
+        }
+        if !copied {
+            return false;
+        }
+        match bb.terminator {
+            Some(Terminator::Return) => true,
+            Some(Terminator::Goto { target }) => self.block_trivially_returns(target),
+            _ => false,
+        }
+    }
+
+    /// Returns `true` when a direct bytecode call in `Terminator::Call` can be
+    /// lowered to Cranelift `return_call` (true tail position, matching return
+    /// ABI, no unwind handler, and zero incoming-args frame resize so GC stack
+    /// walking's `fp + 2 * WORD_SIZE == caller_sp` invariant holds).
+    fn is_eligible_tail_call(
+        &self,
+        callee_spec: &CompiledFuncSpec,
+        destination: &Place,
+        target: BlockId,
+        eff_unwind: Option<BlockId>,
+    ) -> bool {
+        if eff_unwind.is_some()
+            || callee_spec.ret_abi != self.spec.ret_abi
+            || self.body.locals.is_empty()
+            || self.body.locals[0].is_captured
+        {
+            return false;
+        }
+        if self.spec.id != callee_spec.id
+            && !(self.spec.fits_in_tail_call_regs() && callee_spec.fits_in_tail_call_regs())
+        {
+            return false;
+        }
+        match destination {
+            Place::Local(Local(0)) => self.block_trivially_returns(target),
+            Place::Local(tmp) if !self.body.locals[tmp.0].is_captured => {
+                self.block_copies_to_ret_and_returns(target, *tmp)
+            }
+            _ => false,
+        }
+    }
+
+    /// Lowers a direct `Terminator::Call`. Returns `Ok(None)` if lowered via
+    /// `return_call` (which terminates the current block).
     fn lower_direct_call(
         &mut self,
         fid: FuncId,
         type_arg_vals: &[ir::Value],
         value_arg_ops: &[Operand],
         unwind: Option<BlockId>,
-    ) -> Result<ir::Value, UnsupportedMir> {
+        tail_ctx: Option<(&Place, BlockId)>,
+    ) -> Result<Option<ir::Value>, UnsupportedMir> {
         let (_, lf) = self.program.func(fid);
         match &lf.body.kind {
             MirFunctionKind::Bytecode(_) => {
@@ -2620,11 +2772,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 for op in value_arg_ops {
                     eval_args.push(self.lower_operand(op, unwind)?);
                 }
-                let mut call_args =
-                    Vec::with_capacity(2 + (callee_spec.type_arity + callee_spec.arity) * 2);
-                call_args.push(self.mutator);
-                let zero = self.builder.ins().iconst(types::I64, 0);
-                call_args.push(zero);
+                let mut call_args = Vec::with_capacity(
+                    usize::from(callee_spec.is_closure)
+                        + (callee_spec.type_arity + callee_spec.arity) * 2,
+                );
+                if callee_spec.is_closure {
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    call_args.push(zero);
+                }
                 if callee_spec.type_arity > 0 {
                     let unknown_ptr = self.data_addr(
                         self.symbols.type_data[self.reach.type_index(&TypeKey::Unknown)],
@@ -2639,19 +2794,77 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
                 let omitted = self.omitted_val();
                 for i in 0..callee_spec.arity {
-                    let av = eval_args.get(i).copied().unwrap_or(omitted);
-                    let (ah, ap) = self.unpack_val(av);
-                    call_args.push(ah);
-                    call_args.push(ap);
+                    match callee_spec.param_abis[i] {
+                        CallValAbi::Boxed => {
+                            let av = eval_args.get(i).copied().unwrap_or(omitted);
+                            let (ah, ap) = self.unpack_val(av);
+                            call_args.push(ah);
+                            call_args.push(ap);
+                        }
+                        abi => {
+                            let Some(&av) = eval_args.get(i) else {
+                                return Err(self.unsupported(
+                                    "Terminator::Call",
+                                    format!(
+                                        "omitted argument {i} for unboxed parameter of `{}`",
+                                        callee_spec.display_name
+                                    ),
+                                ));
+                            };
+                            let (_, ap) = self.unpack_val(av);
+                            match abi {
+                                CallValAbi::Int => call_args.push(ap),
+                                CallValAbi::Float => {
+                                    let f = self.builder.ins().bitcast(
+                                        types::F64,
+                                        MemFlagsData::new(),
+                                        ap,
+                                    );
+                                    call_args.push(f);
+                                }
+                                CallValAbi::Bool => {
+                                    let b = self.builder.ins().ireduce(types::I8, ap);
+                                    call_args.push(b);
+                                }
+                                CallValAbi::Boxed => unreachable!(),
+                            }
+                        }
+                    }
                 }
                 let cl_id = self.symbols.internal_func_id(cfid);
                 let fref = self.func_ref(cl_id);
+
+                if let Some((dest, target)) = tail_ctx
+                    && self.is_eligible_tail_call(callee_spec, dest, target, unwind)
+                {
+                    self.builder.ins().return_call(fref, &call_args);
+                    return Ok(None);
+                }
+
                 let call = self.builder.ins().call(fref, &call_args);
-                let rh = self.builder.inst_results(call)[0];
-                let rp = self.builder.inst_results(call)[1];
-                let res = self.pack_val(rh, rp);
-                self.emit_exception_check(unwind);
-                Ok(res)
+                let res = match callee_spec.ret_abi {
+                    CallValAbi::Boxed => {
+                        let rh = self.builder.inst_results(call)[0];
+                        let rp = self.builder.inst_results(call)[1];
+                        self.pack_val(rh, rp)
+                    }
+                    CallValAbi::Int => {
+                        let p = self.builder.inst_results(call)[0];
+                        self.int_val(p)
+                    }
+                    CallValAbi::Float => {
+                        let f = self.builder.inst_results(call)[0];
+                        self.float_val(f)
+                    }
+                    CallValAbi::Bool => {
+                        let b = self.builder.inst_results(call)[0];
+                        self.bool_val(b)
+                    }
+                };
+                if callee_spec.can_throw {
+                    self.emit_exception_check(unwind);
+                }
+                Ok(Some(res))
             }
             MirFunctionKind::Builtin { native_key, .. } => {
                 // If a stdlib builtin has a BAML `loop_form` counterpart (e.g. `Array.map`
@@ -2659,10 +2872,17 @@ impl<'a> FuncLowerer<'a, '_> {
                 if let Some(loop_fid) = lf.body.loop_form
                     && self.reach.compiled_func_id(loop_fid).is_some()
                 {
-                    return self.lower_direct_call(loop_fid, type_arg_vals, value_arg_ops, unwind);
+                    return self.lower_direct_call(
+                        loop_fid,
+                        type_arg_vals,
+                        value_arg_ops,
+                        unwind,
+                        tail_ctx,
+                    );
                 }
                 let key = native_key.as_deref().unwrap_or("");
                 self.lower_builtin_call(key, type_arg_vals, value_arg_ops, unwind)
+                    .map(Some)
             }
         }
     }
@@ -2724,10 +2944,11 @@ impl<'a> FuncLowerer<'a, '_> {
             .builder
             .ins()
             .iconst(types::I64, i64::try_from(eval_args.len() + 1).unwrap());
+        let m_clo = self.mutator();
         let _ = self.builder.ins().call_indirect(
             sig_ref,
             clo_fn,
-            &[self.mutator, buf_base, clo_argc, out_addr],
+            &[m_clo, buf_base, clo_argc, out_addr],
         );
         self.builder.ins().jump(done_bb, &[]);
 
@@ -2755,11 +2976,11 @@ impl<'a> FuncLowerer<'a, '_> {
             .builder
             .ins()
             .iconst(types::I64, i64::try_from(eval_args.len() + 1).unwrap());
-        let _ = self.builder.ins().call_indirect(
-            sig_ref,
-            bm_fn,
-            &[self.mutator, buf_base, bm_argc, out_addr],
-        );
+        let m_bm = self.mutator();
+        let _ =
+            self.builder
+                .ins()
+                .call_indirect(sig_ref, bm_fn, &[m_bm, buf_base, bm_argc, out_addr]);
         self.builder.ins().jump(done_bb, &[]);
 
         // RAW_FUNCTION / REALIZED_FUNCTION: `args = [eval_args...]`
@@ -2777,10 +2998,11 @@ impl<'a> FuncLowerer<'a, '_> {
             .builder
             .ins()
             .iconst(types::I64, i64::try_from(eval_args.len()).unwrap());
+        let m_raw = self.mutator();
         let _ = self.builder.ins().call_indirect(
             sig_ref,
             raw_fn,
-            &[self.mutator, buf_base, raw_argc, out_addr],
+            &[m_raw, buf_base, raw_argc, out_addr],
         );
         self.builder.ins().jump(done_bb, &[]);
 
@@ -2830,11 +3052,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 let arr = arg(0)?;
                 let (ah, ap) = self.unpack_val(arr);
                 let (vh, vp) = self.unpack_val(arg(1)?);
+                let m = self.mutator();
                 let fref = self.func_ref(rt.array_push.call_target());
-                let _ = self
-                    .builder
-                    .ins()
-                    .call(fref, &[self.mutator, ah, ap, vh, vp]);
+                let _ = self.builder.ins().call(fref, &[m, ah, ap, vh, vp]);
                 self.emit_exception_check(unwind);
                 // `Array.push` returns the new array length.
                 let (ah2, ap2) = self.unpack_val(arr);
@@ -2845,7 +3065,8 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             "baml.Array.pop" => {
                 let (ah, ap) = self.unpack_val(arg(0)?);
-                let res = self.call_rt_out(rt.array_pop.call_target(), &[self.mutator, ah, ap]);
+                let m = self.mutator();
+                let res = self.call_rt_out(rt.array_pop.call_target(), &[m, ah, ap]);
                 self.emit_exception_check(unwind);
                 Ok(res)
             }
@@ -2872,10 +3093,8 @@ impl<'a> FuncLowerer<'a, '_> {
 
                 self.builder.switch_to_block(in_bb);
                 let (ah2, ap2) = self.unpack_val(arr);
-                let got = self.call_rt_out(
-                    rt.array_get.call_target(),
-                    &[self.mutator, ah2, ap2, idx_i64],
-                );
+                let m = self.mutator();
+                let got = self.call_rt_out(rt.array_get.call_target(), &[m, ah2, ap2, idx_i64]);
                 self.builder.ins().jump(merge_bb, &[got.into()]);
 
                 self.builder.switch_to_block(oob_bb);
@@ -2891,30 +3110,27 @@ impl<'a> FuncLowerer<'a, '_> {
                 let (ah, ap) = self.unpack_val(arg(0)?);
                 let (_, start) = self.unpack_val(arg(1)?);
                 let (_, end) = self.unpack_val(arg(2)?);
-                Ok(self.call_rt_out(
-                    rt.array_slice.call_target(),
-                    &[self.mutator, ah, ap, start, end],
-                ))
+                let m = self.mutator();
+                Ok(self.call_rt_out(rt.array_slice.call_target(), &[m, ah, ap, start, end]))
             }
             "baml.Array.join" => {
                 let (ah, ap) = self.unpack_val(arg(0)?);
                 let (sh, sp) = self.unpack_val(arg(1)?);
-                let res =
-                    self.call_rt_out(rt.array_join.call_target(), &[self.mutator, ah, ap, sh, sp]);
+                let m = self.mutator();
+                let res = self.call_rt_out(rt.array_join.call_target(), &[m, ah, ap, sh, sp]);
                 self.emit_exception_check(unwind);
                 Ok(res)
             }
             "baml.Array.reverse" => {
                 let (ah, ap) = self.unpack_val(arg(0)?);
-                Ok(self.call_rt_out(rt.array_reverse.call_target(), &[self.mutator, ah, ap]))
+                let m = self.mutator();
+                Ok(self.call_rt_out(rt.array_reverse.call_target(), &[m, ah, ap]))
             }
             "baml.Array.concat" => {
                 let (ah, ap) = self.unpack_val(arg(0)?);
                 let (bh, bp) = self.unpack_val(arg(1)?);
-                Ok(self.call_rt_out(
-                    rt.array_concat.call_target(),
-                    &[self.mutator, ah, ap, bh, bp],
-                ))
+                let m = self.mutator();
+                Ok(self.call_rt_out(rt.array_concat.call_target(), &[m, ah, ap, bh, bp]))
             }
             "baml.Array._copy" => {
                 let arr = arg(0)?;
@@ -2924,10 +3140,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 let len = self.builder.inst_results(lcall)[0];
                 let zero = self.builder.ins().iconst(types::I64, 0);
                 let (ah2, ap2) = self.unpack_val(arr);
-                Ok(self.call_rt_out(
-                    rt.array_slice.call_target(),
-                    &[self.mutator, ah2, ap2, zero, len],
-                ))
+                let m = self.mutator();
+                Ok(self.call_rt_out(rt.array_slice.call_target(), &[m, ah2, ap2, zero, len]))
             }
             "baml.Array._results" => {
                 let (ah, ap) = self.unpack_val(arg(0)?);
@@ -2939,8 +3153,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 } else {
                     self.builder.ins().iconst(types::I64, 0)
                 };
-                let out =
-                    self.call_rt_out(rt.alloc_array.call_target(), &[self.mutator, len, elem_ty]);
+                let m = self.mutator();
+                let out = self.call_rt_out(rt.alloc_array.call_target(), &[m, len, elem_ty]);
                 // Storage is already zeroed (`Value::NULL` per slot); set `out.len = len`.
                 let (_, out_ptr) = self.unpack_val(out);
                 self.builder.ins().store(
@@ -2963,27 +3177,23 @@ impl<'a> FuncLowerer<'a, '_> {
             "baml.Map.has" => {
                 let (mh, mp) = self.unpack_val(arg(0)?);
                 let (kh, kp) = self.unpack_val(arg(1)?);
+                let m = self.mutator();
                 let fref = self.func_ref(rt.map_has.call_target());
-                let call = self
-                    .builder
-                    .ins()
-                    .call(fref, &[self.mutator, mh, mp, kh, kp]);
+                let call = self.builder.ins().call(fref, &[m, mh, mp, kh, kp]);
                 let has = self.builder.inst_results(call)[0];
                 Ok(self.bool_val(has))
             }
             "baml.Map.get" | "baml.json.field" => {
                 let (mh, mp) = self.unpack_val(arg(0)?);
                 let (kh, kp) = self.unpack_val(arg(1)?);
-                Ok(self.call_rt_out(
-                    rt.map_get_or_null.call_target(),
-                    &[self.mutator, mh, mp, kh, kp],
-                ))
+                let m = self.mutator();
+                Ok(self.call_rt_out(rt.map_get_or_null.call_target(), &[m, mh, mp, kh, kp]))
             }
             "baml.Map.index" => {
                 let (mh, mp) = self.unpack_val(arg(0)?);
                 let (kh, kp) = self.unpack_val(arg(1)?);
-                let res =
-                    self.call_rt_out(rt.map_get.call_target(), &[self.mutator, mh, mp, kh, kp]);
+                let m = self.mutator();
+                let res = self.call_rt_out(rt.map_get.call_target(), &[m, mh, mp, kh, kp]);
                 self.emit_exception_check(unwind);
                 Ok(res)
             }
@@ -2994,36 +3204,38 @@ impl<'a> FuncLowerer<'a, '_> {
                 let (mh, mp) = self.unpack_val(map);
                 let (kh, kp) = self.unpack_val(key);
                 // `Map.set` returns the previous value (or `null` if absent).
-                let prev = self.call_rt_out(
-                    rt.map_get_or_null.call_target(),
-                    &[self.mutator, mh, mp, kh, kp],
-                );
+                let m1 = self.mutator();
+                let prev =
+                    self.call_rt_out(rt.map_get_or_null.call_target(), &[m1, mh, mp, kh, kp]);
                 let (mh2, mp2) = self.unpack_val(map);
                 let (kh2, kp2) = self.unpack_val(key);
                 let (vh, vp) = self.unpack_val(val);
+                let m2 = self.mutator();
                 let fref = self.func_ref(rt.map_set.call_target());
                 let _ = self
                     .builder
                     .ins()
-                    .call(fref, &[self.mutator, mh2, mp2, kh2, kp2, vh, vp]);
+                    .call(fref, &[m2, mh2, mp2, kh2, kp2, vh, vp]);
                 self.emit_exception_check(unwind);
                 Ok(prev)
             }
             "baml.Map.delete" => {
                 let (mh, mp) = self.unpack_val(arg(0)?);
                 let (kh, kp) = self.unpack_val(arg(1)?);
-                let res =
-                    self.call_rt_out(rt.map_remove.call_target(), &[self.mutator, mh, mp, kh, kp]);
+                let m = self.mutator();
+                let res = self.call_rt_out(rt.map_remove.call_target(), &[m, mh, mp, kh, kp]);
                 self.emit_exception_check(unwind);
                 Ok(res)
             }
             "baml.Map.keys" => {
                 let (mh, mp) = self.unpack_val(arg(0)?);
-                Ok(self.call_rt_out(rt.map_keys.call_target(), &[self.mutator, mh, mp]))
+                let m = self.mutator();
+                Ok(self.call_rt_out(rt.map_keys.call_target(), &[m, mh, mp]))
             }
             "baml.Map.values" => {
                 let (mh, mp) = self.unpack_val(arg(0)?);
-                Ok(self.call_rt_out(rt.map_values.call_target(), &[self.mutator, mh, mp]))
+                let m = self.mutator();
+                Ok(self.call_rt_out(rt.map_values.call_target(), &[m, mh, mp]))
             }
 
             // ── String builtins ───────────────────────────────────────────
@@ -3045,10 +3257,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 let (sh, sp) = self.unpack_val(arg(0)?);
                 let (_, start) = self.unpack_val(arg(1)?);
                 let (_, end) = self.unpack_val(arg(2)?);
-                Ok(self.call_rt_out(
-                    rt.string_slice.call_target(),
-                    &[self.mutator, sh, sp, start, end],
-                ))
+                let m = self.mutator();
+                Ok(self.call_rt_out(rt.string_slice.call_target(), &[m, sh, sp, start, end]))
             }
             "baml.String.chars" => {
                 let s_val = arg(0)?;
@@ -3057,8 +3267,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 let lcall = self.builder.ins().call(lref, &[sh, sp]);
                 let len = self.builder.inst_results(lcall)[0];
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
-                let arr =
-                    self.call_rt_out(rt.alloc_array.call_target(), &[self.mutator, len, null_ty]);
+                let m_arr = self.mutator();
+                let arr = self.call_rt_out(rt.alloc_array.call_target(), &[m_arr, len, null_ty]);
 
                 let idx_var = self.builder.declare_var(types::I64);
                 let zero = self.builder.ins().iconst(types::I64, 0);
@@ -3079,17 +3289,19 @@ impl<'a> FuncLowerer<'a, '_> {
                 self.builder.switch_to_block(loop_body);
                 let next_i = self.builder.ins().iadd_imm_s(cur_i, 1);
                 let (sh2, sp2) = self.unpack_val(s_val);
+                let m_sl = self.mutator();
                 let ch = self.call_rt_out(
                     rt.string_slice.call_target(),
-                    &[self.mutator, sh2, sp2, cur_i, next_i],
+                    &[m_sl, sh2, sp2, cur_i, next_i],
                 );
                 let (ah, ap) = self.unpack_val(arr);
                 let (ch_h, ch_p) = self.unpack_val(ch);
+                let m_push = self.mutator();
                 let push_ref = self.func_ref(rt.array_push.call_target());
                 let _ = self
                     .builder
                     .ins()
-                    .call(push_ref, &[self.mutator, ah, ap, ch_h, ch_p]);
+                    .call(push_ref, &[m_push, ah, ap, ch_h, ch_p]);
                 self.builder.def_var(idx_var, next_i);
                 self.builder.ins().jump(loop_hdr, &[]);
 
@@ -3103,19 +3315,17 @@ impl<'a> FuncLowerer<'a, '_> {
             | "reflect.Type._to_string_impl"
             | "baml.Uint8Array._to_string_impl" => {
                 let (vh, vp) = self.unpack_val(arg(0)?);
-                let res =
-                    self.call_rt_out(rt.value_to_string.call_target(), &[self.mutator, vh, vp]);
+                let m = self.mutator();
+                let res = self.call_rt_out(rt.value_to_string.call_target(), &[m, vh, vp]);
                 self.emit_exception_check(unwind);
                 Ok(res)
             }
             "baml._equals_structural_default" => {
                 let (lh, lp) = self.unpack_val(arg(0)?);
                 let (rh, rp) = self.unpack_val(arg(1)?);
+                let m = self.mutator();
                 let fref = self.func_ref(rt.value_eq.call_target());
-                let call = self
-                    .builder
-                    .ins()
-                    .call(fref, &[self.mutator, lh, lp, rh, rp]);
+                let call = self.builder.ins().call(fref, &[m, lh, lp, rh, rp]);
                 let eq = self.builder.inst_results(call)[0];
                 self.emit_exception_check(unwind);
                 Ok(self.bool_val(eq))
@@ -3130,10 +3340,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 let (sh, sp) = self.unpack_val(arg(0)?);
                 let unknown_ty = self
                     .data_addr(self.symbols.type_data[self.reach.type_index(&TypeKey::Unknown)]);
-                let res = self.call_rt_out(
-                    rt.json_parse.call_target(),
-                    &[self.mutator, sh, sp, unknown_ty],
-                );
+                let m = self.mutator();
+                let res = self.call_rt_out(rt.json_parse.call_target(), &[m, sh, sp, unknown_ty]);
                 self.emit_exception_check(unwind);
                 Ok(res)
             }
@@ -3144,18 +3352,16 @@ impl<'a> FuncLowerer<'a, '_> {
                 } else {
                     self.data_addr(self.symbols.type_data[self.reach.type_index(&TypeKey::Unknown)])
                 };
-                let res =
-                    self.call_rt_out(rt.json_parse.call_target(), &[self.mutator, sh, sp, ty_ptr]);
+                let m = self.mutator();
+                let res = self.call_rt_out(rt.json_parse.call_target(), &[m, sh, sp, ty_ptr]);
                 self.emit_exception_check(unwind);
                 Ok(res)
             }
             "baml.json._stringify" => {
                 let (vh, vp) = self.unpack_val(arg(0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
-                let res = self.call_rt_out(
-                    rt.json_stringify.call_target(),
-                    &[self.mutator, vh, vp, null_ty],
-                );
+                let m = self.mutator();
+                let res = self.call_rt_out(rt.json_stringify.call_target(), &[m, vh, vp, null_ty]);
                 self.emit_exception_check(unwind);
                 Ok(res)
             }
@@ -3163,18 +3369,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 // Convert any BAML value (honoring custom `ToJson` hooks) to a dynamic `json` value.
                 let (vh, vp) = self.unpack_val(arg(0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
-                let s = self.call_rt_out(
-                    rt.json_stringify.call_target(),
-                    &[self.mutator, vh, vp, null_ty],
-                );
+                let m1 = self.mutator();
+                let s = self.call_rt_out(rt.json_stringify.call_target(), &[m1, vh, vp, null_ty]);
                 self.emit_exception_check(unwind);
                 let (sh, sp) = self.unpack_val(s);
                 let unknown_ty = self
                     .data_addr(self.symbols.type_data[self.reach.type_index(&TypeKey::Unknown)]);
-                let res = self.call_rt_out(
-                    rt.json_parse.call_target(),
-                    &[self.mutator, sh, sp, unknown_ty],
-                );
+                let m2 = self.mutator();
+                let res = self.call_rt_out(rt.json_parse.call_target(), &[m2, sh, sp, unknown_ty]);
                 self.emit_exception_check(unwind);
                 Ok(res)
             }
@@ -3183,18 +3385,17 @@ impl<'a> FuncLowerer<'a, '_> {
                 // so custom `ToJson` hooks can delegate without infinite recursion).
                 let (vh, vp) = self.unpack_val(arg(0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
+                let m1 = self.mutator();
                 let s = self.call_rt_out(
                     rt.json_stringify_structural.call_target(),
-                    &[self.mutator, vh, vp, null_ty],
+                    &[m1, vh, vp, null_ty],
                 );
                 self.emit_exception_check(unwind);
                 let (sh, sp) = self.unpack_val(s);
                 let unknown_ty = self
                     .data_addr(self.symbols.type_data[self.reach.type_index(&TypeKey::Unknown)]);
-                let res = self.call_rt_out(
-                    rt.json_parse.call_target(),
-                    &[self.mutator, sh, sp, unknown_ty],
-                );
+                let m2 = self.mutator();
+                let res = self.call_rt_out(rt.json_parse.call_target(), &[m2, sh, sp, unknown_ty]);
                 self.emit_exception_check(unwind);
                 Ok(res)
             }
@@ -3202,10 +3403,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 // Convert a dynamic `json` value into `T` (honoring custom `FromJson` hooks).
                 let (jh, jp) = self.unpack_val(arg(0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
-                let s = self.call_rt_out(
-                    rt.json_stringify.call_target(),
-                    &[self.mutator, jh, jp, null_ty],
-                );
+                let m1 = self.mutator();
+                let s = self.call_rt_out(rt.json_stringify.call_target(), &[m1, jh, jp, null_ty]);
                 self.emit_exception_check(unwind);
                 let (sh, sp) = self.unpack_val(s);
                 let ty_ptr = if let Some(&ta) = type_args.first() {
@@ -3213,8 +3412,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 } else {
                     self.data_addr(self.symbols.type_data[self.reach.type_index(&TypeKey::Unknown)])
                 };
-                let res =
-                    self.call_rt_out(rt.json_parse.call_target(), &[self.mutator, sh, sp, ty_ptr]);
+                let m2 = self.mutator();
+                let res = self.call_rt_out(rt.json_parse.call_target(), &[m2, sh, sp, ty_ptr]);
                 self.emit_exception_check(unwind);
                 Ok(res)
             }
@@ -3223,10 +3422,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 // so custom `FromJson` hooks can delegate without infinite recursion).
                 let (jh, jp) = self.unpack_val(arg(0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
-                let s = self.call_rt_out(
-                    rt.json_stringify.call_target(),
-                    &[self.mutator, jh, jp, null_ty],
-                );
+                let m1 = self.mutator();
+                let s = self.call_rt_out(rt.json_stringify.call_target(), &[m1, jh, jp, null_ty]);
                 self.emit_exception_check(unwind);
                 let (sh, sp) = self.unpack_val(s);
                 let ty_ptr = if let Some(&ta) = type_args.first() {
@@ -3234,9 +3431,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 } else {
                     self.data_addr(self.symbols.type_data[self.reach.type_index(&TypeKey::Unknown)])
                 };
+                let m2 = self.mutator();
                 let res = self.call_rt_out(
                     rt.json_parse_structural.call_target(),
-                    &[self.mutator, sh, sp, ty_ptr],
+                    &[m2, sh, sp, ty_ptr],
                 );
                 self.emit_exception_check(unwind);
                 Ok(res)
@@ -3245,27 +3443,34 @@ impl<'a> FuncLowerer<'a, '_> {
             // ── Core I/O, Sys & Env builtins ──────────────────────────────
             "baml.io.println" => {
                 let (vh, vp) = self.unpack_val(arg(0)?);
+                let m = self.mutator();
                 let fref = self.func_ref(rt.println.call_target());
-                let _ = self.builder.ins().call(fref, &[self.mutator, vh, vp]);
+                let _ = self.builder.ins().call(fref, &[m, vh, vp]);
                 self.emit_exception_check(unwind);
                 Ok(self.null_val())
             }
             "baml.io.eprintln" => {
                 let (vh, vp) = self.unpack_val(arg(0)?);
+                let m = self.mutator();
                 let fref = self.func_ref(rt.eprintln.call_target());
-                let _ = self.builder.ins().call(fref, &[self.mutator, vh, vp]);
+                let _ = self.builder.ins().call(fref, &[m, vh, vp]);
                 self.emit_exception_check(unwind);
                 Ok(self.null_val())
             }
             "baml.sys.collect_garbage" => {
+                let m = self.mutator();
                 let fref = self.func_ref(rt.collect.call_target());
-                let _ = self.builder.ins().call(fref, &[self.mutator]);
+                let _ = self.builder.ins().call(fref, &[m]);
                 Ok(self.null_val())
             }
-            "baml.sys.argv" => Ok(self.call_rt_out(rt.argv.call_target(), &[self.mutator])),
+            "baml.sys.argv" => {
+                let m = self.mutator();
+                Ok(self.call_rt_out(rt.argv.call_target(), &[m]))
+            }
             "baml.env.get" => {
                 let (kh, kp) = self.unpack_val(arg(0)?);
-                Ok(self.call_rt_out(rt.env_get.call_target(), &[self.mutator, kh, kp]))
+                let m = self.mutator();
+                Ok(self.call_rt_out(rt.env_get.call_target(), &[m, kh, kp]))
             }
 
             other => Err(self.unsupported("BuiltinCall", format!("unsupported builtin `{other}`"))),

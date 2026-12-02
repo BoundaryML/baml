@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use baml_bcu::{
     FuncId, FuncKey, GlobalId, LocalClassDecl, LocalTypeDecl, TypeDefId,
     mir::{
-        AggregateKind, Constant, MirFunction, MirFunctionBody, MirFunctionKind, Operand,
-        RealizedTy, RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate, TypeTest,
+        AggregateKind, BinOp, Constant, IntrinsicOp, Local, MirFunction, MirFunctionBody,
+        MirFunctionKind, Operand, OperandKind, Place, RealizedTy, RuntimeTy, Rvalue, StatementKind,
+        SwitchKey, Terminator, TyTemplate, TypeTest,
     },
 };
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
@@ -37,6 +38,19 @@ pub(crate) enum CompiledFuncKey {
     Lambda { root: FuncId, path: Vec<usize> },
 }
 
+/// Call-boundary ABI representation for a single parameter or return value on
+/// an internal `CallConv::Tail` BAML function.
+///
+/// Inside every function body, MIR locals ALWAYS remain uniform GC-tracked
+/// `I128` `Value`s; scalar unboxing happens strictly at the call boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallValAbi {
+    Boxed,
+    Int,
+    Float,
+    Bool,
+}
+
 /// Resolved metadata for a single compiled function.
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledFuncSpec {
@@ -47,11 +61,35 @@ pub(crate) struct CompiledFuncSpec {
     pub is_closure: bool,
     pub type_arity: usize,
     pub arity: usize,
+    pub param_abis: Vec<CallValAbi>,
+    pub ret_abi: CallValAbi,
+    pub can_throw: bool,
     pub block_count: usize,
     pub stmt_count: usize,
 }
 
 impl CompiledFuncSpec {
+    /// Returns `true` if all parameters of this function fit in argument
+    /// registers under Cranelift `CallConv::Tail` on both `AArch64` (`x2..x7`,
+    /// `v0..v7`) and `x86_64` (`rdi/rsi/rdx/rcx/r8/r9`, `xmm0..xmm7`).
+    ///
+    /// When both caller and callee fit in registers (zero stack arguments),
+    /// Cranelift keeps `incoming_args_size == tail_args_size == 0`, so
+    /// `return_call` never adjusts `fp` or shifts `caller_sp`, preserving the
+    /// `fp + 2 * WORD_SIZE == caller_sp` GC stack-walk invariant.
+    pub(crate) fn fits_in_tail_call_regs(&self) -> bool {
+        let mut int_slots = usize::from(self.is_closure) + self.type_arity * 2;
+        let mut float_slots = 0usize;
+        for &abi in &self.param_abis {
+            match abi {
+                CallValAbi::Boxed => int_slots += 2,
+                CallValAbi::Int | CallValAbi::Bool => int_slots += 1,
+                CallValAbi::Float => float_slots += 1,
+            }
+        }
+        int_slots <= 6 && float_slots <= 8
+    }
+
     /// Look up the [`MirFunction`] for this spec inside `program`.
     pub(crate) fn mir_func<'a>(&self, program: &'a LinkedMirProgram) -> &'a MirFunction {
         match &self.key {
@@ -1403,15 +1441,37 @@ impl<'a> ReachState<'a> {
         let mut func_id_map = FxHashMap::default();
         let mut top_level_funcs = FxHashMap::default();
 
+        // Collect all top-level class hook FuncIds so their parameters stay Boxed
+        // (protects against mismatched dynamic hook inputs, e.g. FromJson).
+        let mut class_hook_fids = FxHashSet::default();
+        let mut any_cleanup_hooks = false;
+        for hooks in self.class_hooks.values() {
+            for fid in [
+                hooks.from_json,
+                hooks.to_json,
+                hooks.eq,
+                hooks.to_string,
+                hooks.cleanup,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                class_hook_fids.insert(fid);
+            }
+            if hooks.cleanup.is_some() {
+                any_cleanup_hooks = true;
+            }
+        }
+
         for (idx, key) in self.seen_funcs.into_iter().enumerate() {
             let id = CompiledFuncId(u32::try_from(idx).expect("compiled func count fits u32"));
-            let (is_closure, mir_func, symbol_name, display_name) = match &key {
+            let (is_closure, is_class_hook, mir_func, symbol_name, display_name) = match &key {
                 CompiledFuncKey::TopLevel(fid) => {
                     let (pkg_idx, lf) = self.program.func(*fid);
                     let dname = format_func_display_name(self.program, *pkg_idx, &lf.key);
                     let sym = format!("__baml_fn_{}", fid.raw());
                     top_level_funcs.insert(*fid, id);
-                    (false, &lf.body, sym, dname)
+                    (false, class_hook_fids.contains(fid), &lf.body, sym, dname)
                 }
                 CompiledFuncKey::Lambda { root, path } => {
                     let (pkg_idx, lf) = self.program.func(*root);
@@ -1429,18 +1489,31 @@ impl<'a> ReachState<'a> {
                         "{}#lambda{path_suffix}",
                         format_func_display_name(self.program, *pkg_idx, &lf.key)
                     );
-                    (true, f, sym, dname)
+                    (true, false, f, sym, dname)
                 }
             };
 
-            let (block_count, stmt_count, body_type_slots) = match &mir_func.kind {
-                MirFunctionKind::Bytecode(body) => (
-                    body.blocks.len(),
-                    body.blocks.iter().map(|b| b.statements.len()).sum(),
-                    body_max_type_arg_slots(body),
-                ),
-                MirFunctionKind::Builtin { .. } => (0, 0, 0),
-            };
+            let (block_count, stmt_count, body_type_slots, param_abis, ret_abi) =
+                match &mir_func.kind {
+                    MirFunctionKind::Bytecode(body) => {
+                        let (param_abis, ret_abi) =
+                            compute_initial_call_abi(mir_func, body, is_class_hook);
+                        (
+                            body.blocks.len(),
+                            body.blocks.iter().map(|b| b.statements.len()).sum(),
+                            body_max_type_arg_slots(body),
+                            param_abis,
+                            ret_abi,
+                        )
+                    }
+                    MirFunctionKind::Builtin { .. } => (
+                        0,
+                        0,
+                        0,
+                        vec![CallValAbi::Boxed; mir_func.arity],
+                        CallValAbi::Boxed,
+                    ),
+                };
             let sig_type_params = mir_func
                 .signature
                 .as_ref()
@@ -1456,10 +1529,25 @@ impl<'a> ReachState<'a> {
                 is_closure,
                 type_arity,
                 arity: mir_func.arity,
+                param_abis,
+                ret_abi,
+                can_throw: false,
                 block_count,
                 stmt_count,
             });
         }
+
+        // Belt-and-suspenders pass: if any direct call site omits a parameter or
+        // explicitly passes `Constant::OmittedArg`, demote that parameter to Boxed.
+        demote_omitted_direct_call_params(self.program, &top_level_funcs, &mut funcs);
+
+        // Interprocedural conservative fixed-point `can_throw` analysis.
+        compute_can_throw(
+            self.program,
+            &top_level_funcs,
+            any_cleanup_hooks,
+            &mut funcs,
+        );
 
         let mut trampoline_funcs: Vec<CompiledFuncId> = self
             .trampoline_keys
@@ -1553,5 +1641,450 @@ pub(crate) fn format_func_display_name(
         }
         FuncKey::PackageInit => format!("{pkg_name}.$init"),
         FuncKey::TestInit => format!("{pkg_name}.$test_init"),
+    }
+}
+
+/// Strictly matches a scalar `(TyTemplate, RuntimeTy)` pair to an unboxed
+/// call-boundary ABI; all unions, optionals, literals, generics, and heap
+/// types stay `CallValAbi::Boxed`.
+fn strict_scalar_call_abi(tmpl: &TyTemplate, local_ty: &RuntimeTy) -> CallValAbi {
+    match (tmpl, local_ty) {
+        (TyTemplate::Int, RuntimeTy::Int) => CallValAbi::Int,
+        (TyTemplate::Float, RuntimeTy::Float) => CallValAbi::Float,
+        (TyTemplate::Bool, RuntimeTy::Bool) => CallValAbi::Bool,
+        _ => CallValAbi::Boxed,
+    }
+}
+
+fn place_root_local(place: &Place) -> Option<Local> {
+    match place {
+        Place::Local(l) => Some(*l),
+        Place::Deref(baml_bcu::mir::CellId::Local(l)) => Some(*l),
+        Place::Field { base, .. } | Place::Index { base, .. } => place_root_local(base),
+        Place::Capture(_) | Place::Deref(baml_bcu::mir::CellId::Capture(_)) => None,
+    }
+}
+
+/// Returns `true` if any statement in `body` tests `local` via `Rvalue::IsOmitted`.
+fn body_tests_local_omitted(body: &MirFunctionBody, local: Local) -> bool {
+    body.blocks.iter().any(|bb| {
+        bb.statements.iter().any(|stmt| {
+            matches!(
+                &stmt.kind,
+                StatementKind::Assign {
+                    value: Rvalue::IsOmitted(place),
+                    ..
+                } if place_root_local(place) == Some(local)
+            )
+        })
+    })
+}
+
+/// Computes conservative initial `(param_abis, ret_abi)` for a single bytecode
+/// function. Any defaulted, potentially-omitted, non-scalar, or class-hook
+/// parameter stays `CallValAbi::Boxed`.
+fn compute_initial_call_abi(
+    mir_func: &MirFunction,
+    body: &MirFunctionBody,
+    is_class_hook: bool,
+) -> (Vec<CallValAbi>, CallValAbi) {
+    let mut param_abis = vec![CallValAbi::Boxed; mir_func.arity];
+    let Some(sig) = &mir_func.signature else {
+        return (param_abis, CallValAbi::Boxed);
+    };
+
+    if !is_class_hook {
+        for (i, slot) in param_abis.iter_mut().enumerate() {
+            let local_idx = 1 + i;
+            if i < sig.param_types.len()
+                && sig.param_has_default.get(i) == Some(&false)
+                && local_idx < body.locals.len()
+                && !body.locals[local_idx].maybe_omitted
+            {
+                let candidate =
+                    strict_scalar_call_abi(&sig.param_types[i], &body.locals[local_idx].ty);
+                if candidate != CallValAbi::Boxed
+                    && !body_tests_local_omitted(body, Local(local_idx))
+                {
+                    *slot = candidate;
+                }
+            }
+        }
+    }
+
+    let ret_abi = if let Some(ret_local) = body.locals.first() {
+        strict_scalar_call_abi(&sig.return_type, &ret_local.ty)
+    } else {
+        CallValAbi::Boxed
+    };
+
+    (param_abis, ret_abi)
+}
+
+/// Resolves a direct-call `FuncId` (following `Builtin.loop_form` when compiled)
+/// to its [`CompiledFuncId`], if it targets a reachable bytecode function.
+fn resolve_direct_bytecode_callee(
+    program: &LinkedMirProgram,
+    top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
+    fid: FuncId,
+) -> Option<CompiledFuncId> {
+    let (_, lf) = program.func(fid);
+    match &lf.body.kind {
+        MirFunctionKind::Bytecode(_) => top_level_funcs.get(&fid).copied(),
+        MirFunctionKind::Builtin { .. } => lf
+            .body
+            .loop_form
+            .and_then(|loop_fid| top_level_funcs.get(&loop_fid).copied()),
+    }
+}
+
+/// Demotes any callee parameter to `CallValAbi::Boxed` if any reachable direct
+/// call site omits it or passes `Constant::OmittedArg`.
+fn demote_omitted_direct_call_params(
+    program: &LinkedMirProgram,
+    top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
+    funcs: &mut [CompiledFuncSpec],
+) {
+    let mut demotions: Vec<(CompiledFuncId, usize)> = Vec::new();
+    for spec in funcs.iter() {
+        let body = spec.mir_body(program);
+        for bb in &body.blocks {
+            let Some(Terminator::Call {
+                has_trace,
+                callee,
+                args,
+                ntypeargs,
+                ..
+            }) = &bb.terminator
+            else {
+                continue;
+            };
+            let Operand::Constant(
+                Constant::Function(fid)
+                | Constant::GenericFunction { func: fid, .. }
+                | Constant::GlobalInitializer(fid),
+            ) = callee
+            else {
+                continue;
+            };
+            let Some(callee_cfid) = resolve_direct_bytecode_callee(program, top_level_funcs, *fid)
+            else {
+                continue;
+            };
+            let effective_len = args.len().saturating_sub(usize::from(*has_trace));
+            let value_arg_ops = &args[(*ntypeargs).min(effective_len)..effective_len];
+            let callee_arity = funcs[callee_cfid.as_usize()].arity;
+            for i in 0..callee_arity {
+                if i >= value_arg_ops.len()
+                    || matches!(value_arg_ops[i], Operand::Constant(Constant::OmittedArg))
+                {
+                    demotions.push((callee_cfid, i));
+                }
+            }
+        }
+    }
+    for (cfid, p_idx) in demotions {
+        funcs[cfid.as_usize()].param_abis[p_idx] = CallValAbi::Boxed;
+    }
+}
+
+fn place_has_index(place: &Place) -> bool {
+    match place {
+        Place::Index { .. } => true,
+        Place::Field { base, .. } => place_has_index(base),
+        Place::Local(_) | Place::Capture(_) | Place::Deref(_) => false,
+    }
+}
+
+fn operand_has_index(op: &Operand) -> bool {
+    match op {
+        Operand::Copy(p) | Operand::Move(p) => place_has_index(p),
+        Operand::Constant(_) => false,
+    }
+}
+
+/// Returns `true` if lowering `rvalue` can raise an exception or trigger a GC
+/// that may invoke a class `cleanup` hook (when `any_cleanup_hooks` is true).
+fn rvalue_can_throw(rvalue: &Rvalue, any_cleanup_hooks: bool) -> bool {
+    match rvalue {
+        Rvalue::Use(op)
+        | Rvalue::Narrow(op)
+        | Rvalue::Widen(op)
+        | Rvalue::UnaryOp { operand: op, .. }
+        | Rvalue::Convert { operand: op, .. }
+        | Rvalue::IsTypeTag { operand: op, .. }
+        | Rvalue::MakeGenericFunctionFromValue { value: op, .. } => operand_has_index(op),
+
+        Rvalue::IsOmitted(p)
+        | Rvalue::Take(p)
+        | Rvalue::Discriminant(p)
+        | Rvalue::TypeTag(p)
+        | Rvalue::Len(p) => place_has_index(p),
+
+        Rvalue::IsType { operand, .. } => operand_has_index(operand),
+
+        Rvalue::BinaryOp {
+            op,
+            kind,
+            left,
+            right,
+        } => {
+            if operand_has_index(left) || operand_has_index(right) {
+                return true;
+            }
+            match (kind, op) {
+                (OperandKind::Int, BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr) => true,
+                (OperandKind::String, BinOp::Add) => any_cleanup_hooks,
+                _ => false,
+            }
+        }
+
+        Rvalue::ConcatStrings(ops) | Rvalue::Array(_, ops) => {
+            any_cleanup_hooks || ops.iter().any(operand_has_index)
+        }
+
+        Rvalue::Map(_, _, _) | Rvalue::VirtualFieldAccess { .. } => true,
+
+        Rvalue::Aggregate { kind, fields } => {
+            any_cleanup_hooks
+                || matches!(
+                    kind,
+                    AggregateKind::Class {
+                        finalizable: true,
+                        ..
+                    }
+                )
+                || fields.iter().any(operand_has_index)
+        }
+
+        Rvalue::MakeClosure { captures, .. } => {
+            any_cleanup_hooks || captures.iter().any(operand_has_index)
+        }
+        Rvalue::MakeBoundMethod { receiver, .. } => {
+            any_cleanup_hooks || operand_has_index(receiver)
+        }
+
+        Rvalue::LoadType(_)
+        | Rvalue::MakeGenericFunction { .. }
+        | Rvalue::TraceHookSettings { .. } => false,
+
+        Rvalue::Uint8Array(_)
+        | Rvalue::SatisfiesBound { .. }
+        | Rvalue::MakeVirtualBoundMethod { .. }
+        | Rvalue::MakeVirtualFunction { .. }
+        | Rvalue::CurrentPackage => true,
+    }
+}
+
+/// Returns `true` if a `lower_builtin_call` key can set `has_exception`.
+/// Every builtin arm in `lower.rs` that emits `emit_exception_check` (or any
+/// unknown builtin) returns `true`; allocating-only builtins return
+/// `any_cleanup_hooks`; pure non-allocating builtins return `false`.
+fn builtin_can_throw(native_key: &str, any_cleanup_hooks: bool) -> bool {
+    match native_key {
+        // Pure non-allocating, non-throwing builtins.
+        "baml.Array.length"
+        | "baml.Array.at"
+        | "baml.Map.length"
+        | "baml.Map.has"
+        | "baml.Map.get"
+        | "baml.json.field"
+        | "baml.String.char_count"
+        | "baml.String.length"
+        | "baml.String.byte_length"
+        | "baml._cleanup_begin" => false,
+
+        // Allocating / GC-triggering builtins that never throw on their own,
+        // but may run a class `cleanup` hook if any reachable class has one.
+        "baml.Array.slice"
+        | "baml.Array.reverse"
+        | "baml.Array.concat"
+        | "baml.Array._copy"
+        | "baml.Array._results"
+        | "baml.Map.keys"
+        | "baml.Map.values"
+        | "baml.String.slice"
+        | "baml.String.chars"
+        | "baml.sys.collect_garbage"
+        | "baml.sys.argv"
+        | "baml.env.get" => any_cleanup_hooks,
+
+        // All other builtins (Array.push/pop/join, Map.index/set/delete,
+        // ToString, Equals, JSON parse/stringify/decode/from/to, println,
+        // eprintln, and any unknown key) can throw.
+        _ => true,
+    }
+}
+
+/// Computes local `can_throw` for `spec` and populates `direct_callees` with
+/// all direct bytecode callees invoked by `spec`.
+fn analyze_func_local_can_throw(
+    program: &LinkedMirProgram,
+    top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
+    spec: &CompiledFuncSpec,
+    any_cleanup_hooks: bool,
+    direct_callees: &mut Vec<CompiledFuncId>,
+) -> bool {
+    let body = spec.mir_body(program);
+    let mut throws = false;
+
+    // Prologue allocates a CellObject for any captured parameter.
+    if any_cleanup_hooks
+        && body
+            .locals
+            .iter()
+            .skip(1)
+            .take(spec.arity)
+            .any(|l| l.is_captured)
+    {
+        throws = true;
+    }
+
+    for bb in &body.blocks {
+        for stmt in &bb.statements {
+            match &stmt.kind {
+                StatementKind::Assign { destination, value } => {
+                    if place_has_index(destination) || rvalue_can_throw(value, any_cleanup_hooks) {
+                        throws = true;
+                    }
+                }
+                StatementKind::FreshCell { .. } => {
+                    if any_cleanup_hooks {
+                        throws = true;
+                    }
+                }
+                StatementKind::StoreGlobal { value, .. } => {
+                    if operand_has_index(value) {
+                        throws = true;
+                    }
+                }
+                StatementKind::VirtualFieldStore { .. } => {
+                    throws = true;
+                }
+                StatementKind::Intrinsic { op, args } => {
+                    if matches!(op, IntrinsicOp::Log(_)) || args.iter().any(operand_has_index) {
+                        throws = true;
+                    }
+                }
+                StatementKind::Drop(_) | StatementKind::Nop => {}
+            }
+        }
+
+        if let Some(term) = &bb.terminator {
+            match term {
+                Terminator::Throw { .. }
+                | Terminator::Rethrow { .. }
+                | Terminator::CallValue { .. }
+                | Terminator::VirtualCall { .. }
+                | Terminator::Spawn { .. }
+                | Terminator::Await { .. }
+                | Terminator::AwaitAny { .. } => {
+                    throws = true;
+                }
+                Terminator::Branch { condition, .. } => {
+                    if operand_has_index(condition) {
+                        throws = true;
+                    }
+                }
+                Terminator::NarrowBind { source, .. } => {
+                    if operand_has_index(source) {
+                        throws = true;
+                    }
+                }
+                Terminator::Switch { discriminant, .. } => {
+                    if operand_has_index(discriminant) {
+                        throws = true;
+                    }
+                }
+                Terminator::Call {
+                    callee,
+                    args,
+                    destination,
+                    ..
+                } => {
+                    if place_has_index(destination) || args.iter().any(operand_has_index) {
+                        throws = true;
+                    }
+                    match callee {
+                        Operand::Constant(
+                            Constant::Function(fid)
+                            | Constant::GenericFunction { func: fid, .. }
+                            | Constant::GlobalInitializer(fid),
+                        ) => {
+                            if let Some(callee_cfid) =
+                                resolve_direct_bytecode_callee(program, top_level_funcs, *fid)
+                            {
+                                direct_callees.push(callee_cfid);
+                            } else {
+                                let (_, lf) = program.func(*fid);
+                                match &lf.body.kind {
+                                    MirFunctionKind::Builtin { native_key, .. } => {
+                                        if builtin_can_throw(
+                                            native_key.as_deref().unwrap_or(""),
+                                            any_cleanup_hooks,
+                                        ) {
+                                            throws = true;
+                                        }
+                                    }
+                                    MirFunctionKind::Bytecode(_) => {
+                                        // Unreachable or missing callee: stay conservative.
+                                        throws = true;
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            // Indirect call through Terminator::Call.
+                            throws = true;
+                        }
+                    }
+                }
+                Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
+            }
+        }
+    }
+
+    throws
+}
+
+/// Conservative monotone fixed-point pass computing `spec.can_throw` across all
+/// reachable compiled functions.
+fn compute_can_throw(
+    program: &LinkedMirProgram,
+    top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
+    any_cleanup_hooks: bool,
+    funcs: &mut [CompiledFuncSpec],
+) {
+    let mut can_throw = vec![false; funcs.len()];
+    let mut direct_edges: Vec<Vec<CompiledFuncId>> = vec![Vec::new(); funcs.len()];
+
+    for (idx, spec) in funcs.iter().enumerate() {
+        can_throw[idx] = analyze_func_local_can_throw(
+            program,
+            top_level_funcs,
+            spec,
+            any_cleanup_hooks,
+            &mut direct_edges[idx],
+        );
+    }
+
+    loop {
+        let mut changed = false;
+        for (caller_idx, callees) in direct_edges.iter().enumerate() {
+            if can_throw[caller_idx] {
+                continue;
+            }
+            if callees.iter().any(|&callee| can_throw[callee.as_usize()]) {
+                can_throw[caller_idx] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    for (spec, throws) in funcs.iter_mut().zip(can_throw) {
+        spec.can_throw = throws;
     }
 }
