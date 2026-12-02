@@ -40,6 +40,8 @@ members = [
 ]
 exclude = [
   "vendor/quanta",
+  "vendor/cranelift-codegen",
+  "vendor/cranelift-codegen-meta",
   # Live system-test harnesses are intentionally outside the workspace. They
   # enable native-only tokio/reqwest features such as `fs` and `rt-multi-thread`;
   # keeping them out prevents workspace wasm builds from inheriting those
@@ -564,3 +566,7 @@ inherits = "release"
 # the earlier size-focused release configuration. Release now prioritizes speed
 # with opt-level=3; artifact size budgets are tracked in `.cargo/size-gate.toml`.
 # wasm32 has no unwinding and behaves as `abort` regardless of the panic setting.
+
+[patch.crates-io]
+cranelift-codegen = { path = "vendor/cranelift-codegen" }
+cranelift-codegen-meta = { path = "vendor/cranelift-codegen-meta" }

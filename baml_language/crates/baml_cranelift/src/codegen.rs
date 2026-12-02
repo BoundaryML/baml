@@ -25,7 +25,7 @@ use cranelift_frontend::FunctionBuilderContext;
 use cranelift_module::{FuncId as ClFuncId, Module, ModuleReloc, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use rayon::prelude::*;
-use target_lexicon::{Architecture, Endianness, PointerWidth, Triple};
+use target_lexicon::{Architecture, Endianness, OperatingSystem, PointerWidth, Triple};
 
 use crate::{
     CompileError, CompileOptions, CompileRoots, NativeObject, PackMode, TargetTriple,
@@ -62,10 +62,35 @@ struct CompiledUnit {
     disasm: Option<String>,
 }
 
+/// Returns `true` when the current host CPU is `AArch64` with `FEAT_LSE2` (ARMv8.4-A).
+fn host_has_aarch64_lse2() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        std::arch::is_aarch64_feature_detected!("lse2")
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        false
+    }
+}
+
+/// Returns `true` when the current host CPU is `x86_64` with AVX (`+avx`).
+fn host_has_x86_avx() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
 /// Builds the Cranelift [`OwnedTargetIsa`] for `target` and `options`.
 fn build_isa(
     target: &TargetTriple,
     options: CompileOptions,
+    isa_overrides: &[(&str, &str)],
 ) -> Result<OwnedTargetIsa, CompileError> {
     let triple = Triple::from_str(&target.0).map_err(|e| CompileError::InvalidTarget {
         triple: target.0.clone(),
@@ -117,6 +142,8 @@ fn build_isa(
         detail: e.to_string(),
     })?;
 
+    let is_host_target = triple == Triple::host();
+
     // Disable pointer authentication signing on AArch64 return addresses so raw
     // saved LR values on the stack match `baml_stack_maps` return-address entries.
     if matches!(triple.architecture, Architecture::Aarch64(_)) {
@@ -125,14 +152,42 @@ fn build_isa(
             .map_err(|e| {
                 CompileError::Codegen(format!("failed to set sign_return_address: {e}"))
             })?;
+
+        // Enable `FEAT_LSE2` single-copy 128-bit atomic `ldp`/`stp` on Apple Silicon
+        // (guaranteed by Apple's arm64 ABI) or when compiling for an LSE2-capable
+        // AArch64 host. Portable cross-builds (e.g. `aarch64-unknown-linux-gnu`) keep
+        // `has_lse2 = false` so ARMv8.0-8.3 CPUs stay safe.
+        let enable_lse2 = matches!(
+            triple.operating_system,
+            OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)
+        ) || (is_host_target && host_has_aarch64_lse2());
+        if enable_lse2 {
+            isa_builder
+                .set("has_lse2", "true")
+                .map_err(|e| CompileError::Codegen(format!("failed to set has_lse2: {e}")))?;
+        }
     }
 
     // Enable `cmpxchg16b` on x86_64 so Cranelift natively lowers 128-bit atomic
     // `Value` slot operations (`atomic_load.i128`, `atomic_store.i128`, `atomic_cas.i128`).
+    // When compiling for an AVX-capable x86_64 host, also enable `has_avx` so
+    // 128-bit `atomic_load`/`atomic_store` lower to read-only / loop-free VEX `vmovdqa`.
     if matches!(triple.architecture, Architecture::X86_64) {
         isa_builder
             .set("has_cmpxchg16b", "true")
             .map_err(|e| CompileError::Codegen(format!("failed to set has_cmpxchg16b: {e}")))?;
+
+        if is_host_target && host_has_x86_avx() {
+            isa_builder
+                .set("has_avx", "true")
+                .map_err(|e| CompileError::Codegen(format!("failed to set has_avx: {e}")))?;
+        }
+    }
+
+    for &(name, value) in isa_overrides {
+        isa_builder
+            .set(name, value)
+            .map_err(|e| CompileError::Codegen(format!("failed to set ISA flag {name}: {e}")))?;
     }
 
     let flags = settings::Flags::new(flag_builder);
@@ -150,7 +205,19 @@ pub(crate) fn compile_program(
     target: &TargetTriple,
     options: CompileOptions,
 ) -> Result<NativeObject, CompileError> {
-    let isa = build_isa(target, options)?;
+    compile_program_with_isa_overrides(program, roots, pack, target, options, &[])
+}
+
+/// Internal compilation entry point allowing explicit ISA flag overrides in tests.
+pub(crate) fn compile_program_with_isa_overrides(
+    program: &LinkedMirProgram,
+    roots: &CompileRoots,
+    pack: Option<&PackMode>,
+    target: &TargetTriple,
+    options: CompileOptions,
+    isa_overrides: &[(&str, &str)],
+) -> Result<NativeObject, CompileError> {
+    let isa = build_isa(target, options, isa_overrides)?;
     let c_conv = isa.default_call_conv();
     let frontend_config = isa.frontend_config();
 

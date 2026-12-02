@@ -554,18 +554,25 @@ macro_rules! x86_64_cmpxchg16b_regs {
     };
 }
 
-/// Atomically loads a 16-byte [`Value`] from `ptr` with acquire (on `aarch64`)
+/// Atomically loads a 16-byte [`Value`] from `ptr` with Acquire (on `aarch64`)
 /// or sequentially consistent (on `x86_64`) ordering.
 ///
-/// Matches Cranelift `0.138.0`'s `atomic_load.i128` instruction sequence:
-/// - On `aarch64`: `ldaxp` + `stxp` retry loop (`LoadAcquire128`).
-/// - On `x86_64`: `lock cmpxchg16b` with zeroed comparand/replacement.
+/// Interoperates with our vendored Cranelift `0.138.0`'s `atomic_load.i128`
+/// hardware paths:
+/// - On `aarch64` with `FEAT_LSE2` (all Apple Silicon / `target_feature = "lse2"`):
+///   read-only single-copy 128-bit atomic `ldp` + `dmb ishld` (Acquire ordering;
+///   Cranelift CLIF `atomic_load.i128` emits full `SeqCst` `dmb ish ; ldp ; dmb ishld`).
+/// - On portable `aarch64` (ARMv8.0–8.3 fallback): `ldaxp` + `stxp` retry loop.
+/// - On `x86_64` with `target_feature = "avx"`: read-only single-copy 128-bit
+///   atomic VEX `vmovdqa` + `vmovq` + `vpextrq` (x86-TSO requires no fence).
+/// - On portable `x86_64` (without AVX): `lock cmpxchg16b` with zeroed
+///   comparand/replacement.
 ///
 /// # Safety
 /// - `ptr` must be non-null, 16-byte aligned (`ptr as usize % VALUE_ALIGN == 0`),
-///   and point to a valid, **writable** [`Value`] slot (both `stxp` on `aarch64`
-///   and `lock cmpxchg16b` on `x86_64` issue a bus write cycle — NEVER call this
-///   on read-only `.rodata` memory).
+///   and point to a valid [`Value`] slot. On targets without `FEAT_LSE2` or AVX,
+///   the slot must also be **writable** (`stxp` and `lock cmpxchg16b` issue a bus
+///   write cycle — NEVER call this on read-only `.rodata` memory).
 #[inline]
 pub unsafe fn atomic_load_value(ptr: *const Value) -> Value {
     debug_assert!(!ptr.is_null(), "atomic_load_value: null pointer");
@@ -575,7 +582,30 @@ pub unsafe fn atomic_load_value(ptr: *const Value) -> Value {
         "atomic_load_value: pointer {ptr:p} is not 16-byte aligned"
     );
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_feature = "lse2")
+    ))]
+    {
+        let lo: usize;
+        let hi: usize;
+        unsafe {
+            core::arch::asm!(
+                "ldp {lo}, {hi}, [{ptr}]",
+                "dmb ishld",
+                ptr = in(reg) ptr,
+                lo = out(reg) lo,
+                hi = out(reg) hi,
+                options(nostack, preserves_flags),
+            );
+        }
+        Value::from_parts(lo, hi)
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        not(any(target_os = "macos", target_feature = "lse2"))
+    ))]
     {
         let lo: usize;
         let hi: usize;
@@ -595,7 +625,26 @@ pub unsafe fn atomic_load_value(ptr: *const Value) -> Value {
         Value::from_parts(lo, hi)
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+    {
+        let lo: usize;
+        let hi: usize;
+        unsafe {
+            core::arch::asm!(
+                "vmovdqa {tmp}, xmmword ptr [{ptr}]",
+                "vmovq {lo}, {tmp}",
+                "vpextrq {hi}, {tmp}, 1",
+                ptr = in(reg) ptr,
+                tmp = out(xmm_reg) _,
+                lo = out(reg) lo,
+                hi = out(reg) hi,
+                options(nostack, preserves_flags),
+            );
+        }
+        Value::from_parts(lo, hi)
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
     {
         let lo: usize;
         let hi: usize;
@@ -622,12 +671,17 @@ pub unsafe fn atomic_load_value(ptr: *const Value) -> Value {
     }
 }
 
-/// Atomically stores a 16-byte [`Value`] to `ptr` with release (on `aarch64`)
+/// Atomically stores a 16-byte [`Value`] to `ptr` with Release (on `aarch64`)
 /// or sequentially consistent (on `x86_64`) ordering.
 ///
-/// Matches Cranelift `0.138.0`'s `atomic_store.i128` instruction sequence:
-/// - On `aarch64`: `ldxp` + `stlxp` retry loop (`StoreRelease128`).
-/// - On `x86_64`: `lock cmpxchg16b` retry loop.
+/// Interoperates with our vendored Cranelift `0.138.0`'s `atomic_store.i128`
+/// hardware paths:
+/// - On `aarch64` with `FEAT_LSE2` (all Apple Silicon / `target_feature = "lse2"`):
+///   loop-free `dmb ish` + single-copy 128-bit atomic `stp` (Release ordering;
+///   Cranelift CLIF `atomic_store.i128` emits full `SeqCst` `dmb ish ; stp ; dmb ish`).
+/// - On portable `aarch64` (ARMv8.0–8.3 fallback): `ldxp` + `stlxp` retry loop.
+/// - On `x86_64` with `target_feature = "avx"`: loop-free VEX `vmovdqa` + `mfence`.
+/// - On portable `x86_64` (without AVX): `lock cmpxchg16b` retry loop.
 ///
 /// # Safety
 /// - `ptr` must be non-null, 16-byte aligned (`ptr as usize % VALUE_ALIGN == 0`),
@@ -643,7 +697,27 @@ pub unsafe fn atomic_store_value(ptr: *mut Value, val: Value) {
 
     let (lo, hi) = val.to_parts();
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_feature = "lse2")
+    ))]
+    {
+        unsafe {
+            core::arch::asm!(
+                "dmb ish",
+                "stp {lo}, {hi}, [{ptr}]",
+                ptr = in(reg) ptr,
+                lo = in(reg) lo,
+                hi = in(reg) hi,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        not(any(target_os = "macos", target_feature = "lse2"))
+    ))]
     {
         unsafe {
             core::arch::asm!(
@@ -660,7 +734,26 @@ pub unsafe fn atomic_store_value(ptr: *mut Value, val: Value) {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+    {
+        unsafe {
+            core::arch::asm!(
+                "vmovq {lo_xmm}, {lo}",
+                "vmovq {hi_xmm}, {hi}",
+                "vpunpcklqdq {lo_xmm}, {lo_xmm}, {hi_xmm}",
+                "vmovdqa xmmword ptr [{ptr}], {lo_xmm}",
+                "mfence",
+                ptr = in(reg) ptr,
+                lo = in(reg) lo,
+                hi = in(reg) hi,
+                lo_xmm = out(xmm_reg) _,
+                hi_xmm = out(xmm_reg) _,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
     {
         macro_rules! do_store {
             ($dst:tt, $save:tt) => {
