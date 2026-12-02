@@ -15,7 +15,7 @@ use baml_runtime_abi::{
         MapIndexObject, MapObject, MutatorHeader, OwnedObject, StringObject, StringSliceObject,
         TupleObject, TypeObject, checked_align_up_16,
     },
-    value::{ObjectHeader, VALUE_ALIGN, Value, tag},
+    value::{ObjectHeader, VALUE_ALIGN, Value, atomic_load_value, atomic_store_value, tag},
 };
 
 use crate::heap::{self, GcRoots, Heap, INITIAL_SPACE_SIZE, StackMaps};
@@ -110,7 +110,7 @@ impl Mutator {
             "global index {idx} out of bounds (len {})",
             self.header.globals_len
         );
-        unsafe { *self.header.globals_ptr.add(idx) }
+        unsafe { atomic_load_value(self.header.globals_ptr.add(idx)) }
     }
 
     /// Writes program global slot `idx`.
@@ -122,7 +122,7 @@ impl Mutator {
             self.header.globals_len
         );
         unsafe {
-            *self.header.globals_ptr.add(idx) = val;
+            atomic_store_value(self.header.globals_ptr.add(idx), val);
         }
     }
 

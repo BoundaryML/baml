@@ -4,7 +4,9 @@
 //! - `header` (8 bytes): bits `0..31` dense `TypeId`, bits `32..58` 27-bit header
 //!   payload (cached string hash / callable call-layout ID / GC slice count),
 //!   bit 59 `FORWARDED_BIT` (also `THROWN_BIT` in native return registers),
-//!   bit 60 `SLICE_MARK_BIT`, bit 61 free, bit 62 `PANIC_BIT`, bit 63 `BUSY_BIT`.
+//!   bit 60 `SLICE_MARK_BIT`, bit 61 `DYNAMIC_BIT`, bit 62 `PANIC_BIT`,
+//!   bit 63 free/reserved (16-byte slot tearing is prevented by native 128-bit
+//!   hardware atomics rather than a software lock bit).
 //! - `payload` (8 bytes): inline scalar (`null`, `bool`, `int`, `float`, `omitted`)
 //!   or heap object pointer for tags `>= FIRST_HEAP_TAG`.
 
@@ -49,8 +51,7 @@ pub const DYNAMIC_BIT: usize = 1usize << 61;
 /// Bit 62: marks an instance of a panic class.
 pub const PANIC_BIT: usize = 1usize << 62;
 
-/// Bit 63: slot-level lock bit preventing 16-byte tearing under concurrent access.
-pub const BUSY_BIT: usize = 1usize << 63;
+// Bit 63 is free/reserved (native 128-bit hardware atomics guarantee tear-free `Value` slots).
 
 /// Computes the canonical non-zero 27-bit FNV-1a string hash stored in bits `32..58`
 /// of [`crate::StringObject::header`].
@@ -271,12 +272,6 @@ impl ObjectHeader {
         Self(self.0 | PANIC_BIT)
     }
 
-    /// Returns `true` if `BUSY_BIT` (bit 63) is set.
-    #[inline]
-    pub const fn is_busy(self) -> bool {
-        (self.0 & BUSY_BIT) != 0
-    }
-
     /// Produces the canonical [`ValueHeader`] tag for a reference to this object.
     #[inline]
     pub const fn to_value_header(self) -> ValueHeader {
@@ -312,12 +307,6 @@ impl ValueHeader {
         {
             ((self.0 >> HEADER_PAYLOAD_SHIFT) & HEADER_PAYLOAD_MASK) as u32
         }
-    }
-
-    /// Returns `true` if `BUSY_BIT` (bit 63) is set.
-    #[inline]
-    pub const fn is_busy(self) -> bool {
-        (self.0 & BUSY_BIT) != 0
     }
 
     /// Returns `true` if `THROWN_BIT` (bit 59) is set.
@@ -378,6 +367,25 @@ impl Value {
     #[inline]
     pub const fn to_parts(self) -> (usize, usize) {
         (self.header.0, self.payload.0)
+    }
+
+    /// Packs this [`Value`] into a little-endian 128-bit integer (`header` in low
+    /// 64 bits `0..64`, `payload` in high 64 bits `64..128`), matching both
+    /// `#[repr(C, align(16))] Value` in memory and Cranelift's `I128` SSA layout.
+    #[inline]
+    pub const fn to_u128(self) -> u128 {
+        (self.header.0 as u128) | ((self.payload.0 as u128) << 64)
+    }
+
+    /// Unpacks a little-endian 128-bit integer (`header` in low 64 bits `0..64`,
+    /// `payload` in high 64 bits `64..128`) into a [`Value`].
+    #[inline]
+    pub const fn from_u128(raw: u128) -> Self {
+        #[allow(clippy::cast_possible_truncation)]
+        Self {
+            header: ValueHeader(raw as usize),
+            payload: ValuePayload((raw >> 64) as usize),
+        }
     }
 
     /// Creates a `null` value.
@@ -516,5 +524,265 @@ impl Value {
     #[inline]
     pub const fn as_ptr_unchecked(self) -> *mut u8 {
         self.payload.0 as *mut u8
+    }
+}
+
+// ============================================================================
+// Native 128-bit Atomic `Value` Slot Operations
+// ============================================================================
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+compile_error!("baml_runtime_abi 128-bit atomic Value operations require aarch64 or x86_64");
+
+/// Emits x86_64 `lock cmpxchg16b` inline assembly with explicit ABI-safe
+/// caller-saved registers so LLVM can NEVER allocate `rbx` or `bl` to pointer,
+/// save, or output operands even in leaf functions.
+///
+/// - SysV x86_64 (`not(windows)`): `dst = rdi`, `save = rsi` (both caller-saved).
+/// - Windows x64 (`windows`): `dst = r9`, `save = r8` (both caller-saved; `rdi`/`rsi` are callee-saved on Windows).
+#[cfg(target_arch = "x86_64")]
+macro_rules! x86_64_cmpxchg16b_regs {
+    ($mac:ident) => {
+        #[cfg(not(windows))]
+        {
+            $mac!("rdi", "rsi")
+        }
+        #[cfg(windows)]
+        {
+            $mac!("r9", "r8")
+        }
+    };
+}
+
+/// Atomically loads a 16-byte [`Value`] from `ptr` with acquire (on `aarch64`)
+/// or sequentially consistent (on `x86_64`) ordering.
+///
+/// Matches Cranelift `0.138.0`'s `atomic_load.i128` instruction sequence:
+/// - On `aarch64`: `ldaxp` + `stxp` retry loop (`LoadAcquire128`).
+/// - On `x86_64`: `lock cmpxchg16b` with zeroed comparand/replacement.
+///
+/// # Safety
+/// - `ptr` must be non-null, 16-byte aligned (`ptr as usize % VALUE_ALIGN == 0`),
+///   and point to a valid, **writable** [`Value`] slot (both `stxp` on `aarch64`
+///   and `lock cmpxchg16b` on `x86_64` issue a bus write cycle — NEVER call this
+///   on read-only `.rodata` memory).
+#[inline]
+pub unsafe fn atomic_load_value(ptr: *const Value) -> Value {
+    debug_assert!(!ptr.is_null(), "atomic_load_value: null pointer");
+    debug_assert_eq!(
+        (ptr as usize) % VALUE_ALIGN,
+        0,
+        "atomic_load_value: pointer {ptr:p} is not 16-byte aligned"
+    );
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        let lo: usize;
+        let hi: usize;
+        unsafe {
+            core::arch::asm!(
+                "2:",
+                "ldaxp {lo}, {hi}, [{ptr}]",
+                "stxp {tmp:w}, {lo}, {hi}, [{ptr}]",
+                "cbnz {tmp:w}, 2b",
+                ptr = in(reg) ptr,
+                lo = out(reg) lo,
+                hi = out(reg) hi,
+                tmp = out(reg) _,
+                options(nostack, preserves_flags),
+            );
+        }
+        Value::from_parts(lo, hi)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let lo: usize;
+        let hi: usize;
+        macro_rules! do_load {
+            ($dst:tt, $save:tt) => {
+                unsafe {
+                    core::arch::asm!(
+                        concat!("mov ", $save, ", rbx"),
+                        "xor rbx, rbx",
+                        concat!("lock cmpxchg16b xmmword ptr [", $dst, "]"),
+                        concat!("mov rbx, ", $save),
+                        out($save) _,
+                        in("rcx") 0usize,
+                        inout("rax") 0usize => lo,
+                        inout("rdx") 0usize => hi,
+                        in($dst) ptr,
+                        options(nostack),
+                    );
+                }
+            };
+        }
+        x86_64_cmpxchg16b_regs!(do_load);
+        Value::from_parts(lo, hi)
+    }
+}
+
+/// Atomically stores a 16-byte [`Value`] to `ptr` with release (on `aarch64`)
+/// or sequentially consistent (on `x86_64`) ordering.
+///
+/// Matches Cranelift `0.138.0`'s `atomic_store.i128` instruction sequence:
+/// - On `aarch64`: `ldxp` + `stlxp` retry loop (`StoreRelease128`).
+/// - On `x86_64`: `lock cmpxchg16b` retry loop.
+///
+/// # Safety
+/// - `ptr` must be non-null, 16-byte aligned (`ptr as usize % VALUE_ALIGN == 0`),
+///   and point to a valid, writable [`Value`] slot.
+#[inline]
+pub unsafe fn atomic_store_value(ptr: *mut Value, val: Value) {
+    debug_assert!(!ptr.is_null(), "atomic_store_value: null pointer");
+    debug_assert_eq!(
+        (ptr as usize) % VALUE_ALIGN,
+        0,
+        "atomic_store_value: pointer {ptr:p} is not 16-byte aligned"
+    );
+
+    let (lo, hi) = val.to_parts();
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe {
+            core::arch::asm!(
+                "2:",
+                "ldxp xzr, {tmp}, [{ptr}]",
+                "stlxp {tmp:w}, {lo}, {hi}, [{ptr}]",
+                "cbnz {tmp:w}, 2b",
+                ptr = in(reg) ptr,
+                lo = in(reg) lo,
+                hi = in(reg) hi,
+                tmp = out(reg) _,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        macro_rules! do_store {
+            ($dst:tt, $save:tt) => {
+                unsafe {
+                    core::arch::asm!(
+                        concat!("xchg ", $save, ", rbx"),
+                        concat!("mov rax, qword ptr [", $dst, "]"),
+                        concat!("mov rdx, qword ptr [", $dst, " + 8]"),
+                        "2:",
+                        concat!("lock cmpxchg16b xmmword ptr [", $dst, "]"),
+                        "jnz 2b",
+                        concat!("mov rbx, ", $save),
+                        inout($save) lo => _,
+                        in("rcx") hi,
+                        out("rax") _,
+                        out("rdx") _,
+                        in($dst) ptr,
+                        options(nostack),
+                    );
+                }
+            };
+        }
+        x86_64_cmpxchg16b_regs!(do_store);
+    }
+}
+
+/// Atomically compares the 16-byte [`Value`] at `ptr` with `expected`, replacing it
+/// with `new` if equal, with `AcqRel` ordering on `aarch64` and `SeqCst` ordering
+/// on `x86_64`.
+///
+/// Returns `Ok(expected)` on exchange, or `Err(actual)` containing an untorn 128-bit
+/// snapshot of the observed value on mismatch (on `aarch64`, mismatch performs a
+/// `csel` + `stlxp` write-back loop so the exclusive monitor guarantees tear-free
+/// observation even on ARMv8.0–8.3 cores without `FEAT_LSE2`).
+///
+/// # Safety
+/// - `ptr` must be non-null, 16-byte aligned (`ptr as usize % VALUE_ALIGN == 0`),
+///   and point to a valid, writable [`Value`] slot.
+#[inline]
+pub unsafe fn atomic_cas_value(
+    ptr: *mut Value,
+    expected: Value,
+    new: Value,
+) -> Result<Value, Value> {
+    debug_assert!(!ptr.is_null(), "atomic_cas_value: null pointer");
+    debug_assert_eq!(
+        (ptr as usize) % VALUE_ALIGN,
+        0,
+        "atomic_cas_value: pointer {ptr:p} is not 16-byte aligned"
+    );
+
+    let (exp_lo, exp_hi) = expected.to_parts();
+    let (new_lo, new_hi) = new.to_parts();
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        let cur_lo: usize;
+        let cur_hi: usize;
+        unsafe {
+            core::arch::asm!(
+                "2:",
+                "ldaxp {cur_lo}, {cur_hi}, [{ptr}]",
+                "cmp {cur_lo}, {exp_lo}",
+                "ccmp {cur_hi}, {exp_hi}, #0, eq",
+                "csel {wr_lo}, {new_lo}, {cur_lo}, eq",
+                "csel {wr_hi}, {new_hi}, {cur_hi}, eq",
+                "stlxp {status:w}, {wr_lo}, {wr_hi}, [{ptr}]",
+                "cbnz {status:w}, 2b",
+                ptr = in(reg) ptr,
+                exp_lo = in(reg) exp_lo,
+                exp_hi = in(reg) exp_hi,
+                new_lo = in(reg) new_lo,
+                new_hi = in(reg) new_hi,
+                cur_lo = out(reg) cur_lo,
+                cur_hi = out(reg) cur_hi,
+                wr_lo = out(reg) _,
+                wr_hi = out(reg) _,
+                status = out(reg) _,
+                options(nostack),
+            );
+        }
+        let observed = Value::from_parts(cur_lo, cur_hi);
+        if observed == expected {
+            Ok(observed)
+        } else {
+            Err(observed)
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let cur_lo: usize;
+        let cur_hi: usize;
+        let ok_rcx: usize;
+        macro_rules! do_cas {
+            ($dst:tt, $_save:tt) => {
+                unsafe {
+                    // `r8` is caller-saved on both SysV x64 and Windows x64; `$dst` is
+                    // `rdi` on SysV and `r9` on Windows, so no operand can alias `rbx`/`bl`.
+                    // `sete cl` writes the low byte of `rcx` (0 or 1) after `lock cmpxchg16b`
+                    // consumes `rcx` (`new_hi`).
+                    core::arch::asm!(
+                        "xchg r8, rbx",
+                        concat!("lock cmpxchg16b xmmword ptr [", $dst, "]"),
+                        "sete cl",
+                        "mov rbx, r8",
+                        inout("r8") new_lo => _,
+                        inout("rcx") new_hi => ok_rcx,
+                        inout("rax") exp_lo => cur_lo,
+                        inout("rdx") exp_hi => cur_hi,
+                        in($dst) ptr,
+                        options(nostack),
+                    );
+                }
+            };
+        }
+        x86_64_cmpxchg16b_regs!(do_cas);
+        let observed = Value::from_parts(cur_lo, cur_hi);
+        if (ok_rcx & 0xff) != 0 {
+            Ok(observed)
+        } else {
+            Err(observed)
+        }
     }
 }

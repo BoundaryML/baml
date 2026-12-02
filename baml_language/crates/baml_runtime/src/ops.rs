@@ -6,17 +6,22 @@
 //! documented in `baml_runtime_abi`: `Value` inputs are passed as `(hdr: usize, pay: usize)`
 //! scalar pairs and `Value` outputs are written to an explicit `out: *mut Value`.
 
-use std::{ffi::c_void, io::Write, ptr};
+use std::{
+    ffi::c_void,
+    io::Write,
+    ptr,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use baml_runtime_abi::{
     exports::TrampolineFn,
     layout::{MAP_BUCKET_EMPTY, MAP_BUCKET_TOMBSTONE},
     object::{
         ArrayObject, ArrayStorageObject, BytesObject, BytesStorageObject, EnumVariantObject,
-        ImplRuleDesc, InstanceObject, InterfaceObject, MapEntriesObject, MapEntry, MapIndexObject,
-        MapObject, StringObject, StringSliceObject, TupleObject, TypeKind, TypeObject,
+        ImplRuleDesc, InstanceObject, InterfaceObject, MapEntriesObject, MapIndexObject, MapObject,
+        StringObject, StringSliceObject, TupleObject, TypeKind, TypeObject,
     },
-    value::{ObjectHeader, Value, fnv1a_27, tag},
+    value::{ObjectHeader, Value, atomic_load_value, atomic_store_value, fnv1a_27, tag},
 };
 
 use crate::mutator::Mutator;
@@ -75,11 +80,14 @@ pub unsafe fn raw_str<'a>(ptr: *const u8, len: usize) -> &'a str {
     }
 }
 
-/// Returns the non-zero 27-bit hash of `obj`, caching it into bits `32..58` of
-/// `(*obj).header` ONLY when `in_heap` is true (never mutating static `.rodata` strings).
+/// Returns the non-zero 27-bit hash of `obj`, atomically caching it into bits
+/// `32..58` of `(*obj).header` ONLY when `in_heap` is true (never mutating
+/// static `.rodata` strings).
 pub unsafe fn string_cached_hash(obj: *mut StringObject, in_heap: bool) -> u32 {
-    let hdr = unsafe { (*obj).header };
-    let cached = hdr.payload_27();
+    let hdr_atom = unsafe { &*ptr::addr_of!((*obj).header).cast::<AtomicU64>() };
+    let mut cur = hdr_atom.load(Ordering::Relaxed);
+    #[allow(clippy::cast_possible_truncation)]
+    let cached = ObjectHeader(cur as usize).payload_27();
     if cached != 0 {
         return cached;
     }
@@ -91,7 +99,18 @@ pub unsafe fn string_cached_hash(obj: *mut StringObject, in_heap: bool) -> u32 {
     };
     let h = fnv1a_27(bytes);
     if in_heap {
-        unsafe { (*obj).header = hdr.set_payload_27(h) };
+        loop {
+            #[allow(clippy::cast_possible_truncation)]
+            let cur_hdr = ObjectHeader(cur as usize);
+            if cur_hdr.payload_27() != 0 {
+                break;
+            }
+            let next = cur_hdr.set_payload_27(h).0 as u64;
+            match hdr_atom.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(observed) => cur = observed,
+            }
+        }
     }
     h
 }
@@ -166,7 +185,7 @@ unsafe fn hash_value_depth(mutator: &Mutator, val: Value, depth: usize) -> Resul
             let slots = unsafe { TupleObject::slots_ptr(tup) };
             let mut acc: u64 = 0x9e37_79b9_7f4a_7c15 ^ (len as u64);
             for i in 0..len {
-                let elem = unsafe { *slots.add(i) };
+                let elem = unsafe { atomic_load_value(slots.add(i)) };
                 let eh = unsafe { hash_value_depth(mutator, elem, depth + 1)? };
                 acc = splitmix64(acc.rotate_left(13) ^ eh);
             }
@@ -363,8 +382,9 @@ unsafe fn format_value_depth(mutator: &mut Mutator, val: Value, depth: usize) ->
                     .get_root(r_inst)
                     .as_ptr_unchecked()
                     .cast::<InstanceObject>();
-                let field_val =
-                    unsafe { *InstanceObject::slots_ptr(cur_inst).add(generic_count + i) };
+                let field_val = unsafe {
+                    atomic_load_value(InstanceObject::slots_ptr(cur_inst).add(generic_count + i))
+                };
                 let Some(rendered) = (unsafe { format_value_depth(mutator, field_val, depth + 1) })
                 else {
                     mutator.pop_roots_to(mark);
@@ -397,7 +417,8 @@ unsafe fn format_value_depth(mutator: &mut Mutator, val: Value, depth: usize) ->
                 if i > 0 {
                     buf.push_str(", ");
                 }
-                let elem = unsafe { *ArrayStorageObject::data_ptr(storage).add(i) };
+                let elem =
+                    unsafe { atomic_load_value(ArrayStorageObject::data_ptr(storage).add(i)) };
                 let Some(rendered) = (unsafe { format_value_depth(mutator, elem, depth + 1) })
                 else {
                     mutator.pop_roots_to(mark);
@@ -426,8 +447,8 @@ unsafe fn format_value_depth(mutator: &mut Mutator, val: Value, depth: usize) ->
                 if i >= cur_used || entries.is_null() {
                     break;
                 }
-                let entry = unsafe { *MapEntriesObject::entries_ptr(entries).add(i) };
-                if entry.occupied == 0 {
+                let entry_ptr = unsafe { MapEntriesObject::entries_ptr(entries).add(i) };
+                if unsafe { (*entry_ptr).occupied } == 0 {
                     i += 1;
                     continue;
                 }
@@ -435,7 +456,8 @@ unsafe fn format_value_depth(mutator: &mut Mutator, val: Value, depth: usize) ->
                     buf.push_str(", ");
                 }
                 first = false;
-                let Some(k_str) = (unsafe { format_value_depth(mutator, entry.key, depth + 1) })
+                let entry_key = unsafe { atomic_load_value(&raw const (*entry_ptr).key) };
+                let Some(k_str) = (unsafe { format_value_depth(mutator, entry_key, depth + 1) })
                 else {
                     mutator.pop_roots_to(mark);
                     return None;
@@ -450,12 +472,13 @@ unsafe fn format_value_depth(mutator: &mut Mutator, val: Value, depth: usize) ->
                 if i >= cur_used || entries.is_null() {
                     break;
                 }
-                let entry = unsafe { *MapEntriesObject::entries_ptr(entries).add(i) };
-                if entry.occupied == 0 {
+                let entry_ptr = unsafe { MapEntriesObject::entries_ptr(entries).add(i) };
+                if unsafe { (*entry_ptr).occupied } == 0 {
                     i += 1;
                     continue;
                 }
-                let Some(v_str) = (unsafe { format_value_depth(mutator, entry.val, depth + 1) })
+                let entry_val = unsafe { atomic_load_value(&raw const (*entry_ptr).val) };
+                let Some(v_str) = (unsafe { format_value_depth(mutator, entry_val, depth + 1) })
                 else {
                     mutator.pop_roots_to(mark);
                     return None;
@@ -483,7 +506,7 @@ unsafe fn format_value_depth(mutator: &mut Mutator, val: Value, depth: usize) ->
                     .get_root(r_tup)
                     .as_ptr_unchecked()
                     .cast::<TupleObject>();
-                let elem = unsafe { *TupleObject::slots_ptr(cur_tup).add(i) };
+                let elem = unsafe { atomic_load_value(TupleObject::slots_ptr(cur_tup).add(i)) };
                 let Some(rendered) = (unsafe { format_value_depth(mutator, elem, depth + 1) })
                 else {
                     mutator.pop_roots_to(mark);
@@ -573,7 +596,7 @@ pub unsafe fn array_get(m: &mut Mutator, arr: Value, index: i64) -> Value {
         m.throw_message("IndexOutOfBounds: null array storage");
         return Value::NULL;
     }
-    unsafe { *ArrayStorageObject::data_ptr(storage).add(idx) }
+    unsafe { atomic_load_value(ArrayStorageObject::data_ptr(storage).add(idx)) }
 }
 
 /// Bounds-checked array write; sets an exception on out-of-bounds.
@@ -596,7 +619,7 @@ pub unsafe fn array_set(m: &mut Mutator, arr: Value, index: i64, val: Value) {
         return;
     }
     unsafe {
-        *ArrayStorageObject::data_ptr(storage).add(idx) = val;
+        atomic_store_value(ArrayStorageObject::data_ptr(storage).add(idx), val);
     }
 }
 
@@ -621,11 +644,11 @@ pub unsafe fn array_push(m: &mut Mutator, arr: Value, val: Value) {
         unsafe {
             let old_storage = (*obj).storage;
             if !old_storage.is_null() && len > 0 {
-                ptr::copy_nonoverlapping(
-                    ArrayStorageObject::data_ptr(old_storage),
-                    ArrayStorageObject::data_ptr(new_storage),
-                    len,
-                );
+                let src = ArrayStorageObject::data_ptr(old_storage);
+                let dst = ArrayStorageObject::data_ptr(new_storage);
+                for i in 0..len {
+                    *dst.add(i) = atomic_load_value(src.add(i));
+                }
             }
             (*obj).storage = new_storage;
             (*obj).cap = new_cap;
@@ -635,7 +658,7 @@ pub unsafe fn array_push(m: &mut Mutator, arr: Value, val: Value) {
     let obj = m.get_root(r_arr).as_ptr_unchecked().cast::<ArrayObject>();
     let v = m.get_root(r_val);
     unsafe {
-        *ArrayStorageObject::data_ptr((*obj).storage).add(len) = v;
+        atomic_store_value(ArrayStorageObject::data_ptr((*obj).storage).add(len), v);
         (*obj).len = len + 1;
     }
 
@@ -657,8 +680,8 @@ pub unsafe fn array_pop(m: &mut Mutator, arr: Value) -> Value {
     unsafe {
         let new_len = len - 1;
         let data = ArrayStorageObject::data_ptr(storage);
-        let val = *data.add(new_len);
-        *data.add(new_len) = Value::NULL;
+        let val = atomic_load_value(data.add(new_len));
+        atomic_store_value(data.add(new_len), Value::NULL);
         (*obj).len = new_len;
         val
     }
@@ -694,11 +717,11 @@ pub unsafe fn array_slice(m: &mut Mutator, arr: Value, start: i64, end: i64) -> 
         let src_arr = m.get_root(r_arr).as_ptr_unchecked().cast::<ArrayObject>();
         let dst_arr = out.as_ptr_unchecked().cast::<ArrayObject>();
         unsafe {
-            ptr::copy_nonoverlapping(
-                ArrayStorageObject::data_ptr((*src_arr).storage).add(s),
-                ArrayStorageObject::data_ptr((*dst_arr).storage),
-                slice_len,
-            );
+            let src = ArrayStorageObject::data_ptr((*src_arr).storage).add(s);
+            let dst = ArrayStorageObject::data_ptr((*dst_arr).storage);
+            for i in 0..slice_len {
+                *dst.add(i) = atomic_load_value(src.add(i));
+            }
             (*dst_arr).len = slice_len;
         }
     }
@@ -729,7 +752,7 @@ pub unsafe fn array_join(m: &mut Mutator, arr: Value, sep: Value) -> Value {
         if i > 0 {
             out.push_str(&sep_str);
         }
-        let elem = unsafe { *ArrayStorageObject::data_ptr(storage).add(i) };
+        let elem = unsafe { atomic_load_value(ArrayStorageObject::data_ptr(storage).add(i)) };
         match unsafe { format_value_to_string(m, elem) } {
             Some(part) => out.push_str(&part),
             None => {
@@ -763,7 +786,7 @@ pub unsafe fn array_reverse(m: &mut Mutator, arr: Value) -> Value {
             let src = ArrayStorageObject::data_ptr((*src_arr).storage);
             let dst = ArrayStorageObject::data_ptr((*dst_arr).storage);
             for i in 0..len {
-                *dst.add(i) = *src.add(len - 1 - i);
+                *dst.add(i) = atomic_load_value(src.add(len - 1 - i));
             }
             (*dst_arr).len = len;
         }
@@ -799,19 +822,17 @@ pub unsafe fn array_concat(m: &mut Mutator, a: Value, b: Value) -> Value {
             let dst = ArrayStorageObject::data_ptr((*dst_arr).storage);
             if len_a > 0 {
                 let src_a = m.get_root(ra).as_ptr_unchecked().cast::<ArrayObject>();
-                ptr::copy_nonoverlapping(
-                    ArrayStorageObject::data_ptr((*src_a).storage),
-                    dst,
-                    len_a,
-                );
+                let src = ArrayStorageObject::data_ptr((*src_a).storage);
+                for i in 0..len_a {
+                    *dst.add(i) = atomic_load_value(src.add(i));
+                }
             }
             if len_b > 0 {
                 let src_b = m.get_root(rb).as_ptr_unchecked().cast::<ArrayObject>();
-                ptr::copy_nonoverlapping(
-                    ArrayStorageObject::data_ptr((*src_b).storage),
-                    dst.add(len_a),
-                    len_b,
-                );
+                let src = ArrayStorageObject::data_ptr((*src_b).storage);
+                for i in 0..len_b {
+                    *dst.add(len_a + i) = atomic_load_value(src.add(i));
+                }
             }
             (*dst_arr).len = total;
         }
@@ -884,8 +905,8 @@ unsafe fn map_key_eq_depth(a: Value, b: Value, depth: usize) -> bool {
                 return false;
             }
             for i in 0..len {
-                let va = unsafe { *TupleObject::slots_ptr(ta_obj).add(i) };
-                let vb = unsafe { *TupleObject::slots_ptr(tb_obj).add(i) };
+                let va = unsafe { atomic_load_value(TupleObject::slots_ptr(ta_obj).add(i)) };
+                let vb = unsafe { atomic_load_value(TupleObject::slots_ptr(tb_obj).add(i)) };
                 if !unsafe { map_key_eq_depth(va, vb, depth + 1) } {
                     return false;
                 }
@@ -928,7 +949,9 @@ unsafe fn map_probe(map: *mut MapObject, key: Value, hash: u64) -> Result<usize,
             let entry_idx = slot as usize;
             let entry = unsafe { entries.add(entry_idx) };
             if unsafe {
-                (*entry).occupied != 0 && (*entry).hash == hash && map_key_eq((*entry).key, key)
+                (*entry).occupied != 0
+                    && (*entry).hash == hash
+                    && map_key_eq(atomic_load_value(&raw const (*entry).key), key)
             } {
                 return Ok(entry_idx);
             }
@@ -966,13 +989,20 @@ unsafe fn map_rehash(mutator: &mut Mutator, r_map: usize, new_cap: usize) {
         if !old_entries.is_null() {
             let src_entries = MapEntriesObject::entries_ptr(old_entries);
             for i in 0..old_used {
-                let entry = *src_entries.add(i);
-                if entry.occupied == 0 {
+                let src_entry = src_entries.add(i);
+                if (*src_entry).occupied == 0 {
                     continue;
                 }
-                *dst_entries.add(new_used) = entry;
+                let hash = (*src_entry).hash;
+                let key = atomic_load_value(&raw const (*src_entry).key);
+                let val = atomic_load_value(&raw const (*src_entry).val);
+                let dst_entry = dst_entries.add(new_used);
+                (*dst_entry).key = key;
+                (*dst_entry).val = val;
+                (*dst_entry).occupied = 1;
+                (*dst_entry).hash = hash;
                 #[allow(clippy::cast_possible_truncation)]
-                let mut b = (entry.hash as usize) & mask;
+                let mut b = (hash as usize) & mask;
                 while *dst_buckets.add(b) != MAP_BUCKET_EMPTY {
                     b = (b + 1) & mask;
                 }
@@ -1029,7 +1059,11 @@ pub unsafe fn map_get_or_null(m: &Mutator, map: Value, key: Value) -> Value {
         return Value::NULL;
     };
     match unsafe { map_probe(obj, key, hash) } {
-        Ok(idx) => unsafe { (*MapEntriesObject::entries_ptr((*obj).entries).add(idx)).val },
+        Ok(idx) => unsafe {
+            atomic_load_value(
+                &raw const (*MapEntriesObject::entries_ptr((*obj).entries).add(idx)).val,
+            )
+        },
         Err(_) => Value::NULL,
     }
 }
@@ -1050,7 +1084,11 @@ pub unsafe fn map_get(m: &mut Mutator, map: Value, key: Value) -> Value {
     let obj = map.as_ptr_unchecked().cast::<MapObject>();
     if unsafe { (*obj).len > 0 && !(*obj).index.is_null() } {
         if let Ok(idx) = unsafe { map_probe(obj, key, hash) } {
-            return unsafe { (*MapEntriesObject::entries_ptr((*obj).entries).add(idx)).val };
+            return unsafe {
+                atomic_load_value(
+                    &raw const (*MapEntriesObject::entries_ptr((*obj).entries).add(idx)).val,
+                )
+            };
         }
     }
     let k_str = unsafe { format_value_to_string(m, key) }.unwrap_or_else(|| "<key>".to_string());
@@ -1090,7 +1128,10 @@ pub unsafe fn map_set(m: &mut Mutator, map: Value, key: Value, val: Value) {
     if let Ok(existing_idx) = unsafe { map_probe(obj, cur_key, hash) } {
         let v = m.get_root(r_val);
         unsafe {
-            (*MapEntriesObject::entries_ptr((*obj).entries).add(existing_idx)).val = v;
+            atomic_store_value(
+                &raw mut (*MapEntriesObject::entries_ptr((*obj).entries).add(existing_idx)).val,
+                v,
+            );
         }
         m.pop_roots_to(mark);
         return;
@@ -1120,7 +1161,10 @@ pub unsafe fn map_set(m: &mut Mutator, map: Value, key: Value, val: Value) {
     let bucket = match unsafe { map_probe(obj, cur_key, hash) } {
         Ok(existing) => {
             unsafe {
-                (*MapEntriesObject::entries_ptr((*obj).entries).add(existing)).val = cur_val;
+                atomic_store_value(
+                    &raw mut (*MapEntriesObject::entries_ptr((*obj).entries).add(existing)).val,
+                    cur_val,
+                );
             }
             m.pop_roots_to(mark);
             return;
@@ -1137,12 +1181,10 @@ pub unsafe fn map_set(m: &mut Mutator, map: Value, key: Value, val: Value) {
 
     unsafe {
         let entry = MapEntriesObject::entries_ptr((*obj).entries).add(entry_idx);
-        *entry = MapEntry {
-            key: cur_key,
-            val: cur_val,
-            occupied: 1,
-            hash,
-        };
+        atomic_store_value(&raw mut (*entry).key, cur_key);
+        atomic_store_value(&raw mut (*entry).val, cur_val);
+        (*entry).hash = hash;
+        (*entry).occupied = 1;
         *MapIndexObject::buckets_ptr((*obj).index).add(bucket) = entry_i32;
         (*obj).used = entry_idx + 1;
         (*obj).len += 1;
@@ -1181,13 +1223,15 @@ pub unsafe fn map_remove(m: &mut Mutator, map: Value, key: Value) -> Value {
             let entry_idx = slot as usize;
             let entry = unsafe { entries.add(entry_idx) };
             if unsafe {
-                (*entry).occupied != 0 && (*entry).hash == hash && map_key_eq((*entry).key, key)
+                (*entry).occupied != 0
+                    && (*entry).hash == hash
+                    && map_key_eq(atomic_load_value(&raw const (*entry).key), key)
             } {
-                let old_val = unsafe { (*entry).val };
+                let old_val = unsafe { atomic_load_value(&raw const (*entry).val) };
                 unsafe {
                     (*entry).occupied = 0;
-                    (*entry).key = Value::NULL;
-                    (*entry).val = Value::NULL;
+                    atomic_store_value(&raw mut (*entry).key, Value::NULL);
+                    atomic_store_value(&raw mut (*entry).val, Value::NULL);
                     *buckets.add(bucket) = MAP_BUCKET_TOMBSTONE;
                     (*obj).len -= 1;
                 }
@@ -1218,9 +1262,9 @@ pub unsafe fn map_keys(m: &mut Mutator, map: Value) -> Value {
             let dst = ArrayStorageObject::data_ptr((*dst_arr).storage);
             let mut written = 0usize;
             for i in 0..(*cur_map).used {
-                let entry = *src.add(i);
-                if entry.occupied != 0 {
-                    *dst.add(written) = entry.key;
+                let entry_ptr = src.add(i);
+                if (*entry_ptr).occupied != 0 {
+                    *dst.add(written) = atomic_load_value(&raw const (*entry_ptr).key);
                     written += 1;
                 }
             }
@@ -1252,9 +1296,9 @@ pub unsafe fn map_values(m: &mut Mutator, map: Value) -> Value {
             let dst = ArrayStorageObject::data_ptr((*dst_arr).storage);
             let mut written = 0usize;
             for i in 0..(*cur_map).used {
-                let entry = *src.add(i);
-                if entry.occupied != 0 {
-                    *dst.add(written) = entry.val;
+                let entry_ptr = src.add(i);
+                if (*entry_ptr).occupied != 0 {
+                    *dst.add(written) = atomic_load_value(&raw const (*entry_ptr).val);
                     written += 1;
                 }
             }
@@ -1339,8 +1383,12 @@ unsafe fn value_eq_depth(m: &mut Mutator, lhs: Value, rhs: Value, depth: usize) 
             for i in 0..field_count {
                 let cur_l = m.get_root(rl).as_ptr_unchecked().cast::<InstanceObject>();
                 let cur_r = m.get_root(rr).as_ptr_unchecked().cast::<InstanceObject>();
-                let vl = unsafe { *InstanceObject::slots_ptr(cur_l).add(generic_count + i) };
-                let vr = unsafe { *InstanceObject::slots_ptr(cur_r).add(generic_count + i) };
+                let vl = unsafe {
+                    atomic_load_value(InstanceObject::slots_ptr(cur_l).add(generic_count + i))
+                };
+                let vr = unsafe {
+                    atomic_load_value(InstanceObject::slots_ptr(cur_r).add(generic_count + i))
+                };
                 if !unsafe { value_eq_depth(m, vl, vr, depth + 1) } {
                     m.pop_roots_to(mark);
                     return false;
@@ -1375,8 +1423,8 @@ unsafe fn value_eq_depth(m: &mut Mutator, lhs: Value, rhs: Value, depth: usize) 
                     m.pop_roots_to(mark);
                     return false;
                 }
-                let vl = unsafe { *ArrayStorageObject::data_ptr(sl).add(i) };
-                let vr = unsafe { *ArrayStorageObject::data_ptr(sr).add(i) };
+                let vl = unsafe { atomic_load_value(ArrayStorageObject::data_ptr(sl).add(i)) };
+                let vr = unsafe { atomic_load_value(ArrayStorageObject::data_ptr(sr).add(i)) };
                 if !unsafe { value_eq_depth(m, vl, vr, depth + 1) } {
                     m.pop_roots_to(mark);
                     return false;
@@ -1406,18 +1454,20 @@ unsafe fn value_eq_depth(m: &mut Mutator, lhs: Value, rhs: Value, depth: usize) 
                 if i >= used || entries.is_null() {
                     break;
                 }
-                let entry = unsafe { *MapEntriesObject::entries_ptr(entries).add(i) };
-                if entry.occupied == 0 {
+                let entry_ptr = unsafe { MapEntriesObject::entries_ptr(entries).add(i) };
+                if unsafe { (*entry_ptr).occupied } == 0 {
                     i += 1;
                     continue;
                 }
+                let entry_key = unsafe { atomic_load_value(&raw const (*entry_ptr).key) };
+                let entry_val = unsafe { atomic_load_value(&raw const (*entry_ptr).val) };
                 let cur_r_val = m.get_root(rr);
-                if !unsafe { map_has(m, cur_r_val, entry.key) } {
+                if !unsafe { map_has(m, cur_r_val, entry_key) } {
                     m.pop_roots_to(mark);
                     return false;
                 }
-                let other_val = unsafe { map_get_or_null(m, cur_r_val, entry.key) };
-                if !unsafe { value_eq_depth(m, entry.val, other_val, depth + 1) } {
+                let other_val = unsafe { map_get_or_null(m, cur_r_val, entry_key) };
+                if !unsafe { value_eq_depth(m, entry_val, other_val, depth + 1) } {
                     m.pop_roots_to(mark);
                     return false;
                 }
@@ -1443,8 +1493,8 @@ unsafe fn value_eq_depth(m: &mut Mutator, lhs: Value, rhs: Value, depth: usize) 
             for i in 0..len {
                 let cur_l = m.get_root(rl).as_ptr_unchecked().cast::<TupleObject>();
                 let cur_r = m.get_root(rr).as_ptr_unchecked().cast::<TupleObject>();
-                let vl = unsafe { *TupleObject::slots_ptr(cur_l).add(i) };
-                let vr = unsafe { *TupleObject::slots_ptr(cur_r).add(i) };
+                let vl = unsafe { atomic_load_value(TupleObject::slots_ptr(cur_l).add(i)) };
+                let vr = unsafe { atomic_load_value(TupleObject::slots_ptr(cur_r).add(i)) };
                 if !unsafe { value_eq_depth(m, vl, vr, depth + 1) } {
                     m.pop_roots_to(mark);
                     return false;
@@ -1556,7 +1606,8 @@ pub unsafe fn is_type(m: &mut Mutator, val: Value, ty: *const TypeObject) -> boo
                 return false;
             }
             for i in 0..len {
-                let elem = unsafe { *ArrayStorageObject::data_ptr(storage).add(i) };
+                let elem =
+                    unsafe { atomic_load_value(ArrayStorageObject::data_ptr(storage).add(i)) };
                 if !unsafe { is_type(m, elem, elem_ty) } {
                     return false;
                 }
@@ -1580,12 +1631,14 @@ pub unsafe fn is_type(m: &mut Mutator, val: Value, ty: *const TypeObject) -> boo
             }
             let entries = unsafe { MapEntriesObject::entries_ptr((*map).entries) };
             for i in 0..used {
-                let entry = unsafe { *entries.add(i) };
-                if entry.occupied == 0 {
+                let entry_ptr = unsafe { entries.add(i) };
+                if unsafe { (*entry_ptr).occupied } == 0 {
                     continue;
                 }
-                if !unsafe { is_type(m, entry.key, key_ty) }
-                    || !unsafe { is_type(m, entry.val, val_ty) }
+                let entry_key = unsafe { atomic_load_value(&raw const (*entry_ptr).key) };
+                let entry_val = unsafe { atomic_load_value(&raw const (*entry_ptr).val) };
+                if !unsafe { is_type(m, entry_key, key_ty) }
+                    || !unsafe { is_type(m, entry_val, val_ty) }
                 {
                     return false;
                 }
@@ -1609,7 +1662,7 @@ pub unsafe fn is_type(m: &mut Mutator, val: Value, ty: *const TypeObject) -> boo
             let slots = unsafe { TupleObject::slots_ptr(tup) };
             for i in 0..len {
                 let elem_ty = unsafe { *args_ptr.add(i) };
-                let elem = unsafe { *slots.add(i) };
+                let elem = unsafe { atomic_load_value(slots.add(i)) };
                 if !unsafe { is_type(m, elem, elem_ty) } {
                     return false;
                 }
@@ -1789,7 +1842,7 @@ pub unsafe fn virtual_field_get(
         m.throw_message("VirtualFieldError: resolved slot index out of instance bounds");
         return Value::NULL;
     }
-    unsafe { *InstanceObject::slots_ptr(inst).add(slot_idx) }
+    unsafe { atomic_load_value(InstanceObject::slots_ptr(inst).add(slot_idx)) }
 }
 
 /// Writes an interface field on `receiver` via `iface`'s rule `field_offsets_ptr`.
@@ -1822,7 +1875,7 @@ pub unsafe fn virtual_field_set(
         return;
     }
     unsafe {
-        *InstanceObject::slots_ptr(inst).add(slot_idx) = val;
+        atomic_store_value(InstanceObject::slots_ptr(inst).add(slot_idx), val);
     }
 }
 

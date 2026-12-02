@@ -184,15 +184,16 @@ pub fn compile(
 mod tests {
     use baml_base::{ClaimedIdentity, Name};
     use baml_bcu::{
-        BcuMeta, FuncId, FuncKey, LocalFunc, PackageInterface,
+        BcuMeta, FuncId, FuncKey, GlobalId, LocalClassDecl, LocalClassField, LocalFunc,
+        LocalGlobal, LocalTypeDecl, LocalTypeDef, PackageInterface, TypeDefId,
         mir::{
-            BasicBlock, BlockId, Constant, Local, LocalDecl, MirFunction, MirFunctionBody,
-            MirFunctionKind, Operand, Place, RuntimeTy, Rvalue, Statement, StatementKind,
-            Terminator,
+            AggregateKind, BasicBlock, BinOp, BlockId, BoundFrame, CellId, Constant, IndexKind,
+            Local, LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind, Operand, OperandKind,
+            Place, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate,
         },
     };
     use baml_mir_linker::{LinkedMirProgram, LinkedPackage, PackageIdx, PackageKind};
-    use baml_type::{CallLayout, WireName, wire::Digest};
+    use baml_type::{CallLayout, ClassCrossing, WireName, wire::Digest};
 
     use super::*;
 
@@ -344,5 +345,791 @@ mod tests {
         )
         .expect_err("out-of-bounds pack func_index should error");
         assert!(matches!(err, CompileError::Module(_)));
+    }
+
+    /// Builds a MIR program exercising ALL shared mutable `Value` slot kinds:
+    /// - class instance field read & write (`Place::Field`)
+    /// - captured cell deref read & write (`Place::Deref`)
+    /// - tuple dynamic index read & write (`Place::Index(IndexKind::Tuple)`)
+    /// - global slot read & write (`StatementKind::StoreGlobal`, `Constant::GlobalItem`)
+    fn atomic_slots_program() -> LinkedMirProgram {
+        let class_id = TypeDefId::new(0);
+        let global_id = GlobalId::new(0);
+
+        let local_decl = |ty: RuntimeTy, is_captured: bool| LocalDecl {
+            name: None,
+            ty,
+            span: None,
+            scope_span: None,
+            is_captured,
+            maybe_omitted: false,
+            checked_unknown: false,
+        };
+
+        // Locals:
+        // _0: int (return value)
+        // _1: Boxed (instance)
+        // _2: int (captured cell)
+        // _3: (int, int) (tuple)
+        // _4: int (tuple index = 1)
+        // _5.._8: int temporaries for reads & sums
+        let locals = vec![
+            local_decl(RuntimeTy::Int, false),
+            local_decl(RuntimeTy::Class(class_id, Box::new([])), false),
+            local_decl(RuntimeTy::Int, true),
+            local_decl(
+                RuntimeTy::Tuple(Box::new([RuntimeTy::Int, RuntimeTy::Int])),
+                false,
+            ),
+            local_decl(RuntimeTy::Int, false),
+            local_decl(RuntimeTy::Int, false),
+            local_decl(RuntimeTy::Int, false),
+            local_decl(RuntimeTy::Int, false),
+            local_decl(RuntimeTy::Int, false),
+        ];
+
+        let mut bb0 = BasicBlock::new(BlockId(0));
+        let stmts = vec![
+            // 1. Allocate class instance (plain init writes), then atomic write & read field 0.
+            StatementKind::Assign {
+                destination: Place::Local(Local(1)),
+                value: Rvalue::Aggregate {
+                    kind: AggregateKind::Class {
+                        class: class_id,
+                        type_arg_templates: Vec::new(),
+                        finalizable: false,
+                    },
+                    fields: vec![Operand::Constant(Constant::Int(10))],
+                },
+            },
+            StatementKind::Assign {
+                destination: Place::Field {
+                    base: Box::new(Place::Local(Local(1))),
+                    field: 0,
+                },
+                value: Rvalue::Use(Operand::Constant(Constant::Int(11))),
+            },
+            StatementKind::Assign {
+                destination: Place::Local(Local(5)),
+                value: Rvalue::Use(Operand::Copy(Place::Field {
+                    base: Box::new(Place::Local(Local(1))),
+                    field: 0,
+                })),
+            },
+            // 2. Allocate cell, then atomic write & read via Place::Deref.
+            StatementKind::FreshCell {
+                local: Local(2),
+                carry_value: false,
+            },
+            StatementKind::Assign {
+                destination: Place::Deref(CellId::Local(Local(2))),
+                value: Rvalue::Use(Operand::Constant(Constant::Int(22))),
+            },
+            StatementKind::Assign {
+                destination: Place::Local(Local(6)),
+                value: Rvalue::Use(Operand::Copy(Place::Deref(CellId::Local(Local(2))))),
+            },
+            // 3. Allocate tuple (stack buffer uses plain stores), then atomic index write & read.
+            StatementKind::Assign {
+                destination: Place::Local(Local(3)),
+                value: Rvalue::Aggregate {
+                    kind: AggregateKind::Tuple {
+                        element_templates: Vec::new(),
+                    },
+                    fields: vec![
+                        Operand::Constant(Constant::Int(1)),
+                        Operand::Constant(Constant::Int(2)),
+                    ],
+                },
+            },
+            StatementKind::Assign {
+                destination: Place::Local(Local(4)),
+                value: Rvalue::Use(Operand::Constant(Constant::Int(1))),
+            },
+            StatementKind::Assign {
+                destination: Place::Index {
+                    base: Box::new(Place::Local(Local(3))),
+                    index: Local(4),
+                    kind: IndexKind::Tuple,
+                },
+                value: Rvalue::Use(Operand::Constant(Constant::Int(33))),
+            },
+            StatementKind::Assign {
+                destination: Place::Local(Local(7)),
+                value: Rvalue::Use(Operand::Copy(Place::Index {
+                    base: Box::new(Place::Local(Local(3))),
+                    index: Local(4),
+                    kind: IndexKind::Tuple,
+                })),
+            },
+            // 4. Atomic global store & load.
+            StatementKind::StoreGlobal {
+                global: global_id,
+                value: Operand::Constant(Constant::Int(44)),
+            },
+            StatementKind::Assign {
+                destination: Place::Local(Local(8)),
+                value: Rvalue::Use(Operand::Constant(Constant::GlobalItem(global_id))),
+            },
+            // Sum all four reads into return local _0 so none are DCE'd.
+            StatementKind::Assign {
+                destination: Place::Local(Local(5)),
+                value: Rvalue::BinaryOp {
+                    op: BinOp::Add,
+                    kind: OperandKind::Int,
+                    left: Operand::Copy(Place::Local(Local(5))),
+                    right: Operand::Copy(Place::Local(Local(6))),
+                },
+            },
+            StatementKind::Assign {
+                destination: Place::Local(Local(7)),
+                value: Rvalue::BinaryOp {
+                    op: BinOp::Add,
+                    kind: OperandKind::Int,
+                    left: Operand::Copy(Place::Local(Local(7))),
+                    right: Operand::Copy(Place::Local(Local(8))),
+                },
+            },
+            StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::BinaryOp {
+                    op: BinOp::Add,
+                    kind: OperandKind::Int,
+                    left: Operand::Copy(Place::Local(Local(5))),
+                    right: Operand::Copy(Place::Local(Local(7))),
+                },
+            },
+        ];
+        bb0.statements = stmts
+            .into_iter()
+            .map(|kind| Statement { kind, span: None })
+            .collect();
+        bb0.terminator = Some(Terminator::Return);
+
+        let body = MirFunctionBody {
+            blocks: vec![bb0],
+            entry: BlockId(0),
+            locals,
+            captures: Vec::new(),
+        };
+
+        let func = LocalFunc {
+            key: FuncKey::Free(WireName::own(Vec::new(), Name::new("exercise_atomics"))),
+            file: None,
+            body: MirFunction {
+                arity: 0,
+                span: None,
+                kind: MirFunctionKind::Bytecode(body),
+                lambdas: Vec::new(),
+                synthetic: None,
+                layout: CallLayout::positional(0),
+                signature: None,
+                origin: baml_bcu::mir::FunctionOrigin::UserDefined,
+                body_meta: None,
+                trace_passthrough: false,
+                has_trace_hook: false,
+                loop_form: None,
+                inline_scopes: Vec::new(),
+            },
+        };
+
+        let class_def = LocalTypeDef {
+            namespace: Vec::new(),
+            name: Name::new("Boxed"),
+            decl: LocalTypeDecl::Class(LocalClassDecl {
+                fields: vec![LocalClassField {
+                    name: Name::new("val"),
+                    ty: RuntimeTy::Int,
+                    template: TyTemplate::Int,
+                    description: None,
+                    alias: None,
+                    docstring: None,
+                    skip: false,
+                    stream_done: false,
+                    must_exist: true,
+                    json_rename: None,
+                    json_flatten: false,
+                    json_fallback: false,
+                    json_omit_null: false,
+                    redact: false,
+                }],
+                description: None,
+                alias: None,
+                docstring: None,
+                stream_done: false,
+                redact: false,
+                declared_crossing: ClassCrossing::Fields,
+                media: None,
+                generic_param_count: 0,
+                methods: Vec::new(),
+                cleanup: None,
+            }),
+        };
+
+        let global_def = LocalGlobal {
+            namespace: Vec::new(),
+            name: Name::new("G_COUNTER"),
+            ty: RuntimeTy::Int,
+            span: None,
+        };
+
+        let pkg = LinkedPackage {
+            idx: PackageIdx::new(0),
+            display_name: Name::new("atomic_test_pkg"),
+            kind: PackageKind::Ordinary,
+            edges: Vec::new(),
+            meta_digest: Digest::default(),
+            module_digest: Digest::default(),
+            meta: BcuMeta {
+                claimed: ClaimedIdentity::default(),
+                compiler_version: String::new(),
+                dependencies: Vec::new(),
+                rows: PackageInterface::default(),
+            },
+            file_range: 0..0,
+            type_def_range: 0..1,
+            global_range: 0..1,
+            func_range: 0..1,
+            global_init_order: Vec::new(),
+            init_func: None,
+            test_init: None,
+        };
+
+        LinkedMirProgram {
+            packages: vec![pkg],
+            init_order: Vec::new(),
+            root_package: PackageIdx::new(0),
+            files: Vec::new(),
+            type_defs: vec![(PackageIdx::new(0), class_def)],
+            globals: vec![(PackageIdx::new(0), global_def)],
+            funcs: vec![(PackageIdx::new(0), func)],
+            impl_rules: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn compiles_i128_atomics_across_all_three_targets_and_verifies_clif() {
+        let program = atomic_slots_program();
+        let roots = CompileRoots::root_package(&program);
+        let opts = CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Release,
+            emit_clif: true,
+            emit_disassembly: true,
+        };
+
+        for triple in [
+            "aarch64-apple-darwin",
+            "x86_64-unknown-linux-gnu",
+            "x86_64-pc-windows-msvc",
+        ] {
+            let native = compile(
+                &program,
+                &roots,
+                None,
+                &TargetTriple(triple.to_string()),
+                &opts,
+            )
+            .unwrap_or_else(|e| panic!("failed to compile i128 atomics for {triple}: {e}"));
+            assert!(
+                !native.object.is_empty(),
+                "empty object emitted for {triple}"
+            );
+
+            // Inspect emitted CLIF: shared heap fields, cells, tuple slots, and globals
+            // MUST use `atomic_load.i128` / `atomic_store` (128-bit), while stack slots MUST
+            // stay plain non-atomic loads/stores.
+            // Note: Cranelift's CLIF formatter prints `atomic_store.i128` when the value
+            // operand comes from another block and elides `.i128` to `atomic_store` when
+            // defined in the same block.
+            let clif = native.clif.as_deref().expect("CLIF emitted");
+            let atomic_loads = clif.matches("atomic_load.i128").count();
+            let atomic_stores = clif
+                .lines()
+                .filter(|line| {
+                    let t = line.trim();
+                    t.starts_with("atomic_store ") || t.starts_with("atomic_store.i128 ")
+                })
+                .count();
+            assert!(
+                atomic_loads >= 4,
+                "expected >= 4 `atomic_load.i128` (field, cell, tuple, global) for {triple}, got {atomic_loads}\n{clif}"
+            );
+            assert!(
+                atomic_stores >= 4,
+                "expected >= 4 128-bit `atomic_store` (field, cell, tuple, global) for {triple}, got {atomic_stores}\n{clif}"
+            );
+
+            // Verify per-function that stack-slot out/args buffers stay plain non-atomic
+            // loads/stores: no SSA value defined by `stack_addr` is ever passed to
+            // `atomic_load` or `atomic_store`.
+            let mut total_stack_addrs = 0usize;
+            let mut fn_stack_addrs: Vec<&str> = Vec::new();
+            for line in clif.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("function ") {
+                    fn_stack_addrs.clear();
+                } else if let Some((lhs, rhs)) = trimmed.split_once(" = ") {
+                    if rhs.starts_with("stack_addr.") {
+                        fn_stack_addrs.push(lhs.trim());
+                        total_stack_addrs += 1;
+                    }
+                }
+                if trimmed.contains("atomic_load") || trimmed.contains("atomic_store") {
+                    for sa in &fn_stack_addrs {
+                        assert!(
+                            !trimmed.ends_with(sa) && !trimmed.contains(&format!("{sa},")),
+                            "stack slot address {sa} must stay plain load/store, not atomic: `{trimmed}`"
+                        );
+                    }
+                }
+            }
+            assert!(
+                total_stack_addrs > 0,
+                "expected stack_addr for runtime out/args buffers in CLIF for {triple}"
+            );
+
+            // Also verify target-native 128-bit atomic VCode instructions in disassembly.
+            let disasm = native.disassembly.as_deref().expect("disassembly emitted");
+            if triple.starts_with("aarch64-") {
+                assert!(
+                    disasm.contains("load_acquire_128") && disasm.contains("store_release_128"),
+                    "expected aarch64 `load_acquire_128`/`store_release_128` in disassembly for {triple}\n{disasm}"
+                );
+            } else {
+                assert!(
+                    disasm.contains("cmpxchg16b"),
+                    "expected x86_64 `cmpxchg16b` in disassembly for {triple}\n{disasm}"
+                );
+            }
+        }
+    }
+
+    /// Companion test covering:
+    /// - `Place::Capture` atomic read & write inside a closure lambda
+    /// - `StatementKind::FreshCell { carry_value: true }` atomic cell load
+    /// - `BoundMethodObject::receiver` atomic load inside `lower_indirect_call`
+    /// - an `atomic_load.i128` result kept live across a GC safepoint call so
+    ///   Cranelift records an `i128 @ ss...` stack-map entry (encoded with `STACK_MAP_VALUE`).
+    #[test]
+    fn compiles_closure_capture_bound_method_and_safepoint_stack_map_for_atomic_load() {
+        let class_id = TypeDefId::new(0);
+        let method_fid = FuncId::new(1);
+
+        let local_decl = |ty: RuntimeTy, is_captured: bool| LocalDecl {
+            name: None,
+            ty,
+            span: None,
+            scope_span: None,
+            is_captured,
+            maybe_omitted: false,
+            checked_unknown: false,
+        };
+
+        // Lambda 0: reads & writes `Place::Capture(0)` atomically.
+        let mut lam_bb0 = BasicBlock::new(BlockId(0));
+        lam_bb0.statements = vec![
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(1)),
+                    value: Rvalue::Use(Operand::Copy(Place::Capture(0))),
+                },
+                span: None,
+            },
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Capture(0),
+                    value: Rvalue::Use(Operand::Constant(Constant::Int(99))),
+                },
+                span: None,
+            },
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(0)),
+                    value: Rvalue::Use(Operand::Copy(Place::Local(Local(1)))),
+                },
+                span: None,
+            },
+        ];
+        lam_bb0.terminator = Some(Terminator::Return);
+
+        let lambda_fn = MirFunction {
+            arity: 0,
+            span: None,
+            kind: MirFunctionKind::Bytecode(MirFunctionBody {
+                blocks: vec![lam_bb0],
+                entry: BlockId(0),
+                locals: vec![
+                    local_decl(RuntimeTy::Int, false),
+                    local_decl(RuntimeTy::Int, false),
+                ],
+                captures: vec![Some(RuntimeTy::Int)],
+            }),
+            lambdas: Vec::new(),
+            synthetic: None,
+            layout: CallLayout::positional(0),
+            signature: None,
+            origin: baml_bcu::mir::FunctionOrigin::UserDefined,
+            body_meta: None,
+            trace_passthrough: false,
+            has_trace_hook: false,
+            loop_form: None,
+            inline_scopes: Vec::new(),
+        };
+
+        // Method `Boxed.get_val(self) -> int` (FuncId(1)): reads `self.val`.
+        let mut meth_bb0 = BasicBlock::new(BlockId(0));
+        meth_bb0.statements = vec![Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::Use(Operand::Copy(Place::Field {
+                    base: Box::new(Place::Local(Local(1))),
+                    field: 0,
+                })),
+            },
+            span: None,
+        }];
+        meth_bb0.terminator = Some(Terminator::Return);
+
+        let method_func = LocalFunc {
+            key: FuncKey::Free(WireName::own(Vec::new(), Name::new("boxed_get_val"))),
+            file: None,
+            body: MirFunction {
+                arity: 1,
+                span: None,
+                kind: MirFunctionKind::Bytecode(MirFunctionBody {
+                    blocks: vec![meth_bb0],
+                    entry: BlockId(0),
+                    locals: vec![
+                        local_decl(RuntimeTy::Int, false),
+                        local_decl(RuntimeTy::Class(class_id, Box::new([])), false),
+                    ],
+                    captures: Vec::new(),
+                }),
+                lambdas: Vec::new(),
+                synthetic: None,
+                layout: CallLayout::positional(1),
+                signature: None,
+                origin: baml_bcu::mir::FunctionOrigin::UserDefined,
+                body_meta: None,
+                trace_passthrough: false,
+                has_trace_hook: false,
+                loop_form: None,
+                inline_scopes: Vec::new(),
+            },
+        };
+
+        // Main function (FuncId(0)):
+        // _0: int (ret)
+        // _1: Boxed
+        // _2: int (captured cell)
+        // _3: int (result of atomic field load kept live across safepoint calls!)
+        // _4: Unknown (closure)
+        // _5: Unknown (bound method)
+        // _6: int (result of indirect CallValue on bound method)
+        let mut bb0 = BasicBlock::new(BlockId(0));
+        bb0.statements = vec![
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(1)),
+                    value: Rvalue::Aggregate {
+                        kind: AggregateKind::Class {
+                            class: class_id,
+                            type_arg_templates: Vec::new(),
+                            finalizable: false,
+                        },
+                        fields: vec![Operand::Constant(Constant::Int(7))],
+                    },
+                },
+                span: None,
+            },
+            // Atomic load of `_1.val` into `_3`; `_3` stays live across `FreshCell`,
+            // `MakeClosure`, `MakeBoundMethod`, and `CallValue` safepoints!
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(3)),
+                    value: Rvalue::Use(Operand::Copy(Place::Field {
+                        base: Box::new(Place::Local(Local(1))),
+                        field: 0,
+                    })),
+                },
+                span: None,
+            },
+            // Allocate cell `_2`, write it, then `FreshCell { carry_value: true }`
+            // (exercises `load_value_atomic` on `CellObject::value`!).
+            Statement {
+                kind: StatementKind::FreshCell {
+                    local: Local(2),
+                    carry_value: false,
+                },
+                span: None,
+            },
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Deref(CellId::Local(Local(2))),
+                    value: Rvalue::Use(Operand::Constant(Constant::Int(12))),
+                },
+                span: None,
+            },
+            Statement {
+                kind: StatementKind::FreshCell {
+                    local: Local(2),
+                    carry_value: true,
+                },
+                span: None,
+            },
+            // Build closure referencing `lambda_idx = 0` so the lambda is reachable & lowered.
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(4)),
+                    value: Rvalue::MakeClosure {
+                        lambda_idx: 0,
+                        captures: vec![Operand::Copy(Place::Local(Local(2)))],
+                        type_arg_templates: Vec::new(),
+                    },
+                },
+                span: None,
+            },
+            // Build bound method on `_1` and invoke via `Terminator::CallValue`
+            // (exercises `load_value_atomic` on `BoundMethodObject::receiver` in `lower_indirect_call`!).
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(5)),
+                    value: Rvalue::MakeBoundMethod {
+                        func: method_fid,
+                        receiver: Operand::Copy(Place::Local(Local(1))),
+                        frame: BoundFrame::Receiver,
+                    },
+                },
+                span: None,
+            },
+        ];
+        bb0.terminator = Some(Terminator::CallValue {
+            has_trace: false,
+            layout: CallLayout::positional(0),
+            callee: Operand::Copy(Place::Local(Local(5))),
+            args: Vec::new(),
+            destination: Place::Local(Local(6)),
+            target: BlockId(1),
+            unwind: None,
+        });
+
+        let mut bb1 = BasicBlock::new(BlockId(1));
+        bb1.statements = vec![Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::BinaryOp {
+                    op: BinOp::Add,
+                    kind: OperandKind::Int,
+                    left: Operand::Copy(Place::Local(Local(3))),
+                    right: Operand::Copy(Place::Local(Local(6))),
+                },
+            },
+            span: None,
+        }];
+        bb1.terminator = Some(Terminator::Return);
+
+        let main_func = LocalFunc {
+            key: FuncKey::Free(WireName::own(
+                Vec::new(),
+                Name::new("exercise_capture_bm_and_safepoint"),
+            )),
+            file: None,
+            body: MirFunction {
+                arity: 0,
+                span: None,
+                kind: MirFunctionKind::Bytecode(MirFunctionBody {
+                    blocks: vec![bb0, bb1],
+                    entry: BlockId(0),
+                    locals: vec![
+                        local_decl(RuntimeTy::Int, false),
+                        local_decl(RuntimeTy::Class(class_id, Box::new([])), false),
+                        local_decl(RuntimeTy::Int, true),
+                        local_decl(RuntimeTy::Int, false),
+                        local_decl(RuntimeTy::Unknown, false),
+                        local_decl(RuntimeTy::Unknown, false),
+                        local_decl(RuntimeTy::Int, false),
+                    ],
+                    captures: Vec::new(),
+                }),
+                lambdas: vec![lambda_fn],
+                synthetic: None,
+                layout: CallLayout::positional(0),
+                signature: None,
+                origin: baml_bcu::mir::FunctionOrigin::UserDefined,
+                body_meta: None,
+                trace_passthrough: false,
+                has_trace_hook: false,
+                loop_form: None,
+                inline_scopes: Vec::new(),
+            },
+        };
+
+        let class_def = LocalTypeDef {
+            namespace: Vec::new(),
+            name: Name::new("Boxed"),
+            decl: LocalTypeDecl::Class(LocalClassDecl {
+                fields: vec![LocalClassField {
+                    name: Name::new("val"),
+                    ty: RuntimeTy::Int,
+                    template: TyTemplate::Int,
+                    description: None,
+                    alias: None,
+                    docstring: None,
+                    skip: false,
+                    stream_done: false,
+                    must_exist: true,
+                    json_rename: None,
+                    json_flatten: false,
+                    json_fallback: false,
+                    json_omit_null: false,
+                    redact: false,
+                }],
+                description: None,
+                alias: None,
+                docstring: None,
+                stream_done: false,
+                redact: false,
+                declared_crossing: ClassCrossing::Fields,
+                media: None,
+                generic_param_count: 0,
+                methods: vec![(Name::new("get_val"), method_fid)],
+                cleanup: None,
+            }),
+        };
+
+        let pkg = LinkedPackage {
+            idx: PackageIdx::new(0),
+            display_name: Name::new("capture_bm_pkg"),
+            kind: PackageKind::Ordinary,
+            edges: Vec::new(),
+            meta_digest: Digest::default(),
+            module_digest: Digest::default(),
+            meta: BcuMeta {
+                claimed: ClaimedIdentity::default(),
+                compiler_version: String::new(),
+                dependencies: Vec::new(),
+                rows: PackageInterface::default(),
+            },
+            file_range: 0..0,
+            type_def_range: 0..1,
+            global_range: 0..0,
+            func_range: 0..2,
+            global_init_order: Vec::new(),
+            init_func: None,
+            test_init: None,
+        };
+
+        let program = LinkedMirProgram {
+            packages: vec![pkg],
+            init_order: Vec::new(),
+            root_package: PackageIdx::new(0),
+            files: Vec::new(),
+            type_defs: vec![(PackageIdx::new(0), class_def)],
+            globals: Vec::new(),
+            funcs: vec![
+                (PackageIdx::new(0), main_func),
+                (PackageIdx::new(0), method_func),
+            ],
+            impl_rules: Vec::new(),
+        };
+
+        let roots = CompileRoots::root_package(&program);
+        let opts = CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Release,
+            emit_clif: true,
+            emit_disassembly: false,
+        };
+
+        for triple in [
+            "aarch64-apple-darwin",
+            "x86_64-unknown-linux-gnu",
+            "x86_64-pc-windows-msvc",
+        ] {
+            let native = compile(
+                &program,
+                &roots,
+                None,
+                &TargetTriple(triple.to_string()),
+                &opts,
+            )
+            .unwrap_or_else(|e| panic!("failed to compile for {triple}: {e}"));
+            let clif = native.clif.as_deref().expect("CLIF emitted");
+
+            // Expected atomic_load.i128 sites across the 3 compiled MIR functions:
+            // - main: 1 field read + 1 FreshCell(carry_value=true) + 1 BoundMethodObject::receiver = 3
+            // - lambda: 1 Place::Capture(0) read = 1
+            // - method: 1 field read = 1
+            // Total >= 5 `atomic_load.i128`!
+            let atomic_loads = clif.matches("atomic_load.i128").count();
+            assert!(
+                atomic_loads >= 5,
+                "expected >= 5 `atomic_load.i128` (field, FreshCell carry, BoundMethod receiver, Capture, method field) for {triple}, got {atomic_loads}\n{clif}"
+            );
+
+            // Expected 128-bit atomic_store sites:
+            // - main: 1 Place::Deref write
+            // - lambda: 1 Place::Capture(0) write
+            // Total >= 2!
+            let atomic_stores = clif
+                .lines()
+                .filter(|line| {
+                    let t = line.trim();
+                    t.starts_with("atomic_store ") || t.starts_with("atomic_store.i128 ")
+                })
+                .count();
+            assert!(
+                atomic_stores >= 2,
+                "expected >= 2 128-bit `atomic_store` (Deref + Capture) for {triple}, got {atomic_stores}\n{clif}"
+            );
+
+            // Verify that an `atomic_load.i128` result kept live across a safepoint call
+            // is spilled to a stack-map-tracked `i128` slot (which `codegen.rs` encodes
+            // with `STACK_MAP_VALUE` into `baml_stack_maps`):
+            // Look for `vX = atomic_load.i128 ...` followed by `store ... vX, vAddr`
+            // (where `vAddr = stack_addr.i64 ssK`) AND `stack_map=[... i128 @ ssK+0 ...]`.
+            let mut atomic_load_vals: Vec<&str> = Vec::new();
+            let mut stack_addr_to_slot: Vec<(&str, &str)> = Vec::new();
+            let mut atomic_load_spill_slots: Vec<&str> = Vec::new();
+            let mut has_tracked_atomic_load_at_safepoint = false;
+
+            for line in clif.lines() {
+                let t = line.trim();
+                if t.starts_with("function ") {
+                    atomic_load_vals.clear();
+                    stack_addr_to_slot.clear();
+                    atomic_load_spill_slots.clear();
+                    continue;
+                }
+                if let Some((lhs, rhs)) = t.split_once(" = ") {
+                    let lhs = lhs.trim();
+                    if rhs.starts_with("atomic_load.i128 ") {
+                        atomic_load_vals.push(lhs);
+                    } else if let Some(slot) = rhs.strip_prefix("stack_addr.i64 ") {
+                        stack_addr_to_slot.push((lhs, slot.trim()));
+                    }
+                } else if t.starts_with("store ") || t.starts_with("store.i128 ") {
+                    for &val in &atomic_load_vals {
+                        for &(addr, slot) in &stack_addr_to_slot {
+                            if t.contains(&format!(" {val}, {addr}")) {
+                                atomic_load_spill_slots.push(slot);
+                            }
+                        }
+                    }
+                }
+                if t.contains("stack_map=[") {
+                    for &slot in &atomic_load_spill_slots {
+                        if t.contains(&format!("i128 @ {slot}+0")) {
+                            has_tracked_atomic_load_at_safepoint = true;
+                        }
+                    }
+                }
+            }
+            assert!(
+                has_tracked_atomic_load_at_safepoint,
+                "expected `atomic_load.i128` result to be spilled and recorded as `i128 @ ssN+0` in a call `stack_map=[...]` for {triple}\n{clif}"
+            );
+        }
     }
 }

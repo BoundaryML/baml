@@ -347,6 +347,35 @@ impl<'a> FuncLowerer<'a, '_> {
         self.pack_val(h, p)
     }
 
+    /// Atomically loads a 16-byte `Value` (`I128`) from a 16-byte-aligned,
+    /// writable shared heap or global slot (`atomic_load.i128`).
+    fn load_value_atomic(&mut self, base: ir::Value, byte_offset: i32) -> ir::Value {
+        let addr = if byte_offset == 0 {
+            base
+        } else {
+            self.builder.ins().iadd_imm_s(base, i64::from(byte_offset))
+        };
+        let val = self
+            .builder
+            .ins()
+            .atomic_load(types::I128, MemFlagsData::trusted(), addr);
+        self.builder.declare_value_needs_stack_map(val);
+        val
+    }
+
+    /// Atomically stores a 16-byte `Value` (`I128`) into a 16-byte-aligned,
+    /// writable shared heap or global slot (`atomic_store.i128`).
+    fn store_value_atomic(&mut self, base: ir::Value, byte_offset: i32, val: ir::Value) {
+        let addr = if byte_offset == 0 {
+            base
+        } else {
+            self.builder.ins().iadd_imm_s(base, i64::from(byte_offset))
+        };
+        self.builder
+            .ins()
+            .atomic_store(MemFlagsData::trusted(), val, addr);
+    }
+
     /// Calls a runtime `out: *mut Value` helper via its anchor stub and loads the result.
     fn call_rt_out(&mut self, cl_id: ClFuncId, args_without_out: &[ir::Value]) -> ir::Value {
         let out_slot = self.alloc_value_slot();
@@ -568,7 +597,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let init_val = if *carry_value {
                     let cell_val = self.builder.use_var(self.local_vars[local.0]);
                     let (_, cell_ptr) = self.unpack_val(cell_val);
-                    self.load_value_at(cell_ptr, i32::try_from(CELL_VALUE_OFFSET).unwrap())
+                    self.load_value_atomic(cell_ptr, i32::try_from(CELL_VALUE_OFFSET).unwrap())
                 } else {
                     self.null_val()
                 };
@@ -589,7 +618,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     i32::try_from(MUTATOR_GLOBALS_PTR_OFFSET).unwrap(),
                 );
                 let slot_off = i32::try_from(global.as_usize() * VALUE_SIZE).unwrap();
-                self.store_value_at(globals_ptr, slot_off, val);
+                self.store_value_atomic(globals_ptr, slot_off, val);
             }
             StatementKind::VirtualFieldStore {
                 iface,
@@ -738,7 +767,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     i32::try_from(MUTATOR_GLOBALS_PTR_OFFSET).unwrap(),
                 );
                 let slot_off = i32::try_from(gid.as_usize() * VALUE_SIZE).unwrap();
-                Ok(self.load_value_at(globals_ptr, slot_off))
+                Ok(self.load_value_atomic(globals_ptr, slot_off))
             }
             Constant::GlobalInitializer(_) => Err(self.unsupported(
                 "Constant::GlobalInitializer",
@@ -882,7 +911,7 @@ impl<'a> FuncLowerer<'a, '_> {
         };
         let clo_ptr = self.builder.use_var(cvar);
         let off = i32::try_from(CLOSURE_CAPTURES_OFFSET + idx * VALUE_SIZE).unwrap();
-        Ok(self.load_value_at(clo_ptr, off))
+        Ok(self.load_value_atomic(clo_ptr, off))
     }
 
     fn read_place(
@@ -895,14 +924,14 @@ impl<'a> FuncLowerer<'a, '_> {
             Place::Capture(idx) => self.read_capture(*idx),
             Place::Deref(cell) => {
                 let cell_ptr = self.read_cell_ptr(*cell)?;
-                Ok(self.load_value_at(cell_ptr, i32::try_from(CELL_VALUE_OFFSET).unwrap()))
+                Ok(self.load_value_atomic(cell_ptr, i32::try_from(CELL_VALUE_OFFSET).unwrap()))
             }
             Place::Field { base, field } => {
                 let base_val = self.read_place(base, unwind)?;
                 let off = self.compute_field_byte_offset(base_val, base, *field);
                 let (_, base_ptr) = self.unpack_val(base_val);
                 let field_addr = self.builder.ins().iadd(base_ptr, off);
-                Ok(self.load_value_at(field_addr, 0))
+                Ok(self.load_value_atomic(field_addr, 0))
             }
             Place::Index { base, index, kind } => {
                 let base_val = self.read_place(base, unwind)?;
@@ -943,7 +972,7 @@ impl<'a> FuncLowerer<'a, '_> {
                             .ins()
                             .iadd_imm_s(byte_off, i64::try_from(TUPLE_SLOTS_OFFSET).unwrap());
                         let addr = self.builder.ins().iadd(base_ptr, elem_off);
-                        Ok(self.load_value_at(addr, 0))
+                        Ok(self.load_value_atomic(addr, 0))
                     }
                 }
             }
@@ -967,12 +996,12 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
                 let clo_ptr = self.builder.use_var(cvar);
                 let off = i32::try_from(CLOSURE_CAPTURES_OFFSET + idx * VALUE_SIZE).unwrap();
-                self.store_value_at(clo_ptr, off, val);
+                self.store_value_atomic(clo_ptr, off, val);
                 Ok(())
             }
             Place::Deref(cell) => {
                 let cell_ptr = self.read_cell_ptr(*cell)?;
-                self.store_value_at(cell_ptr, i32::try_from(CELL_VALUE_OFFSET).unwrap(), val);
+                self.store_value_atomic(cell_ptr, i32::try_from(CELL_VALUE_OFFSET).unwrap(), val);
                 Ok(())
             }
             Place::Field { base, field } => {
@@ -980,7 +1009,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let off = self.compute_field_byte_offset(base_val, base, *field);
                 let (_, base_ptr) = self.unpack_val(base_val);
                 let field_addr = self.builder.ins().iadd(base_ptr, off);
-                self.store_value_at(field_addr, 0, val);
+                self.store_value_atomic(field_addr, 0, val);
                 Ok(())
             }
             Place::Index { base, index, kind } => {
@@ -1020,7 +1049,7 @@ impl<'a> FuncLowerer<'a, '_> {
                             .ins()
                             .iadd_imm_s(byte_off, i64::try_from(TUPLE_SLOTS_OFFSET).unwrap());
                         let addr = self.builder.ins().iadd(base_ptr, elem_off);
-                        self.store_value_at(addr, 0, val);
+                        self.store_value_atomic(addr, 0, val);
                         Ok(())
                     }
                 }
@@ -2961,7 +2990,7 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().brif(is_bm, bm_bb, &[], raw_bb, &[]);
 
         self.builder.switch_to_block(bm_bb);
-        let recv = self.load_value_at(cp, i32::try_from(BOUND_METHOD_RECEIVER_OFFSET).unwrap());
+        let recv = self.load_value_atomic(cp, i32::try_from(BOUND_METHOD_RECEIVER_OFFSET).unwrap());
         self.store_value_at(buf_base, 0, recv);
         for (i, &av) in eval_args.iter().enumerate() {
             self.store_value_at(buf_base, i32::try_from((i + 1) * VALUE_SIZE).unwrap(), av);

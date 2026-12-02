@@ -14,7 +14,7 @@ use baml_runtime_abi::{
         ArrayObject, ArrayStorageObject, ClassObject, EnumVariantObject, FieldDesc, InstanceObject,
         MapEntriesObject, MapObject, TupleObject, TypeKind, TypeObject,
     },
-    value::{Value, tag},
+    value::{Value, atomic_load_value, atomic_store_value, tag},
 };
 
 use crate::{
@@ -384,7 +384,10 @@ unsafe fn parse_serde_json_depth(
                     .as_ptr_unchecked()
                     .cast::<InstanceObject>();
                 unsafe {
-                    *InstanceObject::slots_ptr(cur_inst).add(generic_count + i) = field_val;
+                    atomic_store_value(
+                        InstanceObject::slots_ptr(cur_inst).add(generic_count + i),
+                        field_val,
+                    );
                 }
             }
 
@@ -703,7 +706,8 @@ unsafe fn value_to_serde_json_depth(
                 if i >= cur_len || storage.is_null() {
                     break;
                 }
-                let elem = unsafe { *ArrayStorageObject::data_ptr(storage).add(i) };
+                let elem =
+                    unsafe { atomic_load_value(ArrayStorageObject::data_ptr(storage).add(i)) };
                 match unsafe { value_to_serde_json_depth(mutator, elem, elem_ty, depth + 1, false) }
                 {
                     Ok(v) => out.push(v),
@@ -728,7 +732,7 @@ unsafe fn value_to_serde_json_depth(
                     .get_root(r_tup)
                     .as_ptr_unchecked()
                     .cast::<TupleObject>();
-                let elem = unsafe { *TupleObject::slots_ptr(cur_tup).add(i) };
+                let elem = unsafe { atomic_load_value(TupleObject::slots_ptr(cur_tup).add(i)) };
                 let elem_ty = if !eff_ty.is_null()
                     && unsafe {
                         (*eff_ty).kind == TypeKind::Tuple
@@ -777,18 +781,19 @@ unsafe fn value_to_serde_json_depth(
                 if i >= cur_used || entries.is_null() {
                     break;
                 }
-                let entry = unsafe { *MapEntriesObject::entries_ptr(entries).add(i) };
-                if entry.occupied == 0 {
+                let entry_ptr = unsafe { MapEntriesObject::entries_ptr(entries).add(i) };
+                if unsafe { (*entry_ptr).occupied } == 0 {
                     i += 1;
                     continue;
                 }
-                let k_str = if entry.key.type_id() == tag::ENUM_VARIANT {
-                    let ev = entry.key.as_ptr_unchecked().cast::<EnumVariantObject>();
+                let entry_key = unsafe { atomic_load_value(&raw const (*entry_ptr).key) };
+                let k_str = if entry_key.type_id() == tag::ENUM_VARIANT {
+                    let ev = entry_key.as_ptr_unchecked().cast::<EnumVariantObject>();
                     let jname = unsafe { raw_str((*ev).json_name_ptr, (*ev).json_name_len) };
                     let name = unsafe { raw_str((*ev).name_ptr, (*ev).name_len) };
                     (if jname.is_empty() { name } else { jname }).to_string()
                 } else {
-                    let Some(s) = (unsafe { format_value_to_string(mutator, entry.key) }) else {
+                    let Some(s) = (unsafe { format_value_to_string(mutator, entry_key) }) else {
                         let _ = mutator.take_exception();
                         mutator.pop_roots_to(mark);
                         return Err("map key formatting threw an exception".to_string());
@@ -805,13 +810,14 @@ unsafe fn value_to_serde_json_depth(
                 if i >= cur_used || entries.is_null() {
                     break;
                 }
-                let entry = unsafe { *MapEntriesObject::entries_ptr(entries).add(i) };
-                if entry.occupied == 0 {
+                let entry_ptr = unsafe { MapEntriesObject::entries_ptr(entries).add(i) };
+                if unsafe { (*entry_ptr).occupied } == 0 {
                     i += 1;
                     continue;
                 }
+                let entry_val = unsafe { atomic_load_value(&raw const (*entry_ptr).val) };
                 match unsafe {
-                    value_to_serde_json_depth(mutator, entry.val, val_ty, depth + 1, false)
+                    value_to_serde_json_depth(mutator, entry_val, val_ty, depth + 1, false)
                 } {
                     Ok(v) => {
                         out.insert(k_str, v);
@@ -867,8 +873,9 @@ unsafe fn value_to_serde_json_depth(
                     .get_root(r_inst)
                     .as_ptr_unchecked()
                     .cast::<InstanceObject>();
-                let field_val =
-                    unsafe { *InstanceObject::slots_ptr(cur_inst).add(generic_count + i) };
+                let field_val = unsafe {
+                    atomic_load_value(InstanceObject::slots_ptr(cur_inst).add(generic_count + i))
+                };
                 if (omit_nulls || (flags & FIELD_FLAG_JSON_OMIT_NULL != 0)) && field_val.is_null() {
                     continue;
                 }
