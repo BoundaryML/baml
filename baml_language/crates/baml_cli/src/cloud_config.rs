@@ -78,6 +78,12 @@ impl Boundary {
     }
 }
 
+pub(crate) fn login_endpoint(project_dir: Option<&Path>) -> Result<bcs_api::Endpoint> {
+    let root = crate::project_load::find_project_root_from(project_dir)?
+        .unwrap_or(std::env::current_dir()?);
+    Ok(Boundary::read(&root)?.endpoint()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,9 +133,4 @@ mod tests {
             assert!(!format!("{error:?} {error}").contains("secret"));
         }
     }
-}
-pub(crate) fn login_endpoint(project_dir: Option<&Path>) -> Result<bcs_api::Endpoint> {
-    let root = crate::project_load::find_project_root_from(project_dir)?
-        .unwrap_or(std::env::current_dir()?);
-    Ok(Boundary::read(&root)?.endpoint()?)
 }

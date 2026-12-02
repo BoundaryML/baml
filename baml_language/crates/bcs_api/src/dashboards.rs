@@ -35,7 +35,7 @@ pub struct Publication {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Upload {
+struct PreparedVersion {
     dashboard_id: String,
     version_id: String,
     data_plane_url: String,
@@ -147,14 +147,14 @@ impl DashboardClient {
         Ok(url)
     }
 
-    fn send(&self, method: Method, url: url::Url, body: Option<Value>) -> Result<Response> {
+    fn send(&self, method: &Method, url: &url::Url, body: Option<&Value>) -> Result<Response> {
         for attempt in 0..2 {
             let token = self.token()?;
             let mut request = self
                 .http
                 .request(method.clone(), url.clone())
                 .bearer_auth(token.expose());
-            if let Some(body) = &body {
+            if let Some(body) = body {
                 request = request.json(body);
             }
             let response = request.send().map_err(transport)?;
@@ -184,8 +184,8 @@ impl DashboardClient {
         unreachable!("the last request returns")
     }
 
-    fn get<T: DeserializeOwned>(&self, url: url::Url) -> Result<T> {
-        read_json(self.send(Method::GET, url, None)?)
+    fn get<T: DeserializeOwned>(&self, url: &url::Url) -> Result<T> {
+        read_json(self.send(&Method::GET, url, None)?)
     }
 
     fn project(&self, selected: &str) -> Result<String> {
@@ -211,7 +211,7 @@ impl DashboardClient {
             .ok_or(Error::Protocol(
                 "Cloud project must be organization/project",
             ))?;
-        let session: Session = self.get(self.url(&["v1", "session"])?)?;
+        let session: Session = self.get(&self.url(&["v1", "session"])?)?;
         session
             .organizations
             .into_iter()
@@ -227,7 +227,7 @@ impl DashboardClient {
             DashboardLookup::Key { project, key } => {
                 let project = self.project(project)?;
                 let dashboard: PublishedDashboard =
-                    self.get(self.url(&["v1", "projects", &project, "dashboards", key])?)?;
+                    self.get(&self.url(&["v1", "projects", &project, "dashboards", key])?)?;
                 require(
                     dashboard_id(&dashboard.id)
                         && dashboard.key == *key
@@ -237,12 +237,12 @@ impl DashboardClient {
                 Ok(dashboard)
             }
             DashboardLookup::Id(id) => {
-                require(dashboard_id(id), "Invalid dashboard ID")?;
                 #[derive(Deserialize)]
                 struct History {
                     dashboard: PublishedDashboard,
                 }
-                let history: History = self.get(self.url(&["v1", "dashboards", id])?)?;
+                require(dashboard_id(id), "Invalid dashboard ID")?;
+                let history: History = self.get(&self.url(&["v1", "dashboards", id])?)?;
                 require(
                     history.dashboard.id == *id,
                     "Boundary returned a different dashboard",
@@ -280,21 +280,21 @@ impl DashboardClient {
                 None,
             )
         } else {
-            let DashboardLookup::Key { project, key } = &publication.lookup else {
-                return Err(Error::Protocol("Create a dashboard with --key, not --id"));
-            };
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct Environment {
                 project_id: String,
                 environment_id: String,
             }
+            let DashboardLookup::Key { project, key } = &publication.lookup else {
+                return Err(Error::Protocol("Create a dashboard with --key, not --id"));
+            };
             let mut lookup = self.url(&["v1", "environment-lookup"])?;
             lookup
                 .query_pairs_mut()
                 .append_pair("project", project)
                 .append_pair("environment", &publication.environment);
-            let environment: Environment = self.get(lookup)?;
+            let environment: Environment = self.get(&lookup)?;
             (
                 self.url(&["v1", "projects", &environment.project_id, "dashboards"])?,
                 json!({"key": key, "name": publication.name, "environmentId": environment.environment_id, "sha256": sha256, "size": size}),
@@ -302,7 +302,7 @@ impl DashboardClient {
                 Some(environment.project_id),
             )
         };
-        let upload: Upload = read_json(self.send(Method::POST, url, Some(body))?)?;
+        let upload: PreparedVersion = read_json(self.send(&Method::POST, &url, Some(&body))?)?;
         require(
             dashboard_id(&upload.dashboard_id) && version_id(&upload.version_id),
             "Boundary returned an invalid dashboard or version ID",
@@ -403,7 +403,7 @@ impl DashboardClient {
             // Pin the read to the metadata's version, even if another save publishes meanwhile.
             url.query_pairs_mut()
                 .append_pair("version", &dashboard.latest.version.to_string());
-            let access: ReadAccess = self.get(url)?;
+            let access: ReadAccess = self.get(&url)?;
             // A rename creates a metadata version that reuses an earlier bundle.
             require(
                 version_id(&access.bundle_id),
@@ -446,8 +446,8 @@ impl DashboardClient {
     pub fn delete_dashboard(&self, lookup: &DashboardLookup) -> Result<String> {
         let id = self.id(lookup)?;
         let response = self.send(
-            Method::POST,
-            self.url(&["v1", "dashboards", &id, "delete"])?,
+            &Method::POST,
+            &self.url(&["v1", "dashboards", &id, "delete"])?,
             None,
         )?;
         require(
