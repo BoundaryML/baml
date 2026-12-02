@@ -1,7 +1,9 @@
 // Termination signals become cancellation of the root call.
 //
 // SIGINT, SIGTERM and SIGHUP (Ctrl-C and Ctrl-Break on Windows) cancel the
-// host-owned token the root call was started with, so the program unwinds
+// host-owned token the root call was started with, unless an opted-in child
+// owns signal forwarding. Forwarded signals keep the root alive until the child
+// reports its own exit status. Otherwise, the program unwinds
 // through its `defer`s like any other cancellation. If the root call ends
 // cancelled, the host finishes engine shutdown and then dies by the same
 // signal, so the parent sees an ordinary signal death (shell status 128+n).
@@ -73,11 +75,21 @@ impl Interrupts {
             root_running: AtomicBool::new(true),
         });
         let mut signals = Signals::new()?;
+        let dispatcher = sys_types::process_signals::host_installed();
         let listener_token = token.clone();
         let listener_state = Arc::clone(&state);
         tokio::spawn(async move {
+            let _dispatcher = dispatcher;
             loop {
                 let signal = signals.recv().await;
+                // Route each event once, before deciding to cancel BAML.
+                // Forwarding children own shutdown and report their own status.
+                if listener_state.root_running.load(Ordering::Acquire)
+                    && listener_state.received.load(Ordering::Acquire) == 0
+                    && sys_types::process_signals::forward(signal)
+                {
+                    continue;
+                }
                 let first = listener_state.root_running.load(Ordering::Acquire)
                     && listener_state
                         .received

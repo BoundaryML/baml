@@ -685,6 +685,7 @@ dependencies = [
  "libc",
  "serde_json",
  "sys_native",
+ "sys_types",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
