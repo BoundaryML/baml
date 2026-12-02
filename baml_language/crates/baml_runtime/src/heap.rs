@@ -299,6 +299,19 @@ pub struct GcRoots<'a> {
     pub thrown_context: &'a mut Value,
 }
 
+/// Rounds a target semi-space size up to the next power of two (at least
+/// [`VALUE_ALIGN`], saturating to the largest 16-byte-aligned `usize` on
+/// overflow) so gradual live-set growth steps geometrically and reuses
+/// `heap.spare` instead of reallocating a fresh OS buffer on every tiny
+/// high-water increment.
+#[inline]
+fn geometric_space_size(target: usize) -> usize {
+    target
+        .max(VALUE_ALIGN)
+        .checked_next_power_of_two()
+        .unwrap_or(usize::MAX & !(VALUE_ALIGN - 1))
+}
+
 /// Runs a full stop-the-world Cheney collection, ensuring at least `needed` bytes
 /// remain free after the cycle.
 ///
@@ -322,8 +335,8 @@ pub unsafe fn collect(
 
     let live = (*alloc_ptr as usize).saturating_sub(heap.space.start as usize);
     let target = (live.saturating_add(needed)).saturating_mul(SPACE_PER_LIVE);
-    let aligned_target = checked_align_up_16(target).unwrap_or(usize::MAX & !(VALUE_ALIGN - 1));
-    heap.next_space_size = heap.space.size.max(aligned_target);
+    let grown_target = geometric_space_size(target);
+    heap.next_space_size = heap.space.size.max(grown_target);
 
     if live.saturating_add(needed) > heap.space.size {
         unsafe {

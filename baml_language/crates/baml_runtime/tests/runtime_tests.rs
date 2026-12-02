@@ -1450,3 +1450,49 @@ fn p1_8_cycle_guards_prevent_stack_overflow() {
     let err = unsafe { stringify_json_value(&mut m, v1, &raw const TY_NODE) };
     assert!(err.is_err());
 }
+
+/// Regression: `Heap::next_space_size` must step geometrically (powers of two) so
+/// gradual high-water live-set creep reuses `heap.spare` instead of reallocating a
+/// fresh OS semi-space buffer on every tiny increment.
+#[test]
+fn geometric_semi_space_sizing_reuses_spare_under_gradual_growth() {
+    let mut m = Mutator::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 4 * 1024);
+
+    // Build a live baseline (~1,152 bytes: 18 nodes * 64 B) so `4 * live` (~4.6 KiB)
+    // exceeds the 4 KiB initial space and rounds geometrically to 8 KiB.
+    for _ in 0..18 {
+        let n = unsafe { m.alloc_instance(&raw const NODE_CLASS) };
+        m.push_root(n);
+    }
+
+    // Collections bring both active `space` and `spare` to 8 KiB.
+    m.collect(0);
+    m.collect(0);
+    m.collect(0);
+
+    assert_eq!(m.heap.space.size, 8 * 1024);
+    let addr_a = m.heap.space.start as usize;
+    let addr_b = m
+        .heap
+        .spare
+        .as_ref()
+        .expect("spare semi-space present")
+        .start as usize;
+    assert_eq!(m.heap.spare.as_ref().unwrap().size, 8 * 1024);
+    assert_ne!(addr_a, addr_b);
+
+    // Creep the live set up by one node per GC cycle (up to 28 * 64 = 1,792 B live,
+    // so `4 * (live + 64) <= 8 KiB`). Previously, 16-byte rounding bumped
+    // `next_space_size` on every cycle, missing `spare.size >= required` every GC.
+    for _ in 0..10 {
+        let n = unsafe { m.alloc_instance(&raw const NODE_CLASS) };
+        m.push_root(n);
+        m.collect(0);
+        assert_eq!(m.heap.space.size, 8 * 1024);
+        let cur = m.heap.space.start as usize;
+        assert!(
+            cur == addr_a || cur == addr_b,
+            "expected spare semi-space reuse across gradual live-set growth, got fresh buffer {cur:#x}"
+        );
+    }
+}
