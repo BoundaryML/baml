@@ -268,12 +268,12 @@ reason = "baml_runtime_abi and baml_runtime must not depend on baml_type."
 [[namespaces.dependency_rules]]
 pattern = "baml_bcu"
 allowed_prefixes = ["compiler2"]
-allowed_crates = ["baml_cranelift", "baml_db", "baml_mir_linker"]
+allowed_crates = ["baml_cli", "baml_cranelift", "baml_db", "baml_mir_linker"]
 reason = "baml_runtime_abi and baml_runtime must not depend on baml_bcu."
 
 [[namespaces.dependency_rules]]
 pattern = "baml_mir_linker"
-allowed_crates = ["baml_compiler2_emit", "baml_cranelift", "baml_db"]
+allowed_crates = ["baml_cli", "baml_compiler2_emit", "baml_cranelift", "baml_db"]
 reason = "baml_runtime_abi and baml_runtime must not depend on baml_mir_linker."
 
 
