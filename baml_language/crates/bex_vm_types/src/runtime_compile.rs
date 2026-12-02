@@ -285,6 +285,18 @@ pub enum RuntimeCompileMode {
     Session(Box<RuntimeSessionCompileRequest>),
 }
 
+/// Each declaration of a package's source, as the tokens that mean something:
+/// comments and formatting removed. Keyed by kind and name (`fn ns.f`,
+/// `method C.m`, `implmethod I for T.m`, `class C`), and compared to decide
+/// what a hot swap patch changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeclFingerprints {
+    pub decls: std::collections::BTreeMap<String, String>,
+    /// The names each declaration refers to, by key: identifiers outside
+    /// literal text, `${...}` interpolations included.
+    pub refs: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+}
+
 /// One isolated `reflect.Package.compile` request.
 #[derive(Clone, Debug, Default)]
 pub struct RuntimeCompileRequest {
@@ -298,6 +310,16 @@ pub struct RuntimeCompileRequest {
     /// The compile's own edges: each alias to the package it mounts.
     pub aliases: IndexMap<String, RuntimePackageIdentity>,
     pub mode: RuntimeCompileMode,
+    /// Describe the compile as a build (BEP-088), for an engine that reports
+    /// builds to BCS. `None` skips formatting and hashing the source.
+    pub record_build: Option<RecordBuild>,
+}
+
+/// How a runtime compile describes itself as a build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordBuild {
+    /// Keep the source text with the build; without it only its hash.
+    pub upload_source: bool,
 }
 
 /// Severity retained from the compiler diagnostic stream.

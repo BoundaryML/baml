@@ -2,7 +2,7 @@ use baml_base::Name;
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use super::{BodyKey, FnPath, ImplBodyKey, InterfaceBound, ItemPath};
-use crate::{Bytecode, HeapPtr, SysOp, TyTemplate, Value};
+use crate::{AtomicValueSlot, Bytecode, HeapPtr, SysOp, TyTemplate, Value};
 
 /// Function type.
 ///
@@ -62,68 +62,6 @@ pub enum FunctionKind {
 unsafe impl Send for FunctionKind {}
 #[allow(unsafe_code)]
 unsafe impl Sync for FunctionKind {}
-
-/// A runtime-only compiled body, type-erased because this crate cannot depend on the VM.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CompiledBody {
-    ptr: *const (),
-    slots: u32,
-    cause_slot: Option<u32>,
-    framed: bool,
-}
-
-impl CompiledBody {
-    /// # Safety
-    ///
-    /// `ptr` must be a `bex_vm::compiled_rt::CompiledFn` function pointer.
-    #[must_use]
-    #[allow(unsafe_code)]
-    pub const unsafe fn new(
-        ptr: *const (),
-        slots: u32,
-        cause_slot: Option<u32>,
-        framed: bool,
-    ) -> Self {
-        Self {
-            ptr,
-            slots,
-            cause_slot,
-            framed,
-        }
-    }
-
-    /// The erased body.
-    #[must_use]
-    pub const fn ptr(self) -> *const () {
-        self.ptr
-    }
-
-    /// The number of frame slots reserved from the locals offset, including the cause slot.
-    #[must_use]
-    pub const fn slots(self) -> u32 {
-        self.slots
-    }
-
-    /// The slot for the handled error's context, null outside a handler, or `None` without `catch`.
-    #[must_use]
-    pub const fn cause_slot(self) -> Option<u32> {
-        self.cause_slot
-    }
-
-    /// Whether the body must run with a VM frame: it binds types into its
-    /// frame, resolves a trace hook, activates a span scope, or returns a
-    /// turn charged as model usage.
-    #[must_use]
-    pub const fn framed(self) -> bool {
-        self.framed
-    }
-}
-
-// SAFETY: `CompiledBody` contains only an immutable function pointer and slot metadata.
-#[allow(unsafe_code)]
-unsafe impl Send for CompiledBody {}
-#[allow(unsafe_code)]
-unsafe impl Sync for CompiledBody {}
 
 // Borsh proxy mirroring the previous serde-side shape — `Native(*const ())`
 // is runtime-only and must collapse to `NativeUnresolved` on the wire.
@@ -428,6 +366,50 @@ fn impl_body_tail(body: &ImplBodyKey, label: Option<&Name>) -> String {
     )
 }
 
+/// The implementation a hot swap installed for a function: the callable a call
+/// of the function enters instead of its own body, if any (BEP-087).
+///
+/// Interior mutability because functions are reached through `&'static`
+/// references. Written only while every VM is parked, by an install or by the
+/// collector forwarding the replacement, so the heap permit hand-off orders
+/// each write before any later read and a relaxed load is enough. `BexHeap`
+/// keeps the matching table that makes an occupied redirect a GC root.
+pub struct HotswapRedirect(AtomicValueSlot);
+
+impl HotswapRedirect {
+    /// The installed replacement, or `None` for the function's own body.
+    #[inline]
+    #[must_use]
+    pub fn get(&self) -> Option<HeapPtr> {
+        self.0.load_relaxed().as_object_ptr()
+    }
+
+    /// Install `replacement`. The caller must hold every heap permit.
+    pub fn set(&self, replacement: Option<HeapPtr>) {
+        self.0
+            .store_relaxed(replacement.map_or(Value::NULL, Value::object));
+    }
+}
+
+impl Default for HotswapRedirect {
+    fn default() -> Self {
+        Self(AtomicValueSlot::new(Value::NULL))
+    }
+}
+
+/// A copy of a function is not the function a swap targeted, so it starts empty.
+impl Clone for HotswapRedirect {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for HotswapRedirect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HotswapRedirect({:?})", self.get())
+    }
+}
+
 /// Represents any Baml function.
 #[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
 pub struct Function {
@@ -474,15 +456,15 @@ pub struct Function {
     /// Type of function.
     pub kind: FunctionKind,
 
-    /// A load-time replacement for bytecode execution, omitted from serialization.
-    #[borsh(skip)]
-    pub compiled_body: Option<CompiledBody>,
-
     /// Current immutable/resolved telemetry policy. This runtime-only atomic
     /// is not serialized; loaded programs begin at policy zero and the engine
     /// may publish a newer policy while calls are in flight.
     #[borsh(skip)]
     pub telemetry_policy_id: btel_types::TelemetryPolicyId,
+
+    /// The hot swap installed for this function, if any. Runtime-only.
+    #[borsh(skip)]
+    pub hotswap_redirect: HotswapRedirect,
 
     /// Local variable names indexed by slot number.
     ///
@@ -587,6 +569,22 @@ pub struct Function {
 }
 
 impl Function {
+    /// The stack slots entering a bytecode frame of this function reserves
+    /// past its arguments: its locals, then its operand bound
+    /// ([`crate::bytecode::CompactCode::max_stack`]), so the dispatch loop's
+    /// pushes inside the frame need no capacity check. Code whose operand
+    /// stack was never verified, or never lowered, carries a bound no stack
+    /// can hold, so entering it fails with a stack overflow.
+    #[must_use]
+    pub fn frame_reserve(&self) -> usize {
+        self.bytecode
+            .compact
+            .as_ref()
+            .map_or(crate::stack_effect::UNVERIFIED_MAX_STACK, |code| {
+                code.frame_slots
+            })
+    }
+
     /// The function's rendered name: [`FunctionIdentity::render`] under its
     /// owner package's display label (lossy display, as a class's
     /// [`name`](super::Class::name) is), or the identity alone when it has no
@@ -595,6 +593,18 @@ impl Function {
     pub fn name(&self) -> String {
         self.identity
             .render(super::owner::package_label(self.owner).as_ref())
+    }
+
+    /// The name a function inlined into this one displays as: what its own
+    /// [`Self::name`] renders.
+    #[must_use]
+    pub fn inlined_name(&self, inlined: &crate::bytecode::InlineFrame) -> String {
+        match &inlined.package {
+            Some(label) => inlined.function.render(Some(label)),
+            None => inlined
+                .function
+                .render(super::owner::package_label(self.owner).as_ref()),
+        }
     }
 
     /// The name the function was declared with; see
@@ -712,7 +722,7 @@ pub struct HostClosure {
     /// can validate the host's returned value against the BAML signature.
     pub ret_ty: Box<crate::RealizedTy>,
     /// The declared error/throws contract of the host-callable (`E` in
-    /// `call_host_value<T, E>`), threaded through
+    /// `_call_host_value<T, E>`), threaded through
     /// `SysOp::BamlHostCallHostValue` as `type_arg_1`. A host throw is
     /// checked against this contract. The host states the callable's function
     /// type when it passes it; a callback whose declared type leaves the error
@@ -886,6 +896,8 @@ impl Function {
             lambda_path,
             definition_key: Some(btel_types::DefinitionKey(format!("function:{fqn}"))),
             package_name,
+            compilation_unit_hash: super::owner::package_compilation_unit_hash(self.owner)
+                .map(|hash| hash.0),
             namespace,
             argument_layout: self.telemetry_argument_layout(),
             source_map: self.telemetry_source_map(),

@@ -3,7 +3,7 @@ use std::{fmt, num::NonZeroU64};
 
 use btel_processor::{AggregateDelta, Publisher};
 use btel_records::SpanRecord;
-use btel_settings::{encoding, publisher as settings};
+use btel_settings::publisher as settings;
 use btel_snapshot::Snapshot;
 pub use btel_types::RecordingId;
 use btel_types::TelemetryId;
@@ -12,9 +12,6 @@ pub use settings::RecordingConfig;
 use web_time::Instant;
 
 use crate::{ConversionBuffer, proto};
-
-/// `RecordingFile.errors`, written from pre-encoded bytes after the rest.
-const ERRORS_FIELD: u32 = 8;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RecordingError {
@@ -84,6 +81,10 @@ pub struct ProcessRecording {
     /// Canonical launch context snapshot; absence means unavailable.
     pub context: Option<Snapshot>,
     pub exit: std::sync::Arc<btel_types::ProcessExitSlot>,
+    /// The linked program the engine runs.
+    pub program_id: Option<[u8; 16]>,
+    /// The build of the program's own package.
+    pub build: Option<btel_types::BuildRecord>,
 }
 
 struct ProcessHeader {
@@ -91,6 +92,8 @@ struct ProcessHeader {
     source: Option<proto::CasId>,
     context: Option<proto::CasId>,
     exit: std::sync::Arc<btel_types::ProcessExitSlot>,
+    program_id: Option<[u8; 16]>,
+    build: Option<proto::Build>,
 }
 
 /// Sink-independent encoding, capture deduplication and recording sequencing.
@@ -181,6 +184,8 @@ impl RecordingBuilder {
             source,
             context,
             exit: process.exit,
+            program_id: process.program_id,
+            build: process.build.as_ref().map(build),
         });
         self
     }
@@ -212,7 +217,7 @@ impl RecordingBuilder {
         // allocate a worst-case span buffer. Reserve once for the whole batch.
         let records = self.pending_span_reservation.max(1);
         let bytes = records
-            .checked_mul(encoding::MAX_EVENT_BYTES)
+            .checked_mul(btel_core::recording::frame::MAX_EVENT_BYTES)
             .ok_or(RecordingError::EncodingTooLarge)?;
         self.reserve_encoding(bytes)?;
         self.span_credit = records;
@@ -244,15 +249,17 @@ impl RecordingBuilder {
         let process_exit = end
             .then(|| self.process.as_ref().and_then(|p| p.exit.get()))
             .flatten();
+        let identity = self.process.as_ref();
+        let platform = identity.filter(|p| !p.info.os.is_empty() || !p.info.arch.is_empty());
         let mut file = proto::RecordingFile {
             header: Some(proto::RecordingHeader {
-                format_major: encoding::FORMAT_MAJOR,
+                format_major: btel_core::recording::FORMAT_MAJOR,
                 format_minor: self
                     .buffer
                     .spans
                     .format_minor()
                     .max(if self.process.is_some() {
-                        btel_settings::encoding::PROCESS_CONTEXT_FORMAT_MINOR
+                        btel_core::recording::minor::PROCESS_CONTEXT
                     } else {
                         0
                     })
@@ -260,13 +267,27 @@ impl RecordingBuilder {
                         if process_exit
                             .is_some_and(|exit| exit.status == btel_types::ProcessStatus::Unknown)
                         {
-                            btel_settings::encoding::UNKNOWN_PROCESS_OUTCOME_FORMAT_MINOR
+                            btel_core::recording::minor::UNKNOWN_PROCESS_OUTCOME
                         } else {
                             0
                         },
                     )
                     .max(if defines_model_invoke(&ready.definitions) {
-                        btel_settings::encoding::MODEL_USAGE_FORMAT_MINOR
+                        btel_core::recording::minor::MODEL_USAGE
+                    } else {
+                        0
+                    })
+                    .max(
+                        if identity.is_some_and(|p| p.program_id.is_some() || p.build.is_some())
+                            || defines_package_identity(&ready.definitions)
+                        {
+                            btel_core::recording::minor::PACKAGE_IDENTITY
+                        } else {
+                            0
+                        },
+                    )
+                    .max(if platform.is_some() {
+                        btel_core::recording::minor::PROCESS_PLATFORM
                     } else {
                         0
                     }),
@@ -286,6 +307,10 @@ impl RecordingBuilder {
                     .map(|p| p.info.started_at_unix_ns),
                 source_cas_id: self.process.as_ref().and_then(|p| p.source),
                 initial_context_cas_id: self.process.as_ref().and_then(|p| p.context),
+                program_id: identity.and_then(|p| p.program_id).map(|id| id.to_vec()),
+                build: identity.and_then(|p| p.build.clone()),
+                os: platform.map(|p| p.info.os.clone()),
+                arch: platform.map(|p| p.info.arch.clone()),
             }),
             sequence: sequence.get(),
             definitions: Some(ready.definitions),
@@ -310,7 +335,7 @@ impl RecordingBuilder {
         let errors_len = if ready.errors.is_empty() {
             0
         } else {
-            prost::encoding::key_len(ERRORS_FIELD)
+            prost::encoding::key_len(btel_core::recording::field::recording_file::ERRORS)
                 + prost::encoding::encoded_len_varint(ready.errors.len() as u64)
                 + ready.errors.len()
         };
@@ -336,7 +361,7 @@ impl RecordingBuilder {
         file.encode_raw(&mut bytes);
         if errors_len != 0 {
             prost::encoding::encode_key(
-                ERRORS_FIELD,
+                btel_core::recording::field::recording_file::ERRORS,
                 prost::encoding::WireType::LengthDelimited,
                 &mut bytes,
             );
@@ -437,7 +462,7 @@ impl RecordingBuilder {
             // variable-length strings; later completion writes use that credit.
             let bytes = self
                 .span_credit
-                .checked_mul(encoding::MAX_EVENT_BYTES)
+                .checked_mul(btel_core::recording::frame::MAX_EVENT_BYTES)
                 .and_then(|bytes| bytes.checked_add(strings))
                 .ok_or(RecordingError::EncodingTooLarge);
             let bytes = terminal(bytes);
@@ -650,6 +675,41 @@ enum Sealing {
 mod tests;
 #[cfg(test)]
 use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+
+fn build(record: &btel_types::BuildRecord) -> proto::Build {
+    proto::Build {
+        build_id: record.build_id.to_vec(),
+        timestamp_unix_ns: record.timestamp_unix_ns,
+        origin: record.origin.as_str().to_owned(),
+        git: record.git.as_ref().map(|git| proto::GitInfo {
+            remote: git.remote.clone(),
+            hash: git.hash.as_bytes().to_vec(),
+            dirty: git.dirty,
+            branch: git.branch.clone(),
+            package_path: git.package_path.clone(),
+        }),
+        source_hash: record.source_hash.to_vec(),
+        compilation_unit_hash: record.compilation_unit_hash.to_vec(),
+    }
+}
+
+fn defines_package_identity(definitions: &proto::Definitions) -> bool {
+    defines(definitions, |metadata| {
+        metadata.compilation_unit_hash.is_some()
+    })
+}
+
+fn defines(
+    definitions: &proto::Definitions,
+    has: impl Fn(&proto::FunctionMetadata) -> bool,
+) -> bool {
+    definitions.functions.iter().any(|function| {
+        matches!(
+            &function.resolution,
+            Some(proto::function_definition::Resolution::Metadata(metadata)) if has(metadata)
+        )
+    })
+}
 
 fn defines_model_invoke(definitions: &proto::Definitions) -> bool {
     definitions.functions.iter().any(|function| {

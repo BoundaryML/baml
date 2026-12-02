@@ -129,7 +129,7 @@ class WrapperTelemetry {
             "$process_person_profile": false,
             "$session_id": self.session_id,
             "project_id": self.project_id,
-            "wrapper_version": wrapper_version(),
+            "wrapper_version": trace.current_context().metadata["baml.ctx.app_version"],
             "client": "baml-in-baml",
             "command": self.command_name,
             "system_platform": self.host.platform,
@@ -157,7 +157,7 @@ class WrapperTelemetry {
         baml.fs.mkdir(parent(self.live_path), baml.fs.MkdirOptions { recursive: true });
         let file = baml.fs.open(self.live_path, "a");
         defer { file.close(); }
-        file.as<baml.io.Write>.write(`${body}\n`.to_utf8());
+        file.upcast<baml.io.Write>().write(`${body}\n`.to_utf8());
         self.flushed = false;
         null
     }
@@ -250,7 +250,7 @@ function telemetry_truthy(name: string) -> bool {
 }
 
 function telemetry_random(bytes: int) -> string {
-    baml.random.SystemRandom.get().as<baml.random.Rng>.random(bytes).to_hex()
+    baml.random.SystemRandom.get().upcast<baml.random.Rng>().random(bytes).to_hex()
 }
 
 function telemetry_now() -> bigint {

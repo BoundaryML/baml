@@ -151,10 +151,19 @@ pub(crate) fn build_class_object<'db>(
                 runtime_type: None,
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    // A tagged class declares no fields (the checker refuses any), so its
+    // body is its kind alone.
+    let body = match class.attrs.rust_type {
+        Some(kind) => {
+            debug_assert!(fields.is_empty(), "a `@@rust_type` class declared fields");
+            bex_vm_types::ClassBody::RustType(kind)
+        }
+        None => bex_vm_types::ClassBody::Fields(fields),
+    };
     Class {
         path: crate::refs::item_path(&head),
-        fields,
+        body,
         description: class.attrs.schema.description.clone(),
         alias: class.attrs.schema.alias.clone(),
         docstring: class.docstring.clone(),
@@ -1017,7 +1026,7 @@ fn synthesized_function(
         telemetry_function_id: None,
         telemetry_registration: bex_vm_types::FunctionRegistration::default(),
         telemetry_policy_id: bex_vm_types::TelemetryPolicyId::none(),
-        compiled_body: None,
+        hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
         local_names: Vec::new(),
         debug_locals: Vec::new(),
         span: baml_base::Span::fake(),

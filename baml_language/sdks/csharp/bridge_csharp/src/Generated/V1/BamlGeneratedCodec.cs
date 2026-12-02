@@ -37,7 +37,7 @@ public readonly partial struct BamlGeneratedCodecContext
     public BamlGeneratedValue Bool(bool value) => BamlGeneratedValue.CreateBool(value);
 
     public BamlGeneratedValue Int(long value) =>
-        BamlGeneratedValue.CreateInt(BamlInteger.Require(value, "generated codec"));
+        BamlGeneratedValue.CreateInt(value);
 
     public BamlGeneratedValue Float(double value)
     {
@@ -103,13 +103,11 @@ public readonly partial struct BamlGeneratedCodecContext
 
     public BamlGeneratedValue Handle(
         global::Baml.BamlHandle value,
-        string expectedIdentity,
-        ReadOnlySpan<byte> expectedTypeMetadata)
+        string expectedIdentity)
     {
         RequireHandleType(
             value,
             expectedIdentity,
-            expectedTypeMetadata,
             NamedHandleType(expectedIdentity),
             inbound: true);
         return BamlGeneratedValue.CreateHandle(value);
@@ -121,36 +119,24 @@ public readonly partial struct BamlGeneratedCodecContext
     /// </summary>
     public BamlGeneratedValue Opaque(
         BamlGeneratedOpaque value,
-        string expectedIdentity,
-        ReadOnlySpan<byte> expectedTypeMetadata)
+        string expectedIdentity)
     {
         ArgumentNullException.ThrowIfNull(value);
         RequireHandleType(
             value.Handle,
             expectedIdentity,
-            expectedTypeMetadata,
             BamlHandleType.AdtRuntimeValue,
             inbound: true);
         return BamlGeneratedValue.CreateHandle(value.Handle);
     }
 
-    public BamlGeneratedValue Handle(
-        global::Baml.BamlHandle value,
-        string expectedIdentity,
-        IReadOnlyList<BamlGeneratedTypeArgument> expectedTypeArguments) =>
-        Handle(
-            value,
-            expectedIdentity,
-            ResourceTypeMetadata(expectedIdentity, expectedTypeArguments));
-
     public BamlGeneratedValue FunctionSpec<TFinal>(
         global::Baml.BamlFunctionSpec<TFinal> value,
-        string expectedIdentity,
-        ReadOnlySpan<byte> expectedTypeMetadata)
+        string expectedIdentity)
     {
         ArgumentNullException.ThrowIfNull(value);
         value.RequireRegistry(registry);
-        return Handle(value.Handle, expectedIdentity, expectedTypeMetadata);
+        return Handle(value.Handle, expectedIdentity);
     }
 
     public BamlGeneratedValue Resource(
@@ -308,6 +294,36 @@ public readonly partial struct BamlGeneratedCodecContext
             itemTypeMetadata);
     }
 
+    /// <summary>
+    /// A tuple stated as its own tuple type: one carrier per slot, in slot
+    /// order. It crosses inbound as a list stating that tuple type.
+    /// </summary>
+    public BamlGeneratedValue Tuple(
+        IEnumerable<BamlGeneratedValue> values,
+        ReadOnlySpan<byte> tupleTypeMetadata)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        if (tupleTypeMetadata.IsEmpty)
+        {
+            throw new ArgumentException(
+                "Generated tuple type metadata cannot be empty.",
+                nameof(tupleTypeMetadata));
+        }
+
+        IReadOnlyList<BamlGeneratedValue> items = SnapshotValues(values, "tuple");
+        int arity = BamlGeneratedValue.TupleArity(tupleTypeMetadata);
+        if (items.Count != arity)
+        {
+            throw new BamlTypeMappingException(
+                typeof(BamlGeneratedValue),
+                "tuple",
+                "$",
+                $"A tuple of arity {arity} received {items.Count} slots.");
+        }
+
+        return BamlGeneratedValue.CreateTuple(items, tupleTypeMetadata.ToArray());
+    }
+
     public BamlGeneratedValue Map(
         IEnumerable<KeyValuePair<string, BamlGeneratedValue>> entries,
         ReadOnlySpan<byte> keyTypeMetadata,
@@ -406,7 +422,7 @@ public readonly partial struct BamlGeneratedCodecContext
     public bool ReadBool(BamlGeneratedValue value) => Require(value).ReadBool();
 
     public long ReadInt(BamlGeneratedValue value) =>
-        BamlInteger.Require(Require(value).ReadInt(), "generated result");
+        Require(value).ReadInt();
 
     public double ReadFloat(BamlGeneratedValue value)
     {
@@ -451,14 +467,12 @@ public readonly partial struct BamlGeneratedCodecContext
 
     public global::Baml.BamlHandle ReadHandle(
         BamlGeneratedValue value,
-        string expectedIdentity,
-        ReadOnlySpan<byte> expectedTypeMetadata)
+        string expectedIdentity)
     {
         global::Baml.BamlHandle handle = Require(value).ReadHandle();
         RequireHandleType(
             handle,
             expectedIdentity,
-            expectedTypeMetadata,
             NamedHandleType(expectedIdentity),
             inbound: false);
         return handle;
@@ -470,39 +484,24 @@ public readonly partial struct BamlGeneratedCodecContext
     /// </summary>
     public BamlGeneratedOpaque ReadOpaque(
         BamlGeneratedValue value,
-        string expectedIdentity,
-        ReadOnlySpan<byte> expectedTypeMetadata)
+        string expectedIdentity)
     {
         global::Baml.BamlHandle handle = Require(value).ReadHandle();
         RequireHandleType(
             handle,
             expectedIdentity,
-            expectedTypeMetadata,
             BamlHandleType.AdtRuntimeValue,
             inbound: false);
         return new BamlGeneratedOpaque(handle);
     }
 
-    public global::Baml.BamlHandle ReadHandle(
-        BamlGeneratedValue value,
-        string expectedIdentity,
-        IReadOnlyList<BamlGeneratedTypeArgument> expectedTypeArguments) =>
-        ReadHandle(
-            value,
-            expectedIdentity,
-            ResourceTypeMetadata(expectedIdentity, expectedTypeArguments));
-
     public global::Baml.BamlFunctionSpec<TFinal> ReadFunctionSpec<TFinal>(
         BamlGeneratedValue value,
         string expectedIdentity,
-        ReadOnlySpan<byte> expectedTypeMetadata,
         BamlGeneratedType<TFinal> finalType)
     {
         TypeDeclaration<TFinal> final = registry.RequireType(finalType);
-        global::Baml.BamlHandle handle = ReadHandle(
-            value,
-            expectedIdentity,
-            expectedTypeMetadata);
+        global::Baml.BamlHandle handle = ReadHandle(value, expectedIdentity);
         return new global::Baml.BamlFunctionSpec<TFinal>(
             handle,
             registry,
@@ -646,34 +645,28 @@ public readonly partial struct BamlGeneratedCodecContext
             _ => BamlHandleType.AdtTaggedHeapHandle,
         };
 
+    /// <summary>
+    /// Require a handle to name the expected class and be of the expected
+    /// kind. Its type arguments are the engine's statement and are not
+    /// checked: the engine judges the live object whenever the handle comes
+    /// back.
+    /// </summary>
     private static void RequireHandleType(
         global::Baml.BamlHandle value,
         string expectedIdentity,
-        ReadOnlySpan<byte> expectedTypeMetadata,
         BamlHandleType expectedHandleType,
         bool inbound)
     {
         ArgumentNullException.ThrowIfNull(value);
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedIdentity);
-        if (expectedTypeMetadata.IsEmpty)
-        {
-            throw new InvalidOperationException(
-                "A generated opaque-resource codec requires exact BAML type metadata.");
-        }
-
-        global::Baml.BamlTypeDescriptor expected =
-            global::Baml.BamlTypeDescriptor.FromMetadata(expectedTypeMetadata.ToArray());
-        bool descriptorMatches = expected.Kind == global::Baml.BamlTypeDescriptorKind.Class
-            && StringComparer.Ordinal.Equals(expected.Fqn, expectedIdentity)
-            && StringComparer.Ordinal.Equals(value.Type.Fqn, expectedIdentity)
-            && value.Type.Arguments.SequenceEqual(expected.Arguments);
-        if (descriptorMatches && value.HandleType == expectedHandleType)
+        if (StringComparer.Ordinal.Equals(value.Type.Fqn, expectedIdentity)
+            && value.HandleType == expectedHandleType)
         {
             return;
         }
 
         string diagnostic =
-            $"Expected opaque resource {expectedIdentity} with {expected.Arguments.Count} type arguments and handle kind {expectedHandleType}; received {value.Type} with handle kind {value.HandleType}.";
+            $"Expected opaque resource {expectedIdentity} with handle kind {expectedHandleType}; received {value.Type} with handle kind {value.HandleType}.";
         if (inbound)
         {
             throw new BamlTypeMappingException(
@@ -699,6 +692,42 @@ public readonly partial struct BamlGeneratedCodecContext
             "list item",
             allowCanaryUnknownFallback: true);
         return required.ReadList();
+    }
+
+    /// <summary>
+    /// The slots of a tuple the bridge returned for the tuple type
+    /// <paramref name="expectedTupleType"/>, after checking its arity. A tuple
+    /// that carries its own type must carry exactly that one; one that carries
+    /// none (a plain list taking a requested tuple shape) takes the declared
+    /// type's identity.
+    /// </summary>
+    public IReadOnlyList<BamlGeneratedValue> ReadTuple(
+        BamlGeneratedValue value,
+        ReadOnlySpan<byte> expectedTupleType,
+        int arity)
+    {
+        if (expectedTupleType.IsEmpty)
+        {
+            throw new ArgumentException(
+                "Generated tuple type metadata cannot be empty.",
+                nameof(expectedTupleType));
+        }
+
+        BamlGeneratedValue required = Require(value);
+        IReadOnlyList<BamlGeneratedValue> items = required.ReadTuple();
+        if (required.TupleTypeMetadata is { Length: > 0 } carried)
+        {
+            required.RequireTypeMetadata(expectedTupleType, carried, "tuple");
+        }
+
+        if (items.Count != arity)
+        {
+            throw new BamlProtocolException(
+                "The native bridge returned a tuple of the wrong arity.",
+                $"Expected {arity} tuple slots, received {items.Count}.");
+        }
+
+        return items;
     }
 
     public IReadOnlyDictionary<string, BamlGeneratedValue> ReadMap(
@@ -1069,6 +1098,12 @@ public sealed class BamlGeneratedOpaque : IDisposable, IEquatable<BamlGeneratedO
 
     internal global::Baml.BamlHandle Handle { get; }
 
+    /// <summary>
+    /// The engine reference, for an invocation control that hands the runtime
+    /// the instance itself (a trace selection).
+    /// </summary>
+    public global::Baml.BamlHandle InvocationHandle => Handle;
+
     public bool IsClosed => Handle.IsClosed;
 
     public BamlGeneratedOpaque Clone() => new(Handle.Clone());
@@ -1098,11 +1133,6 @@ public sealed class BamlGeneratedResource : IDisposable
         ?? throw new ObjectDisposedException(nameof(BamlGeneratedResource));
 
     public bool IsClosed => Volatile.Read(ref value) is null;
-
-    public BamlGeneratedValue InvocationValue => Value;
-
-    public global::Baml.BamlHandle InvocationHandle => Value.ReadClassFields()
-        .Single(item => item.Key == "_handle").Value.ReadHandle();
 
     public BamlGeneratedResource Clone()
     {
@@ -1204,6 +1234,10 @@ public sealed class BamlGeneratedValue
 
     internal byte[]? ItemTypeMetadata => itemTypeMetadata;
 
+    /// <summary>A tuple's own type, when it carries one.</summary>
+    internal byte[]? TupleTypeMetadata =>
+        kind == PrimitiveCarrierKind.Tuple ? itemTypeMetadata : null;
+
     internal byte[]? KeyTypeMetadata => keyTypeMetadata;
 
     internal byte[]? ValueTypeMetadata => valueTypeMetadata;
@@ -1276,6 +1310,48 @@ public sealed class BamlGeneratedValue
             listValue: values,
             itemTypeMetadata: itemTypeMetadata.ToArray(),
             sourcePath: sourcePath);
+    }
+
+    /// <summary>
+    /// A tuple, one carrier per slot. <paramref name="tupleTypeMetadata"/> is
+    /// the tuple's own type: a tuple a codec built states it, and one the
+    /// engine returned carries its instantiated type (the wire's
+    /// <c>tuple_value.tuple_type</c>). Only a plain list taking a requested
+    /// tuple shape has none; its identity is the type it decodes as.
+    /// </summary>
+    internal static BamlGeneratedValue CreateTuple(
+        IReadOnlyList<BamlGeneratedValue> values,
+        byte[]? tupleTypeMetadata,
+        string sourcePath = "generated argument") =>
+        new(
+            PrimitiveCarrierKind.Tuple,
+            listValue: values,
+            itemTypeMetadata: tupleTypeMetadata,
+            sourcePath: sourcePath);
+
+    /// <summary>The arity of a serialized tuple type.</summary>
+    internal static int TupleArity(ReadOnlySpan<byte> tupleTypeMetadata)
+    {
+        BamlTy type;
+        try
+        {
+            type = BamlTy.Parser.ParseFrom(tupleTypeMetadata);
+        }
+        catch (InvalidProtocolBufferException error)
+        {
+            throw new BamlProtocolException(
+                "Generated BAML type metadata is malformed.",
+                error.Message);
+        }
+
+        if (type.TyCase != BamlTy.TyOneofCase.Tuple || type.Tuple.Items.Count == 0)
+        {
+            throw new ArgumentException(
+                "Generated tuple type metadata must describe a tuple with at least one slot.",
+                nameof(tupleTypeMetadata));
+        }
+
+        return type.Tuple.Items.Count;
     }
 
     /// <summary>
@@ -1569,6 +1645,11 @@ public sealed class BamlGeneratedValue
         {
             declaredItem = structural.List.Item.ToByteArray();
         }
+        else if (kind == PrimitiveCarrierKind.Tuple
+            && structural.TyCase == BamlTy.TyOneofCase.Tuple)
+        {
+            declaredItem = structural.ToByteArray();
+        }
         else if (kind == PrimitiveCarrierKind.Map
             && structural.TyCase == BamlTy.TyOneofCase.Map)
         {
@@ -1645,6 +1726,12 @@ public sealed class BamlGeneratedValue
     internal IReadOnlyList<BamlGeneratedValue> ReadList()
     {
         RequireKind(PrimitiveCarrierKind.List);
+        return listValue!;
+    }
+
+    internal IReadOnlyList<BamlGeneratedValue> ReadTuple()
+    {
+        RequireKind(PrimitiveCarrierKind.Tuple);
         return listValue!;
     }
 
@@ -1986,4 +2073,5 @@ internal enum PrimitiveCarrierKind
     Type,
     Handle,
     HostCallable,
+    Tuple,
 }

@@ -9,9 +9,13 @@
 #include <chrono>
 #include <cstdio>
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <tuple>
 #include <type_traits>
+#include <variant>
 #include <vector>
 
 static void Require(bool condition, const char* message) {
@@ -404,6 +408,185 @@ static void TestTranscodeKeepsTheTypesTheEngineGave() {
           "a literal is implied by its scalar; nothing is stated");
 }
 
+static void TestTupleTranscodesUnderItsCarriedType() {
+  namespace pb = baml::detail::pb;
+  pb::BamlOutboundValue tuple;
+  pb::BamlTyTuple* carried =
+      tuple.mutable_tuple_value()->mutable_tuple_type()->mutable_tuple();
+  pb::BamlTyUnion* slot = carried->add_items()->mutable_union_();
+  slot->add_options()->mutable_primitive()->set_kind(
+      pb::BamlTyPrimitiveKind::BAML_TY_PRIMITIVE_INT);
+  slot->add_options()->mutable_primitive()->set_kind(
+      pb::BamlTyPrimitiveKind::BAML_TY_PRIMITIVE_STRING);
+  carried->add_items()->mutable_primitive()->set_kind(
+      pb::BamlTyPrimitiveKind::BAML_TY_PRIMITIVE_BOOL);
+  tuple.mutable_tuple_value()->add_items()->set_int_value(1);
+  tuple.mutable_tuple_value()->add_items()->set_bool_value(true);
+  pb::InboundValue inbound;
+  baml::detail::transcode_outbound_to_inbound(inbound, tuple);
+  Require(inbound.value_type().SerializeAsString() ==
+              tuple.tuple_value().tuple_type().SerializeAsString(),
+          "a tuple did not state the type it carries");
+  Require(inbound.list_value().values_size() == 2 &&
+              inbound.list_value().values(0).int_value() == 1 &&
+              inbound.list_value().values(1).bool_value(),
+          "a tuple's elements changed");
+
+  const auto refused = [](const pb::BamlOutboundValue& value) {
+    pb::InboundValue out;
+    try {
+      baml::detail::transcode_outbound_to_inbound(out, value);
+    } catch (const baml::error&) {
+      return true;
+    }
+    return false;
+  };
+  pb::BamlOutboundValue untyped;
+  untyped.mutable_tuple_value()->add_items()->set_int_value(1);
+  Require(refused(untyped), "a tuple without its type was restated");
+  pb::BamlOutboundValue short_type(tuple);
+  short_type.mutable_tuple_value()
+      ->mutable_tuple_type()
+      ->mutable_tuple()
+      ->mutable_items()
+      ->RemoveLast();
+  Require(refused(short_type), "a tuple was restated under the wrong arity");
+}
+
+static void TestUnionTakesTheTupleArmItsCarriedTypeSpells() {
+  namespace pb = baml::detail::pb;
+  using Exact = std::tuple<int64_t, std::string>;
+  using Open = std::tuple<int64_t, std::optional<std::string>>;
+  using Arms = baml::variant<Exact, Open>;
+  pb::BamlOutboundValue tuple;
+  tuple.mutable_tuple_value()->add_items()->set_int_value(1);
+  tuple.mutable_tuple_value()->add_items()->set_string_value("a");
+  *tuple.mutable_tuple_value()->mutable_tuple_type() =
+      baml::codec<Open>::baml_ty();
+  const Arms decoded = baml::codec<Arms>::decode(tuple);
+  Require(std::holds_alternative<Open>(decoded) &&
+              std::get<Open>(decoded) == Open(1, std::string("a")),
+          "a tuple did not take the arm its carried type spells");
+}
+
+struct Tracked {
+  static int decoded, encoded, live;
+  Tracked() { ++live; }
+  Tracked(const Tracked&) { ++live; }
+  Tracked(Tracked&&) noexcept { ++live; }
+  ~Tracked() { --live; }
+};
+int Tracked::decoded = 0;
+int Tracked::encoded = 0;
+int Tracked::live = 0;
+struct Unencodable {};
+
+namespace baml {
+template <>
+struct codec<Tracked> {
+  static detail::pb::BamlTy baml_ty() { return codec<int64_t>::baml_ty(); }
+  static void encode(detail::pb::InboundValue& out, const Tracked&) {
+    ++Tracked::encoded;
+    codec<int64_t>::encode(out, 1);
+  }
+  static Tracked decode(const detail::pb::BamlOutboundValue& raw) {
+    (void)codec<int64_t>::decode(raw);
+    ++Tracked::decoded;
+    return Tracked();
+  }
+};
+template <>
+struct codec<Unencodable> {
+  static detail::pb::BamlTy baml_ty() { return codec<int64_t>::baml_ty(); }
+  static void encode(detail::pb::InboundValue&, const Unencodable&) {
+    throw bridge_error("this slot cannot be encoded");
+  }
+};
+}  // namespace baml
+
+static void TestTupleFailingPartWayKeepsNothingAndDecodesOnce() {
+  namespace pb = baml::detail::pb;
+  using Tuple = std::tuple<Tracked, Tracked, int64_t>;
+  const auto tuple_of = [](std::vector<pb::BamlOutboundValue> items) {
+    pb::BamlOutboundValue tuple;
+    for (auto& item : items) *tuple.mutable_tuple_value()->add_items() = item;
+    return tuple;
+  };
+  pb::BamlOutboundValue one, word;
+  one.set_int_value(1);
+  word.set_string_value("not an int");
+  const auto refused = [](const pb::BamlOutboundValue& value) {
+    try {
+      (void)baml::codec<Tuple>::decode(value);
+    } catch (const baml::error&) {
+      return true;
+    }
+    return false;
+  };
+
+  Tracked::decoded = 0;
+  Require(refused(tuple_of({one, one, word})), "a wrong slot was decoded");
+  Require(Tracked::decoded == 2, "a slot was decoded other than once");
+  Require(Tracked::live == 0, "a decoded slot outlived the failed tuple");
+  Tracked::decoded = 0;
+  Require(refused(tuple_of({one, one})), "a short tuple was decoded");
+  Require(refused(tuple_of({one, one, one, one})), "a long tuple was decoded");
+  Require(Tracked::decoded == 0, "a slot was decoded before the arity check");
+  pb::BamlOutboundValue list;
+  for (int i = 0; i < 3; ++i)
+    list.mutable_list_value()->add_items()->set_int_value(1);
+  Require(refused(list), "a list decoded as a tuple");
+
+  Tracked::encoded = 0;
+  bool threw = false;
+  try {
+    pb::InboundValue out;
+    baml::codec<std::tuple<Tracked, Tracked, Unencodable>>::encode(
+        out, {Tracked(), Tracked(), Unencodable()});
+  } catch (const baml::bridge_error&) {
+    threw = true;
+  }
+  Require(threw, "an unencodable slot was encoded");
+  Require(Tracked::encoded == 2, "a slot was encoded other than once");
+  Require(Tracked::live == 0, "a slot outlived its failed encode");
+}
+
+static void TestDynamicValueKeepsTheCarriedTupleType() {
+  namespace pb = baml::detail::pb;
+  using Carried = std::tuple<baml::variant<int64_t, std::string>, bool>;
+  using Narrow = std::tuple<int64_t, bool>;
+  pb::BamlOutboundValue tuple;
+  tuple.mutable_tuple_value()->add_items()->set_int_value(1);
+  tuple.mutable_tuple_value()->add_items()->set_bool_value(true);
+  *tuple.mutable_tuple_value()->mutable_tuple_type() =
+      baml::codec<Carried>::baml_ty();
+  const baml::value value = baml::codec<baml::value>::decode(tuple);
+
+  Require(value.as<Carried>() == Carried(int64_t{1}, true),
+          "a dynamic tuple did not decode at its slot types");
+  using Arms = baml::variant<Narrow, Carried>;
+  Require(std::holds_alternative<Carried>(value.as<Arms>()),
+          "a dynamic tuple did not take the arm its carried type spells");
+  bool rejected = false;
+  try {
+    (void)value.as<std::tuple<int64_t>>();
+  } catch (const baml::error&) {
+    rejected = true;
+  }
+  Require(rejected, "a dynamic tuple decoded at the wrong arity");
+
+  pb::InboundValue restated;
+  baml::codec<baml::value>::encode(restated, value);
+  Require(restated.value_type().SerializeAsString() ==
+              baml::codec<Carried>::baml_ty().SerializeAsString(),
+          "a dynamic tuple went back without its carried type");
+  Require(baml::codec<std::vector<baml::value>>::baml_ty()
+              .list()
+              .item()
+              .has_unknown(),
+          "a dynamic value's position is not open");
+}
+
 // A media value holds content, never a path. Content that was read from a
 // file keeps the base name of that file.
 static void TestMediaContentReadFromAFileKeepsItsName() {
@@ -421,6 +604,28 @@ static void TestMediaContentReadFromAFileKeepsItsName() {
   Require(named != baml::image::from_base64("aGk=", "image/jpeg"),
           "content with and without a name compared equal");
   Require(!baml::image::from_base64("aGk=").name(), "base64 media has a name");
+}
+
+// A media value always has a kind: the type `media` admits each one, and a
+// payload naming none is refused.
+static void TestMediaValuesHaveAKind() {
+  namespace pb = baml::detail::pb;
+  pb::BamlOutboundValue value;
+  value.mutable_media_value()->set_media(pb::AUDIO);
+  value.mutable_media_value()->set_base64("aGk=");
+  Require(
+      baml::codec<baml::media>::decode(value).kind() == baml::media_kind::audio,
+      "media lost its kind");
+  for (int raw : {0, 5, 42}) {
+    value.mutable_media_value()->set_media(static_cast<pb::MediaTypeEnum>(raw));
+    bool threw = false;
+    try {
+      (void)baml::codec<baml::media>::decode(value);
+    } catch (const baml::error&) {
+      threw = true;
+    }
+    Require(threw, "media without a kind decoded");
+  }
 }
 
 static void RunTest(const char* name, void (*test)()) {
@@ -443,7 +648,7 @@ struct call_arg {
   std::string name;
 };
 
-std::vector<uint8_t> call_bytes(const std::vector<call_arg>& args) {
+pb::BamlToHostCall call_message(const std::vector<call_arg>& args) {
   pb::BamlToHostCall call;
   for (const call_arg& given : args) {
     pb::BamlToHostArg* arg = call.add_args();
@@ -453,8 +658,7 @@ std::vector<uint8_t> call_bytes(const std::vector<call_arg>& args) {
       arg->set_arg_name(given.name);
     }
   }
-  const std::string bytes = call.SerializeAsString();
-  return std::vector<uint8_t>(bytes.begin(), bytes.end());
+  return call;
 }
 
 pb::BamlOutboundValue int_value(int64_t value) {
@@ -507,7 +711,7 @@ static void TestCallbackCompletionsClassifyEachFault() {
   namespace pb = baml::detail::pb;
   using baml::detail::host_call_completion;
   using callbacks::call_arg;
-  using callbacks::call_bytes;
+  using callbacks::call_message;
   using callbacks::int_value;
   using callbacks::nested_error;
   using callbacks::nested_list;
@@ -519,24 +723,21 @@ static void TestCallbackCompletionsClassifyEachFault() {
     return x + 1;
   };
   pb::HostCallCompletion completion = host_call_completion(
-      plus_one, positional, call_bytes({call_arg(int_value(1))}));
+      plus_one, positional, call_message({call_arg(int_value(1))}));
   RequireOutcome(completion, pb::HostCallCompletion::kReturned, "returned");
   Require(completion.returned().int_value() == 2, "returned the wrong value");
 
   // Arguments the bridge cannot decode, or that do not match the callable's
   // parameters, are the bridge's own failure, never the callable's.
-  RequireOutcome(host_call_completion(plus_one, positional,
-                                      std::vector<uint8_t>{0xff, 0xff, 0xff}),
-                 pb::HostCallCompletion::kBridgeFailure, "malformed payload");
-  RequireOutcome(host_call_completion(plus_one, positional, call_bytes({})),
+  RequireOutcome(host_call_completion(plus_one, positional, call_message({})),
                  pb::HostCallCompletion::kBridgeFailure, "missing argument");
   RequireOutcome(host_call_completion(plus_one, positional,
-                                      call_bytes({call_arg(int_value(1)),
-                                                  call_arg(int_value(2))})),
+                                      call_message({call_arg(int_value(1)),
+                                                    call_arg(int_value(2))})),
                  pb::HostCallCompletion::kBridgeFailure, "extra argument");
   RequireOutcome(
       host_call_completion(plus_one, positional,
-                           call_bytes({call_arg(string_value("one"))})),
+                           call_message({call_arg(string_value("one"))})),
       pb::HostCallCompletion::kBridgeFailure, "undecodable argument");
   const std::function<int64_t(int64_t, baml::arg<int64_t>)> with_optional =
       [](int64_t x, baml::arg<int64_t> y) {
@@ -546,17 +747,17 @@ static void TestCallbackCompletionsClassifyEachFault() {
   RequireOutcome(
       host_call_completion(
           with_optional, optional_names,
-          call_bytes({call_arg(int_value(1)), call_arg(int_value(2), "z")})),
+          call_message({call_arg(int_value(1)), call_arg(int_value(2), "z")})),
       pb::HostCallCompletion::kBridgeFailure, "unknown optional argument");
   RequireOutcome(
       host_call_completion(
           with_optional, optional_names,
-          call_bytes({call_arg(int_value(1)), call_arg(int_value(2), "y"),
-                      call_arg(int_value(3), "y")})),
+          call_message({call_arg(int_value(1)), call_arg(int_value(2), "y"),
+                        call_arg(int_value(3), "y")})),
       pb::HostCallCompletion::kBridgeFailure, "repeated optional argument");
   completion = host_call_completion(
       with_optional, optional_names,
-      call_bytes({call_arg(int_value(1)), call_arg(int_value(2), "y")}));
+      call_message({call_arg(int_value(1)), call_arg(int_value(2), "y")}));
   RequireOutcome(completion, pb::HostCallCompletion::kReturned,
                  "optional argument by name");
   Require(completion.returned().int_value() == 3, "optional argument lost");
@@ -566,7 +767,7 @@ static void TestCallbackCompletionsClassifyEachFault() {
     throw std::out_of_range("missing");
   };
   completion = host_call_completion(fails, positional,
-                                    call_bytes({call_arg(int_value(1))}));
+                                    call_message({call_arg(int_value(1))}));
   RequireOutcome(completion, pb::HostCallCompletion::kRaised, "raised");
   Require(completion.raised().message() == "missing" &&
               completion.raised().handle() != 0,
@@ -576,7 +777,7 @@ static void TestCallbackCompletionsClassifyEachFault() {
     throw baml::bridge_error("a nested call's argument was refused");
   };
   RequireOutcome(host_call_completion(sdk_failure, positional,
-                                      call_bytes({call_arg(int_value(1))})),
+                                      call_message({call_arg(int_value(1))})),
                  pb::HostCallCompletion::kRaised,
                  "a nested call's SDK error is the callable's own");
 
@@ -586,7 +787,7 @@ static void TestCallbackCompletionsClassifyEachFault() {
     throw baml::host_throw<std::string>("bad");
   };
   completion = host_call_completion(throws_value, positional,
-                                    call_bytes({call_arg(int_value(1))}));
+                                    call_message({call_arg(int_value(1))}));
   RequireOutcome(completion, pb::HostCallCompletion::kThrown, "thrown");
   Require(completion.thrown().string_value() == "bad", "thrown value lost");
   const std::function<int64_t(int64_t)> throws_deep = [](int64_t) -> int64_t {
@@ -594,7 +795,7 @@ static void TestCallbackCompletionsClassifyEachFault() {
         baml::codec<baml::value>::decode(nested_list(60)));
   };
   completion = host_call_completion(throws_deep, positional,
-                                    call_bytes({call_arg(int_value(1))}));
+                                    call_message({call_arg(int_value(1))}));
   RequireOutcome(completion, pb::HostCallCompletion::kBridgeFailure,
                  "thrown value too deep");
   Require(
@@ -611,7 +812,7 @@ static void TestCallbackCompletionsClassifyEachFault() {
       return baml::codec<baml::value>::decode(nested_list(levels));
     };
     return host_call_completion(deep, positional,
-                                call_bytes({call_arg(int_value(1))}));
+                                call_message({call_arg(int_value(1))}));
   };
   RequireOutcome(returning(48), pb::HostCallCompletion::kReturned,
                  "a result at the wire's limit");
@@ -623,7 +824,7 @@ static void TestCallbackCompletionsClassifyEachFault() {
     return baml::bigint("twelve");
   };
   RequireOutcome(host_call_completion(malformed, positional,
-                                      call_bytes({call_arg(int_value(1))})),
+                                      call_message({call_arg(int_value(1))})),
                  pb::HostCallCompletion::kContractViolation, "unfit result");
 
   // A BAML error or panic from a nested call the callable lets through goes
@@ -640,7 +841,7 @@ static void TestCallbackCompletionsClassifyEachFault() {
   };
   for (int round = 0; round < 2; ++round) {
     completion = host_call_completion(forwards, positional,
-                                      call_bytes({call_arg(int_value(1))}));
+                                      call_message({call_arg(int_value(1))}));
     RequireOutcome(completion, pb::HostCallCompletion::kThrown,
                    "a forwarded BAML error");
     Require(completion.thrown().value_type().class_ty().name() == "user.Nested",
@@ -657,18 +858,17 @@ static void TestCallbackCompletionsClassifyEachFault() {
   const std::function<int64_t(int64_t)> forwards_unstatable =
       [&](int64_t) -> int64_t { throw unstatable_error; };
   RequireOutcome(host_call_completion(forwards_unstatable, positional,
-                                      call_bytes({call_arg(int_value(1))})),
+                                      call_message({call_arg(int_value(1))})),
                  pb::HostCallCompletion::kBridgeFailure,
                  "a forwarded value naming an unnameable declaration");
   pb::BamlOutboundValue unknown_handle;
   unknown_handle.mutable_handle_value()->set_key(~uint64_t{0} - 1);
-  unknown_handle.mutable_handle_value()->set_handle_type(
-      pb::UNTAGGED_RUST_DATA);
+  unknown_handle.mutable_handle_value()->set_handle_type(pb::UNTAGGED_BEX_HEAP);
   const baml::error unclonable_error = nested_error(unknown_handle);
   const std::function<int64_t(int64_t)> forwards_unclonable =
       [&](int64_t) -> int64_t { throw unclonable_error; };
   RequireOutcome(host_call_completion(forwards_unclonable, positional,
-                                      call_bytes({call_arg(int_value(1))})),
+                                      call_message({call_arg(int_value(1))})),
                  pb::HostCallCompletion::kBridgeFailure,
                  "a forwarded value whose handle cannot be cloned");
 }
@@ -710,7 +910,147 @@ static void TestAHostCallableComesBack() {
               restated.value_type().SerializeAsString() ==
                   sent.value_type().SerializeAsString(),
           "a host callable went back without its function type");
-  baml::detail::host_value_registry::instance().release(sent.handle().key());
+  auto& registry = baml::detail::host_value_registry::instance();
+  Require(registry.count(sent.handle().key()) == 2,
+          "a host callable went back without a reference of its own");
+  baml::detail::release_input_value(restated);
+  baml::detail::release_input_value(sent);
+  Require(!registry.find_callable(sent.handle().key()),
+          "a host callable outlived every reference to it");
+}
+
+namespace host_keys {
+
+namespace pb = baml::detail::pb;
+
+pb::BamlOutboundValue received_key(uint64_t key, pb::BamlHandleType type) {
+  pb::BamlOutboundValue received;
+  received.mutable_handle_value()->set_key(key);
+  received.mutable_handle_value()->set_handle_type(type);
+  return received;
+}
+
+uint64_t sent_key(const baml::host_value& value) {
+  pb::InboundValue sent;
+  baml::codec<baml::host_value>::encode(sent, value);
+  return sent.handle().key();
+}
+
+}  // namespace host_keys
+
+// Each send of a host key takes one reference and each release gives some
+// back: one value is one key while any reference is out, a received key
+// sent again takes one more, and a key whose references are all given back
+// is gone and is never sent again.
+static void TestHostKeysCountTheirReferences() {
+  namespace pb = baml::detail::pb;
+  using host_keys::received_key;
+  using host_keys::sent_key;
+  auto& registry = baml::detail::host_value_registry::instance();
+
+  const baml::host_value value(std::string("counted"));
+  const uint64_t key = sent_key(value);
+  Require(sent_key(value) == key, "one value went under two keys");
+  Require(registry.count(key) == 2, "a send took no reference");
+
+  pb::InboundValue restated;
+  baml::detail::transcode_outbound_to_inbound(
+      restated, received_key(key, pb::HOST_VALUE_OPAQUE));
+  Require(restated.handle().key() == key && registry.count(key) == 3,
+          "a received key went back without a reference of its own");
+
+  baml_cpp_host_release_trampoline(key, 2);
+  Require(registry.count(key) == 1, "a release gave back the wrong count");
+  baml_cpp_host_release_trampoline(key, 1);
+  Require(!registry.find_value(key), "a key outlived its references");
+  // A release of a key no longer registered is ignored.
+  baml_cpp_host_release_trampoline(key, 1);
+
+  bool refused = false;
+  try {
+    baml::detail::transcode_outbound_to_inbound(
+        restated, received_key(key, pb::HOST_VALUE_OPAQUE));
+  } catch (const baml::bridge_error&) {
+    refused = true;
+  }
+  Require(refused, "a key no longer registered was sent again");
+  Require(!registry.find_value(key), "a refused send registered its key");
+
+  // The value itself is still the host's: sent again, it is registered anew.
+  const uint64_t again = sent_key(value);
+  Require(again != key && registry.count(again) == 1,
+          "a value whose key was released did not register anew");
+  baml_cpp_host_release_trampoline(again, 1);
+}
+
+// A send racing the engine's release either takes its reference first, so
+// the key survives the release, or finds the key gone and is refused.
+static void TestASendRacingAReleaseKeepsOrRefusesTheKey() {
+  namespace pb = baml::detail::pb;
+  using host_keys::received_key;
+  using host_keys::sent_key;
+  auto& registry = baml::detail::host_value_registry::instance();
+  int kept = 0, refused = 0;
+  for (int round = 0; round < 200; ++round) {
+    const uint64_t key = sent_key(baml::host_value(round));
+    bool sent = false;
+    std::thread sender([&] {
+      pb::InboundValue restated;
+      try {
+        baml::detail::transcode_outbound_to_inbound(
+            restated, received_key(key, pb::HOST_VALUE_OPAQUE));
+        sent = true;
+      } catch (const baml::bridge_error&) {
+      }
+    });
+    baml_cpp_host_release_trampoline(key, 1);
+    sender.join();
+    if (sent) {
+      ++kept;
+      Require(registry.count(key) == 1, "a sent key lost its reference");
+      baml_cpp_host_release_trampoline(key, 1);
+    } else {
+      ++refused;
+    }
+    Require(!registry.find_value(key), "a key outlived its references");
+  }
+  Require(kept + refused == 200, "a round was lost");
+}
+
+// A host value decodes to the value this process registered, however often
+// it is decoded; a received `baml::value` holds its host keys while it
+// lives; and only the wire the engine sent carries pins.
+static void TestDecodedHostValuesAreTheRegisteredValue() {
+  namespace pb = baml::detail::pb;
+  using host_keys::received_key;
+  using host_keys::sent_key;
+  auto& registry = baml::detail::host_value_registry::instance();
+  const baml::host_value value(std::string("same"));
+  const uint64_t key = sent_key(value);
+  pb::BamlOutboundValue received = received_key(key, pb::HOST_VALUE_OPAQUE);
+  received.mutable_handle_value()->set_pin(~uint64_t{0} - 2);
+
+  const baml::host_value first =
+      baml::codec<baml::host_value>::decode(received);
+  const baml::host_value second =
+      baml::codec<baml::host_value>::decode(received);
+  Require(first == value && second == value && first == second,
+          "a decoded host value is not the value this process sent");
+  Require(!(first == baml::host_value(std::string("same"))),
+          "two host values with equal contents are one value");
+  Require(baml::detail::clone_control_value(received).handle_value().pin() == 0,
+          "a clone carries the wire's pin");
+  {
+    pb::BamlOutboundValue unpinned(received);
+    unpinned.mutable_handle_value()->clear_pin();
+    const baml::value held = baml::codec<baml::value>::decode(unpinned);
+    Require(registry.count(key) == 2, "a received value holds no reference");
+    baml_cpp_host_release_trampoline(key, 1);
+    Require(held.as<baml::host_value>() == value,
+            "a received value lost its host key");
+  }
+  Require(!registry.find_value(key),
+          "a received value kept its host key past its life");
 }
 
 int main() {
@@ -722,12 +1062,21 @@ int main() {
   RunTest("bigint codec", TestBigintCodec);
   RunTest("transcode keeps engine types",
           TestTranscodeKeepsTheTypesTheEngineGave);
+  RunTest("tuple transcodes under its carried type",
+          TestTupleTranscodesUnderItsCarriedType);
+  RunTest("union takes the tuple arm its carried type spells",
+          TestUnionTakesTheTupleArmItsCarriedTypeSpells);
+  RunTest("tuple failing part way keeps nothing and decodes once",
+          TestTupleFailingPartWayKeepsNothingAndDecodesOnce);
+  RunTest("dynamic value keeps the carried tuple type",
+          TestDynamicValueKeepsTheCarriedTupleType);
   RunTest("portable prompt and media",
           TestPortableValuesTranscodeWithoutHandles);
   RunTest("typed spec, stream, prompt, and media codecs",
           TestTypedSpecStreamAndPortableValueCodecs);
   RunTest("media reads files now and keeps their names",
           TestMediaContentReadFromAFileKeepsItsName);
+  RunTest("media values have a kind", TestMediaValuesHaveAKind);
   RunTest("unhandled_spawn_error_uses_host_default",
           TestUnhandledSpawnErrorUsesHostDefault);
   RunTest("type values cross as their one spelling",
@@ -737,6 +1086,11 @@ int main() {
   RunTest("callback completions classify each fault",
           TestCallbackCompletionsClassifyEachFault);
   RunTest("a host callable comes back", TestAHostCallableComesBack);
+  RunTest("host keys count their references", TestHostKeysCountTheirReferences);
+  RunTest("a send racing a release keeps or refuses the key",
+          TestASendRacingAReleaseKeepsOrRefusesTheKey);
+  RunTest("decoded host values are the registered value",
+          TestDecodedHostValuesAreTheRegisteredValue);
   std::printf("bridge core smoke: all ok\n");
   return 0;
 }

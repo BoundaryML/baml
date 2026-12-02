@@ -117,6 +117,10 @@ pub(crate) fn wire_ty(
             let item = wire_ty(item, ctx, type_var)?;
             quote! { #internal::list_ty(#item) }
         }
+        Ty::Tuple(items) => {
+            let items = each(items)?;
+            quote! { #internal::tuple_ty(::std::vec![#(#items),*]) }
+        }
         Ty::Map { key, value } => {
             let key = wire_ty(key, ctx, type_var)?;
             let value = wire_ty(value, ctx, type_var)?;
@@ -157,7 +161,6 @@ pub(crate) fn wire_ty(
             let error = wire_ty(error, ctx, type_var)?;
             quote! { #internal::future_ty(#value, #error) }
         }
-        Ty::RustType => leaf(quote! { RustType(::baml_bridge::wire::BamlTyRustType {}) }),
         Ty::Type => leaf(quote! { MetaType(::baml_bridge::wire::BamlTyMetaType {}) }),
         Ty::Resource => leaf(quote! { Resource(::baml_bridge::wire::BamlTyResource {}) }),
         Ty::PromptAst => leaf(quote! { PromptAst(::baml_bridge::wire::BamlTyPromptAst {}) }),

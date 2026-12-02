@@ -1,14 +1,15 @@
 //! The dispatch loop's fast path must not change what a program computes.
 //!
 //! Every program here runs with the fast path on and off
-//! (`BexVm::dispatch_fast_path`), with telemetry present and absent (the
-//! fast path runs plain calls and returns only without it, as with
-//! `BAML_TELEMETRY=off`), and at several early-yield intervals with a park
-//! request pending, so execution hands off between the fast path, the full
-//! dispatch and the engine loop at many different instructions. The result
-//! and the number of early yields must be identical in every mode: the yield
-//! count also checks that both paths tick the early-yield counter at the
-//! same instructions.
+//! (`BexVm::dispatch_fast_path`), with telemetry present and absent (as with
+//! `BAML_TELEMETRY=off`), with and without a context every frame inherits
+//! (the engine installs one), and at several early-yield intervals with a
+//! park request pending, so execution hands off between the fast path, the
+//! full dispatch and the engine loop at many different instructions. The
+//! result and the number of early yields must be identical in every mode:
+//! the yield count also checks that both paths tick the early-yield counter
+//! at the same instructions. (What telemetry records is checked by the VM's
+//! `fast_path_records_what_the_full_dispatch_records`.)
 //!
 //! The programs cover what the fast path runs (local and constant traffic,
 //! int arithmetic and comparisons, truthiness, branches, field loads, exact
@@ -20,6 +21,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use baml_test_support::compile_source;
 use bex_vm::{BexVm, VmExecState};
+use btel_types::context::{Context, ContextPatch, ContextValue};
 
 const PROGRAMS: &[(&str, &str)] = &[
     (
@@ -105,6 +107,28 @@ const PROGRAMS: &[(&str, &str)] = &[
         "#,
     ),
     (
+        "tuples across allocation, field loads and generic calls",
+        r#"
+        class Box { value: int }
+        function make(n: int) -> (int, Box) { (n, Box { value: n + 1 }) }
+        function tagged<T>(value: T) -> (T, int?) { (value, null) }
+        function score(pair: (int, Box)) -> int { pair.0 + pair.1.value }
+        function main() -> int {
+            let total = 0;
+            for (let i = 0; i < 30; i += 1) {
+                let pair = make(i);
+                let (let n, let box) = pair;
+                total += score(pair) + n + box.value;
+            }
+            let nested = tagged<(int, Box)>(make(4));
+            if (reflect.Type.of_value(nested) == reflect.Type.of<((int, Box), int?)>()) {
+                total += 10000;
+            }
+            total + nested.0.1.value
+        }
+        "#,
+    ),
+    (
         "arrays and maps",
         r#"
         function sort(xs: int[]) -> int[] {
@@ -177,26 +201,28 @@ const PROGRAMS: &[(&str, &str)] = &[
         r#"
         function grow(seed: int) -> int {
             let x = seed;
-            while (true) { x = x * 3; }
+            for (let i = 0; i < 100; i += 1) { x = x * 3; }
             x
         }
         function inc(seed: int) -> int {
             let x = seed;
-            while (true) { x = x + 4611686018427387; }
+            for (let i = 0; i < 3000; i += 1) { x = x + 4611686018427387; }
             x
         }
         function dec(seed: int) -> int {
             let x = seed;
-            while (true) { x = x - 4611686018427387; }
+            for (let i = 0; i < 2000; i += 1) { x = x - 4611686018427387; }
             x
         }
         function recurse(n: int) -> int { recurse(n + 1) }
+        function quotient(n: int) -> int { 100 / n }
         function main() -> int {
-            let a = grow(1) catch (e) { baml.panics.IntegerOverflow => 1 };
-            let b = inc(0) catch (e) { baml.panics.IntegerOverflow => 20 };
-            let c = dec(0) catch (e) { baml.panics.IntegerOverflow => 300 };
+            let a = grow(1) % 1000;
+            let b = inc(0) % 1000;
+            let c = dec(0) % 1000;
             let d = recurse(0) catch (e) { baml.panics.StackOverflow => 4000 };
-            a + b + c + d
+            let q = quotient(0) catch (e) { baml.panics.DivisionByZero => 50000 };
+            a + b + c + d + q
         }
         "#,
     ),
@@ -225,6 +251,7 @@ fn run(
     source: &str,
     fast_path: bool,
     telemetry: bool,
+    context: bool,
     interval: Option<u64>,
 ) -> (Result<i64, String>, usize) {
     let program = compile_source(source);
@@ -234,6 +261,18 @@ fn run(
     vm.dispatch_fast_path = fast_path;
     if !telemetry {
         vm.disable_telemetry();
+    }
+    if context {
+        vm.set_root_context(
+            Context::default().with_patch(&ContextPatch {
+                metadata: [(
+                    "baml_version".to_owned(),
+                    Some(ContextValue::String("test".to_owned())),
+                )]
+                .into(),
+                distinct_id: None,
+            }),
+        );
     }
     if let Some(interval) = interval {
         vm.early_yield = bex_vm_types::EarlyYieldCheck::with_interval(Arc::clone(&flag), interval);
@@ -259,22 +298,29 @@ fn run(
 #[test]
 fn fast_path_matches_full_dispatch() {
     for (name, source) in PROGRAMS {
-        let expected = run(source, false, true, None).0;
+        let expected = run(source, false, true, false, None).0;
         assert!(expected.is_ok(), "{name}: {expected:?}");
         for telemetry in [true, false] {
-            for &interval in INTERVALS {
-                let full = run(source, false, telemetry, interval);
-                let fast = run(source, true, telemetry, interval);
-                assert_eq!(
-                    fast, full,
-                    "{name}, telemetry {telemetry}, early-yield interval {interval:?}: \
-                     (result, yields) with the fast path differ from the full dispatch"
-                );
-                // Neither telemetry nor a park request changes the result.
-                assert_eq!(
-                    full.0, expected,
-                    "{name}, telemetry {telemetry}, {interval:?}"
-                );
+            for context in [true, false] {
+                // Programs run under a context; without one, the
+                // early-yield boundaries are those with one.
+                let intervals = if context { INTERVALS } else { &INTERVALS[..2] };
+                for &interval in intervals {
+                    let full = run(source, false, telemetry, context, interval);
+                    let fast = run(source, true, telemetry, context, interval);
+                    assert_eq!(
+                        fast, full,
+                        "{name}, telemetry {telemetry}, context {context}, early-yield \
+                         interval {interval:?}: (result, yields) with the fast path differ \
+                         from the full dispatch"
+                    );
+                    // Neither telemetry, a context nor a park request
+                    // changes the result.
+                    assert_eq!(
+                        full.0, expected,
+                        "{name}, telemetry {telemetry}, context {context}, {interval:?}"
+                    );
+                }
             }
         }
     }

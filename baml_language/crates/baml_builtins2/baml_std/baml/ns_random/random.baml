@@ -15,18 +15,12 @@ interface Rng {
     ///   (for example, if the underlying system random number generator is unavailable)
     function random(self, bytes: int) -> uint8array throws never;
 
-    /// Returns a uniformly random `int` over the full `[int.min_value(),
-    /// int.max_value()]` range.
-    ///
-    /// BAML `int` is 63-bit, so this discards a single bit of the 64 drawn (the
-    /// top bit of the first byte). The remaining 63 bits are uniform, and so is
-    /// the value they spell.
+    /// Returns a uniformly random `int`: every value from `int.min_value()`
+    /// to `int.max_value()` is equally likely. `int.random` and `float.random`
+    /// map these draws onto their ranges.
     function random_int(self) -> int throws never {
         let bytes = self.random(8);
-        // `<<` truncates to the 63-bit width, so the first byte's top bit falls
-        // off the end and its bit 6 lands on bit 62, the sign. No branch on
-        // the sign is needed: the 63 surviving bits already tile the whole
-        // signed range, one draw per value.
+        // Big-endian: the first byte lands on the sign bit.
         (bytes[0] << 56)
             | (bytes[1] << 48)
             | (bytes[2] << 40)
@@ -65,10 +59,10 @@ class SystemRandom {
 /// NOT cryptographically secure: its output is predictable from observed draws.
 /// Never use it for keys, tokens, nonces, or any security-sensitive value — use
 /// `SystemRandom` or a well-seeded `ChaCha20` instead.
+///
+/// `baml.deep_copy` forks the generator: the copy starts from the original's
+/// current state, so both go on to draw the same values.
 class Xoshiro256PlusPlus {
-    /// Opaque, mutex-guarded generator state owned by the Rust runtime.
-    _state: $rust_type,
-
     /// Creates a new `Xoshiro256PlusPlus` pseudo-random number generator.
     ///
     /// # Parameters
@@ -78,9 +72,9 @@ class Xoshiro256PlusPlus {
     ///
     /// # Panics
     /// If `seed` is shorter than 32 bytes.
-    function new(
-        seed: uint8array = SystemRandom.get().random(32),
-    ) -> Xoshiro256PlusPlus throws never {
+    function new(seed: uint8array = SystemRandom.get().random(32)) -> Xoshiro256PlusPlus
+        throws never
+    {
         // A `$rust_function` builtin can't fill omitted default args, so this
         // thin wrapper resolves the default seed and forwards to `_new` (whose
         // `seed` is required) — the `net.TcpStream.connect`/`_connect` convention.
@@ -104,6 +98,8 @@ class Xoshiro256PlusPlus {
             $rust_function
         }
     }
+
+    @@rust_type("Xoshiro256PlusPlus")
 }
 
 /// A seedable, deterministic CSPRNG (ChaCha20). Given the same seed it always
@@ -111,10 +107,11 @@ class Xoshiro256PlusPlus {
 /// with high-entropy input — e.g. 32 bytes drawn from `SystemRandom` (the
 /// default when no seed is given). A low-entropy or attacker-known seed makes
 /// its output predictable.
+///
+/// `baml.deep_copy` forks the generator: the copy starts from the original's
+/// current state, so both go on to draw the same values. Anything drawn from
+/// one is known to whoever holds the other; never draw secrets from both.
 class ChaCha20 {
-    /// Opaque, mutex-guarded generator state owned by the Rust runtime.
-    _state: $rust_type,
-
     /// Creates a new `ChaCha20` pseudo-random number generator.
     ///
     /// # Parameters
@@ -148,4 +145,6 @@ class ChaCha20 {
             $rust_function
         }
     }
+
+    @@rust_type("ChaCha20")
 }

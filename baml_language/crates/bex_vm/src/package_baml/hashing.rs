@@ -1,4 +1,4 @@
-use std::{collections::HashSet, sync::Arc};
+use std::collections::HashSet;
 
 use bex_vm_types::{HeapPtr, Object, RealizedTy, RootHaver, RootVisitor, Value, ValueKind};
 
@@ -9,7 +9,9 @@ enum Work {
     Value(Value, bool),
     Exit(HeapPtr),
     MapEntry(Value, Value),
-    FinishMapEntry(Value, Arc<super::hasher::HasherState>),
+    /// The entry's hasher is finished, and the state it replaced is the one
+    /// to restore.
+    FinishMapEntry(Value),
     FinishMap,
 }
 
@@ -47,6 +49,21 @@ fn hash_float(value: f64) -> Vec<u8> {
 }
 
 impl HashDriver {
+    /// An instance's own bytes, its class and field count; its fields are
+    /// queued to hash after it, in order.
+    fn instance_bytes(&mut self, vm: &mut BexVm, ptr: HeapPtr) -> Vec<u8> {
+        let instance = vm.get_instance(ptr).expect("an instance pointer");
+        let type_tag = instance.class_object().type_tag.as_i64();
+        let mut bytes = framed(9, &type_tag.to_le_bytes());
+        bytes.extend_from_slice(&(instance.field_len() as u64).to_le_bytes());
+        let fields: Vec<_> = instance.fields().collect();
+        for field in fields.into_iter().rev() {
+            let value = vm.field_to_value(field);
+            self.pending.push(Work::Value(value, true));
+        }
+        bytes
+    }
+
     fn drive(mut self, vm: &mut BexVm) -> NativeCallResult {
         while let Some(work) = self.pending.pop() {
             let bytes = match work {
@@ -55,19 +72,23 @@ impl HashDriver {
                     continue;
                 }
                 Work::MapEntry(key, value) => {
-                    let (state, handle) = super::hasher::new_state(vm);
+                    let state = super::hasher::new_state(vm);
                     let previous = std::mem::replace(&mut self.state, state);
-                    self.pending.push(Work::FinishMapEntry(previous, handle));
+                    self.pending.push(Work::FinishMapEntry(previous));
                     self.pending.push(Work::Value(value, true));
                     self.pending.push(Work::Value(key, true));
                     continue;
                 }
-                Work::FinishMapEntry(previous, handle) => {
-                    self.state = previous;
+                Work::FinishMapEntry(previous) => {
+                    let entry = std::mem::replace(&mut self.state, previous);
+                    let hash = match super::hasher::finish_state(vm, entry) {
+                        Ok(hash) => hash,
+                        Err(error) => return error.into(),
+                    };
                     self.map_hashes
                         .last_mut()
                         .expect("map entry belongs to an active map")
-                        .push(super::hasher::finish_state(&handle));
+                        .push(hash);
                     continue;
                 }
                 Work::FinishMap => {
@@ -132,6 +153,8 @@ impl HashDriver {
                         ValueKind::Float(value) => hash_float(value),
                         ValueKind::Object(ptr) => match vm.get_object(ptr) {
                             Object::Float(value) => hash_float(*value),
+                            // The same bytes as an inline int of that value.
+                            Object::Int(value) => framed(1, &value.to_le_bytes()),
                             Object::Bigint(value) => framed(4, &value.to_signed_bytes_le()),
                             Object::String(value) => framed(5, value.as_bytes()),
                             Object::Uint8Array(value) => framed(6, &value.lock()),
@@ -155,23 +178,7 @@ impl HashDriver {
                                 }
                                 continue;
                             }
-                            Object::Instance(instance) => {
-                                let Object::Class(class) = vm.get_object(instance.class) else {
-                                    return panic("Invalid class while hashing");
-                                };
-                                let mut bytes = framed(9, &class.type_tag.as_i64().to_le_bytes());
-                                bytes.extend_from_slice(
-                                    &(instance.fields.len() as u64).to_le_bytes(),
-                                );
-                                self.pending.extend(
-                                    instance
-                                        .fields
-                                        .iter()
-                                        .rev()
-                                        .map(|field| Work::Value(field.load(), true)),
-                                );
-                                bytes
-                            }
+                            Object::Instance => self.instance_bytes(vm, ptr),
                             Object::Variant(variant) => {
                                 let Object::Enum(enm) = vm.get_object(variant.enm) else {
                                     return panic("Invalid enum while hashing");
@@ -180,6 +187,56 @@ impl HashDriver {
                                 bytes.extend_from_slice(&(variant.index as u64).to_le_bytes());
                                 bytes
                             }
+                            // A `@@rust_type` class hashes only through an
+                            // explicit implementation (the checker refuses a
+                            // structural hash of one), so no kind hashes here.
+                            Object::RustInstance(instance) => match &instance.payload {
+                                bex_vm_types::RustPayload::Foreign(_)
+                                | bex_vm_types::RustPayload::DefaultHasher(_)
+                                | bex_vm_types::RustPayload::Sha256(_)
+                                | bex_vm_types::RustPayload::Aes256GcmSiv(_)
+                                | bex_vm_types::RustPayload::Aes128GcmSiv(_)
+                                | bex_vm_types::RustPayload::ChaCha20Poly1305(_)
+                                | bex_vm_types::RustPayload::XChaCha20Poly1305(_)
+                                | bex_vm_types::RustPayload::Regex(_)
+                                | bex_vm_types::RustPayload::CsvRecord(_)
+                                | bex_vm_types::RustPayload::Semaphore(_)
+                                | bex_vm_types::RustPayload::Permit(_)
+                                | bex_vm_types::RustPayload::Ticket(_)
+                                | bex_vm_types::RustPayload::CancelToken(_)
+                                | bex_vm_types::RustPayload::SpanId(_)
+                                | bex_vm_types::RustPayload::TraceOptions(_)
+                                | bex_vm_types::RustPayload::ReservedSpan(_)
+                                | bex_vm_types::RustPayload::File(_)
+                                | bex_vm_types::RustPayload::Glob(_)
+                                | bex_vm_types::RustPayload::OutputFormat(_)
+                                | bex_vm_types::RustPayload::Lock(_)
+                                | bex_vm_types::RustPayload::TcpStream(_)
+                                | bex_vm_types::RustPayload::TcpListener(_)
+                                | bex_vm_types::RustPayload::UdpSocket(_)
+                                | bex_vm_types::RustPayload::Xoshiro256PlusPlus(_)
+                                | bex_vm_types::RustPayload::ChaCha20(_)
+                                | bex_vm_types::RustPayload::InterfaceWitness(_)
+                                | bex_vm_types::RustPayload::CsvReader(_)
+                                | bex_vm_types::RustPayload::CsvWriter(_)
+                                | bex_vm_types::RustPayload::ClassBuilder(_)
+                                | bex_vm_types::RustPayload::ChildProcess(_)
+                                | bex_vm_types::RustPayload::ReadPipe(_)
+                                | bex_vm_types::RustPayload::WritePipe(_)
+                                | bex_vm_types::RustPayload::WebSocket(_)
+                                | bex_vm_types::RustPayload::HttpBody(_)
+                                | bex_vm_types::RustPayload::SseStream(_)
+                                | bex_vm_types::RustPayload::HttpServer(_)
+                                | bex_vm_types::RustPayload::TlsKeys(_)
+                                | bex_vm_types::RustPayload::HostValue(_)
+                                | bex_vm_types::RustPayload::Image(_)
+                                | bex_vm_types::RustPayload::Audio(_)
+                                | bex_vm_types::RustPayload::Pdf(_)
+                                | bex_vm_types::RustPayload::Video(_)
+                                | bex_vm_types::RustPayload::Prompt(_) => {
+                                    return panic("Value does not support structural hashing");
+                                }
+                            },
                             _ => return panic("Value does not support structural hashing"),
                         },
                     }
@@ -221,7 +278,7 @@ impl RootHaver for Work {
                 key.visit_roots(visitor);
                 value.visit_roots(visitor);
             }
-            Work::FinishMapEntry(previous, _) => previous.visit_roots(visitor),
+            Work::FinishMapEntry(previous) => previous.visit_roots(visitor),
             Work::FinishMap => {}
         }
     }
@@ -280,11 +337,13 @@ mod tests {
 
     use super::framed;
 
-    /// What the driver computes for a primitive: its framing written to a
-    /// fresh `baml.hash.DefaultHasher`, as a map's key hash.
-    fn driver_hash(tag: u8, bytes: &[u8]) -> u64 {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        hasher.write(&framed(tag, bytes));
+    /// What a map computes for a key whose `Hash` runs BAML code and writes
+    /// `chunks`: a map-key hasher fed those writes, then finished.
+    fn driver_hash(chunks: &[&[u8]]) -> u64 {
+        let mut hasher = bex_vm_types::map_key_hasher();
+        for chunk in chunks {
+            hasher.write(chunk);
+        }
         hasher.finish()
     }
 
@@ -296,14 +355,34 @@ mod tests {
         for int in [0, 1, -1, 42, i64::from(i32::MAX), -(1 << 62)] {
             assert_eq!(
                 bex_vm_types::map_int_hash(int),
-                driver_hash(1, &int.to_le_bytes())
+                driver_hash(&[&framed(1, &int.to_le_bytes())])
             );
         }
-        for text in ["", "a", "ggtatt", "a string longer than one SipHash block"] {
+        let long = "a key longer than the stack buffer a native hash frames into, ".repeat(3);
+        for text in [
+            "",
+            "a",
+            "ggtatt",
+            "a string longer than sixteen bytes",
+            &long,
+        ] {
             assert_eq!(
                 bex_vm_types::map_string_hash(text),
-                driver_hash(5, text.as_bytes())
+                driver_hash(&[&framed(5, text.as_bytes())])
             );
         }
+    }
+
+    /// `baml.hash.Hasher` promises that writing a stream in chunks hashes
+    /// like writing it whole; a map's key hash keeps that promise.
+    #[test]
+    fn map_key_hash_ignores_chunking() {
+        let stream = framed(5, b"a string longer than sixteen bytes");
+        let whole = driver_hash(&[&stream]);
+        for split in [0, 1, 9, 17, stream.len()] {
+            let (head, tail) = stream.split_at(split);
+            assert_eq!(driver_hash(&[head, tail]), whole);
+        }
+        assert_ne!(driver_hash(&[&framed(5, b"ggtatt")]), whole);
     }
 }

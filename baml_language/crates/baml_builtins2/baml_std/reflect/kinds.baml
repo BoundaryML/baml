@@ -95,9 +95,6 @@ class Class {
     /// `int[]`, and `[]` fits no typed list. Build such a value with the
     /// field's type first, as in `let tags: string[] = [];`.
     ///
-    /// A native handle, such as the `_handle` field of a `baml.regex.Regex`,
-    /// has no BAML type. It fits only a field of type `unknown`.
-    ///
     /// # Parameters
     ///
     /// - `fields`: each field's value, keyed by the field's declared name.
@@ -183,10 +180,9 @@ class Enum {
     /// identity even when its name and rows are byte-identical.
     //baml:mut_vm
     //baml:fallible
-    function new(
-        name: string,
-        values: (string | root.enum.Value)[],
-    ) -> root.Enum throws root.errors.CompilationError {
+    function new(name: string, values: (string | root.enum.Value)[]) -> root.Enum
+        throws root.errors.CompilationError
+    {
         $rust_function
     }
 
@@ -393,8 +389,9 @@ class Interface {
 
     /// Start a structural witness for a static interface.
     //baml:mut_vm
-    function implementation<I>(
-    ) -> root.interface.Implementation throws root.errors.CompilationError {
+    function implementation<I>() -> root.interface.Implementation
+        throws root.errors.CompilationError
+    {
         $rust_function
     }
 
@@ -448,6 +445,42 @@ class Function {
     //baml:fallible
     /// The function's return type.
     function return_type(self) -> root.Type throws never {
+        $rust_function
+    }
+}
+
+class Tuple {
+    _ty: root.Type,
+
+    function new(element_types: root.TypeView[]) -> root.Tuple throws never {
+        Tuple._new(root._as_types(element_types))
+    }
+
+    //baml:mut_vm
+    function _new(element_types: root.Type[]) -> root.Tuple throws never {
+        $rust_function
+    }
+
+    //baml:mut_vm
+    function instantiate<T>(values: unknown[]) -> T throws root.errors.InvalidArgument {
+        $rust_function
+    }
+
+    //baml:mut_vm
+    function get_element(value: unknown, index: int) -> unknown throws root.errors.InvalidArgument {
+        $rust_function
+    }
+
+    implements root.TypeView {
+        //baml:vm
+        //baml:fallible
+        function as_type(self) -> root.Type throws never {
+            $rust_function
+        }
+    }
+    //baml:mut_vm
+    //baml:fallible
+    function element_types(self) -> root.Type[] throws never {
         $rust_function
     }
 }

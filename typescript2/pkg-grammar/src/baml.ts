@@ -28,6 +28,12 @@ const DOTTED_IDENT = String.raw`${IDENT}(?:${ACCESSOR}${IDENT})*`;
 const TYPE_ARGS_BEFORE_BLOCK = String.raw`(?:<[^{}=;\r\n]*>\s*)?`;
 const BINDING_INTRO = String.raw`(?:let|const)`;
 
+// What follows `upcast` in the interface view `x.upcast<T>()`: a type-argument
+// list that closes on the line, then `(`. Anything else after `.upcast` leaves
+// it an ordinary member: `x.upcast < limit` is a comparison and `x.upcast()` a
+// call, and a `<` that never closes must not open a type-argument context.
+const UPCAST_TAIL = String.raw`\s*<(?:[^(){};&+*/!%^~]|\([^(){};]*\))*>\s*\(`;
+
 // Capturing path regex shared by the type/value reference rules. DOTTED_REF
 // has 4 groups (optional leading segment, its dot, the middle prefix, the final
 // name).
@@ -458,6 +464,12 @@ const expression: IncludeRule = {
   patterns: [],
 };
 
+// `expression` minus `=>` lambdas, for match guards; filled in with it.
+const guardExpression: IncludeRule = {
+  key: 'guard-expression',
+  patterns: [],
+};
+
 const parenthesizedExpression: Rule = {
   key: 'parenthesized-expression',
   scope: 'meta.group.expression.baml',
@@ -723,7 +735,7 @@ const callArguments: Rule = {
 
 // The lookahead every call begin uses to require `(` (optionally after a
 // type-argument list) without consuming it.
-const CALL_ARGS_LOOKAHEAD = String.raw`(?=\s*(?:<[^(){};]*>\s*)?\()`;
+const CALL_ARGS_LOOKAHEAD = String.raw`(?=\s*(?:<(?:[^(){};]|\([^(){};]*\))*>\s*)?\()`;
 
 // `obj.method(...)` and `obj?.method(...)` differ only by the accessor.
 function memberCall(
@@ -765,7 +777,14 @@ function memberAccess(key: string, scope: BamlScope, accessor: string): Rule {
 const functionCallExpression: Rule = {
   key: 'function-call-expression',
   scope: 'meta.function-call.baml',
-  begin: DOTTED_REF + CALL_ARGS_LOOKAHEAD,
+  // A path that ends in `.upcast<T>(` is not a call of its last segment: the
+  // path stops before it (dottedExpression) and upcastExpression takes the
+  // rest. A function that is itself named `upcast` is still a call, and so is
+  // `x.upcast()` with no type arguments.
+  begin:
+    String.raw`(?!${IDENT}(?:${ACCESSOR}${IDENT})*?${ACCESSOR}upcast\b${UPCAST_TAIL})` +
+    DOTTED_REF +
+    CALL_ARGS_LOOKAHEAD,
   beginCaptures: {
     '1': expressionPathRootCapture,
     '2': { scope: 'punctuation.accessor.baml' },
@@ -839,33 +858,52 @@ const fieldAccessExpression: Rule = memberAccess(
   String.raw`([.$])`,
 );
 
+// `t.0`, `t?.1`. The lexer reads `t.0.1` as `.` + float `0.1`; each slot is
+// matched separately, so both digits are slots. `(?<!\.)` keeps a range
+// `1..2` from reading `.2` as a slot.
+const tupleFieldAccessExpression: Rule = {
+  key: 'tuple-field-access-expression',
+  scope: 'meta.field-access.tuple.baml',
+  match: String.raw`(?<!\.)(\?\.|\.)\s*([0-9]+)\b`,
+  captures: {
+    '1': { scope: 'punctuation.accessor.baml' },
+    '2': { scope: 'variable.other.property.baml' },
+  },
+};
+
 const dottedExpression: Rule = {
   key: 'dotted-expression',
   scope: tm.meta,
-  // A path segment never absorbs an `.as<` projection, so
-  // `self.as<T>` leaves `.as<T>` for upcastExpression instead of reading `as`
-  // as a member and `<`/`>` as comparisons.
-  match: String.raw`\b(${IDENT})((?:${ACCESSOR}(?!as\b\s*<)${IDENT})*)\b`,
+  // A path segment never absorbs an `.upcast<T>()` projection, so
+  // `self.upcast<T>()` leaves `.upcast<T>()` for upcastExpression instead of
+  // reading `upcast` as a member and `<`/`>` as comparisons.
+  match: String.raw`\b(${IDENT})((?:${ACCESSOR}(?!upcast\b${UPCAST_TAIL})${IDENT})*)\b`,
   captures: {
     '1': expressionPathRootCapture,
     '2': expressionPathMemberCapture,
   },
 };
 
-// `base.as<Interface>` is a static interface projection / upcast -- a dedicated
-// expression form, not a method call: `as` is a contextual keyword and the
-// angle brackets hold the target type. Matched only when a `<` follows, so plain
-// `.as` field access and `.as(...)` calls are unaffected.
+// `base.upcast<Interface>()` is a static interface projection / upcast. It is
+// written like a method call and is not one: `upcast` is a contextual keyword,
+// the angle brackets hold the target type, and the parentheses hold nothing.
+// Matched only when closed type arguments and a `(` follow (UPCAST_TAIL), so
+// plain `.upcast` field access, `.upcast(...)` calls and `.upcast < n`
+// comparisons are unaffected. The rule ends after the parentheses.
 const upcastExpression: Rule = {
   key: 'upcast-expression',
   scope: 'meta.expression.upcast.baml',
-  begin: String.raw`(\.)\s*(as)\b(?=\s*<)`,
+  begin: String.raw`(\.)\s*(upcast)\b(?=${UPCAST_TAIL})`,
   beginCaptures: {
     '1': { scope: 'punctuation.accessor.baml' },
-    '2': { scope: 'keyword.operator.expression.as.baml' },
+    '2': { scope: 'keyword.operator.expression.upcast.baml' },
   },
-  end: String.raw`(?<=>)`,
-  patterns: [comments, typeArgumentsRule('upcast-type-arguments', '')],
+  end: String.raw`(?<=\))`,
+  patterns: [
+    comments,
+    typeArgumentsRule('upcast-type-arguments', ''),
+    callArguments,
+  ],
 };
 
 const spawnExpression: Rule = {
@@ -1073,6 +1111,18 @@ const associatedTypeProjection: Rule = {
   patterns: [comments, typeAsOperator, typeExpression],
 };
 
+// `(int, (string, bool))`, `(int,)`, `(A | B)`, `(int) -> int`: a group nests,
+// so a suffix after the inner `)` stays inside the enclosing type.
+const typeGroup: Rule = {
+  key: 'type-group',
+  scope: 'meta.group.type.baml',
+  begin: String.raw`\(`,
+  beginCaptures: caps0('punctuation.definition.type.begin.baml'),
+  end: String.raw`\)`,
+  endCaptures: caps0('punctuation.definition.type.end.baml'),
+  patterns: [comments, typeExpression],
+};
+
 // Brackets, angles, and commas are pure punctuation.
 const typePunctuation: Rule = {
   key: 'type-punctuation',
@@ -1179,6 +1229,7 @@ typeExpression.patterns = [
   assignmentOperator,
   optionalOperator,
   unionOperator,
+  typeGroup,
   typePunctuation,
   colonSeparator,
 ];
@@ -1291,12 +1342,29 @@ const arrayDestructurePattern: Rule = {
   ],
 };
 
+// `(let a, let b)`, `const (const a, _)`, `(0, let s)`, `(A | B)`. A group
+// followed by `->`, `[` or `?` is a type (`(int) -> int`, `(A | B)[]`), as in
+// the parser's pattern lookahead, and so is a projection `(T as I).Assoc`.
+const tupleDestructurePattern: Rule = {
+  key: 'tuple-destructure-pattern',
+  scope: 'meta.pattern.destructure.tuple.baml',
+  begin: String.raw`(?:\b(${BINDING_INTRO})\b\s*)?(\()(?![^)"'\x60\r\n]*\bas\b[^)\r\n]*\)\s*\.)(?!(?:[^()]|\([^()]*\))*\)\s*(?:->|[\[?]))`,
+  beginCaptures: {
+    '1': { scope: 'keyword.declaration.binding.baml' },
+    '2': { scope: 'punctuation.definition.group.begin.baml' },
+  },
+  end: String.raw`\)`,
+  endCaptures: caps0('punctuation.definition.group.end.baml'),
+  patterns: [comments, pattern, comma],
+};
+
 pattern.patterns = [
   comments,
   wildcardBindingPattern,
   typedBindingPattern,
   classDestructurePattern,
   arrayDestructurePattern,
+  tupleDestructurePattern,
   bareBindingPattern,
   wildcardPattern,
   typeExpression,
@@ -1418,7 +1486,19 @@ const matchScrutineeGroup: Rule = {
   beginCaptures: caps0('punctuation.definition.group.begin.baml'),
   end: String.raw`\)`,
   endCaptures: caps0('punctuation.definition.group.end.baml'),
-  patterns: [comments, expression, typeExpression],
+  patterns: [
+    comments,
+    {
+      key: 'match-scrutinee-ascription',
+      scope: 'meta.type.annotation.baml',
+      begin: String.raw`:`,
+      beginCaptures: caps0('punctuation.separator.colon.baml'),
+      end: String.raw`(?=\))`,
+      patterns: [comments, typeExpression],
+    },
+    expression,
+    typeExpression,
+  ],
 };
 
 const matchScrutinee: Rule = {
@@ -1434,6 +1514,7 @@ const matchScrutinee: Rule = {
     awaitExpression,
     throwExpression,
     catchExpression,
+    tupleFieldAccessExpression,
     expressionOperator,
     functionCallExpression,
     dottedExpression,
@@ -1462,7 +1543,7 @@ const matchArm: Rule = {
         '1': { scope: 'keyword.control.conditional.baml' },
       },
       end: String.raw`(?=\s*=>)`,
-      patterns: [comments, expression],
+      patterns: [comments, guardExpression],
     },
     {
       key: 'match-arm-arrow',
@@ -1766,20 +1847,26 @@ backtickInterpolation.patterns = [
 
 // --- Classes ---------------------------------------------------------------
 
+// A field's type arguments nest, so the commas in `map<map<K, V>, W>` stay
+// inside the type instead of ending the field. Tuple types already nest.
+const fieldTypeArguments: Rule = typeArgumentsRule('field-type-arguments', '');
+fieldTypeArguments.patterns = [comments, fieldTypeArguments, typeExpression];
+
 // `<name> <type>` inside a class body. The colon is optional: the parser accepts
 // both `name string` and `name: string` (parse_field eats an optional Colon), so
-// scope it only when present. Inline one-field classes (`class E { code int }`)
-// need the `{` branch in addition to the normal start-of-line branch.
+// scope it only when present. Inline classes (`class E { code int }`) need the
+// `{` branch in addition to the normal start-of-line branch, and fields that
+// share a line (`{ a: int, b: string }`) start after and end before a `,`.
 const field: Rule = {
   key: 'field',
   scope: 'meta.field.baml',
-  begin: String.raw`(?:^\s*|(?<=\{)\s*)(?!@)(${IDENT})\s*(:)?`,
+  begin: String.raw`(?:^\s*|(?<=[{,])\s*)(?!@)(${IDENT})\s*(:)?`,
   beginCaptures: {
     '1': { scope: 'variable.other.property.baml' },
     '2': { scope: 'punctuation.separator.colon.baml' },
   },
-  end: String.raw`(?=\})|$`,
-  patterns: [comments, typeExpression],
+  end: String.raw`(?=[,}])|$`,
+  patterns: [comments, fieldTypeArguments, typeExpression],
 };
 
 const functionParameters: Rule = {
@@ -1837,38 +1924,52 @@ const functionParameters: Rule = {
   ],
 };
 
+const LAMBDA_PARAMS_AHEAD = String.raw`\((?:[^()]|\([^()]*\))*\)\s*`;
+
+const lambdaPatterns: Rule['patterns'] = [
+  comments,
+  functionParameters,
+  {
+    key: 'lambda-arrow',
+    scope: 'keyword.operator.arrow.baml',
+    match: String.raw`->|=>`,
+  },
+  {
+    key: 'lambda-return-type',
+    scope: 'meta.return-type.lambda.baml',
+    begin: String.raw`(?<=->|=>)\s*(?!throws\b)(?=[^\s\{])`,
+    end: String.raw`(?=\s*(?:throws\b|\{))`,
+    patterns: [comments, typeExpression],
+  },
+  {
+    key: 'lambda-throws-clause',
+    scope: 'meta.throws.lambda.baml',
+    begin: String.raw`\b(throws)\b`,
+    beginCaptures: {
+      '1': { scope: 'keyword.operator.expression.throws.baml' },
+    },
+    end: String.raw`(?=\{)`,
+    patterns: [comments, typeExpression],
+  },
+  codeBlock,
+];
+
 const lambdaExpression: Rule = {
   key: 'lambda-expression',
   scope: 'meta.expression.lambda.baml',
-  begin: String.raw`(?=\((?:[^()]|\([^()]*\))*\)\s*(?:->|=>))`,
+  begin: String.raw`(?=${LAMBDA_PARAMS_AHEAD}(?:->|=>))`,
   end: String.raw`(?<=\})`,
-  patterns: [
-    comments,
-    functionParameters,
-    {
-      key: 'lambda-arrow',
-      scope: 'keyword.operator.arrow.baml',
-      match: String.raw`->|=>`,
-    },
-    {
-      key: 'lambda-return-type',
-      scope: 'meta.return-type.lambda.baml',
-      begin: String.raw`(?<=->|=>)\s*(?!throws\b)(?=[^\s\{])`,
-      end: String.raw`(?=\s*(?:throws\b|\{))`,
-      patterns: [comments, typeExpression],
-    },
-    {
-      key: 'lambda-throws-clause',
-      scope: 'meta.throws.lambda.baml',
-      begin: String.raw`\b(throws)\b`,
-      beginCaptures: {
-        '1': { scope: 'keyword.operator.expression.throws.baml' },
-      },
-      end: String.raw`(?=\{)`,
-      patterns: [comments, typeExpression],
-    },
-    codeBlock,
-  ],
+  patterns: lambdaPatterns,
+};
+
+// In a match guard `(cond) =>` is the arm's arrow, so only `->` opens a lambda
+// (the parser's MATCH_GUARD restriction).
+const guardLambdaExpression: Rule = {
+  key: 'guard-lambda-expression',
+  scope: 'meta.expression.lambda.baml',
+  begin: String.raw`(?=${LAMBDA_PARAMS_AHEAD}->)`,
+  end: String.raw`(?<=\})`,
+  patterns: lambdaPatterns,
 };
 
 expression.patterns = [
@@ -1893,10 +1994,15 @@ expression.patterns = [
   upcastExpression,
   postfixMethodCallExpression,
   fieldAccessExpression,
+  tupleFieldAccessExpression,
   expressionOperator,
   functionCallExpression,
   dottedExpression,
 ];
+
+guardExpression.patterns = expression.patterns.map((rule) =>
+  rule === lambdaExpression ? guardLambdaExpression : rule,
+);
 
 conditionExpression.patterns = expression.patterns
   .filter((rule) => rule !== constructorExpression)
@@ -2561,6 +2667,7 @@ const classBody: Rule = braceBlock('class-body', 'meta.class.body.baml', [
   functionItem,
   field,
   semicolon,
+  comma,
 ]);
 
 const classItem: Rule = {

@@ -16,7 +16,6 @@ pub fn runtime_ty_structurally_equal<N: Clone + PartialEq>(
         | (T::Null, T::Null)
         | (T::Uint8Array, T::Uint8Array) => true,
         (T::Unknown, T::Unknown)
-        | (T::RustType, T::RustType)
         | (T::Type, T::Type)
         | (T::Resource, T::Resource)
         | (T::PromptAst, T::PromptAst)
@@ -79,6 +78,7 @@ pub fn runtime_ty_structurally_equal<N: Clone + PartialEq>(
                 && runtime_ty_structurally_equal(left_throws, right_throws)
         }
         (T::Union(left), T::Union(right)) => structurally_equal_unordered_slices(left, right),
+        (T::Tuple(left), T::Tuple(right)) => structurally_equal_slices(left, right),
         _ => false,
     }
 }

@@ -6,6 +6,7 @@
 //! argument; the unsafe code here is intentional and necessary.
 
 #![allow(unsafe_code)]
+mod cell;
 mod class;
 mod const_value;
 mod containers;
@@ -13,10 +14,12 @@ mod decl_path;
 mod enums;
 mod function;
 mod future;
+mod instance;
 mod interface;
 mod object;
 mod owner;
 mod package;
+mod rust_instance;
 mod type_alias;
 mod type_value;
 mod value;
@@ -27,6 +30,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// runtime spells it unqualified everywhere it builds a declaration.
 pub use baml_type::DeclarationName;
 use borsh::{BorshDeserialize, BorshSerialize};
+pub use cell::*;
 pub use class::*;
 pub use const_value::*;
 pub use containers::*;
@@ -35,10 +39,12 @@ pub use enums::*;
 pub use function::*;
 pub use future::*;
 use indexmap::IndexMap;
+pub use instance::*;
 pub use interface::*;
 pub use object::*;
 pub use owner::*;
 pub use package::*;
+pub use rust_instance::*;
 pub use tokio_util::sync::CancellationToken;
 pub use type_alias::*;
 pub use type_value::*;
@@ -133,6 +139,43 @@ pub struct Program {
 pub struct InvalidProgram(pub String);
 
 impl Program {
+    /// The program's content identity
+    /// ([`crate::identity::linked_program_id`]): `None` when a package in it
+    /// carries no metadata, which leaves it without one.
+    #[must_use]
+    pub fn linked_id(&self) -> Option<[u8; 16]> {
+        let packages = self
+            .packages
+            .iter()
+            .map(|package| {
+                Some(crate::identity::LinkedPackage {
+                    unit: package.metadata.as_ref()?.compilation_unit_hash,
+                    edges: &package.edges,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(crate::identity::linked_program_id(self.root, &packages))
+    }
+
+    /// Names `build` as the build that produced the root package, and no
+    /// build for any other: one run of the compiler builds one package
+    /// (BEP-088). `None` clears what a cached or decoded program carried.
+    pub fn set_build(&mut self, build: Option<btel_types::BuildRecord>) {
+        for package in &mut self.packages {
+            package.build = None;
+        }
+        if let Some(root) = self.packages.get_mut(self.root as usize) {
+            root.build = build;
+        }
+    }
+
+    /// The build that produced the root package, when one is named
+    /// ([`Self::set_build`]).
+    #[must_use]
+    pub fn build(&self) -> Option<&btel_types::BuildRecord> {
+        self.packages.get(self.root as usize)?.build.as_ref()
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -585,35 +628,6 @@ impl Program {
         idx
     }
 
-    /// Flatten every package's recursive type aliases into one map keyed by
-    /// declaration identity (only recursive aliases survive; non-recursive ones
-    /// are expanded inline), reconstructing each alias's declared name from its
-    /// package + `LocalName`. The shape output-format rendering consumes.
-    ///
-    /// Aliases are `Object::TypeAlias` declarations, so this dereferences each
-    /// through the object pool rather than reading a side map — which is also
-    /// where the identity comes from.
-    pub fn recursive_type_aliases(&self) -> IndexMap<baml_type::TaggedTypeName, crate::RealizedTy> {
-        let mut out = IndexMap::new();
-        for package in &self.packages {
-            for (local, idx) in &package.type_aliases {
-                let Some(Object::TypeAlias(alias)) = self.objects.get(idx.raw()) else {
-                    // An index that does not resolve to an alias means the pool
-                    // and the package map disagree — skip rather than guess.
-                    continue;
-                };
-                out.insert(
-                    baml_type::TaggedTypeName::new(
-                        alias.type_tag,
-                        baml_type::DeclarationName::Declared(local.under(&package.name)),
-                    ),
-                    alias.definition.clone(),
-                );
-            }
-        }
-        out
-    }
-
     /// Add a global value (`ConstValue`, converted to Value at load time).
     pub fn add_global(&mut self, value: ConstValue) {
         self.globals.push(value);
@@ -823,67 +837,92 @@ pub enum SentinelKind {
     },
 }
 
-/// Box every unique `ConstValue::Float` with no inline `Value` encoding (NaN,
-/// `±inf`, extreme magnitudes — see [`Value::try_inline_float`]) reachable
-/// from `compile_time_objects` (in `Object::Function` constants) and `globals`
-/// into a fresh `Object::Float` entry appended to `compile_time_objects`, and
-/// rewrite those function `ConstValue::Float` entries to
-/// `ConstValue::Object(idx)`. Returns the bit-pattern → object-index map so
-/// callers can rewrite their globals.
+/// A numeric constant with no inline `Value` encoding, by content.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum BoxedConstant {
+    Float(FloatBits),
+    Int(i64),
+}
+
+impl BoxedConstant {
+    /// The constant's box key, or `None` when it resolves to an inline
+    /// `Value` (or is not numeric).
+    fn of(cv: &ConstValue) -> Option<Self> {
+        match cv {
+            ConstValue::Float(f) if Value::try_inline_float(f.get()).is_none() => {
+                Some(Self::Float(*f))
+            }
+            ConstValue::Int(i) if !Value::fits_inline(*i) => Some(Self::Int(*i)),
+            _ => None,
+        }
+    }
+
+    fn object(self) -> Object {
+        match self {
+            Self::Float(float) => Object::Float(float.get()),
+            Self::Int(i) => Object::Int(i),
+        }
+    }
+}
+
+/// The compile-time objects [`box_compile_time_constants`] appended, by
+/// constant.
+pub struct BoxedConstants(HashMap<BoxedConstant, usize>);
+
+impl BoxedConstants {
+    /// The compile-time object index holding `cv`, when `cv` was boxed.
+    pub fn index_of(&self, cv: &ConstValue) -> Option<usize> {
+        self.0.get(&BoxedConstant::of(cv)?).copied()
+    }
+}
+
+/// Box every unique numeric constant with no inline `Value` encoding (floats:
+/// NaN, `±inf`, extreme magnitudes, see [`Value::try_inline_float`]; ints
+/// outside [`Value::fits_inline`]) reachable from `compile_time_objects` (in
+/// `Object::Function` constants) and `globals` into a fresh `Object::Float`
+/// or `Object::Int` entry appended to `compile_time_objects`, and rewrite
+/// those function constants to `ConstValue::Object(idx)`. Returns the
+/// constant → object-index map so callers can rewrite their globals.
 ///
-/// Every other float constant stays a `ConstValue::Float` and resolves to an
-/// inline `Value` in [`ConstValue::to_value`], so a representable float is
-/// never boxed.
+/// Every other numeric constant stays as it is and resolves to an inline
+/// `Value` in [`ConstValue::to_value`], so a representable value is never
+/// boxed.
 ///
 /// Globals are *not* rewritten in place — callers typically need to consume
 /// them by value (to convert `ConstValue` → `Value`) and rewrite during that
 /// pass.
-pub fn box_compile_time_floats(
+pub fn box_compile_time_constants(
     compile_time_objects: &mut Vec<Object>,
     globals: &[crate::ConstValue],
-) -> HashMap<u64, usize> {
-    let mut float_indices: HashMap<u64, usize> = HashMap::new();
-    // Pre-scan to discover unique floats.
-    for obj in &*compile_time_objects {
-        if let Object::Function(func) = obj {
-            for cv in &func.bytecode.constants {
-                if let ConstValue::Float(f) = cv
-                    && Value::try_inline_float(*f).is_none()
-                {
-                    let next_idx = compile_time_objects.len() + float_indices.len();
-                    float_indices.entry(f.to_bits()).or_insert(next_idx);
-                }
-            }
+) -> BoxedConstants {
+    let mut indices: HashMap<BoxedConstant, usize> = HashMap::new();
+    let mut order: Vec<BoxedConstant> = Vec::new();
+    let base = compile_time_objects.len();
+    let function_constants = compile_time_objects.iter().flat_map(|obj| match obj {
+        Object::Function(func) => func.bytecode.constants.as_slice(),
+        _ => &[],
+    });
+    // Pre-scan to discover unique constants, in first-seen order.
+    for cv in function_constants.chain(globals) {
+        if let Some(key) = BoxedConstant::of(cv) {
+            indices.entry(key).or_insert_with(|| {
+                order.push(key);
+                base + order.len() - 1
+            });
         }
     }
-    for cv in globals {
-        if let ConstValue::Float(f) = cv
-            && Value::try_inline_float(*f).is_none()
-        {
-            let next_idx = compile_time_objects.len() + float_indices.len();
-            float_indices.entry(f.to_bits()).or_insert(next_idx);
-        }
-    }
-    // Append boxes in index order.
-    let mut float_entries: Vec<(u64, usize)> =
-        float_indices.iter().map(|(k, v)| (*k, *v)).collect();
-    float_entries.sort_by_key(|(_, idx)| *idx);
-    for (bits, _) in float_entries {
-        compile_time_objects.push(Object::Float(f64::from_bits(bits)));
-    }
-    // Rewrite each function-constant ConstValue::Float -> ConstValue::Object(idx).
+    compile_time_objects.extend(order.into_iter().map(BoxedConstant::object));
+    // Rewrite each boxed function constant to ConstValue::Object(idx).
     for obj in compile_time_objects.iter_mut() {
         if let Object::Function(func) = obj {
             for cv in &mut func.bytecode.constants {
-                if let ConstValue::Float(f) = cv
-                    && let Some(&idx) = float_indices.get(&f.to_bits())
-                {
+                if let Some(&idx) = BoxedConstant::of(cv).and_then(|key| indices.get(&key)) {
                     *cv = ConstValue::Object(crate::indexable::ObjectIndex::from_raw(idx));
                 }
             }
         }
     }
-    float_indices
+    BoxedConstants(indices)
 }
 
 /// Format an f64 to string, following JS/TS conventions for special values
@@ -989,6 +1028,7 @@ impl Type {
             ValueKind::Float(_) => Type::Float,
             ValueKind::Object(ptr) => match when_object(ptr) {
                 ObjectType::Float => Type::Float,
+                ObjectType::Int => Type::Int,
                 other => Type::Object(other),
             },
             // TODO: Actually?
@@ -999,7 +1039,7 @@ impl Type {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConstValue, HeapPtr, Instance, Program, Type, Value, format_float};
+    use super::{ConstValue, Program, Type, Value, format_float};
 
     #[test]
     fn compiled_head_names_require_a_matching_named_declaration() {
@@ -1125,31 +1165,5 @@ mod tests {
             Type::OmittedArg
         );
         assert_eq!(value.to_string(), "<omitted>");
-    }
-
-    #[test]
-    fn instance_field_helpers_load_and_store_checked_slots() {
-        let instance = Instance::new(
-            HeapPtr::null(),
-            Box::new([]),
-            vec![Value::int(10), Value::int(20)],
-        );
-
-        assert_eq!(instance.field_len(), 2);
-        assert_eq!(instance.try_load_field(0), Some(Value::int(10)));
-        assert_eq!(instance.try_load_field(2), None);
-        assert_eq!(instance.load_field(1), Value::int(20));
-
-        assert_eq!(instance.try_store_field(1, Value::int(99)), Ok(()));
-        assert_eq!(instance.try_load_field(1), Some(Value::int(99)));
-        assert_eq!(instance.try_store_field(2, Value::int(123)), Err(2));
-    }
-
-    #[test]
-    #[should_panic(expected = "index out of bounds")]
-    fn instance_load_field_panics_for_invalid_slot() {
-        let instance = Instance::new(HeapPtr::null(), Box::new([]), vec![Value::int(10)]);
-
-        let _ = instance.load_field(1);
     }
 }

@@ -1,9 +1,7 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use indexmap::IndexMap;
 
-use crate::{
-    AtomicValueSlot, CleanupLatch, HeapPtr, ObjectIndex, RuntimeTy, Value, types::TypeValue,
-};
+use crate::{HeapPtr, ObjectIndex, RuntimeTy, types::TypeValue};
 
 /// A field within a runtime class, carrying type and schema metadata.
 // Each bool is one flag attribute of the declaration.
@@ -17,11 +15,11 @@ pub struct ClassField {
     pub name: String,
     /// Used by paths that don't care about parametric class type-args
     /// (codegen, `sys_ops` walking, output-format rendering).  For typed
-    /// runtime walking against an `Instance::class_type_args` binding, use
+    /// runtime walking against an instance's class type args, use
     /// `field_template` and call `substitute` on it instead.
     pub field_type: RuntimeTy,
     /// Field-type template with `TypeArgRef(N)` leaves for class-level
-    /// generic params (`N` indexes into `Instance::class_type_args`).
+    /// generic params (`N` indexes into the instance's class type args).
     ///
     /// Populated by emit using the enclosing class's `generic_params`.  For
     /// non-generic classes this is a fully-realized template (no `TypeArgRef`).
@@ -58,6 +56,30 @@ pub struct ClassField {
     pub runtime_type: Option<TypeValue>,
 }
 
+/// What a class's instances are made of.
+#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
+pub enum ClassBody {
+    /// BAML fields, with type and schema metadata: an instance is a cell
+    /// with one slot per field, read through
+    /// [`InstanceRef`](crate::InstanceRef).
+    Fields(Vec<ClassField>),
+    /// `@@rust_type("Kind")`: an instance is a
+    /// [`RustInstance`](super::RustInstance) holding the kind's payload, which
+    /// only the runtime builds.
+    RustType(baml_base::RustPayloadKind),
+}
+
+/// Why an instance of a class cannot be built from field values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unbuildable {
+    /// A `@@rust_type` class: its state is Rust's, which only the runtime
+    /// builds.
+    RustType(baml_base::RustPayloadKind),
+    /// A class with fields whose values are the runtime's own (a
+    /// `reflect.Package`): it crosses as `crossing`, never by its fields.
+    RuntimeOwned(baml_type::ClassCrossing),
+}
+
 /// Runtime class representation.
 #[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
 pub struct Class {
@@ -68,8 +90,9 @@ pub struct Class {
     /// declaration object itself.
     pub path: super::LocalName,
 
-    /// Class fields with type and schema metadata.
-    pub fields: Vec<ClassField>,
+    /// What the class's instances are made of: BAML fields, or the Rust
+    /// state of a `@@rust_type` class.
+    pub body: ClassBody,
 
     /// Class-level description for LLM prompt schema rendering.
     pub description: Option<String>,
@@ -167,6 +190,46 @@ impl Class {
         }
     }
 
+    /// The fields an instance is built from, or why none can be: the one
+    /// question every structural builder (decoding, parsing, reflection,
+    /// defaults) asks. A class built by reflection declares `Fields` and is
+    /// buildable whatever its dynamic tag makes [`Self::crossing`] say.
+    pub fn buildable_fields(&self) -> Result<&[ClassField], Unbuildable> {
+        match &self.body {
+            ClassBody::RustType(kind) => Err(Unbuildable::RustType(*kind)),
+            ClassBody::Fields(_) if self.declared_crossing.runtime_owned() => {
+                Err(Unbuildable::RuntimeOwned(self.declared_crossing))
+            }
+            ClassBody::Fields(fields) => Ok(fields),
+        }
+    }
+
+    /// The fields the class declares, for describing it (reflection,
+    /// telemetry, display): none for a `@@rust_type` class. Code that builds
+    /// an instance asks [`Self::buildable_fields`] instead, which refuses one.
+    pub fn declared_fields(&self) -> &[ClassField] {
+        match &self.body {
+            ClassBody::Fields(fields) => fields,
+            ClassBody::RustType(_) => &[],
+        }
+    }
+
+    /// The fields of a class whose instances are field-backed cells. Only
+    /// such an instance's own class is asked, and only a `Fields` class has
+    /// them: every builder goes through [`Self::buildable_fields`] or
+    /// is the runtime building a class it declared with fields.
+    #[track_caller]
+    pub fn instance_fields(&self) -> &[ClassField] {
+        match &self.body {
+            ClassBody::Fields(fields) => fields,
+            ClassBody::RustType(kind) => panic!(
+                "`{}` is a `@@rust_type(\"{}\")` class, which has no `Instance`s",
+                self.path,
+                kind.spelling().unwrap_or("Foreign"),
+            ),
+        }
+    }
+
     /// How this class is named: its path under its package's display name
     /// for a class a package declares (`ai.PromptMessage`), the bare path for
     /// one no package owns (`Person`). Display and boundary spelling only —
@@ -189,98 +252,5 @@ impl Class {
 impl std::fmt::Display for Class {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "<class {}>", self.name())
-    }
-}
-
-/// Runtime instance representation.
-#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
-pub struct Instance {
-    /// Pointer to the class object in the heap.
-    pub class: HeapPtr,
-
-    /// Resolved class-level type args at construction time.  Empty when the
-    /// class is non-generic.  De Bruijn-ordered to match
-    /// `enclosing_generic_params()`: index 0 = first class param, etc.
-    ///
-    /// Boxed (immutable after construction) rather than a `Vec` so `Instance`
-    /// stays within `Object`'s 64-byte budget once the `cleaned` latch is added
-    /// — matching the existing `Box<[RuntimeTy]>` convention for type-arg lists.
-    pub class_type_args: Box<[crate::RealizedTy]>,
-
-    /// Fields are accessed by index. No string lookups. Each slot is atomic so
-    /// racing field reads/writes across `spawn` fibers cannot become a Rust
-    /// data race.
-    pub fields: Vec<AtomicValueSlot>,
-
-    /// BEP-042 `cleanup` run-once latch. `false` for a fresh instance; flipped
-    /// `true` by the first `cleanup` invocation (explicit, `defer`, or the GC
-    /// finalizer). Only classes with a `cleanup` method ever read or write it;
-    /// for every other instance it is an inert `false`.
-    pub cleaned: CleanupLatch,
-}
-
-impl Instance {
-    pub fn new(
-        class: HeapPtr,
-        class_type_args: Box<[crate::RealizedTy]>,
-        fields: Vec<Value>,
-    ) -> Self {
-        Self {
-            class,
-            class_type_args,
-            fields: fields.into_iter().map(AtomicValueSlot::new).collect(),
-            cleaned: CleanupLatch::new(false),
-        }
-    }
-
-    #[inline]
-    pub fn field_len(&self) -> usize {
-        self.fields.len()
-    }
-
-    #[inline]
-    pub fn try_load_field(&self, idx: usize) -> Option<Value> {
-        self.fields.get(idx).map(AtomicValueSlot::load)
-    }
-
-    #[inline]
-    pub fn load_field(&self, idx: usize) -> Value {
-        self.fields[idx].load()
-    }
-
-    /// [`Self::try_load_field`] on an instance no other thread can reach.
-    #[inline]
-    pub fn try_load_field_relaxed(&self, idx: usize) -> Option<Value> {
-        self.fields.get(idx).map(AtomicValueSlot::load_relaxed)
-    }
-
-    #[inline]
-    pub fn try_store_field(&self, idx: usize, value: Value) -> Result<(), usize> {
-        let Some(field) = self.fields.get(idx) else {
-            return Err(self.fields.len());
-        };
-        field.store(value);
-        Ok(())
-    }
-
-    #[inline]
-    pub fn store_field(&self, idx: usize, value: Value) {
-        self.fields[idx].store(value);
-    }
-
-    /// [`Self::store_field`] on an instance no other thread can reach.
-    #[inline]
-    pub fn store_field_relaxed(&self, idx: usize, value: Value) {
-        self.fields[idx].store_relaxed(value);
-    }
-
-    pub fn field_values(&self) -> impl Iterator<Item = Value> + '_ {
-        self.fields.iter().map(AtomicValueSlot::load)
-    }
-}
-
-impl std::fmt::Display for Instance {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<instance of {:p}>", self.class.as_ptr())
     }
 }

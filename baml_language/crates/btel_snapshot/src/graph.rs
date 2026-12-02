@@ -3,7 +3,7 @@
 //! come from shaping this.
 use std::{marker::PhantomData, sync::Arc};
 
-use baml_type::{DeclarationName, MediaKind, typetag::TypeTag};
+use baml_type::{ConcreteMediaKind, DeclarationName, typetag::TypeTag};
 use bex_str::BexStr;
 use btel_types::DefinitionBlob;
 use num_bigint::BigInt;
@@ -95,6 +95,19 @@ pub enum TypeIdentity {
     /// definition's.
     Defined(DefinitionRef),
 }
+/// How a captured type renders a head: its name, or what identifies it when
+/// it has none to show.
+impl baml_type::HeadDisplay for TypeIdentity {
+    fn head_display_name(&self) -> String {
+        match self {
+            Self::Resolved(head) => head.head_display_name(),
+            Self::Unresolved(tag) => format!("<unresolved {tag:?}>"),
+            Self::Defined(definition) => {
+                format!("<definition {}.{}>", definition.group, definition.member)
+            }
+        }
+    }
+}
 pub type OwnedType = baml_type::RealizedTy<TypeIdentity>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limit {
@@ -178,6 +191,11 @@ pub enum SnapshotObject {
         items: Range<SnapshotValue>,
         original_len: usize,
     },
+    Tuple {
+        element_types: Range<OwnedType>,
+        items: Range<SnapshotValue>,
+        original_len: usize,
+    },
     Map {
         key_type: TypeId,
         value_type: TypeId,
@@ -205,7 +223,7 @@ pub enum SnapshotObject {
     /// A media value: its kind and where its content comes from. Its bytes
     /// are captured, as base64 text, only when the value holds them.
     Media {
-        kind: MediaKind,
+        kind: ConcreteMediaKind,
         mime_type: Option<LabelId>,
         source: MediaSource,
     },
@@ -218,6 +236,11 @@ impl SnapshotObject {
         match self {
             Self::Uint8ArrayTruncated { .. } | Self::Truncated(_) => true,
             Self::List {
+                items,
+                original_len,
+                ..
+            }
+            | Self::Tuple {
                 items,
                 original_len,
                 ..

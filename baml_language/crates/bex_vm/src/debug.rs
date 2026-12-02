@@ -28,7 +28,7 @@
 use std::fmt::Write;
 
 use bex_vm_types::{
-    ConstValue, HeapPtr,
+    ConstValue, HeapPtr, InstanceRef,
     bytecode::{CompactCode, Instruction, OpCode, read_i8, read_i32, read_u16, read_u32},
     indexable::{GlobalIndex, ObjectPool},
     types::{Function, Object, Value},
@@ -244,6 +244,16 @@ pub(crate) fn display_instruction(
                 instruction_ptr.wrapping_add_signed(*offset)
             )
         }
+        Instruction::LoadVariant { enum_obj, variant } => operand_meta.map_or_else(
+            || match objects {
+                Some(objs) => format!(
+                    "({}.{variant})",
+                    display_object_from_pool(enum_obj.raw(), objs)
+                ),
+                None => format!("(variant {variant})"),
+            },
+            |meta| format!("({})", meta.as_str()),
+        ),
         Instruction::AllocInstance {
             class_obj: index, ..
         }
@@ -306,6 +316,8 @@ pub(crate) fn display_instruction(
         | Instruction::UnaryOp(_)
         | Instruction::AllocArray(_)
         | Instruction::ConcatStrings(_)
+        | Instruction::AllocTuple(_)
+        | Instruction::LoadTupleField(_)
         | Instruction::AllocMap(_)
         | Instruction::LoadArrayElement
         | Instruction::LoadArrayElementLocal
@@ -369,7 +381,7 @@ fn display_const_value(value: &bex_vm_types::ConstValue, objects: Option<&Object
         bex_vm_types::ConstValue::OmittedArg => "<omitted>".to_string(),
         bex_vm_types::ConstValue::Null => "null".to_string(),
         bex_vm_types::ConstValue::Int(i) => i.to_string(),
-        bex_vm_types::ConstValue::Float(f) => bex_vm_types::format_float(*f),
+        bex_vm_types::ConstValue::Float(f) => bex_vm_types::format_float(f.get()),
         bex_vm_types::ConstValue::Bool(b) => b.to_string(),
         bex_vm_types::ConstValue::Object(idx) => {
             if let Some(objs) = objects {
@@ -413,14 +425,18 @@ fn display_object_ptr(ptr: HeapPtr) -> String {
     match object {
         Object::String(string) => format!("{string:?}"),
         // This one's a bit tricky to print.
-        Object::Instance(instance) => {
+        // SAFETY: During debug display, we assume the pointer is valid
+        Object::Instance => match unsafe { InstanceRef::of(ptr) } {
+            Some(instance) => format!("<{} instance>", instance.class_object().name()),
+            None => "<instance>".to_string(),
+        },
+
+        Object::RustInstance(instance) => {
             // SAFETY: During debug display, we assume the pointer is valid
             let class = unsafe { instance.class.get() };
             match class {
-                Object::Class(class) => format!("<{} instance>", class.name()),
-                // This will most likely never happen, but we're trying not
-                // to panic.
-                other => format!("<{other} instance>"),
+                Object::Class(class) => format!("<{} rust instance>", class.name()),
+                other => format!("<{other} rust instance>"),
             }
         }
 
@@ -457,6 +473,7 @@ fn instruction_style(instruction: &Instruction) -> Style {
         | Instruction::LoadField(_)
         | Instruction::LoadFieldLocal(_)
         | Instruction::VirtualLoadField(_)
+        | Instruction::LoadTupleField(_)
         | Instruction::LoadArrayElement
         | Instruction::LoadArrayElementLocal
         | Instruction::LoadMapElement => Style::new().blue(),
@@ -532,8 +549,10 @@ fn instruction_style(instruction: &Instruction) -> Style {
         | Instruction::AllocInstance { .. }
         | Instruction::InitInstance(_)
         | Instruction::AllocVariant(_)
+        | Instruction::LoadVariant { .. }
         | Instruction::AllocArray(_)
-        | Instruction::ConcatStrings(_) => Style::new().cyan(),
+        | Instruction::ConcatStrings(_)
+        | Instruction::AllocTuple(_) => Style::new().cyan(),
         Instruction::SysOp(_) | Instruction::Spawn | Instruction::Await | Instruction::AwaitAny => {
             Style::new().green().bright()
         }
@@ -895,6 +914,7 @@ fn display_instruction_textual(
             let name = meta_str(idx);
             format!("store_field_local .{name}")
         }
+        Instruction::LoadTupleField(slot) => format!("load_tuple_field .{slot}"),
         // The operand indexes the *interface's* field list, not the receiver's
         // layout, so show the name and mark it virtual.
         Instruction::VirtualLoadField(idx) => {
@@ -1050,6 +1070,7 @@ fn display_instruction_textual(
         // --- Allocation ---
         Instruction::AllocArray(n) => format!("alloc_array {n}"),
         Instruction::ConcatStrings(n) => format!("concat_strings {n}"),
+        Instruction::AllocTuple(n) => format!("alloc_tuple {n}"),
         Instruction::AllocMap(n) => format!("alloc_map {n}"),
         Instruction::AllocInstance {
             class_obj: _,
@@ -1076,6 +1097,7 @@ fn display_instruction_textual(
             }
         }
         Instruction::AllocVariant(_) => format!("alloc_variant {}", meta_str(&"")),
+        Instruction::LoadVariant { .. } => format!("load_variant {}", meta_str(&"")),
 
         // --- Array/Map element access ---
         Instruction::LoadArrayElement => "load_array_element".to_string(),
@@ -1378,7 +1400,8 @@ fn display_expanded_metadata(ip: usize, instruction: &Instruction, function: &Fu
         | Instruction::SysOp(_)
         | Instruction::AllocInstance { .. }
         | Instruction::InitInstance(_)
-        | Instruction::AllocVariant(_) => meta
+        | Instruction::AllocVariant(_)
+        | Instruction::LoadVariant { .. } => meta
             .map(|m| format!("({})", sanitize_operand_text(m.as_str())))
             .unwrap_or_default(),
 
@@ -1486,7 +1509,6 @@ pub fn display_compact_bytecode(
             | OpCode::TypeTag
             | OpCode::Truthy
             | OpCode::Unreachable
-            | OpCode::ResumeCompiled
             | OpCode::MakeCell
             | OpCode::SendEvent
             | OpCode::ContainerLen
@@ -1588,6 +1610,8 @@ pub fn display_compact_bytecode(
             | OpCode::Copy
             | OpCode::AllocArray
             | OpCode::ConcatStrings
+            | OpCode::AllocTuple
+            | OpCode::LoadTupleField
             | OpCode::AllocMap
             | OpCode::InitInstance
             | OpCode::AllocVariant
@@ -1680,7 +1704,8 @@ pub fn display_compact_bytecode(
             | OpCode::ArrayIterNext
             | OpCode::ArrayIterNextLocal
             | OpCode::LoadVarField
-            | OpCode::LoadVarFieldLocal => {
+            | OpCode::LoadVarFieldLocal
+            | OpCode::LoadVariant => {
                 let a = read_u32(code, &mut pc);
                 let b = read_u32(code, &mut pc);
                 writeln!(f, "{a} {b}")?;
@@ -1705,6 +1730,9 @@ pub fn display_compact_bytecode(
                 pc += 1;
                 writeln!(f, "{dst} {src} {value}")?;
             }
+        }
+        if op.has_field_site() {
+            read_u16(code, &mut pc);
         }
     }
     Ok(())

@@ -87,10 +87,14 @@ pub enum JsonStatus {
 /// A class as a reader's definitions describe it, at the type arguments it
 /// was asked for.
 #[derive(Clone, Debug)]
-pub struct JsonClass<H: Head> {
-    /// Every field the class declares, `@skip` ones included, in declaration
-    /// order.
-    pub fields: Vec<JsonField<H>>,
+pub enum JsonClass<H: Head> {
+    /// A class built from its fields: every field it declares, `@skip` ones
+    /// included, in declaration order.
+    Fields(Vec<JsonField<H>>),
+    /// A class whose state is the runtime's own (a `@@rust_type` class, a
+    /// capability such as `reflect.Package`): it has values, and none of them
+    /// has a JSON form.
+    RuntimeOwned,
 }
 
 /// One field of a [`JsonClass`].
@@ -201,6 +205,8 @@ struct ClassBody<H: Head> {
 #[derive(Clone, Debug)]
 enum DefBody<H: Head> {
     Class(ClassBody<H>),
+    /// A [`JsonClass::RuntimeOwned`] class.
+    RuntimeOwned,
     Alias(RuntimeTy<H>),
     /// A class or enum JSON holds as this type instead
     /// ([`JsonDefs::shape`]): it has the status of that type.
@@ -220,6 +226,7 @@ enum Node<'t, H: Head> {
     Union(Vec<&'t RuntimeTy<H>>),
     /// A list's element or a map's value.
     Container(&'t RuntimeTy<H>),
+    Product(&'t [RuntimeTy<H>]),
     Def(DefId<H>),
 }
 
@@ -324,6 +331,16 @@ impl<H: Head> JsonInhabitance<H> {
                 JsonStatus::Json | JsonStatus::Empty => JsonStatus::Json,
                 JsonStatus::NoJson => JsonStatus::NoJson,
             },
+            Node::Product(elements) => {
+                if elements
+                    .iter()
+                    .all(|element| self.status(element) == JsonStatus::Json)
+                {
+                    JsonStatus::Json
+                } else {
+                    JsonStatus::NoJson
+                }
+            }
             Node::Def(id) => self.def_status(&id),
         }
     }
@@ -356,6 +373,19 @@ impl<H: Head> JsonInhabitance<H> {
                 }
             }
             Node::Container(inner) => self.witness_walk(inner, path, seen),
+            Node::Product(elements) => {
+                let culprit = elements.iter().find(|element| {
+                    if status == JsonStatus::Empty {
+                        !self.inhabited(element)
+                    } else {
+                        self.status(element) == JsonStatus::NoJson
+                    }
+                });
+                match culprit {
+                    Some(element) => self.witness_walk(element, path, seen),
+                    None => WitnessCause::Leaf(ty),
+                }
+            }
             Node::Def(id) => {
                 let Some(&at) = self.index.get(&id) else {
                     return WitnessCause::Leaf(ty);
@@ -399,6 +429,7 @@ impl<H: Head> JsonInhabitance<H> {
                     DefBody::Alias(target) | DefBody::Shaped(target) => {
                         self.witness_walk(target, path, seen)
                     }
+                    DefBody::RuntimeOwned => WitnessCause::Leaf(ty),
                 }
             }
         }
@@ -455,6 +486,9 @@ impl<H: Head> JsonInhabitance<H> {
             RuntimeTy::List(inner) | RuntimeTy::Map { value: inner, .. } => {
                 self.discover(inner, defs, path)
             }
+            RuntimeTy::Tuple(elements) => elements
+                .iter()
+                .try_for_each(|element| self.discover(element, defs, path)),
             RuntimeTy::Class(head, args) => {
                 let id = DefId::class(head, args);
                 if self.index.contains_key(&id) {
@@ -465,10 +499,16 @@ impl<H: Head> JsonInhabitance<H> {
                     self.insert(id, DefBody::Shaped(shape.clone()));
                     return self.discover(&shape, defs, path);
                 }
-                let class = defs.class(head, &id_args(&id)).map_err(located(path))?;
+                let class_fields = match defs.class(head, &id_args(&id)).map_err(located(path))? {
+                    JsonClass::Fields(fields) => fields,
+                    JsonClass::RuntimeOwned => {
+                        self.insert(id, DefBody::RuntimeOwned);
+                        return Ok(());
+                    }
+                };
                 let mut fields = Vec::new();
                 let mut unfillable = None;
-                for field in class.fields {
+                for field in class_fields {
                     if self.naming.shows(field.skip) {
                         fields.push((field.name, field.ty));
                     } else if unfillable.is_none() {
@@ -511,7 +551,6 @@ impl<H: Head> JsonInhabitance<H> {
             | RuntimeTy::Uint8Array
             | RuntimeTy::Function { .. }
             | RuntimeTy::Future(..)
-            | RuntimeTy::RustType
             | RuntimeTy::Type
             | RuntimeTy::Resource
             | RuntimeTy::PromptAst
@@ -638,7 +677,6 @@ impl<H: Head> JsonInhabitance<H> {
             RuntimeTy::Uint8Array
             | RuntimeTy::Function { .. }
             | RuntimeTy::Future(..)
-            | RuntimeTy::RustType
             | RuntimeTy::Type
             | RuntimeTy::Resource
             | RuntimeTy::PromptAst => Node::NoJson,
@@ -657,6 +695,7 @@ impl<H: Head> JsonInhabitance<H> {
                 Node::Union(flat)
             }
             RuntimeTy::List(inner) | RuntimeTy::Map { value: inner, .. } => Node::Container(inner),
+            RuntimeTy::Tuple(elements) => Node::Product(elements),
             RuntimeTy::Class(head, args) => Node::Def(DefId::class(head, args)),
             RuntimeTy::TypeAlias(head) => Node::Def(DefId::Alias(head.clone())),
         }
@@ -674,6 +713,7 @@ impl<H: Head> JsonInhabitance<H> {
             Node::Leaf | Node::NoJson | Node::Container(_) => true,
             Node::Never => false,
             Node::Union(members) => members.into_iter().any(|member| self.inhabited(member)),
+            Node::Product(elements) => elements.iter().all(|element| self.inhabited(element)),
             Node::Def(id) => self.index.get(&id).is_none_or(|&at| self.inhabited[at]),
         }
     }
@@ -685,6 +725,7 @@ impl<H: Head> JsonInhabitance<H> {
                 .iter()
                 .all(|(_, field_ty)| self.inhabited(field_ty)),
             DefBody::Alias(target) | DefBody::Shaped(target) => self.inhabited(target),
+            DefBody::RuntimeOwned => true,
         }
     }
 
@@ -707,6 +748,7 @@ impl<H: Head> JsonInhabitance<H> {
                 JsonStatus::Json
             }
             DefBody::Alias(target) | DefBody::Shaped(target) => self.status(target),
+            DefBody::RuntimeOwned => JsonStatus::NoJson,
         }
     }
 
@@ -719,6 +761,7 @@ impl<H: Head> JsonInhabitance<H> {
             Node::Union(members) => members.into_iter().any(|member| {
                 self.status(member) == JsonStatus::Json && self.finite(member, finite)
             }),
+            Node::Product(elements) => elements.iter().all(|element| self.finite(element, finite)),
             Node::Def(id) => self.index.get(&id).is_none_or(|&at| finite[at]),
         }
     }
@@ -733,6 +776,7 @@ impl<H: Head> JsonInhabitance<H> {
                         .all(|(_, field_ty)| self.finite(field_ty, finite))
             }
             DefBody::Alias(target) | DefBody::Shaped(target) => self.finite(target, finite),
+            DefBody::RuntimeOwned => false,
         }
     }
 }
@@ -850,10 +894,12 @@ fn has_empty_value_within<H: Head, D: JsonDefs<H>>(
             if within.contains(&id) {
                 return Ok(false);
             }
-            let class = defs.class(head, &id_args(&id))?;
+            let JsonClass::Fields(fields) = defs.class(head, &id_args(&id))? else {
+                return Ok(false);
+            };
             within.push(id);
             let mut all = true;
-            for field in &class.fields {
+            for field in &fields {
                 if !has_empty_value_within(defs, &field.ty, within)? {
                     all = false;
                     break;
@@ -861,6 +907,14 @@ fn has_empty_value_within<H: Head, D: JsonDefs<H>>(
             }
             within.pop();
             all
+        }
+        RuntimeTy::Tuple(elements) => {
+            for element in elements {
+                if !has_empty_value_within(defs, element, within)? {
+                    return Ok(false);
+                }
+            }
+            true
         }
         RuntimeTy::TypeAlias(head) => {
             let id = DefId::Alias(head.clone());
@@ -877,7 +931,6 @@ fn has_empty_value_within<H: Head, D: JsonDefs<H>>(
         | RuntimeTy::Function { .. }
         | RuntimeTy::Future(..)
         | RuntimeTy::Interface(..)
-        | RuntimeTy::RustType
         | RuntimeTy::Type
         | RuntimeTy::Resource
         | RuntimeTy::PromptAst
@@ -916,12 +969,18 @@ mod tests {
     #[derive(Default)]
     struct Defs {
         classes: FxHashMap<TypeName, Vec<(&'static str, bool, RuntimeTy)>>,
+        runtime_owned: FxHashSet<TypeName>,
         enums: FxHashMap<TypeName, Vec<(&'static str, bool)>>,
     }
 
     impl Defs {
         fn class(mut self, name: &str, fields: Vec<(&'static str, bool, RuntimeTy)>) -> Self {
             self.classes.insert(head(name), fields);
+            self
+        }
+
+        fn runtime_owned(mut self, name: &str) -> Self {
+            self.runtime_owned.insert(head(name));
             self
         }
 
@@ -935,9 +994,12 @@ mod tests {
         type Error = String;
 
         fn class(&self, head: &TypeName, _: &[RuntimeTy]) -> Result<JsonClass<TypeName>, String> {
+            if self.runtime_owned.contains(head) {
+                return Ok(JsonClass::RuntimeOwned);
+            }
             let fields = self.classes.get(head).ok_or("unknown class")?;
-            Ok(JsonClass {
-                fields: fields
+            Ok(JsonClass::Fields(
+                fields
                     .iter()
                     .map(|(name, skip, ty)| JsonField {
                         name: (*name).to_string(),
@@ -946,7 +1008,7 @@ mod tests {
                         ty: ty.clone(),
                     })
                     .collect(),
-            })
+            ))
         }
 
         fn variants(&self, head: &TypeName) -> Result<Vec<JsonVariant>, String> {
@@ -1024,6 +1086,33 @@ mod tests {
         ] {
             assert_eq!(status(&defs, &ty, JsonNaming::Aliased), expected, "{ty}");
         }
+    }
+
+    #[test]
+    fn a_runtime_owned_class_has_values_but_no_json_form() {
+        let defs = Defs::default()
+            .runtime_owned("Regex")
+            .class("Holds", vec![("pattern", false, class("Regex"))])
+            .class("Skips", vec![("pattern", true, class("Regex"))]);
+        for (ty, expected) in [
+            (class("Regex"), JsonStatus::NoJson),
+            (class("Holds"), JsonStatus::NoJson),
+            (RuntimeTy::list(class("Regex")), JsonStatus::NoJson),
+            (
+                RuntimeTy::union([class("Regex"), RuntimeTy::string()]),
+                JsonStatus::Json,
+            ),
+            (RuntimeTy::optional(class("Regex")), JsonStatus::Json),
+        ] {
+            assert_eq!(status(&defs, &ty, JsonNaming::Aliased), expected, "{ty}");
+        }
+        // A `@skip` field JSON leaves out needs an empty value, and a
+        // runtime-owned class has none.
+        assert_eq!(
+            status(&defs, &class("Skips"), JsonNaming::Aliased),
+            JsonStatus::NoJson
+        );
+        assert_eq!(reason(&defs, &class("Regex")), "`Regex` has no JSON form");
     }
 
     #[test]

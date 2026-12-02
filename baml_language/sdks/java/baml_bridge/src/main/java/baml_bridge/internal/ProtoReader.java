@@ -2,6 +2,7 @@ package baml_bridge.internal;
 
 import baml_bridge.BamlError;
 import baml_bridge.BamlHandle;
+import baml_bridge.BamlOpaque;
 import baml_bridge.BamlPanic;
 import baml_bridge.BamlType;
 import baml_bridge.TypeRegistry;
@@ -32,11 +33,14 @@ import java.util.Map;
  *   float_value = 5, bool_value = 6, class_value = 7, enum_value = 8,
  *   literal_value = 9, list_value = 11, map_value = 12,
  *   union_variant_value = 13, handle_value = 16, media_value = 17,
- *   prompt_ast_value = 18, uint8array_value = 19, bigint_value = 20, ty_value = 21
+ *   prompt_ast_value = 18, uint8array_value = 19, bigint_value = 20, ty_value = 21,
+ *   tuple_value = 23
  * BamlLiteralValue oneof: string_value = 1, int_value = 2, bool_value = 3,
  *   bigint_value = 4 (hex), float_value = 5 (source text)
  * BamlValueList: item_type = 1, items = 2 (repeated BamlOutboundValue)
  * BamlValueMap:  key_type = 1, value_type = 2, entries = 3 (BamlOutboundMapEntry)
+ * BamlValueTuple: items = 1 (repeated BamlOutboundValue, one per slot),
+ *   tuple_type = 2 (BamlTy, the tuple arm: the value's carried type)
  * BamlOutboundMapEntry: key = 1 (string), value = 2 (BamlOutboundValue)
  * BamlValueClass: name = 1, fields = 2 (BamlOutboundMapEntry), type_args = 3
  * BamlValueEnum:  name = 1, value = 2, is_dynamic = 3
@@ -76,6 +80,7 @@ public final class ProtoReader {
     private static final int OV_UINT8ARRAY = 19;
     private static final int OV_BIGINT = 20;
     private static final int OV_TY = 21;
+    private static final int OV_TUPLE = 23;
 
     // BamlLiteralValue oneof
     private static final int LIT_STRING = 1;
@@ -92,6 +97,8 @@ public final class ProtoReader {
     private static final int MAP_ENTRIES = 3;
     private static final int MAP_ENTRY_KEY = 1;
     private static final int MAP_ENTRY_VALUE = 2;
+    private static final int TUPLE_ITEMS = 1; // BamlValueTuple.items (repeated BamlOutboundValue)
+    private static final int TUPLE_TYPE = 2; // BamlValueTuple.tuple_type (BamlTy, carried)
 
     // BamlValueClass / BamlValueEnum
     private static final int CLASS_NAME = 1;
@@ -123,10 +130,11 @@ public final class ProtoReader {
     private static final int UNION_VALUE = 6;
     private static final int UNION_SELECTED_OPTION_INDEX = 8;
 
-    // BamlOutboundHandle (key = 1, handle_type = 2, ty = 3).
+    // BamlOutboundHandle (key = 1, handle_type = 2, ty = 3, pin = 4).
     private static final int HANDLE_KEY = 1;
     private static final int HANDLE_TYPE = 2;
     private static final int HANDLE_TY = 3;
+    private static final int HANDLE_PIN = 4;
 
     // BamlToHostCall (engine→host callable dispatch): args = 1.
     // BamlToHostArg: value = 1 (BamlOutboundValue), arg_name = 2, is_optional_arg = 3.
@@ -154,15 +162,11 @@ public final class ProtoReader {
     private static final int ADT_MEDIA_AUDIO = 7;
     private static final int ADT_MEDIA_VIDEO = 8;
     private static final int ADT_MEDIA_PDF = 9;
-    private static final int ADT_MEDIA_GENERIC = 10;
     // Adt(TaggedHeapHandle{ty, heap_handle}) — a streaming call's result. Reifies
     // the runtime-owned BamlStream wrapper (the sole tagged-heap-handle capability
     // today; the typed generics are erased, exactly as in bridge_python).
     private static final int ADT_TAGGED_HEAP_HANDLE = 14;
     private static final int ADT_FUNCTION_SPEC = 17;
-
-    // The single field name a handle-backed media class carries on the wire.
-    private static final String MEDIA_DATA_FIELD = "_data";
 
     // BamlTy oneof (baml_type.proto) — used to tokenize a union's self_type into
     // the arm-token signature the TypeRegistry keys on. Unlisted variants fall to
@@ -179,10 +183,11 @@ public final class ProtoReader {
     private static final int TY_UNKNOWN = 10;
     private static final int TY_MEDIA = 11;
     private static final int TY_FUNCTION = 14;
-    private static final int TY_RUST_TYPE = 16;
+    private static final int TY_TUPLE = 25;
 
     // Sub-message field numbers on the BamlTy variants.
     private static final int TY_NAME = 1; // BamlTyClass/BamlTyEnum.name
+    private static final int TY_CLASS_TYPE_ARGS = 2; // BamlTyClass.type_args (repeated)
     private static final int TY_PRIMITIVE_KIND = 1; // BamlTyPrimitive.kind (enum varint)
     private static final int TY_MEDIA_KIND = 1; // BamlTyMedia.kind (enum varint)
     private static final int TY_LIST_ITEM = 1; // BamlTyList.item
@@ -190,6 +195,7 @@ public final class ProtoReader {
     private static final int TY_MAP_VALUE = 2; // BamlTyMap.value
     private static final int TY_OPTIONAL_INNER = 1; // BamlTyOptional.inner
     private static final int TY_UNION_OPTIONS = 1; // BamlTyUnion.options (repeated)
+    private static final int TY_TUPLE_ITEMS = 1; // BamlTyTuple.items (repeated)
 
     // BamlTyPrimitiveKind enum values.
     private static final int PRIM_STRING = 1;
@@ -436,8 +442,13 @@ public final class ProtoReader {
         if (handle == null || handle.handleType() != BamlHandle.HOST_VALUE_OPAQUE) {
             return null;
         }
-        Object original = baml_bridge.HostCalls.lookup(handle.key());
-        return original instanceof Throwable t ? t : null;
+        if (!(baml_bridge.HostCalls.lookup(handle.key()) instanceof Throwable original)) {
+            return null;
+        }
+        // The original stands in for the decoded value, which is dropped: give
+        // the engine its pin back now rather than when the Cleaner runs.
+        handle.close();
+        return original;
     }
 
     /**
@@ -569,6 +580,7 @@ public final class ProtoReader {
                 case OV_LITERAL -> result = decodeLiteral(r.readMessage());
                 case OV_LIST -> result = decodeList(r.readMessage(), lenient);
                 case OV_MAP -> result = decodeMap(r.readMessage(), lenient);
+                case OV_TUPLE -> result = decodeTuple(r.readBytes(), lenient);
                 case OV_UNION -> result = decodeUnionVariant(r.readMessage(), lenient);
                 case OV_UINT8ARRAY -> result = r.readBytes();
                 case OV_BIGINT -> result = parseHexBigInt(r.readString());
@@ -713,6 +725,110 @@ public final class ProtoReader {
             }
         }
         return items;
+    }
+
+    /**
+     * Decode a {@code BamlValueTuple} with no declared type to decode it
+     * against (a dynamic result, a thrown value, a stream item, an open slot).
+     * The tuple's carried type names its identity: each slot decodes once
+     * against its carried slot type, and {@link #tupleRepresentation}
+     * packages them, the registered record, then the union list, then the
+     * plain list. A tuple whose carried type is absent or outside the token
+     * grammar has no identity to look up, and is the plain list of its slots,
+     * each decoded wire-driven.
+     */
+    private static Object decodeTuple(byte[] tupleBytes, boolean lenient) {
+        WireTuple tuple = WireTuple.read(tupleBytes);
+        BamlType carried = tuple.carriedType();
+        if (carried == null || carried.tupleItems().size() != tuple.items.size()) {
+            List<Object> items = new ArrayList<>(tuple.items.size());
+            for (byte[] item : tuple.items) {
+                items.add(decodeValue(new WireReader(item), lenient));
+            }
+            return java.util.Collections.unmodifiableList(items);
+        }
+        return tupleRepresentation(carried, tuple.decodeSlots(carried, lenient), carried);
+    }
+
+    /** A {@code BamlValueTuple} split into its item bytes and its carried type bytes. */
+    private static final class WireTuple {
+        final List<byte[]> items = new ArrayList<>();
+        byte[] tupleType;
+
+        static WireTuple read(byte[] tupleBytes) {
+            WireTuple tuple = new WireTuple();
+            WireReader r = new WireReader(tupleBytes);
+            while (r.hasRemaining()) {
+                int tag = r.readTag();
+                switch (WireReader.fieldOf(tag)) {
+                    case TUPLE_ITEMS -> tuple.items.add(r.readBytes());
+                    case TUPLE_TYPE -> tuple.tupleType = r.readBytes();
+                    default -> r.skipField(WireReader.wireOf(tag));
+                }
+            }
+            return tuple;
+        }
+
+        /**
+         * The carried tuple type, or {@code null} when the engine sent none or
+         * it is outside the token grammar. It is an annotation, so it
+         * references nothing the host would own.
+         */
+        BamlType carriedType() {
+            if (tupleType == null) {
+                return null;
+            }
+            BamlType carried = BamlType.fromWireTy(tupleType);
+            return carried != null && carried.kind() == BamlType.Kind.TUPLE ? carried : null;
+        }
+
+        /**
+         * Each item decoded once, against its own slot of {@code tupleType}. A
+         * slot that fails to decode fails the tuple, and the engine references
+         * the earlier slots already took are released at once: no host value
+         * holds them, and no fallback decodes the slots again.
+         */
+        List<Object> decodeSlots(BamlType tupleType, boolean lenient) {
+            List<BamlType> slots = tupleType.tupleItems();
+            List<Object> decoded = new ArrayList<>(items.size());
+            try {
+                for (int i = 0; i < items.size(); i++) {
+                    decoded.add(decodeWithDesc(items.get(i), slots.get(i), lenient));
+                }
+            } catch (RuntimeException failed) {
+                decoded.forEach(ProtoReader::releaseDecoded);
+                throw failed;
+            }
+            return decoded;
+        }
+    }
+
+    /**
+     * Release the engine references a decoded value that never reached the
+     * caller holds: its handles, the handles of its media and streams, and
+     * those of its container elements and record components.
+     */
+    private static void releaseDecoded(Object value) {
+        if (value instanceof BamlHandle handle) {
+            handle.close();
+        } else if (value instanceof baml_bridge.BamlMedia media) {
+            media.bamlHandle().close();
+        } else if (value instanceof baml_bridge.BamlStream<?> stream) {
+            stream.bamlHandle().close();
+        } else if (value instanceof Iterable<?> items) {
+            items.forEach(ProtoReader::releaseDecoded);
+        } else if (value instanceof Map<?, ?> map) {
+            map.values().forEach(ProtoReader::releaseDecoded);
+        } else if (value instanceof Record record) {
+            for (java.lang.reflect.RecordComponent component : record.getClass().getRecordComponents()) {
+                try {
+                    java.lang.reflect.Method accessor = component.getAccessor();
+                    accessor.setAccessible(true);
+                    releaseDecoded(accessor.invoke(record));
+                } catch (ReflectiveOperationException | RuntimeException ignored) {
+                }
+            }
+        }
     }
 
     private static Map<String, Object> decodeMap(WireReader r, boolean lenient) {
@@ -876,7 +992,7 @@ public final class ProtoReader {
 
     /**
      * Read one {@code BamlTy} into its {@link BamlType}, or {@code null} when it is
-     * outside the token grammar (media / function / rust_type / unknown, and
+     * outside the token grammar (media / function / unknown, and
      * the {@code null} / {@code bytes} / {@code bigint} primitive kinds). Named
      * types (class / enum / type_alias) become a bare {@link BamlType#classByFqn}
      * (matching the emitter's arm rendering — a wire optional unwraps to its inner,
@@ -900,6 +1016,7 @@ public final class ProtoReader {
                     result = item == null ? null : BamlType.list(item);
                 }
                 case TY_MAP -> result = wireMapType(ty.readMessage());
+                case TY_TUPLE -> result = wireTupleType(ty.readMessage());
                 case TY_OPTIONAL -> result = wireArmType(subTy(ty.readMessage(), TY_OPTIONAL_INNER));
                 case TY_LITERAL -> result = wireLiteralType(ty.readMessage());
                 default -> ty.skipField(wire);
@@ -948,6 +1065,24 @@ public final class ProtoReader {
             }
         }
         return (key == null || value == null) ? null : BamlType.map(key, value);
+    }
+
+    /** A tuple arm: each slot read as {@link #wireArmType}, or null when one is outside it. */
+    private static BamlType wireTupleType(WireReader tuple) {
+        List<BamlType> items = new ArrayList<>();
+        while (tuple.hasRemaining()) {
+            int tag = tuple.readTag();
+            if (WireReader.fieldOf(tag) == TY_TUPLE_ITEMS) {
+                BamlType item = wireArmType(tuple.readMessage());
+                if (item == null) {
+                    return null;
+                }
+                items.add(item);
+            } else {
+                tuple.skipField(WireReader.wireOf(tag));
+            }
+        }
+        return items.isEmpty() ? null : BamlType.tuple(items.toArray(new BamlType[0]));
     }
 
     private static BamlType wireLiteralType(WireReader msg) {
@@ -1031,11 +1166,6 @@ public final class ProtoReader {
                 default -> r.skipField(wire);
             }
         }
-        // A media stdlib class wraps its engine handle in a `_data` field; the
-        // inner decode already reified the media wrapper, so unwrap and return it.
-        if (isMediaFqn(fqn) && fields.containsKey(MEDIA_DATA_FIELD)) {
-            return fields.get(MEDIA_DATA_FIELD);
-        }
         Object instance = TypeRegistry.constructClass(fqn, fields);
         if (instance == null) {
             return fields;
@@ -1093,29 +1223,29 @@ public final class ProtoReader {
 
     /**
      * Decode a {@code BamlOutboundHandle} ({@code key}, {@code handle_type}; the
-     * {@code ty} field is unused for the media/bare cases). A media handle type
+     * {@code ty} field is unused for the media/bare cases). A host value
+     * ({@code HOST_VALUE_*}) decodes to a {@link BamlHandle} over the host's key
+     * that owns the engine's {@code pin}. A media handle type
      * ({@code ADT_MEDIA_*}) reifies the matching runtime-owned media class over a
-     * fresh {@link BamlHandle}; any other handle type (including
-     * {@code ADT_MEDIA_GENERIC} and the not-yet-modeled handle-backed
-     * capabilities) decodes to a bare {@link BamlHandle}. Mirrors
-     * {@code bridge_python}'s {@code _decode_handle}.
+     * fresh {@link BamlHandle}; an {@code ADT_RUNTIME_VALUE} handle whose type
+     * names a registered opaque class reifies that class's generated wrapper,
+     * at the class type arguments the type states; any other handle type
+     * (the not-yet-modeled handle-backed capabilities) decodes to a bare
+     * {@link BamlHandle}. Mirrors {@code bridge_python}'s {@code _decode_handle}.
      */
     private static Object decodeHandle(WireReader r) {
-        long key = 0;
-        int handleType = 0;
-        String classFqn = null;
-        while (r.hasRemaining()) {
-            int tag = r.readTag();
-            int field = WireReader.fieldOf(tag);
-            int wire = WireReader.wireOf(tag);
-            switch (field) {
-                case HANDLE_KEY -> key = r.readVarint();
-                case HANDLE_TYPE -> handleType = (int) r.readVarint();
-                case HANDLE_TY -> classFqn = selfTypeFqn(r.readMessage());
-                default -> r.skipField(wire);
-            }
+        HandleWire wire = readHandleWire(r);
+        int handleType = wire.type();
+        byte[] tyBytes = wire.ty();
+        String classFqn = wire.classFqn();
+        BamlHandle handle = wire.take(classFqn);
+        if (handleType == BamlHandle.ADT_RUNTIME_VALUE
+                && classFqn != null
+                && TypeRegistry.isOpaqueClass(classFqn)) {
+            BamlOpaque instance = TypeRegistry.constructOpaque(classFqn, handle);
+            bindReifiedTypeArgs(instance, classTypeArgs(tyBytes));
+            return instance;
         }
-        BamlHandle handle = new BamlHandle(key, handleType, classFqn);
         return switch (handleType) {
             case ADT_MEDIA_IMAGE -> Image.fromHandle(handle);
             case ADT_MEDIA_AUDIO -> Audio.fromHandle(handle);
@@ -1125,25 +1255,25 @@ public final class ProtoReader {
             // The wrapper retains handle.ty.class_ty.name and derives `.next`
             // and `.final` from that identity. Java erases the generic args but
             // must not erase the receiver class FQN.
-            case ADT_TAGGED_HEAP_HANDLE -> baml_bridge.BamlStream.fromHandle(handle);
+            case ADT_TAGGED_HEAP_HANDLE -> baml_bridge.BamlStream.fromHandle(handle, streamValueType(tyBytes));
             case ADT_FUNCTION_SPEC -> baml_bridge.BamlFunctionSpec.fromHandle(handle);
             default -> handle;
         };
     }
 
     /**
-     * Whether {@code fqn} names one of the handle-backed media stdlib classes.
-     * The engine wraps a media value as {@code class_value(baml.media.X, {_data})}
-     * whose {@code _data} field is a media {@code handle_value}; the wrapper is
-     * unwrapped to that decoded field (see {@link #decodeClass}), mirroring
-     * {@code bridge_python}'s {@code _decode_class} media special-case. These
-     * FQNs are runtime-owned and never registered in the {@link TypeRegistry}.
+     * The value type {@code T} of a tagged stream handle's {@code Stream<T>}
+     * annotation (its concrete type argument), or {@code null} when the
+     * annotation carries none the token grammar holds: the stream's values
+     * then decode wire-driven.
      */
-    private static boolean isMediaFqn(String fqn) {
-        return Image.FQN.equals(fqn)
-                || Audio.FQN.equals(fqn)
-                || Video.FQN.equals(fqn)
-                || Pdf.FQN.equals(fqn);
+    private static BamlType streamValueType(byte[] handleTy) {
+        BamlType stream = handleTy == null ? null : BamlType.fromWireTy(handleTy);
+        return stream != null
+                        && stream.kind() == BamlType.Kind.CLASS
+                        && stream.classTypeArgs().size() == 1
+                ? stream.classTypeArgs().get(0)
+                : null;
     }
 
     // ========================================================================
@@ -1178,6 +1308,8 @@ public final class ProtoReader {
                 return decodeListWithDesc(valueBytes, desc.listItem(), lenient);
             case MAP:
                 return decodeMapWithDesc(valueBytes, desc.mapValue(), lenient);
+            case TUPLE:
+                return decodeTupleWithDesc(valueBytes, desc, lenient);
             case CLASS:
             case ENUM:
             case TYPE_ALIAS:
@@ -1193,8 +1325,7 @@ public final class ProtoReader {
                 // code expects follows the generator's rules for it: a union of
                 // literals of one base is that base's scalar, and a union
                 // mentioning a type variable is the bare wire value (its Java type
-                // is Object). Anything else is the arity family's arm record.
-                if (literalBaseOf(desc) != null || mentionsTypeVar(desc)) {
+                if (literalBaseOf(desc) != null || mentionsTypeVar(desc) || mentionsRuntimeDeclaration(desc)) {
                     return decodeValue(new WireReader(valueBytes), lenient);
                 }
                 return decodeUnionWithDesc(valueBytes, desc, lenient);
@@ -1239,6 +1370,176 @@ public final class ProtoReader {
             }
         }
         return items;
+    }
+
+    /**
+     * Decode a {@code tuple_value} against the tuple type {@code tupleDesc}:
+     * exactly one item per slot, each decoded once against its own slot, then
+     * packaged by {@link #tupleRepresentation}. A wire value of another arity is
+     * not a value of the type and is refused (in a thrown value, which must
+     * still surface, it decodes wire-driven instead).
+     */
+    private static Object decodeTupleWithDesc(byte[] valueBytes, BamlType tupleDesc, boolean lenient) {
+        byte[] tupleBytes = outboundSub(valueBytes, OV_TUPLE);
+        if (tupleBytes == null) {
+            return decodeValue(new WireReader(valueBytes), lenient);
+        }
+        WireTuple tuple = WireTuple.read(tupleBytes);
+        List<BamlType> slots = tupleDesc.tupleItems();
+        if (tuple.items.size() != slots.size()) {
+            if (lenient) {
+                return decodeValue(new WireReader(valueBytes), true);
+            }
+            throw new BamlError(
+                    "a " + tupleDesc + " has " + slots.size() + " slots, but the engine sent a tuple of "
+                            + tuple.items.size(),
+                    List.of(),
+                    null);
+        }
+        BamlType carried = tuple.carriedType();
+        BamlType identity = carried != null && carried.tupleItems().size() == slots.size()
+                        && mentionsTypeVar(tupleDesc)
+                ? carried
+                : tupleDesc;
+        return tupleRepresentation(identity, tuple.decodeSlots(identity, lenient), carried);
+    }
+
+    /**
+     * The host representation of a tuple of type {@code tupleType} whose slots
+     * decoded to {@code items}, the most precise one available:
+     *
+     * <ol>
+     *   <li>the generated record registered for the tuple identity
+     *       ({@link TypeRegistry#constructTuple});</li>
+     *   <li>else a list of the join of the slot types,
+     *       {@code (T1 | T2 | ...)[]}, as the generator spells that union
+     *       ({@link #unionListFallback});</li>
+     *   <li>else the plain {@code List<Object>} of the slots.</li>
+     * </ol>
+     *
+     * Both lists hold exactly the slots, in order, and are immutable, like a
+     * generated record (the value crossed by copy): a
+     * {@link baml_bridge.BamlTupleList} that keeps the tuple's
+     * {@code carried} type (the type it decoded against when the engine sent
+     * none), so the list restates as that tuple. The join is of the slot types
+     * decoded against, never of what the values happen to be, and nothing is
+     * decoded twice: the fallbacks package the items already decoded against
+     * their slots.
+     */
+    static Object tupleRepresentation(BamlType tupleType, List<Object> items, BamlType carried) {
+        Object record;
+        try {
+            record = TypeRegistry.constructTuple(tupleType, items);
+        } catch (RuntimeException refused) {
+            items.forEach(ProtoReader::releaseDecoded);
+            throw refused;
+        }
+        if (record != null) {
+            return record;
+        }
+        List<Object> unionList = unionListFallback(tupleType, items);
+        return baml_bridge.BamlTupleList.of(
+                carried != null && carried.tupleItems().size() == items.size() ? carried : tupleType,
+                unionList != null ? unionList : items,
+                items);
+    }
+
+    /**
+     * The tuple's slots as elements of {@code (T1 | T2 | ...)[]}, or
+     * {@code null} when Java has no union type for that join. The join is the
+     * distinct non-null slot types in first-appearance order, a union slot
+     * contributing its own members (so {@code (int | string, bool)} joins to
+     * {@code int | string | bool}), and an optional slot admitting {@code null}
+     * elements. As the generator renders unions: one member is that member's
+     * own type and a union of literals of one base is the base, so the items
+     * stand as they are; two to ten members are the {@code Union{k}} family,
+     * each item re-wrapped as the arm of its slot's member; anything else
+     * (more members, a type variable, an open type) has no generated union, and
+     * the caller takes the plain list.
+     */
+    private static List<Object> unionListFallback(BamlType tupleType, List<Object> items) {
+        List<BamlType> join = new ArrayList<>();
+        List<List<Integer>> slotMembers = new ArrayList<>();
+        for (BamlType slot : tupleType.tupleItems()) {
+            List<Integer> members = new ArrayList<>();
+            for (BamlType member : nonNullMembers(slot)) {
+                if (member.isWildcard() || mentionsTypeVar(member)) {
+                    return null;
+                }
+                int index = join.indexOf(member);
+                if (index < 0) {
+                    index = join.size();
+                    join.add(member);
+                }
+                members.add(index);
+            }
+            slotMembers.add(members);
+        }
+        int k = join.size();
+        if (k <= 1 || literalBaseOf(BamlType.union(join.toArray(new BamlType[0]))) != null) {
+            return new ArrayList<>(items);
+        }
+        if (k > 10) {
+            return null;
+        }
+        List<Object> wrapped = new ArrayList<>(items.size());
+        for (int i = 0; i < items.size(); i++) {
+            Object item = items.get(i);
+            if (item == null) {
+                wrapped.add(null);
+                continue;
+            }
+            List<Integer> members = slotMembers.get(i);
+            int member = 0;
+            Object inner = item;
+            if (members.size() > 1) {
+                if (!(item instanceof baml_bridge.BamlUnion)) {
+                    return null;
+                }
+                member = unionArmIndex(item);
+                if (member < 0 || member >= members.size()) {
+                    return null;
+                }
+                inner = unionArmValue(item);
+            } else if (members.isEmpty()) {
+                return null; // a `null` slot holding a non-null value
+            }
+            wrapped.add(wrapArm(k, members.get(member), inner));
+        }
+        return wrapped;
+    }
+
+    /** The members of {@code type} other than {@code null}: an optional's inner, a union's options. */
+    private static List<BamlType> nonNullMembers(BamlType type) {
+        return switch (type.kind()) {
+            case OPTIONAL -> nonNullMembers(type.optionalInner());
+            case UNION -> type.unionOptions().stream()
+                    .flatMap(option -> nonNullMembers(option).stream())
+                    .toList();
+            default -> type.equals(BamlType.NULL) ? List.of() : List.of(type);
+        };
+    }
+
+    /** The positional arm index of a {@code Union{k}.Arm{i}} record, or -1. */
+    private static int unionArmIndex(Object arm) {
+        String simpleName = arm.getClass().getSimpleName();
+        if (!simpleName.startsWith("Arm")) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(simpleName.substring(3));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private static Object unionArmValue(Object arm) {
+        try {
+            return arm.getClass().getMethod("value").invoke(arm);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(
+                    "BamlUnion arm record without a value() accessor: " + arm.getClass(), e);
+        }
     }
 
     /** Decode a {@code map_value}, reifying each entry value through {@code valueDesc}. */
@@ -1331,10 +1632,9 @@ public final class ProtoReader {
         if (decoded == null) {
             return null;
         }
-        if (decoded instanceof BamlHandle handle
-                && handle.handleType() == BamlHandle.ADT_RUNTIME_VALUE
-                && fqn.equals(handle.classFqn())) {
-            return TypeRegistry.constructOpaque(fqn, handle);
+        // The handle decoder reifies a registered opaque class's wrapper.
+        if (decoded instanceof BamlOpaque instance && fqn.equals(instance.bamlHandle().classFqn())) {
+            return instance;
         }
         if (lenient) {
             return decoded;
@@ -1346,6 +1646,27 @@ public final class ProtoReader {
                                 : "a " + decoded.getClass().getName()),
                 List.of(),
                 null);
+    }
+
+    /**
+     * The class type arguments ({@code BamlTy} bytes, in declaration order) a
+     * type states, or an empty list when it is not a class type or states none.
+     */
+    private static List<byte[]> classTypeArgs(byte[] tyBytes) {
+        WireReader classTy = subTy(new WireReader(tyBytes), TY_CLASS);
+        if (classTy == null) {
+            return List.of();
+        }
+        List<byte[]> typeArgs = new ArrayList<>();
+        while (classTy.hasRemaining()) {
+            int tag = classTy.readTag();
+            if (WireReader.fieldOf(tag) == TY_CLASS_TYPE_ARGS) {
+                typeArgs.add(classTy.readBytes());
+            } else {
+                classTy.skipField(WireReader.wireOf(tag));
+            }
+        }
+        return typeArgs;
     }
 
     /**
@@ -1404,11 +1725,6 @@ public final class ProtoReader {
             }
             byte[] vb = vals.get(i);
             fields.put(keys.get(i), vb == null ? null : decodeWithDesc(vb, fieldDesc, lenient));
-        }
-        // Defensive parity with the wire-driven path: a media stdlib class
-        // (never registered, so normally unreachable here) unwraps its `_data`.
-        if (isMediaFqn(fqn) && fields.containsKey(MEDIA_DATA_FIELD)) {
-            return fields.get(MEDIA_DATA_FIELD);
         }
         Object instance = TypeRegistry.constructClass(fqn, fields);
         if (instance == null) {
@@ -1490,6 +1806,21 @@ public final class ProtoReader {
     }
 
     /** Whether a type variable occurs anywhere in {@code type}. */
+    /** Whether {@code type} names a declaration the runtime created (a nominal type with no FQN). */
+    private static boolean mentionsRuntimeDeclaration(BamlType type) {
+        return switch (type.kind()) {
+            case CLASS, ENUM, TYPE_ALIAS, INTERFACE -> type.fqn() == null
+                    || (type.kind() == BamlType.Kind.CLASS
+                            && type.classTypeArgs().stream().anyMatch(ProtoReader::mentionsRuntimeDeclaration));
+            case LIST -> mentionsRuntimeDeclaration(type.listItem());
+            case MAP -> mentionsRuntimeDeclaration(type.mapValue());
+            case OPTIONAL -> mentionsRuntimeDeclaration(type.optionalInner());
+            case UNION -> type.unionOptions().stream().anyMatch(ProtoReader::mentionsRuntimeDeclaration);
+            case TUPLE -> type.tupleItems().stream().anyMatch(ProtoReader::mentionsRuntimeDeclaration);
+            default -> false;
+        };
+    }
+
     private static boolean mentionsTypeVar(BamlType type) {
         if (type.kind() == BamlType.Kind.TYPEVAR) {
             return true;
@@ -1506,6 +1837,9 @@ public final class ProtoReader {
             }
             case UNION -> {
                 return type.unionOptions().stream().anyMatch(ProtoReader::mentionsTypeVar);
+            }
+            case TUPLE -> {
+                return type.tupleItems().stream().anyMatch(ProtoReader::mentionsTypeVar);
             }
             case FUNCTION -> {
                 return type.functionParams().stream().anyMatch(p -> mentionsTypeVar(p.type()))
@@ -1584,6 +1918,7 @@ public final class ProtoReader {
             case PROMPT_AST -> ov == OV_PROMPT_AST;
             case LIST -> ov == OV_LIST && containerItemMatches(arm.listItem(), valueBytes, OV_LIST, LIST_ITEM_TYPE);
             case MAP -> ov == OV_MAP && mapArmMatches(arm, valueBytes);
+            case TUPLE -> ov == OV_TUPLE && tupleArmMatches(arm, valueBytes);
             case OPTIONAL -> ov == OV_NULL || armMatchesValue(arm.optionalInner(), valueBytes);
             default -> false;
         };
@@ -1656,7 +1991,6 @@ public final class ProtoReader {
                 case ADT_MEDIA_AUDIO -> MEDIA_AUDIO;
                 case ADT_MEDIA_VIDEO -> MEDIA_VIDEO;
                 case ADT_MEDIA_PDF -> MEDIA_PDF;
-                case ADT_MEDIA_GENERIC -> MEDIA_GENERIC;
                 default -> 0;
             };
         }
@@ -1666,39 +2000,58 @@ public final class ProtoReader {
     /**
      * A {@code handle_value}'s fields, read without taking the handle: matching
      * an arm must not mint a {@link BamlHandle}, whose release would free the
-     * row the decode that follows takes.
+     * row the decode that follows takes. Exactly one decode {@link #take}s it.
      */
-    private record HandleWire(long key, int type, byte[] ty) {
+    private record HandleWire(long key, int type, byte[] ty, long pin) {
         boolean isCallable() {
             return type == BamlHandle.FUNCTION_REF || type == BamlHandle.HOST_VALUE_CALLABLE;
+        }
+
+        boolean isHostValue() {
+            return type == BamlHandle.HOST_VALUE_CALLABLE || type == BamlHandle.HOST_VALUE_OPAQUE;
         }
 
         /** The class the handle's type names, or null when it names none. */
         String classFqn() {
             return ty == null ? null : selfTypeFqn(new WireReader(ty));
         }
+
+        /**
+         * Own what the engine handed over with this handle: the row of an
+         * engine handle, or the pin of a host value.
+         */
+        BamlHandle take(String classFqn) {
+            if (isHostValue()) {
+                return BamlHandle.hostValue(key, type, classFqn, pin);
+            }
+            assert pin == 0 : "only a host value carries a pin";
+            return new BamlHandle(key, type, classFqn);
+        }
     }
 
     /** The {@code handle_value} of an outbound value, or null when it carries none. */
     private static HandleWire handleWire(byte[] valueBytes) {
         byte[] sub = outboundSub(valueBytes, OV_HANDLE);
-        if (sub == null) {
-            return null;
-        }
-        WireReader r = new WireReader(sub);
+        return sub == null ? null : readHandleWire(new WireReader(sub));
+    }
+
+    /** Read a {@code BamlOutboundHandle}'s fields. */
+    private static HandleWire readHandleWire(WireReader r) {
         long key = 0;
         int type = 0;
         byte[] ty = null;
+        long pin = 0;
         while (r.hasRemaining()) {
             int tag = r.readTag();
             switch (WireReader.fieldOf(tag)) {
                 case HANDLE_KEY -> key = r.readVarint();
                 case HANDLE_TYPE -> type = (int) r.readVarint();
                 case HANDLE_TY -> ty = r.readBytes();
+                case HANDLE_PIN -> pin = r.readVarint();
                 default -> r.skipField(WireReader.wireOf(tag));
             }
         }
-        return new HandleWire(key, type, ty);
+        return new HandleWire(key, type, ty, pin);
     }
 
     /**
@@ -1749,13 +2102,21 @@ public final class ProtoReader {
                 throw refused;
             }
         }
-        if (handle != null && handle.type() == BamlHandle.HOST_VALUE_CALLABLE
-                && baml_bridge.HostCalls.lookup(handle.key())
-                        instanceof baml_bridge.BamlTypedCallable typed
-                && host.isInstance(typed.callable())) {
-            return typed.callable();
-        }
-        if (lenient) {
+        if (handle != null && handle.type() == BamlHandle.HOST_VALUE_CALLABLE) {
+            // The pin keeps the key registered while it is resolved; a host
+            // callable that resolves is the host's own object again, and the
+            // pin goes back with nothing left to read.
+            BamlHandle received = handle.take(handle.classFqn());
+            if (baml_bridge.HostCalls.lookup(handle.key()) instanceof baml_bridge.BamlTypedCallable typed
+                    && host.isInstance(typed.callable())) {
+                received.close();
+                return typed.callable();
+            }
+            if (lenient) {
+                return received;
+            }
+            received.close();
+        } else if (lenient) {
             return decodeValue(new WireReader(valueBytes), lenient);
         }
         throw new BamlError(
@@ -1892,6 +2253,54 @@ public final class ProtoReader {
         return arm.mapKey().matchesStructural(wireKey) && arm.mapValue().matchesStructural(wireVal);
     }
 
+    /**
+     * Whether a tuple arm matches a wire tuple: the same arity, and each item
+     * matching its own slot (so {@code (int, string)} and {@code (string, int)}
+     * arms tell their values apart). A tuple never matches a list arm, nor a
+     * list a tuple arm: the wire keeps the two distinct.
+     */
+    private static boolean tupleArmMatches(BamlType arm, byte[] valueBytes) {
+        byte[] tupleBytes = outboundSub(valueBytes, OV_TUPLE);
+        if (tupleBytes == null) {
+            return false;
+        }
+        List<BamlType> slots = arm.tupleItems();
+        WireReader r = new WireReader(tupleBytes);
+        int i = 0;
+        while (r.hasRemaining()) {
+            int tag = r.readTag();
+            int field = WireReader.fieldOf(tag);
+            int wire = WireReader.wireOf(tag);
+            if (field != TUPLE_ITEMS) {
+                r.skipField(wire);
+                continue;
+            }
+            byte[] item = r.readBytes();
+            if (i >= slots.size()) {
+                return false;
+            }
+            byte[] effective = outboundArm(item) == OV_UNION ? extractUnionInner(item) : item;
+            BamlType slot = slots.get(i++);
+            if (effective == null || outboundArm(effective) == OV_NULL || outboundArm(effective) == 0) {
+                if (!admitsNull(slot)) {
+                    return false;
+                }
+            } else if (!armMatchesValue(slot, effective)) {
+                return false;
+            }
+        }
+        return i == slots.size();
+    }
+
+    /** Whether {@code null} is a value of {@code type}. */
+    private static boolean admitsNull(BamlType type) {
+        return type.isWildcard()
+                || type.equals(BamlType.NULL)
+                || type.kind() == BamlType.Kind.OPTIONAL
+                || (type.kind() == BamlType.Kind.UNION
+                        && type.unionOptions().stream().anyMatch(ProtoReader::admitsNull));
+    }
+
     /** Reflectively build {@code baml_bridge.Union{k}.Arm{idx}} around {@code inner}. */
     private static Object wrapArm(int k, int idx, Object inner) {
         String className = "baml_bridge.Union" + k + "$Arm" + idx;
@@ -1927,7 +2336,7 @@ public final class ProtoReader {
             switch (field) {
                 case OV_NULL, OV_STRING, OV_INT, OV_FLOAT, OV_BOOL, OV_CLASS, OV_ENUM,
                         OV_LITERAL, OV_LIST, OV_MAP, OV_UNION, OV_HANDLE, OV_MEDIA,
-                        OV_PROMPT_AST, OV_UINT8ARRAY, OV_BIGINT, OV_TY -> {
+                        OV_PROMPT_AST, OV_UINT8ARRAY, OV_BIGINT, OV_TY, OV_TUPLE -> {
                     arm = field;
                     r.skipField(wire);
                 }

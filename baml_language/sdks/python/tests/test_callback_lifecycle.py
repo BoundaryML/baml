@@ -14,7 +14,7 @@ from baml_bridge.baml_py import (
     _handle_refcount,
     _invoke_host_callable,
     _release_wire_handle,
-    _seed_generic_media_handle,
+    _seed_media_handle,
     _seed_heap_handle,
 )
 from baml_bridge.cffi.v1 import baml_handle_pb2, baml_outbound_pb2
@@ -23,7 +23,7 @@ from baml_bridge.typemap import BamlTypeMap
 
 @pytest.mark.parametrize("heap", [False, True])
 def test_discarded_args_release_each_nested_wire_owner_once(heap):
-    key, kind = _seed_heap_handle(0xCA11BAC) if heap else _seed_generic_media_handle()
+    key, kind = _seed_heap_handle(0xCA11BAC) if heap else _seed_media_handle()
     owner = BamlPyHandle(key, kind)
     call = baml_outbound_pb2.BamlToHostCall()
     holders = [
@@ -31,6 +31,7 @@ def test_discarded_args_release_each_nested_wire_owner_once(heap):
         call.args.add().value.map_value.entries.add().value,
         call.args.add().value.class_value.fields.add().value,
         call.args.add().value.union_variant_value.value,
+        call.args.add().value.tuple_value.items.add(),
     ]
     wire_keys = []
     for holder in holders:
@@ -53,8 +54,8 @@ def test_discarded_args_release_each_nested_wire_owner_once(heap):
 
 def test_discarded_args_do_not_release_borrowed_host_registry_keys():
     kind = baml_handle_pb2.BamlHandleType
-    key, _ = _seed_generic_media_handle()
-    owner = BamlPyHandle(key, kind.ADT_MEDIA_GENERIC)
+    key, _ = _seed_media_handle()
+    owner = BamlPyHandle(key, kind.ADT_MEDIA_IMAGE)
     call = baml_outbound_pb2.BamlToHostCall()
     # Numeric keys in the host registry have independent authority. Even when
     # a borrowed host key matches an ordinary key, it must not release that row.
@@ -66,6 +67,34 @@ def test_discarded_args_do_not_release_borrowed_host_registry_keys():
     assert _handle_refcount(key) == 1
     del owner
     assert _handle_refcount(key) is None
+
+
+def test_discarded_args_release_the_pin_of_each_host_value():
+    kind = baml_handle_pb2.BamlHandleType
+    call = baml_outbound_pb2.BamlToHostCall()
+    pins = []
+    for host_kind in (kind.HOST_VALUE_CALLABLE, kind.HOST_VALUE_OPAQUE):
+        pin, _ = _seed_media_handle()
+        pins.append(pin)
+        handle = call.args.add().value.handle_value
+        handle.key = 1
+        handle.handle_type = host_kind
+        handle.pin = pin
+    _discard_host_call_args(call.SerializeToString())
+    assert [_handle_refcount(pin) for pin in pins] == [None, None]
+
+
+def test_decode_failure_releases_the_pin_of_an_unread_host_value(decoding_models):
+    pin, _ = _seed_media_handle()
+    call = baml_outbound_pb2.BamlToHostCall()
+    reject_argument(call.args.add().value)
+    handle = call.args.add().value.handle_value
+    handle.key = 1
+    handle.handle_type = baml_handle_pb2.HOST_VALUE_OPAQUE
+    handle.pin = pin
+    with pytest.raises(pydantic.ValidationError, match="deliberate argument"):
+        _invoke_host_callable(lambda *args: None, call.SerializeToString())
+    assert _handle_refcount(pin) is None
 
 
 @pytest.fixture
@@ -117,7 +146,7 @@ def wire_handle(holder, key, kind):
 
 
 def test_decode_failure_releases_untransferred_callable_and_media(decoding_models):
-    owners = [_seed_generic_media_handle(), _seed_generic_media_handle()]
+    owners = [_seed_media_handle(), _seed_media_handle()]
     call = baml_outbound_pb2.BamlToHostCall()
     reject_argument(call.args.add().value)
     for key, kind in owners:
@@ -162,12 +191,15 @@ def test_decode_failure_counts_repeated_keys_and_ignores_borrowed_host_keys(
     assert _handle_refcount(key) is None
 
 
-@pytest.mark.parametrize("container", ["arguments", "list", "map", "class", "union"])
+_CONTAINERS = ["arguments", "list", "map", "class", "union", "tuple", "carried_tuple"]
+
+
+@pytest.mark.parametrize("container", _CONTAINERS)
 def test_decode_failure_preserves_transferred_owner_and_releases_remaining(
     container, decoding_models
 ):
     # Every occurrence owns a reference, even when all references share a key.
-    slab = 0xDEC0DE + ["arguments", "list", "map", "class", "union"].index(container)
+    slab = 0xDEC0DE + _CONTAINERS.index(container)
     key, kind = _seed_heap_handle(slab)
     owner = BamlPyHandle(key, kind)
     call = baml_outbound_pb2.BamlToHostCall()
@@ -179,6 +211,11 @@ def test_decode_failure_preserves_transferred_owner_and_releases_remaining(
             root = root.union_variant_value.value
         if container in ("list", "union"):
             holders = [root.list_value.items.add() for _ in range(3)]
+        elif container in ("tuple", "carried_tuple"):
+            holders = [root.tuple_value.items.add() for _ in range(3)]
+            if container == "carried_tuple":
+                for _ in range(3):
+                    root.tuple_value.tuple_type.tuple.items.add().unknown.SetInParent()
         elif container == "map":
             holders = []
             for name in ("first", "reject", "last"):
@@ -219,7 +256,7 @@ def test_decode_failure_preserves_transferred_owner_and_releases_remaining(
 
 
 def test_successful_decode_transfers_ownership_to_callback():
-    key, kind = _seed_generic_media_handle()
+    key, kind = _seed_media_handle()
     call = baml_outbound_pb2.BamlToHostCall()
     wire_handle(call.args.add().value, key, kind)
     captured = []

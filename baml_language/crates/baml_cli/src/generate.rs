@@ -381,9 +381,19 @@ impl GenerateArgs {
         let pool = baml_ide::build_symbol_pool(&db, package);
 
         reporter.spin("Compiling", format!("{} file(s)", source_files.len()));
-        let program = db
+        let mut program = db
             .get_bytecode(package)
             .map_err(|e| anyhow!("compilation failed: {e}"))?;
+        // The build registers before the bytecode is embedded, so the
+        // generated client carries the build to every process that loads it.
+        crate::build_record::register(
+            &db,
+            package,
+            &mut program,
+            btel_types::BuildOrigin::Generate,
+            &telemetry,
+            &from,
+        );
         let baml_bytecode = baml_artifact::encode(baml_artifact::ArtifactKind::Program, &program)
             .map_err(|e| anyhow!("failed to serialize BAML bytecode: {e}"))?;
         if self.telemetry.embed_telemetry {
@@ -1719,7 +1729,7 @@ naming_convention = "preserve-case"
     #[test]
     fn embedded_manifest_preserves_project_content_and_appends_owned_metadata() {
         let directory = tempfile::tempdir().unwrap();
-        let original = "# keep this byte-for-byte\n[package]\nname = \"test\"";
+        let original = "# keep this byte-for-byte\n[package]\nname = \"test\"\nversion = \"1.2.3-beta.4+build.5\"";
         fs::write(directory.path().join("baml.toml"), original).unwrap();
 
         let embedded = build_embedded_baml_toml(directory.path()).unwrap();
@@ -1739,6 +1749,10 @@ naming_convention = "preserve-case"
             Some("medium")
         );
         assert_eq!(parsed["package"]["name"].as_str(), Some("test"));
+        assert_eq!(
+            parsed["package"]["version"].as_str(),
+            Some("1.2.3-beta.4+build.5")
+        );
         assert_eq!(
             fs::read_to_string(directory.path().join("baml.toml")).unwrap(),
             original

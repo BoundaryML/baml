@@ -25,7 +25,8 @@ const NUMBER: KindSet = KindSet::new(&[TokenKind::Bigint, TokenKind::Integer, To
 
 /// What may appear inside a `<…>` that is a generic argument list rather than
 /// a comparison: names and paths, type punctuation, literal types, and the
-/// punctuation of a function type.
+/// punctuation of a function type. Bracket groups (a function type's
+/// parameters, an array's `[]`) are skipped whole by the scan.
 const IN_TYPE_ARGS: KindSet =
     PATH_SEGMENT
         .union(StringToken::KINDS)
@@ -34,13 +35,9 @@ const IN_TYPE_ARGS: KindSet =
             TokenKind::Dot,
             TokenKind::Comma,
             TokenKind::Equals,
-            TokenKind::LBracket,
-            TokenKind::RBracket,
             TokenKind::Question,
             TokenKind::Pipe,
             TokenKind::Minus,
-            TokenKind::LParen,
-            TokenKind::RParen,
             TokenKind::Colon,
             TokenKind::Arrow,
             TokenKind::FatArrow,
@@ -67,7 +64,9 @@ pub(crate) fn at_binding_intro(cur: Cursor<'_>) -> bool {
 pub(crate) fn binding_intro_at(cur: Cursor<'_>, n: usize) -> bool {
     cur.nth_is(n, TokenKind::Let)
         || (cur.nth_is(n, TokenKind::Const)
-            && (cur.nth_is_ident(n + 1) || cur.nth_is(n + 1, TokenKind::LBracket)))
+            && (cur.nth_is_ident(n + 1)
+                || cur.nth_is(n + 1, TokenKind::LBracket)
+                || cur.nth_is(n + 1, TokenKind::LParen)))
 }
 
 pub(crate) fn at_catch_clause_start(cur: Cursor<'_>) -> bool {
@@ -125,6 +124,13 @@ pub(crate) fn generic_args_close(cur: Cursor<'_>, open: usize) -> Option<usize> 
                 i = matching_close(cur, i + 1)? + 1;
                 continue;
             }
+            // A bracket group is one unit; a closer with no opener inside
+            // the list means the `<` was a comparison inside that group.
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                i = matching_close(cur, i)? + 1;
+                continue;
+            }
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => return None,
             TokenKind::Less => depth += 1,
             TokenKind::Greater => {
                 let idx = cur.sig(i)?;
@@ -245,6 +251,13 @@ pub(crate) fn looks_like_paren_type_suffix(cur: Cursor<'_>) -> bool {
     })
 }
 
+/// A word that no grammar rule reads as a keyword at the start of a name:
+/// `Word`, and `upcast`, which is a keyword only in `.upcast<T>()`. The
+/// positions that take a plain word and not every contextual keyword
+/// (`env.NAME`, a bare `test` name) take this set, so `upcast` reads there
+/// as it did before it had a token kind of its own.
+pub(crate) const PLAIN_WORD: KindSet = KindSet::new(&[TokenKind::Word, TokenKind::Upcast]);
+
 /// Tokens that may end the `Self` type of a qualified projection, so that an
 /// `as` after one of them is the projection's and not a name.
 const ENDS_PROJECTION_SELF: KindSet = PATH_SEGMENT.union(KindSet::new(&[
@@ -301,24 +314,29 @@ pub(crate) fn looks_like_qualified_projection(cur: Cursor<'_>) -> bool {
             .is_some_and(|k| crate::types::MEMBER_NAME.contains(k))
 }
 
-/// `. as <` at the cursor: the `.as<T>` upcast.
-pub(crate) fn looks_like_as_projection(cur: Cursor<'_>) -> bool {
-    cur.at(TokenKind::Dot) && cur.nth_is(1, TokenKind::As) && cur.nth_is(2, TokenKind::Less)
+/// `. upcast < … >` at the cursor: the `.upcast<T>()` interface view, with or
+/// without its parentheses. `. as < … >`, its removed spelling, has the same
+/// shape so that it is reported as one. The `<` is read as it is after any
+/// other name ([`looks_like_generic_args`]): `x.upcast < y` and
+/// `f(x.upcast < a, b > c)` compare a member named `upcast`.
+pub(crate) fn looks_like_upcast(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Dot)
+        && (cur.nth_is(1, TokenKind::Upcast) || cur.nth_is(1, TokenKind::As))
+        && cur.nth_is(2, TokenKind::Less)
+        && looks_like_generic_args(at_sig(cur, cur.pos() + 2))
 }
 
 /// Whether the `{` at the cursor opens a map literal rather than a block: a
 /// top-level `:` before any `,`/`;`/statement keyword says map; `{}` is an
-/// empty map; a `//#` header right inside says block.
+/// empty map; a `//#` header right inside says block. A `...` right inside
+/// says map too (`{ ...base }`): no statement or expression begins with one,
+/// so a block could never have continued there.
 pub(crate) fn looks_like_map(cur: Cursor<'_>) -> bool {
     debug_assert!(cur.at(TokenKind::LBrace));
-    {
-        let mut inside = cur;
-        inside.skip();
-        if inside.header_ahead() {
-            return false;
-        }
+    if cur.nth_is(1, TokenKind::HeaderComment) {
+        return false;
     }
-    if cur.nth_is(1, TokenKind::RBrace) {
+    if cur.nth_is(1, TokenKind::RBrace) || cur.nth_is(1, TokenKind::DotDotDot) {
         return true;
     }
     let mut stack: Vec<TokenKind> = Vec::new();
@@ -382,11 +400,18 @@ pub(crate) fn destructure_brace(cur: Cursor<'_>) -> Option<usize> {
 }
 
 /// Whether the `{` at significant index `open` opens something field-shaped:
-/// `{ name:`, a shorthand `{ name,` / `{ name }`, `{ ...`, or `{}`.
+/// `{ name:`, a shorthand `{ name,` / `{ name }`, `{ ...`, `{}` — or a quoted
+/// `{ "name":`, which the object literal then reports (a field is named by an
+/// identifier) rather than leaving the constructor before it stranded.
 pub(crate) fn brace_looks_like_fields(cur: Cursor<'_>, open: usize) -> bool {
     debug_assert_eq!(cur.kind_at_sig(open), Some(TokenKind::LBrace));
     match cur.kind_at_sig(open + 1) {
         Some(TokenKind::DotDotDot | TokenKind::RBrace) => true,
+        Some(kind) if StringToken::KINDS.contains(kind) => {
+            cur.kind_at_sig(open + 2) == Some(TokenKind::Colon)
+        }
+        Some(TokenKind::BacktickStart) => matching_close(cur, open + 1)
+            .is_some_and(|close| cur.kind_at_sig(close + 1) == Some(TokenKind::Colon)),
         Some(kind) if Ident::KINDS.contains(kind) || kind == TokenKind::Client => {
             let mut i = open + 2;
             while cur.kind_at_sig(i) == Some(TokenKind::Dot) && cur.nth_is_ident_at(i + 1) {

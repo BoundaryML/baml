@@ -7,9 +7,10 @@
 //! `Bogus` variant for recovered garbage.
 //!
 //! Trivia (whitespace, comments) never appear in a node; they stay in the
-//! token array between the tokens nodes own. The one exception is the `//#`
-//! header line: in a block it is a statement ([`HeaderStmt`]), directly
-//! above a function it is the function's title ([`HeaderLine`]).
+//! token array between the tokens nodes own. A `///` or `//baml:` line is
+//! syntax a declaration owns; a `//#` header line is a statement in a block
+//! ([`HeaderStmt`]) or, directly above a function, the function's title
+//! ([`HeaderLine`]).
 
 mod exprs;
 mod items;
@@ -25,9 +26,12 @@ pub use stmts::*;
 pub use templates::*;
 pub use types::*;
 
+// `Bogus` stands among the node types wherever they are listed (every `Any*`
+// union, `for_each_node_type!`), so it is reachable from here like the rest.
+pub use crate::tree::Bogus;
 use crate::{
     token::punct,
-    tree::{Bogus, Id, SepItem},
+    tree::{Id, SepItem},
 };
 
 crate::define_tree! {
@@ -43,13 +47,13 @@ crate::define_tree! {
         ParamList, Param, TypeAscription, DefaultValue,
         Attribute, BlockAttr, DottedName, AttrArgs, JinjaArg,
         // types
-        PathType, LiteralType, ParenType, FunctionType, FunctionTypeParam, OptionalType, ArrayType,
+        PathType, LiteralType, ParenType, TupleType, FunctionType, FunctionTypeParam, OptionalType, ArrayType,
         UnionType, QualifiedPath,
         // patterns
         BindingPattern, WildcardPattern, DestructurePattern, FieldPattern, ArrayPattern, RestPattern,
-        TypePattern, ParenPattern, UnionPattern,
+        TypePattern, ParenPattern, TuplePattern, UnionPattern,
         // expressions
-        Name, PathExpr, GenericApplyExpr, LiteralExpr, StringLit, FieldAccessExpr, OptionalFieldAccessExpr,
+        TupleExpr, TupleFieldExpr, Name, PathExpr, GenericApplyExpr, LiteralExpr, StringLit, FieldAccessExpr, OptionalFieldAccessExpr,
         UpcastExpr, SpecExpr, EnvAccessExpr, CallExpr, ArgList, Arg, OptionalCallExpr, IndexExpr,
         OptionalIndexExpr, TaggedTemplateExpr, BinaryExpr, IsExpr, UnaryExpr, AwaitExpr, SpawnExpr,
         CatchExpr, CatchClause, CatchArm, ThrowExpr, ReturnExpr, BreakExpr, ContinueExpr, ParenExpr,
@@ -68,8 +72,8 @@ crate::define_tree! {
         // separator-led arms and segments
         UnionArm, PatternArm, BoundArm,
         AnyItem, AnyLlmField, AnyClassMember, AnyEnumMember, AnyInterfaceMember, AnyImplMember,
-        AnyStmt, AnyObjectMember, AnyTemplatePart,
-        AnyDoc, Id<Attribute>, Id<CatchClause>, Id<CatchArm>, Id<MatchArm>, Id<MapEntry>,
+        AnyStmt, AnyObjectMember, AnyMapMember, AnyTemplatePart,
+        AnyDoc, Id<Attribute>, Id<CatchClause>, Id<CatchArm>, Id<MatchArm>,
         Id<TemplateElif>,
         PathSegment, ArrayElement,
         SepItem<AnyType, punct::Comma>,
@@ -82,5 +86,6 @@ crate::define_tree! {
         SepItem<AnyArrayPatternElement, punct::Comma>,
         SepItem<Id<Arg>, punct::Comma>,
         SepItem<AnyExpr, punct::Comma>,
+        SepItem<AnyPattern, punct::Comma>,
     },
 }

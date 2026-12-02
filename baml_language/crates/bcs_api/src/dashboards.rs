@@ -1,35 +1,36 @@
-//! Native dashboard publication through the selected gateway and its scoped upload capability.
+//! Dashboard management uses the control plane. The saved login is refreshed only at its API
+//! endpoint; storage requests carry a capability for one bundle, never the login.
 use std::{
     io::Read as _,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use serde::{Deserialize, Serialize};
+use reqwest::{Method, StatusCode, blocking::Response};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Client, Endpoint, HttpFailure, Secret,
-    credentials::Target,
-    error::{Error, Result, require},
+    ApiErrorBody, Client, Endpoint, Error, HttpFailure, Secret, StoredSession, error::Result,
 };
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Publication {
-    pub target: Target,
-    pub key: String,
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected_version: Option<u64>,
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_METADATA_BYTES: u64 = 1024 * 1024;
+const MAX_ERROR_BYTES: u64 = 16 * 1024;
+
+#[derive(Debug, Clone)]
+pub enum DashboardLookup {
+    Key { project: String, key: String },
+    Id(String),
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Prepare<'a> {
-    #[serde(flatten)]
-    publication: &'a Publication,
-    sha256: String,
-    size: u64,
+#[derive(Debug, Clone)]
+pub struct Publication {
+    pub lookup: DashboardLookup,
+    pub environment: String,
+    pub name: String,
+    pub expected_version: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -38,8 +39,7 @@ struct Upload {
     dashboard_id: String,
     version_id: String,
     data_plane_url: String,
-    #[serde(rename = "uploadToken")]
-    token: Secret,
+    upload_token: Secret,
     expires_at: u64,
 }
 
@@ -64,13 +64,6 @@ pub struct PublishedVersion {
     pub size: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DashboardLookup {
-    pub target: Target,
-    pub key: String,
-}
-
 pub struct RetrievedDashboard {
     pub dashboard: PublishedDashboard,
     pub html: Option<Vec<u8>>,
@@ -85,46 +78,243 @@ struct ReadAccess {
     expires_at: u64,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct NativeDashboard {
-    dashboard: PublishedDashboard,
-    bundle_access: ReadAccess,
+struct Access {
+    token: Secret,
+    expires_at: u64,
 }
 
-impl Client {
-    /// Prepare metadata with a saved login, then send the exact HTML using only the upload token.
+pub struct DashboardClient {
+    control: Endpoint,
+    api: Client,
+    login: StoredSession,
+    http: reqwest::blocking::Client,
+    access: Mutex<Option<Access>>,
+}
+
+impl DashboardClient {
+    pub fn new(control: Endpoint, api: Client, login: StoredSession) -> Result<Self> {
+        require(
+            login
+                .refresh_token
+                .expose()
+                .starts_with(crate::credentials::SESSION_PREFIX),
+            "Dashboard operations require a saved login; run baml cloud auth login",
+        )?;
+        Ok(Self {
+            control,
+            api,
+            login,
+            http: reqwest::blocking::Client::builder()
+                .timeout(REQUEST_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(transport)?,
+            access: Mutex::new(None),
+        })
+    }
+
+    fn token(&self) -> Result<Secret> {
+        let timestamp = now()?;
+        let mut access = self
+            .access
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(access) = access
+            .as_ref()
+            .filter(|access| access.expires_at > timestamp)
+        {
+            return Ok(access.token.clone());
+        }
+        let session = self.api.refresh(&self.login)?;
+        require(
+            session.expires_at > now()?,
+            "Boundary returned an expired login",
+        )?;
+        let token = session.access_token;
+        *access = Some(Access {
+            token: token.clone(),
+            expires_at: session.expires_at,
+        });
+        Ok(token)
+    }
+
+    fn url(&self, segments: &[&str]) -> Result<url::Url> {
+        let mut url = url::Url::parse(self.control.as_str())?;
+        url.path_segments_mut()
+            .map_err(|()| Error::Endpoint("Boundary control API must be a base URL"))?
+            .pop_if_empty()
+            .extend(segments);
+        Ok(url)
+    }
+
+    fn send(&self, method: Method, url: url::Url, body: Option<Value>) -> Result<Response> {
+        for attempt in 0..2 {
+            let token = self.token()?;
+            let mut request = self
+                .http
+                .request(method.clone(), url.clone())
+                .bearer_auth(token.expose());
+            if let Some(body) = &body {
+                request = request.json(body);
+            }
+            let response = request.send().map_err(transport)?;
+            // A refused access token changes nothing. Renew once at the login's own endpoint.
+            if attempt == 0 && response.status() == StatusCode::UNAUTHORIZED {
+                let mut access = self
+                    .access
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if access
+                    .as_ref()
+                    .is_some_and(|access| access.token.expose() == token.expose())
+                {
+                    *access = None;
+                }
+                continue;
+            }
+            if !response.status().is_success() {
+                return Err(failure(
+                    response,
+                    &[token.expose(), self.login.refresh_token.expose()],
+                )
+                .into());
+            }
+            return Ok(response);
+        }
+        unreachable!("the last request returns")
+    }
+
+    fn get<T: DeserializeOwned>(&self, url: url::Url) -> Result<T> {
+        read_json(self.send(Method::GET, url, None)?)
+    }
+
+    fn project(&self, selected: &str) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Session {
+            organizations: Vec<Organization>,
+        }
+        #[derive(Deserialize)]
+        struct Organization {
+            slug: Option<String>,
+            projects: Vec<Project>,
+        }
+        #[derive(Deserialize)]
+        struct Project {
+            id: String,
+            name: String,
+        }
+        let (organization, project) = selected
+            .split_once('/')
+            .filter(|(org, project)| {
+                !org.is_empty() && !project.is_empty() && !project.contains('/')
+            })
+            .ok_or(Error::Protocol(
+                "Cloud project must be organization/project",
+            ))?;
+        let session: Session = self.get(self.url(&["v1", "session"])?)?;
+        session
+            .organizations
+            .into_iter()
+            .filter(|org| org.slug.as_deref() == Some(organization))
+            .flat_map(|org| org.projects)
+            .find(|candidate| candidate.name == project)
+            .map(|project| project.id)
+            .ok_or_else(|| HttpFailure::new(StatusCode::NOT_FOUND).into())
+    }
+
+    fn metadata(&self, lookup: &DashboardLookup) -> Result<PublishedDashboard> {
+        match lookup {
+            DashboardLookup::Key { project, key } => {
+                let project = self.project(project)?;
+                let dashboard: PublishedDashboard =
+                    self.get(self.url(&["v1", "projects", &project, "dashboards", key])?)?;
+                require(
+                    dashboard_id(&dashboard.id)
+                        && dashboard.key == *key
+                        && dashboard.project_id == project,
+                    "Boundary returned a different dashboard",
+                )?;
+                Ok(dashboard)
+            }
+            DashboardLookup::Id(id) => {
+                require(dashboard_id(id), "Invalid dashboard ID")?;
+                #[derive(Deserialize)]
+                struct History {
+                    dashboard: PublishedDashboard,
+                }
+                let history: History = self.get(self.url(&["v1", "dashboards", id])?)?;
+                require(
+                    history.dashboard.id == *id,
+                    "Boundary returned a different dashboard",
+                )?;
+                Ok(history.dashboard)
+            }
+        }
+    }
+
+    fn id(&self, lookup: &DashboardLookup) -> Result<String> {
+        if let DashboardLookup::Id(id) = lookup {
+            require(dashboard_id(id), "Invalid dashboard ID")?;
+            return Ok(id.clone());
+        }
+        Ok(self.metadata(lookup)?.id)
+    }
+
+    /// Creation needs dashboards:write. An update by ID needs no dashboard read permission.
     pub fn publish_dashboard(
         &self,
-        session: &Secret,
         publication: &Publication,
         html: Vec<u8>,
     ) -> Result<PublishedDashboard> {
-        require_session(session)?;
         require(!html.is_empty(), "Dashboard HTML is empty")?;
-        let request = Prepare {
-            publication,
-            sha256: hex::encode(Sha256::digest(&html)),
-            size: html.len() as u64,
+        let sha256 = hex::encode(Sha256::digest(&html));
+        let size = html.len() as u64;
+        let (url, body, expected_id, expected_project) = if let Some(expected) =
+            publication.expected_version
+        {
+            let id = self.id(&publication.lookup)?;
+            (
+                self.url(&["v1", "dashboards", &id, "versions"])?,
+                json!({"name": publication.name, "expectedVersion": expected, "sha256": sha256, "size": size}),
+                Some(id),
+                None,
+            )
+        } else {
+            let DashboardLookup::Key { project, key } = &publication.lookup else {
+                return Err(Error::Protocol("Create a dashboard with --key, not --id"));
+            };
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Environment {
+                project_id: String,
+                environment_id: String,
+            }
+            let mut lookup = self.url(&["v1", "environment-lookup"])?;
+            lookup
+                .query_pairs_mut()
+                .append_pair("project", project)
+                .append_pair("environment", &publication.environment);
+            let environment: Environment = self.get(lookup)?;
+            (
+                self.url(&["v1", "projects", &environment.project_id, "dashboards"])?,
+                json!({"key": key, "name": publication.name, "environmentId": environment.environment_id, "sha256": sha256, "size": size}),
+                None,
+                Some(environment.project_id),
+            )
         };
-        let response = self
-            .http
-            .post(format!("{}/v1/dashboards/prepare", self.endpoint.as_str()))
-            .bearer_auth(session.expose())
-            .json(&request)
-            .send()
-            .map_err(Error::transport)?;
-        if !response.status().is_success() {
-            return Err(HttpFailure::blocking(response, &[session.expose()]).into());
-        }
-        let upload: Upload = Self::read_json(response)?;
+        let upload: Upload = read_json(self.send(Method::POST, url, Some(body))?)?;
         require(
-            version_id(&upload.version_id),
-            "Boundary returned an invalid dashboard version ID",
+            dashboard_id(&upload.dashboard_id) && version_id(&upload.version_id),
+            "Boundary returned an invalid dashboard or version ID",
+        )?;
+        require(
+            expected_id
+                .as_ref()
+                .is_none_or(|id| *id == upload.dashboard_id),
+            "Boundary prepared a different dashboard",
         )?;
         let (storage, remaining) =
             self.dashboard_storage(&upload.data_plane_url, upload.expires_at)?;
-        let timeout = upload_timeout(request.size, remaining);
         let response = self
             .http
             .put(format!(
@@ -132,51 +322,53 @@ impl Client {
                 storage.as_str(),
                 upload.version_id
             ))
-            .bearer_auth(upload.token.expose())
+            .bearer_auth(upload.upload_token.expose())
             .header(reqwest::header::CONTENT_TYPE, "text/html")
             .body(html)
-            .timeout(timeout)
+            .timeout(upload_timeout(size, remaining))
             .send()
-            .map_err(Error::transport)?;
+            .map_err(transport)?;
         if !response.status().is_success() {
-            return Err(HttpFailure::blocking(
-                response,
-                &[session.expose(), upload.token.expose()],
-            )
-            .into());
+            return Err(self.storage_failure(response, &upload.upload_token).into());
         }
-        let published: PublishedDashboard = Self::read_json(response)?;
+        let published: PublishedDashboard = read_json(response)?;
         require(
             published.id == upload.dashboard_id
-                && published.key == publication.key
-                && published.latest.sha256 == request.sha256
-                && published.latest.size == request.size,
+                && published.latest.id == upload.version_id
+                && published.latest.sha256 == sha256
+                && published.latest.size == size,
             "Boundary published a different dashboard bundle",
         )?;
-        if let Some(expected) = publication.expected_version {
+        require(
+            expected_project.is_none_or(|project| project == published.project_id),
+            "Boundary published a dashboard in a different project",
+        )?;
+        if let DashboardLookup::Key { key, .. } = &publication.lookup {
             require(
-                expected.checked_add(1) == Some(published.latest.version),
-                "Boundary published an unexpected dashboard version",
-            )?;
-        } else {
-            require(
-                published.latest.version == 1,
-                "Boundary did not publish a new dashboard",
+                published.key == *key,
+                "Boundary published a different dashboard",
             )?;
         }
+        require(
+            publication.expected_version.unwrap_or(0).checked_add(1)
+                == Some(published.latest.version),
+            "Boundary published an unexpected dashboard version",
+        )?;
         Ok(published)
     }
+
     fn dashboard_storage(&self, url: &str, expires_at: u64) -> Result<(Endpoint, Duration)> {
         let storage = Endpoint::parse(url)?;
         require(
-            !self.endpoint.as_str().starts_with("https:") || storage.as_str().starts_with("https:"),
+            !self.control.as_str().starts_with("https:") || storage.as_str().starts_with("https:"),
             "Boundary dashboard transfer cannot downgrade HTTPS",
         )?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| Error::Protocol("System clock is before the Unix epoch"))?;
         let remaining = Duration::from_secs(expires_at)
-            .checked_sub(now)
+            .checked_sub(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|_| Error::Protocol("System clock is before the Unix epoch"))?,
+            )
             .filter(|time| !time.is_zero())
             .ok_or(Error::Protocol(
                 "Dashboard capability expired; request it again",
@@ -184,31 +376,35 @@ impl Client {
         Ok((storage, remaining))
     }
 
-    /// Get the current metadata, optionally downloading and verifying its exact HTML bundle.
+    fn storage_failure(&self, response: Response, capability: &Secret) -> HttpFailure {
+        let access = self
+            .access
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        failure(
+            response,
+            &[
+                self.login.refresh_token.expose(),
+                capability.expose(),
+                access.as_ref().map_or("", |access| access.token.expose()),
+            ],
+        )
+    }
+
+    /// Metadata needs dashboards:read; a bundle capability is requested only for a download.
     pub fn get_dashboard(
         &self,
-        session: &Secret,
         lookup: &DashboardLookup,
         download: bool,
     ) -> Result<RetrievedDashboard> {
-        require_session(session)?;
-        let response = self
-            .http
-            .post(format!("{}/v1/dashboards/get", self.endpoint.as_str()))
-            .bearer_auth(session.expose())
-            .json(lookup)
-            .send()
-            .map_err(Error::transport)?;
-        if !response.status().is_success() {
-            return Err(HttpFailure::blocking(response, &[session.expose()]).into());
-        }
-        let read: NativeDashboard = Self::read_json(response)?;
-        require(
-            read.dashboard.key == lookup.key,
-            "Boundary returned a different dashboard",
-        )?;
+        let dashboard = self.metadata(lookup)?;
         let html = if download {
-            let access = read.bundle_access;
+            let mut url = self.url(&["v1", "dashboards", &dashboard.id, "bundle-access"])?;
+            // Pin the read to the metadata's version, even if another save publishes meanwhile.
+            url.query_pairs_mut()
+                .append_pair("version", &dashboard.latest.version.to_string());
+            let access: ReadAccess = self.get(url)?;
+            // A rename creates a metadata version that reuses an earlier bundle.
             require(
                 version_id(&access.bundle_id),
                 "Boundary returned an invalid dashboard bundle ID",
@@ -223,75 +419,150 @@ impl Client {
                     access.bundle_id
                 ))
                 .bearer_auth(access.access_token.expose())
-                .timeout(upload_timeout(read.dashboard.latest.size, remaining))
+                .timeout(upload_timeout(dashboard.latest.size, remaining))
                 .send()
-                .map_err(Error::transport)?;
+                .map_err(transport)?;
             if !response.status().is_success() {
-                return Err(HttpFailure::blocking(
-                    response,
-                    &[session.expose(), access.access_token.expose()],
-                )
-                .into());
+                return Err(self.storage_failure(response, &access.access_token).into());
             }
             let mut html = Vec::new();
             response
-                .take(read.dashboard.latest.size.saturating_add(1))
+                .take(dashboard.latest.size.saturating_add(1))
                 .read_to_end(&mut html)
                 .map_err(Error::Read)?;
             require(
-                html.len() as u64 == read.dashboard.latest.size
-                    && hex::encode(Sha256::digest(&html)) == read.dashboard.latest.sha256,
+                html.len() as u64 == dashboard.latest.size
+                    && hex::encode(Sha256::digest(&html)) == dashboard.latest.sha256,
                 "Boundary returned a different dashboard bundle",
             )?;
             Some(html)
         } else {
             None
         };
-        Ok(RetrievedDashboard {
-            dashboard: read.dashboard,
-            html,
-        })
+        Ok(RetrievedDashboard { dashboard, html })
     }
 
-    /// Delete by stable key; the server checks dashboard-delete permission independently of read.
-    pub fn delete_dashboard(&self, session: &Secret, lookup: &DashboardLookup) -> Result<()> {
-        require_session(session)?;
-        let response = self
-            .http
-            .post(format!("{}/v1/dashboards/delete", self.endpoint.as_str()))
-            .bearer_auth(session.expose())
-            .json(lookup)
-            .send()
-            .map_err(Error::transport)?;
-        if !response.status().is_success() {
-            return Err(HttpFailure::blocking(response, &[session.expose()]).into());
-        }
-        Ok(())
+    /// Deletion by ID needs dashboards:delete alone. Resolving a key also needs dashboards:read.
+    pub fn delete_dashboard(&self, lookup: &DashboardLookup) -> Result<String> {
+        let id = self.id(lookup)?;
+        let response = self.send(
+            Method::POST,
+            self.url(&["v1", "dashboards", &id, "delete"])?,
+            None,
+        )?;
+        require(
+            response.status() == StatusCode::NO_CONTENT,
+            "Boundary returned an unexpected delete response",
+        )?;
+        Ok(id)
     }
 }
 
 // Allow slow uplinks at 64 KiB/s plus response time, bounded by ten minutes and the capability.
 fn upload_timeout(size: u64, remaining: Duration) -> Duration {
-    const MIN_BYTES_PER_SECOND: u64 = 64 * 1024;
-    let seconds = 30_u64.saturating_add(size.div_ceil(MIN_BYTES_PER_SECOND));
-    Duration::from_secs(seconds.min(600)).min(remaining)
+    Duration::from_secs(30_u64.saturating_add(size.div_ceil(64 * 1024)).min(600)).min(remaining)
 }
 
-fn require_session(session: &Secret) -> Result<()> {
+fn now() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::Protocol("System clock is before the Unix epoch"))?
+        .as_secs())
+}
+
+fn require(condition: bool, message: &'static str) -> Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(Error::Protocol(message))
+    }
+}
+
+fn transport(error: reqwest::Error) -> Error {
+    Error::Transport(error.without_url())
+}
+
+fn read_json<T: DeserializeOwned>(response: Response) -> Result<T> {
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_METADATA_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(Error::Read)?;
     require(
-        session
-            .expose()
-            .starts_with(crate::credentials::SESSION_PREFIX),
-        "Dashboard operations require a saved login; run baml auth login",
-    )
+        bytes.len() as u64 <= MAX_METADATA_BYTES,
+        "Boundary response exceeded the size limit",
+    )?;
+    serde_json::from_slice(&bytes).map_err(|_| Error::Protocol("Invalid Boundary response"))
 }
 
+fn failure(response: Response, secrets: &[&str]) -> HttpFailure {
+    let mut failure = HttpFailure::new(response.status());
+    failure.retry_after = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            value
+                .parse::<u64>()
+                .ok()
+                .map(Duration::from_secs)
+                .or_else(|| {
+                    httpdate::parse_http_date(value)
+                        .ok()
+                        .map(|at| at.duration_since(SystemTime::now()).unwrap_or_default())
+                })
+        });
+    let mut bytes = Vec::new();
+    if response
+        .take(MAX_ERROR_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > MAX_ERROR_BYTES
+    {
+        return failure;
+    }
+    if let Ok(mut body) = serde_json::from_slice::<ApiErrorBody>(&bytes) {
+        if body.code.is_empty()
+            || body.code.len() > 128
+            || !body
+                .code
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+            || secrets
+                .iter()
+                .any(|secret| !secret.is_empty() && body.code.contains(secret))
+        {
+            return failure;
+        }
+        if let Some(message) = &mut body.message {
+            for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
+                *message = message.replace(secret, "[REDACTED]");
+            }
+            *message = message
+                .chars()
+                .filter(|ch| {
+                    (!ch.is_control() || *ch == '\n')
+                        && !matches!(*ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                })
+                .collect();
+        }
+        failure.body = Some(Arc::new(body));
+    }
+    failure
+}
+
+fn dashboard_id(value: &str) -> bool {
+    prefixed_id(value, "dsh_")
+}
 fn version_id(value: &str) -> bool {
-    value.strip_prefix("dsv_").is_some_and(|id| {
+    prefixed_id(value, "dsv_")
+}
+fn prefixed_id(value: &str, prefix: &str) -> bool {
+    value.strip_prefix(prefix).is_some_and(|id| {
         id.len() == 32
             && id
                 .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     })
 }
 

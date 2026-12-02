@@ -61,10 +61,13 @@ function consume(it: baml.iter.Iterator<Item = int, Error = never>) -> int {
 
 /// `(local name, thread-local)` for each named local of `function`, in
 /// declaration order. A shadowed name reports its first declaration.
+///
+/// Lowered at `OptLevel::One`: at `Two` an instance that stays in its
+/// function is replaced by locals, which leaves no object to classify.
 fn classify(source: &str, function: &str) -> Vec<(String, bool)> {
     let mut db = make_db();
     let file = db.file("test.baml", source);
-    classify_file(&db, file, function)
+    classify_file_at_opt(&db, file, function, OptLevel::One)
 }
 
 fn classify_file(
@@ -120,13 +123,15 @@ fn needs(source: &str, function: &str) -> (Vec<(String, u64)>, Vec<Vec<u64>>) {
         .iter()
         .find(|&&loc| function_data(&db, loc).name.as_str() == function)
         .unwrap_or_else(|| panic!("no function `{function}`"));
-    let mir = lower_function(&db, loc, OptLevel::Two)
+    // At `One`, where a call to a small function is still a call: what a
+    // caller proves about its arguments is the subject here.
+    let mir = lower_function(&db, loc, OptLevel::One)
         .as_ref()
         .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
     let MirFunctionKind::Bytecode(body) = &mir.kind else {
         panic!("`{function}` must lower to bytecode")
     };
-    let facts = escape::analyze(&db, file.source_root(&db), body, mir.arity, OptLevel::Two);
+    let facts = escape::analyze(&db, file.source_root(&db), body, mir.arity, OptLevel::One);
     let mut seen = std::collections::HashSet::new();
     let locals = body
         .locals
@@ -919,15 +924,6 @@ fn escape_coverage() {
         );
     }
 
-    let mut db = make_db();
-    let probes: Vec<_> = baml_files(&manifest.join("rust_diff/baml_src"))
-        .iter()
-        .map(|(name, text)| db.file(name, text))
-        .collect();
-    let mut tally = Tally::default();
-    tally.files(&db, &probes, "rust_differential");
-    tally.print("rust_differential probes");
-
     // Discover tracked programs, avoiding build products and other worktrees.
     let repo = manifest.join("../../..");
     let listing = std::process::Command::new("git")
@@ -989,6 +985,7 @@ fn escape_coverage() {
     }
     examples.print("repository examples and baml wrapper");
 
+    let db = make_db();
     let roots = baml_compiler2_hir::package::lang_roots(&db);
     let mut tally = Tally::default();
     for package in baml_base::LangPackage::ALL {
@@ -1041,7 +1038,7 @@ function main() -> int {
 }
 
 #[test]
-fn map_keys_and_values_copy_the_entries() {
+fn collected_map_keys_and_values_share_the_entries() {
     assert_locality(
         &format!(
             r#"
@@ -1049,14 +1046,66 @@ fn map_keys_and_values_copy_the_entries() {
 function main() -> int {{
   let xs = [1];
   let m = {{"a": xs}};
-  let ks = m.keys();
-  let vs = m.values();
+  let ks = m.keys().collect();
+  let vs = m.values().collect();
   keep(vs[0]) + ks.length()
 }}
 "#
         ),
         "main",
-        &[("xs", false), ("m", true), ("ks", true), ("vs", true)],
+        // Iterator dispatch can conservatively share its source and cursor;
+        // the child's sharing must survive collection through either adapter.
+        &[("xs", false)],
+    );
+}
+
+#[test]
+fn map_entry_tuple_slots_alias_values_read_through_get() {
+    assert_locality(
+        r#"
+function main() -> int {
+    let xs = [1];
+    let m: map<string, int[]> = {};
+    m.set("a", xs);
+    let pairs = m.entries().collect();
+    let extracted = pairs[0].1;
+    let worker = spawn { extracted.push(3); };
+    let from_get: int[] = m.get("a") else { return 0; };
+    from_get.push(2);
+    await worker;
+    xs.length()
+}
+"#,
+        "main",
+        &[("xs", false), ("extracted", false), ("from_get", false)],
+    );
+}
+
+#[test]
+fn native_map_entry_pair_preserves_child_aliases() {
+    assert_locality(
+        r#"
+function main() -> int {
+    let xs = [1];
+    let m: map<string, int[]> = {};
+    m.set("a", xs);
+    let pair: (string, int[]) = m._entry_at(0) else { return 0; };
+    let extracted = pair.1;
+    let worker = spawn { extracted.push(3); };
+    let from_get: int[] = m.get("a") else { return 0; };
+    from_get.push(2);
+    await worker;
+    xs.length()
+}
+"#,
+        "main",
+        &[
+            ("xs", false),
+            ("m", true),
+            ("pair", true),
+            ("extracted", false),
+            ("from_get", false),
+        ],
     );
 }
 
@@ -1238,7 +1287,7 @@ function build(n: int) -> int {
   m.set("a", n);
   m["b"] = n;
   let c = m.get_or_insert("c", 1);
-  let total = m["a"] + c + m.length() + m.keys().length();
+  let total = m["a"] + c + m.length();
   if (m.has("b")) { m.delete("b"); }
   total + (m.get("a") ?? 0)
 }
@@ -1262,7 +1311,6 @@ function share(m: map<string, int>) -> int {
         "call_local baml.Map.set\n",
         "call_local baml.Map.get_or_insert\n",
         "call_local baml.Map.index\n",
-        "call_local baml.Map.keys\n",
         "call_local baml.Map.has\n",
         "call_local baml.Map.delete\n",
         "call_local baml.Map.get\n",
@@ -1284,11 +1332,11 @@ fn bytecode_takes_relaxed_field_paths_for_thread_local_instances() {
 class Counter {
   n: int
 }
-function build(k: int) -> int {
+function build(k: int) -> Counter {
   let c = Counter { n: 0 };
   let i = 0;
   while (i < k) { c.n = c.n + i; i += 1; }
-  c.n
+  c
 }
 function bump(c: Counter) -> int {
   c.n = c.n + 1;

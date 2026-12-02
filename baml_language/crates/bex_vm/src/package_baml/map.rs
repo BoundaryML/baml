@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use bex_vm_types::{
     BexStr, EntryId, MapData, MapReadGuard, MapWriteGuard, Object, RootHaver, RootVisitor, Value,
 };
@@ -21,8 +19,9 @@ struct MapDriver {
     map: Value,
     key: Value,
     value: Value,
+    /// The `DefaultHasher` the key's `hash` writes into, or null for a string
+    /// key, which hashes without a callback.
     state: Value,
-    hasher: Option<Arc<super::hasher::HasherState>>,
     operation: Operation,
     hash: u64,
     epoch: u64,
@@ -165,18 +164,16 @@ impl MapDriver {
         // A plain key whose bucket holds a key with its own `Equals` keeps
         // its native hash, so both searches find the same bucket.
         let native_hash = PlainKey::of(vm, args[1]).map(|key| key.hash());
-        let (state, hasher) = if native_hash.is_some() {
-            (Value::NULL, None)
+        let state = if native_hash.is_some() {
+            Value::NULL
         } else {
-            let (state, hasher) = super::hasher::new_state(vm);
-            (state, Some(hasher))
+            super::hasher::new_map_key_state(vm)
         };
         let mut driver = Self {
             map: args[0],
             key: args[1],
             value: args.get(2).copied().unwrap_or(Value::NULL),
             state,
-            hasher,
             operation,
             hash: native_hash.unwrap_or(0),
             epoch: 0,
@@ -263,7 +260,6 @@ impl RootHaver for MapDriver {
             key,
             value,
             state,
-            hasher: _,
             operation: _,
             hash: _,
             epoch: _,
@@ -286,9 +282,10 @@ impl Continuation for MapDriver {
     fn call(mut self: Box<Self>, vm: &mut BexVm, value: Value) -> NativeCallResult {
         let matched = if self.hashing {
             self.hashing = false;
-            self.hash = super::hasher::finish_state(
-                self.hasher.as_ref().expect("hash callback has a state"),
-            );
+            self.hash = match super::hasher::finish_state(vm, self.state) {
+                Ok(hash) => hash,
+                Err(error) => return error.into(),
+            };
             self.snapshot(vm);
             None
         } else {
@@ -306,80 +303,103 @@ impl BamlClassMap for PackageBamlImpl {
         map.len() as i64
     }
 
-    fn keys(_vm: &mut BexVm, map: MapView<'_>) -> Vec<Value> {
-        map.keys().copied().collect()
+    /// `[key0, value0, key1, value1, ...]`. The glue hands this one view of
+    /// the map, read under its lock, so every key is beside the value it had
+    /// in that state: the one snapshot a map spread copies from.
+    fn _entries(map: MapView<'_>) -> Vec<Value> {
+        map.iter().flat_map(|(key, value)| [*key, *value]).collect()
     }
 
-    fn values(map: MapView<'_>) -> Vec<Value> {
-        map.values().copied().collect()
+    fn _entry_at(map: MapView<'_>, index: i64) -> Option<bex_vm_types::Tuple> {
+        let entry = map.entry_at(usize::try_from(index).ok()?)?;
+        let slots = [map.key_ty.clone(), map.value_ty.clone()];
+        Some(
+            bex_vm_types::Tuple::new(slots, [entry.key, entry.value])
+                .expect("a map entry has two slots"),
+        )
     }
 
-    fn __glue_has(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {
-        MapDriver::start(vm, args, Operation::Has, false)
+    fn __entry_has(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
+        MapDriver::start(vm, &[map, key], Operation::Has, false)
     }
 
-    fn __glue_has__local(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {
-        MapDriver::start(vm, args, Operation::Has, true)
+    fn __entry_has__local(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
+        MapDriver::start(vm, &[map, key], Operation::Has, true)
     }
 
     fn has(_vm: &mut BexVm, _map: MapView<'_>, _key: &Value) -> NativeCallResult {
         unreachable!("Map.has uses custom glue")
     }
 
-    fn __glue_get(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {
-        MapDriver::start(vm, args, Operation::Get, false)
+    fn __entry_get(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
+        MapDriver::start(vm, &[map, key], Operation::Get, false)
     }
 
-    fn __glue_get__local(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {
-        MapDriver::start(vm, args, Operation::Get, true)
+    fn __entry_get__local(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
+        MapDriver::start(vm, &[map, key], Operation::Get, true)
     }
 
     fn get(_vm: &mut BexVm, _map: MapView<'_>, _key: &Value) -> NativeCallResult {
         unreachable!("Map.get uses custom glue")
     }
 
-    fn __glue_index(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {
-        MapDriver::start(vm, args, Operation::Index, false)
+    fn __entry_index(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
+        MapDriver::start(vm, &[map, key], Operation::Index, false)
     }
 
-    fn __glue_index__local(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {
-        MapDriver::start(vm, args, Operation::Index, true)
+    fn __entry_index__local(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
+        MapDriver::start(vm, &[map, key], Operation::Index, true)
     }
 
     fn index(_vm: &mut BexVm, _map: MapView<'_>, _key: &Value) -> NativeCallResult {
         unreachable!("Map.index uses custom glue")
     }
 
-    fn __glue_set(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {
-        MapDriver::start(vm, args, Operation::Set, false)
+    fn __entry_set(vm: &mut BexVm, map: Value, key: Value, value: Value) -> NativeCallResult {
+        MapDriver::start(vm, &[map, key, value], Operation::Set, false)
     }
 
-    fn __glue_set__local(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {
-        MapDriver::start(vm, args, Operation::Set, true)
+    fn __entry_set__local(
+        vm: &mut BexVm,
+        map: Value,
+        key: Value,
+        value: Value,
+    ) -> NativeCallResult {
+        MapDriver::start(vm, &[map, key, value], Operation::Set, true)
     }
 
     fn set(_vm: &mut BexVm, _map: &Value, _key: &Value, _value: &Value) -> NativeCallResult {
         unreachable!("Map.set uses custom glue")
     }
 
-    fn __glue_delete(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {
-        MapDriver::start(vm, args, Operation::Delete, false)
+    fn __entry_delete(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
+        MapDriver::start(vm, &[map, key], Operation::Delete, false)
     }
 
-    fn __glue_delete__local(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {
-        MapDriver::start(vm, args, Operation::Delete, true)
+    fn __entry_delete__local(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
+        MapDriver::start(vm, &[map, key], Operation::Delete, true)
     }
 
     fn delete(_vm: &mut BexVm, _map: &Value, _key: &Value) -> NativeCallResult {
         unreachable!("Map.delete uses custom glue")
     }
 
-    fn __glue_get_or_insert(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {
-        MapDriver::start(vm, args, Operation::GetOrInsert, false)
+    fn __entry_get_or_insert(
+        vm: &mut BexVm,
+        map: Value,
+        key: Value,
+        default: Value,
+    ) -> NativeCallResult {
+        MapDriver::start(vm, &[map, key, default], Operation::GetOrInsert, false)
     }
 
-    fn __glue_get_or_insert__local(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {
-        MapDriver::start(vm, args, Operation::GetOrInsert, true)
+    fn __entry_get_or_insert__local(
+        vm: &mut BexVm,
+        map: Value,
+        key: Value,
+        default: Value,
+    ) -> NativeCallResult {
+        MapDriver::start(vm, &[map, key, default], Operation::GetOrInsert, true)
     }
 
     fn get_or_insert(

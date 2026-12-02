@@ -420,18 +420,7 @@ pub(crate) fn render_class(
     // classes (both routed through here). Sealed-union
     // interfaces and their permitted records are emitted elsewhere (records are
     // already final).
-    let trace_selection = matches!(class_fqn, "trace.Options" | "trace.ReservedSpan");
-    let implements = if trace_selection {
-        " implements baml_sdk.vendor.trace.TraceSelection"
-    } else {
-        ""
-    };
-    out.push_str(&format!(
-        "public final class {ident}{generics}{implements} {{\n"
-    ));
-    if trace_selection {
-        out.push_str("    public baml_bridge.BamlHandle bamlTraceHandle() { return _handle; }\n");
-    }
+    out.push_str(&format!("public final class {ident}{generics} {{\n"));
 
     // A class that carries method bindings (static or instance) must boot the
     // runtime when it is the FIRST generated symbol a program touches — merely
@@ -490,7 +479,12 @@ pub(crate) fn render_class(
             class.generic_params.len(),
             &display_fields,
         ));
-        out.push_str(&render_baml_type_args_readback(&fields));
+        let claimed = display_fields
+            .iter()
+            .map(|(f_ident, _)| java_method_identifier(f_ident))
+            .chain(class_method_identifiers(class))
+            .collect();
+        out.push_str(&render_baml_type_args_readback(&claimed));
     }
 
     out.push_str(&render_method_bindings(class, class_fqn, ctx, sink));
@@ -581,9 +575,29 @@ pub(crate) fn render_opaque_class(
             .collect();
         format!("<{}>", params.join(", "))
     };
+    // A trace selection is the options or reservation a call is traced
+    // with: the reference the runtime reads them through.
+    let trace_selection = matches!(class_fqn, "trace.Options" | "trace.ReservedSpan");
+    let implements = if trace_selection {
+        " implements baml_sdk.vendor.trace.TraceSelection"
+    } else {
+        ""
+    };
     out.push_str(&format!(
-        "public final class {ident}{generics} extends baml_bridge.BamlOpaque {{\n    static {{\n        {anchor_fqn}.ensure();\n        baml_bridge.TypeRegistry.bindOpaqueFactory({class_fqn:?}, {ident}::new);\n    }}\n\n    private {ident}(baml_bridge.BamlHandle handle) {{\n        super(handle);\n    }}\n"
+        "public final class {ident}{generics} extends baml_bridge.BamlOpaque{implements} {{\n    static {{\n        {anchor_fqn}.ensure();\n        baml_bridge.TypeRegistry.bindOpaqueFactory({class_fqn:?}, {ident}::new);\n    }}\n\n    private {ident}(baml_bridge.BamlHandle handle) {{\n        super(handle);\n    }}\n"
     ));
+    if trace_selection {
+        out.push_str(
+            "\n    public baml_bridge.BamlHandle bamlTraceHandle() { return bamlHandle(); }\n",
+        );
+    }
+    // A generic class's instance reads back the type arguments the engine
+    // stated for it.
+    if !class.generic_params.is_empty() {
+        out.push_str(&render_baml_type_args_readback(
+            &class_method_identifiers(class).collect(),
+        ));
+    }
     let bindings = render_method_bindings(class, class_fqn, ctx, sink);
     if !bindings.is_empty() {
         out.push('\n');
@@ -702,13 +716,22 @@ fn render_reified_factory(
     )
 }
 
+/// The Java names a class's BAML methods take.
+fn class_method_identifiers(class: &Class) -> impl Iterator<Item = String> + '_ {
+    class
+        .static_methods
+        .iter()
+        .chain(&class.instance_methods)
+        .map(|method| java_method_identifier(method.name.as_str()))
+}
+
 /// The `bamlTypeArgs()` readback for a generic class: returns the reified
 /// type-arg tokens bound on this instance (via the reified factory or wire
 /// decode), or an empty list for an unbound instance. Escapes to
-/// `bamlTypeArgs$()` iff a BAML field of the class already claims the name
-/// (its accessor would collide) — the `Fns` → `Fns$` policy.
-fn render_baml_type_args_readback(fields: &[(String, String)]) -> String {
-    let name = if fields.iter().any(|(f_ident, _)| f_ident == "bamlTypeArgs") {
+/// `bamlTypeArgs$()` iff a field accessor or BAML method of the class already
+/// claims the name (`claimed`) — the `Fns` → `Fns$` policy.
+fn render_baml_type_args_readback(claimed: &BTreeSet<String>) -> String {
+    let name = if claimed.contains("bamlTypeArgs") {
         "bamlTypeArgs$"
     } else {
         "bamlTypeArgs"
@@ -1502,7 +1525,7 @@ fn typed_callable_expr(
 
 fn needs_inbound_descriptor(ty: &Ty, ctx: &TranslateCtx<'_>) -> bool {
     match ty {
-        Ty::List(..) | Ty::Map { .. } | Ty::Union(..) | Ty::Literal(..) => true,
+        Ty::List(..) | Ty::Map { .. } | Ty::Union(..) | Ty::Literal(..) | Ty::Tuple(..) => true,
         Ty::Class(_, args) => !args.is_empty(),
         Ty::TypeAlias(name) => ctx.aliases.get(name).is_none_or(|(resolved, recursive)| {
             *recursive || needs_inbound_descriptor(resolved, ctx)
@@ -1656,6 +1679,108 @@ fn render_opts_bag(optionals: &[(String, String)]) -> String {
     out
 }
 
+pub(crate) fn render_tuple_record(
+    decl: &crate::tuples::TupleDecl,
+    ctx: &TranslateCtx<'_>,
+    sink: &mut UnionSink,
+) -> String {
+    let ident = &decl.ident;
+    let tuple = Ty::Tuple(decl.items.clone().into_boxed_slice());
+    let mut out = render_javadoc(
+        Some(&format!(
+            "The BAML tuple type `{tuple}`: one component per slot, in order (`item0` is `t.0`)."
+        )),
+        "",
+    );
+    let fields: Vec<(String, String)> = decl
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            (
+                format!("item{i}"),
+                translate_ty(item, TyPosition::TopLevel, ctx, sink),
+            )
+        })
+        .collect();
+    let components: Vec<String> = decl
+        .items
+        .iter()
+        .zip(&fields)
+        .map(|(item, (f_ident, raw))| {
+            let ty = if crate::translate_ty::is_nullable(item, ctx.aliases) {
+                crate::translate_ty::annotate_nullable(raw)
+            } else {
+                raw.clone()
+            };
+            format!("{ty} {f_ident}")
+        })
+        .collect();
+    out.push_str(&format!(
+        "public record {ident}({}) {{",
+        components.join(", ")
+    ));
+    if !fields
+        .iter()
+        .any(|(_, ty)| matches!(field_eq(ty), FieldEq::ByteArray))
+    {
+        out.push_str(
+            "}
+",
+        );
+        return out;
+    }
+    let clauses: Vec<String> = fields
+        .iter()
+        .map(|(f_ident, f_ty)| match field_eq(f_ty) {
+            FieldEq::Primitive => format!("this.{f_ident} == other.{f_ident}"),
+            FieldEq::Double => {
+                format!("java.lang.Double.compare(this.{f_ident}, other.{f_ident}) == 0")
+            }
+            FieldEq::ByteArray => {
+                format!("java.util.Arrays.equals(this.{f_ident}, other.{f_ident})")
+            }
+            FieldEq::Reference => {
+                format!("java.util.Objects.equals(this.{f_ident}, other.{f_ident})")
+            }
+        })
+        .collect();
+    let hash_members: Vec<String> = fields
+        .iter()
+        .map(|(f_ident, f_ty)| match field_eq(f_ty) {
+            FieldEq::ByteArray => format!("java.util.Arrays.hashCode(this.{f_ident})"),
+            FieldEq::Double => format!("java.lang.Double.hashCode(this.{f_ident})"),
+            _ => format!("this.{f_ident}"),
+        })
+        .collect();
+    out.push_str(&format!(
+        "
+    @Override
+    public boolean equals(java.lang.Object o) {{
+        if (this == o) {{
+            return true;
+        }}
+        if (!(o instanceof {ident} other)) {{
+            return false;
+        }}
+        return {};
+    }}
+
+    @Override
+    public int hashCode() {{
+        return java.util.Objects.hash({});
+    }}
+}}
+",
+        clauses.join(
+            "
+            && "
+        ),
+        hash_members.join(", ")
+    ));
+    out
+}
+
 /// A minted union: sealed interface + one record per arm, per the
 /// conventions doc. `arms` come from [`UnionSink`] with the null arm
 /// already stripped.
@@ -1665,7 +1790,7 @@ pub(crate) fn render_union(
     ctx: &TranslateCtx<'_>,
     sink: &mut UnionSink,
 ) -> String {
-    let arm_tokens = crate::translate_ty::union_arm_tokens(arms);
+    let arm_tokens = crate::translate_ty::union_arm_tokens(arms, ctx.crossings);
     let arm_infos: Vec<(String, String)> = arms
         .iter()
         .zip(&arm_tokens)

@@ -609,10 +609,14 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
         // BEP-042: `cleanup` is a reserved finalizer name, so a class's own
         // method called `cleanup` must have the finalizer's shape (E0144).
         for &func_loc in baml_compiler2_hir::item_data::file_functions(db, file) {
-            if baml_compiler2_hir_ty::cleanup::cleanup_method(db, func_loc)
-                == Some(baml_compiler2_hir_ty::cleanup::CleanupMethod::Malformed)
-            {
-                diagnostics.push(malformed_cleanup_diagnostic(db, file, func_loc));
+            match baml_compiler2_hir_ty::cleanup::cleanup_method(db, func_loc) {
+                Some(baml_compiler2_hir_ty::cleanup::CleanupMethod::Malformed) => {
+                    diagnostics.push(malformed_cleanup_diagnostic(db, file, func_loc));
+                }
+                Some(baml_compiler2_hir_ty::cleanup::CleanupMethod::Native) => {
+                    diagnostics.push(native_cleanup_diagnostic(db, file, func_loc));
+                }
+                Some(baml_compiler2_hir_ty::cleanup::CleanupMethod::Finalizer) | None => {}
             }
         }
         // TOP-LEVEL DECLARATION effect diagnostics: io reachable from a
@@ -1777,11 +1781,16 @@ fn tir_rendered_to_diagnostic_with_message(
             range: related.range,
         };
         let message = related.message;
+        // The reachability family labels the code it talks about in the
+        // same frame: the unreachable branch, body or arm of a constant
+        // condition, and the never-ending loop that leaves the code after
+        // it dead.
         if matches!(
             rendered.error,
             TirTypeError::UncalledFunctionInCondition { .. }
                 | TirTypeError::ConditionAlwaysConstant { .. }
                 | TirTypeError::ComparisonAlwaysDisjoint { .. }
+                | TirTypeError::DeadCode { .. }
         ) {
             return diag.with_secondary(span, message);
         }
@@ -1831,6 +1840,37 @@ fn malformed_cleanup_diagnostic<'db>(
             range: function_source_map(db, method).name_span,
         },
         "expected `cleanup(self) -> void`",
+    )
+    .with_phase(DiagnosticPhase::Type)
+}
+
+/// The E0144 report for a native `cleanup`, which the run-once guard cannot
+/// wrap, at the method's name.
+fn native_cleanup_diagnostic<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    method: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> Diagnostic {
+    use baml_compiler2_hir::item_data::{
+        MethodOwner, class_data, function_source_map, method_owner,
+    };
+    let Some(MethodOwner::Class(class)) = method_owner(db, method) else {
+        unreachable!("only a class's own method is a `cleanup` finalizer")
+    };
+    let class_name = &class_data(db, class).name;
+    Diagnostic::error(
+        DiagnosticId::CleanupMagicMethodSignature,
+        format!(
+            "`cleanup` on class `{class_name}` must have a BAML body: it runs at most once \
+             per instance, which a native body cannot guarantee"
+        ),
+    )
+    .with_primary(
+        Span {
+            file_id: file.file_id(db),
+            range: function_source_map(db, method).name_span,
+        },
+        "a native `cleanup`",
     )
     .with_phase(DiagnosticPhase::Type)
 }
@@ -1916,6 +1956,7 @@ fn new_tir_diagnostic(
         error,
         TirTypeError::TypeMismatch { .. }
             | TirTypeError::UnitExpected { .. }
+            | TirTypeError::SpreadTypeMismatch { .. }
             | TirTypeError::ListPatternNeverMatches { .. }
     ) {
         let base = runtime_type::mismatched_types();
@@ -1984,20 +2025,34 @@ fn rich_source_aware_tir_type_error_message(
         }
         TirTypeError::UnresolvedMember {
             base_type, member, ..
-        } => DiagnosticText::new()
-            .text("type ")
-            .type_expr(ty(base_type))
-            .text(" has no member ")
-            .identifier(member, DiagnosticIdentifierKind::Field),
+        } => {
+            let message = DiagnosticText::new()
+                .text("type ")
+                .type_expr(ty(base_type))
+                .text(" has no member ")
+                .identifier(member, DiagnosticIdentifierKind::Field);
+            if matches!(base_type, Ty::Tuple(_)) {
+                message.text("; tuple slots are numbered, such as `.0`")
+            } else {
+                message
+            }
+        }
         TirTypeError::NotCallable { ty: callee_ty } => DiagnosticText::new()
             .type_expr(ty(callee_ty))
             .text(" is not a function and cannot be called"),
         TirTypeError::NotIterable { ty: iter_ty } => DiagnosticText::new()
             .text("cannot iterate over type ")
             .type_expr(ty(iter_ty)),
-        TirTypeError::NotIndexable { ty: index_ty } => DiagnosticText::new()
-            .text("cannot index into type ")
-            .type_expr(ty(index_ty)),
+        TirTypeError::NotIndexable { ty: index_ty } => {
+            let message = DiagnosticText::new()
+                .text("cannot index into type ")
+                .type_expr(ty(index_ty));
+            if matches!(index_ty, Ty::Tuple(_)) {
+                message.text("; tuples use fixed dot slots such as `.0`; use `reflect.Tuple.get_element` for a runtime-selected slot")
+            } else {
+                message
+            }
+        }
         TirTypeError::ImplicitUnit {
             form,
             expected,
@@ -2156,7 +2211,7 @@ fn source_aware_tir_type_error_message(
             }
         }
         // Both spellings that write an interface qualifier report here:
-        // `x.as<T>` and `(Base as T).item`.
+        // `x.upcast<T>()` and `(Base as T).item`.
         TirTypeError::InvalidInterfaceUpcastTarget { target } => {
             format!("expected an interface qualifier, got {}", ty(target))
         }
@@ -2212,7 +2267,8 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::ConditionAlwaysConstant { .. }
         | TirTypeError::UncalledFunctionInCondition { .. } => DiagnosticId::ConditionAlwaysConstant,
         TirTypeError::UnitExpected { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::TraceOpaqueValue => DiagnosticId::TypeMismatch,
+        TirTypeError::SpreadTypeMismatch { .. } => DiagnosticId::TypeMismatch,
+        TirTypeError::InvalidSpreadOperand { .. } => DiagnosticId::InvalidSpreadOperand,
         TirTypeError::NotCallable { .. } => DiagnosticId::NotCallable,
         TirTypeError::NotIterable { .. } => DiagnosticId::NotCallable,
         TirTypeError::NotIndexable { .. } => DiagnosticId::NotIndexable,
@@ -2226,6 +2282,11 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::ItemShadowsPackage { .. } => DiagnosticId::UnknownVariable,
         TirTypeError::RemovedReflectSpelling { .. } => DiagnosticId::RemovedFeature,
         TirTypeError::NonInterfaceProjectionQualifier => DiagnosticId::TypeMismatch,
+        TirTypeError::TupleElementNotAssignable | TirTypeError::FunctionFieldNeedsParens => {
+            DiagnosticId::TypeMismatch
+        }
+        TirTypeError::TupleIndexOutOfRange { .. } => DiagnosticId::TypeMismatch,
+        TirTypeError::TupleTypeTestNeverMatches { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::UnknownAssociatedType { .. } => DiagnosticId::UnknownType,
         TirTypeError::AmbiguousAssociatedTypeProjection { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::ArgumentCountMismatch { .. }
@@ -2255,6 +2316,8 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::IrrefutablePatternInWhileLet => DiagnosticId::IrrefutablePatternInWhileLet,
         TirTypeError::InvalidCatchBindingType { .. } => DiagnosticId::InvalidCatchBindingType,
         TirTypeError::DeferControlFlowEscape { .. } => DiagnosticId::DeferControlFlowEscape,
+        TirTypeError::LoopControlOutsideLoop { .. } => DiagnosticId::LoopControlOutsideLoop,
+        TirTypeError::LoopControlInLoopHeader { .. } => DiagnosticId::LoopControlInLoopHeader,
         TirTypeError::ThrowsContractViolation { .. }
         | TirTypeError::CallbackThrowsContractViolation { .. } => {
             DiagnosticId::ThrowsContractViolation
@@ -2301,7 +2364,6 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::BareDefaultKeyword => DiagnosticId::BareDefaultKeyword,
         TirTypeError::TypeDoesNotImplementInterface { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::BlanketBoundNotSatisfied { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::IntegerLiteralOutOfRange { .. } => DiagnosticId::IntegerLiteralOutOfRange,
         TirTypeError::GenericBoundNotInterface { .. } => DiagnosticId::GenericBoundNotInterface,
         // Builtin interfaces (BEP-062, E0153/E0154).
         TirTypeError::BuiltinInterfaceNotImplementable { .. } => {
@@ -2345,7 +2407,7 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::JsonFallbackOverlap { .. } => DiagnosticId::InvalidJsonAttribute,
         // Global variables.
         TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
-        TirTypeError::ReturnInGlobalInitializer { .. } => DiagnosticId::ReturnInGlobalInitializer,
+        TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,
         TirTypeError::GlobalInitializationCycle { .. } => DiagnosticId::GlobalInitializationCycle,
         // Interface impl conformance (BEP-044, E0113–E0139): tir2 owns these and
         // check.rs surfaces them via `check_interfaces`.

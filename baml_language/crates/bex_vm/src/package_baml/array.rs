@@ -3,6 +3,7 @@ use std::{borrow::Cow, cmp::Ordering};
 use bex_heap::TlabHolder;
 use bex_vm_types::{HeapPtr, Object, ObjectType, RootHaver, RootVisitor, types::Value};
 use num_bigint::BigInt;
+use smallvec::SmallVec;
 
 use super::{ArrayView, BamlClassArray, Continuation, NativeCallResult, PackageBamlImpl};
 use crate::{
@@ -10,48 +11,6 @@ use crate::{
     array_index::{resolve_index, resolve_insert_index, resolve_slice_bound},
     errors::{VmBamlError, VmInternalError, VmRustFnError},
 };
-
-/// Equality matching BAML's `==` operator: by-value for primitives, by-content
-/// for strings / uint8arrays / variants, by-`HeapPtr` reference for arrays /
-/// maps / class instances. Used by `includes`, `index_of`, `last_index_of`.
-fn baml_eq(vm: &BexVm, a: Value, b: Value) -> bool {
-    // Floats compare by value through the same reflexive equality `==` uses
-    // (`-0.0 == 0.0`, and `[nan].includes(nan)` agrees with `nan == nan`).
-    if a.is_inline_float() || b.is_inline_float() {
-        return match (a.as_float(), b.as_float()) {
-            (Some(x), Some(y)) => bex_vm_types::float_order::eq(x, y),
-            _ => false,
-        };
-    }
-    if let (Some(la), Some(rb)) = (a.as_object_ptr(), b.as_object_ptr()) {
-        // Try content comparison for the types where `==` is content-based;
-        // fall through to HeapPtr equality otherwise.
-        let lobj = vm.get_object(la);
-        let robj = vm.get_object(rb);
-        match (lobj, robj) {
-            (Object::String(_), Object::String(_)) => match (vm.as_string(&a), vm.as_string(&b)) {
-                (Ok(ls), Ok(rs)) => ls == rs,
-                _ => false,
-            },
-            (Object::Uint8Array(_), Object::Uint8Array(_)) => {
-                match (
-                    vm.as_uint8array(&a).map(|bytes| bytes.to_vec()),
-                    vm.as_uint8array(&b).map(|bytes| bytes.to_vec()),
-                ) {
-                    (Ok(lb), Ok(rb)) => lb == rb,
-                    _ => false,
-                }
-            }
-            (Object::Variant(lv), Object::Variant(rv)) => lv.enm == rv.enm && lv.index == rv.index,
-            // Boxed floats (NaN, ±inf, extreme magnitudes) are separate
-            // allocations, so they compare by content rather than pointer.
-            (Object::Float(lf), Object::Float(rf)) => bex_vm_types::float_order::eq(*lf, *rf),
-            _ => la == rb,
-        }
-    } else {
-        a == b
-    }
-}
 
 // ── GC bookkeeping helpers ────────────────────────────────────────────────────
 //
@@ -938,6 +897,28 @@ impl BamlClassArray for PackageBamlImpl {
         array.clear();
     }
 
+    fn _copy(vm: &mut BexVm, array: ArrayView<'_>) -> NativeCallResult {
+        let element_ty = (*array.ty).clone();
+        let items = array.to_vec();
+        NativeCallResult::Done(Value::object(vm.alloc_array(element_ty, items)))
+    }
+
+    fn _results(vm: &mut BexVm, array: ArrayView<'_>) -> NativeCallResult {
+        // The type arguments are the receiver's, then `U`.
+        let element_ty = vm
+            .current_call_type_args()
+            .last()
+            .cloned()
+            .unwrap_or_else(bex_vm_types::RealizedTy::unknown);
+        let slots = vec![Value::NULL; array.len()];
+        NativeCallResult::Done(Value::object(vm.alloc_array(element_ty, slots)))
+    }
+
+    #[allow(clippy::unused_unit)]
+    fn _truncate(array: &mut Vec<Value>, length: i64) -> () {
+        array.truncate(usize::try_from(length).unwrap_or(0));
+    }
+
     fn shift(array: &mut Vec<Value>) -> Option<Value> {
         if array.is_empty() {
             None
@@ -1021,6 +1002,9 @@ impl BamlClassArray for PackageBamlImpl {
     }
 
     fn join(vm: &mut BexVm, array: ArrayView<'_>, separator: &bex_str::BexStr) -> NativeCallResult {
+        if let Some(joined) = join_string_elements(vm, &array, separator) {
+            return NativeCallResult::Done(Value::object(vm.alloc_string(joined)));
+        }
         super::root::join_honoring_overrides(vm, array.to_vec(), separator.as_str().to_owned())
     }
 
@@ -1224,26 +1208,6 @@ impl BamlClassArray for PackageBamlImpl {
         }
     }
 
-    fn includes(vm: &BexVm, array: ArrayView<'_>, item: &Value) -> bool {
-        array.iter().any(|v| baml_eq(vm, *v, *item))
-    }
-
-    #[allow(clippy::cast_possible_wrap)]
-    fn index_of(vm: &BexVm, array: ArrayView<'_>, item: &Value) -> Option<i64> {
-        array
-            .iter()
-            .position(|v| baml_eq(vm, *v, *item))
-            .map(|i| i as i64)
-    }
-
-    #[allow(clippy::cast_possible_wrap)]
-    fn last_index_of(vm: &BexVm, array: ArrayView<'_>, item: &Value) -> Option<i64> {
-        array
-            .iter()
-            .rposition(|v| baml_eq(vm, *v, *item))
-            .map(|i| i as i64)
-    }
-
     fn reduce(
         vm: &mut BexVm,
         array: ArrayView<'_>,
@@ -1297,4 +1261,27 @@ impl BamlClassArray for PackageBamlImpl {
             }),
         }
     }
+}
+
+/// `elements` joined by `separator` when every element is a string, the usual
+/// case: a string renders as itself, so there is no `to_string` to dispatch,
+/// and the parts are copied once into a buffer of the final size. `None` when
+/// some element is not a string.
+fn join_string_elements(
+    vm: &BexVm,
+    elements: &[Value],
+    separator: &bex_str::BexStr,
+) -> Option<bex_str::BexStr> {
+    let mut parts: SmallVec<[&bex_str::BexStr; 32]> =
+        SmallVec::with_capacity(elements.len().saturating_mul(2));
+    for (index, element) in elements.iter().enumerate() {
+        let Object::String(text) = vm.get_object(element.as_object_ptr()?) else {
+            return None;
+        };
+        if index > 0 && !separator.is_empty() {
+            parts.push(separator);
+        }
+        parts.push(text);
+    }
+    Some(bex_str::BexStr::concat_many(&parts))
 }

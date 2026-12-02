@@ -36,22 +36,23 @@ use bex_sap::{
 use bex_str::BexStr;
 use bex_vm_types::{
     HeapPtr, RealizedTy, RootHaver, RootVisitor, TyTemplate, TypeHead,
-    types::{Class, Instance, Object, Value},
+    types::{Class, Object, Value},
 };
 use indexmap::IndexMap;
 use sys_types::DefKey;
 
 use super::{
     BamlNamespaceSap, BamlNamespaceSap_ParseCache, Continuation, NativeCallResult, PackageBamlImpl,
+    copy,
 };
 use crate::{
     BexVm, definitions,
     errors::{VmBamlError, VmInternalError, VmPanic, VmRustFnError},
 };
 
-/// The `_data` of a `baml.sap._ParseCache<T>`: the parse model for `T`.
+/// The state of a `baml.sap._ParseCache<T>`: the parse model for `T`.
 ///
-/// A `RustData` payload is a GC leaf, so the model holds no heap pointers: it
+/// A foreign payload is a GC leaf, so the model holds no heap pointers: it
 /// names declarations by tagged name, and each parse maps those names back to
 /// the declarations through [`Declarations`].
 struct ParseCache {
@@ -76,15 +77,9 @@ impl BamlNamespaceSap for PackageBamlImpl {
                 "schema-aligned parsing cannot model this type: {e}"
             ))
         })?;
-        let data: Arc<dyn bex_vm_types::BexRustData> = Arc::new(ParseCache { model, has_shapes });
-        let data = Value::object(vm.alloc_rust_data(data));
-        let class = vm.lang_object(crate::lang_items::BAML_SAP_PARSE_CACHE);
-        let cache = vm.tlab.alloc(Object::Instance(Instance::new(
-            class,
-            Box::new([target]),
-            vec![data],
-        )));
-        Ok(Value::object(cache))
+        let payload: Arc<dyn bex_vm_types::BexRustData> =
+            Arc::new(ParseCache { model, has_shapes });
+        Ok(copy::sap::ParseCache { payload }.to_value(vm, bex_vm_types::ThinVec::from([target])))
     }
 
     fn _reads_shapes(vm: &BexVm) -> Result<bool, VmRustFnError> {
@@ -107,7 +102,14 @@ impl BamlNamespaceSap for PackageBamlImpl {
             }
         };
         let model = Arc::new(model);
-        let json = super::json::json_value_to_serde(vm, *value);
+        let json = match super::json::json_value_to_serde(vm, *value) {
+            Ok(json) => json,
+            Err(unrepresentable) => {
+                return NativeCallResult::Error(parse_error(format!(
+                    "schema-aligned parsing cannot read this value: {unrepresentable}"
+                )));
+            }
+        };
         read(
             vm,
             &model,
@@ -136,7 +138,7 @@ impl BamlNamespaceSap_ParseCache for PackageBamlImpl {
 /// Parse `text` with the model in `cache`.
 fn text_read(vm: &mut BexVm, cache: Value, text: &BexStr, mode: Mode) -> NativeCallResult {
     let cache = vm
-        .rust_data_field::<ParseCache>(&cache, 0)
+        .foreign_payload::<ParseCache>(&cache)
         .map_err(VmRustFnError::from)
         .and_then(|cache| {
             // An unresolvable target is a schema bug, not an incomplete
@@ -243,7 +245,7 @@ fn read(
             return Ok(FirstRead::Shaped(Box::new(Parsed::of(tree)?.into_owned())));
         }
         let declarations = Declarations::reached_by(vm, &target)?;
-        Ok(FirstRead::Value(to_heap(vm, tree, &declarations, mode)?))
+        Ok(FirstRead::Value(to_heap(vm, tree, &declarations)?))
     });
     let tree = match first {
         Ok(Some(FirstRead::Value(value))) => return NativeCallResult::Done(value),
@@ -419,8 +421,9 @@ struct ReachedClass {
     head: TypeHead,
     /// The instantiation's arguments, each union spelled flat.
     args: Box<[RealizedTy]>,
-    /// The type of every field, `@skip` ones included, realized at `args`.
-    fields: Vec<RealizedTy>,
+    /// The type of every field, `@skip` ones included, realized at `args`;
+    /// `None` for a class only the runtime builds, which no parse builds.
+    fields: Option<Vec<RealizedTy>>,
 }
 
 /// Why a target has no parse model.
@@ -562,6 +565,12 @@ impl ReachWalk<'_> {
                 Ok(())
             }
             RealizedTy::List(element) => self.visit(element, &origins.list_element()),
+            RealizedTy::Tuple(elements) => {
+                for (index, element) in elements.iter().enumerate() {
+                    self.visit(element, &origins.tuple_element(index))?;
+                }
+                Ok(())
+            }
             RealizedTy::Map { key, value } => {
                 self.visit(key, &origins.map_key())?;
                 self.visit(value, &origins.map_value())
@@ -586,7 +595,6 @@ impl ReachWalk<'_> {
             | RealizedTy::Media(_)
             | RealizedTy::Function { .. }
             | RealizedTy::Future(..)
-            | RealizedTy::RustType
             | RealizedTy::Type
             | RealizedTy::Resource
             | RealizedTy::PromptAst
@@ -631,14 +639,25 @@ impl ReachWalk<'_> {
                 });
             }
         }
-        let fields: Vec<RealizedTy> = class
-            .fields
+        // A class only the runtime builds is reached, but nothing past it:
+        // the JSON analysis gives it no JSON form.
+        let Ok(class_fields) = class.buildable_fields() else {
+            self.seen_classes.insert(identity.clone());
+            let (head, args) = identity;
+            self.reach.classes.push(ReachedClass {
+                head,
+                args,
+                fields: None,
+            });
+            return Ok(());
+        };
+        let fields: Vec<RealizedTy> = class_fields
             .iter()
             .map(|field| self.vm.realize_field_ty(&field.field_template, &identity.1))
             .collect();
         self.seen_classes.insert(identity.clone());
         self.ancestry.push(identity);
-        for (field, field_ty) in class.fields.iter().zip(&fields) {
+        for (field, field_ty) in class_fields.iter().zip(&fields) {
             if field.skip {
                 continue;
             }
@@ -659,7 +678,11 @@ impl ReachWalk<'_> {
             .ancestry
             .pop()
             .unwrap_or_else(|| unreachable!("this visit pushed its own frame"));
-        self.reach.classes.push(ReachedClass { head, args, fields });
+        self.reach.classes.push(ReachedClass {
+            head,
+            args,
+            fields: Some(fields),
+        });
         Ok(())
     }
 }
@@ -748,10 +771,16 @@ fn build_model(vm: &BexVm, target: &RealizedTy) -> Result<(CompiledSapModel, boo
     let defs = crate::json_defs::HeapDefs::output(vm);
     let classes = reach.classes.iter().map(|reached| {
         let class = reached_class(vm, reached.head);
+        let Some(fields) = &reached.fields else {
+            return (
+                model_name(class, &reached.args),
+                bex_sap::sap_model::ParseClass::RuntimeOwned,
+            );
+        };
         let unfillable = class
-            .fields
+            .instance_fields()
             .iter()
-            .zip(&reached.fields)
+            .zip(fields)
             .find(|(field, field_type)| {
                 field.skip
                     && !baml_type::json_inhabit::has_empty_value(&defs, field_type.as_runtime_ty())
@@ -760,7 +789,7 @@ fn build_model(vm: &BexVm, target: &RealizedTy) -> Result<(CompiledSapModel, boo
             .map(|(field, _)| field.name.clone());
         (
             model_name(class, &reached.args),
-            definitions::parse_class(class, &reached.fields, unfillable),
+            definitions::parse_class(class, fields, unfillable),
         )
     });
     let mut enums = IndexMap::new();
@@ -893,6 +922,10 @@ enum Parsed<'s> {
         element: ParseTy,
         items: Vec<Parsed<'s>>,
     },
+    Tuple {
+        elements: Vec<ParseTy>,
+        items: Vec<Parsed<'s>>,
+    },
     Map {
         key: ParseTy,
         value: ParseTy,
@@ -949,6 +982,14 @@ impl<'s> Parsed<'s> {
                         .collect::<Result<_, _>>()?,
                 }
             }
+            BamlValue::Tuple(tuple) => Parsed::Tuple {
+                elements: tuple_slot_types(value)?,
+                items: tuple
+                    .value
+                    .iter()
+                    .map(Parsed::of)
+                    .collect::<Result<_, _>>()?,
+            },
             BamlValue::Map(map) => {
                 let TyResolvedRef::Map(map_ty) = value.meta.ty else {
                     return Err(invariant(format!(
@@ -1008,6 +1049,10 @@ impl<'s> Parsed<'s> {
                 element,
                 items: items.into_iter().map(Parsed::into_owned).collect(),
             },
+            Parsed::Tuple { elements, items } => Parsed::Tuple {
+                elements,
+                items: items.into_iter().map(Parsed::into_owned).collect(),
+            },
             Parsed::Map {
                 key,
                 value,
@@ -1040,7 +1085,7 @@ impl<'s> Parsed<'s> {
     /// The children of this node, in order.
     fn children(&self) -> Vec<&Parsed<'s>> {
         match self {
-            Parsed::List { items, .. } => items.iter().collect(),
+            Parsed::List { items, .. } | Parsed::Tuple { items, .. } => items.iter().collect(),
             Parsed::Map { entries, .. } => entries.iter().map(|(_, value)| value).collect(),
             Parsed::Class { fields, .. } => fields.values().collect(),
             Parsed::Shaped { shape, .. } => vec![shape],
@@ -1051,7 +1096,7 @@ impl<'s> Parsed<'s> {
     /// The `index`-th child of this node, in the order of [`Self::children`].
     fn child_mut(&mut self, index: usize) -> Option<&mut Parsed<'s>> {
         match self {
-            Parsed::List { items, .. } => items.get_mut(index),
+            Parsed::List { items, .. } | Parsed::Tuple { items, .. } => items.get_mut(index),
             Parsed::Map { entries, .. } => entries.get_mut(index).map(|(_, value)| value),
             Parsed::Class { fields, .. } => fields.get_index_mut(index).map(|(_, value)| value),
             Parsed::Shaped { shape, .. } if index == 0 => Some(shape),
@@ -1097,18 +1142,15 @@ impl<'s> Parsed<'s> {
     }
 }
 
-/// Allocate `value`: the same value the parser produced, on the heap. A
-/// value the heap cannot hold (the parser's integer is wider than the VM's)
-/// raises `mode`'s mismatch.
+/// Allocate `value`: the same value the parser produced, on the heap.
 fn to_heap(
     vm: &mut BexVm,
     value: &BamlValueWithFlags<'_, '_, '_, NamedTy>,
     declarations: &Declarations,
-    mode: Mode,
 ) -> Result<Value, VmRustFnError> {
     Ok(match &value.value {
         BamlValue::String(s) => Value::object(vm.alloc_string(s.value.as_ref())),
-        BamlValue::Int(i) => heap_int(i.value, mode)?,
+        BamlValue::Int(i) => vm.int_value(i.value),
         BamlValue::Bigint(b) => vm.try_alloc_bigint(Arc::new(b.value.clone()))?,
         BamlValue::Float(f) => vm.float_value(f.value),
         BamlValue::Bool(b) => Value::bool(b.value),
@@ -1129,9 +1171,21 @@ fn to_heap(
             let items = array
                 .value
                 .iter()
-                .map(|item| to_heap(vm, item, declarations, mode))
+                .map(|item| to_heap(vm, item, declarations))
                 .collect::<Result<Vec<_>, _>>()?;
             Value::object(vm.alloc_array(element, items))
+        }
+        BamlValue::Tuple(tuple) => {
+            let elements = tuple_slot_types(value)?
+                .iter()
+                .map(|element| declarations.realize(element))
+                .collect::<Result<Vec<_>, _>>()?;
+            let items = tuple
+                .value
+                .iter()
+                .map(|item| to_heap(vm, item, declarations))
+                .collect::<Result<Vec<_>, _>>()?;
+            heap_tuple(vm, elements, items)?
         }
         BamlValue::Map(map) => {
             let TyResolvedRef::Map(map_ty) = value.meta.ty else {
@@ -1144,10 +1198,7 @@ fn to_heap(
             let value_ty = declarations.realize(&map_ty.value.to_baml_ty())?;
             let mut entries = IndexMap::with_capacity(map.value.len());
             for (k, v) in &map.value {
-                entries.insert(
-                    BexStr::from(k.as_ref()),
-                    to_heap(vm, v, declarations, mode)?,
-                );
+                entries.insert(BexStr::from(k.as_ref()), to_heap(vm, v, declarations)?);
             }
             Value::object(vm.alloc_map(key, value_ty, entries))
         }
@@ -1161,7 +1212,7 @@ fn to_heap(
         BamlValue::Class(c) => heap_instance(vm, declarations, c.name, |vm, field| {
             c.value
                 .get(field)
-                .map(|parsed| to_heap(vm, parsed, declarations, mode))
+                .map(|parsed| to_heap(vm, parsed, declarations))
         })?,
         BamlValue::Shaped(shaped) => {
             return Err(invariant(format!(
@@ -1183,11 +1234,10 @@ fn parsed_to_heap(
     vm: &mut BexVm,
     value: &Parsed<'_>,
     declarations: &Declarations,
-    mode: Mode,
 ) -> Result<Value, VmRustFnError> {
     Ok(match value {
         Parsed::String(s) => Value::object(vm.alloc_string(s.as_ref())),
-        Parsed::Int(i) => heap_int(*i, mode)?,
+        Parsed::Int(i) => vm.int_value(*i),
         Parsed::Bigint(b) => vm.try_alloc_bigint(Arc::new(b.clone()))?,
         Parsed::Float(f) => vm.float_value(*f),
         Parsed::Bool(b) => Value::bool(*b),
@@ -1196,9 +1246,20 @@ fn parsed_to_heap(
             let element = declarations.realize(element)?;
             let items = items
                 .iter()
-                .map(|item| parsed_to_heap(vm, item, declarations, mode))
+                .map(|item| parsed_to_heap(vm, item, declarations))
                 .collect::<Result<Vec<_>, _>>()?;
             Value::object(vm.alloc_array(element, items))
+        }
+        Parsed::Tuple { elements, items } => {
+            let elements = elements
+                .iter()
+                .map(|element| declarations.realize(element))
+                .collect::<Result<Vec<_>, _>>()?;
+            let items = items
+                .iter()
+                .map(|item| parsed_to_heap(vm, item, declarations))
+                .collect::<Result<Vec<_>, _>>()?;
+            heap_tuple(vm, elements, items)?
         }
         Parsed::Map {
             key,
@@ -1210,7 +1271,7 @@ fn parsed_to_heap(
             for (k, v) in entries {
                 values.insert(
                     BexStr::from(k.as_ref()),
-                    parsed_to_heap(vm, v, declarations, mode)?,
+                    parsed_to_heap(vm, v, declarations)?,
                 );
             }
             Value::object(vm.alloc_map(key, value_ty, values))
@@ -1219,7 +1280,7 @@ fn parsed_to_heap(
         Parsed::Class { name, fields } => heap_instance(vm, declarations, name, |vm, field| {
             fields
                 .get(field)
-                .map(|parsed| parsed_to_heap(vm, parsed, declarations, mode))
+                .map(|parsed| parsed_to_heap(vm, parsed, declarations))
         })?,
         Parsed::Shaped { name, .. } => {
             return Err(invariant(format!(
@@ -1230,15 +1291,26 @@ fn parsed_to_heap(
     })
 }
 
-/// The parser's integer, if the VM's `int` holds it.
-fn heap_int(value: i64, mode: Mode) -> Result<Value, VmRustFnError> {
-    Value::try_int(value).ok_or_else(|| {
-        mode.mismatch(format!(
-            "integer {value} is outside the BAML integer range [{}, {}]",
-            Value::INT_MIN,
-            Value::INT_MAX
-        ))
-    })
+fn tuple_slot_types(
+    value: &BamlValueWithFlags<'_, '_, '_, NamedTy>,
+) -> Result<Vec<ParseTy>, VmRustFnError> {
+    let TyResolvedRef::Tuple(tuple_ty) = value.meta.ty else {
+        return Err(invariant(format!(
+            "a parsed tuple is typed `{}`, not as a tuple",
+            value.meta.ty.to_baml_ty()
+        )));
+    };
+    Ok(tuple_ty.items.iter().map(ToBamlTy::to_baml_ty).collect())
+}
+
+fn heap_tuple(
+    vm: &mut BexVm,
+    elements: Vec<RealizedTy>,
+    items: Vec<Value>,
+) -> Result<Value, VmRustFnError> {
+    let tuple = bex_vm_types::Tuple::new(elements, items)
+        .map_err(|err| invariant(format!("a parsed tuple does not fit its target: {err}")))?;
+    Ok(Value::object(vm.tlab.alloc_tuple(tuple)))
 }
 
 /// The variant `variant` of the enum `decl`.
@@ -1280,8 +1352,11 @@ fn heap_instance(
     let Object::Class(declaration) = vm.get_object(class) else {
         return Err(invariant(format!("`{name}` is not a class")));
     };
-    let fields: Vec<(String, bool, TyTemplate)> = declaration
-        .fields
+    // A parse builds only a class the JSON analysis gave a JSON form.
+    let declared = declaration.buildable_fields().map_err(|unbuildable| {
+        invariant(format!("a parse built `{name}`, which is {unbuildable:?}"))
+    })?;
+    let fields: Vec<(String, bool, TyTemplate)> = declared
         .iter()
         .map(|field| (field.name.clone(), field.skip, field.field_template.clone()))
         .collect();
@@ -1356,7 +1431,7 @@ impl ShapedRead {
                     .declarations
                     .as_ref()
                     .unwrap_or_else(|| unreachable!("the declarations were just read"));
-                match parsed_to_heap(vm, &self.tree, declarations, self.mode) {
+                match parsed_to_heap(vm, &self.tree, declarations) {
                     Ok(value) => NativeCallResult::Done(value),
                     Err(error) => NativeCallResult::Error(error),
                 }
@@ -1401,7 +1476,7 @@ impl ShapedRead {
                 continue;
             }
             let ty = declarations.realize(&name.to_ty())?;
-            let shape = parsed_to_heap(vm, shape, declarations, self.mode)?;
+            let shape = parsed_to_heap(vm, shape, declarations)?;
             let build = build_function(vm)?;
             self.building = Some(path);
             return Ok(Some((build, vec![shape], vec![ty])));
@@ -1503,14 +1578,11 @@ fn build_function(vm: &BexVm) -> Result<HeapPtr, VmRustFnError> {
 /// The message of `value` when it is a `baml.sap._Rejected`: what
 /// `from_llm_output` threw.
 fn refusal(vm: &BexVm, value: Value) -> Option<String> {
-    let ptr = value.as_object_ptr()?;
-    let Object::Instance(instance) = vm.get_object(ptr) else {
-        return None;
-    };
-    if instance.class != vm.lang_object(crate::lang_items::BAML_SAP_REJECTED) {
+    let instance = vm.get_instance(value.as_object_ptr()?)?;
+    if instance.class() != vm.lang_object(crate::lang_items::BAML_SAP_REJECTED) {
         return None;
     }
-    let message = instance.load_field(0);
+    let message = instance.load_value(0);
     Some(
         vm.as_string(&message)
             .map(|message| message.as_str().to_string())
@@ -1564,7 +1636,7 @@ pub(super) fn empty_value(
         RealizedTy::String => Value::object(vm.alloc_string("")),
         RealizedTy::Uint8Array => Value::object(vm.alloc_uint8array(Vec::new())),
         RealizedTy::Literal(literal, _) => match literal {
-            Literal::Int(n) => Value::int(*n),
+            Literal::Int(n) => vm.int_value(*n),
             Literal::Bigint(n) => vm.try_alloc_bigint(Arc::new(n.clone()))?,
             Literal::Float(text) => match text.parse::<f64>() {
                 Ok(f) => vm.float_value(f),
@@ -1576,6 +1648,16 @@ pub(super) fn empty_value(
         RealizedTy::List(element) => Value::object(vm.alloc_array((**element).clone(), Vec::new())),
         RealizedTy::Map { key, value } => {
             Value::object(vm.alloc_map((**key).clone(), (**value).clone(), IndexMap::new()))
+        }
+        RealizedTy::Tuple(elements) => {
+            let mut items = Vec::with_capacity(elements.len());
+            for element in elements {
+                let Some(item) = empty_value(vm, element, within)? else {
+                    return Ok(None);
+                };
+                items.push(item);
+            }
+            heap_tuple(vm, elements.to_vec(), items)?
         }
         RealizedTy::Enum(head) => {
             let Object::Enum(enm) = vm.get_object(head.ptr()) else {
@@ -1624,8 +1706,11 @@ pub(super) fn empty_value(
             let Object::Class(declaration) = vm.get_object(class) else {
                 return Ok(None);
             };
-            let templates: Vec<_> = declaration
-                .fields
+            // A class only the runtime builds has no empty value.
+            let Ok(declared) = declaration.buildable_fields() else {
+                return Ok(None);
+            };
+            let templates: Vec<_> = declared
                 .iter()
                 .map(|field| field.field_template.clone())
                 .collect();
@@ -1663,7 +1748,6 @@ pub(super) fn empty_value(
         | RealizedTy::Function { .. }
         | RealizedTy::Future(..)
         | RealizedTy::Interface(..)
-        | RealizedTy::RustType
         | RealizedTy::Type
         | RealizedTy::Resource
         | RealizedTy::PromptAst

@@ -4,7 +4,7 @@
 //! Three layers, one policy:
 //!
 //! - **Resolved types** ([`display_ty_for_file`], [`display_ty_canonical_for_file`],
-//!   [`display_ty`]): render a [`Ty`] via [`TyRenderStrategy`], so the
+//!   [`Reader::display_ty`]): render a [`Ty`] via [`TyRenderStrategy`], so the
 //!   structural walk lives once in `baml_type` and this module only supplies
 //!   naming policy (shortest unambiguous spelling for the file's
 //!   package/namespace, `callback` for synthetic effect params, the
@@ -286,18 +286,6 @@ pub fn display_ty_canonical_for_file(
     })
 }
 
-/// Format a resolved [`Ty`] as a user-friendly string without file context.
-///
-/// Full canonical paths so same-short-name types stay distinguishable;
-/// synthetic effect params show as `callback`. With file context available,
-/// prefer [`display_ty_for_file`].
-pub fn display_ty(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> String {
-    ty.render_with(&IdeTyRender {
-        viewpoint: &Viewpoint::canonical(db),
-        collapse_aliases: None,
-    })
-}
-
 /// Render `ty` for an owner line where no reader is looking (a symbol
 /// listing): full canonical paths, with builtin companion classes collapsed
 /// to their reader-facing alias (`baml.String` → `string`). Combined with
@@ -388,6 +376,13 @@ pub fn display_type_ref(store: &TypeRefStore, id: TypeRefId) -> String {
             .map(|&v| display_type_ref(store, v))
             .collect::<Vec<_>>()
             .join(" | "),
+        K::Tuple { elements } => {
+            let parts: Vec<String> = elements
+                .iter()
+                .map(|&e| display_type_ref(store, e))
+                .collect();
+            baml_type::render_tuple(&parts)
+        }
         K::Literal { value } => value.to_string(),
         K::Function {
             params,
@@ -420,7 +415,6 @@ pub fn display_type_ref(store: &TypeRefStore, id: TypeRefId) -> String {
         K::Unknown => "unknown".to_string(),
         K::Never => "never".to_string(),
         K::Type => "type".to_string(),
-        K::Rust => "$rust_type".to_string(),
         K::Infer => "_".to_string(),
         K::Error | K::Missing => "unknown".to_string(),
     };

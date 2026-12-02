@@ -1,6 +1,9 @@
 //! Instruction set and bytecode representation.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use baml_base::Span;
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -1196,6 +1199,22 @@ pub enum Instruction {
         constant: usize,
         offset: isize,
     },
+
+    AllocTuple(usize),
+
+    LoadTupleField(usize),
+
+    /// `Status.X`: pushes variant `variant` of the enum at object index
+    /// `enum_obj`, in one step rather than `LoadConst` of the variant index
+    /// followed by [`Self::AllocVariant`]. A compile-time enum hands out its
+    /// shared variant object (`Enum::shared_variants`); an enum created at
+    /// runtime has none and allocates one, exactly as `AllocVariant` does.
+    ///
+    /// Stack: `[]` -> `[variant]`
+    LoadVariant {
+        enum_obj: ObjectIndex,
+        variant: usize,
+    },
 }
 
 /// Compact bytecode opcodes.
@@ -1424,9 +1443,6 @@ pub enum OpCode {
     // discriminants.
     ConcatStrings,
 
-    /// Resume a compiled body through a stub appended at load time, never serialized.
-    ResumeCompiled,
-
     // Lock-free container access for thread-local containers, appended to
     // preserve discriminants.
     LoadArrayElementLocal,
@@ -1455,10 +1471,31 @@ pub enum OpCode {
     // + i32 offset from the end of the instruction.
     JumpIfLocalsCmp,
     JumpIfLocalConstCmp,
+
+    /// Appended last to keep every earlier opcode byte stable.
+    AllocTuple,
+    LoadTupleField,
+    // `Status.X` in one step: u32 enum object index + u32 variant index.
+    // Appended to preserve discriminants.
+    LoadVariant,
 }
 
 impl OpCode {
     /// Total encoded size in bytes (opcode + operands).
+    /// Whether the instruction ends with a [`FieldSites`] index.
+    #[must_use]
+    pub const fn has_field_site(self) -> bool {
+        matches!(
+            self,
+            Self::LoadField
+                | Self::StoreField
+                | Self::LoadFieldLocal
+                | Self::StoreFieldLocal
+                | Self::LoadVarField
+                | Self::LoadVarFieldLocal
+        )
+    }
+
     pub const fn encoded_size(self) -> usize {
         match self {
             // Unit ops + expanded arith/cmp/unary + LoadNull/LoadTrue/LoadFalse
@@ -1550,16 +1587,14 @@ impl OpCode {
             | Self::StoreVarLoadVar
             | Self::LoadGlobal
             | Self::StoreGlobal
-            | Self::LoadField
-            | Self::StoreField
-            | Self::LoadFieldLocal
-            | Self::StoreFieldLocal
             | Self::InitField
             | Self::InitSpread
             | Self::Pop
             | Self::Copy
             | Self::AllocArray
             | Self::ConcatStrings
+            | Self::AllocTuple
+            | Self::LoadTupleField
             | Self::AllocMap
             | Self::InitInstance
             | Self::AllocVariant
@@ -1605,7 +1640,6 @@ impl OpCode {
             | Self::TraceHookRich
             | Self::TraceHookEmptySpan
             | Self::SatisfiesBound
-            | Self::ResumeCompiled
             | Self::LoadArrayElementLocal
             | Self::StoreArrayElementLocal
             | Self::ContainerLenLocal
@@ -1629,8 +1663,13 @@ impl OpCode {
             | Self::NarrowBind
             | Self::ArrayIterNext
             | Self::ArrayIterNextLocal
-            | Self::LoadVarField
-            | Self::LoadVarFieldLocal => 9,
+            | Self::LoadVariant => 9,
+
+            // 7-byte: opcode + u32 field + u16 field site
+            Self::LoadField | Self::StoreField | Self::LoadFieldLocal | Self::StoreFieldLocal => 7,
+
+            // 11-byte: opcode + u32 slot + u32 field + u16 field site
+            Self::LoadVarField | Self::LoadVarFieldLocal => 11,
 
             // 10-byte: opcode + u32 + u32 + i8
             Self::AddLocalSmall => 10,
@@ -1788,7 +1827,6 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::TraceHookEmptySpan as u8 => Ok(Self::TraceHookEmptySpan),
             x if x == Self::SatisfiesBound as u8 => Ok(Self::SatisfiesBound),
             x if x == Self::MakeGenericBoundMethod as u8 => Ok(Self::MakeGenericBoundMethod),
-            x if x == Self::ResumeCompiled as u8 => Ok(Self::ResumeCompiled),
             x if x == Self::LoadArrayElementLocal as u8 => Ok(Self::LoadArrayElementLocal),
             x if x == Self::StoreArrayElementLocal as u8 => Ok(Self::StoreArrayElementLocal),
             x if x == Self::ContainerLenLocal as u8 => Ok(Self::ContainerLenLocal),
@@ -1808,6 +1846,9 @@ impl TryFrom<u8> for OpCode {
 
             x if x == Self::CallExactArgs as u8 => Ok(Self::CallExactArgs),
             x if x == Self::SetCallTrace as u8 => Ok(Self::SetCallTrace),
+            x if x == Self::AllocTuple as u8 => Ok(Self::AllocTuple),
+            x if x == Self::LoadTupleField as u8 => Ok(Self::LoadTupleField),
+            x if x == Self::LoadVariant as u8 => Ok(Self::LoadVariant),
             _ => Err(byte),
         }
     }
@@ -1825,7 +1866,6 @@ impl std::fmt::Display for OpCode {
             Self::TraceHookRich => "TRACE_HOOK_RICH",
             Self::TraceHookEmptySpan => "TRACE_HOOK_EMPTY_SPAN",
             Self::SatisfiesBound => "SATISFIES_BOUND",
-            Self::ResumeCompiled => "RESUME_COMPILED",
             Self::LoadArrayElementLocal => "LOAD_ARRAY_ELEMENT_LOCAL",
             Self::StoreArrayElementLocal => "STORE_ARRAY_ELEMENT_LOCAL",
             Self::ContainerLenLocal => "CONTAINER_LEN_LOCAL",
@@ -1942,10 +1982,13 @@ impl std::fmt::Display for OpCode {
             Self::Copy => "COPY",
             Self::AllocArray => "ALLOC_ARRAY",
             Self::ConcatStrings => "CONCAT_STRINGS",
+            Self::AllocTuple => "ALLOC_TUPLE",
+            Self::LoadTupleField => "LOAD_TUPLE_FIELD",
             Self::AllocMap => "ALLOC_MAP",
             Self::AllocInstance => "ALLOC_INSTANCE",
             Self::InitInstance => "INIT_INSTANCE",
             Self::AllocVariant => "ALLOC_VARIANT",
+            Self::LoadVariant => "LOAD_VARIANT",
             Self::SysOp => "SYS_OP",
 
             Self::Spawn => "SPAWN",
@@ -2167,6 +2210,8 @@ impl std::fmt::Display for Instruction {
             Instruction::UnaryOp(op) => write!(f, "UNARY_OP {op}"),
             Instruction::AllocArray(n) => write!(f, "ALLOC_ARRAY {n}"),
             Instruction::ConcatStrings(n) => write!(f, "CONCAT_STRINGS {n}"),
+            Instruction::AllocTuple(n) => write!(f, "ALLOC_TUPLE {n}"),
+            Instruction::LoadTupleField(i) => write!(f, "LOAD_TUPLE_FIELD {i}"),
             Instruction::LoadArrayElement => f.write_str("LOAD_ARRAY_ELEMENT"),
             Instruction::LoadMapElement => f.write_str("LOAD_MAP_ELEMENT"),
             Instruction::StoreArrayElement => f.write_str("STORE_ARRAY_ELEMENT"),
@@ -2179,6 +2224,9 @@ impl std::fmt::Display for Instruction {
             }
             Instruction::InitInstance(i) => write!(f, "INIT_INSTANCE {i}"),
             Instruction::AllocVariant(i) => write!(f, "ALLOC_VARIANT {i}"),
+            Instruction::LoadVariant { enum_obj, variant } => {
+                write!(f, "LOAD_VARIANT {enum_obj} {variant}")
+            }
             Instruction::SysOp(callee) => write!(f, "SYS_OP {callee}"),
 
             Instruction::Spawn => write!(f, "SPAWN"),
@@ -2339,6 +2387,7 @@ pub enum OperandMeta {
     /// `LoadGlobal`, `StoreGlobal` — display value.
     Global(String),
     /// `AllocInstance`, `AllocVariant` — class/enum name.
+    /// `LoadVariant` carries [`Self::Const`] with `Enum.Variant` instead.
     Object(String),
     /// `LoadConst` — display value.
     Const(String),
@@ -2448,6 +2497,46 @@ pub struct ShieldRange {
     pub end_pc: usize,
 }
 
+/// One call the optimizer replaced with a copy of its callee: the frame a
+/// stack trace shows for code running inside the copy, as if the call had
+/// been made.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct InlineFrame {
+    /// The inlined callee.
+    pub function: crate::types::FunctionIdentity,
+    /// The display label of the callee's package when it is a standard
+    /// library package other than the enclosing function's own. `None` for a
+    /// callee of the enclosing function's package, whose name renders from
+    /// that function's owner.
+    pub package: Option<baml_base::Name>,
+    /// The callee's source file, as `Function::source_file` spells it.
+    pub source_file: String,
+    /// 1-indexed line of the replaced call, in the source of the code that
+    /// made it: the `parent` frame's callee, or the enclosing function.
+    pub call_line: usize,
+    /// The frame of the call this one was inlined through, as an index into
+    /// `Bytecode::inline_frames`; `None` when the enclosing function made the
+    /// call itself.
+    pub parent: Option<u32>,
+}
+
+/// Run-length encoded map from PCs to the inlined call their code belongs
+/// to. Each entry applies from `pc` (inclusive) until the next entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct InlineTableEntry {
+    /// Bytecode program counter where this entry begins.
+    pub pc: usize,
+    /// Index into `Bytecode::inline_frames`, or `None` for the function's own
+    /// code.
+    pub frame: Option<u32>,
+}
+
+/// The innermost inlined call covering `pc` in `table` (sorted by `pc`).
+fn inline_frame_in(table: &[InlineTableEntry], pc: usize) -> Option<u32> {
+    let next = table.partition_point(|entry| entry.pc <= pc);
+    next.checked_sub(1).and_then(|index| table[index].frame)
+}
+
 /// Instruction indices for a MIR block, with `None` for positions that emit no instruction.
 #[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct BlockPcs {
@@ -2508,13 +2597,63 @@ pub struct CompactJumpTable {
 impl CompactJumpTable {
     /// Lookup the byte offset for a discriminant value.
     /// Returns `None` if value is out of range or is a hole (use default).
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn lookup(&self, value: i64) -> Option<i32> {
         if value < self.min {
             return None;
         }
-        let index = (value - self.min) as usize;
+        // `abs_diff`: `value - min` can exceed `i64::MAX`.
+        let index = usize::try_from(value.abs_diff(self.min)).ok()?;
         self.offsets.get(index).copied().flatten()
+    }
+}
+
+/// One word per field instruction of a function, remembering the class of
+/// the instance it last read or wrote and how that field is stored: the
+/// class's bits with the field's two-bit kind code above the valid bit 0.
+/// Only classes that never move are remembered, so an entry never names a
+/// different class. Zero is empty.
+#[derive(Debug, Default)]
+pub struct FieldSites(Box<[AtomicU64]>);
+
+impl FieldSites {
+    /// The site index of an instruction past the last one a function can
+    /// remember.
+    pub const NONE: u16 = u16::MAX;
+
+    fn new(len: usize) -> Self {
+        Self((0..len).map(|_| AtomicU64::new(0)).collect())
+    }
+
+    /// The entry for site `site`, if it has one.
+    #[must_use]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub fn get(&self, site: usize) -> Option<&AtomicU64> {
+        self.0.get(site)
+    }
+
+    /// The kind code site `entry` holds for an instance of class `class`.
+    #[must_use]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub fn hit(entry: u64, class: u64) -> Option<u64> {
+        (entry & !0b111 == class).then_some((entry >> 1) & 0b11)
+    }
+
+    /// The entry remembering `kind_code` for instances of class `class`.
+    #[must_use]
+    pub fn entry(class: u64, kind_code: u64) -> u64 {
+        class | kind_code << 1 | 1
+    }
+
+    pub fn remember(entry: &AtomicU64, class: u64, kind_code: u64) {
+        entry.store(Self::entry(class, kind_code), Ordering::Relaxed);
+    }
+}
+
+impl Clone for FieldSites {
+    fn clone(&self) -> Self {
+        Self::new(self.0.len())
     }
 }
 
@@ -2541,19 +2680,32 @@ pub struct CompactCode {
     /// Cancellation-shielded ranges with PCs translated to byte offsets.
     /// Parallel to `Bytecode::shield_table`.
     pub shield_table: Vec<ShieldRange>,
+    /// `Bytecode::inline_table` with PCs translated to byte offsets.
+    pub inline_table: Vec<InlineTableEntry>,
     /// Jump tables with offsets translated to byte offsets.
     /// Parallel to `Bytecode::jump_tables`.
     pub jump_tables: Vec<CompactJumpTable>,
-    /// Instruction byte offsets retained by [`Bytecode::lower_to_compact_with_offsets`].
-    pub instruction_offsets: Vec<usize>,
+    /// The most operand values a frame running this code holds above its
+    /// locals, proven by [`Bytecode::verify_stack`]; a frame reserves that
+    /// many slots on entry. Code not lowered by [`Bytecode::lower_verified`]
+    /// carries [`crate::stack_effect::UNVERIFIED_MAX_STACK`], which fails
+    /// that reservation.
+    pub max_stack: usize,
+    /// The slots a frame running this code reserves past its arguments: its
+    /// locals plus [`Self::max_stack`], kept as one field for the call path.
+    /// Unverified code carries [`crate::stack_effect::UNVERIFIED_MAX_STACK`].
+    pub frame_slots: usize,
+    /// Debug builds: the verified operand depth before the instruction at
+    /// each byte offset ([`crate::stack_effect::NO_DEPTH`] elsewhere), which
+    /// the dispatch loop asserts against the live stack.
+    #[cfg(debug_assertions)]
+    pub operand_depths: Vec<u32>,
+    /// The field sites the encoded field instructions name.
+    #[borsh(skip)]
+    pub field_sites: FieldSites,
 }
 
 impl CompactCode {
-    /// The byte-offset PC of instruction `index`, when the offsets were kept.
-    pub fn offset_of(&self, index: usize) -> Option<usize> {
-        self.instruction_offsets.get(index).copied()
-    }
-
     /// Get the source mapping entry for a byte-offset PC.
     pub fn line_entry_for_pc(&self, pc: usize) -> Option<&LineTableEntry> {
         if self.line_table.is_empty() {
@@ -2578,26 +2730,15 @@ impl CompactCode {
             .filter(move |e| pc >= e.start_pc && pc < e.end_pc)
     }
 
-    /// The innermost handler-body range (byte-offset) covering `pc`, or `None`.
-    /// BEP-042 cause-chain pre-walk: a throw here is "during handling of" the
-    /// error whose `baml.errors.Context` lives in the entry's `context_slot`.
-    /// Innermost = largest `handler_pc` among covering ranges.
-    pub fn handler_context_for_pc(&self, pc: usize) -> Option<&HandlerContextEntry> {
-        self.handler_contexts_for_pc(pc)
-            .max_by_key(|e| e.handler_pc)
-    }
-
-    /// Every handler whose body covers `pc`: the handlers active there,
-    /// innermost and enclosing alike.
-    pub fn handler_contexts_for_pc(&self, pc: usize) -> impl Iterator<Item = &HandlerContextEntry> {
-        self.handler_context_table
-            .iter()
-            .filter(move |e| pc >= e.start_pc && pc < e.end_pc)
-    }
-
     /// Whether the code at byte-offset `pc` runs shielded from cancellation.
     pub fn pc_is_shielded(&self, pc: usize) -> bool {
         pc_in_ranges(&self.shield_table, pc)
+    }
+
+    /// The inlined call the code at byte-offset `pc` belongs to, as an index
+    /// into `Bytecode::inline_frames`.
+    pub fn inline_frame_for_pc(&self, pc: usize) -> Option<u32> {
+        inline_frame_in(&self.inline_table, pc)
     }
 }
 
@@ -2665,6 +2806,14 @@ pub struct Bytecode {
     /// Sorted by `start_pc`, non-overlapping. See [`ShieldRange`].
     pub shield_table: Vec<ShieldRange>,
 
+    /// The calls the optimizer inlined into this function. See
+    /// [`InlineFrame`].
+    pub inline_frames: Vec<InlineFrame>,
+
+    /// Which inlined call each PC's code belongs to. Empty when nothing was
+    /// inlined. Read only when a stack trace is built.
+    pub inline_table: Vec<InlineTableEntry>,
+
     /// Compile-time instruction positions indexed by MIR `BlockId`, empty after deserialization.
     #[borsh(skip)]
     pub block_pcs: Vec<BlockPcs>,
@@ -2696,6 +2845,8 @@ impl Bytecode {
             meta: Vec::new(),
             exception_table: Vec::new(),
             shield_table: Vec::new(),
+            inline_frames: Vec::new(),
+            inline_table: Vec::new(),
             block_pcs: Vec::new(),
             handler_context_table: Vec::new(),
             compact: None,
@@ -2730,26 +2881,45 @@ impl Bytecode {
             .filter(move |e| pc >= e.start_pc && pc < e.end_pc)
     }
 
-    /// The innermost handler-body range covering `pc`, or `None`.
-    /// BEP-042 cause-chain pre-walk: a throw here is "during handling of" the
-    /// error whose `baml.errors.Context` lives in the entry's `context_slot`.
-    /// Innermost = largest `handler_pc` among covering ranges.
-    pub fn handler_context_for_pc(&self, pc: usize) -> Option<&HandlerContextEntry> {
-        self.handler_contexts_for_pc(pc)
-            .max_by_key(|e| e.handler_pc)
-    }
-
-    /// Every handler whose body covers `pc`: the handlers active there,
-    /// innermost and enclosing alike.
-    pub fn handler_contexts_for_pc(&self, pc: usize) -> impl Iterator<Item = &HandlerContextEntry> {
-        self.handler_context_table
-            .iter()
-            .filter(move |e| pc >= e.start_pc && pc < e.end_pc)
-    }
-
     /// Whether the instruction at index `pc` runs shielded from cancellation.
     pub fn pc_is_shielded(&self, pc: usize) -> bool {
         pc_in_ranges(&self.shield_table, pc)
+    }
+
+    /// The inlined call the instruction at index `pc` belongs to, as an index
+    /// into [`Self::inline_frames`].
+    pub fn inline_frame_for_pc(&self, pc: usize) -> Option<u32> {
+        inline_frame_in(&self.inline_table, pc)
+    }
+
+    /// The frames a stack trace shows for this function when it stands at a
+    /// PC whose innermost inlined call is `frame` and whose source line is
+    /// `line`, outermost first: the function itself, then each inlined call
+    /// down to the one the PC is in. Every frame but the last reports the
+    /// line of the call it made; the last reports `line`. The result is
+    /// `(inlined callee or None for the function itself, line)`.
+    pub fn inline_stack(
+        &self,
+        frame: Option<u32>,
+        line: usize,
+    ) -> Vec<(Option<&InlineFrame>, usize)> {
+        let mut stack = Vec::new();
+        let mut line = line;
+        let mut next = frame;
+        // A chain of callers names each frame once, so it is no longer than
+        // the table: a decoded table whose parents loop ends here too.
+        for _ in 0..self.inline_frames.len() {
+            let Some(inlined) = next.and_then(|index| self.inline_frames.get(index as usize))
+            else {
+                break;
+            };
+            stack.push((Some(inlined), line));
+            line = inlined.call_line;
+            next = inlined.parent;
+        }
+        stack.push((None, line));
+        stack.reverse();
+        stack
     }
 
     /// Encode `self.instructions` into a compact `Vec<u8>` byte stream.
@@ -2762,12 +2932,7 @@ impl Bytecode {
     ///
     /// Also translates `line_table` and `exception_table` PCs to byte offsets.
     pub fn lower_to_compact(&self) -> CompactCode {
-        self.lower(false)
-    }
-
-    /// Lower to compact bytecode and retain [`CompactCode::instruction_offsets`].
-    pub fn lower_to_compact_with_offsets(&self) -> CompactCode {
-        self.lower(true)
+        self.lower_with_layout().0
     }
 
     #[allow(
@@ -2776,7 +2941,10 @@ impl Bytecode {
         clippy::cast_possible_truncation,
         clippy::cast_lossless
     )]
-    fn lower(&self, keep_offsets: bool) -> CompactCode {
+    /// Lower to compact code, also returning each instruction's byte offset
+    /// (with the end of the code as a last entry). The code's `max_stack` is
+    /// unverified; see [`Self::lower_verified`].
+    pub(crate) fn lower_with_layout(&self) -> (CompactCode, Vec<usize>) {
         let n = self.instructions.len();
         // index_to_offset[i] = byte offset of instruction i
         // index_to_offset[n] = total byte count (sentinel for end-of-code)
@@ -2796,6 +2964,7 @@ impl Bytecode {
 
         // ── Pass 2: emit bytes ───────────────────────────────────────
         let mut code: Vec<u8> = Vec::with_capacity(byte_offset);
+        let mut field_sites: usize = 0;
 
         for (i, instr) in self.instructions.iter().enumerate() {
             let op = opcodes[i];
@@ -2903,6 +3072,8 @@ impl Bytecode {
                 | Instruction::Copy(v)
                 | Instruction::AllocArray(v)
                 | Instruction::ConcatStrings(v)
+                | Instruction::AllocTuple(v)
+                | Instruction::LoadTupleField(v)
                 | Instruction::AllocMap(v)
                 | Instruction::IsType(v)
                 | Instruction::DenseTag(v)
@@ -2990,6 +3161,20 @@ impl Bytecode {
                     code.extend_from_slice(
                         &u32::try_from(o.into_raw())
                             .expect("object index fits u32")
+                            .to_le_bytes(),
+                    );
+                }
+
+                // ── LoadVariant: u32 enum object + u32 variant ──────
+                Instruction::LoadVariant { enum_obj, variant } => {
+                    code.extend_from_slice(
+                        &u32::try_from(enum_obj.into_raw())
+                            .expect("object index fits u32")
+                            .to_le_bytes(),
+                    );
+                    code.extend_from_slice(
+                        &u32::try_from(*variant)
+                            .expect("variant index fits u32")
                             .to_le_bytes(),
                     );
                 }
@@ -3138,6 +3323,14 @@ impl Bytecode {
                     );
                 }
             }
+            if op.has_field_site() {
+                let site = u16::try_from(field_sites)
+                    .ok()
+                    .filter(|&site| site != FieldSites::NONE)
+                    .unwrap_or(FieldSites::NONE);
+                code.extend_from_slice(&site.to_le_bytes());
+                field_sites += 1;
+            }
         }
 
         debug_assert_eq!(code.len(), byte_offset, "pass 2 size mismatch");
@@ -3245,7 +3438,16 @@ impl Bytecode {
             })
             .collect();
 
-        CompactCode {
+        let inline_table = self
+            .inline_table
+            .iter()
+            .map(|entry| InlineTableEntry {
+                pc: index_to_offset[entry.pc],
+                frame: entry.frame,
+            })
+            .collect();
+
+        let compact = CompactCode {
             trace_hook_finish_pc: self
                 .instructions
                 .iter()
@@ -3271,13 +3473,15 @@ impl Bytecode {
             exception_table,
             handler_context_table,
             shield_table,
+            inline_table,
             jump_tables,
-            instruction_offsets: if keep_offsets {
-                index_to_offset
-            } else {
-                Vec::new()
-            },
-        }
+            field_sites: FieldSites::new(field_sites.min(usize::from(FieldSites::NONE))),
+            max_stack: crate::stack_effect::UNVERIFIED_MAX_STACK,
+            frame_slots: crate::stack_effect::UNVERIFIED_MAX_STACK,
+            #[cfg(debug_assertions)]
+            operand_depths: Vec::new(),
+        };
+        (compact, index_to_offset)
     }
 
     /// Determine the compact opcode for an instruction.
@@ -3375,10 +3579,13 @@ impl Bytecode {
             Instruction::Copy(_) => OpCode::Copy,
             Instruction::AllocArray(_) => OpCode::AllocArray,
             Instruction::ConcatStrings(_) => OpCode::ConcatStrings,
+            Instruction::AllocTuple(_) => OpCode::AllocTuple,
+            Instruction::LoadTupleField(_) => OpCode::LoadTupleField,
             Instruction::AllocMap(_) => OpCode::AllocMap,
             Instruction::AllocInstance { .. } => OpCode::AllocInstance,
             Instruction::InitInstance(_) => OpCode::InitInstance,
             Instruction::AllocVariant(_) => OpCode::AllocVariant,
+            Instruction::LoadVariant { .. } => OpCode::LoadVariant,
             Instruction::SysOp(_) => OpCode::SysOp,
             Instruction::IsNull => OpCode::IsNull,
             Instruction::IsNotNull => OpCode::IsNotNull,
@@ -3501,6 +3708,8 @@ mod compact_tests {
             meta,
             exception_table: Vec::new(),
             shield_table: Vec::new(),
+            inline_frames: Vec::new(),
+            inline_table: Vec::new(),
             block_pcs: Vec::new(),
             handler_context_table: Vec::new(),
             compact: None,
@@ -3725,10 +3934,6 @@ mod compact_tests {
         let restored: Bytecode = borsh::from_slice(&serialized).unwrap();
         assert!(restored.block_pcs.is_empty());
         assert_eq!(restored.instructions, bytecode.instructions);
-        assert_eq!(
-            restored.lower_to_compact_with_offsets().instruction_offsets,
-            vec![0, 1]
-        );
     }
 
     #[test]
@@ -3856,10 +4061,25 @@ mod compact_tests {
         assert_eq!(compact.code[10], OpCode::Return as u8);
     }
 
-    /// A wrong `encoded_size` silently desynchronizes the instruction stream: the
-    /// decoder reads the next opcode from the middle of an operand. The offset
-    /// table is built from `encoded_size` while the bytes are written by
-    /// `lower_to_compact`, so the two must agree for every opcode.
+    #[test]
+    fn encode_tuple_field_read() {
+        let bc = make_bytecode(
+            vec![Instruction::LoadTupleField(258), Instruction::Return],
+            Vec::new(),
+        );
+        let compact = bc.lower_to_compact();
+        assert_eq!(compact.code.len(), 6);
+        assert_eq!(compact.code[0], OpCode::LoadTupleField as u8);
+        assert_eq!(
+            u32::from_le_bytes(compact.code[1..5].try_into().unwrap()),
+            258
+        );
+        assert_eq!(compact.code[5], OpCode::Return as u8);
+        let encoded = borsh::to_vec(&bc.instructions).unwrap();
+        let decoded: Vec<Instruction> = borsh::from_slice(&encoded).unwrap();
+        assert_eq!(format!("{decoded:?}"), format!("{:?}", bc.instructions));
+    }
+
     #[test]
     fn encoded_size_matches_emitted_bytes_for_every_opcode() {
         for (instruction, expected) in [
@@ -3929,6 +4149,15 @@ mod compact_tests {
             (
                 Instruction::CallEquals(GlobalIndex::from_raw(3)),
                 OpCode::CallEquals,
+            ),
+            (Instruction::AllocTuple(2), OpCode::AllocTuple),
+            (Instruction::LoadTupleField(1), OpCode::LoadTupleField),
+            (
+                Instruction::LoadVariant {
+                    enum_obj: ObjectIndex::from_raw(3),
+                    variant: 2,
+                },
+                OpCode::LoadVariant,
             ),
         ] {
             let bc = make_bytecode(vec![instruction], Vec::new());
@@ -4119,6 +4348,8 @@ mod compact_tests {
             meta: vec![InstructionMeta { operand: None }; 2],
             exception_table: Vec::new(),
             shield_table: Vec::new(),
+            inline_frames: Vec::new(),
+            inline_table: Vec::new(),
             block_pcs: Vec::new(),
             handler_context_table: Vec::new(),
             compact: None,
@@ -4153,6 +4384,8 @@ mod compact_tests {
                 context_slot: 1,
             }],
             shield_table: Vec::new(),
+            inline_frames: Vec::new(),
+            inline_table: Vec::new(),
             block_pcs: Vec::new(),
             handler_context_table: vec![HandlerContextEntry {
                 start_pc: 2,

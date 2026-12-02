@@ -205,6 +205,11 @@ pub(crate) fn live_keys(ty: &BamlTy, f: &mut impl FnMut(TableKey)) {
                 live_keys(option, f);
             }
         }
+        TyVariant::Tuple(t) => {
+            for item in &t.items {
+                live_keys(item, f);
+            }
+        }
         TyVariant::Function(func) => {
             for param in &func.params {
                 if let Some(ty) = &param.ty {
@@ -231,7 +236,6 @@ pub(crate) fn live_keys(ty: &BamlTy, f: &mut impl FnMut(TableKey)) {
         | TyVariant::Literal(_)
         | TyVariant::Unknown(_)
         | TyVariant::Media(_)
-        | TyVariant::RustType(_)
         | TyVariant::MetaType(_)
         | TyVariant::Resource(_)
         | TyVariant::PromptAst(_)
@@ -275,6 +279,20 @@ pub fn proto_ty_to_wire_ty(ty: &BamlTy) -> Result<ParsedTy, CtypesError> {
                 .map(proto_ty_to_wire_ty)
                 .collect::<Result<_, _>>()?,
         ),
+        TyVariant::Tuple(t) => {
+            if t.items.is_empty() {
+                return Err(CtypesError::InternalError(
+                    "tuple type has no elements".to_string(),
+                ));
+            }
+            RealizedTy::Tuple(
+                t.items
+                    .iter()
+                    .map(proto_ty_to_wire_ty)
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into(),
+            )
+        }
         TyVariant::Literal(lit) => literal_to_runtime_ty(lit.literal.as_ref())?,
         // A type alias is not generic at run time, and a function type
         // carries no type parameters of its own: a value in either field
@@ -337,7 +355,6 @@ pub fn proto_ty_to_wire_ty(ty: &BamlTy) -> Result<ParsedTy, CtypesError> {
             Box::new(opt_to_wire_ty(fut.value.as_deref(), "future's value type")?),
             Box::new(opt_to_wire_ty(fut.error.as_deref(), "future's error type")?),
         ),
-        TyVariant::RustType(_) => RealizedTy::RustType,
         TyVariant::MetaType(_) => RealizedTy::Type,
         TyVariant::Resource(_) => RealizedTy::Resource,
         TyVariant::PromptAst(_) => RealizedTy::PromptAst,

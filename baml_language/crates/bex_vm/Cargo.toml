@@ -45,6 +45,7 @@ getrandom = { workspace = true }
 indexmap = { workspace = true }
 itoa = { workspace = true }
 log = { workspace = true }
+memchr = { workspace = true }
 num-bigint = { workspace = true }
 rand_chacha = { workspace = true }
 rand_core = { workspace = true }
@@ -68,11 +69,6 @@ zmij = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 google-cloud-auth = { workspace = true }
 tokio = { workspace = true, features = [ "rt", "macros" ] }
-
-# Compiled bodies run on a fiber per VM so they can pause mid-body; see
-# `vm/compiled_rt/fiber.rs` for the targets without one.
-[target.'cfg(not(any(target_arch = "wasm32", all(windows, target_arch = "aarch64"))))'.dependencies]
-corosensei = { workspace = true }
 
 # WASM-only: wasm-bindgen-futures for spawning the watcher.
 # `getrandom/js` is required for the `getrandom::getrandom` calls in

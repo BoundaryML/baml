@@ -22,6 +22,7 @@ enum Kind {
     Interface,
     Primitive,
     Function,
+    Tuple,
 }
 
 function kind_of(t: reflect.Type) -> Kind throws never {
@@ -35,6 +36,7 @@ function kind_of(t: reflect.Type) -> Kind throws never {
         reflect.Interface => Kind.Interface,
         reflect.Primitive => Kind.Primitive,
         reflect.Function => Kind.Function,
+        reflect.Tuple => Kind.Tuple,
     }
 }
 
@@ -86,9 +88,7 @@ function to_reflect(ty: Ty) -> reflect.Type? throws never {
         Top => reflect.Type.of<unknown>(),
         let l: Lit => reflect.Literal.new(l.value).as_type(),
         let u: Union => {
-            let members = u.members().filter_map((m) -> {
-                to_reflect(m)
-            });
+            let members = u.members().filter_map((m) -> { to_reflect(m) });
             if (members.length() != u.members().length()) {
                 return null;
             }

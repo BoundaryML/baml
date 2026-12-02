@@ -308,9 +308,9 @@ test "float_itrunc_negative" {
     assert.equal((-3.7).itrunc(), -3)
 }
 
-// -2^62 (BAML int.min_value()) is exactly representable as f64.
-test "float_iround_at_i63_min_is_ok" {
-    assert.equal((-4611686018427387904.0).iround(), -4611686018427387904)
+// -2^63 (BAML int.min_value()) is exactly representable as f64.
+test "float_iround_at_int_min_is_ok" {
+    assert.equal((-9223372036854775808.0).iround(), int.min_value())
 }
 
 test "float_iround_too_large_throws" {
@@ -804,6 +804,7 @@ class FixedFloatRng {
 
 test "float_random_uses_rng" {
     assert.equal(float.random(rng = FixedFloatRng { draw: 0 }), 0.0);
+    // The smallest draw sets only the top bit of the 53 bits used.
     assert.equal(float.random(rng = FixedFloatRng { draw: int.min_value() }), 0.5);
     let high = float.random(rng = FixedFloatRng { draw: -1 });
     assert.is_true(high > 0.99 && high < 1.0)
@@ -1141,15 +1142,9 @@ test "float_signum_negative" {
     assert.equal((-3.5).signum(), -1.0)
 }
 
-// The two zero-sign cases are kept in separate test bodies for the same
-// reason as the cbrt pair below: a `0.0` and a `-0.0` literal in one body
-// currently alias to whichever is written first (#4750).
-test "float_signum_positive_zero" {
+test "float_signum_signed_zero" {
     assert.equal((0.0).to_string(), "0.0");
-    assert.equal((0.0).signum(), 1.0)
-}
-
-test "float_signum_negative_zero" {
+    assert.equal((0.0).signum(), 1.0);
     assert.equal((-0.0).to_string(), "-0.0");
     assert.equal((-0.0).signum(), -1.0)
 }
@@ -1356,17 +1351,9 @@ test "float_cbrt_beats_pow_one_third" {
     assert.equal((1000.0).cbrt(), 10.0)
 }
 
-test "float_cbrt_positive_zero" {
+test "float_cbrt_signed_zero" {
     assert.equal((0.0).cbrt(), 0.0);
-    assert.equal((0.0).cbrt().to_string(), "0.0")
-}
-
-// Split from the positive case deliberately: a `0.0` and a `-0.0` literal in
-// the same function body currently collapse to whichever is written first
-// (#4750), so mixing them here would make the assertion pass or fail on
-// literal order rather than on cbrt's behaviour. Merge these two tests once
-// that is fixed.
-test "float_cbrt_negative_zero" {
+    assert.equal((0.0).cbrt().to_string(), "0.0");
     assert.equal((-0.0).cbrt().to_string(), "-0.0")
 }
 
@@ -1436,4 +1423,26 @@ test "float_epsilon_is_the_gap_above_one" {
 
 test "float_epsilon_is_not_smallest_positive" {
     assert.is_true(5e-324 < float.epsilon())
+}
+
+// ─── signed-zero literals ─────────────────────────────────────────────────────
+// `-0.0 == 0.0`, but the two are distinct values: a `0.0` and a `-0.0` literal
+// in one body each keep their own sign, whichever is written first.
+test "float_signed_zero_literals_stay_distinct" {
+    assert.equal(
+        (0.0).to_string() + "," + (-0.0).to_string() + "," + (0.0).to_string(),
+        "0.0,-0.0,0.0"
+    );
+    let negative = -0.0;
+    assert.equal(negative.signum(), -1.0);
+    assert.equal((0.0).atan2(-0.0), float.pi())
+}
+
+// ─── remainder ────────────────────────────────────────────────────────────────
+// The operands are read from an array, so the remainder is computed when the
+// test runs and not by the compiler.
+test "float_remainder_of_values_read_at_run_time" {
+    let values = [7.5, 2.0, -7.5];
+    assert.equal(values[0] % values[1], 1.5);
+    assert.equal(values[2] % values[1], -1.5)
 }

@@ -22,7 +22,7 @@ mod union;
 
 use std::sync::Arc;
 
-use baml_type::MediaKind;
+use baml_type::ConcreteMediaKind;
 use bex_heap::TlabHolder;
 use bex_vm_types::{
     BexStr, HeapPtr, RealizedTy, TypeHead, Value, ValueKind,
@@ -86,6 +86,11 @@ impl BamlNamespaceJson for PackageBamlImpl {
             Err(error) => return NativeCallResult::Error(error),
         };
         let s = s.as_str();
+        let normalized = match text::normalize_tuples(s) {
+            Ok(normalized) => normalized,
+            Err(text::Stop) => return NativeCallResult::Error(text::syntax_error(vm, s)),
+        };
+        let s = normalized.as_ref();
         let naming = JsonNaming::new(aliased);
         let mut lookups = Lookups::take(vm, naming);
         // With no override in reach, `T` reads the text in one pass.
@@ -202,13 +207,13 @@ const MAX_INDENT: usize = 10;
 /// holding anything other than JSON whitespace (which would make the text
 /// invalid JSON), is refused.
 fn indent_text(vm: &mut BexVm, indent: Value) -> Result<String, VmRustFnError> {
-    let refused = match indent.kind() {
-        ValueKind::Int(count) => match usize::try_from(count) {
+    let refused = match (indent.as_int(), indent.kind()) {
+        (Some(count), _) => match usize::try_from(count) {
             Ok(count) if count <= MAX_INDENT => return Ok(" ".repeat(count)),
             Ok(_) => format!("indent must be at most {MAX_INDENT} spaces, got {count}"),
             Err(_) => format!("indent must not be negative, got {count}"),
         },
-        ValueKind::Object(ptr) => match vm.get_object(ptr) {
+        (None, ValueKind::Object(ptr)) => match vm.get_object(ptr) {
             Object::String(text) => {
                 let width = text.as_str().chars().count();
                 if width > MAX_INDENT {
@@ -482,13 +487,12 @@ fn copy_json(vm: &mut BexVm, json: Value) -> Result<Value, (&'static str, String
 /// A heap leaf of a `json` value, copied by [`copy_json`]'s rules.
 fn copy_leaf(vm: &mut BexVm, value: Value, ptr: HeapPtr) -> Value {
     let name = match vm.get_object(ptr) {
-        Object::Float(_) => return value,
-        Object::String(_) => return value,
+        Object::Float(_) | Object::Int(_) | Object::String(_) => return value,
         Object::Bigint(b) => {
-            return i64::try_from(&**b)
-                .ok()
-                .and_then(Value::try_int)
-                .unwrap_or(value);
+            return match i64::try_from(&**b) {
+                Ok(int) => vm.int_value(int),
+                Err(_) => value,
+            };
         }
         Object::Variant(variant) => match vm.get_object(variant.enm) {
             Object::Enum(e) => e.variants.get(variant.index).map(|v| v.name.clone()),
@@ -664,7 +668,7 @@ struct MediaFields {
 fn build_media(
     vm: &mut BexVm,
     fields: &MediaFields,
-    kind: MediaKind,
+    kind: ConcreteMediaKind,
     head: TypeHead,
 ) -> Result<Value, String> {
     let tagged_kind = fields
@@ -708,30 +712,16 @@ fn build_media(
             ));
         }
     };
-    let data = Value::object(vm.alloc_rust_data(media));
-    Ok(Value::object(vm.alloc_instance(head.ptr(), vec![data])))
+    debug_assert!(
+        vm.stdlib_heads().media_kind(head) == Some(media.kind),
+        "the decoded media is of its wrapper's kind"
+    );
+    Ok(vm.alloc_media(media))
 }
 
 pub(crate) fn read_media_value(vm: &BexVm, value: Value) -> Option<Arc<bex_vm_types::MediaValue>> {
-    let ptr = value.as_object_ptr()?;
-    let (class, data_value) = match vm.get_object(ptr) {
-        Object::Instance(inst) => (inst.class, inst.fields.first()?.load()),
-        _ => return None,
-    };
-    let class_head = match vm.get_object(class) {
-        Object::Class(c) => TypeHead::new(class, c.type_tag),
-        _ => return None,
-    };
-    vm.stdlib_heads().media_kind(class_head)?;
-
-    let data_ptr = data_value.as_object_ptr()?;
-    match vm.get_object(data_ptr) {
-        Object::RustData(arc) => {
-            use bex_vm_types::RustDataArc as _;
-            arc.clone()
-                .downcast_payload::<bex_vm_types::MediaValue>()
-                .ok()
-        }
+    match vm.get_object(value.as_object_ptr()?) {
+        Object::RustInstance(instance) => instance.payload.as_media().cloned(),
         _ => None,
     }
 }

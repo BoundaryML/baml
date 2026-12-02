@@ -42,7 +42,7 @@ use emit::{
     FnKind, RenderedField, indent_lines, render_callable, render_class, render_enum,
     render_opaque_class, render_type_alias, sort_key,
 };
-use translate_ty::{TranslateCtx, normalize_union, slot_expr, translate_ty};
+use translate_ty::{TranslateCtx, holds_native_tuple, normalize_union, slot_expr, translate_ty};
 
 /// Build the Swift SDK output tree using precompiled BAML bytecode as
 /// the runtime payload. Returned paths are relative to the generated
@@ -100,7 +100,8 @@ fn to_source_code_with_optional_metadata(
     for (key, symbol) in sorted_pool {
         let fqn = key.to_string();
         // A class the BamlBridge runtime spells (`BamlStream`,
-        // `BamlFunctionSpec`, `BamlPrompt`) is never a generated struct.
+        // `BamlFunctionSpec`, `BamlPrompt`, `BamlHandle`) is never a
+        // generated struct.
         if let Symbol::Class(class) = symbol
             && runtime_owned(class.crossing)
         {
@@ -327,9 +328,6 @@ fn build_translate_ctx(pool: &SymbolPool) -> TranslateCtx {
     }
 }
 
-/// Direct (non-heap) class targets of a field type: bare class refs
-/// and refs behind Optional (null-unions) store inline in a Swift
-/// struct; List/Map contents are already heap-allocated and never
 /// force boxing. Aliases resolve through (they're non-recursive here).
 fn direct_class_targets(ty: &Ty, pool: &SymbolPool, out: &mut Vec<String>) {
     match ty {
@@ -344,6 +342,11 @@ fn direct_class_targets(ty: &Ty, pool: &SymbolPool, out: &mut Vec<String>) {
             // Only the Optional collapse (1 arm) stores inline.
             if non_null.len() == 1 {
                 direct_class_targets(&non_null[0], pool, out);
+            }
+        }
+        Ty::Tuple(items) => {
+            for item in items {
+                direct_class_targets(item, pool, out);
             }
         }
         Ty::TypeAlias(name) => {
@@ -417,7 +420,10 @@ fn compute_boxed_fields(pool: &SymbolPool, ctx: &TranslateCtx) -> BTreeSet<(Stri
 /// generated struct stands for it.
 fn runtime_owned(crossing: ClassCrossing) -> bool {
     match crossing {
-        ClassCrossing::Stream | ClassCrossing::FunctionSpec | ClassCrossing::Prompt => true,
+        ClassCrossing::Stream
+        | ClassCrossing::FunctionSpec
+        | ClassCrossing::Prompt
+        | ClassCrossing::HostValue => true,
         ClassCrossing::Fields | ClassCrossing::Opaque | ClassCrossing::Media(_) => false,
     }
 }
@@ -482,8 +488,16 @@ fn render_supported_class(
             ty: translate_ty(&prop.ty, ctx).ok_or_else(unrepresentable)?,
             boxed: boxed_fields.contains(&(fqn.clone(), prop.name.as_str().to_string())),
             doc: prop.docstring.clone(),
-            is_rust: matches!(prop.ty, Ty::RustType),
+            is_handle: translate_ty::is_handle(&prop.ty, ctx),
             slot: slot_expr(&prop.ty, ctx, &class_argument).ok_or_else(unrepresentable)?,
+            equal_slot: if holds_native_tuple(&prop.ty, ctx) {
+                Some(
+                    slot_expr(&prop.ty, ctx, &translate_ty::generic_param_slot)
+                        .ok_or_else(unrepresentable)?,
+                )
+            } else {
+                None
+            },
         });
     }
 
@@ -550,42 +564,55 @@ fn render_supported_class(
     }
 
     match class.crossing {
-        ClassCrossing::Opaque => render_opaque_class(class, key, &methods),
+        ClassCrossing::Opaque => Ok(render_opaque_class(class, key, &methods)),
         ClassCrossing::Fields => Ok(render_class(class, key, &fields, &methods, None)),
         ClassCrossing::Media(kind) => {
-            // A media wrapper is the media type itself on the wire: it holds
-            // exactly its `$rust_type` payload.
-            let [data] = fields.as_slice() else {
-                return Err("a media class must hold exactly its `$rust_type` payload".into());
-            };
-            if !data.is_rust {
-                return Err("a media class must hold exactly its `$rust_type` payload".into());
-            }
+            // A media class is the media type itself on the wire. It declares
+            // no fields; the struct stores the engine's handle to its media.
+            debug_assert!(fields.is_empty(), "a media class stores only its media");
+            let data = media_handle_field();
             Ok(render_class(
                 class,
                 key,
-                &fields,
+                std::slice::from_ref(&data),
                 &methods,
-                Some((kind, data)),
+                Some((kind, &data)),
             ))
         }
-        ClassCrossing::Stream | ClassCrossing::FunctionSpec | ClassCrossing::Prompt => {
+        ClassCrossing::Stream
+        | ClassCrossing::FunctionSpec
+        | ClassCrossing::Prompt
+        | ClassCrossing::HostValue => {
             unreachable!("a runtime-owned class is never rendered")
         }
     }
 }
 
+/// The one field of a media struct, `_data`: the engine's handle to the media.
+fn media_handle_field() -> RenderedField {
+    RenderedField {
+        name: "_data".to_string(),
+        ty: translate_ty::HANDLE.to_string(),
+        boxed: false,
+        doc: Some("The engine's handle to the media.".to_string()),
+        is_handle: true,
+        slot: translate_ty::engine_handle_slot(),
+        equal_slot: None,
+    }
+}
+
 /// The declared fields the generated Swift type of `class` stores, which
 /// decide whether the class is emitted. An opaque class stores none: it holds
-/// the engine's instance, whose fields are the runtime's own.
+/// the engine's instance, whose fields are the runtime's own. A media class
+/// declares none: its struct stores its media's handle ([`media_handle_field`]).
 fn stored_fields(class: &Class) -> &[ClassProperty] {
     match class.crossing {
-        ClassCrossing::Opaque => &[],
+        ClassCrossing::Opaque | ClassCrossing::Media(_) => &[],
         ClassCrossing::Fields
         | ClassCrossing::Stream
         | ClassCrossing::FunctionSpec
-        | ClassCrossing::Media(_)
-        | ClassCrossing::Prompt => &class.properties,
+        | ClassCrossing::Prompt
+        | ClassCrossing::HostValue => &class.properties,
     }
 }
 
@@ -1175,9 +1202,10 @@ mod tests {
                 .starts_with("Equatable, Sendable, BamlTyped, BamlLeafEncodable, BamlDecodable {"),
             "{opaque}"
         );
-        // The handle is the whole value: no field, no public initializer.
+        // The handle is the whole value, read-only and internal to the
+        // generated module: no field, no public initializer.
         assert!(
-            opaque.contains("private let _bamlHandle: BamlHandle"),
+            opaque.contains("\tinternal let _bamlHandle: BamlHandle"),
             "{opaque}"
         );
         assert!(!opaque.contains("_inner"), "{opaque}");
@@ -1225,6 +1253,42 @@ mod tests {
             ),
             "{emitted}"
         );
+    }
+
+    /// A generic opaque class states its type arguments: its slot names the
+    /// class at them, it decodes only an instance at exactly them, and its
+    /// methods bind the class's parameters from the receiver's Swift type.
+    #[test]
+    fn generic_opaque_classes_state_their_type_arguments() {
+        let cache = || user("Cache");
+        let t = || Ty::TypeVar(baml_sdkgen_types::ParamTy::new(0, "T".into()));
+        let Symbol::Function(get) = function("get", Vec::new(), t()) else {
+            unreachable!("`function` builds a function symbol");
+        };
+        let class = Symbol::Class(baml_sdkgen_types::Class {
+            crossing: ClassCrossing::Opaque,
+            name: cache(),
+            generic_params: vec!["T".into()],
+            docstring: None,
+            properties: Vec::new(),
+            static_methods: Vec::new(),
+            instance_methods: vec![get],
+            origin: origin(),
+            json_omit_nulls: false,
+        });
+        let pool = SymbolPool::from([(cache(), class)]);
+        let emitted = emit(&pool);
+        for expected in [
+            "public struct Cache<T: BamlCodableValue>: Equatable, Sendable, BamlTyped, BamlLeafEncodable, BamlDecodable {",
+            "._leaf(.classType(\"user.Cache\", typeArguments: [BamlSlot<T>.own.type]))",
+            "BamlHandle._bamlDecodeOpaque(v, of: \"user.Cache\")",
+            "typeArgs: [BamlTypeArgument(\"T\", BamlSlot<T>.own.type)]",
+        ] {
+            assert!(
+                emitted.contains(expected),
+                "missing {expected} in\n{emitted}"
+            );
+        }
     }
 
     #[test]
@@ -1559,6 +1623,85 @@ mod tests {
         );
     }
 
+    /// A host's own value is the host's handle, `BamlHandle?`, in every
+    /// position a type names it, and its class emits nothing.
+    #[test]
+    fn host_value_class_is_the_host_handle() {
+        let host_value = Name::new("baml".into(), vec!["host".into()], "Value".into());
+        let class = |name: Name, crossing, properties: Vec<(&str, Ty)>| {
+            Symbol::Class(baml_sdkgen_types::Class {
+                crossing,
+                name,
+                generic_params: Vec::new(),
+                docstring: None,
+                properties: properties
+                    .into_iter()
+                    .map(|(name, ty)| baml_sdkgen_types::ClassProperty {
+                        name: name.into(),
+                        docstring: None,
+                        ty,
+                        json_fallback: false,
+                        json_flatten: false,
+                        json_rename: None,
+                    })
+                    .collect(),
+                static_methods: Vec::new(),
+                instance_methods: Vec::new(),
+                origin: origin(),
+                json_omit_nulls: false,
+            })
+        };
+        let pool_with = |handle: Ty| {
+            let mut optional = function("optional", vec![("value", handle.clone())], int());
+            if let Symbol::Function(function) = &mut optional {
+                function.arguments[0].default =
+                    Some(baml_sdkgen_types::FunctionArgumentDefault::Null);
+            }
+            SymbolPool::from([
+                (
+                    user("Holder"),
+                    class(
+                        user("Holder"),
+                        ClassCrossing::Fields,
+                        vec![
+                            ("handle", handle.clone()),
+                            ("maybe", Ty::Union(Box::new([handle.clone(), null()]))),
+                            ("many", Ty::List(Box::new(handle.clone()))),
+                            ("either", Ty::Union(Box::new([handle.clone(), int()]))),
+                        ],
+                    ),
+                ),
+                (
+                    user("Only"),
+                    class(
+                        user("Only"),
+                        ClassCrossing::Fields,
+                        vec![("handle", handle.clone())],
+                    ),
+                ),
+                (
+                    user("echo"),
+                    function("echo", vec![("value", handle.clone())], handle),
+                ),
+                (user("optional"), optional),
+            ])
+        };
+        let generate = |pool: &SymbolPool| {
+            to_source_code_with_bytecode(pool, &[], NamingConvention::PreserveCase)
+        };
+        let mut pool = pool_with(Ty::Class(host_value.clone(), Box::new([])));
+        pool.insert(
+            host_value.clone(),
+            class(host_value, ClassCrossing::HostValue, Vec::new()),
+        );
+        let host_value = generate(&pool);
+
+        let all: String = host_value.values().cloned().collect();
+        assert!(all.contains("BamlHandle?"), "{all}");
+        assert!(all.contains("BamlHandle._bamlDecode(v)"), "{all}");
+        assert!(!all.contains("struct Value"), "{all}");
+    }
+
     #[test]
     fn a_parameter_named_args_keeps_its_value() {
         // The kwargs local must not shadow a parameter named `args`.
@@ -1663,5 +1806,304 @@ mod tests {
         );
         // map with non-string key — not yet
         assert_eq!(t(&map(int(), int())), None);
+        let tuple = Ty::Tuple(Box::new([int(), string()]));
+        assert_eq!(t(&tuple).as_deref(), Some("(Swift.Int, Swift.String)"));
+        assert_eq!(
+            t(&Ty::Tuple(Box::new([string(), int()]))).as_deref(),
+            Some("(Swift.String, Swift.Int)")
+        );
+        assert_eq!(
+            t(&Ty::Tuple(Box::new([int(), int(), int()]))).as_deref(),
+            Some("(Swift.Int, Swift.Int, Swift.Int)")
+        );
+        assert_eq!(
+            t(&Ty::Tuple(Box::new([string()]))).as_deref(),
+            Some("BamlBridge.Tuple1<Swift.String>")
+        );
+        assert_eq!(
+            t(&Ty::Tuple(Box::new([tuple.clone()]))).as_deref(),
+            Some("BamlBridge.Tuple1<(Swift.Int, Swift.String)>")
+        );
+        assert_eq!(
+            t(&list(tuple.clone())).as_deref(),
+            Some("[(Swift.Int, Swift.String)]")
+        );
+        assert_eq!(
+            t(&union(vec![tuple.clone(), null()])).as_deref(),
+            Some("(Swift.Int, Swift.String)?")
+        );
+        assert_eq!(
+            t(&union(vec![tuple.clone(), string()])).as_deref(),
+            Some("BamlUnion2<(Swift.Int, Swift.String), Swift.String>")
+        );
+        assert_eq!(
+            t(&Ty::Tuple(Box::new([tuple.clone(), Ty::Bool]))).as_deref(),
+            Some("((Swift.Int, Swift.String), Swift.Bool)")
+        );
+        let wide = Ty::Tuple(vec![int(); 14].into_boxed_slice());
+        assert_eq!(
+            t(&wide).as_deref(),
+            Some(format!("({})", vec!["Swift.Int"; 14].join(", ")).as_str())
+        );
+        let tuple_stream = Ty::Class(
+            Name::new(
+                baml_base::Name::new("ai"),
+                vec![baml_base::Name::new("stream")],
+                baml_base::Name::new("Stream"),
+            ),
+            Box::new([tuple]),
+        );
+        assert_eq!(
+            t(&tuple_stream).as_deref(),
+            Some("BamlStream<(Swift.Int, Swift.String)>")
+        );
+        assert_eq!(t(&Ty::Tuple(Box::new([int(), map(int(), int())]))), None);
+        assert_eq!(t(&Ty::Unknown), None);
+        assert_eq!(t(&Ty::Tuple(Box::new([int(), Ty::Unknown]))), None);
+        assert_eq!(t(&list(Ty::Unknown)), None);
+        let image = Ty::Media(baml_base::MediaKind::Image);
+        assert_eq!(t(&image), None);
+        assert_eq!(t(&Ty::Tuple(Box::new([image, int()]))), None);
+        assert_eq!(t(&Ty::Tuple(Box::new([]))), None);
+    }
+
+    #[test]
+    fn tuple_slots_state_every_slot_in_order() {
+        let ctx = TranslateCtx {
+            supported_classes: BTreeSet::new(),
+            supported_enums: BTreeSet::new(),
+            supported_aliases: BTreeSet::new(),
+            nullable_aliases: BTreeSet::new(),
+            alias_bodies: BTreeMap::new(),
+            crossings: BTreeMap::new(),
+            class_names: BTreeMap::new(),
+        };
+        let slot = |ty: &Ty| slot_expr(ty, &ctx, &translate_ty::generic_param_slot);
+        let image_class = Name::new(
+            baml_base::Name::new("baml"),
+            vec![baml_base::Name::new("media")],
+            baml_base::Name::new("Image"),
+        );
+        let media_ctx = TranslateCtx {
+            supported_classes: BTreeSet::from([image_class.to_string()]),
+            crossings: BTreeMap::from([(
+                image_class.to_string(),
+                ClassCrossing::Media(baml_base::ConcreteMediaKind::Image),
+            )]),
+            class_names: BTreeMap::from([(image_class.to_string(), image_class)]),
+            supported_enums: BTreeSet::new(),
+            supported_aliases: BTreeSet::new(),
+            nullable_aliases: BTreeSet::new(),
+            alias_bodies: BTreeMap::new(),
+        };
+        let image = Ty::Media(baml_base::MediaKind::Image);
+        let image_swift = translate_ty(&image, &media_ctx).expect("media has a struct");
+        assert_eq!(
+            translate_ty(&Ty::Tuple(Box::new([image.clone(), int()])), &media_ctx),
+            Some(format!("({image_swift}, Swift.Int)"))
+        );
+        assert_eq!(
+            slot_expr(
+                &Ty::Tuple(Box::new([image, int()])),
+                &media_ctx,
+                &translate_ty::generic_param_slot
+            ),
+            Some(format!(
+                "BamlSlots.tuple(BamlSlot<{image_swift}>.own, BamlSlot<Swift.Int>.own)"
+            ))
+        );
+        assert_eq!(
+            slot(&Ty::Tuple(Box::new([int(), string_literal("a")]))).as_deref(),
+            Some("BamlSlots.tuple(BamlSlot<Swift.Int>.own, BamlSlot<Swift.String>.literal(\"a\"))")
+        );
+        assert_eq!(
+            slot(&Ty::Tuple(Box::new([string()]))).as_deref(),
+            Some("BamlSlots.tuple(BamlSlot<Swift.String>.own)")
+        );
+        let mut slots = vec![int(); 13];
+        slots.push(type_var());
+        assert_eq!(
+            slot(&Ty::Tuple(slots.into_boxed_slice())).as_deref(),
+            Some(
+                format!(
+                    "BamlSlots.tuple({}, BamlSlot<T>.own)",
+                    vec!["BamlSlot<Swift.Int>.own"; 13].join(", ")
+                )
+                .as_str()
+            )
+        );
+    }
+
+    fn type_var() -> Ty {
+        Ty::TypeVar(ParamTy::new(0, "T".into()))
+    }
+
+    fn class(name: &str, generic_params: Vec<&str>, properties: Vec<(&str, Ty)>) -> Symbol {
+        Symbol::Class(baml_sdkgen_types::Class {
+            name: user(name),
+            generic_params: generic_params.into_iter().map(Into::into).collect(),
+            docstring: None,
+            properties: properties
+                .into_iter()
+                .map(|(name, ty)| baml_sdkgen_types::ClassProperty {
+                    name: name.into(),
+                    docstring: None,
+                    ty,
+                    json_fallback: false,
+                    json_flatten: false,
+                    json_rename: None,
+                })
+                .collect(),
+            static_methods: Vec::new(),
+            instance_methods: Vec::new(),
+            crossing: baml_sdkgen_types::ClassCrossing::Fields,
+            origin: origin(),
+            json_omit_nulls: false,
+        })
+    }
+
+    #[test]
+    fn tuple_signatures_are_native_tuples_at_every_arity() {
+        let pair = Ty::Tuple(Box::new([int(), string()]));
+        let single = Ty::Tuple(Box::new([string()]));
+        let wide = Ty::Tuple(vec![int(); 13].into_boxed_slice());
+        let pool = SymbolPool::from([
+            (
+                user("pair"),
+                function("pair", vec![("t", pair.clone())], pair),
+            ),
+            (
+                user("single"),
+                function("single", vec![("t", single.clone())], single),
+            ),
+            (
+                user("wide"),
+                function("wide", vec![("t", wide.clone())], wide),
+            ),
+        ]);
+        let files = to_source_code_with_bytecode(&pool, &[], NamingConvention::PreserveCase);
+        let emitted: String = files.values().map(String::as_str).collect();
+        assert!(
+            emitted.contains(
+                "public static func pair(t: (Swift.Int, Swift.String), baml: Baml.BamlOptions = .init()) \
+                 async throws -> (Swift.Int, Swift.String)"
+            ),
+            "{emitted}"
+        );
+        assert!(
+            emitted.contains(
+                "BamlArgument(\"t\", t, as: BamlSlots.tuple(BamlSlot<Swift.Int>.own, \
+                 BamlSlot<Swift.String>.own))"
+            ),
+            "{emitted}"
+        );
+        assert!(
+            emitted.contains(
+                "public static func single(t: BamlBridge.Tuple1<Swift.String>, baml: \
+                 Baml.BamlOptions = .init()) async throws -> BamlBridge.Tuple1<Swift.String>"
+            ),
+            "{emitted}"
+        );
+        let ints = vec!["Swift.Int"; 13].join(", ");
+        assert!(
+            emitted.contains(&format!("public static func wide(t: ({ints}), ")),
+            "{emitted}"
+        );
+        assert!(!files.contains_key(&PathBuf::from("_BamlTuples.swift")));
+        assert!(!emitted.contains("struct Tuple"), "{emitted}");
+        let manifest = &files[&PathBuf::from("_BamlSkipped.swift")];
+        for name in ["pair", "single", "wide"] {
+            assert!(!manifest.contains(&format!("`user.{name}`")), "{manifest}");
+        }
+    }
+
+    #[test]
+    fn structs_holding_tuples_spell_their_equality_out() {
+        let pair = Ty::Tuple(Box::new([int(), string()]));
+        let pool = SymbolPool::from([
+            (
+                user("Holder"),
+                class(
+                    "Holder",
+                    Vec::new(),
+                    vec![("pair", pair.clone()), ("n", int()), ("pairs", list(pair))],
+                ),
+            ),
+            (
+                user("Single"),
+                class(
+                    "Single",
+                    Vec::new(),
+                    vec![("one", Ty::Tuple(Box::new([int()])))],
+                ),
+            ),
+        ]);
+        let emitted = emit(&pool);
+        for expected in [
+            "public struct Holder: Equatable, Sendable, BamlTyped, BamlDecodable {",
+            "public nonisolated static func == (lhs: Self, rhs: Self) -> Swift.Bool {",
+            "(BamlSlots.tuple(BamlSlot<Swift.Int>.own, BamlSlot<Swift.String>.own))\
+             ._bamlEqual(lhs.pair, rhs.pair)",
+            "&& lhs.n == rhs.n",
+            "&& (BamlSlots.list(BamlSlots.tuple(BamlSlot<Swift.Int>.own, \
+             BamlSlot<Swift.String>.own)))._bamlEqual(lhs.pairs, rhs.pairs)",
+        ] {
+            assert!(emitted.contains(expected), "{expected}\n{emitted}");
+        }
+        let single = emitted
+            .split_once("public struct Single:")
+            .map(|(_, rest)| rest)
+            .unwrap_or_default();
+        assert!(!single.contains("static func =="), "{single}");
+    }
+
+    #[test]
+    fn tuples_cannot_be_generic_arguments() {
+        let pair = Ty::Tuple(Box::new([int(), string()]));
+        let boxed = |arg: Ty| Ty::Class(user("Box"), Box::new([arg]));
+        let pool = SymbolPool::from([
+            (
+                user("Box"),
+                class("Box", vec!["T"], vec![("value", type_var())]),
+            ),
+            (
+                user("boxed_pair"),
+                function("boxed_pair", vec![("b", boxed(pair))], int()),
+            ),
+            (
+                user("boxed_single"),
+                function(
+                    "boxed_single",
+                    vec![("b", boxed(Ty::Tuple(Box::new([int()]))))],
+                    int(),
+                ),
+            ),
+        ]);
+        let files = to_source_code_with_bytecode(&pool, &[], NamingConvention::PreserveCase);
+        let emitted: String = files.values().map(String::as_str).collect();
+        let manifest = &files[&PathBuf::from("_BamlSkipped.swift")];
+        assert!(manifest.contains("`user.boxed_pair`"), "{manifest}");
+        assert!(
+            emitted.contains("b: Baml.Box<BamlBridge.Tuple1<Swift.Int>>"),
+            "{emitted}"
+        );
+    }
+
+    #[test]
+    fn a_class_reached_through_a_tuple_slot_is_boxed() {
+        let node = Ty::Union(Box::new([Ty::Class(user("Node"), Box::new([])), null()]));
+        let pool = SymbolPool::from([(
+            user("Node"),
+            class(
+                "Node",
+                Vec::new(),
+                vec![("next", Ty::Tuple(Box::new([int(), node])))],
+            ),
+        )]);
+        let emitted = emit(&pool);
+        assert!(
+            emitted.contains("@BamlIndirect public var next: (Swift.Int, Baml.Node?)"),
+            "{emitted}"
+        );
     }
 }

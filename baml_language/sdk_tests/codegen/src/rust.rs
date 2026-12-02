@@ -83,7 +83,9 @@ const TEST_MODS: &[(&str, &str, Gate)] = &[
     // Intentionally empty: the Rust SDK does no inference (rustc solves type
     // params at compile time; bindings are always sent explicitly).
     ("function_calls", "test_generic_inference.rs", Gate::Now),
+    ("function_calls", "test_generic_references.rs", Gate::Now),
     ("function_calls", "test_host_callables.rs", Gate::Now),
+    ("function_calls", "test_host_values.rs", Gate::Now),
     // Rust-only: typed error surfaces from callback-throws inference (python/TS
     // erase `throws`, so there is no cross-language counterpart).
     ("function_calls", "test_callback_throws.rs", Gate::Now),
@@ -98,6 +100,7 @@ const TEST_MODS: &[(&str, &str, Gate)] = &[
     ),
     ("function_calls", "test_json.rs", Gate::Now),
     ("function_calls", "test_raises.rs", Gate::Now),
+    ("function_calls", "test_references.rs", Gate::Now),
     (
         "function_calls",
         "test_stdlib_entrypoints.rs",
@@ -106,6 +109,7 @@ const TEST_MODS: &[(&str, &str, Gate)] = &[
     ("llm_functions", "replay_harness.rs", Gate::Now),
     ("llm_functions", "test_main.rs", Gate::Now),
     ("llm_functions", "test_streaming_e2e.rs", Gate::Now),
+    ("llm_functions", "test_tuple_streams.rs", Gate::Now),
     ("type_shapes", "test_main.rs", Gate::Now),
     ("type_shapes", "test_complex_models.rs", Gate::Now),
     ("type_shapes", "test_generic.rs", Gate::Now),
@@ -161,6 +165,7 @@ const TEST_MODS: &[(&str, &str, Gate)] = &[
         "roundtrip_tests/test_symbol_collisions.rs",
         Gate::Now,
     ),
+    ("type_shapes", "roundtrip_tests/test_tuples.rs", Gate::Now),
     ("type_shapes", "roundtrip_tests/test_unions.rs", Gate::Now),
     ("type_shapes", "roundtrip_tests/test_void.rs", Gate::Now),
 ];

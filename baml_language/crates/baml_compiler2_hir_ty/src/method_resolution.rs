@@ -60,7 +60,7 @@ pub fn lookup_method<'db>(
         // owned by its block (`MethodOwner::Impl`), never listed in
         // `class_data.methods`, and resolves through the impl tier
         // (`lookup_impl_member`). The AMBIGUITY rule - several implemented
-        // interfaces declaring the name need `as<I>` qualification even when
+        // interfaces declaring the name need `upcast<I>()` qualification even when
         // a candidate exists - is the callers' `concrete_member_ambiguity`
         // pre-check, not an exclusion here.
         let method = baml_compiler2_hir::item_data::class_data(db, class)
@@ -218,13 +218,13 @@ pub enum InterfaceMemberLookup<'db> {
     Found(InterfaceMember<'db>),
     /// Two or more realized-distinct interfaces declare the member.
     /// `sources` are the realized declaring interfaces, rendered
-    /// qualified at report time for the `as<I>` disambiguation hint.
+    /// qualified at report time for the `upcast<I>()` disambiguation hint.
     Ambiguous {
         sources: Vec<InferInterface>,
         is_field: bool,
     },
     /// A concrete receiver reached an interface FIELD: reachable only
-    /// through an explicit `obj.as<I>.field` projection (TIR's rule -
+    /// through an explicit `obj.upcast<I>().field` projection (TIR's rule -
     /// a class-owned field of the same name resolves earlier in the
     /// caller's ladder, so this is the interface-only case).
     FieldRequiresProjection {
@@ -470,7 +470,7 @@ pub(crate) fn declared_method_self_restriction<'db>(
 /// The concrete-receiver impl tier's AMBIGUITY verdict alone - consulted
 /// even when the class-inherent tier found a method, because an own
 /// method does not arbitrate an interface clash: two implemented
-/// interfaces declaring the name still need `as<I>` qualification
+/// interfaces declaring the name still need `upcast<I>()` qualification
 /// (E0121, TIR's rule).
 pub fn concrete_member_ambiguity<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -680,8 +680,11 @@ fn lookup_impl_member<'db>(
         }
     }
     if providers.is_empty() && !receiver.has_error() {
-        for interface in crate::impls::applicable_structural_interface_roots(db, facts, receiver) {
+        // Member first: proving a conditional root (`Hash`) can walk the
+        // receiver's whole type graph, and most names are not on it.
+        for interface in crate::impls::structural_interface_candidates(db) {
             if let Some(member) = member_on_interface(db, facts, &interface, receiver, name, false)
+                && crate::impls::structural_root_applies(db, facts, receiver, &interface)
             {
                 providers.push((interface, member));
             }
@@ -689,7 +692,7 @@ fn lookup_impl_member<'db>(
     }
     // Interface FIELDS on a concrete receiver are projection-only (TIR's
     // rule): a class-owned field of the same name resolved earlier in the
-    // caller's ladder, so a field reached here needs `obj.as<I>.field` -
+    // caller's ladder, so a field reached here needs `obj.upcast<I>().field` -
     // and two distinct declaring interfaces make even that ambiguous.
     let field_sources: Vec<InferInterface> = providers
         .iter()
@@ -996,10 +999,8 @@ fn env_proves<'db>(
     if crate::impls::is_structural_interface(db, goal) {
         return true;
     }
-    if crate::impls::structural_interface(db, &goal.name)
-        == Some(baml_type::StructuralInterface::Hash)
-    {
-        return crate::impls::hash_eligible(db, facts, actual, goal);
+    if let Some(eligible) = crate::impls::conditional_structural_verdict(db, facts, actual, goal) {
+        return eligible;
     }
     let InferTy::TypeVar(param) = actual.kind() else {
         return crate::impls::implements_interface(db, actual, goal);
@@ -1380,7 +1381,7 @@ pub fn member_candidates<'db>(
         && let Some(class) = crate::extern_loc::mounted_class_loc(db, &qtn)
     {
         let row = crate::extern_loc::extern_class_row(db, class);
-        for (index, (name, ..)) in row.fields.iter().enumerate() {
+        for (index, (name, ..)) in row.body.fields().iter().enumerate() {
             push_candidate(
                 &mut out,
                 name.clone(),
@@ -1755,7 +1756,7 @@ pub(crate) fn self_occurs(ty: &Ty, top_ok: bool) -> bool {
 /// The outcome of resolving a member on a UNION receiver. A union behaves
 /// as the intersection existential over the interfaces every arm
 /// provides: the member resolves through the SINGLE shared interface that
-/// declares it - inference sugar for `union.as<I>.member`. Class-owned
+/// declares it - inference sugar for `union.upcast<I>().member`. Class-owned
 /// fields/methods of the arms are never reachable (they need not agree
 /// across arms).
 pub enum UnionMemberLookup<'db> {
@@ -1792,7 +1793,7 @@ pub fn lookup_union_member<'db>(
 ) -> UnionMemberLookup<'db> {
     let mut shared: Option<Vec<InferInterface>> = None;
     for arm in members {
-        let arm_ifaces = union_arm_interfaces(db, viewer, facts, arm, 4);
+        let arm_ifaces = union_arm_interfaces(db, viewer, facts, arm, name, 4);
         shared = Some(match shared {
             None => arm_ifaces,
             Some(mut current) => {
@@ -2010,11 +2011,13 @@ fn agreed(facts: &Facts<'_>, per_arm: &[Ty]) -> Option<Ty> {
 /// existential contributes itself plus its `requires` closure; a bounded
 /// type variable contributes each conjunct's contribution; a concrete arm
 /// contributes its matched impls' realized interfaces.
+/// Structural roots are included only when they declare `name`.
 fn union_arm_interfaces<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     facts: &Facts<'db>,
     arm: &Ty,
+    name: &Name,
     fuel: u32,
 ) -> Vec<InferInterface> {
     if fuel == 0 {
@@ -2060,8 +2063,13 @@ fn union_arm_interfaces<'db>(
             out
         }
     };
-    for interface in crate::impls::applicable_structural_interface_roots(db, facts, arm) {
-        if !interfaces.contains(&interface) {
+    // Only structural roots declaring `name` can matter to the caller, and
+    // proving a conditional one (`Hash`) can walk the arm's whole type graph.
+    for interface in crate::impls::structural_interface_candidates(db) {
+        if !interfaces.contains(&interface)
+            && interface_declares_member(db, &interface, name).is_some()
+            && crate::impls::structural_root_applies(db, facts, arm, &interface)
+        {
             interfaces.push(interface);
         }
     }

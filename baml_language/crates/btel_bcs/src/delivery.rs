@@ -8,6 +8,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use btel_core::upload::{
+    CasCandidate, CasSizeClass, Disposition, PrepareUploadsRequest, PrepareUploadsResponse,
+    ProducerState, ProposedUploadTarget, RecordingDescriptor, UploadKind, UploadTarget, limits,
+    path,
+};
 use btel_recorder::SealedFile;
 use btel_snapshot::{BlobIndex, BlobScratch, CasId, Leaf, Snapshot, Split, Structure};
 use bytes::Bytes;
@@ -20,10 +25,6 @@ use crate::{
     body::{self, Body},
     liveness::{Heartbeat, HeartbeatError},
     plan::{validate_proposal, validate_response, validate_url},
-    wire::{
-        CasCandidate, CasSizeClass, Disposition, PrepareUploadsRequest, PrepareUploadsResponse,
-        ProducerState, ProposedUploadTarget, RecordingDescriptor, UploadKind, UploadTarget,
-    },
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -119,7 +120,9 @@ pub struct DeliveryConfig {
 }
 
 impl DeliveryConfig {
-    /// Configure a parsed BCS endpoint with default delivery limits.
+    /// Configure a parsed BCS endpoint with default delivery limits. The contract's limits are
+    /// `btel-core`'s (`btel_core::upload::limits`), the ones a data plane enforces; the rest
+    /// is this publisher's own.
     pub fn new(prepare_base_url: Url) -> Self {
         Self {
             prepare_base_url,
@@ -133,12 +136,12 @@ impl DeliveryConfig {
             cas_reserved_bytes: 256 * 1024 * 1024,
             max_cas_uploads: 2,
             max_recording_uploads: 8,
-            max_request_bytes: 64 * 1024,
-            max_response_bytes: 64 * 1024,
-            max_candidates: 32,
-            max_targets: 33,
-            max_recording_body_bytes: 8 * 1024 * 1024,
-            request_timeout: Duration::from_secs(10),
+            max_request_bytes: limits::MAX_REQUEST_BYTES,
+            max_response_bytes: limits::MAX_RESPONSE_BYTES,
+            max_candidates: limits::MAX_CANDIDATES,
+            max_targets: limits::MAX_TARGETS,
+            max_recording_body_bytes: limits::MAX_RECORDING_BODY_BYTES,
+            request_timeout: limits::REQUEST_TIMEOUT,
             min_upload_bytes_per_second: 1024 * 1024,
             retry_delay: Duration::from_millis(200),
             max_attempts: 4,
@@ -150,12 +153,12 @@ impl DeliveryConfig {
         url.path_segments_mut()
             .map_err(|()| DeliveryError::InvalidConfig)?
             .pop_if_empty()
-            .extend(["v1", "recordings", recording_id, operation]);
+            .extend([path::VERSION, path::RECORDINGS, recording_id, operation]);
         Ok(url)
     }
 
     /// The time one PUT of `body_bytes` is given.
-    fn put_timeout(&self, body_bytes: usize) -> Duration {
+    pub(crate) fn put_timeout(&self, body_bytes: usize) -> Duration {
         let millis = (body_bytes as u128).saturating_mul(1000)
             / (self.min_upload_bytes_per_second as u128).max(1);
         self.request_timeout.saturating_add(Duration::from_millis(
@@ -165,7 +168,7 @@ impl DeliveryConfig {
 
     /// The longest a body of `body_bytes` holds its lane: every attempt at
     /// its full timeout, and the delays between them.
-    fn put_window(&self, body_bytes: usize) -> Option<Duration> {
+    pub(crate) fn put_window(&self, body_bytes: usize) -> Option<Duration> {
         self.put_timeout(body_bytes)
             .checked_mul(self.max_attempts)
             .and_then(|v| {
@@ -180,7 +183,7 @@ impl DeliveryConfig {
         self.put_window(0).ok_or(DeliveryError::InvalidConfig)
     }
 
-    fn validate(&self) -> Result<(), DeliveryError> {
+    pub(crate) fn validate(&self) -> Result<(), DeliveryError> {
         let base = &self.prepare_base_url;
         validate_url(base, true).map_err(|_| DeliveryError::InvalidConfig)?;
         if base.query().is_some() || base.as_str().len() > 8192 {
@@ -189,7 +192,7 @@ impl DeliveryConfig {
         if let Some(authorization) = &self.authorization {
             if !authorization
                 .authentication
-                .accepts_url(&self.endpoint("0", "heartbeat")?)
+                .accepts_url(&self.endpoint("0", path::HEARTBEAT)?)
             {
                 return Err(DeliveryError::InvalidConfig);
             }
@@ -231,6 +234,7 @@ impl DeliveryConfig {
 #[derive(Default)]
 struct State {
     sender: Option<mpsc::Sender<Work>>,
+    builds: Option<mpsc::Sender<crate::build::Registration>>,
     failure: Option<DeliveryError>,
     last_error: Option<DeliveryError>,
     loss_count: u64,
@@ -669,6 +673,19 @@ impl BcsDeliveryHandle {
         }
     }
 
+    /// Register `build` with BCS in the background (BEP-088). Never waits:
+    /// a build past what the worker has queued, or after delivery stopped,
+    /// is not registered.
+    pub fn register_build(&self, build: &btel_types::BuildRegistration) {
+        let state = self.shared.state.lock().unwrap();
+        if state.failure.is_some() {
+            return;
+        }
+        if let Some(builds) = &state.builds {
+            let _ = builds.try_send(crate::build::Registration::new(build));
+        }
+    }
+
     pub fn is_disabled(&self) -> bool {
         self.shared.state.lock().unwrap().failure.is_some()
     }
@@ -847,7 +864,7 @@ impl BcsDeliveryHandle {
                 .any(|p| p.kind == UploadKind::CasObject && p.candidate_indices.contains(&index));
             metadata.push(CasCandidate {
                 snapshot_id: hex::encode(candidate.id.as_bytes()),
-                snapshot_format_version: btel_settings::snapshot::BLOB_VERSION,
+                snapshot_format_version: btel_core::cas::VERSION,
                 size_class: standalone.then_some(CasSizeClass::Large),
             });
         }
@@ -1047,6 +1064,36 @@ impl BcsDeliveryHandle {
 }
 
 /// Owns the worker. Finish after the processor seals its last file.
+/// Builds waiting to register. One past it is not registered: its spans
+/// still name it, and BCS has no row for it.
+const MAX_PENDING_BUILDS: usize = 16;
+
+/// Builds registering at once. Past it they wait in the queue, so a host
+/// that compiles faster than BCS answers holds a bounded number of requests
+/// and of the sources they carry.
+pub const MAX_ACTIVE_BUILDS: usize = 4;
+
+/// A runtime for one thread's requests and the client they share.
+pub(crate) fn runtime_and_client(
+    config: &DeliveryConfig,
+) -> Result<(tokio::runtime::Runtime, Client), DeliveryError> {
+    #[cfg(feature = "ring-crypto")]
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| DeliveryError::Worker)?;
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .timeout(config.request_timeout)
+        .build()
+        .map_err(|_| DeliveryError::Http)?;
+    Ok((runtime, client))
+}
+
 pub struct BcsDelivery {
     handle: BcsDeliveryHandle,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
@@ -1058,14 +1105,12 @@ impl BcsDelivery {
         on_failure: impl Fn(DeliveryError) + Send + Sync + 'static,
     ) -> Result<Self, DeliveryError> {
         config.validate()?;
-        #[cfg(feature = "ring-crypto")]
-        if rustls::crypto::CryptoProvider::get_default().is_none() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-        }
         let (sender, receiver) = mpsc::channel(config.max_pending_plans);
+        let (builds, build_receiver) = mpsc::channel(MAX_PENDING_BUILDS);
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 sender: Some(sender),
+                builds: Some(builds),
                 authorization: if config.initial_recording_id.is_some() {
                     InitialAuthorization::Pending
                 } else {
@@ -1089,17 +1134,13 @@ impl BcsDelivery {
             .name("btel-bcs".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|_| DeliveryError::Worker)?;
-                    let client = Client::builder()
-                        .redirect(reqwest::redirect::Policy::none())
-                        .retry(reqwest::retry::never())
-                        .timeout(worker_shared.config.request_timeout)
-                        .build()
-                        .map_err(|_| DeliveryError::Http)?;
-                    runtime.block_on(run_cancellable(client, worker_shared.clone(), receiver));
+                    let (runtime, client) = runtime_and_client(&worker_shared.config)?;
+                    runtime.block_on(run_cancellable(
+                        client,
+                        worker_shared.clone(),
+                        receiver,
+                        build_receiver,
+                    ));
                     // Dropping the runtime would wait for its blocking tasks, so
                     // a hung DNS lookup would hold shutdown past its timeout. Its
                     // thread still ends by itself when the system resolver returns.
@@ -1141,7 +1182,7 @@ impl BcsDelivery {
                     .heartbeat
                     .set_state(ProducerState::Draining);
             }
-            state.sender.take()
+            (state.sender.take(), state.builds.take())
         };
         drop(sender);
         self.handle.shared.capacity.notify_all();
@@ -1270,7 +1311,7 @@ impl Write for LimitedWriter {
     }
 }
 
-fn now_ms() -> Result<u64, DeliveryError> {
+pub(crate) fn now_ms() -> Result<u64, DeliveryError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -1278,7 +1319,7 @@ fn now_ms() -> Result<u64, DeliveryError> {
         .ok_or(DeliveryError::Expired)
 }
 
-fn retryable(status: StatusCode) -> bool {
+pub(crate) fn retryable(status: StatusCode) -> bool {
     status.is_server_error()
         || status == StatusCode::TOO_MANY_REQUESTS
         || status == StatusCode::REQUEST_TIMEOUT
@@ -1291,10 +1332,10 @@ async fn prepare(
     shared: &Shared,
 ) -> Result<PrepareUploadsResponse, DeliveryError> {
     let heartbeat = &shared.heartbeat;
-    let url = config.endpoint(&request.recording.recording_id, "uploads:prepare")?;
-    let key = format!(
-        "{}:{}",
-        request.recording.recording_id, request.recording.recording_file_sequence
+    let url = config.endpoint(&request.recording.recording_id, path::PREPARE)?;
+    let key = btel_core::upload::idempotency_key(
+        &request.recording.recording_id,
+        request.recording.recording_file_sequence,
     );
     let mut last_failure = None;
     for attempt in 0..config.max_attempts {
@@ -1378,7 +1419,7 @@ async fn prepare(
         .map_or(DeliveryError::Http, DeliveryError::Api))
 }
 
-async fn read_response(
+pub(crate) async fn read_response(
     mut response: reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>, DeliveryError> {
@@ -1676,7 +1717,7 @@ async fn authorize_initial(
     id: &str,
 ) -> Result<(), DeliveryError> {
     let config = &shared.config;
-    let endpoint = config.endpoint(id, "heartbeat")?;
+    let endpoint = config.endpoint(id, path::HEARTBEAT)?;
     let started = tokio::time::Instant::now();
     let window = config.retry_window()?;
     let mut last_failure = None;
@@ -1745,7 +1786,12 @@ async fn authorize_initial(
     Err(last_failure.map_or(DeliveryError::Http, DeliveryError::Api))
 }
 
-async fn run_cancellable(client: Client, shared: Arc<Shared>, receiver: mpsc::Receiver<Work>) {
+async fn run_cancellable(
+    client: Client,
+    shared: Arc<Shared>,
+    receiver: mpsc::Receiver<Work>,
+    builds: mpsc::Receiver<crate::build::Registration>,
+) {
     let mut cancel = shared.cancel.subscribe();
     if *cancel.borrow() {
         return;
@@ -1761,7 +1807,7 @@ async fn run_cancellable(client: Client, shared: Arc<Shared>, receiver: mpsc::Re
     tokio::select! {
         _ = cancel.changed() => {}
         () = out_of_time => {}
-        result = std::panic::AssertUnwindSafe(run_worker(client, shared.clone(), receiver)).catch_unwind() => {
+        result = std::panic::AssertUnwindSafe(run_worker(client, shared.clone(), receiver, builds)).catch_unwind() => {
             if result.is_err() {
                 shared.fail(DeliveryError::Worker);
             }
@@ -1770,7 +1816,12 @@ async fn run_cancellable(client: Client, shared: Arc<Shared>, receiver: mpsc::Re
     shared.heartbeat.stop();
 }
 
-async fn run_worker(client: Client, shared: Arc<Shared>, mut receiver: mpsc::Receiver<Work>) {
+async fn run_worker(
+    client: Client,
+    shared: Arc<Shared>,
+    mut receiver: mpsc::Receiver<Work>,
+    mut builds: mpsc::Receiver<crate::build::Registration>,
+) {
     if let Some(id) = shared.config.initial_recording_id {
         match authorize_initial(&client, &shared, &hex::encode(id.as_bytes())).await {
             Ok(()) => shared.authorized(),
@@ -1795,16 +1846,37 @@ async fn run_worker(client: Client, shared: Arc<Shared>, mut receiver: mpsc::Rec
     let mut recordings = tokio::task::JoinSet::new();
     let mut bodies = tokio::task::JoinSet::new();
     let mut heartbeats = tokio::task::JoinSet::new();
+    // Builds register beside the recording, and nothing of it waits on them.
+    let mut registrations = tokio::task::JoinSet::new();
     let mut heartbeat_started = false;
     let mut open = true;
+    let mut builds_open = true;
     loop {
         if shared.state.lock().unwrap().failure.is_some() {
             break;
         }
-        if !open && prepares.is_empty() {
+        if !open && !builds_open && prepares.is_empty() {
             break;
         }
         tokio::select! {
+            completed = registrations.join_next(), if !registrations.is_empty() => {
+                if completed.is_some_and(|result| result.is_err()) {
+                    shared.fail(DeliveryError::Worker);
+                }
+            }
+            build = builds.recv(), if builds_open && registrations.len() < MAX_ACTIVE_BUILDS => {
+                let Some(build) = build else {
+                    builds_open = false;
+                    continue;
+                };
+                let client = client.clone();
+                let shared = shared.clone();
+                registrations.spawn(async move {
+                    if let Err(error) = build.send(&client, &shared.config).await {
+                        tracing::warn!(%error, "a build was not registered with Boundary");
+                    }
+                });
+            }
             completed = recordings.join_next(), if !recordings.is_empty() => {
                 if completed.is_some_and(|result| result.is_err()) {
                     shared.fail(DeliveryError::Worker);
@@ -1852,7 +1924,10 @@ async fn run_worker(client: Client, shared: Arc<Shared>, mut receiver: mpsc::Rec
                 };
                 if !heartbeat_started {
                     heartbeat_started = true;
-                    match shared.config.endpoint(&work.request.recording.recording_id, "heartbeat") {
+                    match shared
+                    .config
+                    .endpoint(&work.request.recording.recording_id, path::HEARTBEAT)
+                {
                         Ok(endpoint) => {
                             let heartbeat = shared.heartbeat.clone();
                             let client = client.clone();
@@ -1881,17 +1956,20 @@ async fn run_worker(client: Client, shared: Arc<Shared>, mut receiver: mpsc::Rec
         }
     }
     drop(receiver);
+    drop(builds);
     // Drain what was admitted, unless delivery failed.
     loop {
         if shared.state.lock().unwrap().failure.is_some() {
             prepares.abort_all();
             recordings.abort_all();
             bodies.abort_all();
+            registrations.abort_all();
         }
         let result = tokio::select! {
             Some(result) = prepares.join_next() => result.map(|_| ()),
             Some(result) = recordings.join_next() => result,
             Some(result) = bodies.join_next() => result,
+            Some(result) = registrations.join_next() => result,
             else => break,
         };
         if result.is_err_and(|error| !error.is_cancelled()) {
@@ -1922,7 +2000,7 @@ mod tests {
                 .await;
             let delivery = BcsDelivery::new(
                 DeliveryConfig {
-                    initial_recording_id: Some(btel_types::RecordingId::generate()),
+                    initial_recording_id: Some(btel_types::new_recording_id()),
                     ..DeliveryConfig::new(server.uri().parse().unwrap())
                 },
                 |_| {},
@@ -1978,7 +2056,7 @@ mod tests {
             .await;
         let delivery = BcsDelivery::new(
             DeliveryConfig {
-                initial_recording_id: Some(btel_types::RecordingId::generate()),
+                initial_recording_id: Some(btel_types::new_recording_id()),
                 retry_delay: Duration::ZERO,
                 ..DeliveryConfig::new(server.uri().parse().unwrap())
             },
@@ -2026,7 +2104,7 @@ mod tests {
         let failed = failures.clone();
         let delivery = BcsDelivery::new(
             DeliveryConfig {
-                initial_recording_id: Some(btel_types::RecordingId::generate()),
+                initial_recording_id: Some(btel_types::new_recording_id()),
                 // Finishing waits out the 5 s pending state below.
                 shutdown_timeout: Duration::from_secs(30),
                 ..DeliveryConfig::new(server.uri().parse().unwrap())
@@ -2086,7 +2164,7 @@ mod tests {
             .await;
         let delivery = BcsDelivery::new(
             DeliveryConfig {
-                initial_recording_id: Some(btel_types::RecordingId::generate()),
+                initial_recording_id: Some(btel_types::new_recording_id()),
                 ..DeliveryConfig::new(server.uri().parse().unwrap())
             },
             |_| panic!("ordinary connection failure must retain its loss policy"),
@@ -2125,7 +2203,7 @@ mod tests {
             .await;
         let delivery = BcsDelivery::new(
             DeliveryConfig {
-                initial_recording_id: Some(btel_types::RecordingId::generate()),
+                initial_recording_id: Some(btel_types::new_recording_id()),
                 ..DeliveryConfig::new(server.uri().parse().unwrap())
             },
             |_| {},

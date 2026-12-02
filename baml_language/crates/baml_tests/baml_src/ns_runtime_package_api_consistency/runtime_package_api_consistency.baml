@@ -78,7 +78,7 @@ test "package_class_enumeration_preserves_declaration_order" {
         .filter((name) -> {
             name.starts_with("root.runtime_package_api_consistency.")
         })
-        .join("|");
+        .collect().join("|");
     let compiled = reflect.Package
         .compile(
             {
@@ -90,7 +90,7 @@ test "package_class_enumeration_preserves_declaration_order" {
         )
         .classes()
         .keys()
-        .join("|");
+        .collect().join("|");
     assert.equal(
         current,
         "root.runtime_package_api_consistency.PurchaseOrder|root.runtime_package_api_consistency.OrderedItem",

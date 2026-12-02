@@ -548,7 +548,7 @@ async fn each_invoke_is_a_span_with_its_own_usage() {
                 body: `{"id":"m","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"short"}],"stop_reason":"end_turn","usage":{"input_tokens":900,"output_tokens":30,"cache_read_input_tokens":200,"cache_creation_input_tokens":100}}`,
             };
             let task = spawn { server.server.serve(server.handle) };
-            let url = "http://" + server.server.addr;
+            let url = "http://" + server.server.addr();
             let facts = Group(url);
             let draft = Draft(url);
             task.cancel();
@@ -638,7 +638,7 @@ async fn streamed_usage_keeps_the_cache_split() {
                 ],
             };
             let task = spawn { server.server.serve(server.handle) };
-            let text = Stream("http://" + server.server.addr, $trace = trace.span());
+            let text = Stream("http://" + server.server.addr(), $trace = trace.span());
             task.cancel();
             text.length()
         }
@@ -750,7 +750,7 @@ async fn a_streamed_llm_function_is_its_own_span() {
             let cl = anthropic.Client.new(
                 model = "claude-opus-5-5",
                 api_key = "test-key",
-                base_url = "http://" + server.server.addr,
+                base_url = "http://" + server.server.addr(),
             );
             let text = Summarize@stream("hi", client = cl).final();
             task.cancel();
@@ -866,7 +866,7 @@ async fn openai_usage_reaches_its_invoke_and_settle_spans() {
                 ],
             };
             let task = spawn { server.server.serve(server.handle) };
-            let url = "http://" + server.server.addr + "/v1";
+            let url = "http://" + server.server.addr() + "/v1";
             let chat = Chat(url);
             let streamed = ChatStream(url);
             let responses = ResponsesStream(url);
@@ -1686,13 +1686,16 @@ async fn manual_span_can_resume_in_another_root_call_and_close_during_gc() {
         }
         function child() -> int { 77 }
         function resume(span: trace.Span) -> int {
+            let initial_metadata = trace.current_context().metadata;
+            assert.equal(initial_metadata.length(), 1);
+            assert.is_true(initial_metadata.has("baml.ctx.baml_version"));
             let value = span.run(() -> {
                 assert.equal(trace.current_context().metadata["phase"], "owner");
                 baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
                 child($trace = trace.span())
             });
             span.run(() -> { throw "expected"; }) catch_all (e) { _ => {} };
-            assert.equal(trace.current_context().metadata, {});
+            assert.equal(trace.current_context().metadata, initial_metadata);
             span.finish(value);
             value
         }
@@ -1825,6 +1828,9 @@ async fn manual_scopes_preserve_execution_spawn_and_unwind_ancestry() {
         function Leaf() -> int { 1 }
         function Boom() -> int { throw "expected"; }
         function main(n: int) -> int {
+            let initial_metadata = trace.current_context().metadata;
+            assert.equal(initial_metadata.length(), 1);
+            assert.is_true(initial_metadata.has("baml.ctx.baml_version"));
             let outer = trace.start_span("outer", metadata = { "scope": "outer" });
             let inner = trace.start_span("inner", parent = outer, metadata = { "scope": "inner" });
             outer.run(() -> {
@@ -1846,7 +1852,7 @@ async fn manual_scopes_preserve_execution_spawn_and_unwind_ancestry() {
                 assert.equal(await task, 1);
                 assert.equal(trace.current_context().metadata["scope"], "outer");
             });
-            assert.equal(trace.current_context().metadata, {});
+            assert.equal(trace.current_context().metadata, initial_metadata);
             inner.close();
             outer.close();
             Leaf($trace = trace.span())

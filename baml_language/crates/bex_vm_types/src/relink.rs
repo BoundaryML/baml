@@ -68,6 +68,7 @@ macro_rules! visit_bytecode_index_operands {
             // ── object-pool operands ─────────────────────────────────────
             I::AllocInstance { class_obj: obj, .. }
             | I::AllocVariant(obj)
+            | I::LoadVariant { enum_obj: obj, .. }
             | I::MakeClosure { obj_idx: obj, .. } => {
                 $visit($operand::Object(obj));
             }
@@ -140,6 +141,8 @@ macro_rules! visit_bytecode_index_operands {
             | I::UnaryOp(..)
             | I::AllocArray(..)
             | I::ConcatStrings(..)
+            | I::AllocTuple(..)
+            | I::LoadTupleField(..)
             | I::AllocMap(..)
             | I::LoadArrayElement
             | I::ContainerLen
@@ -307,7 +310,7 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
         #[cfg(feature = "heap_debug")]
         Object::Sentinel(..) => {}
         // Runtime-only heap shapes, unreachable in a compiled pool.
-        Object::Instance(..)
+        Object::Instance
         | Object::Variant(..)
         | Object::Closure(..)
         | Object::BoundMethod(..)
@@ -315,15 +318,17 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
         | Object::Cell(..)
         | Object::Array(..)
         | Object::Map(..)
+        | Object::Tuple(..)
         | Object::Float(..)
+        | Object::Int(..)
         | Object::Future(..)
-        | Object::RustData(..)
+        | Object::RustInstance(..)
         | Object::Tombstone => {}
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         HeapPtr, Object,
@@ -331,7 +336,7 @@ mod tests {
         types::{FunctionKind, FunctionOrigin},
     };
 
-    fn test_function() -> Function {
+    pub(crate) fn test_function() -> Function {
         use Instruction as I;
         let bytecode = Bytecode {
             instructions: vec![
@@ -388,7 +393,7 @@ mod tests {
             telemetry_function_id: None,
             telemetry_registration: crate::FunctionRegistration::default(),
             telemetry_policy_id: crate::TelemetryPolicyId::none(),
-            compiled_body: None,
+            hotswap_redirect: crate::types::HotswapRedirect::default(),
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_base::Span::fake(),

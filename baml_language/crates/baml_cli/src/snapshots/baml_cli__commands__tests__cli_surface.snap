@@ -1,5 +1,6 @@
 ---
 source: crates/baml_cli/src/commands.rs
+assertion_line: 538
 expression: surface
 ---
 baml
@@ -39,10 +40,10 @@ baml test
 baml run
   --context <SOURCE> [env: BAML_CONTEXT]
   --file <PATH>
+  --hot [default: false]
   --include-generated [default: false]
   --list [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
-  --log-file <LOG_FILE>
   --shutdown-timeout <DURATION> [default: 15s]
   -F, --features <FEATURES>
   -e, --expression <EXPRESSION>
@@ -53,10 +54,6 @@ baml pack
   --embed-telemetry [default: false]
   --file <PATH>
   --host-binary <PATH>
-  --rust [default: false]
-  --rust-build-dir <DIR>
-  --rust-profile <PROFILE> [default: release]
-  --rust-workspace <DIR>
   --target <TRIPLE>
   -F, --features <FEATURES>
   -e, --expression <EXPR> (hidden)
@@ -105,17 +102,17 @@ baml cloud dashboard create
   --name <NAME>
   <file>
 baml cloud dashboard update
-  --environment <ENVIRONMENT>
   --expected-version <EXPECTED_VERSION>
+  --id <ID>
   --key <KEY>
   --name <NAME>
   <file>
 baml cloud dashboard get
-  --environment <ENVIRONMENT>
+  --id <ID>
   --key <KEY>
   --output <OUTPUT>
 baml cloud dashboard delete
-  --environment <ENVIRONMENT>
+  --id <ID>
   --key <KEY>
 baml cloud auth
 baml cloud auth login

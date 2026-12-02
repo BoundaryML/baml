@@ -27,9 +27,10 @@ use std::{
 };
 
 use baml_type::normalize::TypeContext;
+use bex_heap::TlabHolder;
 use bex_str::BexStr;
 use bex_vm_types::{
-    HeapPtr, RealizedTy, RootHaver, RootVisitor, ValueKind,
+    Field, HeapPtr, RealizedTy, RootHaver, RootVisitor, ValueKind,
     errors::VmInternalError,
     types::{LockedContainer, LockedReadGuard, Object, Type, Value},
 };
@@ -459,6 +460,40 @@ impl EqualsDriver {
         }
     }
 
+    /// Two instances: unequal across classes or instantiations, then the
+    /// class's own `Equals.eq` if it has one, else field by field.
+    fn compare_instances(&mut self, vm: &BexVm, pa: HeapPtr, pb: HeapPtr) -> Cmp {
+        let x = vm.get_instance(pa).expect("an instance pointer");
+        let y = vm.get_instance(pb).expect("an instance pointer");
+        if x.class() != y.class()
+            || !resolve::ImplResolver::new(vm).ty_args_equivalent(x.type_args(), y.type_args())
+        {
+            return Cmp::NotEqual;
+        }
+        match value_concrete_ty(vm, pa).map(|ty| resolve_equals_eq(vm, Value::object(pa), &ty)) {
+            Some(Ok(Some((callee, type_args)))) => {
+                return Cmp::Yield {
+                    callee,
+                    args: vec![Value::object(pa), Value::object(pb)],
+                    type_args,
+                };
+            }
+            Some(Err(e)) => return Cmp::Error(e),
+            Some(Ok(None)) | None => {}
+        }
+        for (fx, fy) in x.fields().zip(y.fields()) {
+            match (fx, fy) {
+                (Field::Value(fx), Field::Value(fy)) => self.stack.push((fx, fy)),
+                (Field::Float(fx), Field::Float(fy)) if bex_vm_types::float_order::eq(fx, fy) => {}
+                // An int with an inline encoding is a `Field::Value`, so two
+                // equal ints are always the same kind of field.
+                (Field::Int(ix), Field::Int(iy)) if ix == iy => {}
+                (Field::Value(_) | Field::Float(_) | Field::Int(_), _) => return Cmp::NotEqual,
+            }
+        }
+        Cmp::Continue
+    }
+
     /// Compare two *distinct* heap objects (`pa != pb` — [`Self::compare_one`]
     /// settles identical pointers by reflexivity). Leaves decide directly;
     /// arrays/maps/instances push their children. Containers are snapshotted
@@ -476,6 +511,8 @@ impl EqualsDriver {
             // Distinct boxes: compare the values, reflexively (`NaN == NaN`).
             (Object::Float(x), Object::Float(y)) => step(bex_vm_types::float_order::eq(*x, *y)),
             (Object::Float(_), _) => Cmp::NotEqual,
+            (Object::Int(x), Object::Int(y)) => step(x == y),
+            (Object::Int(_), _) => Cmp::NotEqual,
             (Object::String(x), Object::String(y)) => step(x == y),
             (Object::String(_), _) => Cmp::NotEqual,
             // Different `Arc`s with the same numeric value compare equal.
@@ -497,6 +534,15 @@ impl EqualsDriver {
                 Cmp::Continue
             }
             (Object::Array(_), _) => Cmp::NotEqual,
+
+            (Object::Tuple(x), Object::Tuple(y)) => {
+                if x.len() != y.len() {
+                    return Cmp::NotEqual;
+                }
+                self.stack.extend(x.slot_values().zip(y.slot_values()));
+                Cmp::Continue
+            }
+            (Object::Tuple(_), _) => Cmp::NotEqual,
 
             (Object::Map(x), Object::Map(y)) => {
                 let (xs, ys) = lock_pair_ordered(pa, &x.data, pb, &y.data);
@@ -547,42 +593,8 @@ impl EqualsDriver {
                 step(x.index == y.index)
             }
             (Object::Variant(_), _) => Cmp::NotEqual,
-            (Object::Instance(x), Object::Instance(y)) => {
-                // Different concrete type (class or generic instantiation) ⇒ never equal.
-                // `Equals.eq(self, other: Self)` requires the same `Self`, so differing
-                // `class_type_args` (`Box<int>` vs `Box<string>`) is unequal up front.
-                // Compared with `ty_args_equivalent`, not `==`, so union args match
-                // order-insensitively (`Box<int | string>` is the same `Self` as
-                // `Box<string | int>`) — the same notion of "same instantiation" the
-                // resolver and reflection use.
-                if x.class != y.class
-                    || !resolve::ImplResolver::new(vm)
-                        .ty_args_equivalent(&x.class_type_args, &y.class_type_args)
-                    || x.fields.len() != y.fields.len()
-                {
-                    return Cmp::NotEqual;
-                }
-                // Same concrete type: dispatch to the class's custom `Equals.eq` if it has
-                // one, else compare structurally (field by field).
-                match value_concrete_ty(vm, pa)
-                    .map(|ty| resolve_equals_eq(vm, Value::object(pa), &ty))
-                {
-                    Some(Ok(Some((callee, type_args)))) => {
-                        return Cmp::Yield {
-                            callee,
-                            args: vec![Value::object(pa), Value::object(pb)],
-                            type_args,
-                        };
-                    }
-                    Some(Err(e)) => return Cmp::Error(e),
-                    Some(Ok(None)) | None => {}
-                }
-                for (fx, fy) in x.fields.iter().zip(y.fields.iter()) {
-                    self.stack.push((fx.load(), fy.load()));
-                }
-                Cmp::Continue
-            }
-            (Object::Instance(_), _) => Cmp::NotEqual,
+            (Object::Instance, Object::Instance) => self.compare_instances(vm, pa, pb),
+            (Object::Instance, _) => Cmp::NotEqual,
 
             (Object::BoundMethod(x), Object::BoundMethod(y)) => {
                 // The same *value*, not an equivalent one: the same method on
@@ -597,12 +609,25 @@ impl EqualsDriver {
                 )
             }
             (Object::BoundMethod(_), _) => Cmp::NotEqual,
-            (Object::GenericFunction(x), Object::GenericFunction(y)) => step(
-                x.function == y.function
-                    && x.runtime_package == y.runtime_package
-                    && resolve::ImplResolver::new(vm)
-                        .ty_args_equivalent(&x.type_args, &y.type_args),
-            ),
+            (Object::GenericFunction(x), Object::GenericFunction(y)) => {
+                // A hot swapped body names a function through its patch's own
+                // slot, which holds the same function as the running one.
+                let same_function = (x.function == y.function
+                    && x.runtime_package == y.runtime_package)
+                    || (vm.hotswap_enabled()
+                        && matches!(
+                            (
+                                vm.generic_function_authored_ptr(x),
+                                vm.generic_function_authored_ptr(y),
+                            ),
+                            (Ok(a), Ok(b)) if a == b
+                        ));
+                step(
+                    same_function
+                        && resolve::ImplResolver::new(vm)
+                            .ty_args_equivalent(&x.type_args, &y.type_args),
+                )
+            }
             (Object::GenericFunction(_), _) => Cmp::NotEqual,
             (Object::HostClosure(x), Object::HostClosure(y)) => {
                 step(Arc::ptr_eq(&x.handle, &y.handle))
@@ -626,15 +651,119 @@ impl EqualsDriver {
 
             (Object::Tombstone, _) => Object::tombstone_reached(),
 
-            (Object::RustData(x), Object::RustData(y)) => {
-                match (
-                    x.downcast_ref::<bex_vm_types::trace::SpanId>(),
-                    y.downcast_ref::<bex_vm_types::trace::SpanId>(),
-                ) {
-                    (Some(x), Some(y)) => step(x == y),
-                    _ => step(pa == pb),
+            (Object::RustInstance(x), Object::RustInstance(y)) => {
+                // The same concrete type, as for `Instance`: `Equals.eq(self,
+                // other: Self)` needs one `Self`.
+                if x.class != y.class
+                    || !resolve::ImplResolver::new(vm)
+                        .ty_args_equivalent(&x.class_type_args, &y.class_type_args)
+                {
+                    return Cmp::NotEqual;
+                }
+                // A custom `Equals.eq` decides; else the payloads compare.
+                match value_concrete_ty(vm, pa)
+                    .map(|ty| resolve_equals_eq(vm, Value::object(pa), &ty))
+                {
+                    Some(Ok(Some((callee, type_args)))) => {
+                        return Cmp::Yield {
+                            callee,
+                            args: vec![Value::object(pa), Value::object(pb)],
+                            type_args,
+                        };
+                    }
+                    Some(Err(e)) => return Cmp::Error(e),
+                    Some(Ok(None)) | None => {}
+                }
+                match (&x.payload, &y.payload) {
+                    // A span ID is the span it names, wherever it was read.
+                    (
+                        bex_vm_types::RustPayload::SpanId(x),
+                        bex_vm_types::RustPayload::SpanId(y),
+                    ) => step(x == y),
+                    // A host's value is the host's value it names: every
+                    // arrival of one registration shares one `Arc`.
+                    (
+                        bex_vm_types::RustPayload::HostValue(x),
+                        bex_vm_types::RustPayload::HostValue(y),
+                    ) => step(std::sync::Arc::ptr_eq(x, y)),
+                    // A token is the cancellation it controls: every instance
+                    // built from one host body's token shares its state.
+                    (
+                        bex_vm_types::RustPayload::CancelToken(x),
+                        bex_vm_types::RustPayload::CancelToken(y),
+                    ) => step(std::sync::Arc::ptr_eq(x, y)),
+                    // Immutable data compares by value: the same media, the
+                    // same rendered prompt, the same pattern in the same
+                    // dialect, the same record read at the same place.
+                    (bex_vm_types::RustPayload::Image(x), bex_vm_types::RustPayload::Image(y))
+                    | (bex_vm_types::RustPayload::Audio(x), bex_vm_types::RustPayload::Audio(y))
+                    | (bex_vm_types::RustPayload::Pdf(x), bex_vm_types::RustPayload::Pdf(y))
+                    | (bex_vm_types::RustPayload::Video(x), bex_vm_types::RustPayload::Video(y)) => {
+                        step(x == y)
+                    }
+                    (
+                        bex_vm_types::RustPayload::Prompt(x),
+                        bex_vm_types::RustPayload::Prompt(y),
+                    ) => step(x == y),
+                    (bex_vm_types::RustPayload::Regex(x), bex_vm_types::RustPayload::Regex(y)) => {
+                        step(x == y)
+                    }
+                    (
+                        bex_vm_types::RustPayload::CsvRecord(x),
+                        bex_vm_types::RustPayload::CsvRecord(y),
+                    ) => step(x == y),
+                    // Every other kind has no value apart from its identity
+                    // (mutable state, a key, a live resource), and `pa != pb`
+                    // here.
+                    (
+                        bex_vm_types::RustPayload::Foreign(_)
+                        | bex_vm_types::RustPayload::DefaultHasher(_)
+                        | bex_vm_types::RustPayload::Sha256(_)
+                        | bex_vm_types::RustPayload::Aes256GcmSiv(_)
+                        | bex_vm_types::RustPayload::Aes128GcmSiv(_)
+                        | bex_vm_types::RustPayload::ChaCha20Poly1305(_)
+                        | bex_vm_types::RustPayload::XChaCha20Poly1305(_)
+                        | bex_vm_types::RustPayload::Regex(_)
+                        | bex_vm_types::RustPayload::CsvRecord(_)
+                        | bex_vm_types::RustPayload::Semaphore(_)
+                        | bex_vm_types::RustPayload::Permit(_)
+                        | bex_vm_types::RustPayload::Ticket(_)
+                        | bex_vm_types::RustPayload::CancelToken(_)
+                        | bex_vm_types::RustPayload::SpanId(_)
+                        | bex_vm_types::RustPayload::TraceOptions(_)
+                        | bex_vm_types::RustPayload::ReservedSpan(_)
+                        | bex_vm_types::RustPayload::File(_)
+                        | bex_vm_types::RustPayload::Glob(_)
+                        | bex_vm_types::RustPayload::OutputFormat(_)
+                        | bex_vm_types::RustPayload::Lock(_)
+                        | bex_vm_types::RustPayload::TcpStream(_)
+                        | bex_vm_types::RustPayload::TcpListener(_)
+                        | bex_vm_types::RustPayload::UdpSocket(_)
+                        | bex_vm_types::RustPayload::Xoshiro256PlusPlus(_)
+                        | bex_vm_types::RustPayload::ChaCha20(_)
+                        | bex_vm_types::RustPayload::InterfaceWitness(_)
+                        | bex_vm_types::RustPayload::CsvReader(_)
+                        | bex_vm_types::RustPayload::CsvWriter(_)
+                        | bex_vm_types::RustPayload::ClassBuilder(_)
+                        | bex_vm_types::RustPayload::ChildProcess(_)
+                        | bex_vm_types::RustPayload::ReadPipe(_)
+                        | bex_vm_types::RustPayload::WritePipe(_)
+                        | bex_vm_types::RustPayload::WebSocket(_)
+                        | bex_vm_types::RustPayload::HttpBody(_)
+                        | bex_vm_types::RustPayload::SseStream(_)
+                        | bex_vm_types::RustPayload::HttpServer(_)
+                        | bex_vm_types::RustPayload::TlsKeys(_)
+                        | bex_vm_types::RustPayload::HostValue(_)
+                        | bex_vm_types::RustPayload::Image(_)
+                        | bex_vm_types::RustPayload::Audio(_)
+                        | bex_vm_types::RustPayload::Pdf(_)
+                        | bex_vm_types::RustPayload::Video(_)
+                        | bex_vm_types::RustPayload::Prompt(_),
+                        _,
+                    ) => Cmp::NotEqual,
                 }
             }
+            (Object::RustInstance(_), _) => Cmp::NotEqual,
 
             // By reference:
             (Object::Function(_), Object::Function(_))
@@ -653,8 +782,7 @@ impl EqualsDriver {
                 | Object::Closure(_)
                 | Object::Class(_)
                 | Object::Enum(_)
-                | Object::TypeAlias(_)
-                | Object::RustData(_),
+                | Object::TypeAlias(_),
                 _,
             ) => Cmp::NotEqual,
         }
@@ -740,15 +868,16 @@ impl Continuation for EqualsDriver {
 /// `None` for any other object kind (only instances/enums implement `Equals`).
 fn value_concrete_ty(vm: &BexVm, ptr: HeapPtr) -> Option<RealizedTy> {
     match vm.get_object(ptr) {
-        Object::Instance(inst) => {
-            let (class_ptr, type_args) = (inst.class, inst.class_type_args.to_vec());
-            match vm.get_object(class_ptr) {
-                Object::Class(class) => Some(RealizedTy::Class(
-                    bex_vm_types::TypeHead::new(class_ptr, class.type_tag),
-                    type_args.into(),
-                )),
-                _ => None,
-            }
+        Object::RustInstance(inst) => match vm.get_object(inst.class) {
+            Object::Class(class) => Some(RealizedTy::Class(
+                bex_vm_types::TypeHead::new(inst.class, class.type_tag),
+                Box::from(inst.class_type_args.as_slice()),
+            )),
+            _ => None,
+        },
+        Object::Instance => {
+            let inst = vm.get_instance(ptr)?;
+            Some(RealizedTy::Class(inst.head(), inst.type_args().into()))
         }
         Object::Variant(v) => match vm.get_object(v.enm) {
             Object::Enum(e) => Some(RealizedTy::Enum(bex_vm_types::TypeHead::new(
@@ -874,6 +1003,7 @@ fn equals_objects_without_driver(vm: &mut BexVm, pa: HeapPtr, pb: HeapPtr) -> Op
         (Object::Float(x), Object::Float(y)) => {
             return Some(bex_vm_types::float_order::eq(*x, *y));
         }
+        (Object::Int(x), Object::Int(y)) => return Some(x == y),
         _ => return None,
     };
     enum_equality_is_structural(vm, enm, pa).then_some(index_a == index_b)
@@ -971,6 +1101,175 @@ pub(super) fn ordering_from_value(vm: &BexVm, value: Value) -> Option<std::cmp::
         "Greater" => Some(std::cmp::Ordering::Greater),
         _ => None,
     }
+}
+
+// ── Compare (structural tuple default) ─────────────────────────────────────
+
+/// One pending step of a [`CompareDriver`] walk.
+enum CompareStep {
+    Pair(Value, Value),
+    Decided(std::cmp::Ordering),
+}
+
+struct CompareDriver {
+    stack: Vec<CompareStep>,
+    visited: HashSet<(HeapPtr, HeapPtr)>,
+}
+
+enum SlotOrder {
+    Decided(std::cmp::Ordering),
+    Tuple(Vec<Value>, Vec<Value>),
+    Dispatch {
+        callee: HeapPtr,
+        args: Vec<Value>,
+        type_args: Vec<RealizedTy>,
+    },
+}
+
+impl CompareDriver {
+    fn drive(mut self: Box<Self>, vm: &mut BexVm) -> NativeCallResult {
+        while let Some(step) = self.stack.pop() {
+            let (a, b) = match step {
+                CompareStep::Decided(std::cmp::Ordering::Equal) => continue,
+                CompareStep::Decided(ordering) => return ordering_result(vm, ordering),
+                CompareStep::Pair(a, b) => (a, b),
+            };
+            match order_slots(vm, a, b, &mut self.visited) {
+                Ok(SlotOrder::Decided(std::cmp::Ordering::Equal)) => {}
+                Ok(SlotOrder::Decided(ordering)) => return ordering_result(vm, ordering),
+                Ok(SlotOrder::Tuple(xs, ys)) => {
+                    self.stack
+                        .push(CompareStep::Decided(xs.len().cmp(&ys.len())));
+                    self.stack.extend(
+                        xs.into_iter()
+                            .zip(ys)
+                            .rev()
+                            .map(|(x, y)| CompareStep::Pair(x, y)),
+                    );
+                }
+                Ok(SlotOrder::Dispatch {
+                    callee,
+                    args,
+                    type_args,
+                }) => {
+                    return NativeCallResult::YieldToCall {
+                        callee,
+                        args,
+                        type_args,
+                        continuation: self,
+                    };
+                }
+                Err(e) => return NativeCallResult::from(e),
+            }
+        }
+        ordering_result(vm, std::cmp::Ordering::Equal)
+    }
+}
+
+fn order_slots(
+    vm: &BexVm,
+    a: Value,
+    b: Value,
+    visited: &mut HashSet<(HeapPtr, HeapPtr)>,
+) -> Result<SlotOrder, VmInternalError> {
+    let (Some(a), Some(b)) = (resolve_cells(vm, a), resolve_cells(vm, b)) else {
+        return Err(unresolved_op(crate::lang_items::BAML_OPS_COMPARE, "cmp"));
+    };
+    match (a.kind(), b.kind()) {
+        (ValueKind::Int(x), ValueKind::Int(y)) => return Ok(SlotOrder::Decided(x.cmp(&y))),
+        (ValueKind::Bool(x), ValueKind::Bool(y)) => return Ok(SlotOrder::Decided(x.cmp(&y))),
+        (ValueKind::Object(pa), ValueKind::Object(pb)) => {
+            match (vm.get_object(pa), vm.get_object(pb)) {
+                (Object::Float(x), Object::Float(y)) => {
+                    return Ok(SlotOrder::Decided(bex_vm_types::float_order::cmp(*x, *y)));
+                }
+                (Object::String(x), Object::String(y)) => {
+                    return Ok(SlotOrder::Decided(x.as_str().cmp(y.as_str())));
+                }
+                (Object::Bigint(x), Object::Bigint(y)) => return Ok(SlotOrder::Decided(x.cmp(y))),
+                (Object::Tuple(x), Object::Tuple(y)) => {
+                    if !visited.insert((pa, pb)) {
+                        return Ok(SlotOrder::Decided(std::cmp::Ordering::Equal));
+                    }
+                    return Ok(SlotOrder::Tuple(
+                        x.slot_values().collect(),
+                        y.slot_values().collect(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    let compare = vm
+        .lang_head(crate::lang_items::BAML_OPS_COMPARE)
+        .ok_or_else(|| unresolved_op(crate::lang_items::BAML_OPS_COMPARE, "cmp"))?;
+    let self_ty = vm
+        .value_concrete_ty(a)
+        .map(RealizedTy::from)
+        .ok_or_else(|| unresolved_op(crate::lang_items::BAML_OPS_COMPARE, "cmp"))?;
+    let resolver = resolve::ImplResolver::for_value(vm, a);
+    let implementation = resolver
+        .resolve_implementation(&self_ty, compare, &[])
+        .ok_or_else(|| unresolved_op(crate::lang_items::BAML_OPS_COMPARE, "cmp"))?;
+    let (callee, type_args) = resolver.implementation_method(&implementation, "cmp")?;
+    Ok(SlotOrder::Dispatch {
+        callee,
+        args: vec![a, b],
+        type_args,
+    })
+}
+
+fn ordering_result(vm: &mut BexVm, ordering: std::cmp::Ordering) -> NativeCallResult {
+    let name = match ordering {
+        std::cmp::Ordering::Less => "Less",
+        std::cmp::Ordering::Equal => "Equal",
+        std::cmp::Ordering::Greater => "Greater",
+    };
+    let enm = vm.lang_object(crate::lang_items::BAML_OPS_ORDERING);
+    let index = match vm.get_object(enm) {
+        Object::Enum(e) => e.variants.iter().position(|v| v.name == name),
+        _ => None,
+    }
+    .unwrap_or_else(|| unreachable!("`baml.ops.Ordering` declares the variant `{name}`"));
+    NativeCallResult::Done(Value::object(vm.alloc_variant(enm, index)))
+}
+
+impl RootHaver for CompareDriver {
+    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
+        for step in &mut self.stack {
+            if let CompareStep::Pair(a, b) = step {
+                a.visit_roots(visitor);
+                b.visit_roots(visitor);
+            }
+        }
+        let mut pairs: Vec<_> = self.visited.drain().collect();
+        for pair in &mut pairs {
+            pair.visit_roots(visitor);
+        }
+        self.visited.extend(pairs);
+    }
+}
+
+impl Continuation for CompareDriver {
+    fn call(self: Box<Self>, vm: &mut BexVm, value: Value) -> NativeCallResult {
+        match ordering_from_value(vm, value) {
+            Some(std::cmp::Ordering::Equal) => self.drive(vm),
+            Some(ordering) => ordering_result(vm, ordering),
+            None => NativeCallResult::from(VmInternalError::TypeError {
+                expected: Type::Object(bex_vm_types::ObjectType::Variant),
+                got: vm.type_of(&value),
+            }),
+        }
+    }
+}
+
+pub(super) fn compare_structural_default(vm: &mut BexVm, a: Value, b: Value) -> NativeCallResult {
+    Box::new(CompareDriver {
+        stack: vec![CompareStep::Pair(a, b)],
+        visited: HashSet::new(),
+    })
+    .drive(vm)
 }
 
 #[cfg(test)]

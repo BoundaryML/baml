@@ -77,12 +77,13 @@
     </list>
 
     <!-- Word-shaped operators. `is`, `in`, `instanceof`, `throws`, `spawn`,
-         `await` are lexer keywords; `as` and `with` are contextual words the
+         `await` are lexer keywords; `as`, `upcast` and `with` are contextual words the
          TextMate grammar also scopes as operators. -->
     <list name="wordoperators">
       <item>in</item>
       <item>is</item>
       <item>as</item>
+      <item>upcast</item>
       <item>instanceof</item>
       <item>throws</item>
       <item>spawn</item>
@@ -192,6 +193,10 @@
              `gpt-4o` is one identifier; `$` may prefix or join segments).
              Claimed before numbers so digits inside a name stay plain. -->
         <RegExpr attribute="Normal Text" context="#stay" String="\$?[A-Za-z_][A-Za-z0-9_-]*"/>
+
+        <!-- Tuple slots (`t.0`, `t?.1`) are member names, not numbers;
+             `t.0.1` is two slots. The lookbehind keeps `..2` a number. -->
+        <RegExpr attribute="Normal Text" context="#stay" String="(?&lt;!\.)\.[0-9]+\b"/>
 
         <!-- Numbers, in lexer order: bigint (`42n`) and floats before
              integers, so the integer rule cannot peel their digits off. -->

@@ -36,6 +36,15 @@ pub fn lower_type(cx: View<'_>, diags: &mut Vec<LoweringDiagnostic>, ty: AnyType
         AnyType::Literal(id) => lower_literal(cx, diags, id),
         // Grouping only: the parens leave no trace.
         AnyType::Paren(id) => lower_type_or_missing(cx, diags, cx.node(id).inner),
+        AnyType::Tuple(id) => {
+            let elements = cx
+                .tree
+                .list(cx.node(id).elements)
+                .iter()
+                .map(|element| lower_type(cx, diags, element.item))
+                .collect();
+            TypeExprKind::Tuple { elements }.at(cx.range_of(id))
+        }
         AnyType::Function(id) => lower_function(cx, diags, id),
         AnyType::Optional(id) => {
             let span = cx.range_of(id);
@@ -123,10 +132,11 @@ fn lower_literal(
             let text = cx.text(token.idx);
             let range = cx.token_range(token.idx);
             match cx.tree.tokens().kind(token.idx) {
-                TokenKind::Integer => {
-                    let value = crate::lower_int_literal(text, range, diags);
-                    Literal::Int(if negated { -value } else { value })
-                }
+                TokenKind::Integer => Literal::Int(if negated {
+                    crate::lower_negated_int_literal(text, range, diags)
+                } else {
+                    crate::lower_int_literal(text, range, diags)
+                }),
                 TokenKind::Bigint => {
                     let value = crate::lower_bigint_literal(text, range, diags);
                     Literal::Bigint(if negated { -value } else { value })

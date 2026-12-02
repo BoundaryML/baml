@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 
-use baml_type::{Int63, MediaKind, TypeName};
+use baml_type::{ConcreteMediaKind, TypeName};
 use bridge_ctypes::{
     Handle, HostKey, TableKey,
     baml_bridge::cffi::{BamlHandle, BamlValueMedia, BamlValuePromptAst},
@@ -88,6 +88,10 @@ pub enum HostShape<'a, V: HostValue> {
         variant: String,
     },
     List(Children<'a, V>),
+    Tuple {
+        slots: Option<Vec<StatedTy>>,
+        items: Children<'a, V>,
+    },
     /// Entries in the host's order; keys are host values too.
     Map(Entries<'a, V>),
     /// An instance of a named class; see [`Shape::Instance`].
@@ -118,6 +122,10 @@ pub enum Shape<C> {
         variant: String,
     },
     List(Vec<C>),
+    Tuple {
+        slots: Option<Vec<StatedTy>>,
+        items: Vec<C>,
+    },
     /// Entries in the host's order; keys are host values too.
     Map(Vec<(C, C)>),
     /// An instance of a named class. `type_args` are the arguments the value
@@ -137,13 +145,13 @@ pub enum Shape<C> {
     Other,
 }
 
-/// A scalar value. The host classifies by the VM's integer range: an integer
-/// beyond `Int63` is a `BigInt`. String and byte payloads stay in the host
+/// A scalar value. The host classifies by the VM's integer range: an `Int`
+/// holds a BAML `int` (an `i64`), and any integer beyond it is a `BigInt`. String and byte payloads stay in the host
 /// object until the wire is written ([`HostValue::text`], [`HostValue::bytes`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Scalar {
     Bool(bool),
-    Int(Int63),
+    Int(i64),
     BigInt(BigInt),
     Float(f64),
     String,
@@ -156,7 +164,7 @@ pub enum Scalar {
 pub enum LeafKind {
     /// A rooted engine object; the engine checks it live against the slot.
     Handle,
-    Media(MediaKind),
+    Media(ConcreteMediaKind),
     Prompt,
     TypeValue,
 }

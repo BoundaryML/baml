@@ -100,6 +100,7 @@ impl BexEngine {
                     parent_function: None,
                     lambda_path: None,
                     package_name: Some(definition.module.clone()),
+                    compilation_unit_hash: None,
                     namespace: vec![definition.language.clone()],
                     argument_layout: None,
                     source_map: None,
@@ -283,6 +284,14 @@ impl BexEngine {
 impl HostInvocation {
     pub fn inherited_state(&self) -> InheritedInvocationState {
         self.state.clone()
+    }
+
+    /// The `baml.spawn.CancelToken` this execution's host body holds, as the
+    /// reference a host receives: it observes the execution's effective
+    /// cancellation, including its deadline.
+    pub fn cancel_token(&self) -> Result<bex_external_types::BexExternalValue, EngineError> {
+        self.engine
+            .issue_cancel_token(self.state.cancel_token_state())
     }
 
     pub fn finish(self, outcome: InvocationOutcome) {

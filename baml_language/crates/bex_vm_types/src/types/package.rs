@@ -131,6 +131,12 @@ pub struct Package {
     /// read off the target; the edge itself records only how the target's
     /// exports relate to this package ([`EdgeKind`]).
     pub edges: IndexMap<Name, Edge>,
+    /// What the compile that produced the package recorded about it: its
+    /// content hashes and the identity its manifest claims (BEP-085).
+    /// Carried for telemetry and tooling to correlate builds by. The
+    /// runtime never keys or compares packages by it; `None` for a package
+    /// no compile produced.
+    pub metadata: Option<crate::identity::PackageMetadata>,
     /// Classes defined in the package.
     pub classes: IndexMap<LocalName, HeapPtr>,
     /// Enums defined in the package.
@@ -298,6 +304,7 @@ impl Package {
             name,
             kind: PackageKind::Ordinary,
             edges: IndexMap::new(),
+            metadata: None,
             classes: IndexMap::new(),
             enums: IndexMap::new(),
             interfaces: IndexMap::new(),
@@ -366,10 +373,6 @@ impl Package {
     pub fn session(&self) -> Option<&SessionState> {
         self.session.as_deref()
     }
-
-    pub fn session_mut(&mut self) -> Option<&mut SessionState> {
-        self.session.as_deref_mut()
-    }
 }
 
 /// Compiler-free persistent state of one `reflect.Session`.
@@ -420,6 +423,14 @@ pub struct ProgramPackage {
     /// Versioned `PackageInterface` artifact captured at build time and
     /// embedded in generated programs.
     pub interface_blob: Vec<u8>,
+    /// What the compile recorded about the package ([`Package::metadata`]).
+    pub metadata: Option<crate::identity::PackageMetadata>,
+    /// The build that produced the package (BEP-088). Unlike the metadata
+    /// it is not a function of the package: whoever ran the compiler stamps
+    /// it ([`Program::set_build`](crate::Program::set_build)), and an
+    /// artifact written from the program carries it to its runtime, whose
+    /// recordings name it.
+    pub build: Option<btel_types::BuildRecord>,
     /// The package's synthesized `$init_test`, if present.
     pub test_init: Option<ObjectIndex>,
     /// The package's synthesized `$init`, if it has `let`s.
@@ -533,20 +544,6 @@ pub struct ImplCoherenceKey {
     /// that param's bounds canonically sorted (a written reorder of
     /// `A + B` cannot fork the key).
     pub generic_param_bounds: Vec<Vec<InterfaceBound>>,
-}
-
-impl ProgramImplRule {
-    /// This rule's identity key. The bake stores the same canonicalized
-    /// bounds the key carries, so a rule and its declaring block compare
-    /// equal by construction.
-    #[must_use]
-    pub fn coherence_key(&self) -> ImplCoherenceKey {
-        ImplCoherenceKey {
-            for_ty_pattern: self.for_ty_pattern.clone(),
-            interface_args: self.interface_args.clone(),
-            generic_param_bounds: self.generic_param_bounds.clone(),
-        }
-    }
 }
 
 /// The global-index-keyed twin of [`MethodImpl`](super::MethodImpl); `fqn` is the

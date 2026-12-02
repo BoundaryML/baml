@@ -1,14 +1,20 @@
 # BCS API
 
-Cloud wire contracts and native clients shared by the CLI, bridges, packed programs, and telemetry delivery.
+The BCS client as BAML hosts use it: the CLI, bridges, packed programs, and telemetry delivery. The client is `bcs-sdk`, which BCS publishes; this crate re-exports its modules and adds what is BAML's own: the environment BAML reads and how it words a failure.
+
+- `endpoint`: the Boundary API endpoint, `BOUNDARY_API_URL` before a configured URL before BCS's own.
+- `store`: the saved logins under `$BAML_HOME` (default `~/.baml`).
+- `diagnostics`: credential-safe wording of each failure for BAML's users; a host chooses the operation's outcome.
+
+From `bcs-sdk`:
 
 - `auth`: device login and endpoint selection.
 - `api_keys`: read-only API-key identity and permission introspection.
-- `store` (exposed through `auth::Store`): an AWS-style JSON login cache under `$BAML_HOME/login/cache/` (default `~/.baml/login/cache/`), with one owner-only file per canonical Boundary API endpoint. CLI, bridges and packed programs share the same file format. Files contain the persistent session credential and caller profile; writes replace the file atomically. These files are plaintext and readable by processes running as the same OS user.
+- `Store`: an AWS-style JSON login cache under `<home>/login/cache/`, with one owner-only file per canonical Boundary API endpoint. CLI, bridges and packed programs share the same file format. Files contain the persistent session credential and caller profile; writes replace the file atomically. These files are plaintext and readable by processes running as the same OS user.
 - `credentials`: redacted credentials, optional request targets, and shared process-local access-token state.
 - `query`: blocking NDJSON queries and cancellation.
 - `telemetry`: asynchronous upload preparation and heartbeat, plus protobuf uploads authorized by the upload plan.
-- `wire` and `proto`: telemetry control contracts and the existing `cloud.proto` envelope.
+- `upload`: the upload contract and its envelope, `btel-core`'s (`btel_core::upload`).
 
 Windows cache operations use an owner-only empty `<endpoint-hash>.lock` file to coordinate readers, atomic replacement and logout across hosts. The lock file stays after logout and contains no credentials. Locks cover only local file operations, never HTTP requests. A blocked cache-directory path is a storage error, not an absent login.
 
@@ -42,6 +48,11 @@ embed_telemetry_env = "staging"
 BOUNDARY_PROJECT = "ACME_BOUNDARY_PROJECT"
 BOUNDARY_API_KEY = "ACME_BOUNDARY_API_KEY"
 BAML_TELEMETRY = "ACME_TELEMETRY"
+BAML_GC_GROWTH = "ACME_GC_GROWTH"         # optional, see [pack.gc]
+
+[pack.gc]
+growth = 2
+min_growth = "4MiB"
 
 [bridge]
 on_initial_telemetry_failure = "warn"
@@ -51,15 +62,19 @@ embed_telemetry_api_key_from_env_var = "BAML_BRIDGE_BOUNDARY_API_KEY"
 embed_telemetry_env = "staging"
 ```
 
+`[pack.gc]` is not telemetry: it bakes the heap's collection policy into the packed binary (`growth`, a multiple of the data that survived a collection, `0.25` to `1000`, default `4`; `min_growth`, a size of at least `"1MiB"`, default `"8MiB"`). `BAML_GC_GROWTH` and `BAML_GC_MIN_GROWTH`, or the names `[pack.env_var_names]` gives them, override it at startup. There is no `[bridge.gc]`: generated SDKs read the variables. See [Memory in ENV_VARS.md](../../ENV_VARS.md#memory).
+
 Pack and bridge settings are independent. An unset, empty, or non-Unicode source variable makes the pack or generate command fail before writing the artifact. Without `--embed-telemetry`, no API key is embedded.
 
-An embedded credential fixes the destination by default. A publisher can explicitly name both destination variables, or set both to `false`. With named bindings, a project and API key select caller-owned ingestion; a project alone uses the caller's saved login and personal environment; a key alone lets the API infer its bound ingestion environment. The publisher's embedded key is never reused for a caller-selected destination. With no binding values set, the embedded credential remains selected. Without an embedded credential, omitted bindings accept the standard Boundary variables and saved login.
+An embedded credential fixes the destination by default. `env_var_names` accepts only name strings; publishers can rename both destination variables together. With named bindings, a project and API key select caller-owned ingestion; a project alone uses the caller's saved login and personal environment; a key alone lets the API infer its bound ingestion environment. The publisher's embedded key is never reused for a caller-selected destination. With no binding values set, the embedded credential remains selected. Without an embedded credential, omitted bindings accept the standard Boundary variables and saved login.
 
-The recording-level binding is independently explicit: omission or `false` freezes the default `medium`; a string names the accepted variable. That variable takes `off`, `low`, `medium`, or `high`, case-insensitive; `false`, `0`, and `no` also mean `off`, and `true`, `1`, `yes`, and `on` keep the default. Empty means unset, and any other value turns recording off. `off` starts no cloud requests. A permitted API-key variable set to `local` selects local recording; empty destination variables are unset. `BOUNDARY_API_URL` always overrides the baked endpoint, including fixed embedded artifacts; an invalid URL records locally instead of stopping the artifact.
+New packed programs and generated bridges bind `BAML_TELEMETRY` by default; a name string remaps it, and only that variable controls recording. It accepts `off`, `low`, `medium` (default), or `high`, ignoring case and whitespace. `false`, `0`, and `no` mean off; `true`, `1`, `yes`, and `on` keep the default. Empty means unset; other values disable recording. Off disables local recording and cloud requests, including with embedded credentials. The control is read at engine startup. If a destination owns `BAML_TELEMETRY` (including Windows case aliases), use a distinct recording binding such as `ACME_TELEMETRY` for opt-out.
+
+A permitted API-key variable set to `local` selects local recording; empty destination variables are unset. `BOUNDARY_API_URL` overrides the baked endpoint, including embedded artifacts; an invalid URL records locally instead of stopping an enabled artifact.
 
 Newly packed binaries and generated bridges default to `warn` for initial telemetry failures; publishers can explicitly choose `abort`, `warn`, or `ignore`. Authorization starts immediately in the background. Initial failure cancels BAML execution for `abort`; `warn` prints the configured message and continues; `ignore` continues silently. Bridge `abort` returns an operation error while the host process stays running. Ordinary caller-configured CLI cloud recording also defaults to `warn` and continues without cloud telemetry after an initial failure. After initial success, later telemetry failures remain nonfatal under every policy.
 
-At `medium` and `high`, network spans record request and response bodies, streamed events included. `http_bodies = false` keeps every body out of them at every level, for an API whose responses carry secrets such as session tokens. They still record the method, the sanitized URL and headers, the status, timing and whether the request failed, but not its error, which can quote the body. Model calls are network spans too, so this also keeps rendered prompts and raw model responses out; token usage is still recorded. Function spans record no error value either, whatever their trace options or function policy ask, because an error can carry a body, such as a model error's `raw_body`; a failed span still records that it failed. Their arguments and results are recorded as their trace policy says. Omission or `true` records bodies.
+At `medium` and `high`, network spans record request and response bodies, streamed events included. `http_bodies = false` keeps every body out of them at every level, for an API whose responses carry secrets such as session tokens. They still record the method, the sanitized URL and headers, the status, timing and whether the request failed, but not its error, which can quote the body. Model calls are network spans too, so this also keeps rendered prompts and raw model responses out; token usage is still recorded. Function spans record no error value either, whatever their trace options or function policy ask, because an error can carry a body, such as a model error's `raw_body`; a failed span still records that it failed, and a failed future does not carry the error that escaped it. Their arguments and results are recorded as their trace policy says. Omission or `true` records bodies.
 
 `--embed-telemetry` is a boolean opt-in and accepts no value. `[pack.build]` and `[bridge.build]` have identical settings: `embed_telemetry_api_key_from_env_var` selects the credential variable, and `embed_telemetry_env` names the expected environment. Pack reads `[pack.build]`; generate reads `[bridge.build]`. Both require `boundary.project = "org_handle/project_name"`. Without the flag the builder does not read the embedding credential or verify it.
 

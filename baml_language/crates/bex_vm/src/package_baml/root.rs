@@ -1,12 +1,9 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::collections::{HashMap, HashSet};
 
 use bex_heap::TlabHolder;
 use bex_vm_types::{
-    HeapPtr, ObjectType, RootHaver, RootVisitor, ValueKind,
-    types::{Array, AtomicValueSlot, Instance, Map, Object, Value},
+    Field, HeapPtr, InstanceRef, ObjectType, RootHaver, RootVisitor, ValueKind,
+    types::{Array, Map, Object, Value},
 };
 
 use super::{
@@ -18,7 +15,7 @@ use super::{
     make_to_string_callee,
 };
 use crate::{
-    BexVm, VmPanic,
+    BexVm,
     errors::{VmBamlError, VmInternalError, VmRustFnError},
 };
 
@@ -112,11 +109,11 @@ impl BamlPackageBaml for PackageBamlImpl {
     /// for those types; any other value still renders, structurally.
     fn _to_string_primitive(vm: &BexVm, value: &Value) -> bex_str::BexStr {
         if let Some(text) = primitive_text(vm, *value) {
-            return text.into();
+            return text;
         }
         let mut state = StringRenderState::with_overrides(&[], &[]);
         let mut sink = StringRenderSink::default();
-        render_to_sink(vm, *value, false, 0, &mut state, &mut sink);
+        let Ok(()) = render_to_sink(vm, *value, false, 0, &mut state, &mut sink);
         sink.0.into()
     }
 
@@ -138,6 +135,10 @@ impl BamlPackageBaml for PackageBamlImpl {
         super::ops::equals_structural_default(vm, *a, *b)
     }
 
+    fn _compare_structural_default(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        super::ops::compare_structural_default(vm, *a, *b)
+    }
+
     fn _hash_structural_default(vm: &mut BexVm, value: &Value, state: &Value) -> NativeCallResult {
         super::hashing::hash_structural_default(vm, *value, *state)
     }
@@ -151,16 +152,17 @@ impl BamlPackageBaml for PackageBamlImpl {
     /// the body is skipped. The latch is set on entry: a `cleanup` that throws
     /// is still considered cleaned and will not be retried.
     ///
-    /// A non-instance receiver returns `true` defensively; the guard is only
-    /// emitted for a class `cleanup(self)` method, whose `self` is an instance.
+    /// The guard is only emitted for a class's `cleanup(self)`, whose `self`
+    /// is an instance.
     fn _cleanup_begin(vm: &BexVm, value: &Value) -> bool {
-        match value.as_object_ptr() {
-            Some(ptr) => match vm.get_object(ptr) {
-                Object::Instance(inst) => inst.cleaned.begin(),
-                _ => true,
-            },
-            None => true,
-        }
+        let subject = value
+            .as_object_ptr()
+            .and_then(|ptr| vm.cleanup_subject(ptr));
+        debug_assert!(
+            subject.is_some(),
+            "the `cleanup` guard runs on an instance receiver"
+        );
+        subject.is_none_or(bex_vm_types::CleanupSubject::begin)
     }
 
     // ── Numeric-array reductions (formerly `baml.math.*`) ──────────────────────
@@ -171,26 +173,14 @@ impl BamlPackageBaml for PackageBamlImpl {
 
     /// `baml._sum_int(values)` — native backing for `int[].sum()`.
     ///
-    /// Accumulates left-to-right from `0`, checking the running total against
-    /// the `int` range at each step so overflow raises `IntegerOverflow` exactly
-    /// like repeated `+` would. Both `acc` and each element are already in range,
-    /// so the intermediate i64 add never wraps; the tighter range check is the
-    /// meaningful bound. The empty array sums to `0`.
-    fn _sum_int(values: &[Value]) -> Result<i64, VmRustFnError> {
+    /// Accumulates left-to-right from `0`, wrapping exactly like repeated `+`.
+    /// The empty array sums to `0`.
+    fn _sum_int(values: &[Value]) -> i64 {
         let mut acc: i64 = 0;
         for (index, value) in values.iter().enumerate() {
-            let x = expect_int(*value, "_sum_int", index);
-            match acc.checked_add(x) {
-                Some(v) if (Value::INT_MIN..=Value::INT_MAX).contains(&v) => acc = v,
-                _ => {
-                    return Err(VmPanic::IntegerOverflow {
-                        message: format!("{acc} + {x} overflows int"),
-                    }
-                    .into());
-                }
-            }
+            acc = acc.wrapping_add(expect_int(*value, "_sum_int", index));
         }
-        Ok(acc)
+        acc
     }
 
     /// `baml._sum_float(values)` — native backing for `float[].sum()`.
@@ -261,13 +251,19 @@ fn has_to_string_override(
 /// override node is recorded and *not* descended into — its `to_string` owns its
 /// whole subtree. Immutable and allocation-free so the garbage collector cannot
 /// move objects mid-walk. Matches the traversal order of [`render_to_sink`] so
-/// the two stay index-aligned. (Like the structural renderer, this does not
-/// guard against reference cycles — recursive *data* would already loop in the
-/// pre-existing walker; recursive *types* such as trees are acyclic.)
 pub(super) fn collect_to_string_overrides(
     vm: &BexVm,
     value: Value,
     out: &mut Vec<HeapPtr>,
+) -> Result<(), crate::errors::VmInternalError> {
+    collect_to_string_overrides_within(vm, value, out, &mut HashSet::new())
+}
+
+fn collect_to_string_overrides_within(
+    vm: &BexVm,
+    value: Value,
+    out: &mut Vec<HeapPtr>,
+    active: &mut HashSet<HeapPtr>,
 ) -> Result<(), crate::errors::VmInternalError> {
     let ValueKind::Object(ptr) = value.kind() else {
         return Ok(());
@@ -279,23 +275,33 @@ pub(super) fn collect_to_string_overrides(
         out.push(ptr);
         return Ok(());
     }
+    if !active.insert(ptr) {
+        return Ok(());
+    }
     // Snapshot children (owned), dropping the heap borrow / container lock before
     // recursing - same discipline as `render_to_sink`'s `DisplaySnap`. The
     // child order (array elements, map key/value pairs, instance fields) matches
     // the renderer so the two stay index-aligned.
     let children: Vec<Value> = match vm.get_object(ptr) {
         Object::Array(values) => values.to_vec(),
+        Object::Tuple(tuple) => tuple.slot_values().collect(),
         Object::Map(map) => map
             .snapshot_entries()
             .into_iter()
             .flat_map(|(key, value)| [key, value])
             .collect(),
-        Object::Instance(inst) => inst.fields.iter().map(AtomicValueSlot::load).collect(),
+        Object::Instance => vm
+            .get_instance(ptr)
+            .into_iter()
+            .flat_map(InstanceRef::fields)
+            .filter_map(Field::as_value)
+            .collect(),
         _ => Vec::new(),
     };
     for v in children {
-        collect_to_string_overrides(vm, v, out)?;
+        collect_to_string_overrides_within(vm, v, out, active)?;
     }
+    active.remove(&ptr);
     Ok(())
 }
 
@@ -359,7 +365,7 @@ fn render_done(
 ) -> NativeCallResult {
     let mut state = StringRenderState::with_overrides(pending, results);
     let mut sink = StringRenderSink::default();
-    render_to_sink(vm, root, false, 0, &mut state, &mut sink);
+    let Ok(()) = render_to_sink(vm, root, false, 0, &mut state, &mut sink);
     NativeCallResult::Done(Value::object(vm.alloc_string(sink.0)))
 }
 
@@ -490,7 +496,7 @@ impl JoinContinuation {
                 _ => {
                     let mut state = StringRenderState::with_overrides(&self.pending, &self.results);
                     let mut sink = StringRenderSink(std::mem::take(&mut self.out));
-                    render_to_sink(vm, element, false, 0, &mut state, &mut sink);
+                    let Ok(()) = render_to_sink(vm, element, false, 0, &mut state, &mut sink);
                     self.out = sink.0;
                 }
             }
@@ -545,10 +551,11 @@ enum DisplaySnap {
     /// An array — elements rendered as `[a, b, c]`, with at most one trailing
     /// ellipsis when diagnostic limits omit further siblings.
     Seq(Vec<Value>, bool),
+    Tuple(Vec<Value>, bool),
     /// A map whose keys and values are rendered recursively.
     Entries(Vec<(Value, Value)>, bool),
     /// A class instance — `ClassName { field: value, ... }`.
-    Instance(String, Vec<(String, Value)>, bool),
+    Instance(String, Vec<(String, Field)>, bool),
 }
 
 const DIAGNOSTIC_RENDER_MAX_DEPTH: usize = 32;
@@ -557,11 +564,6 @@ const TRUNCATED_RENDER: &str = "…";
 
 /// Mutable traversal state for structural string rendering.
 ///
-/// User-facing `ToString` rendering is unbounded to preserve its existing
-/// behavior and carries the precomputed override tables. Native diagnostic
-/// rendering has empty override tables and strict depth/node/cycle guards:
-/// an error-reporting path must degrade to an ellipsis rather than dispatch,
-/// throw, or recurse forever.
 pub(super) struct StringRenderState<'a> {
     pending: &'a [HeapPtr],
     results: &'a [String],
@@ -569,7 +571,7 @@ pub(super) struct StringRenderState<'a> {
     qualified_class_names: bool,
     remaining_nodes: Option<usize>,
     max_depth: Option<usize>,
-    active_objects: Option<HashSet<HeapPtr>>,
+    active_objects: HashSet<HeapPtr>,
 }
 
 impl<'a> StringRenderState<'a> {
@@ -581,7 +583,7 @@ impl<'a> StringRenderState<'a> {
             qualified_class_names: false,
             remaining_nodes: None,
             max_depth: None,
-            active_objects: None,
+            active_objects: HashSet::new(),
         }
     }
 
@@ -593,7 +595,7 @@ impl<'a> StringRenderState<'a> {
             qualified_class_names: true,
             remaining_nodes: Some(DIAGNOSTIC_RENDER_MAX_NODES),
             max_depth: Some(DIAGNOSTIC_RENDER_MAX_DEPTH),
-            active_objects: Some(HashSet::new()),
+            active_objects: HashSet::new(),
         }
     }
 
@@ -627,10 +629,15 @@ impl<'a> StringRenderState<'a> {
 }
 
 pub(super) trait StructuralRenderSink {
+    /// What rendering into this sink can fail with: nothing, for plain text.
+    type Error;
+
     fn push_text(&mut self, text: &str);
 
-    fn try_push_special(&mut self, _vm: &BexVm, _value: Value) -> bool {
-        false
+    /// Render `value` as this sink's own kind of part, if it is one; `false`
+    /// leaves it to the structural walk.
+    fn try_push_special(&mut self, _vm: &BexVm, _value: Value) -> Result<bool, Self::Error> {
+        Ok(false)
     }
 }
 
@@ -638,6 +645,8 @@ pub(super) trait StructuralRenderSink {
 struct StringRenderSink(String);
 
 impl StructuralRenderSink for StringRenderSink {
+    type Error = std::convert::Infallible;
+
     fn push_text(&mut self, text: &str) {
         self.0.push_str(text);
     }
@@ -646,24 +655,61 @@ impl StructuralRenderSink for StringRenderSink {
 /// The text of an `int`, `float`, `bool` or `null`, top-level or nested; `None`
 /// for any other value. The leaf rendering of [`render_to_sink`], and all of
 /// `string.from` for these types.
-fn primitive_text(vm: &BexVm, value: Value) -> Option<String> {
+///
+/// An `int`, `bool` or `null` is formatted on the stack: its text always fits
+/// in an inline string, so rendering one allocates nothing.
+fn primitive_text(vm: &BexVm, value: Value) -> Option<bex_str::BexStr> {
     match value.kind() {
-        ValueKind::Null => Some("null".to_string()),
-        ValueKind::Int(i) => Some(i.to_string()),
-        ValueKind::Bool(b) => Some(b.to_string()),
-        ValueKind::Float(f) => Some(bex_vm_types::format_float(f)),
+        ValueKind::Null => Some(bex_str::BexStr::from("null")),
+        ValueKind::Int(i) => Some(bex_str::BexStr::from(itoa::Buffer::new().format(i))),
+        ValueKind::Bool(b) => Some(bex_str::BexStr::from(if b { "true" } else { "false" })),
+        ValueKind::Float(f) => Some(bex_vm_types::format_float(f).into()),
         ValueKind::Object(ptr) => match vm.get_object(ptr) {
-            Object::Float(f) => Some(bex_vm_types::format_float(*f)),
+            Object::Float(f) => Some(bex_vm_types::format_float(*f).into()),
+            Object::Int(i) => Some(i.to_string().into()),
             _ => None,
         },
         ValueKind::OmittedArg => None,
     }
 }
 
-/// Whether `ptr` is a string or a float, which no package can give a
+/// Whether `ptr` is a string, a float or an int, which no package can give a
 /// `baml.ToString` override (E0139).
 fn is_primitive_object(vm: &BexVm, ptr: HeapPtr) -> bool {
-    matches!(vm.get_object(ptr), Object::String(_) | Object::Float(_))
+    matches!(
+        vm.get_object(ptr),
+        Object::String(_) | Object::Float(_) | Object::Int(_)
+    )
+}
+
+/// A field of an instance being rendered: a raw float renders as a float
+/// value would, against the same node budget.
+fn render_field<S: StructuralRenderSink>(
+    vm: &BexVm,
+    field: Field,
+    depth: usize,
+    state: &mut StringRenderState<'_>,
+    sink: &mut S,
+) -> Result<(), S::Error> {
+    match field {
+        Field::Value(value) => render_to_sink(vm, value, true, depth, state, sink),
+        Field::Float(_) if !state.consume_node(depth) => {
+            sink.push_text(TRUNCATED_RENDER);
+            Ok(())
+        }
+        Field::Float(float) => {
+            sink.push_text(&bex_vm_types::format_float(float));
+            Ok(())
+        }
+        Field::Int(_) if !state.consume_node(depth) => {
+            sink.push_text(TRUNCATED_RENDER);
+            Ok(())
+        }
+        Field::Int(int) => {
+            sink.push_text(&int.to_string());
+            Ok(())
+        }
+    }
 }
 
 /// Human-readable rendering used by `string.from` / the `baml.ToString` default.
@@ -675,22 +721,22 @@ fn is_primitive_object(vm: &BexVm, ptr: HeapPtr) -> bool {
 /// `pending[state.counter]` is exactly the next override node — so the check is a
 /// pointer compare, not a per-node global lookup. With an empty `pending` this is
 /// a pure structural walk.
-pub(super) fn render_to_sink(
+pub(super) fn render_to_sink<S: StructuralRenderSink>(
     vm: &BexVm,
     value: Value,
     nested: bool,
     depth: usize,
     state: &mut StringRenderState<'_>,
-    sink: &mut impl StructuralRenderSink,
-) {
+    sink: &mut S,
+) -> Result<(), S::Error> {
     if !state.consume_node(depth) {
         sink.push_text(TRUNCATED_RENDER);
-        return;
+        return Ok(());
     }
 
     if let Some(text) = primitive_text(vm, value) {
         sink.push_text(&text);
-        return;
+        return Ok(());
     }
     let ptr = match value.kind() {
         ValueKind::Object(ptr) => ptr,
@@ -698,7 +744,7 @@ pub(super) fn render_to_sink(
         | ValueKind::Int(_)
         | ValueKind::Bool(_)
         | ValueKind::Float(_)
-        | ValueKind::OmittedArg => return,
+        | ValueKind::OmittedArg => return Ok(()),
     };
 
     // Override node: splice its precomputed `to_string` result in bare.
@@ -710,20 +756,18 @@ pub(super) fn render_to_sink(
             .unwrap_or_default();
         state.counter += 1;
         sink.push_text(&rendered);
-        return;
+        return Ok(());
     }
 
-    if sink.try_push_special(vm, value) {
-        return;
+    if sink.try_push_special(vm, value)? {
+        return Ok(());
     }
 
     // Only an object currently on the recursion stack is a cycle. Shared DAG
     // children render normally after the first branch removes them on unwind.
-    if let Some(active_objects) = &mut state.active_objects
-        && !active_objects.insert(ptr)
-    {
+    if !state.active_objects.insert(ptr) {
         sink.push_text(TRUNCATED_RENDER);
-        return;
+        return Ok(());
     }
 
     // Capture an owned snapshot, dropping the heap borrow / container lock
@@ -737,6 +781,13 @@ pub(super) fn render_to_sink(
             DisplaySnap::Seq(
                 values.iter().take(limit).copied().collect(),
                 values.len() > limit,
+            )
+        }
+        Object::Tuple(tuple) => {
+            let limit = state.snapshot_child_limit(tuple.len());
+            DisplaySnap::Tuple(
+                tuple.slot_values().take(limit).collect(),
+                tuple.len() > limit,
             )
         }
         Object::Uint8Array(bytes) => {
@@ -766,35 +817,37 @@ pub(super) fn render_to_sink(
                 map.len() > limit,
             )
         }
-        Object::Instance(inst) => {
-            let limit = state.snapshot_child_limit(inst.fields.len());
-            let (class_name, paired) = match vm.get_object(inst.class) {
+        Object::Instance => {
+            let inst = vm.get_instance(ptr).expect("an instance pointer");
+            let class = inst.class_object();
+            let limit = state.snapshot_child_limit(class.instance_fields().len());
+            let class_name = if state.qualified_class_names {
+                class.name().to_string()
+            } else {
+                class.path.name.to_string()
+            };
+            let paired = class
+                .instance_fields()
+                .iter()
+                .zip(inst.fields())
+                .take(limit)
+                .map(|(field, value)| (field.name.clone(), value))
+                .collect();
+            DisplaySnap::Instance(class_name, paired, class.instance_fields().len() > limit)
+        }
+        // Its class, with nothing inside: the state is not BAML data.
+        Object::RustInstance(inst) => {
+            let class_name = match vm.get_object(inst.class) {
                 Object::Class(class) => {
-                    let name = if state.qualified_class_names {
+                    if state.qualified_class_names {
                         class.name().to_string()
                     } else {
                         class.path.name.to_string()
-                    };
-                    let fields = inst
-                        .fields
-                        .iter()
-                        .take(limit)
-                        .map(AtomicValueSlot::load)
-                        .enumerate()
-                        .map(|(i, v)| {
-                            let field_name = class
-                                .fields
-                                .get(i)
-                                .map(|field| field.name.clone())
-                                .unwrap_or_else(|| i.to_string());
-                            (field_name, v)
-                        })
-                        .collect();
-                    (name, fields)
+                    }
                 }
-                _ => (String::new(), Vec::new()),
+                _ => String::new(),
             };
-            DisplaySnap::Instance(class_name, paired, inst.fields.len() > limit)
+            DisplaySnap::Instance(class_name, Vec::new(), false)
         }
         Object::Variant(var) => {
             let name = match vm.get_object(var.enm) {
@@ -819,6 +872,30 @@ pub(super) fn render_to_sink(
                 sink.push_text(&s);
             }
         }
+        DisplaySnap::Tuple(values, mut truncated) => {
+            sink.push_text("(");
+            let mut rendered_count = 0;
+            for value in &values {
+                if !state.can_render_node(depth + 1) {
+                    truncated = true;
+                    break;
+                }
+                if rendered_count != 0 {
+                    sink.push_text(", ");
+                }
+                render_to_sink(vm, *value, true, depth + 1, state, sink)?;
+                rendered_count += 1;
+            }
+            if truncated {
+                if rendered_count != 0 {
+                    sink.push_text(", ");
+                }
+                sink.push_text(TRUNCATED_RENDER);
+            } else if rendered_count == 1 {
+                sink.push_text(",");
+            }
+            sink.push_text(")");
+        }
         DisplaySnap::Seq(values, mut truncated) => {
             sink.push_text("[");
             let mut rendered_count = 0;
@@ -830,7 +907,7 @@ pub(super) fn render_to_sink(
                 if rendered_count != 0 {
                     sink.push_text(", ");
                 }
-                render_to_sink(vm, *value, true, depth + 1, state, sink);
+                render_to_sink(vm, *value, true, depth + 1, state, sink)?;
                 rendered_count += 1;
             }
             if truncated {
@@ -852,9 +929,9 @@ pub(super) fn render_to_sink(
                 if rendered_count != 0 {
                     sink.push_text(", ");
                 }
-                render_to_sink(vm, *key, true, depth + 1, state, sink);
+                render_to_sink(vm, *key, true, depth + 1, state, sink)?;
                 sink.push_text(": ");
-                render_to_sink(vm, *value, true, depth + 1, state, sink);
+                render_to_sink(vm, *value, true, depth + 1, state, sink)?;
                 rendered_count += 1;
             }
             if truncated {
@@ -886,7 +963,7 @@ pub(super) fn render_to_sink(
                     }
                     sink.push_text(name);
                     sink.push_text(": ");
-                    render_to_sink(vm, *value, true, depth + 1, state, sink);
+                    render_field(vm, *value, depth + 1, state, sink)?;
                     rendered_count += 1;
                 }
                 if truncated {
@@ -899,9 +976,8 @@ pub(super) fn render_to_sink(
             }
         }
     }
-    if let Some(active_objects) = &mut state.active_objects {
-        active_objects.remove(&ptr);
-    }
+    state.active_objects.remove(&ptr);
+    Ok(())
 }
 
 /// VM-heap-allocation-free structural rendering for diagnostics that already
@@ -911,7 +987,7 @@ pub(super) fn render_to_sink(
 pub(super) fn render_value_structural(vm: &BexVm, value: Value, nested: bool) -> String {
     let mut state = StringRenderState::diagnostic();
     let mut sink = StringRenderSink::default();
-    render_to_sink(vm, value, nested, 0, &mut state, &mut sink);
+    let Ok(()) = render_to_sink(vm, value, nested, 0, &mut state, &mut sink);
     sink.0
 }
 
@@ -948,6 +1024,7 @@ fn deep_copy_value_recursive(
 
             let new_ptr = match object {
                 Object::Float(f) => vm.tlab.alloc(Object::Float(f)),
+                Object::Int(i) => vm.tlab.alloc(Object::Int(i)),
                 Object::String(s) => vm.tlab.alloc(Object::String(s)),
                 Object::Uint8Array(bytes) => vm.tlab.alloc(Object::Uint8Array(bytes)),
 
@@ -971,6 +1048,27 @@ fn deep_copy_value_recursive(
                         unreachable!("the placeholder was allocated as an array")
                     };
                     array.lock_mut(vm.tlab.alloc_debt()).extend(new_values);
+                    placeholder_ptr
+                }
+
+                Object::Tuple(tuple) => {
+                    let placeholder = bex_vm_types::Tuple::new(
+                        tuple.element_tys.clone(),
+                        std::iter::repeat_n(Value::NULL, tuple.len()),
+                    )
+                    .expect("one null per carried slot type");
+                    let placeholder_ptr = vm.tlab.alloc_tuple(placeholder);
+                    copied_objects.insert(ptr, placeholder_ptr);
+
+                    for (slot, element) in tuple.slot_values().enumerate() {
+                        let copied = deep_copy_value_recursive(vm, element, copied_objects)?;
+                        // SAFETY: the destination tuple is private until copying completes.
+                        #[allow(unsafe_code)]
+                        let Object::Tuple(copy) = (unsafe { placeholder_ptr.get_mut() }) else {
+                            unreachable!("the placeholder was allocated as a tuple")
+                        };
+                        copy.values_mut()[slot] = copied;
+                    }
                     placeholder_ptr
                 }
 
@@ -1002,24 +1100,19 @@ fn deep_copy_value_recursive(
                     placeholder_ptr
                 }
 
-                Object::Instance(instance) => {
-                    // The copy starts with every field null and is filled slot by
-                    // slot: a field may reach back to this instance.
-                    let placeholder_ptr = vm.tlab.alloc(Object::Instance(Instance::new(
-                        instance.class,
-                        instance.class_type_args.to_vec().into_boxed_slice(),
-                        vec![Value::NULL; instance.fields.len()],
-                    )));
-                    copied_objects.insert(ptr, placeholder_ptr);
-
-                    for (slot, field) in instance.field_values().enumerate() {
-                        let copied = deep_copy_value_recursive(vm, field, copied_objects)?;
-                        let Object::Instance(copy) = vm.get_object(placeholder_ptr) else {
-                            unreachable!("the placeholder was allocated as an instance")
-                        };
-                        copy.store_field(slot, copied);
+                Object::Instance => {
+                    let source = vm.get_instance(ptr).expect("an instance pointer");
+                    let copy = vm
+                        .tlab
+                        .alloc_instance_zeroed(source.class(), source.type_args().into());
+                    copied_objects.insert(ptr, vm.tlab.instance_ptr(copy));
+                    for field in 0..source.field_len() {
+                        let value = vm.load_field_value(source, field);
+                        let copied = deep_copy_value_recursive(vm, value, copied_objects)?;
+                        copy.store_relaxed(field, copied)
+                            .map_err(|mismatch| vm.slot_kind_error(mismatch))?;
                     }
-                    placeholder_ptr
+                    vm.tlab.instance_ptr(copy)
                 }
 
                 // Bigint is behind Arc — clone() is cheap (increments refcount).
@@ -1035,7 +1128,18 @@ fn deep_copy_value_recursive(
                 Object::Enum(e) => vm.tlab.alloc(Object::Enum(e)),
                 Object::TypeAlias(a) => vm.tlab.alloc(Object::TypeAlias(a)),
                 Object::Variant(v) => vm.tlab.alloc(Object::Variant(v)),
-                Object::RustData(arc) => vm.tlab.alloc(Object::RustData(Arc::clone(&arc))),
+                Object::RustInstance(instance) => {
+                    // Cloning the object above cloned the payload, and a
+                    // payload's clone is its copy: the VM's own state is
+                    // copied, and shared or immutable state shares its `Arc`.
+                    let payload = instance.payload;
+                    vm.tlab
+                        .alloc(Object::RustInstance(bex_vm_types::RustInstance::new(
+                            instance.class,
+                            instance.class_type_args,
+                            payload,
+                        )))
+                }
                 // `Object::Future(_)` is short-circuited above; it can't
                 // reach this match arm.
                 Object::Future(_) => unreachable!("Future short-circuited above"),

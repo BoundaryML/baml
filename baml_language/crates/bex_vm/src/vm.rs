@@ -20,15 +20,21 @@
 
 #![allow(unsafe_code)]
 
-use std::{collections::HashMap, num::NonZeroU64, sync::Arc};
+use std::{
+    collections::HashMap,
+    num::NonZeroU64,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
-use baml_type::{Int63, IntShiftError, Name, normalize::TypeContext};
+use baml_type::{IntShiftError, Name, normalize::TypeContext};
 use btel_types::context::{Context, ContextPatch};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::{
-    compiled_rt::{CompiledBodies, FrameAt, Step},
     telemetry::{
         CallTypeArgs, ClockDuration, ClockInstant, FrameTelemetry, InvocationOutcome,
         TelemetryState,
@@ -93,13 +99,12 @@ use ::core::any::TypeId;
 use ::core::sync::atomic::AtomicBool;
 use bex_heap::{BexHeap, Finalizable, Tlab};
 use bex_vm_types::{
-    BinOp, CmpOp, FunctionKind, FutureRead, GlobalIndex, HeapPtr, Object, ObjectIndex, ObjectPool,
-    ObjectType, PanicClass, PermitProof, RustDataArc as _, StackIndex, UnaryOp, Value, Variant,
-    VmGlobals,
-    bytecode::{self, Instruction},
+    BinOp, ClassShape, CmpOp, Field, FieldRef, FunctionKind, FutureRead, GlobalIndex, HeapPtr,
+    InstanceRef, Object, ObjectIndex, ObjectPool, ObjectType, PanicClass, PermitProof,
+    RustDataArc as _, SlotKind, SlotKindMismatch, StackIndex, UnaryOp, Value, Variant, VmGlobals,
+    bytecode::{self, FieldSites, Instruction},
     types::{
-        BoundMethod, Closure, ConstValue, Function, FunctionOrigin, FunctionType, Instance, Type,
-        TypeValue,
+        BoundMethod, Closure, ConstValue, Function, FunctionOrigin, FunctionType, Type, TypeValue,
     },
 };
 use indexmap::IndexMap;
@@ -120,14 +125,12 @@ use crate::{
 /// anywhere else meanwhile is `get_object_mut`'s contract, not this guard's.
 ///
 /// On drop it also keeps the collector's finalizable list complete (BEP-042):
-/// an object the edit turned into an instance of a class with a `cleanup`
-/// finalizer is registered, and a class the edit gave a finalizer invalidates
-/// the list, since its existing instances were never registered.
+/// a class the edit gave a finalizer invalidates the list, since its existing
+/// instances were never registered.
 pub struct ObjectMut<'a> {
     object: &'a mut Object,
     debt: &'a bex_vm_types::AllocDebt,
     before: usize,
-    ptr: HeapPtr,
     heap: &'a BexHeap,
     finalizable_before: Finalizable,
 }
@@ -137,12 +140,6 @@ impl ObjectMut<'_> {
         let mut meter = bex_vm_types::Meter::charge();
         object.measure(&mut meter);
         meter.total()
-    }
-
-    fn finalizable(object: &Object) -> Finalizable {
-        // SAFETY: the VM holds a heap permit while it mutates an object, so
-        // an instance's class object is live.
-        unsafe { Finalizable::of(object) }
     }
 }
 
@@ -170,14 +167,12 @@ impl Drop for ObjectMut<'_> {
         };
         self.debt.add(delta);
 
-        self.heap.note_rewrite(
-            self.ptr,
-            self.finalizable_before,
-            Self::finalizable(self.object),
-        );
+        self.heap
+            .note_rewrite(self.finalizable_before, Finalizable::of(self.object));
     }
 }
 
+pub(crate) mod frame_room;
 pub(crate) mod frame_stack;
 use frame_stack::ThreadStackBudget;
 pub use frame_stack::{FrameStack, THREAD_STACK_BUDGET_BYTES};
@@ -267,7 +262,7 @@ enum VirtualReceiverKey {
 /// The borrowed form of a [`VirtualSiteKey`]: the receiver's and the
 /// interface's type arguments are read where they live (the instance and the
 /// interface operand's type object).
-#[derive(Debug, PartialEq, Hash)]
+#[derive(Debug, PartialEq)]
 struct VirtualSiteQuery<'a> {
     caller_function_addr: usize,
     call_pc: usize,
@@ -283,6 +278,26 @@ enum VirtualReceiverQuery<'a> {
         type_args: &'a [bex_vm_types::RealizedTy],
     },
     Other(&'a bex_vm_types::RealizedTy),
+}
+
+/// Type arguments are compared, not hashed. Hashing them walked every
+/// argument's type on every dispatch, and a site rarely sees two
+/// instantiations of one receiver class, so they would seldom separate two
+/// entries anyway: entries that differ only there share a hash and are told
+/// apart by equality.
+impl std::hash::Hash for VirtualSiteQuery<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.caller_function_addr.hash(state);
+        self.call_pc.hash(state);
+        match self.receiver {
+            VirtualReceiverQuery::Class {
+                type_tag,
+                type_args: _,
+            } => type_tag.hash(state),
+            VirtualReceiverQuery::Other(ty) => ty.hash(state),
+        }
+        self.interface_head.hash(state);
+    }
 }
 
 impl VirtualSiteQuery<'_> {
@@ -375,13 +390,68 @@ struct StaticVirtualCallTarget {
     /// Weak, like the key: the cache must not keep a runtime callee alive.
     callee: Weak,
     frame_type_args: Vec<bex_vm_types::RealizedTy>,
+    /// `frame_type_args` as a slice the callee frames of cache hits share,
+    /// when it is non-empty and names compile-time declarations only (so a
+    /// collection has nothing in it to visit or forward). `None` otherwise.
+    shared_frame_type_args: Option<Arc<[bex_vm_types::RealizedTy]>>,
     /// The callee's value count when the site's pushed arguments are already
     /// the callee's own slots (the site recorded no layout, or the layout it
     /// recorded is the callee's), so a hit skips the layout lookup. `None`
-    /// when the arguments must be remapped, or when the entry was made by a
-    /// compiled body, which lays out its arguments itself.
+    /// when the arguments must be remapped.
     arg_count: Option<usize>,
 }
+
+/// One `VirtualCall` that [`BexVm::enter_cached_virtual_call`] entered: at
+/// this site, this receiver object with this interface operand object
+/// dispatched through static cache entry `entry`.
+///
+/// Between two collections an object neither moves nor changes its class or
+/// type arguments, and the static cache only appends entries, so a call from
+/// the same site on the same two objects dispatches the same way: the memo
+/// answers it with four word compares instead of building, hashing and
+/// comparing a cache key. An iterator adapter's `next` calls its source this
+/// way on every element. A collection rebuilds the cache and clears every
+/// memo.
+///
+/// A site that sees a new receiver on every call (`shapes[i].area()`) would
+/// only pay to remember each one, so a memo that was never answered is not
+/// replaced by the same site's next call, except every
+/// [`VIRTUAL_CALL_MEMO_RETRY`]th time, in case the site settles down.
+#[derive(Clone, Copy)]
+struct VirtualCallMemo {
+    /// The caller's cache identity; zero for an empty slot (no identity is
+    /// zero: a static function's payload address, or a tagged pointer).
+    caller: usize,
+    pc: usize,
+    receiver: usize,
+    iface: usize,
+    /// The entry's index in `static_virtual_call_cache`.
+    entry: usize,
+    /// Whether the memo has answered a call.
+    answered: bool,
+    /// The site's calls since the memo was made that it did not answer and
+    /// did not replace it.
+    passed_over: u32,
+}
+
+impl VirtualCallMemo {
+    const EMPTY: Self = Self {
+        caller: 0,
+        pc: 0,
+        receiver: 0,
+        iface: 0,
+        entry: 0,
+        answered: false,
+        passed_over: 0,
+    };
+}
+
+/// See [`VirtualCallMemo`].
+const VIRTUAL_CALL_MEMO_RETRY: u32 = 32;
+
+/// How many sites the `VirtualCall` memo remembers at once, direct-mapped
+/// by site. A power of two.
+const VIRTUAL_CALL_MEMO_SLOTS: usize = 64;
 
 /// What the `LoadType` cache holds for one type constant of one function.
 enum LoadTypeSite {
@@ -493,6 +563,7 @@ const FAST_PATH_OPS: [bool; 256] = {
         Op::LoadVarFieldLocal,
         Op::JumpIfLocalsCmp,
         Op::JumpIfLocalConstCmp,
+        Op::LoadVariant,
         Op::CallExactArgs,
         Op::Return,
     ];
@@ -505,12 +576,94 @@ const FAST_PATH_OPS: [bool; 256] = {
     table
 };
 
-/// Bytecode call frame — pushed when entering a bytecode function.
+/// A bytecode frame's type arguments: owned, or shared with the
+/// virtual-call cache entry that dispatched to the frame's function.
+///
+/// Sharing is what makes a cached interface call into a generic impl (an
+/// iterator adapter's `next`) cheap: entering the callee bumps a reference
+/// count instead of allocating and cloning the impl's type arguments, and
+/// leaving it drops one. A shared slice names compile-time declarations
+/// only, which never move or die, so a collection has nothing in it to
+/// visit. Only the VM builds one, after checking exactly that; arguments
+/// from anywhere else are owned. Writing to the arguments (`BindType`, a
+/// call's extra lane) makes them owned first.
+#[derive(Clone, Debug, Default)]
+pub struct FrameTypeArgs(FrameTypeArgsRepr);
+
 #[derive(Clone, Debug)]
+enum FrameTypeArgsRepr {
+    Owned(Vec<bex_vm_types::RealizedTy>),
+    Shared(Arc<[bex_vm_types::RealizedTy]>),
+}
+
+impl Default for FrameTypeArgsRepr {
+    fn default() -> Self {
+        Self::Owned(Vec::new())
+    }
+}
+
+impl From<Vec<bex_vm_types::RealizedTy>> for FrameTypeArgs {
+    fn from(args: Vec<bex_vm_types::RealizedTy>) -> Self {
+        Self(FrameTypeArgsRepr::Owned(args))
+    }
+}
+
+impl std::ops::Deref for FrameTypeArgs {
+    type Target = [bex_vm_types::RealizedTy];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl FrameTypeArgs {
+    /// Arguments shared with a virtual-call cache entry. `args` must come
+    /// from [`BexVm::shareable_frame_type_args`], which admits compile-time
+    /// declarations only: a collection does not visit a shared slice.
+    fn shared(args: Arc<[bex_vm_types::RealizedTy]>) -> Self {
+        Self(FrameTypeArgsRepr::Shared(args))
+    }
+
+    pub fn as_slice(&self) -> &[bex_vm_types::RealizedTy] {
+        match &self.0 {
+            FrameTypeArgsRepr::Owned(args) => args,
+            FrameTypeArgsRepr::Shared(args) => args,
+        }
+    }
+
+    /// The arguments as an owned vector, copying a shared slice first.
+    pub fn to_mut(&mut self) -> &mut Vec<bex_vm_types::RealizedTy> {
+        if let FrameTypeArgsRepr::Shared(args) = &self.0 {
+            self.0 = FrameTypeArgsRepr::Owned(args.to_vec());
+        }
+        match &mut self.0 {
+            FrameTypeArgsRepr::Owned(args) => args,
+            FrameTypeArgsRepr::Shared(_) => unreachable!("made owned just above"),
+        }
+    }
+
+    /// Whether dropping these arguments frees nothing: an owned vector that
+    /// never allocated.
+    fn owns_nothing(&self) -> bool {
+        matches!(&self.0, FrameTypeArgsRepr::Owned(args) if args.capacity() == 0)
+    }
+
+    /// The arguments a collection must visit: none for a shared slice.
+    fn roots_mut(&mut self) -> &mut [bex_vm_types::RealizedTy] {
+        match &mut self.0 {
+            FrameTypeArgsRepr::Owned(args) => args,
+            FrameTypeArgsRepr::Shared(_) => &mut [],
+        }
+    }
+}
+
+/// Bytecode call frame — pushed when entering a bytecode function. Not
+/// `Clone`: each frame holds the proof of one stack reservation.
+#[derive(Debug)]
 pub struct BytecodeFrame {
     /// Pointer to the running function (or closure) object.
     pub function: HeapPtr,
-    /// The next instruction or resume-stub offset, or `compiled_rt::RUNNING` inside a body.
+    /// The next instruction.
     pub instruction_ptr: usize,
     /// Local variables offset in the eval stack.
     pub(crate) locals_offset: StackIndex,
@@ -524,28 +677,33 @@ pub struct BytecodeFrame {
     /// concrete type, seeded from the callee's realized `Object` type args
     /// (`GenericFunction`/`BoundMethod`/`Closure`/`Instance`), so a `LoadType`
     /// substitutes them into a fully realized type.
-    pub type_args: Vec<bex_vm_types::RealizedTy>,
+    pub type_args: FrameTypeArgs,
     /// Byte offset of the most recently dispatched opcode (compact path).
     /// In the legacy path this mirrors `instruction_ptr - 1` and is kept
     /// up-to-date before each `step()` call.
     /// Used by `capture_stack_trace`, `try_unwind_exception`, and event
-    /// source location capture. Compiled bodies store their last reported
-    /// instruction index here; see `BexVm::frame_pc`.
+    /// source location capture.
     pub(crate) faulting_pc: usize,
     /// Producer-only invocation state. `None` means the invocation is hidden.
     pub(crate) telemetry: Option<FrameTelemetry>,
     context: Context,
+    /// The frame's stack room, reserved before it could run: what lets the
+    /// dispatch loop push without a capacity check. See `vm::frame_room`.
+    #[expect(dead_code, reason = "a proof: required to build a frame, never read")]
+    room: frame_room::FrameRoom,
 }
 
 struct ManualActivation {
     /// The VM frame whose context the activation replaced.
     frame: usize,
-    /// The level of the frame record the activation is scoped to, when the
-    /// innermost frame was a directly called compiled body; `None` for a VM
-    /// frame. A level is stable for its frame's lifetime; see `stack_view`.
-    record: Option<usize>,
     telemetry: Option<crate::telemetry::manual::ManualScope>,
     context: Context,
+}
+
+/// What a `$trace` value selects, read from its instance's payload.
+enum TraceSelection<'a> {
+    Options(&'a bex_vm_types::trace::TraceOptionsData),
+    Reservation(&'a bex_vm_types::trace::ReservedSpanData),
 }
 
 #[derive(Clone, Default)]
@@ -566,22 +724,6 @@ struct PendingTraceHook {
     evaluating: bool,
 }
 
-impl BytecodeFrame {
-    /// Whether any type bound into this frame names a runtime declaration.
-    ///
-    /// A frame that binds only compiled declarations cannot change what a
-    /// `LoadType` constant means, so such frames share the program-wide cache.
-    fn binds_runtime_declaration(&self, heap: &BexHeap) -> bool {
-        self.type_args.iter().any(|ty| {
-            let mut runtime = false;
-            ty.visit_heads(&mut |head| {
-                runtime |= head.is_resolved() && !heap.is_compile_time_ptr(head.ptr());
-            });
-            runtime
-        })
-    }
-}
-
 impl RootHaver for BytecodeFrame {
     fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
         let Self {
@@ -592,13 +734,15 @@ impl RootHaver for BytecodeFrame {
             faulting_pc: _,
             telemetry: _,
             context: _,
+            room: _,
         } = self;
         function.visit_roots(visitor);
         // A frame's type arguments may name runtime declarations (a slot
         // bound from a runtime class, a receiver's live binding). The
         // realized argument is the type `LoadType` reads, so its heads must
-        // survive and move with the frame.
-        type_args.visit_roots(visitor);
+        // survive and move with the frame. A shared slice names compile-time
+        // declarations only: nothing to visit.
+        type_args.roots_mut().visit_roots(visitor);
     }
 }
 
@@ -610,7 +754,7 @@ pub struct NativeFrame {
     pub(crate) function: HeapPtr,
     /// The continuation to invoke with the callback's return value.
     pub(crate) continuation: Box<dyn crate::package_baml::Continuation>,
-    /// Level of the nearest bytecode caller; see `BexVm::stack_view`. Hidden
+    /// Index of the nearest bytecode caller's frame. Hidden
     /// native continuations are transparent to call-path attribution and
     /// await ownership; this avoids walking ancestors.
     pub(crate) bytecode_caller: usize,
@@ -714,7 +858,7 @@ pub(crate) mod tests {
         Object::Class(Box::new(Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
             path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("Resource")),
-            fields: vec![],
+            body: bex_vm_types::ClassBody::Fields(vec![]),
             description: None,
             alias: None,
             docstring: None,
@@ -747,40 +891,15 @@ pub(crate) mod tests {
             *vm.get_object_mut(class) = class_object(Some(finalizer));
         }
 
+        let gc_heap = std::sync::Arc::clone(&vm.heap);
         // SAFETY: single-threaded test; no VM is executing.
-        let (_, _, forwarding) = unsafe { vm.heap.collect_garbage(&[]) };
+        let (_, _, forwarding) = unsafe { gc_heap.collect_garbage(&[]) };
         assert_eq!(
             vm.heap.take_pending_finalizers(),
-            vec![(forwarding[&older], forwarding[&finalizer])]
-        );
-    }
-
-    /// An edit through `get_object_mut` that turns an object into an instance
-    /// of a class with a finalizer registers it, so the collection finalizes
-    /// it without rebuilding the list.
-    #[test]
-    fn an_edit_that_makes_a_finalizable_instance_registers_it() {
-        let mut vm = test_vm(vec![]);
-        let finalizer = vm.tlab.alloc_string("cleanup".to_string());
-        let class = vm.tlab.alloc(class_object(Some(finalizer)));
-        // A runtime class with a finalizer joins the heap, as a graft does.
-        vm.heap.note_finalizable_class();
-        let placeholder = vm.tlab.alloc_string("placeholder".to_string());
-
-        // SAFETY: single-threaded test; nothing else reaches the placeholder.
-        unsafe {
-            *vm.get_object_mut(placeholder) = Object::Instance(bex_vm_types::types::Instance::new(
-                class,
-                Box::new([]),
-                vec![],
-            ));
-        }
-
-        // SAFETY: single-threaded test; no VM is executing.
-        let (_, _, forwarding) = unsafe { vm.heap.collect_garbage(&[]) };
-        assert_eq!(
-            vm.heap.take_pending_finalizers(),
-            vec![(forwarding[&placeholder], forwarding[&finalizer])]
+            vec![(
+                forwarding.get(older).unwrap(),
+                forwarding.get(finalizer).unwrap()
+            )]
         );
     }
 
@@ -796,9 +915,11 @@ pub(crate) mod tests {
             op_count: 0,
             cur_pc: 0,
             heap: Arc::clone(&heap),
+            hotswap_enabled: false,
             early_yield: early_yield_for_test(),
             dispatch_fast_path: true,
             tlab: Tlab::new(heap),
+            shapes: super::shape_cache::ShapeCache::new(),
             globals: VmGlobals::Owned(GlobalPool::new()),
             pending_globals: None,
             error_class_ptrs: Arc::from(Vec::new()),
@@ -813,6 +934,7 @@ pub(crate) mod tests {
             pending_call_trace: None,
             thread_local_call: false,
             pending_trace_hooks: Vec::new(),
+            hotswap_prepared: None,
             held_traces: Vec::new(),
             trace_scope_frame: usize::MAX,
             entry_reservation: None,
@@ -822,10 +944,12 @@ pub(crate) mod tests {
             entry_trace_context: None,
             root_context: btel_types::context::Context::default(),
             pending_call_type_args: Vec::new(),
-            compiled: super::compiled_rt::CompiledState::default(),
+            saved_call_type_args: Vec::new(),
             pending_call_passes_type_args: false,
             static_load_type_cache: FxHashMap::default(),
             static_virtual_call_cache: super::VirtualSiteCache::default(),
+            virtual_call_memo: vec![super::VirtualCallMemo::EMPTY; super::VIRTUAL_CALL_MEMO_SLOTS]
+                .into_boxed_slice(),
             static_virtual_field_cache: super::VirtualSiteCache::default(),
             impl_cache: std::cell::RefCell::default(),
             json_decode_cache: crate::package_baml::json::DecodeCache::default(),
@@ -836,7 +960,7 @@ pub(crate) mod tests {
                 #[cfg(not(target_arch = "wasm32"))]
                 crate::telemetry::test_runtime(),
             )),
-            trace_scope: btel_types::RecordingId::generate(),
+            trace_scope: btel_types::new_recording_id(),
             manual_activations: Vec::new(),
             pending_telemetry_wait: None,
             checkpoint_passed: false,
@@ -847,6 +971,19 @@ pub(crate) mod tests {
 
     fn native_done(_vm: &mut BexVm, _args: &[Value]) -> NativeCallResult {
         NativeCallResult::Done(Value::int(42))
+    }
+
+    /// Hand-built test code, lowered through the load-time stack check
+    /// the way every function the VM runs is.
+    pub(crate) fn verified_compact(function: &Function) -> bex_vm_types::bytecode::CompactCode {
+        let no_globals = |_: bex_vm_types::GlobalIndex| None;
+        function
+            .bytecode
+            .lower_verified(
+                &bex_vm_types::stack_effect::StackContext::new(&no_globals),
+                function.real_local_count,
+            )
+            .expect("hand-built test code passes the stack check")
     }
 
     pub(crate) fn native_function_object() -> Object {
@@ -867,7 +1004,7 @@ pub(crate) mod tests {
             telemetry_function_id: None,
             telemetry_registration: bex_vm_types::FunctionRegistration::default(),
             telemetry_policy_id: btel_types::TelemetryPolicyId::none(),
-            compiled_body: None,
+            hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_type::Span::fake(),
@@ -911,7 +1048,7 @@ pub(crate) mod tests {
             constants: vec![ConstValue::Int(42)],
             ..Bytecode::default()
         };
-        function.bytecode.compact = Some(function.bytecode.lower_to_compact());
+        function.bytecode.compact = Some(verified_compact(&function));
         let mut vm = test_vm(vec![Object::Function(function)]);
         let entry = vm.idx_to_ptr(ObjectIndex::from_raw(0));
         let Object::Function(function) = vm.get_object(entry) else {
@@ -1045,10 +1182,16 @@ pub(crate) mod tests {
         };
         function.kind = FunctionKind::Bytecode;
         function.bytecode = Bytecode {
-            instructions: vec![Instruction::SetCallTrace, Instruction::Return],
+            instructions: vec![
+                Instruction::LoadConst(0),
+                Instruction::SetCallTrace,
+                Instruction::LoadConst(0),
+                Instruction::Return,
+            ],
+            constants: vec![bex_vm_types::ConstValue::Null],
             ..Bytecode::default()
         };
-        function.bytecode.compact = Some(function.bytecode.lower_to_compact());
+        function.bytecode.compact = Some(verified_compact(&function));
         let mut vm = test_vm(vec![Object::Function(function)]);
         let entry = vm.idx_to_ptr(ObjectIndex::from_raw(0));
         vm.set_entry_point(entry, &[]);
@@ -1185,6 +1328,221 @@ pub(crate) mod tests {
         assert!(named_paths[&timings[5].0].1.contains("<lambda"));
     }
 
+    /// Run `main` with the dispatch fast path on or off, at the telemetry
+    /// level `level`, under a context every frame inherits (as the engine
+    /// installs one). Returns the result and what telemetry recorded: span
+    /// records, and timing completions, without clock readings, and with
+    /// engine-allocated identities numbered by first appearance (see
+    /// `normalized_ids`) and functions named.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn recorded_run(
+        source: &str,
+        fast_path: bool,
+        level: btel_settings::mode::AutoTelemetryLevel,
+    ) -> (i64, Vec<String>, Vec<String>) {
+        use btel_types::context::{Context, ContextPatch, ContextValue};
+
+        use crate::telemetry::{SpanRecord, TimingRecord};
+
+        let program = baml_test_support::compile_source(source);
+        let entry = program.rendered_callables()["user.main"].object.raw();
+        let mut vm = BexVm::from_program(program, Arc::new(AtomicBool::new(false))).unwrap();
+        vm.dispatch_fast_path = fast_path;
+        vm.telemetry = Some(TelemetryState::new_root(
+            Arc::new(TelemetryPolicies::with_auto_level(level)),
+            btel_clock::ClockRuntime::new(btel_clock::ClockMode::Monotonic).start_run(),
+            crate::telemetry::test_runtime(),
+        ));
+        vm.set_root_context(
+            Context::default().with_patch(&ContextPatch {
+                metadata: [(
+                    "baml_version".to_owned(),
+                    Some(ContextValue::String("test".to_owned())),
+                )]
+                .into(),
+                distinct_id: None,
+            }),
+        );
+        vm.set_entry_point(vm.heap.compile_time_ptr(entry), &[]);
+        let result = loop {
+            match vm.exec().unwrap() {
+                VmExecState::EarlyYield => {}
+                VmExecState::Complete(value) => break value.as_int().unwrap(),
+                other => panic!("unexpected execution state: {other:?}"),
+            }
+        };
+
+        let state = vm.telemetry.as_ref().unwrap();
+        let mut ids = HashMap::new();
+        let name = |id| {
+            vm.heap
+                .function_metadata(vm.proof(), id)
+                .map(|metadata| metadata.fqn)
+        };
+        let mut spans = Vec::new();
+        for record in state.span_records() {
+            spans.push(match record {
+                // Names and the caller's pc are kept whole.
+                SpanRecord::CallPathDefined {
+                    call_path,
+                    parent_call_path,
+                    visible_caller,
+                    caller_pc,
+                    callee,
+                    edge,
+                } => format!(
+                    "{} from {:?} to {:?} at pc {caller_pc}",
+                    normalized_ids(
+                        &format!("{call_path:?} in {parent_call_path:?} ({edge:?})"),
+                        &mut ids,
+                    ),
+                    visible_caller.and_then(name),
+                    name(*callee),
+                ),
+                // Its clock prints durations in units that vary by run.
+                SpanRecord::ThreadSpanAnnouncement {
+                    id,
+                    parent_id,
+                    spawn_call_path,
+                    name: thread_name,
+                    ..
+                } => format!(
+                    "{} {thread_name:?}",
+                    normalized_ids(
+                        &format!("thread {id:?} in {parent_id:?} by {spawn_call_path:?}"),
+                        &mut ids,
+                    ),
+                ),
+                other => normalized_ids(&format!("{other:?}"), &mut ids),
+            });
+        }
+        let mut timings = Vec::new();
+        for record in state.timing_records() {
+            match record {
+                TimingRecord::FunctionTimingCompletion {
+                    call_path,
+                    outcome,
+                    reentry,
+                    ..
+                } => timings.push(normalized_ids(
+                    &format!("{call_path:?} {outcome:?} reentry {reentry}"),
+                    &mut ids,
+                )),
+                TimingRecord::SysOpTime { call_path, .. } => {
+                    timings.push(normalized_ids(&format!("sysop in {call_path:?}"), &mut ids));
+                }
+                TimingRecord::ThreadSelected { .. } => {}
+            }
+        }
+        (result, spans, timings)
+    }
+
+    /// `debug` with each identity the engine allocates (a `TelemetryId`,
+    /// `CallPathId` or `FunctionId`) replaced by the order it first appeared
+    /// in this run (`ids`), in letters, and every other number (a clock
+    /// reading) masked. Digits within a word are kept; callers keep
+    /// function names out of `debug` altogether.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn normalized_ids(debug: &str, ids: &mut HashMap<String, usize>) -> String {
+        const KINDS: [&str; 3] = ["TelemetryId(", "CallPathId(", "FunctionId("];
+        let mut out = String::new();
+        let mut rest = debug;
+        'scan: while let Some(c) = rest.chars().next() {
+            for kind in KINDS {
+                let Some(tail) = rest.strip_prefix(kind) else {
+                    continue;
+                };
+                let digits = tail
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(tail.len());
+                if digits == 0 {
+                    continue;
+                }
+                let next = ids.len();
+                let mut ordinal = *ids
+                    .entry(format!("{kind}{}", &tail[..digits]))
+                    .or_insert(next);
+                out.push_str(kind);
+                loop {
+                    out.push(char::from(b'a' + u8::try_from(ordinal % 26).unwrap()));
+                    ordinal /= 26;
+                    if ordinal == 0 {
+                        break;
+                    }
+                }
+                rest = &tail[digits..];
+                continue 'scan;
+            }
+            // A digit that continues a name (`user.F1`) is part of it.
+            let in_name = out
+                .chars()
+                .next_back()
+                .is_some_and(|prev| prev.is_alphanumeric() || prev == '_');
+            if c.is_ascii_digit() && !in_name {
+                out.push('#');
+                rest = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+            } else {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+        out
+    }
+
+    /// The dispatch fast path runs plain calls and returns with telemetry on,
+    /// through the full dispatch's telemetry helpers: what it records must
+    /// be exactly what the full dispatch alone records, at every level.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn fast_path_records_what_the_full_dispatch_records() {
+        use btel_settings::mode::AutoTelemetryLevel;
+
+        let source = r#"
+            class Vec2 {
+                x: int
+                y: int
+                function norm2(self) -> int { self.x * self.x + self.y * self.y }
+            }
+            function fib(n: int) -> int { if (n <= 1) { n } else { fib(n - 1) + fib(n - 2) } }
+            function leaf(n: int) -> int { n }
+            function twice(n: int) -> int { leaf(n) + leaf(n) }
+            function id<T>(x: T) -> T { x }
+            function fail(n: int) -> int {
+                if (n % 4 == 3) { throw "fail"; }
+                leaf(n)
+            }
+            function apply(f: (int) -> int, n: int) -> int { f(n) }
+            function main() -> int {
+                let s = 0;
+                for (let i = 0; i < 12; i += 1) {
+                    s += twice(i);
+                    let v = Vec2 { x: i, y: i + 1 };
+                    s += v.norm2();
+                    s += fail(i) catch (e) { _ => 100 };
+                    s += apply(leaf, i) + id<int>(i);
+                }
+                let doubled = [1, 2, 3].map((n: int) -> int { twice(n) });
+                s + fib(8) + doubled[2]
+            }
+        "#;
+        for level in [
+            AutoTelemetryLevel::Low,
+            AutoTelemetryLevel::Medium,
+            AutoTelemetryLevel::High,
+        ] {
+            let full = recorded_run(source, false, level);
+            let fast = recorded_run(source, true, level);
+            assert!(
+                level == AutoTelemetryLevel::Low || !full.2.is_empty() || !full.1.is_empty(),
+                "{level:?}: the run records invocations"
+            );
+            assert_eq!(
+                fast, full,
+                "{level:?}: the fast path changes what is recorded"
+            );
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn await_and_async_sysop_start_waits_at_their_semantic_boundaries() {
@@ -1299,7 +1657,9 @@ pub(crate) mod tests {
                 Instruction::LoadConst(0),
                 Instruction::LoadConst(1),
                 Instruction::SendEvent,
-                Instruction::Jump(-3),
+                // The engine resumes an event with a null pushed.
+                Instruction::Pop(1),
+                Instruction::Jump(-4),
             ],
             constants: vec![
                 ConstValue::Object(ObjectIndex::from_raw(1)),
@@ -1307,7 +1667,7 @@ pub(crate) mod tests {
             ],
             ..Bytecode::default()
         };
-        function.bytecode.compact = Some(function.bytecode.lower_to_compact());
+        function.bytecode.compact = Some(verified_compact(&function));
         let mut vm = test_vm(vec![
             Object::Function(function),
             Object::String("tick".into()),
@@ -1318,6 +1678,8 @@ pub(crate) mod tests {
 
         for _ in 0..3 {
             assert!(matches!(vm.exec().unwrap(), VmExecState::Event { .. }));
+            // As the engine does.
+            vm.stack.push(Value::NULL);
         }
         assert!(matches!(vm.exec().unwrap(), VmExecState::EarlyYield));
     }
@@ -1450,11 +1812,12 @@ pub(crate) mod tests {
             "active trampoline frame must root its synthetic function"
         );
 
-        let (stats, _remapped_roots, forwarding) = unsafe { vm.heap.collect_garbage(&roots) };
+        let gc_heap = std::sync::Arc::clone(&vm.heap);
+        let (stats, _remapped_roots, forwarding) = unsafe { gc_heap.collect_garbage(&roots) };
 
         assert_eq!(stats.live_count, 1);
         assert!(
-            forwarding.contains_key(&trampoline),
+            forwarding.get(trampoline).is_some(),
             "active trampoline function must be forwarded by GC"
         );
 
@@ -1498,7 +1861,8 @@ pub(crate) mod tests {
             "returned trampoline function must not remain rooted"
         );
 
-        let (stats, _remapped_roots, forwarding) = unsafe { vm.heap.collect_garbage(&roots) };
+        let gc_heap = std::sync::Arc::clone(&vm.heap);
+        let (stats, _remapped_roots, forwarding) = unsafe { gc_heap.collect_garbage(&roots) };
 
         assert_eq!(stats.live_count, 0);
         assert!(
@@ -1506,9 +1870,106 @@ pub(crate) mod tests {
             "GC should collect the unrooted trampoline function"
         );
         assert!(
-            !forwarding.contains_key(&trampoline),
+            forwarding.get(trampoline).is_none(),
             "unrooted trampoline function must not be forwarded after return"
         );
+    }
+
+    /// A `VirtualCall` the static cache answers is entered directly, its frame
+    /// sharing the impl's type arguments, and the site remembers the
+    /// receiver. A collection forgets it: the memo names objects by address.
+    #[test]
+    fn cached_virtual_calls_are_remembered_until_a_collection() {
+        let program = baml_test_support::compile_source(
+            r#"
+            interface Step {
+                function step(self) -> int throws never
+            }
+            class Counter<T> {
+                n: int
+                tag: T
+                implements Step {
+                    function step(self) -> int {
+                        self.n += 1;
+                        self.n
+                    }
+                }
+            }
+            function make() -> Step {
+                Counter<string> { n: 0, tag: "x" }
+            }
+            function main() -> int {
+                let c = make();
+                let s = 0;
+                for (let i = 0; i < 5; i += 1) {
+                    s += c.step();
+                }
+                s
+            }
+            "#,
+        );
+        let entry = program.rendered_callables()["user.main"].object.raw();
+        let mut vm = BexVm::from_program(program, Arc::new(AtomicBool::new(false))).unwrap();
+        vm.disable_telemetry();
+        vm.set_entry_point(vm.heap.compile_time_ptr(entry), &[]);
+        let result = loop {
+            match vm.exec().expect("execution succeeds") {
+                super::VmExecState::Complete(value) => break value.as_int().unwrap(),
+                super::VmExecState::EarlyYield => {}
+                other => panic!("unexpected state: {other:?}"),
+            }
+        };
+        assert_eq!(result, 1 + 2 + 3 + 4 + 5);
+        let remembered: Vec<_> = vm
+            .virtual_call_memo
+            .iter()
+            .filter(|memo| memo.caller != 0)
+            .collect();
+        assert_eq!(
+            remembered.len(),
+            1,
+            "the loop's one call site is remembered"
+        );
+        let (_, target) = vm
+            .static_virtual_call_cache
+            .get_index(remembered[0].entry)
+            .expect("the memo names a cache entry");
+        assert!(
+            target
+                .shared_frame_type_args
+                .as_deref()
+                .is_some_and(|args| args == [bex_vm_types::RealizedTy::string()]),
+            "`Counter<string>`'s frames share its type argument",
+        );
+
+        let mut roots = Vec::new();
+        vm.collect_roots(&mut roots);
+        let heap = Arc::clone(&vm.heap);
+        let (_stats, _remapped_roots, forwarding) = unsafe { heap.collect_garbage(&roots) };
+        vm.forward_roots(&mut ::bex_vm_types::ForwardRoots::new(&forwarding, &*heap));
+        assert!(vm.virtual_call_memo.iter().all(|memo| memo.caller == 0));
+    }
+
+    /// A frame that shares a dispatch cache entry's type arguments copies
+    /// them before writing (`BindType`), so the entry and the next frames
+    /// that share it keep the original arguments.
+    #[test]
+    fn shared_frame_type_args_copy_before_a_write() {
+        let shared: Arc<[bex_vm_types::RealizedTy]> =
+            Arc::from(vec![bex_vm_types::RealizedTy::int()]);
+        let mut args = super::FrameTypeArgs::shared(Arc::clone(&shared));
+        assert!(!args.owns_nothing());
+        args.to_mut().push(bex_vm_types::RealizedTy::string());
+        assert_eq!(&shared[..], &[bex_vm_types::RealizedTy::int()]);
+        assert_eq!(
+            args.as_slice(),
+            &[
+                bex_vm_types::RealizedTy::int(),
+                bex_vm_types::RealizedTy::string()
+            ]
+        );
+        assert!(matches!(args.0, super::FrameTypeArgsRepr::Owned(_)));
+        assert!(super::FrameTypeArgs::default().owns_nothing());
     }
 
     /// A declaration is reachable from a frame's bound types through the type's
@@ -1522,7 +1983,7 @@ pub(crate) mod tests {
         let class_ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("LiveArg")),
-            fields: Vec::new(),
+            body: bex_vm_types::ClassBody::Fields(Vec::new()),
             description: None,
             alias: None,
             docstring: None,
@@ -1542,7 +2003,8 @@ pub(crate) mod tests {
         frame.type_args = vec![bex_vm_types::RealizedTy::Class(
             bex_vm_types::TypeHead::new(class_ptr, tag),
             Box::new([]),
-        )];
+        )]
+        .into();
 
         let mut roots = Vec::new();
         vm.collect_roots(&mut roots);
@@ -1551,10 +2013,10 @@ pub(crate) mod tests {
             "a live realized frame argument must root its declaration without metadata",
         );
 
-        let (_stats, _remapped_roots, forwarding) = unsafe { vm.heap.collect_garbage(&roots) };
+        let gc_heap = std::sync::Arc::clone(&vm.heap);
+        let (_stats, _remapped_roots, forwarding) = unsafe { gc_heap.collect_garbage(&roots) };
         let moved = forwarding
-            .get(&class_ptr)
-            .copied()
+            .get(class_ptr)
             .expect("the frame type argument's declaration must survive collection");
         let heap = Arc::clone(&vm.heap);
         vm.forward_roots(&mut ::bex_vm_types::ForwardRoots::new(&forwarding, &*heap));
@@ -1580,7 +2042,7 @@ pub(crate) mod tests {
                 Vec::new(),
                 baml_type::Name::new("PendingNativeArg"),
             ),
-            fields: Vec::new(),
+            body: bex_vm_types::ClassBody::Fields(Vec::new()),
             description: None,
             alias: None,
             docstring: None,
@@ -1606,10 +2068,10 @@ pub(crate) mod tests {
             "a native call's realized argument must root its runtime declaration",
         );
 
-        let (_stats, _remapped_roots, forwarding) = unsafe { vm.heap.collect_garbage(&roots) };
+        let gc_heap = std::sync::Arc::clone(&vm.heap);
+        let (_stats, _remapped_roots, forwarding) = unsafe { gc_heap.collect_garbage(&roots) };
         let moved = forwarding
-            .get(&class_ptr)
-            .copied()
+            .get(class_ptr)
             .expect("the pending native type argument must survive collection");
         let heap = Arc::clone(&vm.heap);
         vm.forward_roots(&mut ::bex_vm_types::ForwardRoots::new(&forwarding, &*heap));
@@ -1657,8 +2119,8 @@ struct ContextTransfer {
 
 /// Generated-code ABI; not a stable public API.
 #[doc(hidden)]
-pub mod compiled_rt;
 mod error_evidence;
+mod shape_cache;
 use error_evidence::RaiseEntry;
 
 /// The parameter list a callable value executes with; see
@@ -1837,6 +2299,10 @@ pub struct BexVm {
     /// Reference to the shared heap (long-lived, shared across VMs).
     pub heap: Arc<BexHeap>,
 
+    /// Whether calls consult a function's hot swap redirect: some package can
+    /// be swapped (BEP-087). Fixed when the VM is created.
+    hotswap_enabled: bool,
+
     pub early_yield: EarlyYieldCheck,
 
     /// Whether the dispatch loop runs eligible instructions through
@@ -1847,6 +2313,8 @@ pub struct BexVm {
 
     /// Thread-local allocation buffer (exclusive to this VM).
     pub tlab: Tlab,
+
+    shapes: shape_cache::ShapeCache,
 
     /// Global variables.
     ///
@@ -1940,6 +2408,11 @@ pub struct BexVm {
     /// thread-local twin, which reads the receiver without its lock.
     thread_local_call: bool,
     pending_trace_hooks: Vec<PendingTraceHook>,
+    /// A patch prepared on this VM and not yet queued. Its swaps preview here:
+    /// its initializers run with the call graph it will install, while every
+    /// other VM still runs the old one. Rooted, so it survives a collection
+    /// while an initializer yields.
+    pub(crate) hotswap_prepared: Option<crate::hotswap::PreparedPatch>,
     held_traces: Vec<(usize, CallTrace)>,
     /// Nearest frame with held configuration or an owned-span scope. Ordinary
     /// returns compare one index instead of inspecting both optional stacks.
@@ -1952,8 +2425,10 @@ pub struct BexVm {
     entry_trace_context: Option<Arc<ContextPatch>>,
     root_context: Context,
     pending_call_type_args: Vec<bex_vm_types::RealizedTy>,
-    /// State only compiled code uses.
-    pub(crate) compiled: compiled_rt::CompiledState,
+    /// The outer calls' `pending_call_type_args`, set aside while a call
+    /// that carries its own is dispatched. Kept here, not in a Rust local, so
+    /// a collection during the call visits them.
+    saved_call_type_args: Vec<Vec<bex_vm_types::RealizedTy>>,
     /// Set by a call that passes type arguments, for its callee's entry
     /// only: telemetry records the frame's type arguments before the call's
     /// writeback appends `pending_call_type_args` to the new frame.
@@ -1976,6 +2451,10 @@ pub struct BexVm {
     /// Fx-hashed: the keys are call sites and program types, never program
     /// input.
     static_virtual_call_cache: VirtualSiteCache<StaticVirtualCallTarget>,
+    /// The last call each of a few sites entered through
+    /// `static_virtual_call_cache`, by object identity; see
+    /// [`VirtualCallMemo`]. Weak, and cleared by every collection.
+    virtual_call_memo: Box<[VirtualCallMemo]>,
     /// The field analogue of `static_virtual_call_cache`: the physical slot a
     /// `VirtualLoadField`/`VirtualStoreField` site resolved for a receiver
     /// type, under the same rule (only immutable program-image impls enter).
@@ -2088,7 +2567,7 @@ pub enum VmExecState {
         args: Vec<Value>,
         /// The declared return type of the op, realized. A sys-op threads no
         /// type arguments, so the declaration realizes on its own; the one
-        /// exception, `call_host_value<T, E>`, is dispatched by the VM's own
+        /// exception, `_call_host_value<T, E>`, is dispatched by the VM's own
         /// host-call path with the callable's bound types.
         return_type: bex_vm_types::RealizedTy,
         /// The declared throws type of the op, realized likewise. A value a
@@ -2177,20 +2656,23 @@ pub fn convert_program_with_trace_hooks(
     program: bex_vm_types::Program,
     enabled: bool,
 ) -> Result<BytecodeProgram, VmInternalError> {
-    convert_program_with_compiled_bodies(program, enabled, None)
+    let mut bytecode = convert_program_for_load(program, enabled)?;
+    prepare_compact_code(&mut bytecode.objects.0, &bytecode.globals)?;
+    Ok(bytecode)
 }
 
-/// Convert a program with trace hooks and attach compiled bodies to their bytecode functions.
-pub fn convert_program_with_compiled_bodies(
+/// [`convert_program_with_trace_hooks`] without lowering to compact code,
+/// for a loader that changes constants (float boxing) and then calls
+/// [`prepare_compact_code`] itself: lowering, and the stack check that comes
+/// with it, run once.
+pub fn convert_program_for_load(
     program: bex_vm_types::Program,
     enabled: bool,
-    compiled_bodies: Option<CompiledBodies>,
 ) -> Result<BytecodeProgram, VmInternalError> {
     // The one road from an executable into a VM: a decoded program is
     // checked against the format's laws here, and everything after — the
     // rendered views, the loader — indexes into a program that keeps them.
     program.validate()?;
-    let body_names = compiled_rt::validate_compiled_program(&program, compiled_bodies)?;
     let callables = program.rendered_callables();
     // Convert objects, attaching native functions
     let mut objects: Vec<Object> = program
@@ -2199,15 +2681,9 @@ pub fn convert_program_with_compiled_bodies(
         .map(crate::package_baml::attach_builtins)
         .collect::<Result<Vec<_>, _>>()?;
 
-    // Call specialization needs compiled bodies attached before compact lowering.
-    if let Some(bodies) = compiled_bodies {
-        compiled_rt::attach_compiled_bodies(&mut objects, bodies.table, &body_names)?;
-    }
-
     if !enabled {
         disable_declared_trace_hooks(&mut objects);
     }
-    prepare_compact_code(&mut objects, &program.globals);
 
     // The by-name view of the executable's callables, from the package
     // tables: declared functions and class methods only. Lambdas, helpers,
@@ -2276,22 +2752,50 @@ fn disable_declared_trace_hooks(objects: &mut [Object]) {
 /// then specialize calls against that final image. The serializable instruction
 /// streams remain unchanged. Always rebuild before selecting fast paths so a
 /// previous specialization cannot outlive a change to constants or globals.
-pub fn prepare_compact_code(objects: &mut [Object], globals: &[bex_vm_types::ConstValue]) {
+///
+/// Every function's operand stack is verified on the way
+/// ([`bex_vm_types::Bytecode::lower_verified`]); one that fails rejects the
+/// program, since the dispatch loop pushes within the bound the check proves.
+///
+/// # Errors
+///
+/// A function whose operand stack the check cannot prove consistent and
+/// bounded.
+pub fn prepare_compact_code(
+    objects: &mut [Object],
+    globals: &[bex_vm_types::ConstValue],
+) -> Result<(), VmInternalError> {
+    // A call without a recorded layout passes its callee's arity; every
+    // static callee is a global naming a function.
+    let arities: Vec<Option<usize>> = globals
+        .iter()
+        .map(|global| match global {
+            bex_vm_types::ConstValue::Object(index) => match objects.get(index.raw()) {
+                Some(Object::Function(function)) => Some(function.arity),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let global_arity =
+        |global: bex_vm_types::GlobalIndex| arities.get(global.raw()).copied().flatten();
+    let ctx = bex_vm_types::stack_effect::StackContext::new(&global_arity);
     for object in objects.iter_mut() {
         if let Object::Function(function) = object {
-            let compact = if function.compiled_body.is_some() {
-                let mut compact = function.bytecode.lower_to_compact_with_offsets();
-                compact
-                    .code
-                    .extend(crate::compiled_rt::stub::CODE.map(|op| op as u8));
-                compact
-            } else {
-                function.bytecode.lower_to_compact()
-            };
+            let compact = function
+                .bytecode
+                .lower_verified(&ctx, function.real_local_count)
+                .map_err(|error| {
+                    VmInternalError::InvalidProgram(bex_vm_types::types::InvalidProgram(format!(
+                        "function `{}` fails the operand-stack check: {error}",
+                        function.name()
+                    )))
+                })?;
             function.bytecode.compact = Some(compact);
         }
     }
     crate::call_specialize::specialize_calls(objects, globals);
+    Ok(())
 }
 
 /// Resolve the heap pointers for the builtin `baml.errors.*` classes, indexed by
@@ -2504,7 +3008,9 @@ pub(crate) struct CallableSignature {
 /// Shares [`function_object_ty`]'s contract: substitution realizes fully or the
 /// frame layout is broken, so there is no coarse fallback. Reflection reports
 /// the same type the matcher tests against.
-fn function_callable_signature<C: baml_type::normalize::TypeContext<bex_vm_types::TypeHead>>(
+pub(crate) fn function_callable_signature<
+    C: baml_type::normalize::TypeContext<bex_vm_types::TypeHead>,
+>(
     ctx: &C,
     f: &bex_vm_types::types::Function,
     type_args: &[bex_vm_types::RealizedTy],
@@ -2547,12 +3053,14 @@ fn value_type_tag(value: Value) -> i64 {
             let obj = unsafe { ptr.get() };
             match obj {
                 Object::Float(_) => type_tags::FLOAT,
+                Object::Int(_) => type_tags::INT,
                 Object::String(_) => type_tags::STRING,
                 Object::Bigint(_) => type_tags::BIGINT,
                 Object::Uint8Array(_) => type_tags::UINT8ARRAY,
                 Object::Variant(_) => type_tags::ENUM,
                 Object::Array(_) => type_tags::LIST,
                 Object::Map(_) => type_tags::MAP,
+                Object::Tuple(_) => type_tags::TUPLE,
                 Object::Function(_) => type_tags::FUNCTION,
                 Object::Closure(_) => type_tags::FUNCTION,
                 Object::BoundMethod(_) => type_tags::FUNCTION,
@@ -2561,7 +3069,6 @@ fn value_type_tag(value: Value) -> i64 {
                 Object::Cell(_) => type_tags::UNKNOWN,
                 Object::Future(_) => type_tags::FUTURE,
                 Object::Enum(_) => type_tags::ENUM,
-                Object::RustData(_) => type_tags::UNKNOWN,
                 Object::Type(_) => type_tags::TYPE,
                 Object::Class(_) => type_tags::UNKNOWN,
                 Object::TypeAlias(_) => type_tags::UNKNOWN,
@@ -2571,13 +3078,16 @@ fn value_type_tag(value: Value) -> i64 {
                 Object::Tombstone => Object::tombstone_reached(),
                 #[cfg(feature = "heap_debug")]
                 Object::Sentinel(_) => type_tags::UNKNOWN,
-                Object::Instance(instance) => {
+                Object::Instance => unsafe { InstanceRef::of(ptr) }
+                    .expect("an instance pointer")
+                    .class_object()
+                    .type_tag
+                    .as_i64(),
+                Object::RustInstance(instance) => {
                     let class_obj = unsafe { instance.class.get() };
                     let Object::Class(class) = class_obj else {
-                        unreachable!("Instance.class does not point to a Class object")
+                        unreachable!("RustInstance.class does not point to a Class object")
                     };
-                    // An instance dispatches on its class's head identity; the
-                    // primitive arms above are raw tags in the same space.
                     class.type_tag.as_i64()
                 }
             }
@@ -2680,6 +3190,7 @@ impl BexVm {
         // Each BexThread owns a VM, including the main thread. Its stack limit
         // is independent of the shared heap and every other thread's stacks.
         let budget = ThreadStackBudget::default();
+        let hotswap_enabled = heap.hotswap_on();
         Self {
             frames: FrameStack::new(budget.clone()),
             pending_entry_frame_panic: None,
@@ -2687,9 +3198,11 @@ impl BexVm {
             op_count: 0,
             cur_pc: 0,
             heap,
+            hotswap_enabled,
             early_yield,
             dispatch_fast_path: true,
             tlab,
+            shapes: shape_cache::ShapeCache::new(),
             globals,
             pending_globals: None,
             error_class_ptrs,
@@ -2704,6 +3217,7 @@ impl BexVm {
             pending_call_trace: None,
             thread_local_call: false,
             pending_trace_hooks: Vec::new(),
+            hotswap_prepared: None,
             held_traces: Vec::new(),
             trace_scope_frame: usize::MAX,
             entry_reservation: None,
@@ -2713,10 +3227,12 @@ impl BexVm {
             entry_trace_context: None,
             root_context: Context::default(),
             pending_call_type_args: Vec::new(),
-            compiled: compiled_rt::CompiledState::default(),
+            saved_call_type_args: Vec::new(),
             pending_call_passes_type_args: false,
             static_load_type_cache: FxHashMap::default(),
             static_virtual_call_cache: VirtualSiteCache::default(),
+            virtual_call_memo: vec![VirtualCallMemo::EMPTY; VIRTUAL_CALL_MEMO_SLOTS]
+                .into_boxed_slice(),
             static_virtual_field_cache: VirtualSiteCache::default(),
             impl_cache: std::cell::RefCell::default(),
             json_decode_cache: crate::package_baml::json::DecodeCache::default(),
@@ -2774,21 +3290,12 @@ impl BexVm {
         if span.scope != self.trace_scope || span.is_closed() {
             return Err("span is closed or belongs to another runtime");
         }
-        // The activation belongs to the innermost frame. A directly called
-        // compiled body has no VM frame of its own: it replaces the context of
-        // the VM frame it runs above, which its callees inherit, and its
-        // record restores that context when the body returns.
-        let (frame_idx, record) = match self.top_frame() {
-            Some(FrameAt::Record(record)) => {
-                (compiled_rt::record_ref(record).anchor() - 1, Some(record))
-            }
-            _ => (self.frames.len().saturating_sub(1), None),
-        };
-        let level = record.map(|record| compiled_rt::record_ref(record).level());
+        // The activation belongs to the innermost frame.
+        let frame_idx = self.frames.len().saturating_sub(1);
         if self
             .manual_activations
             .last()
-            .is_some_and(|active| active.frame == frame_idx && active.record == level)
+            .is_some_and(|active| active.frame == frame_idx)
         {
             return Err("span scope is already active");
         }
@@ -2798,15 +3305,25 @@ impl BexVm {
         let context = std::mem::replace(&mut frame.context, span.context.clone());
         self.manual_activations.push(ManualActivation {
             frame: frame_idx,
-            record: level,
             context,
             telemetry: self.telemetry.as_mut().and_then(|state| span.enter(state)),
         });
-        match record {
-            Some(record) => compiled_rt::record_ref(record).scoped.set(true),
-            None => self.trace_scope_frame = frame_idx,
-        }
+        self.trace_scope_frame = frame_idx;
         Ok(())
+    }
+
+    /// Make `args` the pending call's type arguments, setting the outer
+    /// call's aside until [`Self::restore_call_type_args`].
+    fn save_call_type_args(&mut self, args: Vec<bex_vm_types::RealizedTy>) {
+        let outer = std::mem::replace(&mut self.pending_call_type_args, args);
+        self.saved_call_type_args.push(outer);
+    }
+
+    fn restore_call_type_args(&mut self) {
+        self.pending_call_type_args = self
+            .saved_call_type_args
+            .pop()
+            .expect("a call saved its outer type arguments");
     }
 
     fn hold_trace(&mut self, frame_idx: usize, trace: CallTrace) {
@@ -2837,31 +3354,11 @@ impl BexVm {
         }
         if let Some(previous) = self
             .manual_activations
-            .pop_if(|active| active.frame == frame_idx && active.record.is_none())
+            .pop_if(|active| active.frame == frame_idx)
         {
             self.restore_activation(previous);
         }
         self.reset_trace_scope_frame();
-    }
-
-    /// End the manual span activation scoped to the record `record`, whose
-    /// body is returning or being unwound.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn end_record_activation(&mut self, record: *const compiled_rt::FrameRecord) {
-        let record = compiled_rt::record_ref(record);
-        record.scoped.set(false);
-        let level = Some(record.level());
-        if let Some(previous) = self
-            .manual_activations
-            .pop_if(|active| active.record == level)
-        {
-            self.restore_activation(previous);
-            let context = self.current_context().clone();
-            if let Some(telemetry) = &mut self.telemetry {
-                telemetry.set_context(context);
-            }
-        }
     }
 
     fn restore_activation(&mut self, previous: ManualActivation) {
@@ -2874,27 +3371,21 @@ impl BexVm {
     }
 
     /// The nearest VM frame with held configuration or a manual activation
-    /// of its own. Activations scoped to records end with their records.
+    /// of its own.
     fn reset_trace_scope_frame(&mut self) {
         self.trace_scope_frame = self
             .held_traces
             .last()
             .map(|(frame, _)| *frame)
             .into_iter()
-            .chain(
-                self.manual_activations
-                    .iter()
-                    .rev()
-                    .find(|scope| scope.record.is_none())
-                    .map(|scope| scope.frame),
-            )
+            .chain(self.manual_activations.last().map(|scope| scope.frame))
             .max()
             .unwrap_or(usize::MAX);
     }
 
     pub(crate) fn current_span_id(&self) -> Option<bex_vm_types::trace::SpanId> {
         self.telemetry.as_ref()?;
-        self.frame_receipt(self.top_frame()?)?
+        self.frame_receipt(self.frames.len().checked_sub(1)?)?
             .span_id()
             .map(|local| bex_vm_types::trace::SpanId::new(self.trace_scope, local))
     }
@@ -3055,7 +3546,7 @@ impl BexVm {
         let callee = self
             .frame_function_identity(frame_idx)
             .expect("hook target identity");
-        let caller_at = pending.caller.and_then(|level| self.frame_at_level(level));
+        let caller_at = pending.caller.and_then(|caller| self.live_frame(caller));
         let caller = caller_at.and_then(|at| self.frame_identity(at));
         let observed = caller_at.is_some_and(|at| self.frame_receipt(at).is_some());
         // Resolve captured parameter cells without allocating for ordinary arities.
@@ -3098,11 +3589,17 @@ impl BexVm {
         Ok(())
     }
 
+    /// The context the invocation runs under. Telemetry takes it at once: a
+    /// thread marked running before its entry frame announces itself with
+    /// the context it has then.
     pub fn set_root_context(&mut self, context: Context) {
         assert!(
             self.frames.is_empty(),
             "root context must precede invocation entry"
         );
+        if let Some(telemetry) = &mut self.telemetry {
+            telemetry.set_context(context.clone());
+        }
         self.root_context = context;
     }
 
@@ -3112,20 +3609,12 @@ impl BexVm {
             .map(TelemetryState::hidden_spawn_context)
     }
 
-    pub fn set_invocation_ancestry(&mut self, context: &crate::telemetry::ThreadSpawnContext) {
-        if let Some(telemetry) = &mut self.telemetry {
-            telemetry.configure_spawn(context);
-        }
-    }
-
     pub fn set_entry_reservation(&mut self, reservation: &bex_vm_types::trace::ReservedSpanData) {
         self.entry_reservation = Some(reservation.clone());
     }
 
     pub(crate) fn passthrough_trace(&self) -> Result<CallTrace, &'static str> {
-        // A pass-through body always runs in a VM frame; a directly called
-        // compiled body above one is a different invocation.
-        let Some(FrameAt::Vm(frame)) = self.top_frame() else {
+        let Some(frame) = self.frames.len().checked_sub(1) else {
             return Err("trace._passthrough requires a pass-through invocation");
         };
         // Only this exact invocation can access its held config. Never search ancestors.
@@ -3188,20 +3677,10 @@ impl BexVm {
         name: Option<Arc<str>>,
         data: Value,
     ) {
-        self.record_log_at(FrameAt::Vm(frame_idx), level, name, data);
-    }
-
-    pub(crate) fn record_log_at(
-        &mut self,
-        frame: FrameAt,
-        level: btel_records::LogLevel,
-        name: Option<Arc<str>>,
-        data: Value,
-    ) {
         if self.telemetry.is_none() {
             return;
         }
-        let Some(function) = self.frame_identity(frame) else {
+        let Some(function) = self.frame_identity(frame_idx) else {
             return;
         };
         // SAFETY: SendEvent executes under the heap permit and roots its frame.
@@ -3230,42 +3709,51 @@ impl BexVm {
             .iter()
             .rev()
             .find_map(|frame| match frame {
-                Frame::Bytecode(frame) => Some(frame.context.clone()),
+                Frame::Bytecode(frame) => Some(&frame.context),
                 Frame::Native(_) => None,
             })
-            .unwrap_or_else(|| self.root_context.clone());
-        state.set_context(context);
+            .unwrap_or(&self.root_context);
+        state.select_context(context);
+    }
+
+    /// What a `$trace` value selects: a `trace.Options`' settings or a
+    /// `trace.ReservedSpan`'s reservation, or `None` for any other value.
+    fn trace_selection(&self, value: Value) -> Option<TraceSelection<'_>> {
+        match &self.as_rust_instance(&value).ok()?.payload {
+            bex_vm_types::RustPayload::TraceOptions(options) => {
+                Some(TraceSelection::Options(options))
+            }
+            bex_vm_types::RustPayload::ReservedSpan(reservation) => {
+                Some(TraceSelection::Reservation(reservation))
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn span_creation_trace(&self, value: Value) -> Result<CallTrace, &'static str> {
-        use bex_vm_types::trace::{ReservedSpanData, TraceOptionsData};
         let held = self.passthrough_trace()?;
-        let handle = self
-            .as_instance(&value)
-            .ok()
-            .filter(|i| !i.fields.is_empty())
-            .map(|i| i.load_field(0))
-            .ok_or("invalid trace configuration")?;
-        let (options, reserved_id, reservation) = if let Ok(options) =
-            self.as_rust_data::<TraceOptionsData>(&handle)
+        let (options, reserved_id, reservation) = match self
+            .trace_selection(value)
+            .ok_or("invalid trace configuration")?
         {
-            (options.clone(), None, None)
-        } else if let Ok(reservation) = self.as_rust_data::<ReservedSpanData>(&handle) {
-            if !held
-                .reservation
-                .as_ref()
-                .is_some_and(|claim| claim.shares_claim(reservation))
-            {
-                return Err("reservation claim does not belong to this pass-through invocation");
+            TraceSelection::Options(options) => (options.clone(), None, None),
+            TraceSelection::Reservation(reservation) => {
+                if !held
+                    .reservation
+                    .as_ref()
+                    .is_some_and(|claim| claim.shares_claim(reservation))
+                {
+                    return Err(
+                        "reservation claim does not belong to this pass-through invocation",
+                    );
+                }
+                let id = reservation.materialize(self.trace_scope)?;
+                (
+                    reservation.options.clone(),
+                    Some(id),
+                    Some(reservation.clone()),
+                )
             }
-            let id = reservation.materialize(self.trace_scope)?;
-            (
-                reservation.options.clone(),
-                Some(id),
-                Some(reservation.clone()),
-            )
-        } else {
-            return Err("invalid trace configuration");
         };
         Ok(CallTrace {
             telemetry: crate::telemetry::TraceConfig {
@@ -3281,21 +3769,16 @@ impl BexVm {
     }
 
     fn trace_config(&mut self, value: Value) -> Result<CallTrace, VmError> {
-        use bex_vm_types::trace::{ReservationError, ReservedSpanData, TraceOptionsData};
+        use bex_vm_types::trace::ReservationError;
 
-        let handle = self
-            .as_instance(&value)
-            .ok()
-            .and_then(|instance| (!instance.fields.is_empty()).then(|| instance.load_field(0)));
-        let Some(handle) = handle else {
+        let Some(selection) = self.trace_selection(value) else {
             return Err(
                 self.trace_attachment_error("$trace expects trace.Options or trace.ReservedSpan")
             );
         };
-        let (options, reserved_id, reservation) =
-            if let Ok(options) = self.as_rust_data::<TraceOptionsData>(&handle) {
-                (options.clone(), None, None)
-            } else if let Ok(reservation) = self.as_rust_data::<ReservedSpanData>(&handle) {
+        let (options, reserved_id, reservation) = match selection {
+            TraceSelection::Options(options) => (options.clone(), None, None),
+            TraceSelection::Reservation(reservation) => {
                 if reservation.is_forwarded_claim()
                     && !self
                         .passthrough_trace()
@@ -3325,10 +3808,8 @@ impl BexVm {
                     Some(local),
                     Some(reservation.clone()),
                 )
-            } else {
-                return Err(self
-                    .trace_attachment_error("$trace expects trace.Options or trace.ReservedSpan"));
-            };
+            }
+        };
         Ok(CallTrace {
             telemetry: crate::telemetry::TraceConfig {
                 mode: options.mode,
@@ -3529,7 +4010,10 @@ impl BexVm {
     /// The error a `baml.errors.Context` describes.
     fn context_error(&self, context: Value) -> Result<Value, VmInternalError> {
         let instance = self.as_instance(&context)?;
-        Ok(crate::package_baml::view::errors::Context { instance }.error())
+        Ok(crate::package_baml::view::errors::Context {
+            instance: &instance,
+        }
+        .error())
     }
 
     /// The trace a `baml.errors.Context` records, as the unwinder reports it
@@ -3538,22 +4022,27 @@ impl BexVm {
         use crate::package_baml::view::errors;
 
         let instance = self.as_instance(&context)?;
-        let stack_trace = errors::Context { instance }.stack_trace();
+        let stack_trace = errors::Context {
+            instance: &instance,
+        }
+        .stack_trace();
         let instance = self.as_instance(&stack_trace)?;
-        errors::StackTrace { instance }
-            .frames(self)
-            .iter()
-            .map(|frame| {
-                let frame = errors::StackFrame {
-                    instance: self.as_instance(frame)?,
-                };
-                Ok(StackFrame {
-                    function_name: frame.function_name(self).to_string(),
-                    file_path: frame.file(self).to_string(),
-                    error_line: usize::try_from(frame.line()).unwrap_or_default(),
-                })
+        errors::StackTrace {
+            instance: &instance,
+        }
+        .frames(self)
+        .iter()
+        .map(|frame| {
+            let frame = errors::StackFrame {
+                instance: &self.as_instance(frame)?,
+            };
+            Ok(StackFrame {
+                function_name: frame.function_name(self).to_string(),
+                file_path: frame.file(self).to_string(),
+                error_line: usize::try_from(frame.line()).unwrap_or_default(),
             })
-            .collect()
+        })
+        .collect()
     }
 
     /// A `baml.errors.Context` for `error` with `source`'s trace and cause:
@@ -3565,7 +4054,9 @@ impl BexVm {
     ) -> Result<Value, VmInternalError> {
         let (stack_trace, cause) = {
             let instance = self.as_instance(&source)?;
-            let source = crate::package_baml::view::errors::Context { instance };
+            let source = crate::package_baml::view::errors::Context {
+                instance: &instance,
+            };
             (
                 source.stack_trace(),
                 source.cause(self).unwrap_or(Value::NULL),
@@ -3607,20 +4098,8 @@ impl BexVm {
     fn handler_contexts<const ALL: bool>(&self) -> SmallVec<[Value; 1]> {
         let mut contexts = SmallVec::new();
         let mut innermost_bc = true;
-        for frame in self.stack_view().into_iter().rev() {
-            let compiled_cause = match frame {
-                FrameAt::Record(_) => Some(self.frame_cause(frame)),
-                FrameAt::Vm(depth) if self.compiled_at(depth).is_some() => {
-                    Some(self.frame_cause(FrameAt::Vm(depth)))
-                }
-                FrameAt::Vm(_) => None,
-            };
-            if let Some(cause) = compiled_cause {
-                innermost_bc = false;
-                contexts.extend(cause);
-            } else if let FrameAt::Vm(depth) = frame
-                && let Frame::Bytecode(bf) = &self.frames[depth]
-            {
+        for depth in (0..self.frames.len()).rev() {
+            if let Frame::Bytecode(bf) = &self.frames[depth] {
                 let pc = if innermost_bc {
                     self.cur_pc
                 } else {
@@ -3735,17 +4214,37 @@ impl BexVm {
         unsafe { ptr.get() }
     }
 
+    /// The instance `ptr` names, or `None` when it names an object. Shared
+    /// like [`Self::get_object`]: the instance's slots are atomic.
+    #[inline]
+    pub fn get_instance(&self, ptr: HeapPtr) -> Option<InstanceRef> {
+        // SAFETY: as for `get_object`.
+        unsafe { InstanceRef::of(ptr) }
+    }
+
+    /// `field` as a value, a raw float inline when it has an inline encoding.
+    #[inline]
+    pub fn field_to_value(&mut self, field: Field) -> Value {
+        match field {
+            Field::Value(value) => value,
+            Field::Float(float) => self.float_value(float),
+            Field::Int(int) => self.int_value(int),
+        }
+    }
+
+    /// Field `index` of `instance` as a value, boxing a raw float.
+    pub fn load_field_value(&mut self, instance: InstanceRef, index: usize) -> Value {
+        let field = instance.load(index);
+        self.field_to_value(field)
+    }
+
     /// The `Object::Package` the root spells as `pkg`, if any.
     fn package(&self, pkg: &Name) -> Option<&bex_vm_types::types::Package> {
         self.get_object(self.packages.accessible(pkg)?).as_package()
     }
 
-    fn package_for_type(&self, qtn: &baml_type::TypeName) -> Option<&bex_vm_types::types::Package> {
-        self.package_for_type_in(self.current_runtime_package(), qtn)
-    }
-
-    /// [`Self::package_for_type`] against an explicitly chosen runtime package
-    /// rather than the executing frame's.
+    /// The package declaring `qtn`, resolved against an explicitly chosen
+    /// runtime package rather than the executing frame's.
     ///
     /// Reflection resolves names that belong to a package it is *inspecting*,
     /// not the one it is running in: a bound declared inside a
@@ -3773,18 +4272,10 @@ impl BexVm {
         self.package(qtn.package())
     }
 
-    /// Look up a class or enum object by its qualified type name. Classes and
-    /// enums share one type namespace, so a name resolves to at most one object.
-    ///
-    /// Only declared types resolve here: a runtime-created declaration is
-    /// anonymous, so there is no qualified name to look it up by — it is
-    /// reached through heads and mount surfaces instead.
-    pub fn lookup_type(&self, qtn: &baml_type::TypeName) -> Option<HeapPtr> {
-        self.lookup_type_in(self.current_runtime_package(), qtn)
-    }
-
-    /// [`Self::lookup_type`] rooted at an explicitly chosen runtime package
-    /// (a null pointer for the program's root).
+    /// Look up a class or enum object by its qualified type name, rooted at
+    /// an explicitly chosen runtime package. Classes and enums share one type
+    /// namespace, so a name resolves to at most one object. A null pointer
+    /// selects the program's root.
     pub fn lookup_type_in(
         &self,
         current_ptr: HeapPtr,
@@ -3811,39 +4302,35 @@ impl BexVm {
     /// classes, decided by the class it points at — the stdlib's own
     /// declaration, never one that merely renders under the same name.
     pub fn is_panic(&self, value: Value) -> bool {
-        value.as_object_ptr().is_some_and(|ptr| {
-            matches!(
-                self.get_object(ptr),
-                Object::Instance(instance) if self.panic_class_ptrs.contains(&instance.class)
-            )
-        })
+        self.instance_class(value)
+            .is_some_and(|class| self.panic_class_ptrs.contains(&class))
     }
 
-    /// The declaration of the standard library's error class `class`.
-    pub fn error_class_ptr(&self, class: ErrorClass) -> HeapPtr {
-        self.error_class_ptrs[class as usize]
+    /// The class of the instance `value` names, if it names one.
+    #[inline]
+    pub fn instance_class(&self, value: Value) -> Option<HeapPtr> {
+        self.class_instance(value.as_object_ptr()?)
+            .map(|(class, _)| class)
     }
 
-    /// Whether `value` is a panic of exactly `class`, by the class's identity.
-    pub fn is_panic_of(&self, value: Value, class: PanicClass) -> bool {
-        value.as_object_ptr().is_some_and(|ptr| {
-            matches!(
-                self.get_object(ptr),
-                Object::Instance(instance) if instance.class == self.panic_class_ptrs[class as usize]
-            )
-        })
+    /// The instance at `ptr` a BEP-042 `cleanup` runs on, if it is one.
+    pub fn cleanup_subject(&self, ptr: HeapPtr) -> Option<bex_vm_types::CleanupSubject> {
+        // SAFETY: as for `get_object`.
+        unsafe { bex_vm_types::CleanupSubject::at(ptr) }
+    }
+
+    /// The class the instance at `ptr` belongs to and the type arguments it
+    /// was built at, for a field-backed or a `@@rust_type` instance alike.
+    pub fn class_instance(&self, ptr: HeapPtr) -> Option<(HeapPtr, &[bex_vm_types::RealizedTy])> {
+        // SAFETY: as for `get_object`.
+        unsafe { Object::class_instance_at(ptr) }
     }
 
     /// Whether `value` is the cancellation panic, `baml.panics.Cancelled`,
     /// by its class's identity.
     pub fn is_cancelled_panic(&self, value: Value) -> bool {
-        value.as_object_ptr().is_some_and(|ptr| {
-            matches!(
-                self.get_object(ptr),
-                Object::Instance(instance)
-                    if self.panic_class_ptrs.get(PanicClass::Cancelled as usize)
-                        == Some(&instance.class)
-            )
+        self.instance_class(value).is_some_and(|class| {
+            self.panic_class_ptrs.get(PanicClass::Cancelled as usize) == Some(&class)
         })
     }
 
@@ -3893,16 +4380,10 @@ impl BexVm {
         Some(bex_vm_types::TypeHead::new(ptr, tag))
     }
 
-    /// Look up an interface object by its qualified type name. The returned
-    /// pointer is the canonical `Object::Interface` for the interface — the same
-    /// pointer that keys every package's [`bex_vm_types::types::Package::impl_rules`], so it can be
-    /// used to resolve an interface's impls in O(1).
-    pub fn lookup_interface(&self, qtn: &baml_type::TypeName) -> Option<HeapPtr> {
-        self.lookup_interface_in(self.current_runtime_package(), qtn)
-    }
-
-    /// [`Self::lookup_interface`] rooted at an explicitly chosen runtime
-    /// package. See `package_for_type_in` (private) for why reflection needs
+    /// Look up an interface object by its qualified type name, rooted at an
+    /// explicitly chosen runtime package. The returned pointer is the
+    /// canonical `Object::Interface`, the same pointer that keys every
+    /// package's [`bex_vm_types::types::Package::impl_rules`]. See `package_for_type_in` (private) for why reflection needs
     /// a root other than the executing frame's.
     pub fn lookup_interface_in(
         &self,
@@ -3954,13 +4435,9 @@ impl BexVm {
         })
     }
 
-    /// The `Object::TypeAlias` pointer for `qtn`, if its package declares one.
-    pub fn lookup_type_alias_ptr(&self, qtn: &baml_type::TypeName) -> Option<HeapPtr> {
-        self.lookup_type_alias_ptr_in(self.current_runtime_package(), qtn)
-    }
-
-    /// [`Self::lookup_type_alias_ptr`] rooted at an explicitly chosen runtime
-    /// package (a null pointer for the program's root).
+    /// The `Object::TypeAlias` pointer for `qtn`, if its package declares
+    /// one, rooted at an explicitly chosen runtime package (a null pointer
+    /// for the program's root).
     pub fn lookup_type_alias_ptr_in(
         &self,
         current_ptr: HeapPtr,
@@ -3974,29 +4451,6 @@ impl BexVm {
             .type_aliases
             .get(&local)
             .copied()
-    }
-
-    /// aliases survive to runtime; non-recursive ones are expanded inline).
-    ///
-    /// Reads through the package's `Object::TypeAlias` rather than a side map —
-    /// the indirection a nominal reference will eventually point at directly.
-    pub fn recursive_type_alias(
-        &self,
-        qtn: &baml_type::TypeName,
-    ) -> Option<&bex_vm_types::RealizedTy> {
-        let local = bex_vm_types::types::LocalName {
-            namespace: qtn.namespace().clone(),
-            name: qtn.name().clone(),
-        };
-        let alias_ptr = *self.package_for_type(qtn)?.type_aliases.get(&local)?;
-        // SAFETY: a package's alias map holds only compile-time
-        // `Object::TypeAlias` pointers, valid for the heap's lifetime.
-        #[expect(unsafe_code, reason = "deref a compile-time alias pointer")]
-        let object = unsafe { alias_ptr.get() };
-        match object {
-            Object::TypeAlias(alias) => Some(&alias.definition),
-            _ => None,
-        }
     }
 
     /// The definition behind a type alias, given the declaration pointer its
@@ -4046,10 +4500,9 @@ impl BexVm {
         let object = unsafe { ptr.get_mut() };
         ObjectMut {
             before: ObjectMut::footprint(object),
-            finalizable_before: ObjectMut::finalizable(object),
+            finalizable_before: Finalizable::of(object),
             object,
             debt: self.tlab.alloc_debt(),
-            ptr,
             heap: &self.heap,
         }
     }
@@ -4062,6 +4515,12 @@ impl BexVm {
     /// and end of a run, and after an operation that allocates in bulk.
     #[inline]
     fn settle(&mut self) {
+        // Text a rope materialized when it was read, which its allocation
+        // was not charged for (see `BexStr::unshared_heap_bytes`).
+        let materialized = bex_str::take_materialized_bytes();
+        if materialized != 0 {
+            self.tlab.alloc_debt().grow(materialized);
+        }
         if self.tlab.alloc_debt().balance().unsigned_abs()
             >= bex_heap::SETTLE_QUANTUM.unsigned_abs()
         {
@@ -4084,6 +4543,9 @@ impl BexVm {
     #[cold]
     #[inline(never)]
     fn poll_for_yield(&mut self) -> bool {
+        self.tlab
+            .alloc_debt()
+            .grow(bex_str::take_materialized_bytes());
         self.tlab.flush_alloc_debt();
         // The poll reads the pressure flag the settlement may have raised.
         self.tlab.take_budget_crossed();
@@ -4091,10 +4553,6 @@ impl BexVm {
     }
 
     pub(crate) fn current_runtime_package(&self) -> HeapPtr {
-        // A directly called body runs in its record's package.
-        if let Some(FrameAt::Record(record)) = self.top_frame() {
-            return compiled_rt::record_ref(record).package.get();
-        }
         self.frames
             .iter()
             .rev()
@@ -4185,6 +4643,55 @@ impl BexVm {
         }
     }
 
+    /// Variant `variant` (an int) of the enum at `enum_idx` in `package`, for
+    /// `LoadVariant`, built as `AllocVariant` builds it. A compile-time enum's
+    /// variants are permanent shared objects (see `Enum::shared_variants`); an
+    /// enum created at runtime has none, so its variant is allocated here.
+    ///
+    /// Out of line: `run_compact` is sensitive to what its arms hold.
+    #[inline(never)]
+    fn variant_value(
+        &mut self,
+        package: HeapPtr,
+        enum_idx: ObjectIndex,
+        variant: Value,
+    ) -> Result<Value, VmError> {
+        let enum_ptr = self.object_in(package, enum_idx);
+        let Object::Enum(enm) = self.get_object(enum_ptr) else {
+            return Err(VmInternalError::TypeError {
+                expected: ObjectType::Enum.into(),
+                got: ObjectType::of(self.get_object(enum_ptr)).into(),
+            }
+            .into());
+        };
+        let Some(variant_index) = variant.as_int() else {
+            return Err(VmInternalError::TypeError {
+                expected: bex_vm_types::types::Type::Int,
+                got: self.type_of(&variant),
+            }
+            .into());
+        };
+        let variant_count = enm.variants.len();
+        let Some(variant_usize) = usize::try_from(variant_index)
+            .ok()
+            .filter(|&index| index < variant_count)
+        else {
+            return Err(VmError::thrown_fresh(self.panic_to_exception_value(
+                VmPanic::IndexOutOfBounds {
+                    index: variant_index,
+                    length: variant_count,
+                },
+            )));
+        };
+        if let Some(&shared) = enm.shared_variants.get(variant_usize) {
+            return Ok(Value::object(shared));
+        }
+        Ok(Value::object(self.tlab.alloc(Object::Variant(Variant {
+            enm: enum_ptr,
+            index: variant_usize,
+        }))))
+    }
+
     /// The object at `idx` in the runtime package `package_ptr`.
     pub(crate) fn package_object(&self, package_ptr: HeapPtr, idx: ObjectIndex) -> HeapPtr {
         let Object::Package(package) = self.get_object(package_ptr) else {
@@ -4217,6 +4724,7 @@ impl BexVm {
     }
 
     /// Helper method to get `HeapPtr` from a Value, with type checking.
+    #[inline]
     fn as_object_ptr(
         &self,
         value: Value,
@@ -4253,7 +4761,25 @@ impl BexVm {
         }
     }
 
+    pub(crate) fn tuple_at_type(
+        tuple_ty: bex_vm_types::RealizedTy,
+        elements: Vec<Value>,
+    ) -> Result<bex_vm_types::Tuple, VmInternalError> {
+        let arity = elements.len();
+        match tuple_ty {
+            bex_vm_types::RealizedTy::Tuple(slots) if slots.len() == arity => {
+                bex_vm_types::Tuple::new(slots, elements)
+                    .map_err(|_| unreachable!("slot and element counts checked above"))
+            }
+            other => Err(VmInternalError::TupleTypeMismatch {
+                arity,
+                ty: other.to_string(),
+            }),
+        }
+    }
+
     /// Get string from a Value.
+    #[inline]
     pub fn as_string(&self, value: &Value) -> Result<&bex_vm_types::BexStr, VmInternalError> {
         let ptr = self.as_object_ptr(*value, ObjectType::String)?;
         self.get_object(ptr).as_string()
@@ -4325,6 +4851,7 @@ impl BexVm {
             Object::Map(map) => !map.is_empty(),
             Object::Uint8Array(bytes) => !bytes.is_empty(),
             Object::Float(f) => *f != 0.0,
+            Object::Int(i) => *i != 0,
             Object::Bigint(n) => n.sign() != num_bigint::Sign::NoSign,
             _ => true,
         }
@@ -4385,44 +4912,42 @@ impl BexVm {
                 type_args_templates,
             } => {
                 let class_ptr = self.idx_to_ptr(*class_obj);
-                match value.as_object_ptr() {
-                    Some(val_ptr) => match self.get_object(val_ptr) {
-                        // Class-pointer identity (above) fixes the class; each
-                        // type arg is then related *invariantly* through the
-                        // canonical algebra (BAML generics are invariant). No
-                        // covariance is needed for a reified frame type-param
-                        // that inference widened to a union (`T = Shape | Sq`
-                        // vs a value's narrower `Shape`): the algebra knows
-                        // `Sq <: Shape` and absorbs `Shape | Sq == Shape`, so
-                        // the invariant relation already holds — the retired
-                        // guard needed a covariant band-aid only because it
-                        // could not see that membership.
-                        Object::Instance(inst) if inst.class == class_ptr => {
-                            debug_assert_eq!(
-                                type_args_templates.len(),
-                                inst.class_type_args.len(),
-                                "Class should have consistent number of generic parameters",
-                            );
-                            if type_args_templates.len() != inst.class_type_args.len() {
+                match value
+                    .as_object_ptr()
+                    .and_then(|ptr| self.class_instance(ptr))
+                {
+                    // Class-pointer identity (above) fixes the class; each
+                    // type arg is then related *invariantly* through the
+                    // canonical algebra (BAML generics are invariant). No
+                    // covariance is needed for a reified frame type-param
+                    // that inference widened to a union (`T = Shape | Sq`
+                    // vs a value's narrower `Shape`): the algebra knows
+                    // `Sq <: Shape` and absorbs `Shape | Sq == Shape`, so
+                    // the invariant relation already holds — the retired
+                    // guard needed a covariant band-aid only because it
+                    // could not see that membership.
+                    Some((instance_class, class_type_args)) if instance_class == class_ptr => {
+                        debug_assert_eq!(
+                            type_args_templates.len(),
+                            class_type_args.len(),
+                            "Class should have consistent number of generic parameters",
+                        );
+                        if type_args_templates.len() != class_type_args.len() {
+                            return Ok(false);
+                        }
+                        for (template, actual) in type_args_templates.iter().zip(class_type_args) {
+                            if !crate::type_match::class_type_arg_matches(
+                                self,
+                                template,
+                                frame_type_args,
+                                actual.as_ty(),
+                            )? {
                                 return Ok(false);
                             }
-                            for (template, actual) in
-                                type_args_templates.iter().zip(&inst.class_type_args)
-                            {
-                                if !crate::type_match::class_type_arg_matches(
-                                    self,
-                                    template,
-                                    frame_type_args,
-                                    actual.as_ty(),
-                                )? {
-                                    return Ok(false);
-                                }
-                            }
-                            Ok(true)
                         }
-                        _ => Ok(false),
-                    },
-                    None => Ok(false),
+                        Ok(true)
+                    }
+                    Some(_) | None => Ok(false),
                 }
             }
             _ => {
@@ -4433,10 +4958,12 @@ impl BexVm {
                     // because the shared `ENUM` type tag cannot tell `Color`
                     // from `Status`.
                     Ok(match value.as_object_ptr() {
-                        Some(val_ptr) => match self.get_object(val_ptr) {
-                            Object::Instance(instance) => instance.class == expected_ptr,
-                            Object::Variant(variant) => variant.enm == expected_ptr,
-                            _ => false,
+                        Some(val_ptr) => match self.class_instance(val_ptr) {
+                            Some((class, _)) => class == expected_ptr,
+                            None => matches!(
+                                self.get_object(val_ptr),
+                                Object::Variant(variant) if variant.enm == expected_ptr
+                            ),
                         },
                         None => false,
                     })
@@ -4596,7 +5123,6 @@ impl BexVm {
                     ),
                 },
                 // A float has no literal type to be precise about, and every
-                // other object's precise type is already its concrete one.
                 _ => {}
             }
         }
@@ -4767,43 +5293,55 @@ impl BexVm {
         }
         Some(match self.get_object(value.as_object_ptr()?) {
             Object::Float(_) => ConcreteRealizedTy::Float,
+            Object::Int(_) => ConcreteRealizedTy::Int,
             Object::Bigint(_) => ConcreteRealizedTy::Bigint,
             Object::String(_) => ConcreteRealizedTy::String,
             Object::Uint8Array(_) => ConcreteRealizedTy::Uint8Array,
-            Object::Instance(inst) => match self.get_object(inst.class) {
-                Object::Class(class) => {
-                    // Media values are `Object::Instance`s of the std media classes
-                    // (`baml.media.{Image,Audio,Video,Pdf}`), but their concrete
-                    // type is the `image`/`audio`/… primitive
-                    // (`ConcreteRealizedTy::Media`) — which is how the impl registry
-                    // keys `implement I for image`. Return that, not the class.
-                    if let Some(kind) = self
-                        .stdlib_heads
-                        .media_kind(bex_vm_types::TypeHead::new(inst.class, class.type_tag))
-                    {
-                        ConcreteRealizedTy::Media(kind)
-                    } else {
-                        debug_assert_eq!(inst.class_type_args.len(), class.generic_param_count);
-                        // A generic instance's stored `class_type_args` are already
-                        // realized (`Box<int>` ⇒ `T = int`), so they are exactly the
-                        // `ConcreteRealizedTy::Class` argument list.
-                        ConcreteRealizedTy::Class(
-                            bex_vm_types::TypeHead::new(inst.class, class.type_tag),
-                            inst.class_type_args.clone(),
-                        )
-                    }
-                }
-                other => unreachable!(
-                    "Instance.class must point to a Class, found {:?}",
-                    ObjectType::of(other)
-                ),
-            },
+            Object::Instance => {
+                let inst = self.get_instance(value.as_object_ptr()?)?;
+                let class = inst.class_object();
+                debug_assert_eq!(inst.type_args().len(), class.generic_param_count);
+                // A generic instance's stored type arguments are already
+                // realized (`Box<int>` ⇒ `T = int`), so they are exactly the
+                // `ConcreteRealizedTy::Class` argument list.
+                ConcreteRealizedTy::Class(
+                    bex_vm_types::TypeHead::new(inst.class(), class.type_tag),
+                    inst.type_args().into(),
+                )
+            }
             Object::Variant(v) => match self.get_object(v.enm) {
                 Object::Enum(e) => {
                     ConcreteRealizedTy::Enum(bex_vm_types::TypeHead::new(v.enm, e.type_tag))
                 }
                 other => unreachable!(
                     "Variant.enm must point to an Enum, found {:?}",
+                    ObjectType::of(other)
+                ),
+            },
+            // A `@@rust_type` class's instance is the class at its realized
+            // type arguments, exactly as a plain instance is.
+            // A media value is an instance of a std media class
+            // (`baml.media.{Image,Audio,Video,Pdf}`), but its concrete type is
+            // the `image`/`audio`/… primitive (`ConcreteRealizedTy::Media`) —
+            // which is how the impl registry keys `implement I for image`.
+            Object::RustInstance(bex_vm_types::RustInstance {
+                payload:
+                    bex_vm_types::RustPayload::Image(media)
+                    | bex_vm_types::RustPayload::Audio(media)
+                    | bex_vm_types::RustPayload::Pdf(media)
+                    | bex_vm_types::RustPayload::Video(media),
+                ..
+            }) => ConcreteRealizedTy::Media(media.kind.into()),
+            Object::RustInstance(instance) => match self.get_object(instance.class) {
+                Object::Class(class) => {
+                    debug_assert_eq!(instance.class_type_args.len(), class.generic_param_count);
+                    ConcreteRealizedTy::Class(
+                        bex_vm_types::TypeHead::new(instance.class, class.type_tag),
+                        Box::from(instance.class_type_args.as_slice()),
+                    )
+                }
+                other => unreachable!(
+                    "RustInstance.class must point to a Class, found {:?}",
                     ObjectType::of(other)
                 ),
             },
@@ -4819,6 +5357,7 @@ impl BexVm {
                 key: Box::new((*map.key_ty).clone()),
                 value: Box::new((*map.value_ty).clone()),
             },
+            Object::Tuple(tuple) => ConcreteRealizedTy::Tuple(tuple.element_tys.clone()),
             // A cell is a transparent capture/mutable-binding slot, not a value
             // of its own: its concrete type is that of the value it holds.
             Object::Cell(cell) => return self.value_concrete_ty(cell.load()),
@@ -4890,11 +5429,6 @@ impl BexVm {
                 Box::new(fut.returns().clone()),
                 Box::new(fut.throws().clone()),
             ),
-            // Opaque native data is a value of the leaf type `$rust_type`: a
-            // host's opaque value, a media or prompt payload, a Rust-backed
-            // resource. Membership in `$rust_type` is what a `$rust_type` field
-            // or a type variable bound to it asks, and it is decidable.
-            Object::RustData(_) => ConcreteRealizedTy::RustType,
 
             Object::Tombstone => Object::tombstone_reached(),
 
@@ -4916,13 +5450,12 @@ impl BexVm {
         scratch: &'a mut Option<bex_vm_types::RealizedTy>,
     ) -> Option<VirtualReceiverQuery<'a>> {
         if let Some(ptr) = value.as_object_ptr()
-            && let Object::Instance(instance) = self.get_object(ptr)
-            && let Object::Class(class) = self.get_object(instance.class)
-            && self.heap.is_compile_time_ptr(instance.class)
+            && let Some(instance) = self.get_instance(ptr)
+            && self.heap.is_compile_time_ptr(instance.class())
         {
             return Some(VirtualReceiverQuery::Class {
-                type_tag: class.type_tag.as_i64(),
-                type_args: &instance.class_type_args,
+                type_tag: instance.class_object().type_tag.as_i64(),
+                type_args: instance.type_args(),
             });
         }
         *scratch = self
@@ -5121,6 +5654,43 @@ impl BexVm {
             .unwrap_or_else(HeapPtr::null)
     }
 
+    pub(crate) fn hotswap_enabled(&self) -> bool {
+        self.hotswap_enabled
+    }
+
+    /// What a call of `callee` enters: the hot swap installed on the function
+    /// behind it, else `callee`. One hop: a replacement never follows a
+    /// redirect of its own. Every call path selects here exactly once, in
+    /// [`Self::execute_call_from_locals_offset`] and, for host and spawn
+    /// entries, [`Self::set_entry_point_with_type_args`].
+    /// Whether a call of `callee` must take the general call path, which
+    /// selects a hot swap: one is installed on it, or a patch is previewed.
+    #[inline]
+    fn hotswap_redirects(&self, callee: &Function) -> bool {
+        self.hotswap_enabled
+            && (callee.hotswap_redirect.get().is_some() || self.hotswap_prepared.is_some())
+    }
+
+    fn hotswap_entry(&self, callee: HeapPtr) -> HeapPtr {
+        let function_ptr = match self.get_object(callee) {
+            Object::BoundMethod(method) => method.function,
+            Object::Closure(closure) => closure.function,
+            Object::GenericFunction(generic) => self
+                .generic_function_authored_ptr(generic)
+                .unwrap_or(callee),
+            _ => callee,
+        };
+        let Object::Function(function) = self.get_object(function_ptr) else {
+            return callee;
+        };
+        let installed = function.hotswap_redirect.get();
+        let installed = match &self.hotswap_prepared {
+            Some(prepared) => prepared.preview(function_ptr, installed),
+            None => installed,
+        };
+        installed.unwrap_or(callee)
+    }
+
     /// Runtime package that owns a value's nominal/callable definition.
     /// Static values return null.
     pub(crate) fn value_runtime_package(&self, value: Value) -> HeapPtr {
@@ -5128,7 +5698,10 @@ impl BexVm {
             return HeapPtr::null();
         };
         let owner = match self.get_object(ptr) {
-            Object::Instance(instance) => match self.get_object(instance.class) {
+            Object::Instance => self
+                .get_instance(ptr)
+                .and_then(|instance| instance.class_object().owner.package()),
+            Object::RustInstance(instance) => match self.get_object(instance.class) {
                 Object::Class(class) => class.owner.package(),
                 _ => None,
             },
@@ -5175,6 +5748,7 @@ impl BexVm {
 
     /// Get array from a Value. Acquires the container's mutex; the
     /// returned guard derefs to `&[Value]` and releases the lock on drop.
+    #[inline]
     pub fn as_array(
         &self,
         value: &Value,
@@ -5186,6 +5760,7 @@ impl BexVm {
     /// Get mutable array from a Value. Acquires the container's mutex;
     /// the returned guard derefs to `&mut Vec<Value>` and releases the
     /// lock on drop, serializing concurrent mutators under `spawn`.
+    #[inline]
     pub fn as_array_mut(
         &mut self,
         value: &Value,
@@ -5201,6 +5776,7 @@ impl BexVm {
     ///
     /// No other thread may reach the array while the guard lives; escape
     /// analysis proves this at the call sites that select a `$local` builtin.
+    #[inline]
     pub unsafe fn as_array_local(
         &self,
         value: &Value,
@@ -5215,6 +5791,7 @@ impl BexVm {
     /// # Safety
     ///
     /// As for [`Self::as_array_local`].
+    #[inline]
     pub unsafe fn as_array_mut_local(
         &mut self,
         value: &Value,
@@ -5224,6 +5801,7 @@ impl BexVm {
     }
 
     /// Get map from a Value. Acquires the container's mutex.
+    #[inline]
     pub fn as_map(&self, value: &Value) -> Result<bex_vm_types::MapReadGuard<'_>, VmInternalError> {
         // SAFETY: the locked specialization needs no locality proof.
         unsafe { self.as_map_in::<false>(*value) }
@@ -5241,6 +5819,7 @@ impl BexVm {
     }
 
     /// Get mutable map from a Value. Acquires the container's mutex.
+    #[inline]
     pub fn as_map_mut(
         &mut self,
         value: &Value,
@@ -5255,6 +5834,7 @@ impl BexVm {
     /// # Safety
     ///
     /// As for [`Self::as_array_local`].
+    #[inline]
     pub unsafe fn as_map_local(
         &self,
         value: &Value,
@@ -5269,6 +5849,7 @@ impl BexVm {
     /// # Safety
     ///
     /// As for [`Self::as_array_local`].
+    #[inline]
     pub unsafe fn as_map_mut_local(
         &mut self,
         value: &Value,
@@ -5383,19 +5964,19 @@ impl BexVm {
         program: bex_vm_types::Program,
         #[cfg(not(target_arch = "wasm32"))] park_requested: Arc<AtomicBool>,
     ) -> Result<Self, VmInternalError> {
-        let bytecode = convert_program(program)?;
+        // Lowered below, once float boxing has settled the constants.
+        let bytecode = convert_program_for_load(program, true)?;
 
         // Extract compile-time objects for the heap
         let mut compile_time_objects: Vec<Object> = bytecode.objects.into_iter().collect();
 
-        // Box every reachable `ConstValue::Float` with no inline `Value`
-        // encoding (NaN, ±inf, extreme magnitudes) into a compile-time
-        // `Object::Float`.
-        let float_indices = bex_vm_types::types::box_compile_time_floats(
+        // Box every reachable numeric constant with no inline `Value`
+        // encoding into a compile-time `Object::Float` / `Object::Int`.
+        let boxed_constants = bex_vm_types::types::box_compile_time_constants(
             &mut compile_time_objects,
             &bytecode.globals,
         );
-        prepare_compact_code(&mut compile_time_objects, &bytecode.globals);
+        prepare_compact_code(&mut compile_time_objects, &bytecode.globals)?;
 
         // Create heap with compile-time objects, additionally allocating the
         // per-package `Object::Package` / `Object::ImplRule` objects.
@@ -5403,6 +5984,7 @@ impl BexVm {
             compile_time_objects,
             &bytecode.packages,
             bytecode.root,
+            bex_heap::gc_policy::GcSettings::default(),
         );
 
         // Convert compile-time globals (ConstValue) to runtime globals (Value).
@@ -5412,12 +5994,9 @@ impl BexVm {
         let globals_vec: Vec<Value> = bytecode
             .globals
             .into_iter()
-            .map(|cv| match cv {
-                bex_vm_types::ConstValue::Float(f) if float_indices.contains_key(&f.to_bits()) => {
-                    let idx = float_indices[&f.to_bits()];
-                    Value::object(heap.compile_time_ptr(idx))
-                }
-                other => other.to_value(|idx| heap.compile_time_ptr(idx.into_raw())),
+            .map(|cv| match boxed_constants.index_of(&cv) {
+                Some(idx) => Value::object(heap.compile_time_ptr(idx)),
+                None => cv.to_value(|idx| heap.compile_time_ptr(idx.into_raw())),
             })
             .collect();
         let globals = VmGlobals::Owned(bex_vm_types::GlobalPool::from_vec(globals_vec));
@@ -5451,7 +6030,7 @@ impl BexVm {
                     }
                 })?,
             )),
-            btel_types::RecordingId::generate(),
+            btel_types::new_recording_id(),
         ))
     }
 
@@ -5547,6 +6126,19 @@ impl BexVm {
         args: &[Value],
         type_args: IndexMap<String, bex_vm_types::RealizedTy>,
     ) {
+        // A specialized wrapper's type arguments apply to whichever
+        // implementation is entered.
+        let carried_type_args = match self.get_object(function) {
+            Object::GenericFunction(generic) if self.hotswap_enabled => {
+                Some(generic.type_args.to_vec())
+            }
+            _ => None,
+        };
+        let function = if self.hotswap_enabled {
+            self.hotswap_entry(function)
+        } else {
+            function
+        };
         #[cfg(not(target_arch = "wasm32"))]
         self.stop_disabled_telemetry();
         #[cfg(not(target_arch = "wasm32"))]
@@ -5648,6 +6240,9 @@ impl BexVm {
             }
             other => unreachable!("expect function or closure as entry point, got {other:?}"),
         };
+        if let Some(carried) = carried_type_args {
+            effective_type_args = carried;
+        }
 
         let hooked_entry = self
             .get_object(dispatch_ptr)
@@ -5682,12 +6277,13 @@ impl BexVm {
         }
         match callable_kind {
             FunctionKind::Bytecode => {
-                let locals = self
-                    .real_local_count_for_frame(dispatch_ptr)
+                let callee = self
+                    .frame_function_for(dispatch_ptr)
                     .expect("entry point must be a valid function frame");
+                let locals = callee.real_local_count;
                 let reserve = args
                     .len()
-                    .checked_add(locals)
+                    .checked_add(callee.frame_reserve())
                     .ok_or(VmPanic::StackOverflow)
                     .and_then(|additional| self.stack.try_reserve(additional));
                 if let Err(panic) = reserve {
@@ -5750,14 +6346,23 @@ impl BexVm {
                 self.stack
                     .try_extend(args.iter().copied())
                     .expect("entry values were reserved");
+                let room = callee
+                    .bytecode
+                    .compact
+                    .as_ref()
+                    .and_then(|code| {
+                        Self::frame_room_within(self.stack.capacity(), self.stack.len(), code)
+                    })
+                    .expect("the entry frame's room was reserved");
                 self.frames.push_reserved(Frame::Bytecode(BytecodeFrame {
                     function: dispatch_ptr,
                     instruction_ptr: 0,
                     locals_offset: StackIndex::from_raw(0),
-                    type_args: effective_type_args,
+                    type_args: effective_type_args.into(),
                     faulting_pc: 0,
                     telemetry: frame_telemetry,
                     context: self.root_context.clone(),
+                    room,
                 }));
 
                 // Entry functions need the same frame-local pre-allocation as normal
@@ -5765,16 +6370,6 @@ impl BexVm {
                 self.stack
                     .try_resize(self.stack.len() + locals, Value::NULL)
                     .expect("entry locals were reserved");
-
-                let stub = match self.get_object(dispatch_ptr) {
-                    Object::Function(callee) => crate::compiled_rt::stub_start(callee),
-                    _ => None,
-                };
-                if let Some(stub) = stub
-                    && let Some(Frame::Bytecode(frame)) = self.frames.last_mut()
-                {
-                    frame.instruction_ptr = stub + crate::compiled_rt::stub::START;
-                }
             }
             FunctionKind::Native(..) | FunctionKind::SysOp(_) => {
                 if let Err(panic) = self.push_trampoline_frame(
@@ -5889,7 +6484,32 @@ impl BexVm {
             instructions,
             ..bytecode::Bytecode::default()
         };
-        bytecode.compact = Some(bytecode.lower_to_compact());
+        // The arguments (and a native's type arguments) are on the stack
+        // before the first instruction, and the call takes all of them.
+        let pushed_type_args = if matches!(callable_kind, FunctionKind::Native(..)) {
+            usize::from(ntypeargs)
+        } else {
+            0
+        };
+        let arity = |_: GlobalIndex| Some(args.len());
+        let ctx = bex_vm_types::stack_effect::StackContext {
+            entry_depth: args.len() + pushed_type_args,
+            global_arity: &arity,
+            indirect_args: None,
+        };
+        let compact = bytecode
+            .lower_verified(&ctx, 0)
+            .expect("a trampoline's call takes the values it is entered with");
+        // The frame starts under its entry values, which `max_stack` counts.
+        self.stack
+            .try_reserve(compact.frame_slots.saturating_sub(ctx.entry_depth))?;
+        let room = Self::frame_room_within(
+            self.stack.capacity(),
+            self.stack.len() - ctx.entry_depth,
+            &compact,
+        )
+        .ok_or(VmPanic::StackOverflow)?;
+        bytecode.compact = Some(compact);
 
         let display_return_type = return_type.to_string();
         let entry_function = Function {
@@ -5903,7 +6523,7 @@ impl BexVm {
             telemetry_function_id: None,
             telemetry_registration: bex_vm_types::FunctionRegistration::default(),
             telemetry_policy_id: btel_types::TelemetryPolicyId::none(),
-            compiled_body: None,
+            hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_type::Span::fake(),
@@ -5957,10 +6577,11 @@ impl BexVm {
             function: entry_ptr,
             instruction_ptr: 0,
             locals_offset: StackIndex::from_raw(0),
-            type_args: Vec::new(),
+            type_args: FrameTypeArgs::default(),
             faulting_pc: 0,
             telemetry: frame_telemetry,
             context: self.root_context.clone(),
+            room,
         }));
         Ok(())
     }
@@ -6003,7 +6624,27 @@ impl BexVm {
             instructions: vec![Instruction::CallIndirect, Instruction::Return],
             ..bytecode::Bytecode::default()
         };
-        bytecode.compact = Some(bytecode.lower_to_compact());
+        // The arguments and the callable are on the stack before the first
+        // instruction.
+        let no_globals = |_: GlobalIndex| None;
+        let ctx = bex_vm_types::stack_effect::StackContext {
+            entry_depth: args.len() + 1,
+            global_arity: &no_globals,
+            indirect_args: Some(args.len()),
+        };
+        let compact = bytecode
+            .lower_verified(&ctx, 0)
+            .expect("a trampoline's call takes the values it is entered with");
+        // The frame starts under its entry values, which `max_stack` counts.
+        self.stack
+            .try_reserve(compact.frame_slots.saturating_sub(ctx.entry_depth))?;
+        let room = Self::frame_room_within(
+            self.stack.capacity(),
+            self.stack.len() - ctx.entry_depth,
+            &compact,
+        )
+        .ok_or(VmPanic::StackOverflow)?;
+        bytecode.compact = Some(compact);
 
         let display_return_type = return_type.to_string();
         let entry_function = Function {
@@ -6017,7 +6658,7 @@ impl BexVm {
             telemetry_function_id: None,
             telemetry_registration: bex_vm_types::FunctionRegistration::default(),
             telemetry_policy_id: btel_types::TelemetryPolicyId::none(),
-            compiled_body: None,
+            hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_type::Span::fake(),
@@ -6068,10 +6709,11 @@ impl BexVm {
             function: entry_ptr,
             instruction_ptr: 0,
             locals_offset: StackIndex::from_raw(0),
-            type_args: Vec::new(),
+            type_args: FrameTypeArgs::default(),
             faulting_pc: 0,
             telemetry: frame_telemetry,
             context: self.root_context.clone(),
+            room,
         }));
         Ok(())
     }
@@ -6112,14 +6754,15 @@ impl BexVm {
     /// for the operand.
     fn pop_bigint_operand(&mut self) -> BigintOperand {
         let v = self.stack.ensure_pop();
-        if let Some(ptr) = v.as_object_ptr() {
+        // An int first: a boxed int is an object pointer too.
+        if let Some(n) = v.as_int() {
+            BigintOperand::Int(n)
+        } else if let Some(ptr) = v.as_object_ptr() {
             debug_assert!(
                 matches!(self.get_object(ptr), Object::Bigint(_)),
                 "pop_bigint_operand: object operand is not a Bigint (specialization bug)"
             );
             BigintOperand::Heap(ptr)
-        } else if let Some(n) = v.as_int() {
-            BigintOperand::Int(n)
         } else {
             verifier_unreachable!()
         }
@@ -6178,13 +6821,12 @@ impl BexVm {
 
     /// Reconstruct the original `Value` for a [`BigintOperand`].
     ///
-    /// Used to populate panic payloads (e.g. `DivisionByZero`) without
-    /// allocating: the `int` operand stays an `int`, the heap operand stays a
-    /// pointer.
-    fn bigint_operand_value(op: BigintOperand) -> Value {
+    /// Used to populate panic payloads (e.g. `DivisionByZero`): the `int`
+    /// operand stays an `int`, the heap operand stays a pointer.
+    fn bigint_operand_value(&mut self, op: BigintOperand) -> Value {
         match op {
             BigintOperand::Heap(ptr) => Value::object(ptr),
-            BigintOperand::Int(n) => Value::int(n),
+            BigintOperand::Int(n) => self.int_value(n),
         }
     }
 
@@ -6236,9 +6878,10 @@ impl BexVm {
                     let lb = self.bigint_operand(l);
                     let rb = self.bigint_operand(r);
                     if *rb == num_bigint::BigInt::ZERO {
+                        drop((lb, rb));
                         Err(VmPanic::DivisionByZero {
-                            left: Self::bigint_operand_value(l),
-                            right: Self::bigint_operand_value(r),
+                            left: self.bigint_operand_value(l),
+                            right: self.bigint_operand_value(r),
                         })
                     } else {
                         Ok(&*lb / &*rb)
@@ -6248,9 +6891,10 @@ impl BexVm {
                     let lb = self.bigint_operand(l);
                     let rb = self.bigint_operand(r);
                     if *rb == num_bigint::BigInt::ZERO {
+                        drop((lb, rb));
                         Err(VmPanic::DivisionByZero {
-                            left: Self::bigint_operand_value(l),
-                            right: Self::bigint_operand_value(r),
+                            left: self.bigint_operand_value(l),
+                            right: self.bigint_operand_value(r),
                         })
                     } else {
                         Ok(&*lb % &*rb)
@@ -6416,100 +7060,153 @@ impl BexVm {
         Ok(Value::object(self.tlab.alloc(Object::Bigint(arc))))
     }
 
-    /// Downcast a `Value` carrying a heap pointer to `Object::RustData` to `&T`.
-    ///
-    /// Used by generated `view::` struct accessors for `$rust_type` fields.
-    pub fn as_rust_data<T: bex_vm_types::BexRustData>(
+    /// The foreign payload of the `@@rust_type` instance `value`, as a shared
+    /// `Arc<T>`, so a native can keep it while it borrows `&mut BexVm` to
+    /// allocate. Only a bare `@@rust_type` class's payload is foreign; a kind
+    /// with a variant of its own is read through its class's view.
+    pub fn foreign_payload<T: bex_vm_types::BexRustData>(
         &self,
         value: &Value,
-    ) -> Result<&T, VmInternalError> {
-        let Some(ptr) = value.as_object_ptr() else {
-            return Err(VmInternalError::TypeError {
-                expected: Type::Object(ObjectType::RustData),
-                got: self.type_of(value),
-            });
-        };
-        let obj = self.get_object(ptr);
-        match obj {
-            Object::RustData(arc) => {
-                arc.downcast_ref::<T>()
-                    .ok_or_else(|| VmInternalError::RustTypeError {
-                        expected: TypeId::of::<T>(),
-                        got: arc.payload_type_id(),
-                    })
-            }
-            _ => Err(VmInternalError::TypeError {
-                expected: Type::Object(ObjectType::RustData),
-                got: self.type_of(value),
-            }),
-        }
-    }
-
-    /// Clone the `Arc` out of the `$rust_type` field `field` of the instance
-    /// `holder`, so a native can keep using the payload while it borrows
-    /// `&mut BexVm` to allocate.
-    pub fn rust_data_field<T: bex_vm_types::BexRustData>(
-        &self,
-        holder: &Value,
-        field: usize,
     ) -> Result<Arc<T>, VmInternalError> {
-        let handle = self.as_instance(holder)?.load_field(field);
-        let Some(ptr) = handle.as_object_ptr() else {
-            return Err(VmInternalError::TypeError {
-                expected: Type::Object(ObjectType::RustData),
-                got: self.type_of(&handle),
-            });
+        let payload = &self.as_rust_instance(value)?.payload;
+        let mismatch = || VmInternalError::RustTypeError {
+            expected: TypeId::of::<T>(),
+            got: payload.payload_type_id(),
         };
-        match self.get_object(ptr) {
-            Object::RustData(arc) => {
-                let got = arc.payload_type_id();
-                arc.clone()
-                    .downcast_payload::<T>()
-                    .map_err(|_| VmInternalError::RustTypeError {
-                        expected: TypeId::of::<T>(),
-                        got,
-                    })
-            }
-            _ => Err(VmInternalError::TypeError {
-                expected: Type::Object(ObjectType::RustData),
-                got: self.type_of(&handle),
-            }),
+        match payload {
+            bex_vm_types::RustPayload::Foreign(data) => Arc::clone(data)
+                .downcast_payload::<T>()
+                .map_err(|_| mismatch()),
+            bex_vm_types::RustPayload::DefaultHasher(_)
+            | bex_vm_types::RustPayload::Sha256(_)
+            | bex_vm_types::RustPayload::Aes256GcmSiv(_)
+            | bex_vm_types::RustPayload::Aes128GcmSiv(_)
+            | bex_vm_types::RustPayload::ChaCha20Poly1305(_)
+            | bex_vm_types::RustPayload::XChaCha20Poly1305(_)
+            | bex_vm_types::RustPayload::Regex(_)
+            | bex_vm_types::RustPayload::CsvRecord(_)
+            | bex_vm_types::RustPayload::Semaphore(_)
+            | bex_vm_types::RustPayload::Permit(_)
+            | bex_vm_types::RustPayload::Ticket(_)
+            | bex_vm_types::RustPayload::CancelToken(_)
+            | bex_vm_types::RustPayload::SpanId(_)
+            | bex_vm_types::RustPayload::TraceOptions(_)
+            | bex_vm_types::RustPayload::ReservedSpan(_)
+            | bex_vm_types::RustPayload::File(_)
+            | bex_vm_types::RustPayload::Glob(_)
+            | bex_vm_types::RustPayload::OutputFormat(_)
+            | bex_vm_types::RustPayload::Lock(_)
+            | bex_vm_types::RustPayload::TcpStream(_)
+            | bex_vm_types::RustPayload::TcpListener(_)
+            | bex_vm_types::RustPayload::UdpSocket(_)
+            | bex_vm_types::RustPayload::Xoshiro256PlusPlus(_)
+            | bex_vm_types::RustPayload::ChaCha20(_)
+            | bex_vm_types::RustPayload::InterfaceWitness(_)
+            | bex_vm_types::RustPayload::CsvReader(_)
+            | bex_vm_types::RustPayload::CsvWriter(_)
+            | bex_vm_types::RustPayload::ClassBuilder(_)
+            | bex_vm_types::RustPayload::ChildProcess(_)
+            | bex_vm_types::RustPayload::ReadPipe(_)
+            | bex_vm_types::RustPayload::WritePipe(_)
+            | bex_vm_types::RustPayload::WebSocket(_)
+            | bex_vm_types::RustPayload::HttpBody(_)
+            | bex_vm_types::RustPayload::SseStream(_)
+            | bex_vm_types::RustPayload::HttpServer(_)
+            | bex_vm_types::RustPayload::TlsKeys(_)
+            | bex_vm_types::RustPayload::HostValue(_)
+            | bex_vm_types::RustPayload::Image(_)
+            | bex_vm_types::RustPayload::Audio(_)
+            | bex_vm_types::RustPayload::Pdf(_)
+            | bex_vm_types::RustPayload::Video(_)
+            | bex_vm_types::RustPayload::Prompt(_) => Err(mismatch()),
         }
     }
 
-    /// Extract an `&Instance` from a `Value` carrying a heap-object pointer.
+    /// The instance `value` names, or a type error.
     ///
     /// Used by generated glue code to construct `view::` structs.
-    pub fn as_instance(&self, value: &Value) -> Result<&Instance, VmInternalError> {
-        let Some(ptr) = value.as_object_ptr() else {
-            return Err(VmInternalError::TypeError {
-                expected: Type::Object(ObjectType::Instance),
-                got: self.type_of(value),
-            });
+    /// The `@@rust_type` instance `value` holds.
+    pub fn as_rust_instance(
+        &self,
+        value: &Value,
+    ) -> Result<&bex_vm_types::RustInstance, VmInternalError> {
+        let mismatch = || VmInternalError::TypeError {
+            expected: Type::Object(ObjectType::RustInstance),
+            got: self.type_of(value),
         };
-        let obj = self.get_object(ptr);
-        match obj {
-            Object::Instance(instance) => Ok(instance),
-            _ => Err(VmInternalError::TypeError {
-                expected: Type::Object(ObjectType::Instance),
-                got: self.type_of(value),
-            }),
+        let ptr = value.as_object_ptr().ok_or_else(mismatch)?;
+        match self.get_object(ptr) {
+            Object::RustInstance(instance) => Ok(instance),
+            _ => Err(mismatch()),
         }
     }
 
-    fn real_local_count_for_frame(
+    /// Allocate an instance of the `@@rust_type` class `class` at
+    /// `class_type_args`, holding `payload`.
+    pub fn alloc_rust_instance(
+        &mut self,
+        class: HeapPtr,
+        class_type_args: bex_vm_types::ThinVec<bex_vm_types::RealizedTy>,
+        payload: bex_vm_types::RustPayload,
+    ) -> Value {
+        Value::object(
+            self.tlab
+                .alloc(Object::RustInstance(bex_vm_types::RustInstance::new(
+                    class,
+                    class_type_args,
+                    payload,
+                ))),
+        )
+    }
+
+    /// A media value, as an instance of its kind's wrapper class
+    /// (`baml.media.Image`, …).
+    pub fn alloc_media(&mut self, media: bex_vm_types::payload::Media) -> Value {
+        let class = self.lang_object(media.kind.wrapper_class());
+        self.alloc_rust_instance(
+            class,
+            bex_vm_types::ThinVec::new(),
+            bex_vm_types::RustPayload::media(media),
+        )
+    }
+
+    /// A rendered prompt, as an `ai.Prompt`.
+    pub fn alloc_prompt(&mut self, prompt: bex_vm_types::payload::Prompt) -> Value {
+        let class = self.lang_object(crate::lang_items::AI_PROMPT);
+        self.alloc_rust_instance(
+            class,
+            bex_vm_types::ThinVec::new(),
+            bex_vm_types::RustPayload::Prompt(prompt),
+        )
+    }
+
+    pub fn as_instance(&self, value: &Value) -> Result<InstanceRef, VmInternalError> {
+        value
+            .as_object_ptr()
+            .and_then(|ptr| self.get_instance(ptr))
+            .ok_or_else(|| VmInternalError::TypeError {
+                expected: Type::Object(ObjectType::Instance),
+                got: self.type_of(value),
+            })
+    }
+
+    /// The function a frame for `function_ptr` runs: the callable itself, or
+    /// the function a closure, bound method or generic function wraps.
+    fn frame_function_for(
         &mut self,
         function_ptr: HeapPtr,
-    ) -> Result<usize, VmInternalError> {
-        let obj = self.get_object(function_ptr);
-        let real_local_count = match obj {
-            Object::Function(function) => function.real_local_count,
+    ) -> Result<&'static Function, VmInternalError> {
+        // SAFETY: an entry point's callable, and the function it wraps, are
+        // live for the whole call.
+        let obj: &'static Object = unsafe { function_ptr.get() };
+        let frame_function = match obj {
+            Object::Function(function) => function.as_ref(),
             Object::Closure(closure) => {
                 // SAFETY: closure.function points to a Function object with
                 // appropriate lifetime guarantees.
                 let func_obj = unsafe { closure.function.get() };
                 match func_obj {
-                    Object::Function(f) => f.real_local_count,
+                    Object::Function(f) => f.as_ref(),
                     _ => {
                         return Err(VmInternalError::TypeError {
                             expected: Type::Object(ObjectType::Function(FunctionType::Any)),
@@ -6523,7 +7220,7 @@ impl BexVm {
                 // lifetime guarantees.
                 let func_obj = unsafe { bm.function.get() };
                 match func_obj {
-                    Object::Function(f) => f.real_local_count,
+                    Object::Function(f) => f.as_ref(),
                     _ => {
                         return Err(VmInternalError::TypeError {
                             expected: Type::Object(ObjectType::Function(FunctionType::Any)),
@@ -6537,7 +7234,7 @@ impl BexVm {
                 // SAFETY: function globals hold compile-time Function objects.
                 let func_obj = unsafe { func_ptr.get() };
                 match func_obj {
-                    Object::Function(f) => f.real_local_count,
+                    Object::Function(f) => f.as_ref(),
                     _ => {
                         return Err(VmInternalError::TypeError {
                             expected: Type::Object(ObjectType::Function(FunctionType::Any)),
@@ -6554,7 +7251,7 @@ impl BexVm {
             }
         };
 
-        Ok(real_local_count)
+        Ok(frame_function)
     }
 
     /// Context of the frame `run_compact` is dispatching, which is the top
@@ -6585,6 +7282,23 @@ impl BexVm {
                 drop(context);
             }
             other => drop(other),
+        }
+    }
+
+    /// `pop_finished_bytecode_frame` for a returning frame whose type
+    /// arguments allocate nothing and whose context is the version its
+    /// caller holds: dropping the context then only releases a reference.
+    /// Dropping the whole frame instead would bring the type arguments' and
+    /// the native frame's drop glue into the fast path.
+    #[allow(clippy::inline_always, unsafe_code)]
+    #[inline(always)]
+    fn pop_frame_sharing_caller_context(&mut self) {
+        let popped = std::mem::ManuallyDrop::new(self.frames.pop());
+        if let Some(Frame::Bytecode(frame)) = &*popped {
+            debug_assert!(frame.type_args.owns_nothing());
+            // SAFETY: the context is moved out of a frame that is never
+            // dropped, so it is dropped exactly once.
+            drop(unsafe { std::ptr::read(&raw const frame.context) });
         }
     }
 
@@ -6678,10 +7392,8 @@ impl BexVm {
             // `ns_errors/errors.baml`: message, class_name, language,
             // traceback?, _handle. `traceback?` surfaces as `Null` when
             // absent; `language` is the empty string when absent (kept
-            // non-null for class-field type consistency). `_handle` is
-            // an opaque `$rust_type` slot — populated as
-            // `Object::RustData(Arc<HostValueArc>)` when a same-host
-            // rehydration handle is attached, else `Null`.
+            // non-null for class-field type consistency). `_handle` is the
+            // `baml.host.Value` around the host's reference to its exception.
             VmBamlError::HostCallable {
                 class_name,
                 message,
@@ -6695,12 +7407,16 @@ impl BexVm {
                 let traceback_val =
                     traceback.map_or(Value::NULL, |t| Value::object(self.alloc_string(t)));
                 // `handle` is required: `HostCallable` always carries a
-                // reference to the originating host exception. Materialize
-                // it as `Object::RustData(Arc<HostValueArc>)` so the BAML
-                // class's `_handle` slot can be downcast back to the
-                // original host-value reference on round-trip.
-                let dyn_arc: std::sync::Arc<dyn bex_vm_types::BexRustData> = handle;
-                let handle_val = Value::object(self.tlab.alloc(Object::RustData(dyn_arc)));
+                // reference to the originating host exception, which crosses
+                // back to the host as that reference.
+                let host_value = self.lang_object(crate::lang_items::BAML_HOST_VALUE);
+                let handle_val = Value::object(self.tlab.alloc(Object::RustInstance(
+                    bex_vm_types::RustInstance::new(
+                        host_value,
+                        bex_vm_types::ThinVec::new(),
+                        bex_vm_types::RustPayload::HostValue(handle),
+                    ),
+                )));
                 (
                     ErrorClass::HostCallable,
                     vec![
@@ -6731,21 +7447,12 @@ impl BexVm {
         let nanos = Value::object(self.tlab.alloc(Object::Bigint(std::sync::Arc::new(
             num_bigint::BigInt::from(duration.as_nanos()),
         ))));
-        Value::object(self.tlab.alloc(Object::Instance(Instance::new(
-            class_ptr,
-            Box::new([]),
-            vec![nanos],
-        ))))
+        Value::object(self.tlab.alloc_instance(class_ptr, vec![nanos]))
     }
 
     pub(crate) fn alloc_error_value(&mut self, class: ErrorClass, fields: Vec<Value>) -> Value {
         let class_ptr = self.error_class_ptrs[class as usize];
-        let instance_ptr = self.tlab.alloc(Object::Instance(Instance::new(
-            class_ptr,
-            Box::new([]),
-            fields,
-        )));
-        Value::object(instance_ptr)
+        Value::object(self.tlab.alloc_instance(class_ptr, fields))
     }
 
     /// Construct a `baml.errors.StackTrace` instance from captured error locations.
@@ -6794,16 +7501,12 @@ impl BexVm {
     pub fn panic_to_exception_value(&mut self, panic: VmPanic) -> Value {
         let (class, fields) = match panic {
             VmPanic::DivisionByZero { left, .. } => (PanicClass::DivisionByZero, vec![left]),
-            VmPanic::IntegerOverflow { message } => {
-                let msg = Value::object(self.alloc_string(message));
-                (PanicClass::IntegerOverflow, vec![msg])
-            }
             VmPanic::IndexOutOfBounds { index, length } =>
             {
                 #[allow(clippy::cast_possible_wrap)]
                 (
                     PanicClass::IndexOutOfBounds,
-                    vec![Value::int(index), Value::int(length as i64)],
+                    vec![self.int_value(index), Value::int(length as i64)],
                 )
             }
             VmPanic::InvalidFieldAccess {
@@ -6844,7 +7547,7 @@ impl BexVm {
                 let msg = Value::object(self.alloc_string(message));
                 (PanicClass::UserPanic, vec![msg])
             }
-            VmPanic::Exit { code } => (PanicClass::Exit, vec![Value::int(code)]),
+            VmPanic::Exit { code } => (PanicClass::Exit, vec![self.int_value(code)]),
             VmPanic::AllocFailure { message } => {
                 let msg = Value::object(self.alloc_string(message));
                 (PanicClass::AllocFailure, vec![msg])
@@ -6880,6 +7583,274 @@ impl BexVm {
         self.alloc_panic_value(class, fields)
     }
 
+    /// Field `index` of the instance `value` names, as a value: the
+    /// interpreter's field load. `thread_local` loads without ordering, for
+    /// an instance escape analysis proved no other thread can reach.
+    #[allow(clippy::inline_always, reason = "the generic field read's fast path")]
+    #[inline(always)]
+    pub(crate) fn load_instance_field(
+        &mut self,
+        value: Value,
+        index: usize,
+        thread_local: bool,
+    ) -> Result<Value, VmError> {
+        match self.shaped_load(value, index, thread_local) {
+            Some(loaded) => Ok(loaded),
+            None => self.load_instance_field_slow(value, index, thread_local),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn load_instance_field_slow(
+        &mut self,
+        value: Value,
+        index: usize,
+        thread_local: bool,
+    ) -> Result<Value, VmError> {
+        let field = self
+            .checked_field(value, index)?
+            .load(load_order(thread_local));
+        Ok(self.field_to_value(field))
+    }
+
+    /// Store `new_value` into field `index` of the instance `value` names. A
+    /// value of the wrong kind for a raw slot is a type error.
+    #[allow(clippy::inline_always, reason = "the generic field store's fast path")]
+    #[inline(always)]
+    pub(crate) fn store_instance_field(
+        &mut self,
+        value: Value,
+        index: usize,
+        new_value: Value,
+        thread_local: bool,
+    ) -> Result<(), VmError> {
+        if self.shaped_store(value, index, new_value, thread_local) {
+            return Ok(());
+        }
+        self.store_instance_field_slow(value, index, new_value, thread_local)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn store_instance_field_slow(
+        &mut self,
+        value: Value,
+        index: usize,
+        new_value: Value,
+        thread_local: bool,
+    ) -> Result<(), VmError> {
+        self.checked_field(value, index)?
+            .store(new_value, store_order(thread_local))
+            .map_err(|mismatch| self.slot_kind_error(mismatch).into())
+    }
+
+    /// Field `index` of the instance `value` names, read by the field
+    /// instruction whose site is `site` in `function`: one compare against
+    /// the class the site remembers, else [`Self::shaped_load`].
+    #[allow(clippy::inline_always, reason = "every interpreted field read")]
+    #[inline(always)]
+    fn site_load(
+        &self,
+        function: &Function,
+        site: usize,
+        value: Value,
+        index: usize,
+        thread_local: bool,
+    ) -> Option<Value> {
+        let (instance, class) = unsafe { InstanceRef::with_class_bits(value.as_object_ptr()?) }?;
+        let entry = Self::field_site(function, site);
+        if let Some(entry) = entry
+            && let Some(code) = FieldSites::hit(entry.load(Ordering::Relaxed), class)
+        {
+            let bits = unsafe { instance.word(1 + index) }.load(load_order(thread_local));
+            return ClassShape::decode(code, bits);
+        }
+        self.site_load_miss(entry, value, index, thread_local)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn site_load_miss(
+        &self,
+        entry: Option<&AtomicU64>,
+        value: Value,
+        index: usize,
+        thread_local: bool,
+    ) -> Option<Value> {
+        self.remember_field_site(entry, value, index);
+        self.shaped_load(value, index, thread_local)
+    }
+
+    /// Store `new_value` into field `index` by the field instruction whose
+    /// site is `site` in `function`. `false`, having stored nothing, for
+    /// anything the slow path must decide or report.
+    #[allow(clippy::inline_always, reason = "every interpreted field write")]
+    #[inline(always)]
+    fn site_store(
+        &self,
+        function: &Function,
+        site: usize,
+        value: Value,
+        index: usize,
+        new_value: Value,
+        thread_local: bool,
+    ) -> bool {
+        let Some((instance, class)) = value
+            .as_object_ptr()
+            .and_then(|ptr| unsafe { InstanceRef::with_class_bits(ptr) })
+        else {
+            return false;
+        };
+        let entry = Self::field_site(function, site);
+        if let Some(entry) = entry
+            && let Some(code) = FieldSites::hit(entry.load(Ordering::Relaxed), class)
+        {
+            let bits = match code {
+                3 => Some(new_value.bits()),
+                0 => new_value.as_int().map(i64::cast_unsigned),
+                2 => new_value.as_bool().map(u64::from),
+                _ => new_value.as_float().map(f64::to_bits),
+            };
+            let Some(bits) = bits else {
+                return false;
+            };
+            unsafe { instance.word(1 + index) }.store(bits, store_order(thread_local));
+            return true;
+        }
+        self.site_store_miss(entry, value, index, new_value, thread_local)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn site_store_miss(
+        &self,
+        entry: Option<&AtomicU64>,
+        value: Value,
+        index: usize,
+        new_value: Value,
+        thread_local: bool,
+    ) -> bool {
+        self.remember_field_site(entry, value, index);
+        self.shaped_store(value, index, new_value, thread_local)
+    }
+
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn field_site(function: &Function, site: usize) -> Option<&AtomicU64> {
+        function.bytecode.compact.as_ref()?.field_sites.get(site)
+    }
+
+    /// Point `entry` at the class of the instance `value` names when that
+    /// class never moves, so no later class can reuse its address.
+    fn remember_field_site(&self, entry: Option<&AtomicU64>, value: Value, index: usize) {
+        let Some(entry) = entry else {
+            return;
+        };
+        let Some(ptr) = value.as_object_ptr() else {
+            return;
+        };
+        let Some((instance, class)) = (unsafe { InstanceRef::with_class_bits(ptr) }) else {
+            return;
+        };
+        let Some((_, shape)) = (unsafe { self.shapes.shape(ptr) }) else {
+            return;
+        };
+        if index < shape.field_count() && self.heap.is_compile_time_ptr(instance.class()) {
+            FieldSites::remember(entry, class, shape.kind_code(index));
+        }
+    }
+
+    /// Field `index` of the instance `value` names, read through its class's
+    /// cached shape. `None` for anything the slow path must decide: an
+    /// operand that is not an instance, a class too wide to pack, a field
+    /// out of range, and a raw float only boxing makes a value.
+    #[allow(clippy::inline_always, reason = "every interpreted field read")]
+    #[inline(always)]
+    fn shaped_load(&self, value: Value, index: usize, thread_local: bool) -> Option<Value> {
+        let (instance, shape) = unsafe { self.shapes.shape(value.as_object_ptr()?) }?;
+        if index >= shape.field_count() {
+            return None;
+        }
+        let bits = unsafe { instance.word(1 + index) }.load(load_order(thread_local));
+        shape.value_of(index, bits)
+    }
+
+    /// Store `new_value` into field `index` through the class's cached
+    /// shape. `false`, having stored nothing, for anything the slow path
+    /// must decide or report.
+    #[allow(clippy::inline_always, reason = "every interpreted field write")]
+    #[inline(always)]
+    fn shaped_store(
+        &self,
+        value: Value,
+        index: usize,
+        new_value: Value,
+        thread_local: bool,
+    ) -> bool {
+        let Some((instance, shape)) = value
+            .as_object_ptr()
+            .and_then(|ptr| unsafe { self.shapes.shape(ptr) })
+        else {
+            return false;
+        };
+        if index >= shape.field_count() {
+            return false;
+        }
+        let kind = shape.kind(index);
+        let bits = if kind == SlotKind::Value {
+            Some(new_value.bits())
+        } else if kind == SlotKind::Int {
+            new_value.as_int().map(i64::cast_unsigned)
+        } else if kind == SlotKind::Bool {
+            new_value.as_bool().map(u64::from)
+        } else {
+            new_value.as_float().map(f64::to_bits)
+        };
+        let Some(bits) = bits else {
+            return false;
+        };
+        unsafe { instance.word(1 + index) }.store(bits, store_order(thread_local));
+        true
+    }
+
+    /// Field `index` of the instance `value` names.
+    fn checked_field(&mut self, value: Value, index: usize) -> Result<FieldRef, VmError> {
+        let Some(instance) = value.as_object_ptr().and_then(|ptr| self.get_instance(ptr)) else {
+            return Err(self.not_an_instance(value));
+        };
+        instance
+            .field(index)
+            .ok_or_else(|| self.invalid_field_access_error(index, instance.field_len()))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn not_an_instance(&self, value: Value) -> VmError {
+        VmInternalError::TypeError {
+            expected: Type::Object(ObjectType::Instance),
+            got: self.type_of(&value),
+        }
+        .into()
+    }
+
+    /// A store of a value of the wrong kind into a raw slot: refused, never
+    /// stored.
+    pub(crate) fn slot_kind_error(&self, mismatch: SlotKindMismatch) -> VmInternalError {
+        let expected = match mismatch.kind {
+            SlotKind::Int => Type::Int,
+            SlotKind::Float => Type::Float,
+            SlotKind::Bool => Type::Bool,
+            SlotKind::Value => unreachable!("a value slot takes any value"),
+        };
+        VmInternalError::TypeError {
+            expected,
+            got: self.type_of(&mismatch.value),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
     fn invalid_field_access_error(&mut self, field_index: usize, field_count: usize) -> VmError {
         VmError::thrown_fresh(self.panic_to_exception_value(VmPanic::InvalidFieldAccess {
             field_index,
@@ -6935,19 +7906,9 @@ impl BexVm {
     /// conditions — the type checker proved the receiver implements the interface
     /// before emitting the access, and `field_links` is total over the interface's
     /// declared fields (E0124) — so they surface as internal errors.
-    fn resolve_virtual_field_slot(
-        &self,
-        receiver: Value,
-        iface_head: bex_vm_types::TypeHead,
-        iface_args: &[bex_vm_types::RealizedTy],
-        field_index: usize,
-    ) -> Result<usize, VmError> {
-        self.resolve_virtual_field_slot_and_origin(receiver, iface_head, iface_args, field_index)
-            .map(|(slot, _)| slot)
-    }
-
-    /// [`Self::resolve_virtual_field_slot`], and whether the rule it read is
-    /// an immutable program-image rule.
+    ///
+    /// Also returns whether the rule it read is an immutable program-image
+    /// rule.
     fn resolve_virtual_field_slot_and_origin(
         &self,
         receiver: Value,
@@ -6977,57 +7938,65 @@ impl BexVm {
         })
     }
 
-    /// Encode an i64 arithmetic result into the i63 range, or throw
-    /// `IntegerOverflow`.
-    ///
-    /// Use this for `+`, `-`, `/`, `%`, and unary `-`: two operands already in
-    /// the i63 range can never overflow i64 under these ops (the widest case,
-    /// `INT_MAX - INT_MIN = 2^63 - 1`, is exactly `i64::MAX`), so the raw i64
-    /// result is well-defined and only the i63 range needs checking via
-    /// [`Value::try_int`]. The `l`/`op`/`r` context is formatted only on the
-    /// cold overflow path, so the hot path is just one range-checked encode.
-    #[inline]
-    fn finish_int(&mut self, v: i64, l: i64, op: char, r: i64) -> Result<Value, VmError> {
-        match Value::try_int(v) {
-            Some(val) => Ok(val),
-            None => Err(self.integer_overflow(format!("{l} {op} {r} overflows int"))),
-        }
-    }
-
-    /// Encode a *checked* `int` result, or throw `IntegerOverflow`. Used for
-    /// `*`, where two i63 operands genuinely can exceed i64 (e.g.
-    /// `INT_MAX * INT_MAX`): `checked` is `None` on i64 overflow, and
-    /// [`Value::try_int`] then enforces the tighter i63 range.
-    #[inline]
-    fn int_arith_result(
-        &mut self,
-        checked: Option<i64>,
-        l: i64,
-        op: char,
-        r: i64,
-    ) -> Result<Value, VmError> {
-        match checked.and_then(Value::try_int) {
-            Some(v) => Ok(v),
-            None => Err(self.integer_overflow(format!("{l} {op} {r} overflows int"))),
-        }
-    }
-
-    /// Build a catchable `baml.panics.IntegerOverflow` throw. Cold path only.
+    /// `l + r` or `l - r` (`op`) on two ints when the tagged fast path
+    /// declined: an operand is boxed, or the result is outside the inline
+    /// range. Int arithmetic wraps (two's complement).
     #[cold]
     #[inline(never)]
-    fn integer_overflow(&mut self, message: String) -> VmError {
-        VmError::thrown_fresh(self.panic_to_exception_value(VmPanic::IntegerOverflow { message }))
+    fn int_add_sub_slow(&mut self, l: Value, op: char, r: Value) -> Value {
+        let (Some(l), Some(r)) = (l.as_int(), r.as_int()) else {
+            verifier_unreachable!()
+        };
+        self.int_value(if op == '+' {
+            l.wrapping_add(r)
+        } else {
+            l.wrapping_sub(r)
+        })
     }
 
-    /// Cold-path `IntegerOverflow` for the tagged add/sub fast paths: untags the
-    /// operands (which the hot path deliberately skips) only to format the
-    /// message. `l`/`r` are `Int`-tagged Values.
+    /// `l * r`, `l / r` or `l % r` (`op`) on two ints when the inline path
+    /// declined: a boxed operand, a zero divisor, or a product that needs a
+    /// box. Arithmetic wraps, so `MIN / -1` is `MIN` and `MIN % -1` is `0`;
+    /// only a zero divisor throws.
     #[cold]
     #[inline(never)]
-    fn tagged_int_overflow(&mut self, l: Value, op: char, r: Value) -> VmError {
-        let lv = l.as_int().unwrap_or(0);
-        let rv = r.as_int().unwrap_or(0);
-        self.integer_overflow(format!("{lv} {op} {rv} overflows int"))
+    fn int_mul_div_rem_slow(&mut self, l: Value, op: char, r: Value) -> Result<Value, VmError> {
+        let (Some(l), Some(r)) = (l.as_int(), r.as_int()) else {
+            verifier_unreachable!()
+        };
+        let v = match op {
+            '*' => l.wrapping_mul(r),
+            _ if r == 0 => return Err(self.division_by_zero(l, r)),
+            '/' => l.wrapping_div(r),
+            _ => l.wrapping_rem(r),
+        };
+        Ok(self.int_value(v))
+    }
+
+    /// The `Value` of a float: inline when it can be, boxed otherwise. See
+    /// [`bex_heap::Tlab::float_value`].
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub fn float_value(&mut self, f: f64) -> Value {
+        self.tlab.float_value(f)
+    }
+
+    /// The `Value` of an int: inline when it can be, boxed otherwise. See
+    /// [`bex_heap::Tlab::int_value`].
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub fn int_value(&mut self, i: i64) -> Value {
+        self.tlab.int_value(i)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn division_by_zero(&mut self, l: i64, r: i64) -> VmError {
+        let left = self.int_value(l);
+        VmError::thrown_fresh(self.panic_to_exception_value(VmPanic::DivisionByZero {
+            left,
+            right: Value::int(r),
+        }))
     }
 
     /// Build a catchable `baml.panics.NegativeBitShift` throw. Cold path only.
@@ -7039,28 +8008,22 @@ impl BexVm {
         }))
     }
 
-    /// Evaluate `int << r` with the shared i63 semantics used by constant
+    /// Evaluate `int << r` with the shared semantics used by constant
     /// folding. A negative count throws `NegativeBitShift`.
     #[inline]
     fn int_shl(&mut self, l: i64, r: i64) -> Result<Value, VmError> {
-        let Some(l) = Int63::new(l) else {
-            verifier_unreachable!()
-        };
-        match l.shift_left(r) {
-            Ok(value) => Ok(Value::int(value.get())),
+        match baml_type::int::shl(l, r) {
+            Ok(value) => Ok(self.int_value(value)),
             Err(IntShiftError::NegativeCount(count)) => Err(self.negative_bit_shift(count)),
         }
     }
 
-    /// Evaluate `int >> r` with the shared i63 semantics used by constant
+    /// Evaluate `int >> r` with the shared semantics used by constant
     /// folding. A negative count throws `NegativeBitShift`.
     #[inline]
     fn int_shr(&mut self, l: i64, r: i64) -> Result<Value, VmError> {
-        let Some(l) = Int63::new(l) else {
-            verifier_unreachable!()
-        };
-        match l.shift_right(r) {
-            Ok(value) => Ok(Value::int(value.get())),
+        match baml_type::int::shr(l, r) {
+            Ok(value) => Ok(self.int_value(value)),
             Err(IntShiftError::NegativeCount(count)) => Err(self.negative_bit_shift(count)),
         }
     }
@@ -7068,12 +8031,7 @@ impl BexVm {
     /// Allocate a `baml.panics.*` class instance using pre-resolved pointers.
     pub fn alloc_panic_value(&mut self, class: PanicClass, fields: Vec<Value>) -> Value {
         let class_ptr = self.panic_class_ptrs[class as usize];
-        let instance_ptr = self.tlab.alloc(Object::Instance(Instance::new(
-            class_ptr,
-            Box::new([]),
-            fields,
-        )));
-        Value::object(instance_ptr)
+        Value::object(self.tlab.alloc_instance(class_ptr, fields))
     }
 
     /// Unwinds error values (both thrown and panics).
@@ -7081,8 +8039,8 @@ impl BexVm {
     /// from the current execution point (e.g. a spawn's provenance label).
     /// Cheap single-frame variant of `Self::capture_stack_trace`.
     pub fn current_function_name(&self) -> Option<String> {
-        let frame = self.top_frame()?;
-        let func = self.callable_function(self.frame_callable(frame))?;
+        let frame = self.frames.last()?;
+        let func = self.callable_function(frame.function())?;
         Some(func.name())
     }
 
@@ -7119,40 +8077,59 @@ impl BexVm {
     fn capture_stack_trace(&self) -> Vec<StackFrame> {
         // The innermost (topmost) bytecode frame's live PC lives in `cur_pc`;
         // outer frames recorded their call-site PC in `faulting_pc` at call
-        // time, and compiled frames their last reported instruction.
+        // time.
         let top_bc = self.live_bytecode_frame();
-        self.stack_view()
-            .into_iter()
-            .filter_map(|frame| {
-                if let FrameAt::Vm(idx) = frame
-                    && self
-                        .pending_trace_hooks
-                        .iter()
-                        .any(|hook| hook.frame == idx && hook.evaluating)
-                {
-                    return None;
-                }
-                let func = self.callable_function(self.frame_callable(frame))?;
-                if !self.frame_is_bytecode(frame) {
-                    return Some(StackFrame {
-                        function_name: func.name(),
-                        file_path: func.source_file.clone(),
-                        error_line: 0,
-                    });
-                }
-                let pc = self.frame_at_pc(frame, top_bc).unwrap_or(0);
-                let error_line = if let Some(compact) = &func.bytecode.compact {
-                    compact.source_line_for_pc(pc)
-                } else {
-                    func.bytecode.source_line_for_pc(pc)
-                };
-                Some(StackFrame {
+        let mut trace = Vec::new();
+        for frame in 0..self.frames.len() {
+            if self
+                .pending_trace_hooks
+                .iter()
+                .any(|hook| hook.frame == frame && hook.evaluating)
+            {
+                continue;
+            }
+            let Some(func) = self.callable_function(self.frames[frame].function()) else {
+                continue;
+            };
+            if !self.frame_is_bytecode(frame) {
+                trace.push(StackFrame {
                     function_name: func.name(),
                     file_path: func.source_file.clone(),
-                    error_line,
-                })
-            })
-            .collect()
+                    error_line: 0,
+                });
+                continue;
+            }
+            let pc = self.frame_pc(frame, top_bc).unwrap_or(0);
+            let (error_line, inlined) = if let Some(compact) = &func.bytecode.compact {
+                (
+                    compact.source_line_for_pc(pc),
+                    compact.inline_frame_for_pc(pc),
+                )
+            } else {
+                (
+                    func.bytecode.source_line_for_pc(pc),
+                    func.bytecode.inline_frame_for_pc(pc),
+                )
+            };
+            // A PC inside an inlined call stands for the frames that call
+            // would have pushed: the function's own, then one per inlined
+            // callee.
+            for (inlined, error_line) in func.bytecode.inline_stack(inlined, error_line) {
+                trace.push(match inlined {
+                    Some(inlined) => StackFrame {
+                        function_name: func.inlined_name(inlined),
+                        file_path: inlined.source_file.clone(),
+                        error_line,
+                    },
+                    None => StackFrame {
+                        function_name: func.name(),
+                        file_path: func.source_file.clone(),
+                        error_line,
+                    },
+                });
+            }
+        }
+        trace
     }
 
     /// The stack trace a caller sees on a thrown value or an escaping panic:
@@ -7235,12 +8212,18 @@ impl BexVm {
         thrown: VmThrown,
         entry: RaiseEntry,
     ) -> Result<(), VmError> {
+        self.with_telemetry_unwind(|vm| {
+            vm.unwind_exception_frames(frame_idx, function, thrown, entry)
+        })
+    }
+
+    fn with_telemetry_unwind<T>(&mut self, unwind: impl FnOnce(&mut Self) -> T) -> T {
         // Only the innermost span the error escapes records it by default.
         let enclosing = self
             .telemetry
             .as_mut()
             .and_then(crate::telemetry::TelemetryState::begin_unwind);
-        let result = self.unwind_exception_frames(frame_idx, function, thrown, entry);
+        let result = unwind(self);
         if let Some(state) = self.telemetry.as_mut() {
             state.end_unwind(enclosing);
         }
@@ -7283,43 +8266,6 @@ impl BexVm {
                 !self.frames.is_empty(),
                 "try_unwind_exception called with no frames"
             );
-            // The record a compiled callee left when it returned the error is
-            // a running compiled frame: it has no handlers. Parked records are
-            // reached through their VM frame, which delivers to them.
-            if let Some(FrameAt::Record(record)) = self.top_frame()
-                && self.is_zombie(record)
-            {
-                let frame = FrameAt::Record(record);
-                innermost_bc = false;
-                // SAFETY: See `load_function`.
-                let frame_function = match unsafe { self.frame_function(frame) } {
-                    Ok(frame_function) => frame_function,
-                    Err(error) => {
-                        if let Some(evidence) = evidence.take() {
-                            self.error_not_caught(evidence, btel_records::UnwindResult::Aborted);
-                        }
-                        return Err(error.into());
-                    }
-                };
-                let recorded = if self.frame_wants_error_capture(frame, frame_function) {
-                    self.recorded_context(&mut context, exception_value)
-                } else {
-                    exception_value
-                };
-                let level = self.level_of(frame);
-                self.complete_unwound_frame(
-                    frame,
-                    frame_function,
-                    telemetry_outcome,
-                    recorded,
-                    evidence.as_mut(),
-                );
-                if let Some(evidence) = &mut evidence {
-                    self.error_frame_unwound(evidence, level);
-                }
-                self.pop_zombie(record);
-                continue;
-            }
             let depth = self.frames.len() - 1;
             let frame = &self.frames[depth];
 
@@ -7345,21 +8291,6 @@ impl BexVm {
                 unreachable!("non-Native frames already handled above");
             };
             let (frame_faulting_pc, frame_locals_offset) = (frame.faulting_pc, frame.locals_offset);
-            // Running compiled bodies have no bytecode handlers.
-            let compiled = self.compiled_at(depth);
-            // Suspended bodies receive errors through the resume stub.
-            if compiled == Some(crate::compiled_rt::CompiledAt::Suspended) {
-                *function = self.unwind_suspended_compiled(
-                    depth,
-                    frame_locals_offset,
-                    exception_value,
-                    &context,
-                    &mut evidence,
-                )?;
-                *frame_idx = depth;
-                return Ok(());
-            }
-
             // Innermost bytecode frame uses the live `cur_pc`; outer frames use
             // the call-site PC recorded in `faulting_pc` when they descended.
             let faulting_pc = if innermost_bc {
@@ -7383,15 +8314,13 @@ impl BexVm {
 
             // Recoverable hook failures land at the decision boundary, before
             // the target starts. Task cancellation keeps unwinding normally.
-            // A running compiled body has left its prologue with the error.
-            if compiled.is_none()
-                && self
-                    .pending_trace_hooks
-                    .last()
-                    .is_some_and(|hook| hook.frame == depth && hook.evaluating)
+            if self
+                .pending_trace_hooks
+                .last()
+                .is_some_and(|hook| hook.frame == depth && hook.evaluating)
             {
                 let cancelled = self.as_instance(&exception_value).is_ok_and(|instance| {
-                    instance.class == self.panic_class_ptrs[PanicClass::Cancelled as usize]
+                    instance.class() == self.panic_class_ptrs[PanicClass::Cancelled as usize]
                 });
                 if !cancelled {
                     let finish = frame_function
@@ -7436,9 +8365,7 @@ impl BexVm {
             // affect the hot per-instruction loop.
             // Use compact exception table when available (byte-offset PCs),
             // otherwise fall back to the legacy instruction-index table.
-            let handler_entry = if compiled.is_some() {
-                None
-            } else if let Some(compact) = &frame_function.bytecode.compact {
+            let handler_entry = if let Some(compact) = &frame_function.bytecode.compact {
                 compact
                     .exception_handlers_for_pc(faulting_pc)
                     .max_by(|a, b| {
@@ -7508,25 +8435,35 @@ impl BexVm {
             }
 
             // No handler in this frame -- pop it and try the caller.
-            let recorded = if self.frame_wants_error_capture(FrameAt::Vm(depth), frame_function) {
+            let recorded = if self.frame_wants_error_capture(depth, frame_function) {
                 self.recorded_context(&mut context, exception_value)
             } else {
                 exception_value
             };
             self.complete_unwound_frame(
-                FrameAt::Vm(depth),
+                depth,
                 frame_function,
                 telemetry_outcome,
                 recorded,
                 evidence.as_mut(),
             );
             if let Some(evidence) = &mut evidence {
-                let level = self.level_of_vm(depth);
-                self.error_frame_unwound(evidence, level);
+                self.error_frame_unwound(evidence, depth);
             }
             if self.frames.len() <= 1 {
                 if let Some(evidence) = evidence.take() {
                     self.error_not_caught(evidence, btel_records::UnwindResult::Unhandled);
+                }
+                // No frame is left to carry the error: the thread's own
+                // completion does, as its `baml.errors.Context`.
+                if self.telemetry.is_some() {
+                    let recorded = self.recorded_context(&mut context, exception_value);
+                    if let Some(state) = self.telemetry.as_mut() {
+                        // SAFETY: unwinding runs under the heap permit, and
+                        // `recorded` is the in-flight context or the thrown
+                        // value, both rooted by the unwinder.
+                        unsafe { state.record_thread_error(recorded) };
+                    }
                 }
                 let trace = match &context {
                     InFlightContext::Carried(context) => self.context_trace(*context)?,
@@ -7551,8 +8488,7 @@ impl BexVm {
     }
 
     /// BEP-042 cause chain: the innermost active handler's context, or null.
-    /// Inner bytecode uses `cur_pc`; outer bytecode uses its saved call site,
-    /// and compiled frames use their recorded cause.
+    /// Inner bytecode uses `cur_pc`; outer bytecode uses its saved call site.
     fn find_cause_context(&self) -> Value {
         self.handler_contexts::<false>()
             .first()
@@ -7778,8 +8714,8 @@ impl BexVm {
             | Concrete::Uint8Array
             | Concrete::Media(_)
             | Concrete::Enum(_)
+            | Concrete::Tuple(_)
             | Concrete::Function { .. }
-            | Concrete::RustType
             | Concrete::Type
             | Concrete::Resource
             | Concrete::PromptAst
@@ -7814,7 +8750,7 @@ impl BexVm {
     /// (`execute_call_from_locals_offset`).
     ///
     /// Sys-op arg layout (mirrors the codegen-generated glue for
-    /// `baml.host.call_host_value` in `sys_ops/.../io_generated.rs`):
+    /// `baml.host._call_host_value` in `sys_ops/.../io_generated.rs`):
     ///   args\[0\] = `handle`     (`Object::HostClosure` → `BexExternalValue::HostValue`)
     ///   args\[1\] = `args_pack`  (`Object::Array` of `[positional: Object::Array, optional: Object::Map]`)
     ///   args\[2\] = `ret_ty`     (`Object::Type<TypeValue>`) — `type_arg_0` (`T`)
@@ -8021,7 +8957,7 @@ impl BexVm {
             _ => return Ok(None),
         };
         if !matches!(callee.kind, FunctionKind::Bytecode)
-            || callee.compiled_body.is_some()
+            || self.hotswap_redirects(callee)
             || callee.trace_passthrough
             || callee
                 .bytecode
@@ -8048,7 +8984,7 @@ impl BexVm {
         };
         caller_frame.faulting_pc = self.cur_pc;
         self.reserve_call_frame()?;
-        self.reserve_stack(callee.real_local_count)?;
+        let room = self.reserve_frame_room(callee)?;
         let context = self.dispatch_frame_context(frame_idx).clone();
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.set_context(context.clone());
@@ -8072,10 +9008,11 @@ impl BexVm {
                 locals_offset,
                 // A closure made in a generic context reads the type
                 // arguments it captured.
-                type_args: captured_type_args.to_vec(),
+                type_args: captured_type_args.to_vec().into(),
                 faulting_pc: 0,
                 telemetry: frame_telemetry,
                 context,
+                room,
             })
         });
         if callee.real_local_count != 0 {
@@ -8083,6 +9020,185 @@ impl BexVm {
             self.resize_stack(new_len, Value::NULL)?;
         }
         Ok(Some(callee))
+    }
+
+    /// `VirtualCall [nargs, ntypeargs, self_arg]` when its site cache already
+    /// holds the callee, entered like a plain bytecode callee of
+    /// [`Self::enter_indirect_bytecode_call`]: the frame is pushed here and
+    /// dispatch continues in it, without the general call path or a
+    /// type-argument lane. A generic impl's frame shares the cache entry's
+    /// type arguments. Returns `None` with nothing changed when the call
+    /// needs the general path: a miss, method type arguments, telemetry, a
+    /// pending trace or lane, arguments the site remaps, type arguments that
+    /// name runtime declarations, or a callee that is not a plain bytecode
+    /// function.
+    #[inline(never)]
+    fn enter_cached_virtual_call(
+        &mut self,
+        [nargs, ntypeargs, self_arg]: [usize; 3],
+        frame_idx: usize,
+        caller: &'static Function,
+        runtime_package: HeapPtr,
+        return_pc: usize,
+    ) -> Result<Option<&'static Function>, VmError> {
+        if ntypeargs != 0
+            || self.telemetry.is_some()
+            || self.pending_call_trace.is_some()
+            || !self.pending_call_type_args.is_empty()
+        {
+            return Ok(None);
+        }
+        // `[args..., iface_type, method_name]`, top last.
+        let len = self.stack.len();
+        let Some(args_offset) = len.checked_sub(nargs + 2) else {
+            return Ok(None);
+        };
+        let receiver = self.stack[StackIndex::from_raw(args_offset + self_arg)];
+        let Some(iface_ptr) = self.stack[StackIndex::from_raw(len - 2)].as_object_ptr() else {
+            return Ok(None);
+        };
+        if !matches!(self.get_object(iface_ptr), Object::Type(_)) {
+            return Ok(None);
+        }
+        let Some(identity) = self.static_cache_identity(caller, runtime_package, frame_idx) else {
+            return Ok(None);
+        };
+        let pc = self.cur_pc;
+        let receiver_addr = receiver
+            .as_object_ptr()
+            .map_or(0, |ptr| ptr.as_ptr() as usize);
+        let iface_addr = iface_ptr.as_ptr() as usize;
+        let slot = ((identity >> 4) ^ pc) & (VIRTUAL_CALL_MEMO_SLOTS - 1);
+        let memo = &mut self.virtual_call_memo[slot];
+        let same_site = memo.caller == identity && memo.pc == pc;
+        let (callee_ptr, shared) = if same_site
+            && memo.receiver == receiver_addr
+            && memo.iface == iface_addr
+        {
+            memo.answered = true;
+            let entry = memo.entry;
+            // Checked when the memo was made, against the same entry.
+            let Some((_, target)) = self.static_virtual_call_cache.get_index(entry) else {
+                verifier_unreachable!()
+            };
+            (target.callee.ptr(), target.shared_frame_type_args.clone())
+        } else {
+            // A site that never used its memo keeps it, and counts the call.
+            let remember = if same_site && !memo.answered {
+                memo.passed_over += 1;
+                memo.passed_over >= VIRTUAL_CALL_MEMO_RETRY
+            } else {
+                true
+            };
+            let mut scratch = None;
+            let Some(query) =
+                self.virtual_site_query(Some(identity), receiver, iface_ptr, &mut scratch)
+            else {
+                return Ok(None);
+            };
+            // Only an instance of a compile-time class keeps the type the
+            // cache keyed for as long as it lives; a container's type is
+            // read off it each time.
+            let remember = remember && matches!(query.receiver, VirtualReceiverQuery::Class { .. });
+            let Some((entry, _, target)) = self.static_virtual_call_cache.get_full(&query) else {
+                return Ok(None);
+            };
+            if target.arg_count != Some(nargs)
+                || (!target.frame_type_args.is_empty() && target.shared_frame_type_args.is_none())
+                || !Self::enters_as_plain_bytecode(target.callee.ptr(), nargs)
+            {
+                return Ok(None);
+            }
+            let found = (target.callee.ptr(), target.shared_frame_type_args.clone());
+            if remember {
+                self.virtual_call_memo[slot] = VirtualCallMemo {
+                    caller: identity,
+                    pc,
+                    receiver: receiver_addr,
+                    iface: iface_addr,
+                    entry,
+                    answered: false,
+                    passed_over: 0,
+                };
+            }
+            found
+        };
+        let type_args = shared.map_or_else(FrameTypeArgs::default, FrameTypeArgs::shared);
+        // SAFETY: the callee is live: collection drops cache entries whose
+        // callee died and clears the memo. The active heap permit prevents
+        // collection during frame/stack growth, as at `CallExactArgs`.
+        let Object::Function(callee) = (unsafe { callee_ptr.get() }) else {
+            verifier_unreachable!()
+        };
+        if self.hotswap_redirects(callee) {
+            return Ok(None);
+        }
+
+        self.stack.truncate(len - 2);
+        let Frame::Bytecode(caller_frame) = &mut self.frames[frame_idx] else {
+            verifier_unreachable!()
+        };
+        caller_frame.instruction_ptr = return_pc;
+        caller_frame.faulting_pc = self.cur_pc;
+        self.reserve_call_frame()?;
+        let room = self.reserve_frame_room(callee)?;
+        let context = self.dispatch_frame_context(frame_idx).clone();
+        self.frames.push_reserved_with(|| {
+            Frame::Bytecode(BytecodeFrame {
+                function: callee_ptr,
+                instruction_ptr: 0,
+                locals_offset: StackIndex::from_raw(args_offset),
+                type_args,
+                faulting_pc: 0,
+                telemetry: None,
+                context,
+                room,
+            })
+        });
+        if callee.real_local_count != 0 {
+            let new_len = self.stack.len() + callee.real_local_count;
+            self.resize_stack(new_len, Value::NULL)?;
+        }
+        Ok(Some(callee))
+    }
+
+    /// Whether `callee_ptr`, called with `nargs` arguments, is a plain
+    /// bytecode function [`Self::enter_cached_virtual_call`] can enter
+    /// itself: not native, compiled, hooked or pass-through.
+    fn enters_as_plain_bytecode(callee_ptr: HeapPtr, nargs: usize) -> bool {
+        // SAFETY: a cache hit's callee is live (collection drops entries
+        // whose callee died).
+        let Object::Function(callee) = (unsafe { callee_ptr.get() }) else {
+            return false;
+        };
+        matches!(callee.kind, FunctionKind::Bytecode)
+            && !callee.trace_passthrough
+            && callee.arity == nargs
+            && callee
+                .bytecode
+                .compact
+                .as_ref()
+                .is_some_and(|code| code.trace_hook_finish_pc.is_none())
+    }
+
+    /// `args` as a slice the callee frames of virtual-call cache hits can
+    /// share ([`FrameTypeArgs::shared`]): when there are any, and every
+    /// declaration they name is compile-time, so a frame holding them has
+    /// nothing for a collection to visit.
+    fn shareable_frame_type_args(
+        &self,
+        args: &[bex_vm_types::RealizedTy],
+    ) -> Option<Arc<[bex_vm_types::RealizedTy]>> {
+        if args.is_empty() {
+            return None;
+        }
+        let mut runtime = false;
+        for ty in args {
+            ty.visit_heads(&mut |head| {
+                runtime |= head.is_resolved() && !self.heap.is_compile_time_ptr(head.ptr());
+            });
+        }
+        (!runtime).then(|| Arc::from(args))
     }
 
     /// Telemetry entry for a bytecode callee `CallIndirect` enters directly:
@@ -8181,6 +9297,16 @@ impl BexVm {
             Object::GenericFunction(gf) => &gf.type_args,
             _ => &[],
         };
+
+        // The replacement runs with the type arguments and receiver the call
+        // carries for the target, so select only after reading them.
+        let callee_ptr = if self.hotswap_enabled {
+            self.hotswap_entry(callee_ptr)
+        } else {
+            callee_ptr
+        };
+        // SAFETY: the swap table roots a replacement, and setup cannot collect.
+        let callee_object: &'static Object = unsafe { callee_ptr.get() };
 
         // Resolve the callee: either a plain Function, a Closure, or a BoundMethod
         // wrapping one. `callee_fn_ptr` is the heap pointer of the resolved
@@ -8298,12 +9424,11 @@ impl BexVm {
                 // realized `T` and whose specialization appended `U, E`).
                 let restore_pending = !carried_type_args.is_empty();
                 if restore_pending {
-                    self.save_call_types();
-                    self.pending_call_type_args = carried_type_args.to_vec();
+                    self.save_call_type_args(carried_type_args.to_vec());
                 }
                 let native_result = func(self, &args);
                 if restore_pending {
-                    let _ = self.restore_call_types();
+                    self.restore_call_type_args();
                 }
                 self.settle();
 
@@ -8319,7 +9444,7 @@ impl BexVm {
 
             FunctionKind::Bytecode => {
                 self.reserve_call_frame()?;
-                self.reserve_stack(callee.real_local_count)?;
+                let room = self.reserve_frame_room(callee)?;
                 // Push the new frame.
                 let hooked = callee
                     .bytecode
@@ -8383,9 +9508,7 @@ impl BexVm {
                 if hooked {
                     self.pending_trace_hooks.push(PendingTraceHook {
                         frame: self.frames.len(),
-                        caller: self
-                            .visible_bytecode_caller(*frame_idx)
-                            .map(|at| self.level_of(at)),
+                        caller: self.visible_bytecode_caller(*frame_idx),
                         caller_pc,
                         trace,
                         evaluating: false,
@@ -8398,10 +9521,11 @@ impl BexVm {
                         function: callee_ptr,
                         instruction_ptr: 0,
                         locals_offset,
-                        type_args: carried_type_args.to_vec(),
+                        type_args: carried_type_args.to_vec().into(),
                         faulting_pc: 0,
                         telemetry: frame_telemetry,
                         context,
+                        room,
                     })
                 });
                 // Update frame_idx to point to the new frame.
@@ -8409,54 +9533,8 @@ impl BexVm {
 
                 *function = callee;
 
-                // A compiled body's prologue resolves a pending hook as the
-                // bytecode prologue does.
-                let compiled = crate::compiled_rt::compiled_fn(callee);
-                match compiled {
-                    None => {
-                        let new_len = self.stack.len() + callee.real_local_count;
-                        self.resize_stack(new_len, Value::NULL)?;
-                    }
-                    // A compiled caller is on the fiber already, so its callee
-                    // runs in place; from bytecode the loop enters the fiber
-                    // through the stub.
-                    Some(body) if self.compiled.on_fiber => {
-                        // Keep arguments rooted on the stack until `finish_bytecode_frame`.
-                        let args: SmallVec<[Value; 4]> = (0..arg_count)
-                            .map(|i| {
-                                self.stack
-                                    .get_at(StackIndex::from_raw(locals_offset.raw() + i))
-                            })
-                            .collect();
-                        if let Frame::Bytecode(frame) = &mut self.frames[*frame_idx] {
-                            frame.instruction_ptr = crate::compiled_rt::RUNNING;
-                        }
-                        // The body reads type arguments from its frame.
-                        if passes_type_args {
-                            self.bind_passed_type_args(*frame_idx);
-                        }
-                        let outcome = self.stack_room().and_then(|()| self.run_entry(body, &args));
-                        self.settle();
-                        match outcome {
-                            Ok(value) => {
-                                self.push_stack(value)?;
-                                if let Some(state) =
-                                    self.finish_bytecode_frame(frame_idx, function, value)?
-                                {
-                                    return Ok(Some(state));
-                                }
-                            }
-                            Err(error) => return Err(*error),
-                        }
-                    }
-                    Some(_) => {
-                        let start = crate::compiled_rt::stub_start(callee)
-                            .expect("a compiled function has a stub");
-                        if let Frame::Bytecode(frame) = &mut self.frames[*frame_idx] {
-                            frame.instruction_ptr = start + crate::compiled_rt::stub::START;
-                        }
-                    }
-                }
+                let new_len = self.stack.len() + callee.real_local_count;
+                self.resize_stack(new_len, Value::NULL)?;
             }
 
             FunctionKind::SysOp(_) => {
@@ -8540,7 +9618,7 @@ impl BexVm {
                 self.frames.push_reserved(Frame::Native(NativeFrame {
                     function: callee_ptr,
                     continuation,
-                    bytecode_caller: self.level_of(self.bytecode_caller(*frame_idx)),
+                    bytecode_caller: self.bytecode_caller(*frame_idx),
                 }));
 
                 // If callee is a BoundMethod, insert receiver into args.
@@ -8736,8 +9814,7 @@ impl BexVm {
         function: &mut &'static Function,
     ) -> Result<Option<VmExecState>, VmError> {
         let passes_type_args = !type_args.is_empty();
-        self.save_call_types();
-        self.pending_call_type_args = type_args;
+        self.save_call_type_args(type_args);
         let frames_before = self.frames.len();
         self.pending_call_passes_type_args = passes_type_args;
         let result = self.execute_call_from_locals_offset(
@@ -8749,28 +9826,25 @@ impl BexVm {
         );
         // The pending lane is forwarded if an inline body collects. Caller
         // slices and the saved outer lane must not be read from Rust locals.
-        //
-        // A frame at `RUNNING` already has type arguments bound and is
-        // waiting for the unwinder after an inline body failed.
         if !self.pending_call_type_args.is_empty()
             && self.frames.len() == frames_before + 1
             && *frame_idx == frames_before
             && let Some(Frame::Bytecode(frame)) = self.frames.get_mut(frames_before)
-            && frame.instruction_ptr != crate::compiled_rt::RUNNING
         {
             if frame.type_args.is_empty() {
                 // A callee that carries no frame of its own (a plain
                 // function, not a closure or bound method) takes the lane
                 // as its frame. The lane is restored just below, so nothing
                 // reads it again.
-                std::mem::swap(&mut frame.type_args, &mut self.pending_call_type_args);
+                frame.type_args = std::mem::take(&mut self.pending_call_type_args).into();
             } else {
                 frame
                     .type_args
+                    .to_mut()
                     .extend_from_slice(&self.pending_call_type_args);
             }
         }
-        let _ = self.restore_call_types();
+        self.restore_call_type_args();
         result
     }
 
@@ -8794,61 +9868,15 @@ impl BexVm {
         source_value: Value,
         field_copy_set: &bytecode::FieldCopySet,
     ) -> Result<(), VmError> {
-        let dest_ptr = self.as_object_ptr(dest_value, ObjectType::Instance)?;
-        let source_ptr = self.as_object_ptr(source_value, ObjectType::Instance)?;
-
-        let copied_fields = {
-            let Object::Instance(source) = self.get_object(source_ptr) else {
-                return Err(VmInternalError::TypeError {
-                    expected: ObjectType::Instance.into(),
-                    got: ObjectType::of(self.get_object(source_ptr)).into(),
-                }
-                .into());
-            };
-            let Object::Instance(dest) = self.get_object(dest_ptr) else {
-                return Err(VmInternalError::TypeError {
-                    expected: ObjectType::Instance.into(),
-                    got: ObjectType::of(self.get_object(dest_ptr)).into(),
-                }
-                .into());
-            };
-
-            let mut copied_fields = Vec::with_capacity(field_copy_set.fields.len());
-            let mut invalid_field_access = None;
-            for copy in &field_copy_set.fields {
-                if dest.try_load_field(copy.dest).is_none() {
-                    invalid_field_access = Some((copy.dest, dest.field_len()));
-                    break;
-                }
-                let Some(new_value) = source.try_load_field(copy.source) else {
-                    invalid_field_access = Some((copy.source, source.field_len()));
-                    break;
-                };
-                copied_fields.push((copy.dest, new_value));
-            }
-            if let Some((index, field_count)) = invalid_field_access {
-                return Err(self.invalid_field_access_error(index, field_count));
-            }
-
-            copied_fields
-        };
-
-        for (dest_field, new_value) in copied_fields {
-            let store_error = {
-                let Object::Instance(dest) = self.get_object(dest_ptr) else {
-                    unreachable!("destination instance already type-checked above");
-                };
-                (dest_field >= dest.field_len()).then_some(dest.field_len())
-            };
-            if let Some(length) = store_error {
-                return Err(self.invalid_field_access_error(dest_field, length));
-            }
-            let Object::Instance(dest) = self.get_object(dest_ptr) else {
-                unreachable!("destination instance already type-checked above");
-            };
-            dest.store_field(dest_field, new_value);
+        let mut copied_fields = Vec::with_capacity(field_copy_set.fields.len());
+        for copy in &field_copy_set.fields {
+            self.checked_field(dest_value, copy.dest)?;
+            let value = self.load_instance_field(source_value, copy.source, false)?;
+            copied_fields.push((copy.dest, value));
         }
-
+        for (dest_field, value) in copied_fields {
+            self.store_instance_field(dest_value, dest_field, value, false)?;
+        }
         Ok(())
     }
 
@@ -8857,16 +9885,13 @@ impl BexVm {
         plan: &bytecode::ClassInitPlan,
     ) -> Result<Value, VmError> {
         let class_ptr = self.idx_to_ptr(plan.class_obj);
-        let class_field_count = match self.get_object(class_ptr) {
-            Object::Class(class) => class.fields.len(),
-            other => {
-                return Err(VmInternalError::TypeError {
-                    expected: ObjectType::Class.into(),
-                    got: ObjectType::of(other).into(),
-                }
-                .into());
+        if !matches!(self.get_object(class_ptr), Object::Class(_)) {
+            return Err(VmInternalError::TypeError {
+                expected: ObjectType::Class.into(),
+                got: ObjectType::of(self.get_object(class_ptr)).into(),
             }
-        };
+            .into());
+        }
         let field_value_count = plan.fields.len();
         let ntypeargs = plan.ntypeargs as usize;
         let total_inputs = field_value_count + ntypeargs;
@@ -8883,36 +9908,15 @@ impl BexVm {
                 .tys
                 .into()
         };
+        let values: Vec<Value> = self.stack.drain(StackIndex::from_raw(base)..).collect();
 
-        let fields = if field_value_count == class_field_count
-            && plan
-                .fields
-                .iter()
-                .copied()
-                .enumerate()
-                .all(|(idx, field_idx)| idx == field_idx)
-        {
-            self.stack
-                .drain(StackIndex::from_raw(base)..StackIndex::from_raw(base + field_value_count))
-                .collect()
-        } else {
-            let mut fields = vec![Value::NULL; class_field_count];
-            let mut inputs = self.stack.drain(StackIndex::from_raw(base)..);
-            for (field_idx, value) in plan
-                .fields
-                .iter()
-                .copied()
-                .zip((&mut inputs).take(field_value_count))
-            {
-                fields[field_idx] = value;
-            }
-            drop(inputs);
-            fields
-        };
-
-        Ok(Value::object(self.tlab.alloc(Object::Instance(
-            Instance::new(class_ptr, class_type_args, fields),
-        ))))
+        let instance = self.tlab.alloc_instance_zeroed(class_ptr, class_type_args);
+        for (&field, value) in plan.fields.iter().zip(values) {
+            instance
+                .store_relaxed(field, value)
+                .map_err(|mismatch| self.slot_kind_error(mismatch))?;
+        }
+        Ok(Value::object(self.tlab.instance_ptr(instance)))
     }
 
     /// Load the function object for the given frame.
@@ -9044,23 +10048,19 @@ impl BexVm {
     /// clock read serves the raise and every frame it pops.
     fn complete_unwound_frame(
         &mut self,
-        frame: FrameAt,
+        frame: usize,
         function: &Function,
         outcome: InvocationOutcome,
         value: Value,
         evidence: Option<&mut error_evidence::UnwindEvidence>,
     ) {
-        match frame {
-            FrameAt::Vm(frame_idx) => self.end_manual_activation(frame_idx),
-            FrameAt::Record(record) => {
-                if compiled_rt::record_ref(record).scoped.get() {
-                    self.end_record_activation(record);
-                }
-            }
-        }
-        let telemetry = self.with_frame_receipt(frame, Option::take);
+        self.end_manual_activation(frame);
+        let telemetry = match &mut self.frames[frame] {
+            Frame::Bytecode(frame) => frame.telemetry.take(),
+            Frame::Native(_) => None,
+        };
         let Some(telemetry) = telemetry else {
-            self.restore_caller_context_at(frame);
+            self.restore_caller_context(frame);
             return;
         };
         // A retained call's completion, including a late promotion, must
@@ -9074,13 +10074,12 @@ impl BexVm {
             }
             evidence.raised_at()
         });
-        let context = self.frame_context(frame).cloned();
         let state = self
             .telemetry
             .as_mut()
             .expect("observed invocation has telemetry");
-        if let Some(context) = context {
-            state.set_context(context);
+        if let Frame::Bytecode(frame) = &self.frames[frame] {
+            state.set_context(frame.context.clone());
         }
         // SAFETY: the unwinder holds the heap permit, and the frame and the
         // error stay rooted until after producer completion.
@@ -9096,66 +10095,7 @@ impl BexVm {
                 None => state.complete_invocation(telemetry, function, outcome, Some(value)),
             }
         }
-        self.restore_caller_context_at(frame);
-    }
-
-    /// [`Self::complete_bytecode_invocation`] for a frame record.
-    fn complete_record_invocation(
-        &mut self,
-        frame: FrameAt,
-        outcome: InvocationOutcome,
-        value: Option<Value>,
-    ) {
-        let Some(telemetry) = self.with_frame_receipt(frame, Option::take) else {
-            self.restore_caller_context_at(frame);
-            return;
-        };
-        // SAFETY: the record roots its function through completion.
-        let function = unsafe { self.frame_function(frame) }
-            .expect("a frame record must retain its function through completion");
-        let context = self.frame_context(frame).cloned();
-        let state = self
-            .telemetry
-            .as_mut()
-            .expect("observed invocation has telemetry");
-        if let Some(context) = context {
-            state.set_context(context);
-        }
-        // SAFETY: completion holds the heap permit and the result/error is live.
-        unsafe {
-            state.complete_invocation(telemetry, function, outcome, value);
-        }
-        self.restore_caller_context_at(frame);
-    }
-
-    /// The context `frame` runs in. A frame record inherits its VM frame's.
-    fn frame_context(&self, frame: FrameAt) -> Option<&Context> {
-        match frame {
-            FrameAt::Vm(idx) => match &self.frames[idx] {
-                Frame::Bytecode(frame) => Some(&frame.context),
-                Frame::Native(_) => None,
-            },
-            FrameAt::Record(record) => Some(
-                self.frames[..compiled_rt::record_ref(record).anchor()]
-                    .iter()
-                    .rev()
-                    .find_map(|frame| match frame {
-                        Frame::Bytecode(frame) => Some(&frame.context),
-                        Frame::Native(_) => None,
-                    })
-                    .unwrap_or(&self.root_context),
-            ),
-        }
-    }
-
-    /// [`Self::restore_caller_context`] for any frame.
-    fn restore_caller_context_at(&mut self, frame: FrameAt) {
-        match frame {
-            FrameAt::Vm(idx) => self.restore_caller_context(idx),
-            FrameAt::Record(record) => {
-                self.restore_caller_context(compiled_rt::record_ref(record).anchor());
-            }
-        }
+        self.restore_caller_context(frame);
     }
 
     #[allow(clippy::inline_always, reason = "measured producer return fast path")]
@@ -9174,7 +10114,7 @@ impl BexVm {
             .as_mut()
             .expect("observed invocation has telemetry");
         if let Frame::Bytecode(frame) = &self.frames[frame_idx] {
-            state.set_context(frame.context.clone());
+            state.select_context(&frame.context);
         }
         // SAFETY: completion holds the heap permit and the result/error is live.
         unsafe {
@@ -9186,7 +10126,7 @@ impl BexVm {
         self.restore_caller_context(frame_idx);
     }
 
-    fn frame_wants_error_capture(&self, frame: FrameAt, function: &Function) -> bool {
+    fn frame_wants_error_capture(&self, frame: usize, function: &Function) -> bool {
         let Some(state) = self.telemetry.as_ref() else {
             return false;
         };
@@ -9263,6 +10203,17 @@ impl BexVm {
     }
 
     /// Record an event of an open request, at an instant the IO side read.
+    pub fn complete_network_io(
+        &mut self,
+        span: btel_types::TelemetryId,
+        at: ClockInstant,
+        error: Option<&sys_types::network::NetworkError>,
+    ) {
+        if let Some(state) = self.telemetry.as_mut() {
+            state.complete_network_io(span, at, error);
+        }
+    }
+
     pub fn network_event(
         &mut self,
         span: btel_types::TelemetryId,
@@ -9325,7 +10276,7 @@ impl BexVm {
         self.as_instance(&value).is_ok_and(|instance| {
             self.error_class_ptrs
                 .get(ErrorClass::Context as usize)
-                .is_some_and(|class| *class == instance.class)
+                .is_some_and(|class| *class == instance.class())
         })
     }
 
@@ -9335,19 +10286,19 @@ impl BexVm {
         let Some(ptr) = value.as_object_ptr() else {
             return InvocationOutcome::Errored;
         };
-        let Object::Instance(instance) = self.get_object(ptr) else {
+        let Some(class) = self.get_instance(ptr).map(InstanceRef::class) else {
             return InvocationOutcome::Errored;
         };
         let is = |panic: PanicClass| {
             self.panic_class_ptrs
                 .get(panic as usize)
-                .is_some_and(|class| *class == instance.class)
+                .is_some_and(|panic_class| *panic_class == class)
         };
         // Exit ends the process on purpose: the frames it unwinds were
         // stopped, not failed.
         if is(PanicClass::Cancelled) || is(PanicClass::Exit) {
             InvocationOutcome::Cancelled
-        } else if self.panic_class_ptrs.contains(&instance.class) {
+        } else if self.panic_class_ptrs.contains(&class) {
             InvocationOutcome::Panicked
         } else {
             InvocationOutcome::Errored
@@ -9355,49 +10306,115 @@ impl BexVm {
     }
 
     /// The frame a call or wait at VM frame `frame_idx` belongs to: a native
-    /// continuation resolves to its caller, a pending hook target to the
-    /// target's caller, and a compiled frame to the innermost frame record
-    /// above it.
-    fn bytecode_caller(&self, frame_idx: usize) -> FrameAt {
+    /// continuation resolves to its caller, and a pending hook target to the
+    /// target's caller.
+    fn bytecode_caller(&self, frame_idx: usize) -> usize {
         let at = match &self.frames[frame_idx] {
-            Frame::Bytecode(_) => self.innermost_at(frame_idx),
-            Frame::Native(frame) => self
-                .frame_at_level(frame.bytecode_caller)
-                .unwrap_or(FrameAt::Vm(frame_idx)),
+            Frame::Bytecode(_) => frame_idx,
+            Frame::Native(frame) => self.live_frame(frame.bytecode_caller).unwrap_or(frame_idx),
         };
-        if let FrameAt::Vm(index) = at
-            && let Some(pending) = self
-                .pending_trace_hooks
-                .iter()
-                .find(|pending| pending.frame == index && pending.evaluating)
+        if let Some(pending) = self
+            .pending_trace_hooks
+            .iter()
+            .find(|pending| pending.frame == at && pending.evaluating)
         {
             return pending
                 .caller
-                .and_then(|level| self.frame_at_level(level))
+                .and_then(|caller| self.live_frame(caller))
                 .unwrap_or(at);
         }
         at
     }
 
+    /// `frame`, when it is still on the stack.
+    fn live_frame(&self, frame: usize) -> Option<usize> {
+        (frame < self.frames.len()).then_some(frame)
+    }
+
     /// A root entry's pending target is bookkeeping, not a visible caller of
     /// its hook. Keep the physical frame for execution without inventing a
     /// target-to-hook edge in the recorded call path.
-    fn visible_bytecode_caller(&self, frame_idx: usize) -> Option<FrameAt> {
+    fn visible_bytecode_caller(&self, frame_idx: usize) -> Option<usize> {
         let at = self.bytecode_caller(frame_idx);
-        if let FrameAt::Vm(index) = at
-            && let Some(pending) = self
-                .pending_trace_hooks
-                .iter()
-                .find(|pending| pending.frame == index && pending.evaluating)
+        if let Some(pending) = self
+            .pending_trace_hooks
+            .iter()
+            .find(|pending| pending.frame == at && pending.evaluating)
         {
-            return pending.caller.and_then(|level| self.frame_at_level(level));
+            return pending.caller.and_then(|caller| self.live_frame(caller));
         }
         Some(at)
     }
 
     /// The call-path identity of the function `frame` runs.
-    pub(crate) fn frame_identity(&self, frame: FrameAt) -> Option<HeapPtr> {
-        self.callable_function_identity(self.frame_callable(frame))
+    pub(crate) fn frame_identity(&self, frame: usize) -> Option<HeapPtr> {
+        self.callable_function_identity(self.frames[frame].function())
+    }
+
+    fn frame_is_bytecode(&self, frame: usize) -> bool {
+        matches!(self.frames[frame], Frame::Bytecode(_))
+    }
+
+    fn frame_receipt(&self, frame: usize) -> Option<FrameTelemetry> {
+        match &self.frames[frame] {
+            Frame::Bytecode(frame) => frame.telemetry,
+            Frame::Native(_) => None,
+        }
+    }
+
+    /// The innermost bytecode frame: the one frame whose position is `cur_pc`
+    /// rather than a recorded pc.
+    #[must_use]
+    pub fn live_bytecode_frame(&self) -> Option<usize> {
+        self.frames
+            .iter()
+            .rposition(|frame| matches!(frame, Frame::Bytecode(_)))
+    }
+
+    /// The compact pc frame `idx` stands at: `cur_pc` for `live` (see
+    /// [`Self::live_bytecode_frame`]), or the call site a bytecode frame
+    /// recorded when it descended. `None` for a native frame.
+    #[must_use]
+    pub fn frame_pc(&self, idx: usize, live: Option<usize>) -> Option<usize> {
+        let Frame::Bytecode(frame) = &self.frames[idx] else {
+            return None;
+        };
+        Some(if Some(idx) == live {
+            self.cur_pc
+        } else {
+            frame.faulting_pc
+        })
+    }
+
+    /// Test bytecode frame positions innermost first, stopping at the first
+    /// match. Used by the engine to find `defer` shielding without allocating.
+    pub fn any_frame_position(&self, mut predicate: impl FnMut(HeapPtr, usize) -> bool) -> bool {
+        let live = self.live_bytecode_frame();
+        self.frames.iter().enumerate().rev().any(|(idx, frame)| {
+            let Frame::Bytecode(frame) = frame else {
+                return false;
+            };
+            let pc = if Some(idx) == live {
+                self.cur_pc
+            } else {
+                frame.faulting_pc
+            };
+            predicate(frame.function, pc)
+        })
+    }
+
+    /// The pc the bytecode frame `caller` calls from: `call_site` when it is
+    /// the running frame `frame_idx`, the call site it recorded otherwise.
+    fn caller_pc(&self, caller: usize, frame_idx: usize, call_site: usize) -> u32 {
+        let Frame::Bytecode(frame) = &self.frames[caller] else {
+            unreachable!("a native continuation retains its bytecode caller");
+        };
+        let pc = if caller == frame_idx {
+            call_site
+        } else {
+            frame.faulting_pc
+        };
+        u32::try_from(pc).unwrap_or(u32::MAX)
     }
 
     /// Only the engine knows whether a yielded sys-op is asynchronous.
@@ -9419,7 +10436,7 @@ impl BexVm {
         {
             debug_assert!(self.pending_telemetry_wait.is_none());
             self.pending_telemetry_wait = Some((
-                self.level_of(owner),
+                owner,
                 self.telemetry
                     .as_ref()
                     .expect("observed wait has telemetry")
@@ -9438,7 +10455,6 @@ impl BexVm {
 
     /// Transfer the wait across a non-fallible engine parking scope. Its end
     /// clock is read before reacquisition, then the saved owner is charged.
-    /// The owner is a frame level; see `BexVm::stack_view`.
     pub fn take_telemetry_wait(&mut self) -> Option<(usize, ClockInstant)> {
         self.pending_telemetry_wait.take()
     }
@@ -9473,12 +10489,22 @@ impl BexVm {
                     .clock(),
             );
         }
-        if let Some(owner) = frame_idx.and_then(|level| self.frame_at_level(level)) {
-            self.with_frame_receipt(owner, |receipt| {
-                if let Some(telemetry) = receipt {
-                    telemetry.add_await(elapsed);
-                }
-            });
+        if let Some(Frame::Bytecode(owner)) = frame_idx.and_then(|frame| self.frames.get_mut(frame))
+            && let Some(telemetry) = &mut owner.telemetry
+        {
+            telemetry.add_await(elapsed);
+        }
+    }
+
+    /// Hand the invocation timings this VM buffered to the runtime, before
+    /// the execution scope they were written in ends. Out of line: `exec`
+    /// holds the dispatch loop, whose register allocation shifts with any
+    /// code added around it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(never)]
+    fn flush_telemetry_timing(&mut self) {
+        if let Some(telemetry) = self.telemetry.as_mut() {
+            telemetry.flush_timing();
         }
     }
 
@@ -9514,11 +10540,6 @@ impl BexVm {
         for frame in &mut self.frames {
             if let Frame::Bytecode(frame) = frame {
                 frame.telemetry = None;
-            }
-        }
-        for frame in self.stack_view() {
-            if let FrameAt::Record(record) = frame {
-                compiled_rt::record_ref(record).receipt.set(None);
             }
         }
         // An active `Span.run` scope observes through the same state.
@@ -9557,12 +10578,12 @@ impl BexVm {
     }
 
     fn restamp_entry(&mut self, at: btel_types::ClockInstant) {
-        for frame in self.stack_view() {
-            self.with_frame_receipt(frame, |receipt| {
-                if let Some(telemetry) = receipt {
-                    telemetry.entered_at = at;
-                }
-            });
+        for frame in &mut self.frames {
+            if let Frame::Bytecode(frame) = frame
+                && let Some(telemetry) = &mut frame.telemetry
+            {
+                telemetry.entered_at = at;
+            }
         }
     }
 
@@ -9588,25 +10609,20 @@ impl BexVm {
         // exception value on its stack. Capture the same panic value that the
         // engine returns, without dispatching it into user code.
         let error = (outcome == InvocationOutcome::Cancelled
-            && self
-                .stack_view()
-                .into_iter()
-                .any(|frame| self.frame_receipt(frame).is_some())
+            && (0..self.frames.len()).any(|frame| self.frame_receipt(frame).is_some())
             && self
                 .panic_class_ptrs
                 .get(PanicClass::Cancelled as usize)
                 .is_some_and(|class| !class.is_null()))
         .then(|| self.panic_to_exception_value(VmPanic::Cancelled))
         .map(|error| self.error_context_value(error, &[], Value::NULL));
-        for frame in self.stack_view().into_iter().rev() {
-            match frame {
-                FrameAt::Vm(frame_idx) => {
-                    self.complete_bytecode_invocation(frame_idx, outcome, error);
-                }
-                FrameAt::Record(_) => self.complete_record_invocation(frame, outcome, error),
-            }
+        for frame_idx in (0..self.frames.len()).rev() {
+            self.complete_bytecode_invocation(frame_idx, outcome, error);
         }
-        self.telemetry.as_mut().unwrap().complete_thread(outcome);
+        let telemetry = self.telemetry.as_mut().unwrap();
+        telemetry.complete_thread(outcome);
+        #[cfg(not(target_arch = "wasm32"))]
+        telemetry.flush_timing();
     }
 
     pub fn telemetry_clock(&self) -> Option<&Arc<btel_clock::ClockEpoch>> {
@@ -9624,6 +10640,67 @@ impl BexVm {
         self.stack
             .try_reserve(additional)
             .map_err(|panic| VmError::thrown_fresh(self.panic_to_exception_value(panic)))
+    }
+
+    /// Debug builds, before the dispatch loop runs the instruction at `pc`
+    /// of `function` in frame `frame_idx`: record its opcode for the coverage
+    /// test, and assert the live operand depth is the one
+    /// [`bex_vm_types::Bytecode::verify_stack`] proved for it. A handler
+    /// whose real stack effect differs from
+    /// [`bex_vm_types::Bytecode::stack_effect`] fails at the next instruction
+    /// its frame runs, however the instruction finished: in place, after a
+    /// call returned, or after the engine resumed it.
+    #[cfg(debug_assertions)]
+    fn debug_check_dispatch(&self, frame_idx: usize, function: &Function, pc: usize, op: u8) {
+        crate::opcode_coverage::record(op);
+        let Some(Frame::Bytecode(frame)) = self.frames.get(frame_idx) else {
+            return;
+        };
+        Self::debug_check_operand_depth(
+            function,
+            frame.locals_offset.raw(),
+            self.stack.len(),
+            self.stack.capacity(),
+            pc,
+        );
+    }
+
+    /// The depth half of [`Self::debug_check_dispatch`], for a frame whose
+    /// locals start at `locals_offset` and a stack `len` values long with
+    /// room for `capacity`. Also asserts that entering the frame reserved its
+    /// whole operand bound, which the unchecked pushes rely on.
+    #[cfg(debug_assertions)]
+    fn debug_check_operand_depth(
+        function: &Function,
+        locals_offset: usize,
+        len: usize,
+        capacity: usize,
+        pc: usize,
+    ) {
+        let Some(code) = function.bytecode.compact.as_ref() else {
+            return;
+        };
+        let Some(&depth) = code.operand_depths.get(pc) else {
+            return;
+        };
+        let base = locals_offset + function.arity + function.real_local_count;
+        assert!(
+            locals_offset + function.arity + code.frame_slots <= capacity
+                && code.frame_slots == function.real_local_count + code.max_stack,
+            "a frame of `{}` runs without its operand bound reserved",
+            function.name(),
+        );
+        assert!(
+            depth != bex_vm_types::stack_effect::NO_DEPTH,
+            "`{}` runs the instruction at {pc}, which its stack check found unreachable",
+            function.name(),
+        );
+        assert_eq!(
+            len.checked_sub(base),
+            Some(depth as usize),
+            "`{}` reaches the instruction at {pc} with an operand depth its stack check did not prove",
+            function.name(),
+        );
     }
 
     /// Push an operand with fallible backing growth.
@@ -9664,7 +10741,15 @@ impl BexVm {
     fn resize_stack(&mut self, len: usize, value: Value) -> Result<(), VmError> {
         self.stack
             .try_resize(len, value)
-            .map_err(|panic| VmError::thrown_fresh(self.panic_to_exception_value(panic)))
+            .map_err(|panic| self.panic_error(panic))
+    }
+
+    /// The error a refused stack or frame reservation raises. Out of line:
+    /// reservations sit on every call's fast path.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn panic_error(&mut self, panic: VmPanic) -> VmError {
+        VmError::thrown_fresh(self.panic_to_exception_value(panic))
     }
 
     /// All frame growth is fallible and charged at the same storage boundary,
@@ -9673,7 +10758,7 @@ impl BexVm {
     fn reserve_call_frame(&mut self) -> Result<(), VmError> {
         self.frames
             .reserve_one()
-            .map_err(|panic| VmError::thrown_fresh(self.panic_to_exception_value(panic)))
+            .map_err(|panic| self.panic_error(panic))
     }
 
     /// Main VM execution loop.
@@ -9714,6 +10799,8 @@ impl BexVm {
         // The VM may now park for a long time: leave nothing unsettled.
         self.tlab.flush_alloc_debt();
         self.settle();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.flush_telemetry_timing();
 
         if kp {
             crate::kperf::exec_end(kp_start, self.op_count - ops_start);
@@ -9749,6 +10836,14 @@ impl BexVm {
         self.stop_disabled_telemetry();
         #[cfg(not(target_arch = "wasm32"))]
         let _telemetry_scope = self.telemetry.as_ref().map(TelemetryState::execution_scope);
+        let handled = self.handle_external_thrown(thrown);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.flush_telemetry_timing();
+        handled
+    }
+
+    /// `try_handle_external_thrown` inside its telemetry scope.
+    fn handle_external_thrown(&mut self, thrown: VmThrown) -> Result<(), VmError> {
         self.finish_pending_telemetry_wait();
         let exception_value = thrown.value;
         if self.frames.is_empty() {
@@ -9985,20 +11080,17 @@ impl BexVm {
                 BinOp::Div | BinOp::Mod if r == 0 => {
                     return Err(self.division_by_zero(l, r));
                 }
-                // Arithmetic is checked: overflow throws IntegerOverflow rather
-                // than wrapping or raw-Rust-panicking. Only `*` can overflow
-                // i64 from i63 operands (so it needs checked_mul); +, -, /, %
-                // can't, so a plain op + i63 range-check suffices. And/Or/Xor of
-                // two i63 values stay in range, and `<<` truncates back into it
-                // (see `int_shl`); both shifts still reject a negative count.
-                BinOp::Add => self.finish_int(l.wrapping_add(r), l, '+', r)?,
-                BinOp::Sub => self.finish_int(l.wrapping_sub(r), l, '-', r)?,
-                BinOp::Mul => self.int_arith_result(l.checked_mul(r), l, '*', r)?,
-                BinOp::Div => self.finish_int(l / r, l, '/', r)?,
-                BinOp::Mod => self.finish_int(l % r, l, '%', r)?,
-                BinOp::BitAnd => Value::int(l & r),
-                BinOp::BitOr => Value::int(l | r),
-                BinOp::BitXor => Value::int(l ^ r),
+                // Arithmetic wraps (two's complement): `MIN / -1` is `MIN`,
+                // `MIN % -1` is `0`. `<<` truncates (see `int_shl`); both
+                // shifts still reject a negative count.
+                BinOp::Add => self.int_value(l.wrapping_add(r)),
+                BinOp::Sub => self.int_value(l.wrapping_sub(r)),
+                BinOp::Mul => self.int_value(l.wrapping_mul(r)),
+                BinOp::Div => self.int_value(l.wrapping_div(r)),
+                BinOp::Mod => self.int_value(l.wrapping_rem(r)),
+                BinOp::BitAnd => self.int_value(l & r),
+                BinOp::BitOr => self.int_value(l | r),
+                BinOp::BitXor => self.int_value(l ^ r),
                 BinOp::Shl => self.int_shl(l, r)?,
                 BinOp::Shr => self.int_shr(l, r)?,
             }
@@ -10057,7 +11149,7 @@ impl BexVm {
         Ok(result)
     }
 
-    /// Allocate the result of a `ConcatStrings`, interpreted or compiled.
+    /// Allocate the result of a `ConcatStrings`.
     pub(crate) fn alloc_joined_string(&mut self, result: bex_vm_types::BexStr) -> Value {
         let value = Value::object(self.alloc_string(result));
         // One instruction can build a string of any size.
@@ -10070,7 +11162,7 @@ impl BexVm {
         &self,
         parts: &[Value],
     ) -> Result<bex_vm_types::BexStr, VmInternalError> {
-        let mut strings: smallvec::SmallVec<[&bex_vm_types::BexStr; 16]> =
+        let mut strings: smallvec::SmallVec<[&bex_vm_types::BexStr; 32]> =
             smallvec::SmallVec::with_capacity(parts.len());
         for part in parts {
             strings.push(self.as_string(part)?);
@@ -10284,21 +11376,49 @@ impl BexVm {
         }
     }
 
-    /// `MulInt` of two ints, or `None` when the product leaves the int range.
+    /// `MulInt` of two inline ints, or `None` when the product is not
+    /// inline (it wrapped, or it needs a box): the caller's slow path
+    /// decides.
     #[allow(clippy::inline_always)]
     #[inline(always)]
-    fn int_mul(l: i64, r: i64) -> Option<Value> {
-        l.checked_mul(r).and_then(Value::try_int)
+    fn inline_int_mul(l: i64, r: i64) -> Option<Value> {
+        l.checked_mul(r).and_then(Value::try_inline_int)
     }
 
-    /// `CmpInt*` (`op`) on two `Int`-tagged values. Both carry the same tag
-    /// bit, so the tagged words, read as signed, order like their ints (see
-    /// `Value::tagged_int_add_checked`).
+    /// `CmpInt*` (`op`) on two inline ints. Both carry the same tag bit, so
+    /// the tagged words, read as signed, order like their ints (see
+    /// `Value::tagged_int_add_checked`). The caller checks
+    /// [`Value::both_inline_ints`] first, or uses [`Self::int_compare`].
     #[allow(clippy::inline_always, clippy::cast_possible_wrap)]
     #[inline(always)]
+    fn inline_int_compare(op: bex_vm_types::bytecode::OpCode, l: Value, r: Value) -> bool {
+        Self::int_order(op, l.bits() as i64, r.bits() as i64)
+    }
+
+    /// `CmpInt*` (`op`) on two ints, inline or boxed.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn int_compare(op: bex_vm_types::bytecode::OpCode, l: Value, r: Value) -> bool {
+        if Value::both_inline_ints(l, r) {
+            Self::inline_int_compare(op, l, r)
+        } else {
+            Self::boxed_int_compare(op, l, r)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn boxed_int_compare(op: bex_vm_types::bytecode::OpCode, l: Value, r: Value) -> bool {
+        let (Some(l), Some(r)) = (l.as_int(), r.as_int()) else {
+            verifier_unreachable!()
+        };
+        Self::int_order(op, l, r)
+    }
+
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn int_order(op: bex_vm_types::bytecode::OpCode, l: i64, r: i64) -> bool {
         use bex_vm_types::bytecode::OpCode;
-        let (l, r) = (l.bits() as i64, r.bits() as i64);
         match op {
             OpCode::CmpIntEq => l == r,
             OpCode::CmpIntNotEq => l != r,
@@ -10337,51 +11457,31 @@ impl BexVm {
         Value::bool(truthiness == (op == bex_vm_types::bytecode::OpCode::Truthy))
     }
 
-    /// The field `LoadField` / `LoadFieldLocal` reads when `value` is an
-    /// instance with field `index` (`relaxed`: the instance is thread-local,
-    /// so the slot needs no ordering). `None` for any other operand, which
-    /// [`Self::load_field_error`] reports.
+    /// The shared object for variant `variant` of the enum at `enum_idx`, for
+    /// `LoadVariant` in a static function (null `package`) naming a
+    /// compile-time enum: those variants are permanent shared objects (see
+    /// `Enum::shared_variants`). `None` sends the instruction to
+    /// [`Self::variant_value`], which handles every other case.
     #[allow(clippy::inline_always)]
     #[inline(always)]
-    fn instance_field(&self, value: Value, index: usize, relaxed: bool) -> Option<Value> {
-        let Object::Instance(instance) = self.get_object(value.as_object_ptr()?) else {
+    fn shared_variant(&self, package: HeapPtr, enum_idx: usize, variant: usize) -> Option<Value> {
+        if !package.is_null() || enum_idx >= self.heap.compile_time_len() {
+            return None;
+        }
+        let Object::Enum(enm) = self.get_object(self.heap.compile_time_ptr(enum_idx)) else {
             return None;
         };
-        if relaxed {
-            instance.try_load_field_relaxed(index)
-        } else {
-            instance.try_load_field(index)
-        }
-    }
-
-    /// The error `LoadField` raises when [`Self::instance_field`] declines.
-    #[cold]
-    #[inline(never)]
-    fn load_field_error(&mut self, value: Value, index: usize) -> VmError {
-        let obj_ptr = match self.as_object_ptr(value, ObjectType::Instance) {
-            Ok(ptr) => ptr,
-            Err(error) => return error.into(),
-        };
-        match self.get_object(obj_ptr) {
-            Object::Instance(instance) => {
-                let length = instance.field_len();
-                self.invalid_field_access_error(index, length)
-            }
-            other => VmInternalError::TypeError {
-                expected: ObjectType::Instance.into(),
-                got: ObjectType::of(other).into(),
-            }
-            .into(),
-        }
+        enm.shared_variants.get(variant).copied().map(Value::object)
     }
 
     /// Enter the plain bytecode callee of an exact call: record the caller's
     /// return PC and call-site PC, push the callee frame with the caller's
     /// context, and initialize the callee's locals to null.
     ///
-    /// The caller is the top frame. A frame slot and `callee.real_local_count`
-    /// stack slots must already be reserved, and the arguments must be the
-    /// top `callee.arity` stack values, starting at `locals_offset`.
+    /// The caller is the top frame. A frame slot must already be reserved,
+    /// `room` proves the stack holds `callee.frame_reserve()` more slots, and
+    /// the arguments must be the top `callee.arity` stack values, starting at
+    /// `locals_offset`.
     ///
     /// The frame is pushed with an empty context and the caller's written
     /// in after: with a cloned context live across the push's capacity
@@ -10390,6 +11490,10 @@ impl BexVm {
     /// stores for the same reason: LLVM turns a plain fill into a `memset`
     /// call.
     #[allow(clippy::inline_always, unsafe_code)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "inlined into the dispatch loops; the room is zero-sized"
+    )]
     #[inline(always)]
     fn enter_exact_callee(
         &mut self,
@@ -10399,6 +11503,7 @@ impl BexVm {
         callee: &Function,
         locals_offset: StackIndex,
         telemetry: Option<FrameTelemetry>,
+        room: frame_room::FrameRoom,
     ) {
         let Some(Frame::Bytecode(caller)) = self.frames.last_mut() else {
             verifier_unreachable!()
@@ -10410,17 +11515,18 @@ impl BexVm {
                 function: callee_ptr,
                 instruction_ptr: 0,
                 locals_offset,
-                type_args: Vec::new(),
+                type_args: FrameTypeArgs::default(),
                 faulting_pc: 0,
                 telemetry,
                 context: Context::default(),
+                room,
             })
         });
         let [.., Frame::Bytecode(caller), Frame::Bytecode(frame)] = &mut self.frames[..] else {
             verifier_unreachable!()
         };
         let (base, len, capacity) = self.stack.raw_parts();
-        debug_assert!(capacity - len >= callee.real_local_count);
+        debug_assert!(capacity - len >= callee.frame_reserve());
         // SAFETY: the slot holds `Context::default()`, which owns nothing,
         // so overwriting it without a drop leaks nothing. The locals fit in
         // the reserved capacity, and `Value` is `Copy`.
@@ -10431,6 +11537,164 @@ impl BexVm {
             }
             self.stack.set_len(len + callee.real_local_count);
         }
+    }
+
+    /// What telemetry records as the dispatching frame `frame_idx` makes an
+    /// exact call, at the instruction starting at `call_pc`, to the bytecode
+    /// function `callee`, whose arguments start at `locals_offset` and whose
+    /// frame starts with `type_args`. Returns the callee frame's receipt.
+    /// Both dispatch loops enter observed calls through this, so they record
+    /// the same invocations; it is out of line so neither loop carries the
+    /// producer code.
+    #[inline(never)]
+    #[allow(unsafe_code)]
+    fn observe_exact_call(
+        &mut self,
+        frame_idx: usize,
+        call_pc: usize,
+        callee_ptr: HeapPtr,
+        callee: &Function,
+        locals_offset: StackIndex,
+        type_args: &[bex_vm_types::RealizedTy],
+    ) -> Option<FrameTelemetry> {
+        // The dispatching frame is the top frame, so its context is
+        // `current_context()` without the walk.
+        debug_assert_eq!(frame_idx + 1, self.frames.len());
+        let (Some(Frame::Bytecode(caller)), Some(telemetry)) =
+            (self.frames.get(frame_idx), self.telemetry.as_mut())
+        else {
+            return None;
+        };
+        telemetry.select_context(&caller.context);
+        let caller_telemetry = caller.telemetry;
+        let caller_is_observed = caller_telemetry.is_some();
+        // A frame this function entered resolves to its own function object,
+        // so only other frames look their identity up.
+        let actual_caller = if caller_telemetry.is_some_and(FrameTelemetry::own_identity) {
+            debug_assert_eq!(
+                self.callable_function_identity(caller.function),
+                Some(caller.function)
+            );
+            Some(caller.function)
+        } else {
+            self.callable_function_identity(caller.function)
+        };
+        let caller_pc = u32::try_from(call_pc).unwrap_or(u32::MAX);
+        let args = &self.stack.as_slice()
+            [locals_offset.raw()..locals_offset.raw().saturating_add(callee.arity)];
+        // SAFETY: arguments and callable remain live under the heap permit.
+        let mut entered = self.telemetry.as_mut().and_then(|telemetry| unsafe {
+            telemetry.enter_bytecode_with_trace(
+                callee,
+                callee_ptr,
+                actual_caller,
+                caller_pc,
+                caller_is_observed,
+                args,
+                None,
+                CallTypeArgs {
+                    carried: &[],
+                    passed: type_args,
+                },
+                |caller, callee| Self::register_call_path_functions(&self.heap, caller, callee),
+            )
+        });
+        // The callee frame runs `callee_ptr`, a function object, and is
+        // observed only when that function carries a telemetry id: exactly
+        // when `callable_function_identity` resolves it to itself.
+        if let Some(entered) = &mut entered {
+            entered.set_own_identity();
+        }
+        entered
+    }
+
+    /// The fast path's exact call of the plain bytecode `callee` with
+    /// telemetry on, from the dispatching frame `frame_idx` at the
+    /// `CallExactArgs` spanning `call_pc..return_pc`: the full dispatch's arm
+    /// for a non-generic callee (`observe_exact_call`, then the frame push).
+    /// Returns where dispatch continues, in the callee. Out of line, so the
+    /// fast path's telemetry-off call keeps its registers.
+    #[inline(never)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fast path's frame entry, called with what it holds in registers"
+    )]
+    fn enter_observed_exact_callee(
+        &mut self,
+        frame_idx: usize,
+        call_pc: usize,
+        return_pc: usize,
+        callee_ptr: HeapPtr,
+        callee: &'static Function,
+        locals_offset: StackIndex,
+        room: frame_room::FrameRoom,
+    ) -> DispatchState {
+        let telemetry =
+            self.observe_exact_call(frame_idx, call_pc, callee_ptr, callee, locals_offset, &[]);
+        self.enter_exact_callee(
+            call_pc,
+            return_pc,
+            callee_ptr,
+            callee,
+            locals_offset,
+            telemetry,
+            room,
+        );
+        self.resume_state(frame_idx + 1, callee)
+    }
+
+    /// The fast path's return from the frame `frame_idx` (running
+    /// `function`) into its bytecode caller, with telemetry on: the full
+    /// dispatch's `Return` arm for a frame that owns nothing but its
+    /// caller's context. Returns where dispatch continues, in the caller.
+    /// Out of line, so the fast path's telemetry-off return keeps its
+    /// registers.
+    #[inline(never)]
+    fn return_observed_to_caller(
+        &mut self,
+        frame_idx: usize,
+        function: &Function,
+    ) -> DispatchState {
+        let result = self.stack.get_at(self.stack.ensure_stack_top());
+        let Some(Frame::Bytecode(returning)) = self.frames.get_mut(frame_idx) else {
+            verifier_unreachable!()
+        };
+        let locals_offset = returning.locals_offset;
+        match returning.telemetry.take() {
+            // Ends by selecting the context of the nearest bytecode frame
+            // below `frame_idx`: the caller's, which the `Return` arm
+            // selects again after the pop.
+            Some(telemetry) => self.complete_bytecode_invocation_with_function(
+                frame_idx,
+                function,
+                telemetry,
+                InvocationOutcome::Ok,
+                Some(result),
+            ),
+            // `end_manual_activation` has nothing to end: the fast path
+            // hands back a frame that scopes a trace. Selecting the caller's
+            // context now is what the `Return` arm does after the pop.
+            None => self.restore_caller_context(frame_idx),
+        }
+        self.leave_returning_frame_slots(locals_offset);
+        self.pop_frame_sharing_caller_context();
+        self.resume_top_bytecode_frame()
+    }
+
+    /// `resume_state` for the top frame, a bytecode frame running a
+    /// function object, as the fast path checks before it returns into it.
+    #[allow(clippy::inline_always, unsafe_code)]
+    #[inline(always)]
+    fn resume_top_bytecode_frame(&self) -> DispatchState {
+        let frame_idx = self.frames.len() - 1;
+        let Some(Frame::Bytecode(frame)) = self.frames.get(frame_idx) else {
+            verifier_unreachable!()
+        };
+        // SAFETY: frames hold rooted function objects under the heap permit.
+        let Object::Function(function) = (unsafe { frame.function.get() }) else {
+            verifier_unreachable!()
+        };
+        self.resume_state(frame_idx, function)
     }
 
     /// Replace the returning frame's slots, from `locals_offset` up, with
@@ -10477,17 +11741,21 @@ impl BexVm {
     /// frame and instruction the full dispatch continues with.
     ///
     /// The fast path covers what tight scalar loops and plain calls execute:
-    /// local and constant loads and stores, instance field loads, int
-    /// arithmetic and comparisons, truthiness, branches, and, when `CALLS`,
-    /// exact calls into and returns out of plain bytecode functions. It is
+    /// local and constant loads and stores, instance field loads, enum variant
+    /// constants (without `CALLS`), int arithmetic and comparisons,
+    /// truthiness, branches, and, when `CALLS`, exact calls into and returns
+    /// out of plain bytecode functions. It is
     /// small and out of line so the program counter, stack top, and locals
     /// base stay in registers; inside [`Self::run_compact`] they were
     /// reloaded from spill slots on every instruction. It never allocates on
     /// the VM heap, reaches a GC safepoint, runs native code, or polls for an
     /// early yield, so nothing can observe the stack length it keeps in a
-    /// register; it publishes that length before returning. It does not
-    /// record `cur_pc`: nothing reads it during these instructions, and the
-    /// full dispatch records it for the instruction it runs next.
+    /// register; it publishes that length before returning, and before a
+    /// call or return records telemetry, which reads the arguments and the
+    /// result off the stack. It does not record `cur_pc`: nothing reads it
+    /// during these instructions (a recorded call gets the call's pc
+    /// passed), and the full dispatch records it for the instruction it runs
+    /// next.
     ///
     /// The two variants trade entry cost against reach. Without `CALLS` the
     /// loop is a leaf that saves almost nothing on entry, which matters for
@@ -10498,8 +11766,8 @@ impl BexVm {
     ///
     /// Each arm runs only its common case. When an instruction would grow
     /// the stack or frame stack, overflow, poll for an early yield, meet an
-    /// operand it does not handle, or involve telemetry, trace hooks, generic
-    /// type arguments, or a native frame, the loop stops *before* that
+    /// operand it does not handle, or involve trace hooks, model usage,
+    /// generic type arguments, or a native frame, the loop stops *before* that
     /// instruction, with no effect, and the full dispatch runs it. Every
     /// result is therefore what the full dispatch alone would produce.
     #[inline(never)]
@@ -10548,11 +11816,12 @@ impl BexVm {
             mut runtime_package,
         } = *state;
         let mut constants: &[Value] = &function.bytecode.resolved_constants;
-        let (base, mut sp, cap) = self.stack.raw_parts();
+        let (mut base, mut sp, mut cap) = self.stack.raw_parts();
         // SAFETY (every arm): the encoder validates each instruction's stack
         // effect and local slots, so operand reads stay within `0..sp` and
-        // local slots within the frame. Pushes check `sp < cap` first, and
-        // nothing below grows the stack, so `base` stays valid.
+        // local slots within the frame. Pushes stay within the capacity the
+        // frame reserved on entry (`Function::frame_reserve`), and nothing
+        // below grows the stack, so `base` stays valid.
         unsafe {
             macro_rules! at {
                 ($index:expr) => {
@@ -10566,11 +11835,19 @@ impl BexVm {
             }
             loop {
                 let op: OpCode = std::mem::transmute(*code.get_unchecked(pc));
+                #[cfg(debug_assertions)]
+                {
+                    crate::opcode_coverage::record(op as u8);
+                    Self::debug_check_operand_depth(
+                        function,
+                        locals_base.wrapping_add(1),
+                        sp,
+                        cap,
+                        pc,
+                    );
+                }
                 match op {
                     OpCode::LoadNull | OpCode::LoadTrue | OpCode::LoadFalse => {
-                        if sp == cap {
-                            break;
-                        }
                         at!(sp) = match op {
                             OpCode::LoadNull => Value::NULL,
                             OpCode::LoadTrue => Value::bool(true),
@@ -10580,9 +11857,6 @@ impl BexVm {
                         pc += 1;
                     }
                     OpCode::LoadIntSmall => {
-                        if sp == cap {
-                            break;
-                        }
                         let value = *code.get_unchecked(pc + 1) as i8;
                         at!(sp) = Value::int(i64::from(value));
                         sp += 1;
@@ -10592,25 +11866,16 @@ impl BexVm {
                         let Some(&value) = constants.get(operand_u32(code, pc + 1)) else {
                             break;
                         };
-                        if sp == cap {
-                            break;
-                        }
                         at!(sp) = value;
                         sp += 1;
                         pc += 5;
                     }
                     OpCode::LoadVar => {
-                        if sp == cap {
-                            break;
-                        }
                         at!(sp) = local!(operand_u32(code, pc + 1));
                         sp += 1;
                         pc += 5;
                     }
                     OpCode::LoadVar2 => {
-                        if cap - sp < 2 {
-                            break;
-                        }
                         at!(sp) = local!(operand_u32(code, pc + 1));
                         at!(sp + 1) = local!(operand_u32(code, pc + 5));
                         sp += 2;
@@ -10636,15 +11901,14 @@ impl BexVm {
                         pc += 5;
                     }
                     OpCode::Copy => {
-                        if sp == cap {
-                            break;
-                        }
                         at!(sp) = at!(sp - 1 - operand_u32(code, pc + 1));
                         sp += 1;
                         pc += 5;
                     }
                     OpCode::LoadField | OpCode::LoadFieldLocal => {
-                        let Some(value) = self.instance_field(
+                        let Some(value) = self.site_load(
+                            function,
+                            operand_u16(code, pc + 5),
                             at!(sp - 1),
                             operand_u32(code, pc + 1),
                             op == OpCode::LoadFieldLocal,
@@ -10652,7 +11916,7 @@ impl BexVm {
                             break;
                         };
                         at!(sp - 1) = value;
-                        pc += 5;
+                        pc += 7;
                     }
                     OpCode::AddLocalSmall => {
                         let addend = Value::int(i64::from(*code.get_unchecked(pc + 9) as i8));
@@ -10666,13 +11930,27 @@ impl BexVm {
                         pc += 10;
                     }
                     OpCode::LoadVarField | OpCode::LoadVarFieldLocal => {
-                        if sp == cap {
-                            break;
-                        }
-                        let Some(value) = self.instance_field(
+                        let Some(value) = self.site_load(
+                            function,
+                            operand_u16(code, pc + 9),
                             local!(operand_u32(code, pc + 1)),
                             operand_u32(code, pc + 5),
                             op == OpCode::LoadVarFieldLocal,
+                        ) else {
+                            break;
+                        };
+                        at!(sp) = value;
+                        sp += 1;
+                        pc += 11;
+                    }
+                    // Only in the leaf variant: in the one that switches
+                    // frames this arm slowed call-heavy code. There it stops,
+                    // and the full dispatch re-enters the leaf variant here.
+                    OpCode::LoadVariant if !CALLS => {
+                        let Some(value) = self.shared_variant(
+                            runtime_package,
+                            operand_u32(code, pc + 1),
+                            operand_u32(code, pc + 5),
                         ) else {
                             break;
                         };
@@ -10693,11 +11971,12 @@ impl BexVm {
                         pc += 1;
                     }
                     OpCode::MulInt => {
-                        let (Some(l), Some(r)) = (at!(sp - 2).as_int(), at!(sp - 1).as_int())
+                        let (Some(l), Some(r)) =
+                            (at!(sp - 2).as_inline_int(), at!(sp - 1).as_inline_int())
                         else {
-                            std::hint::unreachable_unchecked()
+                            break;
                         };
-                        let Some(result) = Self::int_mul(l, r) else {
+                        let Some(result) = Self::inline_int_mul(l, r) else {
                             break;
                         };
                         sp -= 1;
@@ -10710,7 +11989,11 @@ impl BexVm {
                     | OpCode::CmpIntLtEq
                     | OpCode::CmpIntGt
                     | OpCode::CmpIntGtEq => {
-                        let result = Self::int_compare(op, at!(sp - 2), at!(sp - 1));
+                        let (l, r) = (at!(sp - 2), at!(sp - 1));
+                        if !Value::both_inline_ints(l, r) {
+                            break;
+                        }
+                        let result = Self::inline_int_compare(op, l, r);
                         sp -= 1;
                         at!(sp - 1) = Value::bool(result);
                         pc += 1;
@@ -10754,10 +12037,10 @@ impl BexVm {
                             };
                             constant
                         };
-                        if !self.early_yield.tick_unless_due() {
+                        if !Value::both_inline_ints(l, r) || !self.early_yield.tick_unless_due() {
                             break;
                         }
-                        pc = if Self::int_compare(cmp, l, r) {
+                        pc = if Self::inline_int_compare(cmp, l, r) {
                             Self::branch_target(pc + 14, operand_i32(code, pc + 10))
                         } else {
                             pc + 14
@@ -10784,11 +12067,11 @@ impl BexVm {
                         }
                     }
                     // `run_compact`'s `CallExactArgs` arm, for a plain,
-                    // non-generic bytecode callee with telemetry off. Both
-                    // enter the callee through `enter_exact_callee`.
+                    // non-generic bytecode callee. Both enter the callee
+                    // through `enter_exact_callee`, and with telemetry on
+                    // record the call through `observe_exact_call`.
                     OpCode::CallExactArgs if CALLS => {
-                        if self.telemetry.is_some()
-                            || self.pending_call_trace.is_some()
+                        if self.pending_call_trace.is_some()
                             || !self.pending_call_type_args.is_empty()
                             || operand_u16(code, pc + 5) != 0
                         {
@@ -10807,10 +12090,12 @@ impl BexVm {
                         let Some(callee_code) = callee.bytecode.compact.as_ref() else {
                             break;
                         };
+                        let Some(room) = Self::frame_room_within(cap, sp, callee_code) else {
+                            break;
+                        };
                         if !matches!(callee.kind, FunctionKind::Bytecode)
-                            || callee.compiled_body.is_some()
+                                            || self.hotswap_redirects(callee)
                             || sp < callee.arity
-                            || cap - sp < callee.real_local_count
                             || self.frames.len() == self.frames.capacity()
                             // Last check, so a handed-back call has not ticked.
                             || !self.early_yield.tick_unless_due()
@@ -10820,31 +12105,55 @@ impl BexVm {
                         self.thread_local_call = false;
                         let locals_offset = sp - callee.arity;
                         self.stack.set_len(sp);
-                        self.enter_exact_callee(
-                            pc,
-                            pc + CALL_EXACT_LEN,
-                            callee_ptr,
-                            callee,
-                            StackIndex::from_raw(locals_offset),
-                            None,
-                        );
-                        sp = self.stack.len();
-                        frame_idx += 1;
-                        function = callee;
-                        runtime_package = self.runtime_package_of(function);
-                        code = &callee_code.code;
+                        if self.telemetry.is_some() {
+                            // Everything the loop keeps in registers is
+                            // reloaded after this call, so none of it lives
+                            // across the call in a callee-saved register.
+                            DispatchState {
+                                pc,
+                                code,
+                                function,
+                                frame_idx,
+                                locals_base,
+                                runtime_package,
+                            } = self.enter_observed_exact_callee(
+                                frame_idx,
+                                pc,
+                                pc + CALL_EXACT_LEN,
+                                callee_ptr,
+                                callee,
+                                StackIndex::from_raw(locals_offset),
+                                room,
+                            );
+                            (base, sp, cap) = self.stack.raw_parts();
+                        } else {
+                            self.enter_exact_callee(
+                                pc,
+                                pc + CALL_EXACT_LEN,
+                                callee_ptr,
+                                callee,
+                                StackIndex::from_raw(locals_offset),
+                                None,
+                                room,
+                            );
+                            sp = self.stack.len();
+                            frame_idx += 1;
+                            function = callee;
+                            runtime_package = self.runtime_package_of(function);
+                            code = &callee_code.code;
+                            locals_base = locals_offset.wrapping_sub(1);
+                            pc = 0;
+                        }
                         constants = &function.bytecode.resolved_constants;
-                        locals_base = locals_offset.wrapping_sub(1);
-                        pc = 0;
                     }
                     // `run_compact`'s `Return` arm, back into a plain bytecode
-                    // caller, with telemetry off and no model usage or trace
-                    // scope to settle. Both share `leave_returning_frame_slots`
-                    // and `resume_state`; only the frame pop differs (see
-                    // below).
+                    // caller, with no model usage or trace scope to settle.
+                    // Both share `leave_returning_frame_slots` and
+                    // `resume_state`, and with telemetry on it runs out of
+                    // line in `return_observed_to_caller`; only the frame pop
+                    // differs (see below).
                     OpCode::Return if CALLS => {
-                        if self.telemetry.is_some()
-                            || frame_idx == 0
+                        if frame_idx == 0
                             || self.trace_scope_frame == frame_idx
                             || matches!(
                                 function.body_meta,
@@ -10858,33 +12167,29 @@ impl BexVm {
                         else {
                             break;
                         };
-                        // Only a frame that owns nothing is popped here; see
-                        // the `mem::forget` below.
-                        if returning.telemetry.is_some()
-                            || returning.type_args.capacity() != 0
-                            || !returning.context.is_empty()
+                        // Only a frame that owns nothing but its caller's
+                        // context is popped here; see the pop below. Its
+                        // receipt is `Copy`.
+                        let observed = self.telemetry.is_some();
+                        if (returning.telemetry.is_some() && !observed)
+                            || !returning.type_args.owns_nothing()
+                            || !returning.context.same_version(&caller.context)
                         {
                             break;
                         }
-                        let Object::Function(caller_function) = caller.function.get() else {
-                            break;
-                        };
-                        if !self.early_yield.tick_unless_due() {
+                        if !matches!(caller.function.get(), Object::Function(_))
+                            || !self.early_yield.tick_unless_due()
+                        {
                             break;
                         }
                         let returned_locals = returning.locals_offset;
                         self.stack.set_len(sp);
-                        self.leave_returning_frame_slots(returned_locals);
-                        sp = self.stack.len();
-                        // KEEP IN SYNC with `pop_finished_bytecode_frame`,
-                        // which the `Return` arm uses: the same pop, minus
-                        // the drops. Checked above: no type arguments
-                        // allocated and no context, and the other fields are
-                        // `Copy`. Dropping here would put calls that return
-                        // in this loop, which costs every entry a
-                        // register-saving prologue.
-                        std::mem::forget(self.frames.pop());
-                        frame_idx -= 1;
+                        // Both ways, everything the loop keeps in registers
+                        // is reloaded after the frame is popped, so none of
+                        // it lives across a call in a callee-saved register:
+                        // the telemetry call, or the drop of the context's
+                        // last reference (which the caller's makes
+                        // impossible, but the compiler cannot know).
                         DispatchState {
                             pc,
                             code,
@@ -10892,7 +12197,19 @@ impl BexVm {
                             frame_idx,
                             locals_base,
                             runtime_package,
-                        } = self.resume_state(frame_idx, caller_function);
+                        } = if observed {
+                            self.return_observed_to_caller(frame_idx, function)
+                        } else {
+                            self.leave_returning_frame_slots(returned_locals);
+                            // KEEP IN SYNC with `pop_finished_bytecode_frame`,
+                            // which the `Return` arm uses: the same pop, minus
+                            // the drop of the type arguments, which checked
+                            // above allocate nothing (the other fields are
+                            // `Copy`).
+                            self.pop_frame_sharing_caller_context();
+                            self.resume_top_bytecode_frame()
+                        };
+                        (base, sp, cap) = self.stack.raw_parts();
                         constants = &function.bytecode.resolved_constants;
                     }
                     _ => break,
@@ -10987,6 +12304,17 @@ impl BexVm {
             }
         }
 
+        // An operand push of the running instruction, into the capacity its
+        // frame reserved on entry (`Function::frame_reserve`): no capacity
+        // check. The load-time stack check proves the bound.
+        macro_rules! push_operand {
+            ($value:expr) => {{
+                let value = $value;
+                // SAFETY: see `EvalStack::push_reserved`.
+                unsafe { self.stack.push_reserved(value) };
+            }};
+        }
+
         // The current function's runtime package, derived once per function
         // switch rather than on every instruction that addresses an operand.
         let mut runtime_package = self.runtime_package_of(function);
@@ -11057,6 +12385,8 @@ impl BexVm {
             // frames record their call-site PC at call time; read sites resolve the
             // innermost frame from `cur_pc`.
             self.cur_pc = *pc - 1;
+            #[cfg(debug_assertions)]
+            self.debug_check_dispatch(*frame_idx, function, *pc - 1, op_byte);
 
             // SAFETY: OpCode is #[repr(u8)] and the compact bytecode is produced by our
             // own encoder which only emits valid opcode bytes.
@@ -11101,31 +12431,31 @@ impl BexVm {
                 match op {
                     // ── Common constants ──────────────────────────────────────────
                     OpCode::LoadNull => {
-                        self.push_stack(Value::NULL)?;
+                        push_operand!(Value::NULL);
                     }
                     OpCode::LoadTrue => {
-                        self.push_stack(Value::bool(true))?;
+                        push_operand!(Value::bool(true));
                     }
                     OpCode::LoadFalse => {
-                        self.push_stack(Value::bool(false))?;
+                        push_operand!(Value::bool(false));
                     }
                     OpCode::LoadIntSmall => {
                         let val = { read_i8_unchecked(code, pc) };
-                        self.push_stack(Value::int(i64::from(val)))?;
+                        push_operand!(Value::int(i64::from(val)));
                     }
 
                     // ── LoadConst ─────────────────────────────────────────────────
                     OpCode::LoadConst => {
                         let idx = { read_u32_unchecked(code, pc) as usize };
                         let val = function.bytecode.resolved_constants[idx];
-                        self.push_stack(val)?;
+                        push_operand!(val);
                     }
 
                     // ── LoadVar / StoreVar ────────────────────────────────────────
                     OpCode::LoadVar => {
                         let slot = { read_u32_unchecked(code, pc) as usize };
                         let value = self.stack.get_at(Self::local_at(locals_base, slot));
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
 
                     OpCode::StoreVar => {
@@ -11176,7 +12506,7 @@ impl BexVm {
                                 Value::object(self.alloc_instance(done, Vec::new()))
                             }
                         };
-                        self.push_stack(item)?;
+                        push_operand!(item);
                     }
 
                     // ── Operand-movement superinstructions (CPython-style) ────────
@@ -11186,8 +12516,8 @@ impl BexVm {
                         let b = { read_u32_unchecked(code, pc) as usize };
                         let va = self.stack.get_at(Self::local_at(locals_base, a));
                         let vb = self.stack.get_at(Self::local_at(locals_base, b));
-                        self.push_stack(va)?;
-                        self.push_stack(vb)?;
+                        push_operand!(va);
+                        push_operand!(vb);
                     }
                     // StoreVar2(a, b) == `StoreVar(a); StoreVar(b)`: pop TOS into
                     // local[a], then pop into local[b].
@@ -11212,15 +12542,15 @@ impl BexVm {
 
                     // ── Local-operand superinstructions ───────────────────────────
                     // AddLocalSmall(dst, src, k) == `LoadVar(src); LoadIntSmall(k);
-                    // AddInt; StoreVar(dst)`, overflow included: that sequence
-                    // also leaves the stack as it found it when it raises.
+                    // AddInt; StoreVar(dst)`, wrapping included.
                     OpCode::AddLocalSmall => {
                         let dst = { read_u32_unchecked(code, pc) as usize };
                         let src = { read_u32_unchecked(code, pc) as usize };
                         let r = Value::int(i64::from(read_i8_unchecked(code, pc)));
                         let l = self.stack.get_at(Self::local_at(locals_base, src));
-                        let Some(sum) = Value::tagged_int_add_checked(l, r) else {
-                            return Err(self.tagged_int_overflow(l, '+', r));
+                        let sum = match Value::tagged_int_add_checked(l, r) {
+                            Some(sum) => sum,
+                            None => self.int_add_sub_slow(l, '+', r),
                         };
                         self.store_local_value(Self::local_at(locals_base, dst), sum);
                     }
@@ -11228,13 +12558,15 @@ impl BexVm {
                     OpCode::LoadVarField | OpCode::LoadVarFieldLocal => {
                         let slot = { read_u32_unchecked(code, pc) as usize };
                         let idx = { read_u32_unchecked(code, pc) as usize };
+                        let site = { read_u16_unchecked(code, pc) as usize };
                         let instance = self.stack.get_at(Self::local_at(locals_base, slot));
-                        let Some(value) =
-                            self.instance_field(instance, idx, op == OpCode::LoadVarFieldLocal)
-                        else {
-                            return Err(self.load_field_error(instance, idx));
-                        };
-                        self.push_stack(value)?;
+                        let thread_local = op == OpCode::LoadVarFieldLocal;
+                        let value =
+                            match self.site_load(function, site, instance, idx, thread_local) {
+                                Some(value) => value,
+                                None => self.load_instance_field(instance, idx, thread_local)?,
+                            };
+                        push_operand!(value);
                     }
 
                     // ── LoadGlobal / StoreGlobal ──────────────────────────────────
@@ -11250,7 +12582,7 @@ impl BexVm {
                             );
                         }
                         let value = self.load_global_in(runtime_package, global_idx);
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
 
                     OpCode::StoreGlobal => {
@@ -11273,42 +12605,60 @@ impl BexVm {
                     // so the slot needs no ordering.
                     OpCode::LoadField | OpCode::LoadFieldLocal => {
                         let idx = { read_u32_unchecked(code, pc) as usize };
+                        let site = { read_u16_unchecked(code, pc) as usize };
                         let top = self.stack.ensure_pop();
-                        let Some(value) =
-                            self.instance_field(top, idx, op == OpCode::LoadFieldLocal)
-                        else {
-                            return Err(self.load_field_error(top, idx));
+                        let thread_local = op == OpCode::LoadFieldLocal;
+                        let value = match self.site_load(function, site, top, idx, thread_local) {
+                            Some(value) => value,
+                            None => self.load_instance_field(top, idx, thread_local)?,
                         };
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
 
                     OpCode::StoreField | OpCode::StoreFieldLocal => {
                         let idx = { read_u32_unchecked(code, pc) as usize };
+                        let site = { read_u16_unchecked(code, pc) as usize };
                         let new_value = self.stack.ensure_pop();
                         let instance_value = self.stack.ensure_pop();
-                        let obj_ptr = self.as_object_ptr(instance_value, ObjectType::Instance)?;
+                        let thread_local = op == OpCode::StoreFieldLocal;
+                        if !self.site_store(
+                            function,
+                            site,
+                            instance_value,
+                            idx,
+                            new_value,
+                            thread_local,
+                        ) {
+                            self.store_instance_field(
+                                instance_value,
+                                idx,
+                                new_value,
+                                thread_local,
+                            )?;
+                        }
+                    }
 
-                        let store_error = {
-                            let Object::Instance(instance) = self.get_object(obj_ptr) else {
+                    OpCode::LoadTupleField => {
+                        let idx = { read_u32_unchecked(code, pc) as usize };
+                        let top = self.stack.ensure_pop();
+                        let obj_ptr = self.as_object_ptr(top, ObjectType::Tuple)?;
+                        let load_result = {
+                            let Object::Tuple(tuple) = self.get_object(obj_ptr) else {
                                 return Err(VmInternalError::TypeError {
-                                    expected: ObjectType::Instance.into(),
+                                    expected: ObjectType::Tuple.into(),
                                     got: ObjectType::of(self.get_object(obj_ptr)).into(),
                                 }
                                 .into());
                             };
-                            (idx >= instance.field_len()).then_some(instance.field_len())
+                            tuple.try_load_slot(idx).ok_or_else(|| tuple.len())
                         };
-                        if let Some(length) = store_error {
-                            return Err(self.invalid_field_access_error(idx, length));
-                        }
-                        let Object::Instance(instance) = self.get_object(obj_ptr) else {
-                            unreachable!("already type-checked above");
+                        let value = match load_result {
+                            Ok(value) => value,
+                            Err(length) => {
+                                return Err(self.invalid_field_access_error(idx, length));
+                            }
                         };
-                        if op == OpCode::StoreFieldLocal {
-                            instance.store_field_relaxed(idx, new_value);
-                        } else {
-                            instance.store_field(idx, new_value);
-                        }
+                        push_operand!(value);
                     }
 
                     // ── VirtualLoadField / VirtualStoreField ──────────────────────
@@ -11325,26 +12675,8 @@ impl BexVm {
                             self.static_cache_identity(function, runtime_package, *frame_idx);
                         let slot =
                             self.virtual_field_slot(caller, receiver, iface_value, field_index)?;
-                        let obj_ptr = self.as_object_ptr(receiver, ObjectType::Instance)?;
-                        let load_result = {
-                            let Object::Instance(instance) = self.get_object(obj_ptr) else {
-                                return Err(VmInternalError::TypeError {
-                                    expected: ObjectType::Instance.into(),
-                                    got: ObjectType::of(self.get_object(obj_ptr)).into(),
-                                }
-                                .into());
-                            };
-                            instance
-                                .try_load_field(slot)
-                                .ok_or_else(|| instance.field_len())
-                        };
-                        let value = match load_result {
-                            Ok(value) => value,
-                            Err(length) => {
-                                return Err(self.invalid_field_access_error(slot, length));
-                            }
-                        };
-                        self.push_stack(value)?;
+                        let value = self.load_instance_field(receiver, slot, false)?;
+                        push_operand!(value);
                     }
 
                     OpCode::VirtualStoreField => {
@@ -11356,49 +12688,15 @@ impl BexVm {
                             self.static_cache_identity(function, runtime_package, *frame_idx);
                         let slot =
                             self.virtual_field_slot(caller, receiver, iface_value, field_index)?;
-                        let obj_ptr = self.as_object_ptr(receiver, ObjectType::Instance)?;
-                        let store_error = {
-                            let Object::Instance(instance) = self.get_object(obj_ptr) else {
-                                return Err(VmInternalError::TypeError {
-                                    expected: ObjectType::Instance.into(),
-                                    got: ObjectType::of(self.get_object(obj_ptr)).into(),
-                                }
-                                .into());
-                            };
-                            (slot >= instance.field_len()).then_some(instance.field_len())
-                        };
-                        if let Some(length) = store_error {
-                            return Err(self.invalid_field_access_error(slot, length));
-                        }
-                        let Object::Instance(instance) = self.get_object(obj_ptr) else {
-                            unreachable!("already type-checked above");
-                        };
-                        instance.store_field(slot, new_value);
+                        self.store_instance_field(receiver, slot, new_value, false)?;
                     }
 
                     OpCode::InitField => {
                         let idx = { read_u32_unchecked(code, pc) as usize };
                         let new_value = self.stack.ensure_pop();
                         let instance_value = self.stack.ensure_pop();
-                        let obj_ptr = self.as_object_ptr(instance_value, ObjectType::Instance)?;
-                        let store_error = {
-                            let Object::Instance(instance) = self.get_object(obj_ptr) else {
-                                return Err(VmInternalError::TypeError {
-                                    expected: ObjectType::Instance.into(),
-                                    got: ObjectType::of(self.get_object(obj_ptr)).into(),
-                                }
-                                .into());
-                            };
-                            (idx >= instance.field_len()).then_some(instance.field_len())
-                        };
-                        if let Some(length) = store_error {
-                            return Err(self.invalid_field_access_error(idx, length));
-                        }
-                        let Object::Instance(instance) = self.get_object(obj_ptr) else {
-                            unreachable!("already type-checked above");
-                        };
-                        instance.store_field(idx, new_value);
-                        self.push_stack(instance_value)?;
+                        self.store_instance_field(instance_value, idx, new_value, false)?;
+                        push_operand!(instance_value);
                     }
 
                     OpCode::InitSpread => {
@@ -11424,7 +12722,7 @@ impl BexVm {
                         let offset = { read_u32_unchecked(code, pc) as usize };
                         let index = self.stack.ensure_slot_from_top(offset);
                         let value = self.stack[index];
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
 
                     // ── Allocation opcodes ────────────────────────────────────────
@@ -11437,7 +12735,17 @@ impl BexVm {
                         let drain_range = StackIndex::from_raw(self.stack.len() - size)..;
                         let array: Vec<Value> = self.stack.drain(drain_range).collect();
                         let array_index = self.tlab.alloc_array(element_ty, array);
-                        self.push_stack(Value::object(array_index))?;
+                        push_operand!(Value::object(array_index));
+                    }
+
+                    OpCode::AllocTuple => {
+                        let size = { read_u32_unchecked(code, pc) as usize };
+                        let tuple_ty = self.ensure_pop_type()?;
+                        let drain_range = StackIndex::from_raw(self.stack.len() - size)..;
+                        let elements: Vec<Value> = self.stack.drain(drain_range).collect();
+                        let tuple = Self::tuple_at_type(tuple_ty, elements)?;
+                        let tuple_index = self.tlab.alloc_tuple(tuple);
+                        self.stack.push(Value::object(tuple_index));
                     }
 
                     OpCode::AllocMap => {
@@ -11469,7 +12777,7 @@ impl BexVm {
                             IndexMap::new()
                         };
                         let obj_index = self.tlab.alloc_map(key_ty, value_ty, map);
-                        self.push_stack(Value::object(obj_index))?;
+                        push_operand!(Value::object(obj_index));
                     }
 
                     OpCode::ConcatStrings => {
@@ -11479,7 +12787,7 @@ impl BexVm {
                         // SAFETY: the encoder validates the instruction's stack effect.
                         self.stack.truncate_suffix(n);
                         let value = self.alloc_joined_string(result);
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
 
                     OpCode::AllocInstance => {
@@ -11493,23 +12801,16 @@ impl BexVm {
                             self.pop_type_args(ntypeargs)?.tys.into()
                         };
 
-                        let Object::Class(class) = self.get_object(class_ptr) else {
+                        if !matches!(self.get_object(class_ptr), Object::Class(_)) {
                             return Err(VmInternalError::TypeError {
                                 expected: ObjectType::Class.into(),
                                 got: ObjectType::of(self.get_object(class_ptr)).into(),
                             }
                             .into());
-                        };
-                        let mut fields = Vec::with_capacity(class.fields.len());
-                        fields.resize(class.fields.len(), Value::NULL);
-                        let instance_ptr =
-                            self.tlab
-                                .alloc(Object::Instance(bex_vm_types::types::Instance::new(
-                                    class_ptr,
-                                    class_type_args,
-                                    fields,
-                                )));
-                        self.push_stack(Value::object(instance_ptr))?;
+                        }
+                        let instance = self.tlab.alloc_instance_zeroed(class_ptr, class_type_args);
+                        let instance_ptr = self.tlab.instance_ptr(instance);
+                        push_operand!(Value::object(instance_ptr));
                     }
 
                     OpCode::InitInstance => {
@@ -11517,7 +12818,7 @@ impl BexVm {
                         let instance = self.alloc_initialized_instance(
                             &function.bytecode.class_init_plans[plan_idx],
                         )?;
-                        self.push_stack(instance)?;
+                        push_operand!(instance);
                     }
 
                     OpCode::AllocVariant => {
@@ -11543,7 +12844,7 @@ impl BexVm {
                         // A compile-time enum's variants are permanent shared
                         // objects (see `Enum::shared_variants`).
                         if let Some(variant_ptr) = shared {
-                            self.push_stack(Value::object(variant_ptr))?;
+                            push_operand!(Value::object(variant_ptr));
                             continue;
                         }
                         let Some(variant_index) = variant.as_int() else {
@@ -11568,7 +12869,19 @@ impl BexVm {
                             enm: enum_ptr,
                             index: variant_usize,
                         }));
-                        self.push_stack(Value::object(variant_ptr))?;
+                        push_operand!(Value::object(variant_ptr));
+                    }
+
+                    // `Status.X` in one step: `LoadConst` + `AllocVariant`.
+                    OpCode::LoadVariant => {
+                        let raw = { read_u32_unchecked(code, pc) };
+                        let variant = { read_u32_unchecked(code, pc) };
+                        let value = self.variant_value(
+                            runtime_package,
+                            ObjectIndex::from_raw(raw as usize),
+                            Value::int(i64::from(variant)),
+                        )?;
+                        push_operand!(value);
                     }
 
                     // ── SysOp (BEP-034 phase D′) ──────────────────────────────────
@@ -11604,8 +12917,6 @@ impl BexVm {
                             .as_object_ptr()
                             .unwrap_or_else(|| unreachable!("an instance is an object"));
                         let telemetry = if self.telemetry.is_some() {
-                            // A compiled body that spawns may be a frame record
-                            // above this frame; see `begin_telemetry_wait`.
                             let caller = self.bytecode_caller(*frame_idx);
                             let actual_caller = self.frame_identity(caller);
                             let caller_pc = self.caller_pc(caller, *frame_idx, self.cur_pc);
@@ -11638,7 +12949,7 @@ impl BexVm {
                     OpCode::BeginTraceHook => {
                         let with_settings = read_i8_unchecked(code, pc) != 0;
                         let value = self.begin_trace_hook(*frame_idx, with_settings)?;
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
                     OpCode::TraceHookHidden
                     | OpCode::TraceHookTiming
@@ -11658,10 +12969,14 @@ impl BexVm {
                                             }
                                             _ => btel_types::InvocationMode::Span,
                                         }),
+                                        // `trace.span`'s own defaults, as in
+                                        // `TraceHookMode::config`.
                                         inputs: if op == OpCode::TraceHookEmptySpan {
                                             Some(false)
                                         } else {
-                                            (op == OpCode::TraceHookRich).then_some(true)
+                                            (op == OpCode::TraceHookRich
+                                                || op == OpCode::TraceHookSpan)
+                                                .then_some(true)
                                         },
                                         output: if op == OpCode::TraceHookEmptySpan {
                                             Some(false)
@@ -11688,18 +13003,6 @@ impl BexVm {
                     OpCode::EndTraceHook => {
                         let result = self.stack.ensure_pop();
                         self.finish_trace_hook(*frame_idx, result)?;
-                    }
-                    // Passing `pc` to an outlined call prevents register allocation
-                    // across dispatch, so recover it from the parked frame.
-                    OpCode::ResumeCompiled => {
-                        let outcome = self.resume_compiled(frame_idx, function);
-                        // The fiber may have replaced the frame at this depth
-                        // with another function's, so the cached code follows.
-                        *code = &function.bytecode.compact.as_ref().unwrap().code;
-                        if let Some(Frame::Bytecode(frame)) = self.frames.get(*frame_idx) {
-                            *pc = frame.instruction_ptr;
-                        }
-                        return outcome;
                     }
                     OpCode::SetCallTrace => {
                         debug_assert!(
@@ -11734,11 +13037,12 @@ impl BexVm {
                         let callee_value = self.load_global_in(runtime_package, callee_global);
 
                         // `run_fast_path` runs the plain case of this exact
-                        // call itself (non-generic bytecode callee, telemetry
-                        // off) and hands every other case back here. A step
-                        // added to this path that applies to plain calls must
-                        // go into `enter_exact_callee`, which both share, or
-                        // become one of the fast path's hand-back guards.
+                        // call itself (non-generic bytecode callee) and hands
+                        // every other case back here. A step added to this
+                        // path that applies to plain calls must go into
+                        // `enter_exact_callee` or `observe_exact_call`, which
+                        // both share, or become one of the fast path's
+                        // hand-back guards.
                         if op == OpCode::CallExactArgs
                             && self.pending_call_trace.is_none()
                             && self.pending_call_type_args.is_empty()
@@ -11753,16 +13057,18 @@ impl BexVm {
                             // values. Plain static ones go straight into the
                             // new frame; any other operand takes the general
                             // path, which carries runtime declarations along.
+                            // A swapped callee takes the general path too, which
+                            // selects its replacement; checked first, before the
+                            // type operands are taken.
                             if let Object::Function(callee) = callee_object
                                 && matches!(callee.kind, FunctionKind::Bytecode)
+                                && !self.hotswap_redirects(callee)
                                 && let Some(type_args) = if ntypeargs == 0 {
                                     Some(Vec::new())
                                 } else {
                                     self.take_plain_static_type_args(ntypeargs, callee.arity)
                                 }
                             {
-                                // `call_specialize` routes compiled callees through the general call path.
-                                debug_assert!(callee.compiled_body.is_none());
                                 // Eager ok_or constructs/drops VmInternalError
                                 // even on success; release assembly retains a
                                 // destructor call for that large enum.
@@ -11773,48 +13079,16 @@ impl BexVm {
                                     )?,
                                 );
                                 self.reserve_call_frame()?;
-                                self.reserve_stack(callee.real_local_count)?;
-                                if self.telemetry.is_some() {
-                                    // The dispatching frame is the top frame, so its
-                                    // context is `current_context()` without the walk.
-                                    let context = self.dispatch_frame_context(*frame_idx).clone();
-                                    if let Some(telemetry) = &mut self.telemetry {
-                                        telemetry.set_context(context);
-                                    }
-                                }
+                                let room = self.reserve_frame_room(callee)?;
                                 let frame_telemetry = if self.telemetry.is_some() {
-                                    let actual_caller = self.frame_function_identity(*frame_idx);
-                                    let caller_is_observed = matches!(
-                                        self.frames.get(*frame_idx),
-                                        Some(Frame::Bytecode(BytecodeFrame {
-                                            telemetry: Some(_),
-                                            ..
-                                        }))
-                                    );
-                                    let caller_pc = u32::try_from(self.cur_pc).unwrap_or(u32::MAX);
-                                    let args = &self.stack.as_slice()[locals_offset.raw()
-                                        ..locals_offset.raw().saturating_add(callee.arity)];
-                                    // SAFETY: arguments and callable remain live under the heap permit.
-                                    self.telemetry.as_mut().and_then(|telemetry| unsafe {
-                                        telemetry.enter_bytecode_with_trace(
-                                            callee,
-                                            callee_ptr,
-                                            actual_caller,
-                                            caller_pc,
-                                            caller_is_observed,
-                                            args,
-                                            None,
-                                            CallTypeArgs {
-                                                carried: &[],
-                                                passed: &type_args,
-                                            },
-                                            |caller, callee| {
-                                                Self::register_call_path_functions(
-                                                    &self.heap, caller, callee,
-                                                )
-                                            },
-                                        )
-                                    })
+                                    self.observe_exact_call(
+                                        *frame_idx,
+                                        self.cur_pc,
+                                        callee_ptr,
+                                        callee,
+                                        locals_offset,
+                                        &type_args,
+                                    )
                                 } else {
                                     None
                                 };
@@ -11826,13 +13100,14 @@ impl BexVm {
                                     callee,
                                     locals_offset,
                                     frame_telemetry,
+                                    room,
                                 );
                                 // Attached after the push so the frame of a
                                 // non-generic call is built exactly as before.
                                 if !type_args.is_empty()
                                     && let Some(Frame::Bytecode(frame)) = self.frames.last_mut()
                                 {
-                                    frame.type_args = type_args;
+                                    frame.type_args = type_args.into();
                                 }
                                 *frame_idx = self.frames.len() - 1;
                                 *function = callee;
@@ -11926,6 +13201,28 @@ impl BexVm {
                         let nargs = read_u16_unchecked(code, pc) as usize;
                         let ntypeargs = usize::from(read_u16_unchecked(code, pc));
                         let self_arg = usize::from(read_u16_unchecked(code, pc));
+
+                        // A site whose cache knows the callee enters it as
+                        // `CallIndirect` enters a plain bytecode function.
+                        if let Some(callee) = self.enter_cached_virtual_call(
+                            [nargs, ntypeargs, self_arg],
+                            *frame_idx,
+                            function,
+                            runtime_package,
+                            *pc,
+                        )? {
+                            *frame_idx = self.frames.len() - 1;
+                            *function = callee;
+                            runtime_package = self.runtime_package_of(function);
+                            if self.should_early_yield() {
+                                return Ok(Some(VmExecState::EarlyYield));
+                            }
+                            *pc = 0;
+                            *code = &callee.bytecode.compact.as_ref().unwrap().code;
+                            *dispatch_frame_idx = *frame_idx;
+                            locals_base = self.frame_locals_base(*frame_idx);
+                            continue;
+                        }
 
                         // Pop the method name (top) then the interface type. Keep
                         // both as values until after the static-cache probe: their
@@ -12036,11 +13333,14 @@ impl BexVm {
                                                 .layout_is(layout)
                                                 .then(|| layout.len()),
                                         };
+                                    let shared_frame_type_args =
+                                        self.shareable_frame_type_args(&frame);
                                     self.static_virtual_call_cache.insert(
                                         cache_key,
                                         StaticVirtualCallTarget {
                                             callee: Weak::new(callee),
                                             frame_type_args: frame,
+                                            shared_frame_type_args,
                                             arg_count,
                                         },
                                     );
@@ -12245,11 +13545,13 @@ impl BexVm {
 
                     // ── Return ────────────────────────────────────────────────────
                     // `run_fast_path` runs the plain case of this return
-                    // itself (bytecode caller, telemetry off, no model usage,
-                    // trace scope or owned frame state) and hands every
-                    // other case back here. A step added here that applies to
-                    // plain returns must go into the helpers both share
-                    // (`leave_returning_frame_slots`, `resume_state`) or
+                    // itself (bytecode caller, no model usage, trace scope or
+                    // owned frame state) and hands every other case back
+                    // here. A step added here that applies to plain returns
+                    // must go into the helpers both share
+                    // (`leave_returning_frame_slots`, `resume_state`), into
+                    // the fast path's telemetry return
+                    // (`return_observed_to_caller`), or
                     // become one of the fast path's hand-back guards.
                     OpCode::Return => {
                         let result = self.stack.get_at(self.stack.ensure_stack_top());
@@ -12600,7 +13902,8 @@ impl BexVm {
                             variant.index
                         };
                         #[allow(clippy::cast_possible_wrap)]
-                        self.push_stack(Value::int(variant_index as i64))?;
+                        let discriminant = variant_index as i64;
+                        push_operand!(Value::int(discriminant));
                     }
 
                     // ── TypeTag ───────────────────────────────────────────────────
@@ -12623,7 +13926,7 @@ impl BexVm {
                             raw_const,
                             resolved_const,
                         )?;
-                        self.push_stack(Value::bool(result))?;
+                        push_operand!(Value::bool(result));
                     }
 
                     OpCode::NarrowBind => {
@@ -12646,7 +13949,7 @@ impl BexVm {
                                 Self::local_slot_stack_index(bf.locals_offset, destination);
                             self.stack[destination] = value;
                         }
-                        self.push_stack(Value::bool(matched))?;
+                        push_operand!(Value::bool(matched));
                     }
 
                     // ── DenseTag ──────────────────────────────────────────────────
@@ -12661,7 +13964,7 @@ impl BexVm {
                             .into());
                         };
                         let arm = function.bytecode.switch_tables[table_idx].arm_of(value);
-                        self.push_stack(Value::int(arm.map_or(-1, i64::from)))?;
+                        push_operand!(Value::int(arm.map_or(-1, i64::from)));
                     }
 
                     // ── Unreachable ───────────────────────────────────────────────
@@ -12676,7 +13979,7 @@ impl BexVm {
                         let value = self.stack.ensure_pop();
                         let cell = Object::Cell(bex_vm_types::types::Cell::new(value));
                         let ptr = self.tlab.alloc(cell);
-                        self.push_stack(Value::object(ptr))?;
+                        push_operand!(Value::object(ptr));
                     }
 
                     // ── MakeClosure ───────────────────────────────────────────────
@@ -12699,7 +14002,7 @@ impl BexVm {
                             captured_type_args: captured_type_args.tys.into_boxed_slice(),
                         });
                         let ptr = self.tlab.alloc(closure);
-                        self.push_stack(Value::object(ptr))?;
+                        push_operand!(Value::object(ptr));
                     }
 
                     // ── LoadType ──────────────────────────────────────────────────
@@ -12713,7 +14016,7 @@ impl BexVm {
                             Some(ty) => Value::object(ty),
                             None => self.load_type_uncached(function, identity, idx, *frame_idx)?,
                         };
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
 
                     // ── `let type T extends I = …` bound check ──────────────────
@@ -12721,7 +14024,7 @@ impl BexVm {
                         let bound = self.stack.ensure_pop();
                         let value = self.stack.ensure_pop();
                         let satisfied = self.satisfies_bound(value, bound)?;
-                        self.push_stack(Value::bool(satisfied))?;
+                        push_operand!(Value::bool(satisfied));
                     }
 
                     // ── Lexical runtime type binding ────────────────────────────
@@ -12732,17 +14035,16 @@ impl BexVm {
                         let Frame::Bytecode(frame) = &mut self.frames[*frame_idx] else {
                             unreachable!("compact bytecode runs in a bytecode frame")
                         };
-                        frame
-                            .type_args
-                            .resize(slot + 1, bex_vm_types::RealizedTy::unknown());
-                        frame.type_args[slot] = type_value.ty;
+                        let type_args = frame.type_args.to_mut();
+                        type_args.resize(slot + 1, bex_vm_types::RealizedTy::unknown());
+                        type_args[slot] = type_value.ty;
                     }
                     // ── Package.current() ───────────────────────────────────────
                     OpCode::LoadCurrentPackage => {
                         let ordinal = read_u32_unchecked(code, pc) as usize;
                         let value =
                             crate::package_reflect::reflect::current_package_value(self, ordinal);
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
 
                     // ── MakeBoundMethod ───────────────────────────────────────────
@@ -12765,7 +14067,7 @@ impl BexVm {
                             type_args,
                         });
                         let ptr = self.tlab.alloc(bound);
-                        self.push_stack(Value::object(ptr))?;
+                        push_operand!(Value::object(ptr));
                     }
 
                     // ── MakeGenericBoundMethod ────────────────────────────────────
@@ -12789,7 +14091,7 @@ impl BexVm {
                             type_args: type_args.tys.into_boxed_slice(),
                         });
                         let ptr = self.tlab.alloc(bound);
-                        self.push_stack(Value::object(ptr))?;
+                        push_operand!(Value::object(ptr));
                     }
 
                     // ── MakeVirtualBoundMethod ────────────────────────────────────
@@ -12832,7 +14134,7 @@ impl BexVm {
                             type_args: type_args.into_boxed_slice(),
                         });
                         let ptr = self.tlab.alloc(bound);
-                        self.push_stack(Value::object(ptr))?;
+                        push_operand!(Value::object(ptr));
                     }
 
                     // ── MakeVirtualFunction ───────────────────────────────────────
@@ -12874,7 +14176,7 @@ impl BexVm {
                             captured_type_args: type_args.into_boxed_slice(),
                         });
                         let ptr = self.tlab.alloc(closure);
-                        self.push_stack(Value::object(ptr))?;
+                        push_operand!(Value::object(ptr));
                     }
 
                     // ── MakeGenericFunction ───────────────────────────────────────
@@ -12889,7 +14191,7 @@ impl BexVm {
                             runtime_package,
                         });
                         let ptr = self.tlab.alloc(gf);
-                        self.push_stack(Value::object(ptr))?;
+                        push_operand!(Value::object(ptr));
                     }
 
                     // ── MakeGenericFunctionFromValue ──────────────────────────────
@@ -12923,7 +14225,7 @@ impl BexVm {
                             carried.extend(type_args.tys);
                             method.type_args = carried.into_boxed_slice();
                             let ptr = self.tlab.alloc(Object::BoundMethod(method));
-                            self.push_stack(Value::object(ptr))?;
+                            push_operand!(Value::object(ptr));
                             continue;
                         }
                         // `GenericFunction` does not reach here: TIR rejects
@@ -12947,9 +14249,9 @@ impl BexVm {
                                     captured_type_args: captured_type_args.into_boxed_slice(),
                                 });
                                 let ptr = self.tlab.alloc(closure);
-                                self.push_stack(Value::object(ptr))?;
+                                push_operand!(Value::object(ptr));
                             }
-                            None => self.push_stack(callable)?,
+                            None => push_operand!(callable),
                         }
                     }
 
@@ -12976,7 +14278,7 @@ impl BexVm {
                             }
                             .into());
                         };
-                        self.push_stack(cell.load())?;
+                        push_operand!(cell.load());
                     }
 
                     OpCode::StoreDeref => {
@@ -13036,7 +14338,7 @@ impl BexVm {
                             }
                             .into());
                         };
-                        self.push_stack(cell.load())?;
+                        push_operand!(cell.load());
                     }
 
                     OpCode::StoreCapture => {
@@ -13087,7 +14389,7 @@ impl BexVm {
                             }
                             .into());
                         };
-                        self.push_stack(closure.captures[idx])?;
+                        push_operand!(closure.captures[idx]);
                     }
 
                     // ── Array / Map element ops ───────────────────────────────────
@@ -13117,6 +14419,7 @@ impl BexVm {
                             }
                             Object::Array(arr) => arr.len() as i64,
                             Object::Uint8Array(bytes) => bytes.len() as i64,
+                            Object::Tuple(tuple) => tuple.len() as i64,
                             Object::Map(map) => map.len() as i64,
                             Object::String(s) => s.byte_len() as i64,
                             other => {
@@ -13127,7 +14430,7 @@ impl BexVm {
                                 .into());
                             }
                         };
-                        self.push_stack(Value::int(len))?;
+                        push_operand!(Value::int(len));
                     }
 
                     OpCode::LoadArrayElement | OpCode::LoadArrayElementLocal => {
@@ -13195,7 +14498,7 @@ impl BexVm {
                                 )));
                             }
                         };
-                        self.push_stack(element)?;
+                        push_operand!(element);
                     }
 
                     OpCode::LoadMapElement => {
@@ -13308,94 +14611,69 @@ impl BexVm {
 
                     // ── Specialized int arithmetic (skip type dispatch) ───────────
                     //
-                    // Operands are statically known to be `int`, so we untag via
-                    // `as_int` and operate on raw `i64`. Every op is checked: a
-                    // result outside the i63 range throws a catchable
-                    // `baml.panics.IntegerOverflow` (via `int_arith_result`)
-                    // rather than silently wrapping (old `tagged_int_add`/`_sub`)
-                    // or raw-Rust-panicking (old `Value::int(l * r)`). The overflow
-                    // branch is cold and ~never taken, so the hot path is the
-                    // checked op plus one predicted-not-taken branch.
+                    // Operands are statically known to be `int`, inline or
+                    // boxed. Arithmetic wraps (two's complement). Add and sub
+                    // first try the tagged fast path, which declines (one
+                    // predicted-not-taken branch) for a boxed operand or a result
+                    // outside the inline range, wrapped or not.
                     OpCode::AddInt => {
                         let r = self.stack.get_at(self.stack.ensure_slot_from_top(0));
                         let l = self.stack.get_at(self.stack.ensure_slot_from_top(1));
-                        // Overflow-checked tagged add: hot path stays branchless
-                        // (no untag/retag), cold path untags only for the message.
-                        match Value::tagged_int_add_checked(l, r) {
-                            // SAFETY: the encoder validates two arithmetic operands.
-                            Some(v) => self.stack.replace_top_n::<2>(v),
-                            None => {
-                                // Preserve the old consumed-operand stack before
-                                // constructing and propagating the overflow error.
-                                self.stack.truncate_suffix(2);
-                                return Err(self.tagged_int_overflow(l, '+', r));
-                            }
-                        }
+                        let v = match Value::tagged_int_add_checked(l, r) {
+                            Some(v) => v,
+                            None => self.int_add_sub_slow(l, '+', r),
+                        };
+                        // SAFETY: the encoder validates two arithmetic operands.
+                        self.stack.replace_top_n::<2>(v);
                     }
                     OpCode::SubInt => {
                         let r = self.stack.get_at(self.stack.ensure_slot_from_top(0));
                         let l = self.stack.get_at(self.stack.ensure_slot_from_top(1));
-                        match Value::tagged_int_sub_checked(l, r) {
-                            // SAFETY: the encoder validates two arithmetic operands.
-                            Some(v) => self.stack.replace_top_n::<2>(v),
-                            None => {
-                                // Preserve the old error-path stack before error creation.
-                                self.stack.truncate_suffix(2);
-                                return Err(self.tagged_int_overflow(l, '-', r));
-                            }
-                        }
+                        let v = match Value::tagged_int_sub_checked(l, r) {
+                            Some(v) => v,
+                            None => self.int_add_sub_slow(l, '-', r),
+                        };
+                        // SAFETY: the encoder validates two arithmetic operands.
+                        self.stack.replace_top_n::<2>(v);
                     }
+                    // Mul, Div and Mod first test both tags; two inline
+                    // operands take the short path, anything else the cold
+                    // `int_mul_div_rem_slow`. Int arithmetic wraps.
                     OpCode::MulInt => {
-                        let Some(r) = self.stack.ensure_pop().as_int() else {
-                            std::hint::unreachable_unchecked()
+                        let r = self.stack.ensure_pop();
+                        let l = self.stack.ensure_pop();
+                        let fast = if Value::both_inline_ints(l, r) {
+                            Self::inline_int_mul(l.inline_int_unchecked(), r.inline_int_unchecked())
+                        } else {
+                            None
                         };
-                        let Some(l) = self.stack.ensure_pop().as_int() else {
-                            std::hint::unreachable_unchecked()
+                        let v = match fast {
+                            Some(v) => v,
+                            None => self.int_mul_div_rem_slow(l, '*', r)?,
                         };
-                        let Some(v) = Self::int_mul(l, r) else {
-                            return Err(self.integer_overflow(format!("{l} * {r} overflows int")));
-                        };
-                        self.push_stack(v)?;
+                        push_operand!(v);
                     }
+                    // Two inline ints never overflow `i64` under `/` or `%`;
+                    // only the quotient may need a box.
                     OpCode::DivInt => {
-                        let Some(r) = self.stack.ensure_pop().as_int() else {
-                            std::hint::unreachable_unchecked()
+                        let r = self.stack.ensure_pop();
+                        let l = self.stack.ensure_pop();
+                        let v = if Value::both_inline_ints(l, r) && r != Value::int(0) {
+                            self.int_value(l.inline_int_unchecked() / r.inline_int_unchecked())
+                        } else {
+                            self.int_mul_div_rem_slow(l, '/', r)?
                         };
-                        let Some(l) = self.stack.ensure_pop().as_int() else {
-                            std::hint::unreachable_unchecked()
-                        };
-                        if r == 0 {
-                            return Err(VmError::thrown_fresh(self.panic_to_exception_value(
-                                VmPanic::DivisionByZero {
-                                    left: Value::int(l),
-                                    right: Value::int(r),
-                                },
-                            )));
-                        }
-                        // r != 0 guaranteed above; `INT_MIN / -1` = 2^62 fits i64
-                        // (INT_MIN is -2^62, not i64::MIN) but not i63, so the
-                        // range-check in finish_int catches it.
-                        let v = self.finish_int(l / r, l, '/', r)?;
-                        self.push_stack(v)?;
+                        push_operand!(v);
                     }
                     OpCode::ModInt => {
-                        let Some(r) = self.stack.ensure_pop().as_int() else {
-                            std::hint::unreachable_unchecked()
+                        let r = self.stack.ensure_pop();
+                        let l = self.stack.ensure_pop();
+                        let v = if Value::both_inline_ints(l, r) && r != Value::int(0) {
+                            Value::int(l.inline_int_unchecked() % r.inline_int_unchecked())
+                        } else {
+                            self.int_mul_div_rem_slow(l, '%', r)?
                         };
-                        let Some(l) = self.stack.ensure_pop().as_int() else {
-                            std::hint::unreachable_unchecked()
-                        };
-                        if r == 0 {
-                            return Err(VmError::thrown_fresh(self.panic_to_exception_value(
-                                VmPanic::DivisionByZero {
-                                    left: Value::int(l),
-                                    right: Value::int(r),
-                                },
-                            )));
-                        }
-                        // |l % r| < |r| <= 2^62, always within i63 range.
-                        let v = self.finish_int(l % r, l, '%', r)?;
-                        self.push_stack(v)?;
+                        push_operand!(v);
                     }
 
                     // ── Specialized float arithmetic (skip type dispatch) ─────────
@@ -13407,7 +14685,7 @@ impl BexVm {
                             std::hint::unreachable_unchecked()
                         };
                         let v = self.float_value(l + r);
-                        self.push_stack(v)?;
+                        push_operand!(v);
                     }
                     OpCode::SubFloat => {
                         let Some(r) = self.stack.ensure_pop().as_float() else {
@@ -13417,7 +14695,7 @@ impl BexVm {
                             std::hint::unreachable_unchecked()
                         };
                         let v = self.float_value(l - r);
-                        self.push_stack(v)?;
+                        push_operand!(v);
                     }
                     OpCode::MulFloat => {
                         let Some(r) = self.stack.ensure_pop().as_float() else {
@@ -13427,7 +14705,7 @@ impl BexVm {
                             std::hint::unreachable_unchecked()
                         };
                         let v = self.float_value(l * r);
-                        self.push_stack(v)?;
+                        push_operand!(v);
                     }
                     OpCode::DivFloat => {
                         // IEEE-754: a zero divisor yields `±inf`, and `0.0 / 0.0`
@@ -13443,7 +14721,7 @@ impl BexVm {
                             std::hint::unreachable_unchecked()
                         };
                         let v = self.float_value(l / r);
-                        self.push_stack(v)?;
+                        push_operand!(v);
                     }
 
                     // ── Specialized int comparison (skip type dispatch) ───────────
@@ -13473,37 +14751,37 @@ impl BexVm {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let result = self.bigint_cmp(CmpOp::Eq, l, r);
-                        self.push_stack(Value::bool(result))?;
+                        push_operand!(Value::bool(result));
                     }
                     OpCode::CmpBigintNotEq => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let result = self.bigint_cmp(CmpOp::NotEq, l, r);
-                        self.push_stack(Value::bool(result))?;
+                        push_operand!(Value::bool(result));
                     }
                     OpCode::CmpBigintLt => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let result = self.bigint_cmp(CmpOp::Lt, l, r);
-                        self.push_stack(Value::bool(result))?;
+                        push_operand!(Value::bool(result));
                     }
                     OpCode::CmpBigintLtEq => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let result = self.bigint_cmp(CmpOp::LtEq, l, r);
-                        self.push_stack(Value::bool(result))?;
+                        push_operand!(Value::bool(result));
                     }
                     OpCode::CmpBigintGt => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let result = self.bigint_cmp(CmpOp::Gt, l, r);
-                        self.push_stack(Value::bool(result))?;
+                        push_operand!(Value::bool(result));
                     }
                     OpCode::CmpBigintGtEq => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let result = self.bigint_cmp(CmpOp::GtEq, l, r);
-                        self.push_stack(Value::bool(result))?;
+                        push_operand!(Value::bool(result));
                     }
 
                     // ── Specialized bigint arithmetic (skip type dispatch) ────────
@@ -13511,61 +14789,61 @@ impl BexVm {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let value = self.bigint_binop(BinOp::Add, l, r)?;
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
                     OpCode::SubBigint => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let value = self.bigint_binop(BinOp::Sub, l, r)?;
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
                     OpCode::MulBigint => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let value = self.bigint_binop(BinOp::Mul, l, r)?;
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
                     OpCode::DivBigint => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let value = self.bigint_binop(BinOp::Div, l, r)?;
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
                     OpCode::ModBigint => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let value = self.bigint_binop(BinOp::Mod, l, r)?;
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
                     OpCode::BitAndBigint => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let value = self.bigint_binop(BinOp::BitAnd, l, r)?;
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
                     OpCode::BitOrBigint => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let value = self.bigint_binop(BinOp::BitOr, l, r)?;
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
                     OpCode::BitXorBigint => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let value = self.bigint_binop(BinOp::BitXor, l, r)?;
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
                     OpCode::ShlBigint => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let value = self.bigint_binop(BinOp::Shl, l, r)?;
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
                     OpCode::ShrBigint => {
                         let r = self.pop_bigint_operand();
                         let l = self.pop_bigint_operand();
                         let value = self.bigint_binop(BinOp::Shr, l, r)?;
-                        self.push_stack(value)?;
+                        push_operand!(value);
                     }
 
                     // ── Expanded unary ────────────────────────────────────────────
@@ -13637,20 +14915,12 @@ impl BexVm {
                     OpCode::Neg => {
                         let val = self.stack.ensure_pop();
                         if let Some(n) = val.as_int() {
-                            // Negating INT_MIN = -2^62 yields 2^62, which fits i64
-                            // (INT_MIN != i64::MIN) but not i63, so the range-check
-                            // in try_int catches it.
-                            match Value::try_int(n.wrapping_neg()) {
-                                Some(v) => self.push_stack(v)?,
-                                None => {
-                                    return Err(
-                                        self.integer_overflow(format!("-({n}) overflows int"))
-                                    );
-                                }
-                            }
+                            // Wraps: `-MIN` is `MIN`.
+                            let v = self.int_value(n.wrapping_neg());
+                            push_operand!(v);
                         } else if let Some(n) = val.as_float() {
                             let v = self.float_value(-n);
-                            self.push_stack(v)?;
+                            push_operand!(v);
                         } else if let Some(ptr) = val.as_object_ptr() {
                             // Bigint negation. Compute the negated value into an
                             // owned `Arc` first so the immutable `get_object` borrow
@@ -13664,7 +14934,7 @@ impl BexVm {
                             match negated {
                                 Some(arc) => {
                                     let result = self.alloc_bigint(arc)?;
-                                    self.push_stack(result)?;
+                                    push_operand!(result);
                                 }
                                 None => {
                                     return Err(VmInternalError::CannotApplyUnaryOp {
@@ -13741,6 +15011,7 @@ impl ::bex_vm_types::RootHaver for BexVm {
             op_count: _,
             cur_pc: _,
             heap: _,
+            hotswap_enabled: _,
             early_yield: _,
             dispatch_fast_path: _,
             // Its cached cursor is layout, not a pointer; see `relocated`.
@@ -13767,6 +15038,7 @@ impl ::bex_vm_types::RootHaver for BexVm {
             pending_call_trace: _,
             thread_local_call: _,
             pending_trace_hooks: _,
+            hotswap_prepared,
             held_traces: _,
             trace_scope_frame: _,
             entry_reservation: _,
@@ -13776,16 +15048,21 @@ impl ::bex_vm_types::RootHaver for BexVm {
             entry_trace_context: _,
             root_context: _,
             pending_call_type_args,
-            compiled,
+            saved_call_type_args,
             impl_cache,
             json_decode_cache,
             checkpoint_passed: _,
             pending_call_passes_type_args: _,
             static_load_type_cache,
             static_virtual_call_cache,
+            virtual_call_memo,
             static_virtual_field_cache,
             enum_equals_memo: _,
+            shapes: _,
         } = self;
+        if let Some(prepared) = hotswap_prepared {
+            prepared.visit_roots(visitor);
+        }
         debug_assert!(
             matches!(
                 pending_entry_frame_panic,
@@ -13845,6 +15122,9 @@ impl ::bex_vm_types::RootHaver for BexVm {
         // and the call's type arguments, and must keep none of them alive.
         // A key hashes its caller's address, which moves with a runtime
         // function, and a dead entry must go, so the tables are rebuilt.
+        // The memo names objects by address, which a collection may move or
+        // free.
+        virtual_call_memo.fill(VirtualCallMemo::EMPTY);
         let old_virtual_call_cache = std::mem::take(static_virtual_call_cache);
         for (mut key, mut target) in old_virtual_call_cache {
             if key.forward(visitor)
@@ -13873,7 +15153,9 @@ impl ::bex_vm_types::RootHaver for BexVm {
             target.visit_roots(visitor);
         }
 
-        compiled.visit_roots(visitor);
+        for args in saved_call_type_args.iter_mut() {
+            args.visit_roots(visitor);
+        }
 
         for frame in &mut *frames {
             frame.visit_roots(visitor);
@@ -13890,6 +15172,7 @@ impl ::bex_vm_types::RootHaver for BexVm {
         // fresh chunk. Drop them so the next allocation refills from the
         // post-GC cursor.
         self.tlab.invalidate();
+        self.shapes.clear();
     }
 }
 
@@ -13899,5 +15182,24 @@ impl TlabHolder for BexVm {
     }
     fn tlab_mut(&mut self) -> &mut Tlab {
         &mut self.tlab
+    }
+}
+
+/// The ordering of a read of an instance word: none needed when escape
+/// analysis proved the instance thread-local.
+pub(crate) const fn load_order(local: bool) -> Ordering {
+    if local {
+        Ordering::Relaxed
+    } else {
+        Ordering::Acquire
+    }
+}
+
+/// [`load_order`] for a write.
+pub(crate) const fn store_order(local: bool) -> Ordering {
+    if local {
+        Ordering::Relaxed
+    } else {
+        Ordering::Release
     }
 }

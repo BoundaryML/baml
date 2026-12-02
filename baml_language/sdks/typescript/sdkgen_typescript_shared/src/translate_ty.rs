@@ -19,16 +19,29 @@
 use std::collections::BTreeSet;
 
 use baml_base::{Literal, MediaKind};
-use baml_sdkgen_types::{CodegenFunctionParamMode, Name, Ty};
+use baml_sdkgen_types::{ClassCrossing, CodegenFunctionParamMode, Name, Symbol, SymbolPool, Ty};
 
 use crate::{
     routing::{LeafPath, route},
     ts_string,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TranslateCtx {
+#[derive(Clone)]
+pub(crate) struct TranslateCtx<'a> {
     pub(crate) current_leaf: LeafPath,
+    /// The program's declarations, consulted for how a referenced class
+    /// crosses the boundary.
+    pub(crate) pool: &'a SymbolPool,
+}
+
+impl TranslateCtx<'_> {
+    /// How the class `name` crosses the boundary, if the program declares it.
+    fn crossing(&self, name: &Name) -> Option<ClassCrossing> {
+        match self.pool.get(name)? {
+            Symbol::Class(class) => Some(class.crossing),
+            Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Function(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -62,7 +75,6 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
         Ty::Never => TranslatedType::bare("never"),
         // `_BamlHandle` is the runtime opaque-handle type; Phase 4 emits the
         // `import type { BamlHandle as _BamlHandle }` when this token appears.
-        Ty::RustType => TranslatedType::bare("_BamlHandle"),
         Ty::Type => TranslatedType::bare("BamlType"),
         Ty::Resource | Ty::PromptAst | Ty::Future(..) => TranslatedType::bare("unknown"),
 
@@ -96,6 +108,7 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
             }
         }
         Ty::Map { key, value, .. } => {
+            let key_ty = key;
             let key = translate_ty(key, ctx);
             let value = translate_ty(value, ctx);
             let mut imports = key.imports;
@@ -104,14 +117,25 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
             // `Record` (itself a mapped-type alias) does NOT defer recursion,
             // so a recursive alias like `type Json = … | Map<string, Json>`
             // is rejected by tsc (TS2456). An inline `{ [key: string]: V }`
-            // does defer. Map keys are always `string` or an enum (validated
-            // upstream); enum keys become a partial mapped type.
-            let expr = if key.expr == "string" {
-                format!("{{ [key: string]: {} }}", value.expr)
-            } else {
-                format!("{{ [key in {}]?: {} }}", key.expr, value.expr)
-            };
+            // does defer. Generic stdlib methods can also return maps whose
+            // key is an unconstrained host type parameter.
+            let expr = map_expr(key_ty, &key.expr, &value.expr);
             TranslatedType { expr, imports }
+        }
+        Ty::Tuple(items) => {
+            let mut imports = BTreeSet::new();
+            let parts: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    let t = translate_ty(item, ctx);
+                    imports.extend(t.imports);
+                    t.expr
+                })
+                .collect();
+            TranslatedType {
+                expr: format!("[{}]", parts.join(", ")),
+                imports,
+            }
         }
         Ty::Union(items) => {
             let mut imports = BTreeSet::new();
@@ -139,6 +163,22 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
             // the bridge as the same opaque `BamlType` definition handle.
             if is_reflect_kind_type(name) {
                 return TranslatedType::bare("BamlType");
+            }
+            match ctx.crossing(name) {
+                // A host's own value crosses as the host's handle to it.
+                Some(ClassCrossing::HostValue) => {
+                    debug_assert!(args.is_empty(), "`{name}` takes no type arguments");
+                    return TranslatedType::bare("_BamlHandle");
+                }
+                Some(
+                    ClassCrossing::Fields
+                    | ClassCrossing::Opaque
+                    | ClassCrossing::Stream
+                    | ClassCrossing::FunctionSpec
+                    | ClassCrossing::Media(_)
+                    | ClassCrossing::Prompt,
+                )
+                | None => {}
             }
             let mut result = render_name_ref(name, ctx);
             if !args.is_empty() {
@@ -254,6 +294,7 @@ fn is_reflect_kind_type(name: &Name) -> bool {
         "Literal",
         "Map",
         "Primitive",
+        "Tuple",
         "Union",
     ];
     name.package().as_str() == "reflect"
@@ -379,16 +420,28 @@ pub(crate) fn translate_return_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType
             result
         }
         Ty::Map { key, value, .. } => {
+            let key_ty = key;
             let key = translate_ty(key, ctx);
             let value = translate_return_ty(value, ctx);
             let mut imports = key.imports;
             imports.extend(value.imports);
-            let expr = if key.expr == "string" {
-                format!("{{ [key: string]: {} }}", value.expr)
-            } else {
-                format!("{{ [key in {}]?: {} }}", key.expr, value.expr)
-            };
+            let expr = map_expr(key_ty, &key.expr, &value.expr);
             TranslatedType { expr, imports }
+        }
+        Ty::Tuple(items) => {
+            let mut imports = BTreeSet::new();
+            let parts: Vec<_> = items
+                .iter()
+                .map(|item| {
+                    let result = translate_return_ty(item, ctx);
+                    imports.extend(result.imports);
+                    result.expr
+                })
+                .collect();
+            TranslatedType {
+                expr: format!("[{}]", parts.join(", ")),
+                imports,
+            }
         }
         Ty::Union(items) => {
             let mut imports = BTreeSet::new();
@@ -409,6 +462,18 @@ pub(crate) fn translate_return_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType
     }
 }
 
+/// Host maps have string keys. A generic BAML key parameter does not carry
+/// that constraint into TypeScript, so intersect it before using a mapped type.
+fn map_expr(key: &Ty, key_expr: &str, value_expr: &str) -> String {
+    if key_expr == "string" {
+        format!("{{ [key: string]: {value_expr} }}")
+    } else if matches!(key, Ty::TypeVar(_)) {
+        format!("{{ [key in {key_expr} & string]?: {value_expr} }}")
+    } else {
+        format!("{{ [key in {key_expr}]?: {value_expr} }}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use baml_base::Name as BaseName;
@@ -418,7 +483,7 @@ mod tests {
     struct Case {
         label: &'static str,
         ty: Ty,
-        ctx: TranslateCtx,
+        ctx: TranslateCtx<'static>,
         expected_expr: &'static str,
         expected_imports: &'static [&'static [&'static str]],
     }
@@ -428,9 +493,12 @@ mod tests {
             segments: segments.iter().map(ToString::to_string).collect(),
         }
     }
-    fn ctx(segments: &[&str]) -> TranslateCtx {
+    fn ctx(segments: &[&str]) -> TranslateCtx<'static> {
+        static EMPTY_POOL: std::sync::LazyLock<SymbolPool> =
+            std::sync::LazyLock::new(SymbolPool::new);
         TranslateCtx {
             current_leaf: leaf(segments),
+            pool: &EMPTY_POOL,
         }
     }
     fn name(pkg: &str, namespace_path: &[&str], bare_name: &str) -> Name {
@@ -602,6 +670,35 @@ mod tests {
         assert!(translated.expr.contains("callSync("));
     }
 
+    #[test]
+    fn generic_map_returns_constrain_keys_in_both_value_and_callable_types() {
+        let key = type_var(BaseName::new("K"));
+        let values = Ty::Map {
+            key: Box::new(key.clone()),
+            value: Box::new(Ty::Int),
+        };
+        assert_eq!(
+            translate_ty(&values, &ctx(&[])).expr,
+            "{ [key in K & string]?: number }"
+        );
+        let callbacks = Ty::Map {
+            key: Box::new(key),
+            value: Box::new(callable(Vec::new(), boxed(Ty::Int))),
+        };
+        let returned = translate_return_ty(&callbacks, &ctx(&[])).expr;
+        assert!(returned.starts_with("{ [key in K & string]?: { ("));
+        assert!(returned.contains("callSync("));
+    }
+
+    #[test]
+    fn returned_callable_tuple_slots_keep_invocation_controls() {
+        let ty = Ty::Tuple(vec![callable(Vec::new(), boxed(Ty::Int)), Ty::String].into());
+        let translated = translate_return_ty(&ty, &ctx(&[]));
+        assert!(translated.expr.starts_with("[{ ("));
+        assert!(translated.expr.contains("): Promise<number>; callSync("));
+        assert!(translated.expr.ends_with(", string]"));
+    }
+
     /// Forces this test file to be updated whenever a `Ty` variant is added.
     fn check_exhaustive(ty: &Ty) {
         match ty {
@@ -623,11 +720,11 @@ mod tests {
             | Ty::List(..)
             | Ty::Map { .. }
             | Ty::Union(..)
+            | Ty::Tuple(..)
             | Ty::Unknown
             | Ty::Function { .. }
             | Ty::Future(..)
             | Ty::Never
-            | Ty::RustType
             | Ty::Type
             | Ty::Resource
             | Ty::PromptAst => {}
@@ -734,13 +831,6 @@ mod tests {
                 ctx: ctx(&[]),
                 expected_expr: "baml.Options",
                 expected_imports: &[&["baml"]],
-            },
-            Case {
-                label: "rust_type",
-                ty: Ty::RustType,
-                ctx: ctx(&[]),
-                expected_expr: "_BamlHandle",
-                expected_imports: &[],
             },
             // ── Literals ──
             Case {
@@ -855,6 +945,36 @@ mod tests {
                 ty: list(boxed(callable(Vec::new(), boxed(Ty::Bool)))),
                 ctx: ctx(&[]),
                 expected_expr: "(() => boolean | Promise<boolean>)[]",
+                expected_imports: &[],
+            },
+            Case {
+                label: "tuple_int_string",
+                ty: Ty::Tuple(vec![Ty::Int, Ty::String].into()),
+                ctx: ctx(&[]),
+                expected_expr: "[number, string]",
+                expected_imports: &[],
+            },
+            Case {
+                label: "one_tuple",
+                ty: Ty::Tuple(vec![Ty::Bool].into()),
+                ctx: ctx(&[]),
+                expected_expr: "[boolean]",
+                expected_imports: &[],
+            },
+            Case {
+                label: "list_of_tuple",
+                ty: list(boxed(Ty::Tuple(
+                    vec![union(vec![Ty::String, Ty::Null]), media(MediaKind::Image)].into(),
+                ))),
+                ctx: ctx(&["lorem"]),
+                expected_expr: "[string | null, baml.media.Image][]",
+                expected_imports: &[&["baml", "media"]],
+            },
+            Case {
+                label: "optional_tuple",
+                ty: union(vec![Ty::Tuple(vec![Ty::Int].into()), Ty::Null]),
+                ctx: ctx(&[]),
+                expected_expr: "[number] | null",
                 expected_imports: &[],
             },
             Case {

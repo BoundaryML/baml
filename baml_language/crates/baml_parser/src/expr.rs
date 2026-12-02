@@ -12,25 +12,26 @@
 use baml_syntax::{
     Token,
     nodes::{
-        AnyElse, AnyExpr, AnyMatchScrutinee, AnyObjectCtor, AnyObjectKey, AnyObjectMember, Arg,
-        ArgList, ArrayElement, ArrayLiteral, AwaitExpr, BacktickString, BinaryExpr, BreakExpr,
-        CallExpr, CatchArm, CatchClause, CatchExpr, ContinueExpr, ElseBranch, EnvAccessExpr,
-        FieldAccessExpr, FieldValue, GenericApplyExpr, GenericArgs, GenericParamList, IfExpr,
-        IfLetExpr, IndexExpr, IsExpr, LambdaExpr, LiteralExpr, MapEntry, MapLiteral, MatchArm,
-        MatchExpr, MatchGuard, MatchParen, ObjectField, ObjectLiteral, OptionalCallExpr,
-        OptionalFieldAccessExpr, OptionalIndexExpr, ParenExpr, PathExpr, PathSegment, ReturnExpr,
-        SpawnExpr, SpecExpr, SpreadElement, TaggedTemplateExpr, ThrowExpr, ThrowsClause,
-        TraceBinding, TypeAscription, UnaryExpr, UpcastExpr, WithClause,
+        AnyArrayElement, AnyElse, AnyExpr, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor,
+        AnyObjectKey, AnyObjectMember, Arg, ArgList, ArrayElement, ArrayLiteral, AwaitExpr,
+        BacktickString, BinaryExpr, BreakExpr, CallExpr, CatchArm, CatchClause, CatchExpr,
+        ContinueExpr, ElseBranch, EnvAccessExpr, FieldAccessExpr, FieldValue, GenericApplyExpr,
+        GenericArgs, GenericParamList, IfExpr, IfLetExpr, IndexExpr, IsExpr, LambdaExpr,
+        LiteralExpr, MapEntry, MapLiteral, MatchArm, MatchExpr, MatchGuard, MatchParen,
+        ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
+        ParenExpr, PathExpr, PathSegment, ReturnExpr, SpawnExpr, SpecExpr, SpreadElement,
+        TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding, TupleExpr, TupleFieldExpr,
+        TypeAscription, UnaryExpr, UpcastExpr, WithClause,
     },
     ops::{AssignOp, BinaryOp, IS_BINDING_POWER, PREFIX_BINDING_POWER, UnaryOpToken},
     token::{
         Ident, KindSet, TokenKind, TokenSet as _, ctx, kw, punct,
         sets::{
             AnyArrow, CatchKw, LetIntroducer, LiteralExprToken, MemberDot, NameToken, SpecSelector,
-            StringToken,
+            StringToken, UpcastKw,
         },
     },
-    tree::{AnyNodeId, Bogus, Id, Missing},
+    tree::{AnyNodeId, Bogus, Id, Missing, SepItem},
 };
 
 use crate::{
@@ -38,10 +39,10 @@ use crate::{
     error::ParseError,
     items::{Annotation, StringSite, dotted_name, param_list, string_lit},
     lookahead::{
-        PATH_SEGMENT, at_binding_intro, at_catch_clause_start, brace_literal_before_body,
-        brace_looks_like_fields, looks_like_as_projection, looks_like_generic_args,
+        PATH_SEGMENT, PLAIN_WORD, at_binding_intro, at_catch_clause_start,
+        brace_literal_before_body, brace_looks_like_fields, looks_like_generic_args,
         looks_like_generic_lambda, looks_like_lambda, looks_like_map,
-        looks_like_qualified_projection,
+        looks_like_qualified_projection, looks_like_upcast,
     },
     parser::{Parse, Parser},
     patterns::{pattern, pattern_after_introducer},
@@ -68,6 +69,7 @@ bitflags::bitflags! {
         /// A postfix `catch` belongs to the prefix form around this
         /// expression (`throw x catch …` is `(throw x) catch …`), not to it.
         const NO_CATCH = 1 << 2;
+        const MATCH_GUARD = 1 << 3;
     }
 }
 
@@ -115,8 +117,6 @@ pub(crate) const EXPR_START: KindSet =
             TokenKind::Minus,
             TokenKind::Not,
             TokenKind::Tilde,
-            TokenKind::PlusPlus,
-            TokenKind::MinusMinus,
             TokenKind::Await,
             TokenKind::Spawn,
         ]));
@@ -172,12 +172,15 @@ pub(crate) fn expr(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, M
 
 /// An expression at the start of a statement line or of a `for` step, the
 /// positions an assignment may stand in: an assignment operator after it is
-/// left for the caller, which reads the assignment.
-pub(crate) fn stmt_expr(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> {
-    p.enter_nesting("an expression")?;
+/// left for the caller, which reads the assignment. Called where an
+/// expression starts; what cannot be read as one — past the nesting limit,
+/// or should [`prefix`] not take what [`at_expression_start`] accepted — is
+/// a `Bogus` that takes the line's place.
+pub(crate) fn stmt_expr(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Id<Bogus>> {
+    p.enter_nesting_in_list("an expression")?;
     let result = expr_bp(p, 0, r);
     p.leave_nesting();
-    result
+    result.map_err(|_missing| p.bogus_one("expression"))
 }
 
 /// `(x = 5)`, `f(x = 5)`, `let y = x = 5`: an assignment where only a value
@@ -188,10 +191,15 @@ fn reject_assignment(p: &mut Parser<'_, '_>, lhs: AnyExpr, r: Restrictions) {
         return;
     }
     let mark = p.mark_of_any(&lhs);
+    // Each further `= value` of a chain is read here, in a loop, so
+    // `x = x = … = 1` costs no stack per link.
     p.probe(|p| {
-        p.cur.eat_op::<AssignOp>();
-        if at_expression_start(p.cur) {
-            let _ = expr(p, r);
+        while p.cur.eat_op::<AssignOp>().is_some() && at_expression_start(p.cur) {
+            let Ok(()) = p.enter_nesting("an expression") else {
+                break;
+            };
+            let _ = expr_bp(p, 0, r);
+            p.leave_nesting();
         }
     });
     let range = p.cur.text_range(p.cur.range_from(mark));
@@ -222,11 +230,83 @@ fn operand(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     }
 }
 
+/// `.upcast<T>()` after its base, the lookahead having seen `. upcast < … >`
+/// or the removed `. as < … >`. The parentheses belong to the expression and
+/// hold nothing.
+///
+/// Each rejected spelling is reported once and kept as the same node, so the
+/// base and the target are still checked and nothing cascades: `.as<T>` and
+/// `.as<T>()` are E0098 at the `as`; `.upcast<T>` is told to add `()`;
+/// arguments between the parentheses are an error of their own.
+fn upcast_expr(
+    p: &mut Parser<'_, '_>,
+    mark: Mark,
+    base: AnyExpr,
+    dot: Token!["."],
+    upcast_kw: Token![UpcastKw],
+) -> Id<UpcastExpr> {
+    let args_mark = p.cur.mark();
+    let args = match p.cur.eat::<punct::Less>() {
+        Some(l) => Ok(GenericArgs::parse(p, l)),
+        None => Err(p.missing("'<'")),
+    };
+    let written = p.cur.text_of_range(p.cur.range_from(args_mark)).trim();
+    // Arguments that span lines would break the one-line messages.
+    let written = if written.contains('\n') {
+        "<…>"
+    } else {
+        written
+    };
+    let operator = p.cur.text_range(p.cur.range_from(Mark::of(upcast_kw)));
+    // Like a call's, the parentheses never attach across a line break.
+    let call = if p.cur.at(TokenKind::LParen) && !p.cur.has_newline_ahead() {
+        p.cur.eat::<punct::LParen>().map(|l| {
+            let call = ArgList::parse(p, l);
+            if !p.out.get(call).args.is_empty() {
+                let range = p.cur.text_range(p.cur.range_from(Mark::of(l)));
+                p.error(
+                    format!(
+                        "`.upcast{written}()` takes no arguments; it views the value at an \
+                         interface and is not a method call"
+                    ),
+                    range,
+                );
+            }
+            call
+        })
+    } else {
+        None
+    };
+    if p.cur.tokens().kind(upcast_kw.idx) == TokenKind::As {
+        p.removed(
+            format!("`.as<…>` was renamed to `.upcast<…>()`; write `.upcast{written}()` instead"),
+            p.cur.token_range(upcast_kw.idx),
+        );
+    } else if call.is_none() {
+        p.error(
+            format!(
+                "`.upcast<…>` is written with call parentheses; write `.upcast{written}()` instead"
+            ),
+            operator,
+        );
+    }
+    p.alloc(
+        mark,
+        UpcastExpr {
+            base,
+            dot,
+            upcast_kw,
+            args,
+            call,
+        },
+    )
+}
+
 /// The postfix and infix forms after `lhs`, each binding at least `min_bp`.
 fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) -> AnyExpr {
     loop {
         // A `//#` line is a statement: it ends the expression before it.
-        if p.cur.header_ahead() || p.cur.at_end() || line_break_ends_expr(p.cur, r) {
+        if p.cur.at(TokenKind::HeaderComment) || p.cur.at_end() || line_break_ends_expr(p.cur, r) {
             break;
         }
         let mark = p.mark_of_any(&lhs);
@@ -260,6 +340,36 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
                     l,
                     index,
                     r,
+                },
+            ));
+        } else if p
+            .cur
+            .at_set(KindSet::new(&[TokenKind::Dot, TokenKind::QuestionDot]))
+            && p.cur.kind(1).is_some_and(|kind| NUMBER.contains(kind))
+        {
+            let dot = p
+                .cur
+                .eat_in::<baml_syntax::token::sets::TupleDot>()
+                .expect("tuple dot");
+            let slot = p.cur.eat_in::<LiteralExprToken>().expect("numeric slot");
+            let text = p.cur.text_of(slot.idx);
+            if !text.split('.').all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|c| c.is_ascii_digit())
+                    && (part == "0" || !part.starts_with('0'))
+                    && part.parse::<u32>().is_ok()
+            }) {
+                p.error(
+                    "tuple slots must be decimal slot numbers",
+                    p.cur.tokens().range(slot.idx),
+                );
+            }
+            lhs = AnyExpr::TupleField(p.alloc(
+                mark,
+                TupleFieldExpr {
+                    base: lhs,
+                    dot,
+                    slot,
                 },
             ));
         } else if let Some(qdot) = p.cur.eat::<punct::QuestionDot>() {
@@ -312,23 +422,11 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
                     selector,
                 },
             ));
-        } else if looks_like_as_projection(p.cur)
+        } else if looks_like_upcast(p.cur)
             && let Some(dot) = p.cur.eat::<punct::Dot>()
-            && let Some(as_kw) = p.cur.eat::<ctx::As>()
+            && let Some(upcast_kw) = p.cur.eat_in::<UpcastKw>()
         {
-            let args = match p.cur.eat::<punct::Less>() {
-                Some(l) => Ok(GenericArgs::parse(p, l)),
-                None => Err(p.missing("'<'")),
-            };
-            lhs = AnyExpr::Upcast(p.alloc(
-                mark,
-                UpcastExpr {
-                    base: lhs,
-                    dot,
-                    as_kw,
-                    args,
-                },
-            ));
+            lhs = AnyExpr::Upcast(upcast_expr(p, mark, lhs, dot, upcast_kw));
         } else if let Some(dot) = p.cur.eat_in::<MemberDot>() {
             let expected = if p.cur.tokens().kind(dot.idx) == TokenKind::Dollar {
                 "field name after `'$'`"
@@ -411,8 +509,10 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
 /// Whether a line break before the current token ends the expression parsed
 /// so far. Calls and indexing never attach across a line break. Where lines
 /// separate items, a token that can begin an expression ends the previous
-/// one — except a `-` not followed by a blank: `a\n- b` subtracts, `a\n-b`
-/// is two expressions. Inside a delimiter a line break is whitespace.
+/// one — except a `-` with anything (a blank, a comment, a line break)
+/// between it and what follows: `a\n- b`, `a\n-\nb` and `a\n- // c\nb`
+/// subtract, `a\n-b` is two expressions. Inside a delimiter a line break is
+/// whitespace.
 fn line_break_ends_expr(cur: Cursor<'_>, r: Restrictions) -> bool {
     if !cur.has_newline_ahead() {
         return false;
@@ -424,7 +524,11 @@ fn line_break_ends_expr(cur: Cursor<'_>, r: Restrictions) -> bool {
         return false;
     }
     if cur.at(TokenKind::Minus) {
-        return !cur.nth(0).is_some_and(|idx| cur.blank_after(idx));
+        // Glued to its operand the `-` negates; else it continues the line.
+        return cur
+            .nth(0)
+            .zip(cur.nth(1))
+            .is_some_and(|(minus, next)| next.0 == minus.0 + 1);
     }
     at_expression_start(cur)
 }
@@ -436,7 +540,11 @@ fn line_break_ends_expr(cur: Cursor<'_>, r: Restrictions) -> bool {
 /// tighter: `!x.f()` is `!(x.f())`.
 fn prefix(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> {
     if let Some(op) = p.cur.eat_in::<UnaryOpToken>() {
+        // A prefix operator nests like a bracket: `- - - … x` recurses once
+        // per operator.
+        p.enter_nesting("an expression")?;
         let operand = expr_bp(p, PREFIX_BINDING_POWER, r);
+        p.leave_nesting();
         return Ok(AnyExpr::Unary(
             p.alloc(Mark::of(op), UnaryExpr { op, operand }),
         ));
@@ -444,7 +552,9 @@ fn prefix(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> {
     if let Some(kw) = p.cur.eat::<kw::Await>() {
         // `await f catch …` catches what the await re-throws: the clause
         // belongs to the whole `await f`.
+        p.enter_nesting("an expression")?;
         let operand = expr_bp(p, PREFIX_BINDING_POWER, r | Restrictions::NO_CATCH);
+        p.leave_nesting();
         return Ok(AnyExpr::Await(
             p.alloc(Mark::of(kw), AwaitExpr { kw, operand }),
         ));
@@ -517,12 +627,12 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     // `env.NAME` sugar; `env.get(…)` is an ordinary path.
     if p.cur.at(TokenKind::Env)
         && p.cur.nth_is(1, TokenKind::Dot)
-        && p.cur.nth_is(2, TokenKind::Word)
+        && p.cur.kind(2).is_some_and(|kind| PLAIN_WORD.contains(kind))
         && !p.cur.nth_is(3, TokenKind::LParen)
         && let Some(env) = p.cur.eat::<ctx::Env>()
         && let Some(dot) = p.cur.eat::<punct::Dot>()
     {
-        let name = p.expect_name(KindSet::single(TokenKind::Word), "identifier after 'env.'");
+        let name = p.expect_name(PLAIN_WORD, "identifier after 'env.'");
         return Ok(AnyExpr::EnvAccess(
             p.alloc(Mark::of(env), EnvAccessExpr { env, dot, name }),
         ));
@@ -533,7 +643,11 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     if let Some(kw) = p.cur.eat::<kw::Match>() {
         return Ok(AnyExpr::Match(match_expr(p, kw, r)));
     }
-    let lambda = p.cur.at(TokenKind::LParen) && looks_like_lambda(p.cur);
+    let lambda = p.cur.at(TokenKind::LParen)
+        && looks_like_lambda(p.cur)
+        && !(r.contains(Restrictions::MATCH_GUARD)
+            && crate::lookahead::matching_close(p.cur, p.cur.pos())
+                .is_some_and(|close| p.cur.kind_at_sig(close + 1) == Some(TokenKind::FatArrow)));
     let projection =
         p.cur.at(TokenKind::LParen) && !lambda && looks_like_qualified_projection(p.cur);
     if let Some(l) = p.cur.eat::<punct::LParen>() {
@@ -543,11 +657,7 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
         if projection {
             return Ok(qualified_path_expr(p, l));
         }
-        let inner = operand(p, Restrictions::empty());
-        let r = p.expect::<punct::RParen>();
-        return Ok(AnyExpr::Paren(
-            p.alloc(Mark::of(l), ParenExpr { l, inner, r }),
-        ));
+        return Ok(paren_or_tuple(p, l));
     }
     if let Some(l) = p.cur.eat::<punct::LBracket>() {
         return Ok(AnyExpr::Array(ArrayLiteral::parse(p, l)));
@@ -596,7 +706,7 @@ impl Parse for PathExpr {
         let head = p.name(head);
         let mut segments = Vec::new();
         loop {
-            if looks_like_as_projection(p.cur) {
+            if looks_like_upcast(p.cur) {
                 break;
             }
             let allowed = if segments.is_empty() {
@@ -606,7 +716,9 @@ impl Parse for PathExpr {
             };
             let continues =
                 p.cur.at(TokenKind::Dot) && p.cur.kind(1).is_some_and(|k| allowed.contains(k));
-            if !continues && segments.is_empty() {
+            if p.cur.kind(1).is_some_and(|kind| NUMBER.contains(kind))
+                || (!continues && segments.is_empty())
+            {
                 break;
             }
             let Some(dot) = p.cur.eat::<punct::Dot>() else {
@@ -665,16 +777,33 @@ impl Parse for GenericArgs {
     }
 }
 
-/// `[a, b c]` — commas between elements are optional.
+/// `[a, b c, ...rest]` — commas between elements are optional. An element
+/// led by `...` is a spread: the elements of the list after it are copied in.
 impl Parse for ArrayLiteral {
     type Head = Token!["["];
     fn parse(p: &mut Parser<'_, '_>, l: Self::Head) -> Id<Self> {
         let mut elements = Vec::new();
         while !p.cur.at(TokenKind::RBracket) && !p.cur.at_end() {
-            let Ok(value) = operand(p, Restrictions::empty()) else {
-                // Reported; the token that is not an expression is skipped.
-                p.cur.skip();
-                continue;
+            let mark = p.cur.mark();
+            let value = if let Some(dots) = p.cur.eat::<punct::DotDotDot>() {
+                // A missing operand is reported and kept as `Missing`: the
+                // `...` was consumed, so the loop still advances.
+                let value = operand(p, Restrictions::empty());
+                AnyArrayElement::Spread(p.alloc(
+                    mark,
+                    SpreadElement {
+                        dots,
+                        value,
+                        comma: None,
+                    },
+                ))
+            } else {
+                let Ok(value) = operand(p, Restrictions::empty()) else {
+                    // Reported; the token that is not an expression is skipped.
+                    p.cur.skip();
+                    continue;
+                };
+                AnyArrayElement::Expr(value)
             };
             let comma = p.cur.eat::<punct::Comma>();
             elements.push(ArrayElement { value, comma });
@@ -685,41 +814,60 @@ impl Parse for ArrayLiteral {
     }
 }
 
+/// What may begin a map-literal member, for recovery.
+const MAP_MEMBER_START: KindSet = EXPR_START.union(KindSet::new(&[TokenKind::DotDotDot]));
+
 /// `{ k: v }` / `map { k: v }`: keys and values are expressions, colons
 /// required, commas canonical but omissible before an unambiguous next key.
+/// A member led by `...` is a spread: the entries of the map after it are
+/// copied in.
 impl Parse for MapLiteral {
     type Head = (Option<Token!["map"]>, Token!["{"]);
     fn parse(p: &mut Parser<'_, '_>, (map_kw, l): Self::Head) -> Id<Self> {
         let mark = map_kw.map_or(Mark::of(l), Mark::of);
-        let entries = p.members(TokenKind::RBrace, STATEMENT_KEYWORD, EXPR_START, |p| {
-            if !at_expression_start(p.cur) {
-                p.unexpected("map key or '}'");
-                return None;
-            }
-            let mark = p.cur.mark();
-            let key = expr(p, Restrictions::empty()).ok()?;
-            let colon = p.expect::<punct::Colon>();
-            let value = match colon {
-                Ok(_) if p.cur.at_set(STATEMENT_KEYWORD) => Err(p.missing("map value")),
-                Ok(_) if at_expression_start(p.cur) => expr(p, Restrictions::empty()),
-                Ok(_) => Err(p.missing("map value")),
-                Err(missing) => Err(missing),
-            };
-            let comma = p.cur.eat::<punct::Comma>();
-            let missing_sep = comma.is_none().then_some("',' or '}' after map entry");
-            Some((
-                p.alloc(
-                    mark,
-                    MapEntry {
-                        key,
-                        colon,
-                        value,
-                        comma,
-                    },
-                ),
-                missing_sep,
-            ))
-        });
+        let entries = p.members(
+            TokenKind::RBrace,
+            STATEMENT_KEYWORD,
+            MAP_MEMBER_START,
+            |p| {
+                let mark = p.cur.mark();
+                if let Some(dots) = p.cur.eat::<punct::DotDotDot>() {
+                    let value = operand(p, Restrictions::empty());
+                    let comma = p.cur.eat::<punct::Comma>();
+                    let missing_sep = comma.is_none().then_some("',' or '}' after spread element");
+                    return Some((
+                        AnyMapMember::Spread(p.alloc(mark, SpreadElement { dots, value, comma })),
+                        missing_sep,
+                    ));
+                }
+                if !at_expression_start(p.cur) {
+                    p.unexpected("map key or '}'");
+                    return None;
+                }
+                let key = expr(p, Restrictions::empty()).ok()?;
+                let colon = p.expect::<punct::Colon>();
+                let value = match colon {
+                    Ok(_) if p.cur.at_set(STATEMENT_KEYWORD) => Err(p.missing("map value")),
+                    Ok(_) if at_expression_start(p.cur) => expr(p, Restrictions::empty()),
+                    Ok(_) => Err(p.missing("map value")),
+                    Err(missing) => Err(missing),
+                };
+                let comma = p.cur.eat::<punct::Comma>();
+                let missing_sep = comma.is_none().then_some("',' or '}' after map entry");
+                Some((
+                    AnyMapMember::Entry(p.alloc(
+                        mark,
+                        MapEntry {
+                            key,
+                            colon,
+                            value,
+                            comma,
+                        },
+                    )),
+                    missing_sep,
+                ))
+            },
+        );
         let entries = p.out.alloc_list(entries);
         let r = p.expect::<punct::RBrace>();
         p.alloc(
@@ -768,13 +916,25 @@ fn object_literal(
                 let shorthand = p.out.get(key).segments.is_empty()
                     && matches!(p.cur.kind(0), Some(TokenKind::Comma | TokenKind::RBrace));
                 (AnyObjectKey::Name(key), shorthand)
-            } else if let Some(lit) = string_lit(p, StringSite::Expr) {
-                (AnyObjectKey::String(lit), false)
-            } else if let Some(open) = p.cur.eat::<baml_syntax::token::lit::BacktickStart>() {
-                (
-                    AnyObjectKey::Backtick(BacktickString::parse(p, open)),
-                    false,
-                )
+            } else if p.cur.at_in::<StringToken>() || p.cur.at(TokenKind::BacktickStart) {
+                // A quoted key names no field. The member is read for its
+                // extent and is one `Bogus` with the report.
+                let error = ParseError::InvalidSyntax {
+                    message: "a field of a constructed object is named by an identifier; a map literal is written without the constructor: `{ \"key\": value }`".to_string(),
+                    range: p.cur.error_range(),
+                };
+                p.probe(|p| {
+                    if string_lit(p, StringSite::Expr).is_none()
+                        && let Some(open) = p.cur.eat::<baml_syntax::token::lit::BacktickStart>()
+                    {
+                        BacktickString::parse(p, open);
+                    }
+                    if p.cur.eat::<punct::Colon>().is_some() && at_expression_start(p.cur) {
+                        let _ = expr(p, Restrictions::empty());
+                    }
+                });
+                p.cur.eat::<punct::Comma>();
+                return Some((AnyObjectMember::Bogus(p.bogus_since(mark, error)), None));
             } else {
                 p.unexpected("field name, spread element, or '}'");
                 return None;
@@ -946,7 +1106,33 @@ fn else_branch(p: &mut Parser<'_, '_>, r: Restrictions) -> Option<ElseBranch> {
 /// After `match`: `(x: T) { arms }` or `x { arms }`.
 fn match_expr(p: &mut Parser<'_, '_>, kw: Token!["match"], r: Restrictions) -> Id<MatchExpr> {
     let scrutinee = if let Some(l) = p.cur.eat::<punct::LParen>() {
-        let expr = operand(p, Restrictions::empty());
+        let first = operand(p, Restrictions::empty());
+        let expr = if let Some(sep) = p.cur.eat::<punct::Comma>() {
+            let mut elements = Vec::new();
+            if let Ok(item) = first {
+                elements.push(SepItem {
+                    item,
+                    sep: Some(sep),
+                });
+            }
+            while !p.cur.at(TokenKind::RParen) && !p.cur.at_end() {
+                let Ok(item) = operand(p, Restrictions::empty()) else {
+                    break;
+                };
+                let sep = p.cur.eat::<punct::Comma>();
+                elements.push(SepItem { item, sep });
+                if sep.is_none() {
+                    break;
+                }
+            }
+            let elements = p.out.alloc_list(elements);
+            let r = p.expect::<punct::RParen>();
+            let tuple = AnyExpr::Tuple(p.alloc(Mark::of(l), TupleExpr { l, elements, r }));
+            let lbrace = p.expect_as::<punct::LBrace>("'{' after match scrutinee");
+            return match_with_bare_tuple(p, kw, tuple, lbrace);
+        } else {
+            first
+        };
         let ascription = p.cur.eat::<punct::Colon>().map(|colon| {
             let ty = any_type(p);
             p.alloc(
@@ -971,6 +1157,24 @@ fn match_expr(p: &mut Parser<'_, '_>, kw: Token!["match"], r: Restrictions) -> I
         operand(p, r.before_body()).map(AnyMatchScrutinee::Bare)
     };
     let l = p.expect_as::<punct::LBrace>("'{' after match scrutinee");
+    match_with_scrutinee(p, kw, scrutinee, l)
+}
+
+fn match_with_bare_tuple(
+    p: &mut Parser<'_, '_>,
+    kw: Token!["match"],
+    tuple: AnyExpr,
+    l: Result<Token!["{"], Missing>,
+) -> Id<MatchExpr> {
+    match_with_scrutinee(p, kw, Ok(AnyMatchScrutinee::Bare(tuple)), l)
+}
+
+fn match_with_scrutinee(
+    p: &mut Parser<'_, '_>,
+    kw: Token!["match"],
+    scrutinee: Result<AnyMatchScrutinee, Missing>,
+    l: Result<Token!["{"], Missing>,
+) -> Id<MatchExpr> {
     let mut arms = Vec::new();
     let mut saw_line = false;
     if l.is_ok() {
@@ -1015,7 +1219,7 @@ fn match_arm(p: &mut Parser<'_, '_>) -> Id<MatchArm> {
     let mark = p.cur.mark();
     let pattern = pattern(p, Restrictions::empty());
     let guard = p.cur.eat::<kw::If>().map(|kw| {
-        let cond = operand(p, Restrictions::STATEMENT);
+        let cond = operand(p, Restrictions::STATEMENT | Restrictions::MATCH_GUARD);
         MatchGuard { kw, cond }
     });
     let arrow = p.expect_as::<punct::FatArrow>("'=>' after pattern");
@@ -1190,4 +1394,34 @@ pub(crate) fn with_clause(
         }
     });
     p.alloc(Mark::of(kw), WithClause { kw, items })
+}
+
+fn paren_or_tuple(p: &mut Parser<'_, '_>, l: Token!["("]) -> AnyExpr {
+    let first = operand(p, Restrictions::empty());
+    let comma = p.cur.eat::<punct::Comma>();
+    if let Some(sep) = comma {
+        let mut elements = Vec::new();
+        if let Ok(item) = first {
+            elements.push(SepItem {
+                item,
+                sep: Some(sep),
+            });
+        }
+        while !p.cur.at(TokenKind::RParen) && !p.cur.at_end() {
+            let Ok(item) = operand(p, Restrictions::empty()) else {
+                break;
+            };
+            let sep = p.cur.eat::<punct::Comma>();
+            elements.push(SepItem { item, sep });
+            if sep.is_none() {
+                break;
+            }
+        }
+        let elements = p.out.alloc_list(elements);
+        let r = p.expect::<punct::RParen>();
+        AnyExpr::Tuple(p.alloc(Mark::of(l), TupleExpr { l, elements, r }))
+    } else {
+        let r = p.expect::<punct::RParen>();
+        AnyExpr::Paren(p.alloc(Mark::of(l), ParenExpr { l, inner: first, r }))
+    }
 }

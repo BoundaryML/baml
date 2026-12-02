@@ -13,6 +13,7 @@
 //   - The target-identifier / `.baml` hermetic / `--function` paths
 //     each reach a working binary.
 //   - The baked-in `output-format` is honored, not ignored.
+//   - `log.*` reaches stdio only when `BAML_LOG` asks, and then on stderr.
 //   - `baml.sys.exit(n)` crosses the process boundary and becomes the
 //     shell exit code.
 //
@@ -28,14 +29,36 @@ use std::{
 };
 
 use common::BuiltPaths;
+use sys_native::SysOpsExt as _;
 
 // ============================================================================
 // Helpers
 // ============================================================================
 
+/// Variables a packed program reads that the tests set on purpose and nowhere
+/// else. CI sets `BAML_LOG` for other jobs.
+const CONTROLLED_VARS: [&str; 5] = [
+    "BAML_GC_GROWTH",
+    "BAML_GC_MIN_GROWTH",
+    "ACME_GC_GROWTH",
+    "BAML_LOG",
+    "ACME_LOG",
+];
+
+/// A command that does not inherit the developer's or CI's values for
+/// [`CONTROLLED_VARS`], so neither `baml pack` nor a packed program sees a
+/// value a test did not set.
+fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    for name in CONTROLLED_VARS {
+        command.env_remove(name);
+    }
+    command
+}
+
 fn pack(built: &BuiltPaths, dir: &Path, pack_args: &[&str]) -> PathBuf {
     let out_bin = dir.join("out");
-    let mut cmd = Command::new(&built.baml_cli);
+    let mut cmd = command(&built.baml_cli);
     cmd.arg("pack")
         .arg("--project-dir")
         .arg(dir)
@@ -63,7 +86,7 @@ fn pack(built: &BuiltPaths, dir: &Path, pack_args: &[&str]) -> PathBuf {
 }
 
 fn run(binary: &Path, args: &[&str]) -> Output {
-    let mut cmd = Command::new(binary);
+    let mut cmd = command(binary);
     for arg in args {
         cmd.arg(arg);
     }
@@ -85,6 +108,160 @@ fn pack_project(
 // Tests
 // ============================================================================
 
+/// The application has one version regardless of transport. Exercise source
+/// execution (including a warm cache), a real packed host, and generated SDK
+/// bytecode through the runtime that bridges use, all before package `$init`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn package_version_reaches_source_pack_and_bridge_before_initialization() {
+    let built = common::ensure_built();
+    let project = tempfile::tempdir().unwrap();
+    let source = format!(
+        r#"
+function version(key: string) -> string {{
+    match (trace.current_context().metadata.get(key)) {{
+        let value: string => value,
+        _ => "<unset>",
+    }}
+}}
+const initial_baml_version = version("baml.ctx.baml_version");
+const initial_app_version = version("baml.ctx.app_version");
+function main() -> string {{
+    assert.equal(initial_baml_version, {baml_version:?});
+    assert.equal(version("baml.ctx.baml_version"), initial_baml_version);
+    assert.equal(version("baml.ctx.app_version"), initial_app_version);
+    initial_app_version
+}}
+"#,
+        baml_version = baml_version::CANONICAL_VERSION
+    );
+    common::write_project(project.path(), &source);
+    let cli = |args: &[&str]| {
+        command(&built.baml_cli)
+            .args(args)
+            .current_dir(project.path())
+            .env("BAML_HOME", common::shared_baml_home())
+            .env("BAML_CLI_ALLOW_DIRECT", "1")
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+            .env("DO_NOT_TRACK", "1")
+            .env("BAML_TELEMETRY", "off")
+            .env("BOUNDARY_API_KEY", "local")
+            .env_remove("BAML_CONTEXT")
+            .output()
+            .unwrap()
+    };
+    for version in [
+        None,
+        Some("1.2.3+build.4"),
+        Some("2.0.0-beta.1"),
+        Some(""),
+        Some(" \t "),
+        Some(" 3.4.5+build.6 "),
+        Some("build-canary"),
+        None,
+    ] {
+        let setting = version
+            .map(|value| format!("version = {value:?}\n"))
+            .unwrap_or_default();
+        std::fs::write(
+            project.path().join("baml.toml"),
+            format!(
+                r#"[package]
+name = "version-context"
+{setting}
+[pack.env_var_names]
+BAML_TELEMETRY = "BAML_TELEMETRY"
+[generator.rust]
+output_type = "rust"
+output_dir = "generated"
+naming_convention = "preserve-case"
+"#
+            ),
+        )
+        .unwrap();
+        let expected = version
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("<unset>");
+        for _ in 0..2 {
+            let output = cli(&["run", "main", "--output-format", "json"]);
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                serde_json::from_slice::<String>(&output.stdout).unwrap(),
+                expected
+            );
+        }
+        let packed = cli(&["pack", "main", "--output", "app"]);
+        assert!(
+            packed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&packed.stderr)
+        );
+        let output = command(project.path().join("app"))
+            .env("BAML_HOME", project.path().join("packed-home"))
+            .env("BOUNDARY_API_KEY", "local")
+            .env("DO_NOT_TRACK", "1")
+            .env("BAML_TELEMETRY", "off")
+            .env(
+                "BAML_CONTEXT",
+                if expected != "<unset>" {
+                    r#"{"metadata":{"baml.ctx.baml_version":"spoofed","baml.ctx.app_version":"spoofed"}}"#
+                } else {
+                    r#"{"metadata":{"baml.ctx.baml_version":"spoofed"}}"#
+                },
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<String>(&output.stdout).unwrap(),
+            expected
+        );
+
+        let generated = cli(&["generate"]);
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let bytes = std::fs::read(
+            project
+                .path()
+                .join("generated/baml_sdk/src/_inlinedbaml.bin"),
+        )
+        .unwrap();
+        let runtime = bex_project::prepare_from_bytecode(&bytes, sys_native::SysOps::native())
+            .unwrap()
+            .with_artifact_telemetry(btel_settings::artifact::ArtifactTelemetry {
+                recording_level: btel_settings::artifact::RecordingLevel::Off,
+                ..Default::default()
+            })
+            .build()
+            .unwrap();
+        let result = runtime
+            .call_function(
+                "main",
+                vec![],
+                bex_engine::FunctionCallContextBuilder::new(bex_engine::CallId::next()).build(),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result,
+            bex_engine::BexExternalValue::String(expected.into())
+        );
+        runtime.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn artifact_recording_level_requires_explicit_permission_and_off_skips_auth() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
@@ -92,7 +269,7 @@ async fn artifact_recording_level_requires_explicit_permission_and_off_skips_aut
     let temp = tempfile::tempdir().unwrap();
     common::write_project(temp.path(), "function main() -> int { 7 }\n");
     let bin = pack(built, temp.path(), &["main"]);
-    let output = Command::new(&bin)
+    let output = command(&bin)
         .env("BAML_TELEMETRY", "invalid")
         .env("BOUNDARY_API_KEY", "local")
         .output()
@@ -119,7 +296,7 @@ BAML_TELEMETRY = "ACME_TELEMETRY"
         .expect(0)
         .mount(&server)
         .await;
-    let output = Command::new(&bin)
+    let output = command(&bin)
         .env("BAML_TELEMETRY", "invalid")
         .env("ACME_TELEMETRY", "off")
         .env("BOUNDARY_API_KEY", "bdry_secret_test")
@@ -138,7 +315,7 @@ BAML_TELEMETRY = "ACME_TELEMETRY"
 
     // A value that is not a level never stops the program, and records nothing.
     for level in ["false", "invalid"] {
-        let output = Command::new(&bin)
+        let output = command(&bin)
             .env("ACME_TELEMETRY", level)
             .env("BOUNDARY_API_KEY", "bdry_secret_test")
             .env("BOUNDARY_API_URL", server.uri())
@@ -184,7 +361,7 @@ initial_telemetry_warning_message = "Telemetry unavailable; continuing."
             .expect(1)
             .mount(&server)
             .await;
-        let output = Command::new(&bin)
+        let output = command(&bin)
             .env("BOUNDARY_API_KEY", "bdry_secret_test")
             .env("BOUNDARY_API_URL", server.uri())
             .env("BOUNDARY_PROJECT", "acme/app")
@@ -298,7 +475,7 @@ fn pack_e2e_omits_compile_file_status() {
     );
     let out_bin = tmp.path().join("out");
 
-    let output = Command::new(&built.baml_cli)
+    let output = command(&built.baml_cli)
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         // Ignore inherited agent env (CLAUDECODE/AI_AGENT/…): it would flip
         // `--output-preset auto` to `agent` and hide progress lines.
@@ -354,7 +531,7 @@ fn pack_e2e_hermetic_baml_file() {
     let src = tmp.path().join("hello.baml");
     std::fs::write(&src, "function main() -> string { \"hermetic\" }\n").unwrap();
     let out_bin = tmp.path().join("out");
-    let status = Command::new(&built.baml_cli)
+    let status = command(&built.baml_cli)
         .env("BAML_HOME", common::shared_baml_home())
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .arg("pack")
@@ -399,6 +576,110 @@ fn pack_e2e_output_format_is_a_runtime_flag() {
     assert!(json.status.success(), "{json:?}");
     let parsed: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(parsed, serde_json::json!({"x": 42}));
+}
+
+/// A packed program's stdio is its own: its `log.*` events stay off it unless
+/// `BAML_LOG` sets a level, and then they go to stderr, leaving stdout to the
+/// program.
+#[test]
+fn pack_e2e_logs_stay_off_stdio_unless_baml_log_sets_a_level() {
+    let built = common::ensure_built();
+    let (_tmp, bin) = pack_project(
+        built,
+        "function main() -> string {\n    log.error(\"oops\");\n    log.info(\"hello\");\n    \"done\"\n}\n",
+        &["main"],
+    );
+    let run_with = |level: Option<&str>| {
+        let mut cmd = command(&bin);
+        if let Some(level) = level {
+            cmd.env("BAML_LOG", level);
+        }
+        cmd.output().expect("spawn packed binary")
+    };
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+
+    let silent = run_with(None);
+    assert!(silent.status.success(), "{silent:?}");
+    assert_eq!(text(silent.stdout).trim(), "\"done\"");
+    let stderr = text(silent.stderr);
+    assert!(
+        !stderr.contains("oops") && !stderr.contains("hello"),
+        "{stderr}"
+    );
+
+    let errors = run_with(Some("ERROR"));
+    assert!(errors.status.success(), "{errors:?}");
+    assert_eq!(text(errors.stdout).trim(), "\"done\"");
+    let stderr = text(errors.stderr);
+    assert!(stderr.contains("[ERROR] oops"), "{stderr}");
+    assert!(!stderr.contains("hello"), "{stderr}");
+
+    let info = run_with(Some("info"));
+    assert!(info.status.success(), "{info:?}");
+    assert_eq!(text(info.stdout).trim(), "\"done\"");
+    let stderr = text(info.stderr);
+    assert!(
+        stderr.contains("[ERROR] oops") && stderr.contains("[INFO] hello"),
+        "{stderr}"
+    );
+
+    let invalid = run_with(Some("loud"));
+    assert!(!invalid.status.success(), "{invalid:?}");
+    assert!(invalid.stdout.is_empty(), "{invalid:?}");
+    let stderr = text(invalid.stderr);
+    assert!(
+        stderr.contains(
+            r#"BAML_LOG must be one of off, error, warn, info, debug, trace, got "loud""#
+        ),
+        "{stderr}"
+    );
+}
+
+/// A publisher renames the log variable as it does the GC ones: the program
+/// reads only the name it carries.
+#[test]
+fn pack_e2e_publisher_renames_the_log_variable() {
+    let built = common::ensure_built();
+    let tmp = tempfile::tempdir().unwrap();
+    common::write_project(
+        tmp.path(),
+        "function main() -> string {\n    log.info(\"hello\");\n    \"done\"\n}\n",
+    );
+    std::fs::write(
+        tmp.path().join("baml.toml"),
+        "[package]\nname = \"pack_e2e\"\n\n[pack.env_var_names]\nBAML_LOG = \"ACME_LOG\"\n",
+    )
+    .unwrap();
+    let bin = pack(built, tmp.path(), &["main"]);
+    let run_with = |vars: &[(&str, &str)]| {
+        let mut cmd = command(&bin);
+        cmd.envs(vars.iter().copied());
+        cmd.output().expect("spawn packed binary")
+    };
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+
+    // The standard name, even an invalid value, is someone else's variable.
+    for value in ["info", "loud"] {
+        let ignored = run_with(&[("BAML_LOG", value)]);
+        assert!(ignored.status.success(), "{value}: {ignored:?}");
+        assert_eq!(text(ignored.stdout).trim(), "\"done\"");
+        assert_eq!(text(ignored.stderr), "", "{value}");
+    }
+
+    let logged = run_with(&[("ACME_LOG", "info")]);
+    assert!(logged.status.success(), "{logged:?}");
+    assert_eq!(text(logged.stdout).trim(), "\"done\"");
+    assert!(text(logged.stderr).contains("[INFO] hello"));
+
+    let invalid = run_with(&[("ACME_LOG", "loud")]);
+    assert!(!invalid.status.success(), "{invalid:?}");
+    let stderr = text(invalid.stderr);
+    assert!(
+        stderr.contains(
+            r#"ACME_LOG must be one of off, error, warn, info, debug, trace, got "loud""#
+        ),
+        "{stderr}"
+    );
 }
 
 /// `baml.sys.exit(n)` must cross the subprocess boundary unchanged.
@@ -447,7 +728,7 @@ fn pack_e2e_manifest_less_baml_src() {
 
 fn run_with_context(binary: &Path, args: &[&str], context: Option<&str>, stdin: &str) -> Output {
     use std::io::Write as _;
-    let mut cmd = Command::new(binary);
+    let mut cmd = command(binary);
     cmd.args(args)
         .env_remove("BAML_CONTEXT")
         .stdin(std::process::Stdio::piped())
@@ -543,49 +824,6 @@ fn pack_e2e_baml_context_env() {
     }
 }
 
-#[test]
-#[ignore = "builds a generated Rust crate with cargo"]
-fn rust_pack_from_outside_workspace_with_cargo_overrides() {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-    let project = tempfile::tempdir().unwrap();
-    common::write_project(project.path(), "function main() -> int { 7 }\n");
-    let caller = tempfile::tempdir().unwrap();
-    let output_path = caller
-        .path()
-        .join(format!("packed{}", std::env::consts::EXE_SUFFIX));
-    for explicit_build_dir in [false, true] {
-        let mut command = Command::new(common::baml_cli());
-        command
-            .current_dir(caller.path())
-            .args(["pack", "main", "--rust", "--rust-profile", "fast"])
-            .arg("--rust-workspace")
-            .arg(workspace)
-            .arg("--project-dir")
-            .arg(project.path())
-            .arg("--output")
-            .arg(&output_path)
-            .env("BAML_HOME", common::shared_baml_home())
-            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
-            .env("CARGO_BUILD_TARGET", "wasm32-unknown-unknown")
-            .env("RUSTUP_TOOLCHAIN", "missing-baml-test-toolchain")
-            .env("CARGO_TARGET_DIR", caller.path().join("wrong-target"))
-            .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "invalid")
-            .env("CARGO_PROFILE_RELEASE_STRIP", "invalid");
-        if explicit_build_dir {
-            command.args(["--rust-build-dir", "target/baml-rust"]);
-        }
-        assert!(command.status().expect("spawn Rust pack").success());
-        assert!(caller.path().join("target/baml-rust/Cargo.toml").is_file());
-        let output = run(&output_path, &[]);
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "7");
-    }
-}
-
 /// A packed host launches an ordinary child with inherited streams and forwards
 /// its exit status after normal runtime shutdown.
 #[test]
@@ -603,8 +841,10 @@ fn pack_child_preserves_streams_environment_and_status() {
     "#,
         &["main"],
     );
-    let mut child = Command::new(bin)
+    let mut child = command(bin)
         .env("BAML_HANDOFF_REMOVE", "inherited")
+        // A saved Boundary login on the machine would add a warning to stderr.
+        .env("BAML_TELEMETRY", "off")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -652,11 +892,7 @@ fn pack_child_survives_cleanup_and_runtime_shutdown() {
         &["main"],
     );
     let marker = tmp.path().join("completed");
-    let output = Command::new(bin)
-        .arg("--marker")
-        .arg(&marker)
-        .output()
-        .unwrap();
+    let output = command(bin).arg("--marker").arg(&marker).output().unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -666,9 +902,256 @@ fn pack_child_survives_cleanup_and_runtime_shutdown() {
         !marker.exists(),
         "the host must exit while its child is still running"
     );
+    // The shell creates the file before `printf` writes to it, so wait for
+    // the text and not for the file.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    while !marker.exists() && std::time::Instant::now() < deadline {
+    let written = || std::fs::read_to_string(&marker).unwrap_or_default();
+    while written() != "completed" && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    assert_eq!(std::fs::read_to_string(marker).unwrap(), "completed");
+    assert_eq!(written(), "completed");
+}
+
+/// `[pack.gc]` and its variable names reach a real packed binary: the program
+/// runs with the baked policy, reads only the variables the artifact carries
+/// (a renamed one replaces the standard name), and refuses a bad value at
+/// startup. `baml run` reads the standard variables and ignores `[pack.gc]`.
+#[test]
+fn pack_e2e_gc_settings_are_baked_and_overridable() {
+    let built = common::ensure_built();
+    let temp = tempfile::tempdir().unwrap();
+    common::write_project(temp.path(), "function main() -> int { 7 }\n");
+    let manifest = |gc: &str| {
+        std::fs::write(
+            temp.path().join("baml.toml"),
+            format!("[package]\nname = \"test\"\n{gc}"),
+        )
+        .unwrap();
+    };
+    let run_with =
+        |bin: &Path, env: &[(&str, &str)]| command(bin).envs(env.iter().copied()).output().unwrap();
+
+    // A setting that cannot work fails the pack, naming the key.
+    for bad in [
+        "[pack.gc]\ngrowth = 0.1",
+        "[pack.gc]\nmin_growth = \"32MB\"",
+        "[pack.gc]\nmin_budget = \"8MiB\"",
+        "[bridge.gc]\ngrowth = 2",
+    ] {
+        manifest(bad);
+        let output = command(&built.baml_cli)
+            .args(["pack", "--project-dir"])
+            .arg(temp.path())
+            .arg("-o")
+            .arg(temp.path().join("bad"))
+            .arg("main")
+            .env("BAML_HOME", common::shared_baml_home())
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{bad} packed");
+        assert!(stderr.contains(".gc"), "{bad}: {stderr}");
+    }
+
+    // `baml pack` runs no target, so the packer's own GC variables, even bad
+    // ones, neither fail the pack nor reach the binary.
+    manifest("");
+    let packed = temp.path().join("packed_with_env");
+    let output = command(&built.baml_cli)
+        .args(["pack", "--project-dir"])
+        .arg(temp.path())
+        .arg("-o")
+        .arg(&packed)
+        .arg("main")
+        .env("BAML_HOME", common::shared_baml_home())
+        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+        .env("BAML_GC_GROWTH", "fast")
+        .env("BAML_GC_MIN_GROWTH", "0")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "pack read the packer's GC variables: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = run_with(&packed, &[]);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "7\n");
+
+    manifest(
+        "[pack.gc]\ngrowth = 0.5\nmin_growth = \"2MiB\"\n[pack.env_var_names]\nBAML_GC_GROWTH = \"ACME_GC_GROWTH\"\n",
+    );
+    let bin = pack(built, temp.path(), &["main"]);
+    let ok = |output: &Output, what: &str| {
+        assert!(
+            output.status.success(),
+            "{what}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "7\n", "{what}");
+    };
+    ok(&run_with(&bin, &[]), "baked policy");
+    ok(
+        &run_with(&bin, &[("BAML_GC_GROWTH", "not a number")]),
+        "the renamed standard variable is not read",
+    );
+    ok(
+        &run_with(
+            &bin,
+            &[("ACME_GC_GROWTH", "8"), ("BAML_GC_MIN_GROWTH", "64MiB")],
+        ),
+        "valid overrides",
+    );
+    for (name, value) in [("ACME_GC_GROWTH", "0.1"), ("BAML_GC_MIN_GROWTH", "0")] {
+        let output = run_with(&bin, &[(name, value)]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{name}={value} ran");
+        assert!(stderr.contains(name), "{name}={value}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "", "nothing ran");
+    }
+
+    // Source runs use the standard names; `[pack.gc]` does not apply there.
+    let baml_run = |env: &[(&str, &str)]| {
+        command(&built.baml_cli)
+            .args(["run", "main"])
+            .current_dir(temp.path())
+            .env("BAML_HOME", common::shared_baml_home())
+            .env("BAML_CLI_ALLOW_DIRECT", "1")
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+            .env("BAML_TELEMETRY", "off")
+            .envs(env.iter().copied())
+            .output()
+            .unwrap()
+    };
+    for (env, what) in [
+        (("ACME_GC_GROWTH", "0.1"), "baml run ignores pack names"),
+        (("BAML_GC_GROWTH", "2.5"), "baml run with growth"),
+    ] {
+        let output = baml_run(&[env]);
+        assert!(
+            output.status.success(),
+            "{what}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let output = baml_run(&[("BAML_GC_GROWTH", "fast")]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("BAML_GC_GROWTH"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The baked policy reaches the collector of a real packed binary, through
+/// the host's envelope-to-engine glue: counted as `baml.gc` telemetry spans,
+/// `[pack.gc]` and the same values from the environment collect equally often,
+/// and more often than the defaults.
+#[test]
+fn pack_e2e_gc_settings_reach_the_collector() {
+    const SOURCE: &str = r#"
+class Node { left: Node?, right: Node? }
+function tree(depth: int) -> Node {
+  if (depth <= 0) { return Node { left: null, right: null }; }
+  Node { left: tree(depth - 1), right: tree(depth - 1) }
+}
+function count(node: Node) -> int {
+  let l = node.left;
+  let r = node.right;
+  if (l == null || r == null) { return 1; }
+  1 + count(l) + count(r)
+}
+function main() -> int {
+  let total = 0;
+  for (let i = 0; i < 400; i += 1) { total += count(tree(10)); }
+  total
+}
+"#;
+    let built = common::ensure_built();
+    let temp = tempfile::tempdir().unwrap();
+    let pack_with = |name: &str, gc: &str| {
+        let dir = temp.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        common::write_project(&dir, SOURCE);
+        std::fs::write(
+            dir.join("baml.toml"),
+            format!(
+                "[package]\nname = \"gc_probe\"\n[pack.env_var_names]\nBAML_TELEMETRY = \"BAML_TELEMETRY\"\n{gc}"
+            ),
+        )
+        .unwrap();
+        pack(built, &dir, &["main"])
+    };
+    // One run in a fresh project, recording at `low`; its collections, less
+    // the one at shutdown.
+    let mut runs = 0;
+    let mut collections = |bin: &Path, env: &[(&str, &str)]| {
+        runs += 1;
+        let dir = temp.path().join(format!("run{runs}"));
+        std::fs::create_dir_all(dir.join("baml_src")).unwrap();
+        std::fs::write(dir.join("baml.toml"), "[package]\nname = \"run\"\n").unwrap();
+        let home = dir.join(".baml");
+        let output = command(bin)
+            .current_dir(&dir)
+            .env("BAML_HOME", &home)
+            .env("BAML_TELEMETRY", "low")
+            .env_remove("BOUNDARY_API_KEY")
+            .env_remove("BOUNDARY_PROJECT")
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "818800\n");
+        let query = command(&built.baml_cli)
+            .current_dir(&dir)
+            .env("BAML_HOME", &home)
+            .env("BAML_CLI_ALLOW_DIRECT", "1")
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+            .args([
+                "--color",
+                "never",
+                "--output-format",
+                "json",
+                "local",
+                "recordings",
+                "query",
+            ])
+            .arg("SELECT context_metadata FROM spans WHERE span_name = 'baml.gc'")
+            .output()
+            .unwrap();
+        assert!(
+            query.status.success(),
+            "{}",
+            String::from_utf8_lossy(&query.stderr)
+        );
+        let rows: serde_json::Value = serde_json::from_slice(&query.stdout).unwrap();
+        rows["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row[0]["trigger"] != "shutdown")
+            .count()
+    };
+
+    let defaults = pack_with("defaults", "");
+    let baked = pack_with("baked", "[pack.gc]\ngrowth = 2\nmin_growth = \"1MiB\"\n");
+    let at_defaults = collections(&defaults, &[]);
+    let from_manifest = collections(&baked, &[]);
+    let from_env = collections(
+        &defaults,
+        &[("BAML_GC_GROWTH", "2"), ("BAML_GC_MIN_GROWTH", "1MiB")],
+    );
+    assert_eq!(
+        from_manifest, from_env,
+        "the same policy, baked or from the environment"
+    );
+    assert!(
+        from_manifest > at_defaults,
+        "[pack.gc] {from_manifest} vs defaults {at_defaults} collections"
+    );
 }

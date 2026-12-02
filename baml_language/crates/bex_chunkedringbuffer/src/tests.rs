@@ -68,6 +68,30 @@ fn partial_is_private_until_sealed_and_release_flushes_both_streams() {
     });
 }
 
+#[test]
+fn a_timing_batch_fills_and_seals_chunks_as_single_writes_do() {
+    model(|| {
+        let pool = ChunkPool::<usize, usize>::new(config(3, 4)).unwrap();
+        let mut reader = pool.bind_consumer().unwrap();
+        let mut writer = pool.register_producer().unwrap();
+        writer.write_timing(0);
+        let mut batch = vec![1, 2, 3, 4, 5, 6];
+        writer.write_timing_batch(&mut batch);
+        assert!(batch.is_empty());
+        // Two chunks filled and sealed; the seventh record waits in the third.
+        let mut seen = Vec::new();
+        reader.drain(nz(8), |_, v| seen.push(v), |_, _| unreachable!());
+        assert_eq!(seen, [0, 1, 2, 3, 4, 5]);
+        writer.write_timing_batch(&mut Vec::new());
+        writer.seal();
+        reader.drain(nz(8), |_, v| seen.push(v), |_, _| unreachable!());
+        assert_eq!(seen, [0, 1, 2, 3, 4, 5, 6]);
+        pool.close_admission();
+        drop(writer);
+        assert!(reader.drain(nz(8), |_, _| (), |_, _| ()).complete);
+    });
+}
+
 /// Under the model, how often a write reused a recycled chunk (index 0)
 /// and how often it went beyond the lane (index 1), so an assertion that
 /// tolerates either is known to have seen what it tolerates.
@@ -836,6 +860,97 @@ fn worker_slot_is_predetermined_across_polls_and_reuses_fifo_after_retirement() 
         assert!(reader.drain(nz(8), record, record).complete);
         assert_eq!(*seen.borrow(), [1, 2, 3, 4]);
     });
+}
+
+#[test]
+fn full_chunks_wake_a_consumer_sleeping_until_a_deadline_in_batches() {
+    model(|| {
+        // Lanes of 8 chunks: a batch is 4 ready chunks.
+        let pool = ChunkPool::<usize, usize>::new(config(2, 8)).unwrap();
+        let mut reader = pool.bind_consumer().unwrap();
+        let mut writer = pool.register_producer().unwrap();
+        let sleep = |until_deadline: bool| {
+            let mut state = pool.shared.lock();
+            state.consumer = if until_deadline {
+                ConsumerSleep::ParkedUntilDeadline
+            } else {
+                ConsumerSleep::Parked
+            };
+        };
+        sleep(true);
+        for record in 0..6 {
+            writer.write_timing(record);
+        }
+        assert_eq!(pool.stats().ready_chunks, 3);
+        assert_eq!(
+            pool.stats().wakeups,
+            0,
+            "three full chunks wait for the deadline"
+        );
+        writer.write_timing(6);
+        writer.write_timing(7);
+        assert_eq!(pool.stats().wakeups, 1, "the fourth ready chunk wakes it");
+        sleep(true);
+        writer.write_timing(8);
+        writer.seal();
+        assert_eq!(pool.stats().wakeups, 2, "an explicit seal wakes it at once");
+        reader.drain(nz(8), |_, _| {}, |_, _| {});
+        sleep(true);
+        writer.write_timing(9);
+        writer.write_timing(10);
+        assert_eq!(pool.stats().wakeups, 2, "a full chunk waits again");
+        writer.seal();
+        assert_eq!(
+            pool.stats().wakeups,
+            3,
+            "an explicit seal with nothing private wakes it for queued chunks"
+        );
+        sleep(false);
+        writer.write_timing(11);
+        writer.write_timing(12);
+        assert_eq!(
+            pool.stats().wakeups,
+            4,
+            "without a deadline, every full chunk wakes it"
+        );
+        sleep(true);
+        writer.write_timing(13);
+        drop(writer);
+        assert_eq!(
+            pool.stats().wakeups,
+            5,
+            "a release's partial chunk wakes it at once"
+        );
+    });
+}
+
+#[cfg(not(baml_loom))]
+#[test]
+fn a_full_chunk_left_asleep_is_seen_by_the_consumer_deadline() {
+    let pool = ChunkPool::<usize, usize>::new(config(1, 8)).unwrap();
+    let mut reader = pool.bind_consumer().unwrap();
+    let (sealed, wait_sealed) = std::sync::mpsc::channel();
+    let (done, wait_done) = std::sync::mpsc::channel::<()>();
+    let writer = std::thread::spawn(move || {
+        let mut producer = pool.register_producer().unwrap();
+        // Let the consumer fall asleep, then fill one chunk and stay live.
+        std::thread::sleep(Duration::from_millis(20));
+        producer.write_timing(1);
+        sealed.send(()).unwrap();
+        wait_done.recv().unwrap();
+    });
+    let start = web_time::Instant::now();
+    reader.wait_until(Some(start + Duration::from_millis(200)));
+    wait_sealed.recv().unwrap();
+    let mut seen = Vec::new();
+    reader.drain(nz(8), |_, v| seen.push(v), |_, _| unreachable!());
+    assert_eq!(
+        seen,
+        [1],
+        "the deadline bounds how long a sealed chunk waits"
+    );
+    done.send(()).unwrap();
+    writer.join().unwrap();
 }
 
 #[test]

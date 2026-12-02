@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use ::sys_types::SapTy;
 use baml_base::Literal as LiteralValue;
 use baml_type::json_inhabit::{JsonInhabitance, JsonNaming, JsonStatus};
+use bex_vm_types::resource as render;
 use indexmap::IndexMap;
 use thiserror::Error;
 
@@ -127,7 +128,109 @@ pub struct OutputFormatContent {
     build_error: Option<RenderError>,
 }
 
-impl bex_vm_types::BexRustData for OutputFormatContent {
+/// `ai.OutputFormat`: the schema renders with the caller's options. Every
+/// option is a typed choice, so there is none to refuse.
+impl bex_vm_types::resource::OutputFormatResource for OutputFormatContent {
+    fn _render(
+        self: std::sync::Arc<Self>,
+        prefix: render::OutputFormatRenderPrefix,
+        or_splitter: render::OutputFormatRenderOrSplitter,
+        enum_value_prefix: render::OutputFormatRenderEnumValuePrefix,
+        hoisted_class_prefix: render::OutputFormatRenderHoistedClassPrefix,
+        always_hoist_enums: render::OutputFormatRenderAlwaysHoistEnums,
+        quote_class_fields: render::OutputFormatRenderQuoteClassFields,
+        hoist_classes: render::OutputFormatRenderHoistClasses,
+        map_style: render::OutputFormatRenderMapStyle,
+        render_null_as: render::OutputFormatRenderRenderNullAs,
+    ) -> bex_vm_types::OpOutput<String> {
+        use render::OutputFormatDefault::Auto;
+        let options = RenderOptions {
+            prefix: match prefix {
+                render::OutputFormatRenderPrefix::String(prefix) => RenderSetting::Always(prefix),
+                render::OutputFormatRenderPrefix::Null => RenderSetting::Never,
+                render::OutputFormatRenderPrefix::OutputFormatDefault(Auto) => RenderSetting::Auto,
+            },
+            or_splitter: match or_splitter {
+                render::OutputFormatRenderOrSplitter::String(splitter) => {
+                    RenderSetting::Always(splitter)
+                }
+                render::OutputFormatRenderOrSplitter::OutputFormatDefault(Auto) => {
+                    RenderSetting::Auto
+                }
+            },
+            enum_value_prefix: match enum_value_prefix {
+                render::OutputFormatRenderEnumValuePrefix::String(prefix) => {
+                    RenderSetting::Always(prefix)
+                }
+                render::OutputFormatRenderEnumValuePrefix::Null => RenderSetting::Never,
+                render::OutputFormatRenderEnumValuePrefix::OutputFormatDefault(Auto) => {
+                    RenderSetting::Auto
+                }
+            },
+            hoisted_class_prefix: match hoisted_class_prefix {
+                render::OutputFormatRenderHoistedClassPrefix::String(prefix) => {
+                    RenderSetting::Always(prefix)
+                }
+                render::OutputFormatRenderHoistedClassPrefix::Null => RenderSetting::Never,
+                render::OutputFormatRenderHoistedClassPrefix::OutputFormatDefault(Auto) => {
+                    RenderSetting::Auto
+                }
+            },
+            hoist_classes: match hoist_classes {
+                render::OutputFormatRenderHoistClasses::Bool(true) => HoistClasses::All,
+                render::OutputFormatRenderHoistClasses::Bool(false)
+                | render::OutputFormatRenderHoistClasses::Auto
+                | render::OutputFormatRenderHoistClasses::OutputFormatDefault(Auto) => {
+                    HoistClasses::Auto
+                }
+                render::OutputFormatRenderHoistClasses::StringList(classes) => {
+                    HoistClasses::Subset(classes)
+                }
+            },
+            always_hoist_enums: match always_hoist_enums {
+                render::OutputFormatRenderAlwaysHoistEnums::Bool(hoist) => {
+                    RenderSetting::Always(hoist)
+                }
+                render::OutputFormatRenderAlwaysHoistEnums::OutputFormatDefault(Auto) => {
+                    RenderSetting::Auto
+                }
+            },
+            map_style: match map_style {
+                render::OutputFormatRenderMapStyle::Angle => MapStyle::TypeParameters,
+                render::OutputFormatRenderMapStyle::Object => MapStyle::ObjectLiteral,
+                render::OutputFormatRenderMapStyle::OutputFormatDefault(Auto) => {
+                    MapStyle::default()
+                }
+            },
+            quote_class_fields: match quote_class_fields {
+                render::OutputFormatRenderQuoteClassFields::Bool(quote) => {
+                    RenderSetting::Always(quote)
+                }
+                render::OutputFormatRenderQuoteClassFields::OutputFormatDefault(Auto) => {
+                    RenderSetting::Auto
+                }
+            },
+            // `null` renders as the default spelling: there is no "never".
+            render_null_as: match render_null_as {
+                render::OutputFormatRenderRenderNullAs::String(spelling) => {
+                    RenderSetting::Always(spelling)
+                }
+                render::OutputFormatRenderRenderNullAs::Null
+                | render::OutputFormatRenderRenderNullAs::OutputFormatDefault(Auto) => {
+                    RenderSetting::Auto
+                }
+            },
+        };
+        match render_output_format_content(&self, &options) {
+            Ok(rendered) => bex_vm_types::OpOutput::ok(rendered),
+            Err(error) => {
+                bex_vm_types::OpOutput::err(bex_vm_types::errors::VmBamlError::RenderPrompt {
+                    message: error.to_string(),
+                })
+            }
+        }
+    }
+
     fn measure(&self, meter: &mut bex_vm_types::Meter) {
         meter.bytes(self.enums.capacity() * size_of::<(String, Enum)>());
         meter.bytes(self.classes.capacity() * size_of::<(String, Class)>());
@@ -719,7 +822,9 @@ impl OutputFormatContent {
             SapTy::Bigint => Some("Answer as a bigint".to_string()),
             SapTy::Float => Some("Answer as a float".to_string()),
             SapTy::Bool => Some("Answer as a bool".to_string()),
-            SapTy::List(..) => Some("Answer with a JSON Array using this schema:\n".to_string()),
+            SapTy::List(..) | SapTy::Tuple(..) => {
+                Some("Answer with a JSON Array using this schema:\n".to_string())
+            }
             SapTy::Class(_, _) | SapTy::Interface(_, _, _) => {
                 let end = if class_is_hoisted(ty, hoisted) {
                     " "
@@ -852,6 +957,7 @@ impl OutputFormatContent {
                                     | SapTy::Null
                             )
                         }),
+                        SapTy::Tuple(..) => inner_str.contains('\n'),
                         _ => true,
                     };
 
@@ -861,6 +967,27 @@ impl OutputFormatContent {
                     Ok(Some(format!("({inner_str})[]")))
                 } else {
                     Ok(Some(format!("{inner_str}[]")))
+                }
+            }
+
+            SapTy::Tuple(items) => {
+                let rendered = items
+                    .iter()
+                    .map(|item| {
+                        Ok(self
+                            .render_type_hoisted(item, options, hoisted_classes, hoisted_enums)?
+                            .unwrap_or_else(|| "unknown".to_string()))
+                    })
+                    .collect::<Result<Vec<_>, RenderError>>()?;
+                if rendered.iter().any(|item| item.contains('\n')) {
+                    let body = rendered
+                        .iter()
+                        .map(|item| item.replace('\n', "\n  "))
+                        .collect::<Vec<_>>()
+                        .join(",\n  ");
+                    Ok(Some(format!("[\n  {body}\n]")))
+                } else {
+                    Ok(Some(format!("[{}]", rendered.join(", "))))
                 }
             }
 
@@ -975,12 +1102,11 @@ impl OutputFormatContent {
             | SapTy::Future(..)
             | SapTy::TypeVar(..)
             | SapTy::AssociatedTypeProjection { .. }
-            | SapTy::Never
             // Checked LLM execution and render-companion paths reject these at
             // `validate_output_type`. Throws-never low-level output-format
             // helpers may still degrade this error to an empty string, so keep
             // the formatter fallible rather than aborting the process.
-            | SapTy::RustType => Err(RenderError::UnsupportedType(ty.to_string()))
+            | SapTy::Never => Err(RenderError::UnsupportedType(ty.to_string()))
         }
     }
 
@@ -1339,12 +1465,6 @@ impl Default for RenderOptions {
     }
 }
 
-impl RenderOptions {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
 // ============================================================================
 // Clean (owned-type) entry points for trait-based dispatch
 // ============================================================================
@@ -1565,13 +1685,16 @@ fn walk_ty(
                 }
             }
 
-            if let Some(class_def) = find_class_definition(ctx, type_name) {
+            // A class only the runtime builds has no JSON form: the analysis
+            // keeps it out of every format, so it has no definition to show.
+            if let Some(class_def) = find_class_definition(ctx, type_name)
+                && let sys_types::ClassDefinitionBody::Fields(class_fields) = &class_def.body
+            {
                 // `field_type` is the erased/runtime shape used by older
                 // callers. Emitted classes also carry a symbolic template so
                 // a generic class visited as `Outer<Choice>` can substitute
                 // `T` through nested positions such as `Inner<T>.values`.
-                let field_types: Vec<SapTy> = class_def
-                    .fields
+                let field_types: Vec<SapTy> = class_fields
                     .iter()
                     .filter(|f| !f.skip)
                     .map(|f| {
@@ -1581,8 +1704,7 @@ fn walk_ty(
                             .unwrap_or_else(|| f.field_type.clone())
                     })
                     .collect();
-                let fields: Vec<self::ClassField> = class_def
-                    .fields
+                let fields: Vec<self::ClassField> = class_fields
                     .iter()
                     .filter(|f| !f.skip)
                     .zip(field_types.iter())
@@ -1614,8 +1736,7 @@ fn walk_ty(
                     arity: type_args.len(),
                     shaped: false,
                 });
-                for (field, field_type) in class_def
-                    .fields
+                for (field, field_type) in class_fields
                     .iter()
                     .filter(|field| !field.skip)
                     .zip(&field_types)
@@ -1714,6 +1835,12 @@ fn walk_ty(
             let inner_origins = origins.list_element();
             walk_ty(inner, &inner_origins, ctx, content, visited, ancestry)?;
         }
+        SapTy::Tuple(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let item_origins = origins.tuple_element(index);
+                walk_ty(item, &item_origins, ctx, content, visited, ancestry)?;
+            }
+        }
         SapTy::Map { key, value, .. } => {
             let key_origins = origins.map_key();
             let value_origins = origins.map_value();
@@ -1739,7 +1866,7 @@ fn walk_ty(
 mod tests {
     #[test]
     fn schema_measurement_includes_definition_and_variant_text() {
-        use bex_vm_types::{BexRustData, Meter};
+        use bex_vm_types::{Meter, resource::OutputFormatResource};
         let content =
             super::OutputFormatContent::new(sys_types::SapTy::String).with_enum(super::Enum {
                 name: "Choice".into(),
@@ -2735,7 +2862,7 @@ mod tests {
             description: None,
             docstring: None,
             alias: None,
-            fields,
+            body: sys_types::ClassDefinitionBody::Fields(fields),
             stream_done: false,
         }
     }
@@ -4903,6 +5030,179 @@ Answer in JSON using this type: A"#
         assert!(
             !rendered.contains("/// \n  age"),
             "Field without description should have no comment"
+        );
+    }
+
+    fn ty_tuple(items: Vec<RuntimeTy>) -> RuntimeTy {
+        RuntimeTy::Tuple(items.into())
+    }
+
+    #[test]
+    fn test_render_tuple() {
+        let content = OutputFormatContent::new(ty_tuple(vec![ty_int(), ty_string()]));
+        let rendered = content.render(&RenderOptions::default()).unwrap();
+        assert_eq!(
+            rendered,
+            Some("Answer with a JSON Array using this schema:\n[int, string]".to_string())
+        );
+    }
+
+    #[test]
+    fn test_render_one_tuple() {
+        let content = OutputFormatContent::new(ty_tuple(vec![ty_bool()]));
+        let rendered = content.render(&RenderOptions::default()).unwrap();
+        assert_eq!(
+            rendered,
+            Some("Answer with a JSON Array using this schema:\n[bool]".to_string())
+        );
+    }
+
+    #[test]
+    fn test_render_list_of_tuples() {
+        let content = OutputFormatContent::new(ty_list(ty_tuple(vec![ty_int(), ty_string()])));
+        let rendered = content.render(&RenderOptions::default()).unwrap();
+        assert_eq!(
+            rendered,
+            Some("Answer with a JSON Array using this schema:\n[int, string][]".to_string())
+        );
+    }
+
+    #[test]
+    fn test_render_optional_tuple_and_union_elements() {
+        let content = OutputFormatContent::new(ty_optional(ty_tuple(vec![
+            RuntimeTy::union([ty_int(), ty_string()]),
+            ty_bool(),
+        ])));
+        let rendered = content.render(&RenderOptions::default()).unwrap();
+        assert_eq!(
+            rendered,
+            Some(
+                "Answer with a JSON Array using this schema:\n[int or string, bool] or null"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn test_render_tuple_with_class_is_multiline() {
+        let content = OutputFormatContent::new(ty_tuple(vec![ty_class("Point"), ty_string()]))
+            .with_class(mk_class("Point", vec![("x", ty_int()), ("y", ty_int())]));
+        let rendered = content.render(&RenderOptions::default()).unwrap();
+        assert_eq!(
+            rendered,
+            Some(String::from(
+                r#"Answer with a JSON Array using this schema:
+[
+  {
+    x: int,
+    y: int,
+  },
+  string
+]"#
+            ))
+        );
+    }
+
+    #[test]
+    fn test_render_list_of_multiline_tuples() {
+        let content =
+            OutputFormatContent::new(ty_list(ty_tuple(vec![ty_class("Point"), ty_string()])))
+                .with_class(mk_class("Point", vec![("x", ty_int())]));
+        let rendered = content.render(&RenderOptions::default()).unwrap();
+        assert_eq!(
+            rendered,
+            Some(String::from(
+                r#"Answer with a JSON Array using this schema:
+[
+  [
+    {
+      x: int,
+    },
+    string
+  ]
+]"#
+            ))
+        );
+    }
+
+    #[test]
+    fn test_build_output_format_collects_definitions_inside_tuples() {
+        let point = key(&baml_type::TypeName::local("Point".into()));
+        let color = key(&baml_type::TypeName::local("Color".into()));
+        let target = ty_tuple(vec![
+            RuntimeTy::Class(point.clone(), Box::new([])),
+            RuntimeTy::Enum(color.clone()),
+        ]);
+
+        let mut classes = indexmap::IndexMap::new();
+        classes.insert(
+            point.clone(),
+            ctx_class_definition(&point, vec![ctx_class_field("x", ty_int(), None)]),
+        );
+        let mut enums = indexmap::IndexMap::new();
+        enums.insert(
+            color,
+            sys_types::EnumDefinition {
+                name: "Color".to_string(),
+                description: None,
+                docstring: None,
+                alias: None,
+                declared_variants: ["Red", "Blue"]
+                    .into_iter()
+                    .map(|name| sys_types::EnumVariantDefinition {
+                        name: name.to_string(),
+                        description: None,
+                        docstring: None,
+                        alias: None,
+                        skip: false,
+                        json_rename: None,
+                    })
+                    .collect(),
+            },
+        );
+        let mut ctx = sys_types::SysOpContext::empty();
+        ctx.class_definitions = Arc::new(classes);
+        ctx.enum_definitions = Arc::new(enums);
+
+        let content = build_output_format_content(&target, &ctx);
+        assert!(content.classes.contains_key("Point"));
+        assert!(content.enums.contains_key("Color"));
+        let rendered = content.render(&RenderOptions::default()).unwrap().unwrap();
+        assert_eq!(
+            rendered,
+            "Answer with a JSON Array using this schema:\n[\n  {\n    x: int,\n  },\n  'Red' or 'Blue'\n]"
+        );
+    }
+
+    #[test]
+    fn test_build_output_format_detects_recursion_through_tuple() {
+        let node = key(&baml_type::TypeName::local("Node".into()));
+        let node_ty = RuntimeTy::Class(node.clone(), Box::new([]));
+        let mut classes = indexmap::IndexMap::new();
+        classes.insert(
+            node.clone(),
+            ctx_class_definition(
+                &node,
+                vec![
+                    ctx_class_field("value", ty_int(), None),
+                    ctx_class_field(
+                        "next",
+                        ty_optional(ty_tuple(vec![ty_int(), node_ty.clone()])),
+                        None,
+                    ),
+                ],
+            ),
+        );
+        let mut ctx = sys_types::SysOpContext::empty();
+        ctx.class_definitions = Arc::new(classes);
+
+        let content = build_output_format_content(&node_ty, &ctx);
+        assert!(content.recursive_classes.contains("Node"));
+        let rendered = content.render(&RenderOptions::default()).unwrap().unwrap();
+        assert_eq!(
+            rendered,
+            "Node {\n  value: int,\n  next: [int, Node] or null,\n}\n\n\
+             Answer in JSON using this schema: Node"
         );
     }
 }

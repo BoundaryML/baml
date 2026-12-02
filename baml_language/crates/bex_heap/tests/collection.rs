@@ -10,7 +10,7 @@ use baml_type::Name;
 use bex_heap::{BexHeap, GcStats, Generation, Tlab};
 use bex_vm_types::{
     Class, ClassField, ForwardRoots, GenericFunction, GlobalIndex, HeapPtr, Object, RealizedTy,
-    RootVisitor, Value, Weak,
+    RootVisitor, RustInstance, RustPayload, TestRustData, Value, Weak,
     types::{
         Edge, EdgeKind, ExportSurface, InterfaceDef, LocalName, MethodImpl, Objects, Package,
         PackageKind, RuntimeImplRule, Slots, TypeAliasDef, TypeValue,
@@ -34,6 +34,7 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
             name: Name::default(),
             kind: PackageKind::Ordinary,
             edges: IndexMap::new(),
+            metadata: None,
             classes: IndexMap::new(),
             enums: IndexMap::new(),
             interfaces: IndexMap::new(),
@@ -56,7 +57,7 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
         let type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
         let class_ptr = tlab.alloc(Object::Class(Box::new(Class {
             path: class_name.clone(),
-            fields: Vec::new(),
+            body: bex_vm_types::ClassBody::Fields(Vec::new()),
             description: None,
             alias: None,
             docstring: None,
@@ -127,7 +128,7 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
         panic!("package class ceased to be a class")
     };
     assert_eq!(class.owner.package(), Some(moved_package));
-    assert_eq!(forwarding.get(&package_ptr), Some(&moved_package));
+    assert_eq!(forwarding.get(package_ptr), Some(moved_package));
 
     let dropped_heap = BexHeap::new(vec![]);
     let (mut dropped_tlab, dropped_package, _) = alloc_cycle(&dropped_heap);
@@ -136,7 +137,7 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
     assert!(roots.is_empty());
     assert_eq!(stats.live_count, 0);
     assert!(stats.collected_count >= 4);
-    assert!(!forwarding.contains_key(&dropped_package));
+    assert!(forwarding.get(dropped_package).is_none());
 }
 
 #[test]
@@ -271,7 +272,7 @@ fn survivor_edge_to_a_fresh_object_is_traced_and_repointed() {
         .get(0)
         .and_then(|value| value.as_object_ptr())
         .expect("slot 0 holds an object");
-    assert_eq!(edge, forwarding[&fresh]);
+    assert_eq!(edge, forwarding.get(fresh).unwrap());
     let Object::String(text) = (unsafe { edge.get() }) else {
         panic!("expected the fresh string")
     };
@@ -308,9 +309,9 @@ fn survivor_edge_to_a_fresh_chain_is_traced_and_repointed() {
             .expect("slot 0 holds an object")
     };
     let middle_after = link(roots[0]);
-    assert_eq!(middle_after, forwarding[&middle]);
+    assert_eq!(middle_after, forwarding.get(middle).unwrap());
     let leaf_after = link(middle_after);
-    assert_eq!(leaf_after, forwarding[&leaf]);
+    assert_eq!(leaf_after, forwarding.get(leaf).unwrap());
     let Object::String(text) = (unsafe { leaf_after.get() }) else {
         panic!("expected the leaf string")
     };
@@ -333,7 +334,7 @@ fn weak_verdicts_follow_the_collection() {
     let mut forward = ForwardRoots::new(&forwarding, &*heap);
     let mut live_ref = Weak::new(live);
     assert!(live_ref.visit(&mut forward));
-    assert_eq!(live_ref.ptr(), forwarding[&live]);
+    assert_eq!(live_ref.ptr(), forwarding.get(live).unwrap());
     assert!(
         live_ref.visit(&mut forward),
         "a second visit in the same pass agrees with the first"
@@ -364,6 +365,7 @@ fn empty_package() -> Package {
         name: Name::default(),
         kind: PackageKind::Ordinary,
         edges: IndexMap::new(),
+        metadata: None,
         classes: IndexMap::new(),
         enums: IndexMap::new(),
         interfaces: IndexMap::new(),
@@ -399,7 +401,7 @@ fn collect_three_times<const N: usize>(
         // SAFETY: single-threaded test; no VM is executing.
         let (stats, roots, forwarding) = unsafe { heap.collect_garbage(&[root]) };
         for ptr in &mut tracked {
-            *ptr = forwarding[ptr];
+            *ptr = forwarding.get(*ptr).unwrap();
         }
         (stats, roots[0])
     };
@@ -574,7 +576,7 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
     let field_ty = RealizedTy::Enum(bex_vm_types::TypeHead::new(enum_ptr, enum_tag));
     let class_ptr = tlab.alloc(Object::Class(Box::new(Class {
         path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("FieldOwner")),
-        fields: vec![ClassField {
+        body: bex_vm_types::ClassBody::Fields(vec![ClassField {
             name: "value".to_string(),
             field_type: bex_vm_types::RuntimeTy::from(field_ty.clone()),
             field_template: bex_vm_types::TyTemplate::from(field_ty.clone()),
@@ -591,7 +593,7 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
             json_flatten: false,
             json_rename: None,
             json_omit_null: false,
-        }],
+        }]),
         description: None,
         alias: None,
         docstring: None,
@@ -621,7 +623,7 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
     let Object::Class(class) = (unsafe { roots[0].get() }) else {
         panic!("root was not the class")
     };
-    let exact = class.fields[0]
+    let exact = class.instance_fields()[0]
         .runtime_type
         .as_ref()
         .expect("field runtime type was lost");
@@ -644,6 +646,141 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
         matches!(unsafe { owner.get() }, Object::Package(_)),
         "the declaration's owner does not point at the package"
     );
+}
+
+/// A class with no fields, as a `@@rust_type` class is, allocated at run time.
+fn alloc_tagged_class(
+    tlab: &mut Tlab,
+    name: &str,
+    kind: baml_base::RustPayloadKind,
+    generic_param_count: usize,
+) -> HeapPtr {
+    tlab.alloc(Object::Class(Box::new(Class {
+        path: LocalName::new(Vec::new(), Name::new(name)),
+        body: bex_vm_types::ClassBody::RustType(kind),
+        description: None,
+        alias: None,
+        docstring: None,
+        other: IndexMap::new(),
+        stream_done: false,
+        redact: false,
+        declared_crossing: baml_type::ClassCrossing::Opaque,
+        type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
+        cleanup: None,
+        methods: IndexMap::new(),
+        generic_param_count,
+        owner: bex_vm_types::types::Owner::anonymous(),
+        telemetry_definition: bex_vm_types::DefinitionCell::default(),
+    })))
+}
+
+/// A `@@rust_type` instance holds its class by pointer: a collection keeps the
+/// class alive through the instance alone and repoints the instance when the
+/// class moves.
+#[test]
+fn rust_instance_keeps_and_follows_its_class() {
+    let heap = BexHeap::new(vec![]);
+    let mut tlab = Tlab::new(Arc::clone(&heap));
+
+    let class = alloc_tagged_class(&mut tlab, "Tagged", baml_base::RustPayloadKind::Foreign, 1);
+    // Reached by nothing: the control for "the class survives through the
+    // instance", not through anything else.
+    let orphan = alloc_tagged_class(&mut tlab, "Orphan", baml_base::RustPayloadKind::Foreign, 1);
+    let instance = tlab.alloc(Object::RustInstance(RustInstance::new(
+        class,
+        bex_vm_types::ThinVec::from([RealizedTy::int()]),
+        RustPayload::Foreign(Arc::new(TestRustData(7))),
+    )));
+
+    let (_, roots, forwarding) = unsafe { heap.collect_garbage(&[instance]) };
+    tlab.invalidate();
+    assert!(
+        forwarding.get(orphan).is_none(),
+        "an unreached class is collected"
+    );
+    let Object::RustInstance(moved) = (unsafe { roots[0].get() }) else {
+        panic!("expected a rust instance")
+    };
+    assert_eq!(
+        Some(moved.class),
+        forwarding.get(class),
+        "the class edge was repointed"
+    );
+    assert_eq!(heap.generation_of(moved.class), Generation::Gen2);
+    let Object::Class(class_object) = (unsafe { moved.class.get() }) else {
+        panic!("the class edge must reach a class")
+    };
+    assert_eq!(class_object.name().to_string(), "Tagged");
+    assert_eq!(&*moved.class_type_args, &[RealizedTy::int()]);
+    let RustPayload::Foreign(payload) = &moved.payload else {
+        panic!("the payload moved with the instance: {:?}", moved.payload)
+    };
+    assert_eq!(
+        payload.downcast_ref::<TestRustData>(),
+        Some(&TestRustData(7))
+    );
+}
+
+/// A `reflect.interface.Implementation` holds the interface it witnesses and
+/// the type it is witnessed at: a collection keeps the interface alive through
+/// the witness alone, and repoints both the pointer and the type's head.
+#[test]
+fn an_interface_witness_keeps_and_follows_its_interface() {
+    let heap = BexHeap::new(vec![]);
+    let mut tlab = Tlab::new(Arc::clone(&heap));
+    let tag = baml_type::typetag::TypeTag::fresh_dynamic();
+    let interface = tlab.alloc(Object::Interface(Box::new(InterfaceDef {
+        path: LocalName::new(Vec::new(), Name::new("Witnessed")),
+        structural_default: None,
+        type_tag: tag,
+        args: Vec::new(),
+        requires: Vec::new(),
+        assoc: Vec::new(),
+        fields: Vec::new(),
+        methods: Vec::new(),
+        owner: HeapPtr::null(),
+    })));
+    let class = alloc_tagged_class(
+        &mut tlab,
+        "Implementation",
+        baml_base::RustPayloadKind::InterfaceWitness,
+        0,
+    );
+    let witness = tlab.alloc(Object::RustInstance(RustInstance::new(
+        class,
+        bex_vm_types::ThinVec::new(),
+        RustPayload::InterfaceWitness(Box::new(bex_vm_types::InterfaceWitness {
+            interface_ptr: interface,
+            interface_ty: RealizedTy::Interface(
+                bex_vm_types::TypeHead::new(interface, tag),
+                Box::new([]),
+                Box::new([]),
+            ),
+            field_links: IndexMap::new(),
+        })),
+    )));
+
+    // Only the witness is a root: the interface is reachable through it alone.
+    let (_, roots, forwarding) = unsafe { heap.collect_garbage(&[witness]) };
+    tlab.invalidate();
+    let moved_interface = forwarding
+        .get(interface)
+        .expect("the interface survives through the witness");
+    let Object::RustInstance(moved) = (unsafe { roots[0].get() }) else {
+        panic!("expected a rust instance")
+    };
+    let RustPayload::InterfaceWitness(moved_witness) = &moved.payload else {
+        panic!("the payload moved with the instance: {:?}", moved.payload)
+    };
+    assert_eq!(moved_witness.interface_ptr, moved_interface);
+    let RealizedTy::Interface(head, ..) = &moved_witness.interface_ty else {
+        panic!("the witnessed type ceased to name an interface")
+    };
+    assert_eq!(head.ptr(), moved_interface, "the type's head was repointed");
+    assert!(matches!(
+        unsafe { moved_interface.get() },
+        Object::Interface(_)
+    ));
 }
 
 /// A runtime-allocated impl rule (a session's `implements` block or an
@@ -697,7 +834,8 @@ fn impl_rule_edges_are_traced_and_forwarded() {
         panic!("root was not the impl rule")
     };
     assert_eq!(
-        rule.interface_head, forwarding[&iface_ptr],
+        rule.interface_head,
+        forwarding.get(iface_ptr).unwrap(),
         "interface moved; head must be repointed"
     );
     let Object::Interface(iface) = (unsafe { rule.interface_head.get() }) else {
@@ -706,7 +844,8 @@ fn impl_rule_edges_are_traced_and_forwarded() {
     assert_eq!(iface.path, iface_name);
     let fqn = rule.methods["run"].fqn;
     assert_eq!(
-        fqn, forwarding[&method_ptr],
+        fqn,
+        forwarding.get(method_ptr).unwrap(),
         "method body moved; fqn must be repointed"
     );
     assert!(matches!(unsafe { fqn.get() }, Object::String(_)));
@@ -756,9 +895,9 @@ fn interface_owner_and_default_bodies_are_traced_and_forwarded() {
     for _ in 0..3 {
         let (stats, next_roots, forwarding) = unsafe { heap.collect_garbage(&roots) };
         assert_eq!(stats.live_count, 4);
-        let next_body = forwarding[&expected_body];
-        let next_structural = forwarding[&expected_structural];
-        let next_owner = forwarding[&expected_owner];
+        let next_body = forwarding.get(expected_body).unwrap();
+        let next_structural = forwarding.get(expected_structural).unwrap();
+        let next_owner = forwarding.get(expected_owner).unwrap();
         assert_ne!(next_body, expected_body);
         assert_ne!(next_structural, expected_structural);
         assert_ne!(next_owner, expected_owner);
@@ -807,7 +946,7 @@ fn class_method_bodies_are_traced_and_forwarded() {
     );
     let class_ptr = tlab.alloc(Object::Class(Box::new(Class {
         path: class_name.clone(),
-        fields: Vec::new(),
+        body: bex_vm_types::ClassBody::Fields(Vec::new()),
         description: None,
         alias: None,
         docstring: None,
@@ -829,8 +968,8 @@ fn class_method_bodies_are_traced_and_forwarded() {
     for _ in 0..3 {
         let (stats, next_roots, forwarding) = unsafe { heap.collect_garbage(&roots) };
         assert_eq!(stats.live_count, 3);
-        let next_body = forwarding[&expected_body];
-        let next_owner = forwarding[&expected_owner];
+        let next_body = forwarding.get(expected_body).unwrap();
+        let next_owner = forwarding.get(expected_owner).unwrap();
         assert_ne!(next_body, expected_body);
         assert_ne!(next_owner, expected_owner);
         expected_body = next_body;
@@ -896,7 +1035,7 @@ fn future_output_type_heads_are_traced_and_forwarded() {
     let type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
     let class_ptr = tlab.alloc(Object::Class(Box::new(Class {
         path: class_name,
-        fields: Vec::new(),
+        body: bex_vm_types::ClassBody::Fields(Vec::new()),
         description: None,
         alias: None,
         docstring: None,
@@ -1041,7 +1180,13 @@ fn test_survivor_payload_is_dropped_exactly_once() {
 
     let drops = Arc::new(AtomicUsize::new(0));
     let payload = Arc::new(CountsDrops(Arc::clone(&drops)));
-    let mut roots = vec![tlab.alloc_rust_data(payload.clone())];
+    let class = alloc_tagged_class(&mut tlab, "Tagged", baml_base::RustPayloadKind::Foreign, 0);
+    let instance = tlab.alloc(Object::RustInstance(RustInstance::new(
+        class,
+        bex_vm_types::ThinVec::new(),
+        RustPayload::Foreign(payload.clone()),
+    )));
+    let mut roots = vec![instance];
 
     for _ in 0..4 {
         let (_, new_roots, _) = unsafe { heap.collect_garbage(&roots) };
@@ -1062,6 +1207,31 @@ fn test_survivor_payload_is_dropped_exactly_once() {
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
+/// Dropping the heap releases what its live objects own.
+#[test]
+fn test_heap_teardown_drops_live_payloads() {
+    let heap = BexHeap::new(vec![]);
+    let mut tlab = Tlab::new(Arc::clone(&heap));
+    let payload = Arc::new(CountsDrops(Arc::default()));
+    let class = alloc_tagged_class(&mut tlab, "Tagged", baml_base::RustPayloadKind::Foreign, 0);
+    let instance = |tlab: &mut Tlab, class| {
+        tlab.alloc(Object::RustInstance(RustInstance::new(
+            class,
+            bex_vm_types::ThinVec::new(),
+            RustPayload::Foreign(payload.clone()),
+        )))
+    };
+    let survivor = instance(&mut tlab, class);
+    let (_, roots, _) = unsafe { heap.collect_garbage(&[survivor, class]) };
+    tlab.invalidate();
+    instance(&mut tlab, roots[1]);
+    assert_eq!(Arc::strong_count(&payload), 3, "one in Gen2, one in Gen0");
+
+    drop(tlab);
+    drop(heap);
+    assert_eq!(Arc::strong_count(&payload), 1);
+}
+
 /// A class whose `cleanup` method is the function at `cleanup`.
 fn class_with_cleanup(name: &str, cleanup: bex_vm_types::HeapPtr) -> Class {
     let mut methods = IndexMap::new();
@@ -1074,7 +1244,7 @@ fn class_with_cleanup(name: &str, cleanup: bex_vm_types::HeapPtr) -> Class {
     );
     Class {
         path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new(name)),
-        fields: Vec::new(),
+        body: bex_vm_types::ClassBody::Fields(Vec::new()),
         description: None,
         alias: None,
         docstring: None,
@@ -1134,11 +1304,11 @@ fn test_finalizer_is_queued_when_its_runtime_class_was_evacuated() {
             *queued_cleanup, roots[1],
             "the queued finalizer is the class's relocated `cleanup` body"
         );
-        let Object::Instance(instance) = (unsafe { kept_alive.get() }) else {
-            panic!("the queued pointer is not an instance")
-        };
+        let instance = unsafe { bex_vm_types::InstanceRef::of(*kept_alive) }
+            .expect("the queued pointer is not an instance");
         assert_eq!(
-            instance.class, roots[0],
+            instance.class(),
+            roots[0],
             "the kept-alive instance points at its relocated class"
         );
     }

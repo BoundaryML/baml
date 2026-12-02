@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use baml_base::{Literal, MediaKind, Name as BaseName, qualified_name::BAML_JSON_JSON};
+use baml_base::{ConcreteMediaKind, Literal, Name as BaseName, qualified_name::BAML_JSON_JSON};
 use baml_sdkgen_types::{
     ClassCrossing, CodegenFunctionParamMode, Name, Symbol, SymbolPool, Ty,
     is_synthetic_effect_param,
@@ -27,7 +27,7 @@ pub(crate) enum GoTy {
     Bool,
     Null,
     Uint8Array,
-    Media(MediaKind),
+    Media(ConcreteMediaKind),
     /// The exact recursive stdlib alias `baml.json.json`. Its Go surface is
     /// `any`, but unlike a dynamic union its wire decoder accepts only the
     /// canonical JSON value algebra.
@@ -35,9 +35,9 @@ pub(crate) enum GoTy {
     /// A first-class reflected BAML type value (`type`). Its Go surface is the
     /// opaque runtime descriptor `baml_go.BAMLType`.
     ReflectedType,
-    /// Opaque Rust-managed state (`$rust_type`). The native handle table owns
-    /// the underlying value; Go only holds a cloneable lifetime token.
-    RustType,
+    /// A host's own value (`baml.host.Value`): the Go value this process
+    /// sent, which BAML holds by reference.
+    HostValue,
     FunctionSpec {
         output: Box<Self>,
     },
@@ -48,10 +48,11 @@ pub(crate) enum GoTy {
     /// The class whose crossing is `Prompt` (`ai.Prompt`): a rendered prompt,
     /// carried by its own wire arm. Its Go surface is `baml_go.Prompt`.
     Prompt(Name),
-    /// A class whose crossing is `Opaque` (`reflect.Session`, ...): an
-    /// instance only the engine builds, which Go holds as the reference it
-    /// crossed as, a `baml_go.OpaqueHandle`, and passes back.
-    Opaque(Name),
+    /// A class whose crossing is `Opaque` (`reflect.Session`,
+    /// `sap._ParseCache<T>`, ...) at its type arguments: an instance only the
+    /// engine builds, which Go holds as the reference it crossed as, in the
+    /// class's generated wrapper, and passes back.
+    Opaque(Name, Box<[Self]>),
     /// A Go type parameter projected from the compiler-owned BAML `TypeVar`.
     TypeVar(BaseName),
     Literal(GoLiteral),
@@ -68,6 +69,7 @@ pub(crate) enum GoTy {
     Optional(Box<Self>),
     Function(GoFunctionKey),
     TypedUnion(GoUnionKey),
+    Tuple(GoTupleKey),
     /// Renders as `any`, but deliberately retains every canonical candidate.
     DynamicUnion {
         key: GoUnionKey,
@@ -92,6 +94,19 @@ pub(crate) struct GoUnionKey(Box<[GoTy]>);
 impl GoUnionKey {
     pub(crate) fn members(&self) -> &[GoTy] {
         &self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) struct GoTupleKey(Box<[GoTy]>);
+
+impl GoTupleKey {
+    pub(crate) fn slots(&self) -> &[GoTy] {
+        &self.0
+    }
+
+    pub(crate) fn is_named(&self) -> bool {
+        !self.0.iter().any(contains_type_var)
     }
 }
 
@@ -253,6 +268,7 @@ pub(crate) struct GoTypeProjection<'a> {
     /// Typed unions used by each generated Go package. Placement is a usage
     /// property; identity is exclusively [`GoUnionKey`].
     typed_unions: BTreeMap<BaseName, BTreeSet<GoUnionKey>>,
+    typed_tuples: BTreeMap<BaseName, BTreeSet<GoTupleKey>>,
     callback_options: BTreeMap<BaseName, BTreeSet<GoFunctionKey>>,
 }
 
@@ -262,6 +278,7 @@ impl<'a> GoTypeProjection<'a> {
             pool,
             max_typed_union_arity,
             typed_unions: BTreeMap::new(),
+            typed_tuples: BTreeMap::new(),
             callback_options: BTreeMap::new(),
         };
         projection.collect();
@@ -277,6 +294,13 @@ impl<'a> GoTypeProjection<'a> {
             .get(package)
             .into_iter()
             .flat_map(|unions| unions.iter())
+    }
+
+    pub(crate) fn typed_tuples_in(&self, package: &BaseName) -> impl Iterator<Item = &GoTupleKey> {
+        self.typed_tuples
+            .get(package)
+            .into_iter()
+            .flat_map(|tuples| tuples.iter())
     }
 
     pub(crate) fn callback_options_in(
@@ -323,16 +347,22 @@ impl<'a> GoTypeProjection<'a> {
                 Symbol::Enum(_) => Vec::new(),
             };
             let mut found = BTreeSet::new();
+            let mut tuples = BTreeSet::new();
             let mut callbacks = BTreeSet::new();
             for ty in tys {
                 let projected = self.project(ty);
                 collect_typed_unions(&projected, &mut found);
+                collect_typed_tuples(&projected, &mut tuples);
                 collect_callback_options(&projected, &mut callbacks);
             }
             self.typed_unions
                 .entry(name.package().clone())
                 .or_default()
                 .extend(found);
+            self.typed_tuples
+                .entry(name.package().clone())
+                .or_default()
+                .extend(tuples);
             self.callback_options
                 .entry(name.package().clone())
                 .or_default()
@@ -361,10 +391,9 @@ impl<'a> GoTypeProjection<'a> {
             Ty::Bool => GoTy::Bool,
             Ty::Null => GoTy::Null,
             Ty::Uint8Array => GoTy::Uint8Array,
-            Ty::Media(MediaKind::Generic) => GoTy::Unsupported,
-            Ty::Media(kind) => GoTy::Media(*kind),
+            // Go has no surface for the open `media` type yet.
+            Ty::Media(kind) => kind.concrete().map_or(GoTy::Unsupported, GoTy::Media),
             Ty::Type => GoTy::ReflectedType,
-            Ty::RustType => GoTy::RustType,
             Ty::Literal(literal, ..) => GoTy::Literal(match literal {
                 Literal::String(value) => GoLiteral::String(value.clone()),
                 Literal::Int(value) => GoLiteral::Int(*value),
@@ -387,8 +416,16 @@ impl<'a> GoTypeProjection<'a> {
                     value: Box::new(self.project_inner(value, aliases)),
                 },
                 (ClassCrossing::Prompt, []) => GoTy::Prompt(name.clone()),
-                (ClassCrossing::Opaque, []) => GoTy::Opaque(name.clone()),
-                (ClassCrossing::Media(MediaKind::Generic), []) => GoTy::Unsupported,
+                // A host's own value is the host's handle to it.
+                (ClassCrossing::HostValue, []) => GoTy::HostValue,
+                (ClassCrossing::Opaque, arguments) => GoTy::Opaque(
+                    name.clone(),
+                    arguments
+                        .iter()
+                        .map(|argument| self.project_inner(argument, aliases))
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice(),
+                ),
                 (ClassCrossing::Media(kind), []) => GoTy::Media(kind),
                 (ClassCrossing::Fields, arguments) => GoTy::Class(
                     name.clone(),
@@ -402,7 +439,7 @@ impl<'a> GoTypeProjection<'a> {
                     ClassCrossing::FunctionSpec
                     | ClassCrossing::Stream
                     | ClassCrossing::Prompt
-                    | ClassCrossing::Opaque
+                    | ClassCrossing::HostValue
                     | ClassCrossing::Media(_),
                     _,
                 ) => GoTy::Unsupported,
@@ -497,6 +534,17 @@ impl<'a> GoTypeProjection<'a> {
                     GoTy::Unsupported
                 } else {
                     GoTy::Function(key)
+                }
+            }
+            Ty::Tuple(items) => {
+                let slots = items
+                    .iter()
+                    .map(|item| self.project_inner(item, aliases))
+                    .collect::<Vec<_>>();
+                if slots.is_empty() || slots.iter().any(contains_unsupported) {
+                    GoTy::Unsupported
+                } else {
+                    GoTy::Tuple(GoTupleKey(slots.into_boxed_slice()))
                 }
             }
             _ => GoTy::Unsupported,
@@ -664,6 +712,7 @@ fn is_reflect_kind_type(name: &Name) -> bool {
                         | "literal"
                         | "map"
                         | "primitive"
+                        | "tuple"
                         | "union"
                 )
     ) && name.package().as_str() == "baml"
@@ -704,6 +753,11 @@ fn collect_typed_unions(ty: &GoTy, found: &mut BTreeSet<GoUnionKey>) {
                 collect_typed_unions(argument, found);
             }
         }
+        GoTy::Tuple(key) => {
+            for slot in key.slots() {
+                collect_typed_unions(slot, found);
+            }
+        }
         GoTy::FunctionSpec { output } => collect_typed_unions(output, found),
         GoTy::Stream { value } => collect_typed_unions(value, found),
         GoTy::List(inner) | GoTy::Optional(inner) => collect_typed_unions(inner, found),
@@ -715,6 +769,41 @@ fn collect_typed_unions(ty: &GoTy, found: &mut BTreeSet<GoUnionKey>) {
         GoTy::Map { key, value } => {
             collect_typed_unions(key, found);
             collect_typed_unions(value, found);
+        }
+        _ => {}
+    }
+}
+
+fn collect_typed_tuples(ty: &GoTy, found: &mut BTreeSet<GoTupleKey>) {
+    match ty {
+        GoTy::Tuple(key) => {
+            if !key.is_named() || found.insert(key.clone()) {
+                for slot in key.slots() {
+                    collect_typed_tuples(slot, found);
+                }
+            }
+        }
+        GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
+            for member in key.members() {
+                collect_typed_tuples(member, found);
+            }
+        }
+        GoTy::Class(_, arguments) => {
+            for argument in arguments {
+                collect_typed_tuples(argument, found);
+            }
+        }
+        GoTy::FunctionSpec { output } => collect_typed_tuples(output, found),
+        GoTy::Stream { value } => collect_typed_tuples(value, found),
+        GoTy::List(inner) | GoTy::Optional(inner) => collect_typed_tuples(inner, found),
+        GoTy::Function(key) => {
+            for component in key.component_tys() {
+                collect_typed_tuples(component, found);
+            }
+        }
+        GoTy::Map { key, value } => {
+            collect_typed_tuples(key, found);
+            collect_typed_tuples(value, found);
         }
         _ => {}
     }
@@ -746,6 +835,11 @@ fn collect_callback_options(ty: &GoTy, found: &mut BTreeSet<GoFunctionKey>) {
                 collect_callback_options(member, found);
             }
         }
+        GoTy::Tuple(key) => {
+            for slot in key.slots() {
+                collect_callback_options(slot, found);
+            }
+        }
         _ => {}
     }
 }
@@ -761,6 +855,7 @@ fn contains_unsupported(ty: &GoTy) -> bool {
         GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
             key.members().iter().any(contains_unsupported)
         }
+        GoTy::Tuple(key) => key.slots().iter().any(contains_unsupported),
         GoTy::Function(key) => key.component_tys().any(contains_unsupported),
         _ => false,
     }
@@ -777,6 +872,7 @@ fn contains_type_var(ty: &GoTy) -> bool {
         GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
             key.members().iter().any(contains_type_var)
         }
+        GoTy::Tuple(key) => key.slots().iter().any(contains_type_var),
         GoTy::Function(key) => key.component_tys().any(contains_type_var),
         _ => false,
     }
@@ -808,6 +904,7 @@ fn contains_function(ty: &GoTy) -> bool {
         GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
             key.members().iter().any(contains_function)
         }
+        GoTy::Tuple(key) => key.slots().iter().any(contains_function),
         _ => false,
     }
 }
@@ -816,6 +913,7 @@ fn contains_dynamic_union(ty: &GoTy) -> bool {
     match ty {
         GoTy::DynamicUnion { .. } => true,
         GoTy::TypedUnion(key) => key.members().iter().any(contains_dynamic_union),
+        GoTy::Tuple(key) => !key.is_named() || key.slots().iter().any(contains_dynamic_union),
         GoTy::Class(_, arguments) => arguments.iter().any(contains_dynamic_union),
         GoTy::FunctionSpec { output } => contains_dynamic_union(output),
         GoTy::Stream { value } => contains_dynamic_union(value),
@@ -838,6 +936,7 @@ pub(crate) fn literal_surface(literal: &GoLiteral) -> GoTy {
 
 #[cfg(test)]
 mod tests {
+    use baml_base::MediaKind;
     use baml_sdkgen_types::{CallableParam, Origin, TypeAlias};
     use baml_type::Freshness;
 
@@ -907,11 +1006,91 @@ mod tests {
     }
 
     #[test]
-    fn rust_type_projects_as_one_canonical_opaque_leaf_while_resource_stays_deferred() {
+    fn resource_stays_deferred() {
         let pool = SymbolPool::default();
         let projection = GoTypeProjection::new(&pool, 3);
-        assert_eq!(projection.project(&Ty::RustType), GoTy::RustType);
         assert_eq!(projection.project(&Ty::Resource), GoTy::Unsupported);
+    }
+
+    #[test]
+    fn tuples_project_slots_in_order_and_keep_union_slots_distinct() {
+        let pool = SymbolPool::default();
+        let projection = GoTypeProjection::new(&pool, 3);
+        let tuple = |items: Vec<Ty>| Ty::Tuple(items.into_boxed_slice());
+        let int_string = projection.project(&tuple(vec![Ty::Int, Ty::String]));
+        let GoTy::Tuple(key) = &int_string else {
+            panic!("a tuple of supported slots should project to a Go tuple")
+        };
+        assert_eq!(key.slots(), &[GoTy::Int, GoTy::String]);
+        assert!(key.is_named());
+        assert_ne!(
+            int_string,
+            projection.project(&tuple(vec![Ty::String, Ty::Int]))
+        );
+        let GoTy::Tuple(repeated) = projection.project(&tuple(vec![Ty::Int, Ty::Int])) else {
+            panic!("repeated slots should project to a Go tuple")
+        };
+        assert_eq!(repeated.slots().len(), 2);
+        let product = projection.project(&tuple(vec![union(vec![Ty::Int, Ty::String]), Ty::Bool]));
+        let expanded = projection.project(&union(vec![
+            tuple(vec![Ty::Int, Ty::Bool]),
+            tuple(vec![Ty::String, Ty::Bool]),
+        ]));
+        assert!(matches!(product, GoTy::Tuple(_)));
+        assert!(matches!(expanded, GoTy::TypedUnion(_)));
+        assert_ne!(projection.project(&tuple(vec![Ty::Int])), GoTy::Int);
+    }
+
+    #[test]
+    fn tuples_with_unsupported_slots_fail_closed_and_type_var_slots_fall_back() {
+        let pool = SymbolPool::default();
+        let projection = GoTypeProjection::new(&pool, 3);
+        let unsupported = Ty::Tuple(Box::new([Ty::Int, Ty::Resource]));
+        assert_eq!(projection.project(&unsupported), GoTy::Unsupported);
+        assert!(contains_unsupported(
+            &projection.project(&Ty::List(Box::new(unsupported)))
+        ));
+        let type_var = Ty::TypeVar(baml_sdkgen_types::ParamTy::new(0, BaseName::new("T")));
+        let GoTy::Tuple(key) = projection.project(&Ty::Tuple(Box::new([type_var, Ty::Int]))) else {
+            panic!("a tuple over a type parameter should still project to a Go tuple")
+        };
+        assert!(!key.is_named());
+        assert!(contains_dynamic_union(&GoTy::Tuple(key)));
+    }
+
+    #[test]
+    fn named_tuples_are_collected_per_package_including_nested_slots() {
+        let function = Name::new(BaseName::new("user"), vec![], BaseName::new("Read"));
+        let mut pool = SymbolPool::default();
+        pool.insert(
+            function,
+            Symbol::Function(baml_sdkgen_types::Function {
+                name: BaseName::new("Read"),
+                generic_params: vec![],
+                arguments: vec![],
+                return_type: Ty::Tuple(Box::new([
+                    Ty::Tuple(Box::new([Ty::Int, Ty::String])),
+                    Ty::Bool,
+                ])),
+                throws: None,
+                docstring: None,
+                watchers: vec![],
+                origin: Origin {
+                    source_file_path: "main.baml".to_string(),
+                    span_start: 0,
+                },
+            }),
+        );
+        let projection = GoTypeProjection::new(&pool, 3);
+        let tuples = projection
+            .typed_tuples_in(&BaseName::new("user"))
+            .map(|key| key.slots().len())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            tuples.len(),
+            2,
+            "the outer and the nested tuple are both named"
+        );
     }
 
     #[test]
@@ -1073,13 +1252,11 @@ mod tests {
     fn concrete_media_kinds_project_canonically_and_generic_media_is_deferred() {
         let pool = SymbolPool::default();
         let projection = GoTypeProjection::new(&pool, 3);
-        for kind in [
-            MediaKind::Image,
-            MediaKind::Audio,
-            MediaKind::Video,
-            MediaKind::Pdf,
-        ] {
-            assert_eq!(projection.project(&Ty::Media(kind)), GoTy::Media(kind));
+        for kind in ConcreteMediaKind::ALL {
+            assert_eq!(
+                projection.project(&Ty::Media(kind.into())),
+                GoTy::Media(kind)
+            );
         }
         assert_eq!(
             projection.project(&Ty::Media(MediaKind::Generic)),
@@ -1284,6 +1461,7 @@ mod tests {
         };
         let pool = SymbolPool::from([
             declared("reflect.Session", ClassCrossing::Opaque),
+            declared("baml.sap._ParseCache", ClassCrossing::Opaque),
             declared("ai.Prompt", ClassCrossing::Prompt),
             declared("ai.FunctionSpec", ClassCrossing::FunctionSpec),
             declared("user.Plain", ClassCrossing::Fields),
@@ -1297,7 +1475,14 @@ mod tests {
         };
         assert_eq!(
             class("reflect.Session", vec![]),
-            GoTy::Opaque(Name::from_dotted_path("reflect.Session"))
+            GoTy::Opaque(Name::from_dotted_path("reflect.Session"), Box::new([]))
+        );
+        assert_eq!(
+            class("baml.sap._ParseCache", vec![Ty::Int]),
+            GoTy::Opaque(
+                Name::from_dotted_path("baml.sap._ParseCache"),
+                Box::new([GoTy::Int])
+            )
         );
         assert_eq!(
             class("ai.Prompt", vec![]),

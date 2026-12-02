@@ -152,7 +152,6 @@ func bamlTyDepth(ty *cffi.BamlTy) int {
 		*cffi.BamlTy_Unknown,
 		*cffi.BamlTy_Media,
 		*cffi.BamlTy_EnumVariant,
-		*cffi.BamlTy_RustType,
 		*cffi.BamlTy_MetaType,
 		*cffi.BamlTy_Resource,
 		*cffi.BamlTy_PromptAst,
@@ -171,6 +170,8 @@ func bamlTyDepth(ty *cffi.BamlTy) int {
 		return 1 + nested(item.Optional.GetInner())
 	case *cffi.BamlTy_Union:
 		return 1 + deepest(item.Union.GetOptions())
+	case *cffi.BamlTy_Tuple:
+		return 1 + deepest(item.Tuple.GetItems())
 	case *cffi.BamlTy_Interface:
 		bindings := 0
 		for _, binding := range item.Interface.GetBindings() {

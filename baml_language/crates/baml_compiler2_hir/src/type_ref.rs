@@ -80,6 +80,9 @@ pub enum TypeRefKind {
     Union {
         variants: Box<[TypeRefId]>,
     },
+    Tuple {
+        elements: Box<[TypeRefId]>,
+    },
     /// Literal types in unions: `"user"`, `200`, `3.14`, `true`.
     Literal {
         value: Literal,
@@ -94,8 +97,6 @@ pub enum TypeRefKind {
     Unknown,
     /// The `type` meta-type keyword.
     Type,
-    /// `$rust_type` — opaque Rust-managed state field type.
-    Rust,
     /// Error-recovery sentinel.
     Error,
     /// No type was written at this slot (an omitted annotation), as distinct
@@ -264,6 +265,19 @@ impl std::fmt::Display for TypeRefDisplay<'_> {
                 }
                 Ok(())
             }
+            TypeRefKind::Tuple { elements } => {
+                write!(f, "(")?;
+                for (i, &e) in elements.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", store.display(e))?;
+                }
+                if elements.len() == 1 {
+                    write!(f, ",")?;
+                }
+                write!(f, ")")
+            }
             TypeRefKind::Literal { value } => write!(f, "{value}"),
             TypeRefKind::Function {
                 params,
@@ -295,7 +309,6 @@ impl std::fmt::Display for TypeRefDisplay<'_> {
             }
             TypeRefKind::Unknown => write!(f, "unknown"),
             TypeRefKind::Type => write!(f, "reflect.Type"),
-            TypeRefKind::Rust => write!(f, "$rust_type"),
             TypeRefKind::Error => write!(f, "error"),
             TypeRefKind::Missing => write!(f, "?"),
             TypeRefKind::Infer => write!(f, "_"),
@@ -417,6 +430,9 @@ impl TypeRefBuilder {
             TypeExprKind::Union { variants, .. } => TypeRefKind::Union {
                 variants: variants.iter().map(|v| self.lower(v)).collect(),
             },
+            TypeExprKind::Tuple { elements } => TypeRefKind::Tuple {
+                elements: elements.iter().map(|e| self.lower(e)).collect(),
+            },
             TypeExprKind::Literal { value, .. } => TypeRefKind::Literal {
                 value: value.clone(),
             },
@@ -439,7 +455,6 @@ impl TypeRefBuilder {
             },
             TypeExprKind::Unknown => TypeRefKind::Unknown,
             TypeExprKind::Type => TypeRefKind::Type,
-            TypeExprKind::Rust => TypeRefKind::Rust,
             TypeExprKind::Error => TypeRefKind::Error,
             TypeExprKind::Missing => TypeRefKind::Missing,
             TypeExprKind::Infer => TypeRefKind::Infer,

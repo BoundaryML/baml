@@ -30,11 +30,11 @@
 
 use std::sync::Arc;
 
-use baml_type::MediaKind;
+use baml_type::ConcreteMediaKind;
 use bex_heap::TlabHolder;
 use bex_vm_types::{
     BexStr, HeapPtr, Object, RealizedTy, RootHaver, RootVisitor, TypeHead, Value, ValueKind,
-    types::{Array, Instance},
+    types::Array,
 };
 use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
@@ -105,6 +105,12 @@ enum Container {
         element: RealizedTy,
         decoded: Vec<Value>,
     },
+    Tuple {
+        source: HeapPtr,
+        elements: Vec<Value>,
+        slots: Vec<RealizedTy>,
+        decoded: Vec<Value>,
+    },
     Map {
         source: HeapPtr,
         entries: Vec<(BexStr, Value)>,
@@ -135,9 +141,10 @@ impl Container {
     /// The JSON object or array this container was opened over.
     fn source(&self) -> HeapPtr {
         match self {
-            Self::Class { source, .. } | Self::List { source, .. } | Self::Map { source, .. } => {
-                *source
-            }
+            Self::Class { source, .. }
+            | Self::List { source, .. }
+            | Self::Tuple { source, .. }
+            | Self::Map { source, .. } => *source,
         }
     }
 
@@ -162,6 +169,14 @@ impl Container {
             } => elements
                 .get(decoded.len())
                 .map(|json| Child::Read(*json, element)),
+            Self::Tuple {
+                elements,
+                slots,
+                decoded,
+                ..
+            } => elements
+                .get(decoded.len())
+                .map(|json| Child::Read(*json, &slots[decoded.len()])),
             Self::Map {
                 entries,
                 value,
@@ -186,6 +201,9 @@ impl Container {
             }
             Self::List {
                 elements, decoded, ..
+            }
+            | Self::Tuple {
+                elements, decoded, ..
             } => {
                 if decoded.len() < elements.len() {
                     let _ = write!(path, "[{}]", decoded.len());
@@ -204,7 +222,9 @@ impl Container {
     /// Record the next child's decoded value.
     fn push(&mut self, child: Value) {
         match self {
-            Self::Class { decoded, .. } | Self::List { decoded, .. } => decoded.push(child),
+            Self::Class { decoded, .. }
+            | Self::List { decoded, .. }
+            | Self::Tuple { decoded, .. } => decoded.push(child),
             Self::Map {
                 entries, decoded, ..
             } => {
@@ -219,15 +239,18 @@ impl Container {
     /// The container's value, once every child is decoded.
     fn finish(self, vm: &mut BexVm) -> Value {
         Value::object(match self {
-            Self::Class { plan, decoded, .. } => vm.alloc(Object::Instance(Instance::new(
-                plan.class,
-                plan.type_args.clone(),
-                decoded,
-            ))),
+            Self::Class { plan, decoded, .. } => {
+                vm.tlab
+                    .alloc_instance_with_type_args(plan.class, plan.type_args.clone(), decoded)
+            }
             // Type-directed: the list carries the element type it decoded.
             Self::List {
                 element, decoded, ..
             } => vm.alloc(Object::Array(Array::new(element, decoded))),
+            Self::Tuple { slots, decoded, .. } => vm.tlab.alloc_tuple(
+                bex_vm_types::Tuple::new(slots, decoded)
+                    .unwrap_or_else(|_| unreachable!("a tuple decodes one element per slot")),
+            ),
             // Type-directed: the declared key type (string-keyed, checked at
             // opening) and the value type it decoded.
             Self::Map {
@@ -414,6 +437,7 @@ impl Lookups {
             RealizedTy::List(element) | RealizedTy::Map { value: element, .. } => {
                 Self::can_reach(element)
             }
+            RealizedTy::Tuple(elements) => elements.iter().any(Self::can_reach),
             RealizedTy::Class(..) | RealizedTy::Interface(..) | RealizedTy::Enum(_) => true,
             _ => false,
         }
@@ -450,6 +474,14 @@ impl Lookups {
                 } else {
                     Vec::new()
                 },
+            ),
+            RealizedTy::Tuple(elements) => (
+                false,
+                elements
+                    .iter()
+                    .filter(|element| Self::can_reach(element))
+                    .cloned()
+                    .collect(),
             ),
             RealizedTy::Class(head, _) | RealizedTy::Interface(head, _, _)
                 if vm.stdlib_heads().media_kind(*head).is_some() =>
@@ -796,6 +828,19 @@ impl RootHaver for Container {
                 element.visit_roots(visitor);
                 decoded.visit_roots(visitor);
             }
+            Self::Tuple {
+                source,
+                elements,
+                slots,
+                decoded,
+            } => {
+                source.visit_roots(visitor);
+                elements.visit_roots(visitor);
+                for slot in slots.iter_mut() {
+                    slot.visit_roots(visitor);
+                }
+                decoded.visit_roots(visitor);
+            }
             Self::Map {
                 source,
                 entries,
@@ -905,6 +950,7 @@ fn decode_one(
             }
         }
         RealizedTy::List(element) => open_list(vm, json, element, path).map(Decoded::Open),
+        RealizedTy::Tuple(slots) => open_tuple(vm, json, slots, path).map(Decoded::Open),
         RealizedTy::Map { key, value } => open_map(vm, json, key, value, path).map(Decoded::Open),
         RealizedTy::Class(head, _) | RealizedTy::Interface(head, _, _)
             if vm.stdlib_heads().media_kind(*head).is_some() =>
@@ -1098,6 +1144,34 @@ fn open_list(
         }
         Some(_) | None => Err(raise_decode(vm, "expected JSON array", &path())),
     }
+}
+
+fn open_tuple(
+    vm: &mut BexVm,
+    json: Value,
+    slots: &[RealizedTy],
+    path: &dyn Fn() -> String,
+) -> Result<Container, VmRustFnError> {
+    match json.as_object_ptr().map(|ptr| (ptr, vm.get_object(ptr))) {
+        Some((source, Object::Array(array))) if array.len() == slots.len() => {
+            let elements = array.to_vec();
+            Ok(Container::Tuple {
+                source,
+                decoded: Vec::with_capacity(elements.len()),
+                elements,
+                slots: slots.to_vec(),
+            })
+        }
+        Some((_, Object::Array(array))) => {
+            let message = tuple_arity_message(slots.len(), array.len());
+            Err(raise_decode(vm, message, &path()))
+        }
+        Some(_) | None => Err(raise_decode(vm, "expected JSON array", &path())),
+    }
+}
+
+pub(super) fn tuple_arity_message(arity: usize, found: usize) -> String {
+    format!("expected an array of {arity} elements, got {found}")
 }
 
 /// A map from `key` to `value`, opened over the JSON object `json`. JSON
@@ -1336,6 +1410,7 @@ fn node_of(vm: &BexVm, json: Value) -> Node {
         ValueKind::Float(f) => Node::Float(f),
         ValueKind::Object(ptr) => match vm.get_object(ptr) {
             Object::Float(f) => Node::Float(*f),
+            Object::Int(i) => Node::Int(*i),
             Object::String(_) => Node::String(json),
             Object::Bigint(b) => Node::Bigint(Arc::clone(b)),
             Object::Array(_) => Node::Array(ptr),
@@ -1514,10 +1589,10 @@ impl<'p> Structural<'p> {
                 if !node.is_number() {
                     return Err(self.fail(vm, || "expected integer".into()));
                 }
-                match node.as_i64().and_then(Value::try_int) {
-                    Some(int) => Ok(int),
+                match node.as_i64() {
+                    Some(int) => Ok(vm.int_value(int)),
                     None => Err(self.fail(vm, || {
-                        "expected integer in the BAML int range [-2^62, 2^62 - 1]".into()
+                        "expected integer in the BAML int range [-2^63, 2^63 - 1]".into()
                     })),
                 }
             }
@@ -1545,6 +1620,7 @@ impl<'p> Structural<'p> {
                 _ => Err(self.fail(vm, || "expected string".into())),
             },
             RealizedTy::List(element) => self.list(vm, &node, element),
+            RealizedTy::Tuple(slots) => self.tuple(vm, &node, slots),
             RealizedTy::Map { key, value } => self.map(vm, &node, key, value),
             RealizedTy::TypeAlias(head) if vm.stdlib_heads().is_json_alias(*head) => {
                 self.copy(vm, json)
@@ -1560,15 +1636,16 @@ impl<'p> Structural<'p> {
             RealizedTy::Enum(head) => self.enumeration(vm, &node, *head),
             RealizedTy::EnumVariant(head, name) => self.enum_variant(vm, &node, *head, name),
             RealizedTy::Media(kind) => {
-                let Some(wrapper) = kind.wrapper_class() else {
+                let Some(kind) = kind.concrete() else {
                     return Err(self.fail(vm, || {
                         "cannot deserialize generic media - type must be concrete \
                          (image|audio|video|pdf)"
                             .into()
                     }));
                 };
+                let wrapper = kind.wrapper_class();
                 match vm.lang_head(wrapper) {
-                    Some(head) => self.media(vm, &node, *kind, head),
+                    Some(head) => self.media(vm, &node, kind, head),
                     None => Err(self.fail(vm, || format!("media class `{wrapper}` not found"))),
                 }
             }
@@ -1586,9 +1663,8 @@ impl<'p> Structural<'p> {
                 Err(self.fail(vm, || format!("no value of `{ty}` is decoded from JSON")))
             }
             // Type-level and opaque types are not valid decode targets:
-            // reflection types (`Type`), opaque Rust state (`RustType`), and the
-            // bottom type (`Never`).
-            RealizedTy::Never | RealizedTy::RustType | RealizedTy::Type => {
+            // reflection types (`Type`) and the bottom type (`Never`).
+            RealizedTy::Never | RealizedTy::Type => {
                 Err(self.fail(vm, || "cannot decode compiler-only type".into()))
             }
         }
@@ -1630,6 +1706,38 @@ impl<'p> Structural<'p> {
         Ok(Value::object(
             vm.alloc(Object::Array(Array::new(element.clone(), items))),
         ))
+    }
+
+    fn tuple(
+        &mut self,
+        vm: &mut BexVm,
+        node: &Node,
+        slots: &[RealizedTy],
+    ) -> Result<Value, Failed> {
+        let Node::Array(ptr) = *node else {
+            return Err(self.fail(vm, || "expected array".into()));
+        };
+        let elements = match vm.get_object(ptr) {
+            Object::Array(array) => array.to_vec(),
+            _ => unreachable!("an array node is an array"),
+        };
+        if elements.len() != slots.len() {
+            return Err(self.fail(vm, || tuple_arity_message(slots.len(), elements.len())));
+        }
+        let mut items = Vec::with_capacity(elements.len());
+        for (i, (item, slot)) in elements.into_iter().zip(slots).enumerate() {
+            let item = self.within(
+                |path| {
+                    use std::fmt::Write;
+                    let _ = write!(path, "[{i}]");
+                },
+                |this| this.decode(vm, item, slot),
+            )?;
+            items.push(item);
+        }
+        let tuple = bex_vm_types::Tuple::new(slots.to_vec(), items)
+            .unwrap_or_else(|_| unreachable!("arity checked above"));
+        Ok(Value::object(vm.tlab.alloc_tuple(tuple)))
     }
 
     fn map(
@@ -1823,7 +1931,7 @@ impl<'p> Structural<'p> {
                 }
             }
             baml_type::Literal::Int(expected) if node.is_number() => match node.as_i64() {
-                Some(actual) if actual == *expected => Ok(Value::int(actual)),
+                Some(actual) if actual == *expected => Ok(vm.int_value(actual)),
                 _ => Err(self.fail(vm, || "literal int mismatch".into())),
             },
             baml_type::Literal::Float(expected) if node.is_number() => {
@@ -2010,18 +2118,18 @@ impl<'p> Structural<'p> {
             )?;
             values.push(value);
         }
-        Ok(Value::object(vm.alloc(Object::Instance(Instance::new(
+        Ok(Value::object(vm.tlab.alloc_instance_with_type_args(
             plan.class,
             plan.type_args.clone(),
             values,
-        )))))
+        )))
     }
 
     fn media(
         &mut self,
         vm: &mut BexVm,
         node: &Node,
-        kind: MediaKind,
+        kind: ConcreteMediaKind,
         head: TypeHead,
     ) -> Result<Value, Failed> {
         let Node::Object(ptr) = *node else {

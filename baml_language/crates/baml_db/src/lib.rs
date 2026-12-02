@@ -17,8 +17,6 @@ pub mod check;
 pub mod db;
 pub mod discovery;
 pub mod manifest;
-#[cfg(feature = "rust_backend")]
-pub use baml_compiler2_rust as rust_backend;
 pub mod program;
 pub use baml_project_root as project_resolution;
 pub mod stdlib_prefix;
@@ -47,6 +45,5 @@ pub use project_resolution::{
 };
 pub use salsa::Setter;
 pub use testing::{
-    OptLevel, assert_no_diagnostic_errors, compile_multi_file, compile_source,
-    compile_source_with_opt, setup_test_db,
+    OptLevel, assert_no_diagnostic_errors, compile_source, compile_source_with_opt, setup_test_db,
 };

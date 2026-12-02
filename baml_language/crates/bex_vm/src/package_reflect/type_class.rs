@@ -125,6 +125,10 @@ impl BamlClassType for PackageReflectImpl {
         as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Function)
     }
 
+    fn as_tuple(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
+        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Tuple)
+    }
+
     fn _validate_renderable(vm: &mut BexVm, self_value: &Value) -> Result<(), VmRustFnError> {
         let type_value = cloned_type_value(vm, *self_value);
         let root = match &type_value.ty {
@@ -327,7 +331,7 @@ impl RenderDefinitionValidator<'_> {
                     display_name,
                     arity: args.len(),
                 });
-                for field in &class.fields {
+                for field in class.declared_fields() {
                     if field.skip {
                         continue;
                     }
@@ -393,6 +397,10 @@ impl RenderDefinitionValidator<'_> {
                 .iter()
                 .enumerate()
                 .find_map(|(index, member)| self.visit(member, &origins.union_member(index))),
+            bex_vm_types::RealizedTy::Tuple(elements) => elements
+                .iter()
+                .enumerate()
+                .find_map(|(index, element)| self.visit(element, &origins.tuple_element(index))),
             bex_vm_types::RealizedTy::Future(value, error) => self
                 .visit(value, &origins.future_value())
                 .or_else(|| self.visit(error, &origins.future_error())),
@@ -644,11 +652,25 @@ impl RenderDefinitionEquivalence<'_> {
                 if left.description != right.description
                     || left.alias != right.alias
                     || left.generic_param_count != right.generic_param_count
-                    || left.fields.len() != right.fields.len()
                 {
                     return false;
                 }
-                for (left, right) in left.fields.iter().zip(&right.fields) {
+                let (left_fields, right_fields) = match (&left.body, &right.body) {
+                    (
+                        bex_vm_types::ClassBody::RustType(left),
+                        bex_vm_types::ClassBody::RustType(right),
+                    ) => return left == right,
+                    (bex_vm_types::ClassBody::RustType(_), _) => return false,
+                    (
+                        bex_vm_types::ClassBody::Fields(left),
+                        bex_vm_types::ClassBody::Fields(right),
+                    ) => (left, right),
+                    (bex_vm_types::ClassBody::Fields(_), _) => return false,
+                };
+                if left_fields.len() != right_fields.len() {
+                    return false;
+                }
+                for (left, right) in left_fields.iter().zip(right_fields) {
                     if left.name != right.name
                         || left.description != right.description
                         || left.alias != right.alias
@@ -787,6 +809,9 @@ impl RenderDefinitionEquivalence<'_> {
             (RealizedTy::Union(left), RealizedTy::Union(right)) => {
                 self.type_lists_equivalent(left, right)
             }
+            (RealizedTy::Tuple(left), RealizedTy::Tuple(right)) => {
+                self.type_lists_equivalent(left, right)
+            }
             (
                 RealizedTy::Function {
                     params: left_params,
@@ -867,7 +892,7 @@ fn first_open_interface(
             let Object::Class(class) = vm.get_object(head.ptr()) else {
                 return None;
             };
-            for field in class.fields.iter().filter(|field| !field.skip) {
+            for field in class.declared_fields().iter().filter(|field| !field.skip) {
                 let child_path = format!("{path}.{}", field.name);
                 if let Some(runtime) = &field.runtime_type {
                     if let Some(found) = first_open_interface(vm, &runtime.ty, &child_path, visited)
@@ -896,6 +921,9 @@ fn first_open_interface(
         bex_vm_types::RealizedTy::Union(members) => members
             .iter()
             .find_map(|member| first_open_interface(vm, member, path, visited)),
+        bex_vm_types::RealizedTy::Tuple(elements) => elements
+            .iter()
+            .find_map(|element| first_open_interface(vm, element, path, visited)),
         bex_vm_types::RealizedTy::Future(value, error) => {
             first_open_interface(vm, value, path, visited)
                 .or_else(|| first_open_interface(vm, error, path, visited))
@@ -1090,6 +1118,12 @@ fn render_named_ty_source(ty: &baml_type::RealizedTy<baml_type::TaggedTypeName>)
                 render_named_ty_source(value)
             )
         }
+        baml_type::RealizedTy::Tuple(elements) => baml_type::render_tuple(
+            &elements
+                .iter()
+                .map(render_named_ty_source)
+                .collect::<Vec<_>>(),
+        ),
         baml_type::RealizedTy::Class(head, args) if args.is_empty() => {
             head.display_name().to_string()
         }
@@ -1155,7 +1189,7 @@ fn render_witness_sources(
             source.push_str(&render_ty_source(&ty, spellings));
         }
         for (declared, slot) in interface.fields.iter().zip(&*rule.field_links) {
-            let Some(field) = class.fields.get(*slot as usize) else {
+            let Some(field) = class.declared_fields().get(*slot as usize) else {
                 continue;
             };
             source.push_str("\n    ");
@@ -1211,7 +1245,7 @@ fn expanded_type_value_nominals(
         let Object::Class(class) = vm.get_object(ptr) else {
             continue;
         };
-        for field in &class.fields {
+        for field in class.declared_fields() {
             let field_ty = field
                 .runtime_type
                 .as_ref()
@@ -1308,7 +1342,7 @@ fn render_type_value_source(vm: &BexVm, type_value: &TypeValue) -> String {
         source.push_str("class ");
         source.push_str(&name);
         source.push_str(" {");
-        for field in &class.fields {
+        for field in class.declared_fields() {
             source.push('\n');
             push_docstring(&mut source, field.docstring.as_deref(), "  ");
             source.push_str("  ");
@@ -1419,7 +1453,7 @@ mod renderability_tests {
         let ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new(name)),
-            fields: Vec::new(),
+            body: bex_vm_types::ClassBody::Fields(Vec::new()),
             description: description.map(str::to_string),
             alias: None,
             docstring: None,

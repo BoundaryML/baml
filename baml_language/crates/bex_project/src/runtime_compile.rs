@@ -164,7 +164,8 @@ fn projected_interface(
     digest_of: &dyn Fn(bex_vm_types::RuntimePackageIdentity) -> Digest,
 ) -> Result<WireInterface, RuntimeCompileDiagnostic> {
     use baml_compiler2_hir_ty::package_interface::{
-        ExportedFieldAttrs, ExportedImpl, ExportedImplOrigin, ExportedType, ReExport,
+        ExportedClassBody, ExportedFieldAttrs, ExportedImpl, ExportedImplOrigin, ExportedType,
+        ReExport,
     };
     use bex_vm_types::MountHead;
 
@@ -330,7 +331,8 @@ fn projected_interface(
             &name,
             ExportedType::Class {
                 qtn: WireName::own(Vec::new(), class.name.clone()),
-                fields,
+                // A class built at run time keeps its state in its fields.
+                body: ExportedClassBody::Fields(fields),
                 methods: Vec::new(),
                 generic_params: Vec::new(),
                 generic_param_bounds: Vec::new(),
@@ -477,6 +479,8 @@ fn projected_interface(
         });
     }
     Ok(WireInterface {
+        claimed: baml_base::ClaimedIdentity::default(),
+        compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION.to_owned(),
         dependencies: slots.locators(),
         rows: interface,
     })
@@ -1657,6 +1661,17 @@ fn steps_publishing_a_binding(
 }
 
 impl RuntimeCompiler for ProjectRuntimeCompiler {
+    fn declaration_fingerprints(
+        &self,
+        files: &indexmap::IndexMap<String, String>,
+    ) -> bex_vm_types::DeclFingerprints {
+        crate::hotswap_fingerprint::declaration_fingerprints(
+            files
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str())),
+        )
+    }
+
     fn compile(
         &self,
         request: RuntimeCompileRequest,
@@ -1666,6 +1681,7 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
             packages,
             aliases,
             mode,
+            record_build,
         } = request;
         let mut session_request = None;
         let mut lowered_session = None;
@@ -1981,11 +1997,36 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
                 )
             }
         };
+        // A whole package is a build of its own; a session's submission is
+        // one step of a package that is never built whole.
+        let build = match (&kind, record_build, &emitted.record.metadata) {
+            (ArtifactKind::Package, Some(record), Some(metadata)) => crate::build::registration(
+                &db,
+                workspace,
+                metadata,
+                crate::build::BuildFacts {
+                    build_id: crate::build::new_build_id(),
+                    timestamp_unix_ns: crate::build::unix_now_ns(),
+                    origin: btel_types::BuildOrigin::Dynamic,
+                    git: None,
+                    program: None,
+                },
+            )
+            .ok()
+            .map(|mut build| {
+                if !record.upload_source {
+                    build.source = None;
+                }
+                Box::new(build)
+            }),
+            _ => None,
+        };
         Ok(RuntimeCompileArtifact {
             emitted,
             interface_blob,
             diagnostics,
             kind,
+            build,
         })
     }
 }

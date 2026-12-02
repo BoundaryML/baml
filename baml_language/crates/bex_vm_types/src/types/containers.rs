@@ -1,4 +1,12 @@
-use std::{cell::UnsafeCell, collections::HashMap};
+use std::{
+    cell::UnsafeCell,
+    collections::{
+        HashMap,
+        hash_map::{DefaultHasher, RandomState},
+    },
+    hash::{BuildHasher, BuildHasherDefault, Hasher},
+    sync::LazyLock,
+};
 
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
@@ -429,6 +437,75 @@ impl Array {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct Tuple {
+    pub element_tys: Box<[crate::RealizedTy]>,
+    slots: Box<[Value]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TupleShapeMismatch {
+    pub types: usize,
+    pub values: usize,
+}
+
+impl std::fmt::Display for TupleShapeMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "tuple of {} slot types given {} elements",
+            self.types, self.values
+        )
+    }
+}
+
+impl std::error::Error for TupleShapeMismatch {}
+
+impl Tuple {
+    pub fn new(
+        element_tys: impl Into<Box<[crate::RealizedTy]>>,
+        data: impl IntoIterator<Item = Value>,
+    ) -> Result<Self, TupleShapeMismatch> {
+        let element_tys = element_tys.into();
+        let slots: Box<[Value]> = data.into_iter().collect();
+        if element_tys.len() != slots.len() {
+            return Err(TupleShapeMismatch {
+                types: element_tys.len(),
+                values: slots.len(),
+            });
+        }
+        Ok(Self { element_tys, slots })
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    #[inline]
+    pub fn try_load_slot(&self, idx: usize) -> Option<Value> {
+        self.slots.get(idx).copied()
+    }
+
+    #[inline]
+    pub fn load_slot(&self, idx: usize) -> Value {
+        self.slots[idx]
+    }
+
+    pub fn values_mut(&mut self) -> &mut [Value] {
+        &mut self.slots
+    }
+
+    pub fn slot_values(&self) -> impl ExactSizeIterator<Item = Value> + '_ {
+        self.slots.iter().copied()
+    }
+}
+
 /// Heap-mutable array container.
 ///
 /// Held inline by `Object::Array`. Size: 24 (Vec) + 1 (mutex) + padding = 32 bytes.
@@ -461,26 +538,68 @@ pub type MapWriteGuard<'a> = LockedWriteGuard<'a, Box<MapData>>;
 
 pub type EntryId = u64;
 
-/// Hash a native string key with the same framing as the VM's `Hash` driver.
+/// The keys of every map key hash: std's `RandomState`, whose SipHash-1-3
+/// keys come from the OS once per process. Keys can come from untrusted
+/// input (JSON), so where they land must be unpredictable.
+static MAP_KEY_STATE: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+/// A hasher for the hash a map files a key under: SipHash-1-3 keyed per
+/// process, so unlike `baml.hash.DefaultHasher` its results differ between
+/// processes. A key whose `Hash` runs BAML code writes into one of these.
+pub fn map_key_hasher() -> DefaultHasher {
+    MAP_KEY_STATE.build_hasher()
+}
+
+/// Hash a native string key as the VM's `Hash` driver frames it, so a map
+/// finds a string key whichever of the two hashed it.
 pub fn map_string_hash(key: &str) -> u64 {
     framed_hash(5, key.as_bytes())
 }
 
-/// Hash a native int key with the same framing as the VM's `Hash` driver,
-/// so a map finds an int key whichever of the two hashed it.
+/// Hash a native int key as the VM's `Hash` driver frames it.
 pub fn map_int_hash(key: i64) -> u64 {
     framed_hash(1, &key.to_le_bytes())
 }
 
-/// The `Hash` driver's framing of a primitive (`tag`, byte length, bytes),
-/// hashed with `baml.hash.DefaultHasher`'s algorithm.
+/// The map key hash of the `Hash` driver's framing of a primitive: `tag`,
+/// the byte length, the bytes. A short key is framed on the stack and
+/// written once, which hashes faster than three small writes.
 fn framed_hash(tag: u8, bytes: &[u8]) -> u64 {
-    use std::hash::Hasher;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    hasher.write(&[tag]);
-    hasher.write(&(bytes.len() as u64).to_le_bytes());
-    hasher.write(bytes);
+    const HEADER: usize = 1 + size_of::<u64>();
+    const INLINE: usize = 128;
+    let len = (bytes.len() as u64).to_le_bytes();
+    let mut hasher = map_key_hasher();
+    if HEADER + bytes.len() <= INLINE {
+        let mut stream = [0_u8; INLINE];
+        stream[0] = tag;
+        stream[1..HEADER].copy_from_slice(&len);
+        stream[HEADER..HEADER + bytes.len()].copy_from_slice(bytes);
+        hasher.write(&stream[..HEADER + bytes.len()]);
+    } else {
+        hasher.write(&[tag]);
+        hasher.write(&len);
+        hasher.write(bytes);
+    }
     hasher.finish()
+}
+
+/// The bucket table's hasher. Its keys are map key hashes, already keyed
+/// and well mixed, so they index the table as they are.
+#[derive(Default)]
+struct KeyHashHasher(u64);
+
+impl Hasher for KeyHashHasher {
+    fn write(&mut self, _bytes: &[u8]) {
+        unreachable!("bucket-table keys are u64 hashes")
+    }
+
+    fn write_u64(&mut self, hash: u64) {
+        self.0 = hash;
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -517,9 +636,9 @@ fn spilled_capacity(bucket: &MapBucket) -> usize {
 pub struct MapData {
     /// Fx-hashed: entry ids are this map's own counter, never program input.
     entries: IndexMap<EntryId, MapEntry, FxBuildHasher>,
-    /// Randomly keyed: the hashes come from keys a program may take from
-    /// untrusted input.
-    buckets: HashMap<u64, MapBucket>,
+    /// Indexed by the keys' hashes, which are keyed per process
+    /// ([`map_key_hasher`]): keys may come from untrusted input.
+    buckets: HashMap<u64, MapBucket, BuildHasherDefault<KeyHashHasher>>,
     /// Id slots allocated by buckets that outgrew their inline room, for the
     /// footprint. A bucket keeps its allocation until it is dropped.
     spilled_capacity: usize,
@@ -604,6 +723,12 @@ impl MapData {
 
     pub fn entries(&self) -> impl ExactSizeIterator<Item = (&EntryId, &MapEntry)> {
         self.entries.iter()
+    }
+
+    /// Read one entry in insertion order without copying the map or walking
+    /// earlier entries. The caller holds the map's read guard.
+    pub fn entry_at(&self, index: usize) -> Option<&MapEntry> {
+        self.entries.get_index(index).map(|(_, entry)| entry)
     }
 
     pub fn keys(&self) -> impl ExactSizeIterator<Item = &Value> {
@@ -821,10 +946,6 @@ impl Map {
     /// Locked convenience: whether the map is empty.
     pub fn is_empty(&self) -> bool {
         self.data.lock().data.is_empty()
-    }
-
-    pub fn epoch(&self) -> u64 {
-        self.lock().epoch()
     }
 
     pub fn snapshot_bucket(&self, hash: u64) -> (u64, Vec<(EntryId, MapEntry)>) {

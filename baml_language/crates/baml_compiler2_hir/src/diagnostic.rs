@@ -54,6 +54,8 @@ pub enum Hir2Diagnostic {
     },
     /// Builtin-only syntax used outside builtin stdlib files.
     BuiltinOnlySyntax { feature: String, span: TextRange },
+    /// A `@@rust_type` class declared a field; `span` is the first one's name.
+    RustTypeClassHasFields { class_name: Name, span: TextRange },
     /// A binding, item, or type parameter named `root`, the path to the
     /// package itself.
     RootIsReserved { span: TextRange },
@@ -76,6 +78,10 @@ pub enum Hir2Diagnostic {
     DuplicatePatternBinding { name: Name, sites: Vec<TextRange> },
     /// A class destructure names the same field more than once.
     DuplicatePatternField { name: Name, sites: Vec<TextRange> },
+    /// A class literal names the same field more than once (e.g.
+    /// `Pair { a: null, a: 1 }`). `sites` lists every field-name span for
+    /// `name` in source order; the first is the original.
+    DuplicateObjectField { name: Name, sites: Vec<TextRange> },
     /// Two or more members of a class or enum serialize to the same JSON key —
     /// either two members share an `@alias("k")`, or one member's name equals
     /// another member's `@alias`. Because an aliased member's real name is never
@@ -373,7 +379,7 @@ impl Hir2Diagnostic {
                 span,
             } => {
                 let sigil = position.sigil();
-                let valid = baml_base::schema_attribute_specs_at(*position)
+                let valid = baml_base::user_attribute_specs_at(*position)
                     .map(|spec| format!("`{sigil}{}`", spec.name))
                     .collect::<Vec<_>>();
                 let valid = if valid.is_empty() {
@@ -412,6 +418,21 @@ impl Hir2Diagnostic {
                 .with_primary(Span { file_id, range: *span }, "not valid here")
                 .with_phase(DiagnosticPhase::Hir)
             }
+            Hir2Diagnostic::RustTypeClassHasFields { class_name, span } => Diagnostic::error(
+                DiagnosticId::RustTypeClassHasFields,
+                format!(
+                    "class `{class_name}` is a `@@rust_type` class and cannot declare fields: its \
+                     state lives in Rust"
+                ),
+            )
+            .with_primary(
+                Span {
+                    file_id,
+                    range: *span,
+                },
+                "field on a `@@rust_type` class",
+            )
+            .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::RootIsReserved { span } => Diagnostic::error(
                 DiagnosticId::RootIsReserved,
                 "`root` is the path to this package and cannot name a binding, an item, or a \
@@ -505,6 +526,31 @@ impl Hir2Diagnostic {
                             range: *range,
                         },
                         format!("field `{name}` destructured again here"),
+                    );
+                }
+                diag.with_phase(DiagnosticPhase::Hir)
+            }
+            Hir2Diagnostic::DuplicateObjectField { name, sites } => {
+                let first = sites.first().copied().unwrap_or_default();
+                let rest = sites.get(1..).unwrap_or(&[]);
+                let mut diag = Diagnostic::error(
+                    DiagnosticId::DuplicateField,
+                    format!("duplicate field `{name}` in class literal"),
+                )
+                .with_secondary(
+                    Span {
+                        file_id,
+                        range: first,
+                    },
+                    format!("field `{name}` first set here"),
+                );
+                for range in rest {
+                    diag = diag.with_primary(
+                        Span {
+                            file_id,
+                            range: *range,
+                        },
+                        format!("field `{name}` set again here"),
                     );
                 }
                 diag.with_phase(DiagnosticPhase::Hir)

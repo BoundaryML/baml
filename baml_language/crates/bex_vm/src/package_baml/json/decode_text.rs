@@ -15,12 +15,9 @@
 
 use std::sync::Arc;
 
-use baml_type::MediaKind;
+use baml_type::ConcreteMediaKind;
 use bex_heap::TlabHolder;
-use bex_vm_types::{
-    BexStr, Object, RealizedTy, TypeHead, Value,
-    types::{Array, Instance},
-};
+use bex_vm_types::{BexStr, Object, RealizedTy, TypeHead, Value, types::Array};
 
 use super::{
     MediaFields,
@@ -66,11 +63,7 @@ impl TextDecoder<'_, '_> {
         match ty {
             RealizedTy::Null => reader.null().map(|()| Value::NULL),
             RealizedTy::Bool => reader.bool().map(Value::bool),
-            RealizedTy::Int => reader
-                .number()?
-                .as_i64()
-                .and_then(Value::try_int)
-                .ok_or(Stop),
+            RealizedTy::Int => Ok(vm.int_value(reader.number()?.as_i64().ok_or(Stop)?)),
             RealizedTy::Bigint => {
                 let bigint = self.bigint()?;
                 vm.try_alloc_bigint(Arc::new(bigint)).map_err(|_| Stop)
@@ -86,6 +79,7 @@ impl TextDecoder<'_, '_> {
                 Ok(Value::object(vm.alloc_string(text)))
             }
             RealizedTy::List(element) => self.list(vm, element),
+            RealizedTy::Tuple(slots) => self.tuple(vm, slots),
             RealizedTy::Map { key, value } => self.map(vm, key, value),
             RealizedTy::TypeAlias(head) if vm.stdlib_heads().is_json_alias(*head) => {
                 self.parser.value(vm)
@@ -110,11 +104,9 @@ impl TextDecoder<'_, '_> {
                 Ok(Value::object(vm.alloc_variant(head.ptr(), index)))
             }
             RealizedTy::Media(kind) => {
-                let head = kind
-                    .wrapper_class()
-                    .and_then(|wrapper| vm.lang_head(wrapper))
-                    .ok_or(Stop)?;
-                self.media(vm, *kind, head)
+                let kind = kind.concrete().ok_or(Stop)?;
+                let head = vm.lang_head(kind.wrapper_class()).ok_or(Stop)?;
+                self.media(vm, kind, head)
             }
             RealizedTy::Union(members) => self.union(vm, members),
             RealizedTy::Literal(literal, _) => self.literal(vm, literal),
@@ -128,7 +120,6 @@ impl TextDecoder<'_, '_> {
             | RealizedTy::Function { .. }
             | RealizedTy::Future(..)
             | RealizedTy::Never
-            | RealizedTy::RustType
             | RealizedTy::Type => Err(Stop),
         }
     }
@@ -145,6 +136,23 @@ impl TextDecoder<'_, '_> {
         Ok(Value::object(
             vm.alloc(Object::Array(Array::new(element.clone(), items))),
         ))
+    }
+
+    fn tuple(&mut self, vm: &mut BexVm, slots: &[RealizedTy]) -> Result<Value, Stop> {
+        self.parser.reader.open_array()?;
+        let mut items = Vec::with_capacity(slots.len());
+        for slot in slots {
+            if !self.parser.reader.next_element(items.is_empty())? {
+                return Err(Stop);
+            }
+            items.push(self.value(vm, slot)?);
+        }
+        if self.parser.reader.next_element(items.is_empty())? {
+            return Err(Stop);
+        }
+        let tuple = bex_vm_types::Tuple::new(slots.to_vec(), items)
+            .unwrap_or_else(|_| unreachable!("one element is read per slot"));
+        Ok(Value::object(vm.tlab.alloc_tuple(tuple)))
     }
 
     /// A recursive alias decodes as its definition.
@@ -221,7 +229,7 @@ impl TextDecoder<'_, '_> {
                 Ok(Value::object(vm.alloc_string(expected.as_str())))
             }
             baml_type::Literal::Int(expected) => match reader.number()?.as_i64() {
-                Some(actual) if actual == *expected => Ok(Value::int(actual)),
+                Some(actual) if actual == *expected => Ok(vm.int_value(actual)),
                 _ => Err(Stop),
             },
             baml_type::Literal::Float(expected) => {
@@ -317,15 +325,20 @@ impl TextDecoder<'_, '_> {
             };
             values.push(value);
         }
-        Ok(Value::object(vm.alloc(Object::Instance(Instance::new(
+        Ok(Value::object(vm.tlab.alloc_instance_with_type_args(
             plan.class,
             plan.type_args.clone(),
             values,
-        )))))
+        )))
     }
 
     /// A media value from its tagged object.
-    fn media(&mut self, vm: &mut BexVm, kind: MediaKind, head: TypeHead) -> Result<Value, Stop> {
+    fn media(
+        &mut self,
+        vm: &mut BexVm,
+        kind: ConcreteMediaKind,
+        head: TypeHead,
+    ) -> Result<Value, Stop> {
         let reader = &mut self.parser.reader;
         reader.open_object()?;
         let mut fields = MediaFields::default();

@@ -9,6 +9,7 @@ const COLUMNS: { title: string; links: [string, string][] }[] = [
   {
     links: [
       ['Overview', '/'],
+      ['BAML Quickstart', '/quickstart'],
       ['Adopt', '/adopt'],
       ['How BAML works', '/how-baml-works'],
       ['Pricing', '/pricing'],
@@ -42,7 +43,7 @@ export default function Footer() {
       <div className={`${WRAP} pt-20 pb-10 flex flex-col gap-16 lg:gap-[72px]`}>
         <div className={LANES}>
           <div className={`${LEFT} flex flex-col gap-[18px]`}>
-            <BoundaryLogo className="self-start h-[62px] w-auto text-white" />
+            <BoundaryLogo className="self-start h-[44px] w-auto text-white sm:h-[62px]" />
           </div>
           {/* Three nowrap columns at 72px gaps need more room than the 528px copy lane leaves
               them at 1024, and the overflow put a horizontal scrollbar on the whole page. They go
@@ -53,7 +54,7 @@ export default function Footer() {
           >
             {COLUMNS.map((c) => (
               <div
-                className="tap-list flex flex-col gap-3 min-w-[120px] whitespace-nowrap"
+                className="tap-list flex flex-col gap-3 min-w-[120px] whitespace-nowrap max-[359px]:whitespace-normal"
                 key={c.title}
               >
                 <p className="text-footer-muted">{c.title}</p>
@@ -85,7 +86,7 @@ export default function Footer() {
             </a>
           </div>
           <span className="text-[15px] font-medium leading-[18px] tracking-[-0.01em] text-footer-accent">
-            The unified software stack for agents.
+            The hyper-observable programming language.
           </span>
         </div>
       </div>

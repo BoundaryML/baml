@@ -52,7 +52,7 @@ fn lower_codegen_default(
         ast::Expr::Array { elements } if elements.is_empty() => Some(
             cg::FunctionArgumentDefault::Literal(cg::DefaultLiteral::EmptyList),
         ),
-        ast::Expr::Map { entries } if entries.is_empty() => Some(
+        ast::Expr::Map { members } if members.is_empty() => Some(
             cg::FunctionArgumentDefault::Literal(cg::DefaultLiteral::EmptyMap),
         ),
         // Only empty array/map defaults become structured
@@ -724,6 +724,7 @@ fn convert_tir_leaf(
             value: Box::new(convert(v)),
         },
         TirTy::Union(members) => cg::Ty::Union(members.iter().map(convert).collect()),
+        TirTy::Tuple(elements) => cg::Ty::Tuple(elements.iter().map(convert).collect()),
         TirTy::Function {
             params,
             ret,
@@ -744,7 +745,6 @@ fn convert_tir_leaf(
         TirTy::Future(value, error) => {
             cg::Ty::Future(Box::new(convert(value)), Box::new(convert(error)))
         }
-        TirTy::RustType => cg::Ty::RustType,
         TirTy::Type => cg::Ty::Type,
         TirTy::Resource => cg::Ty::Resource,
         TirTy::PromptAst => cg::Ty::PromptAst,

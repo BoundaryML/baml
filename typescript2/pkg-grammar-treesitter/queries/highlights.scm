@@ -9,6 +9,7 @@
 
 (identifier) @variable
 (property_identifier) @property
+(tuple_index) @property
 
 ; ---------------------------------------------------------------------------
 ; Comments
@@ -70,6 +71,7 @@
   "const"
   "watch"
   "as"
+  "upcast"
   "with"
   "dynamic"
 ] @keyword

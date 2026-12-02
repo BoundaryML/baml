@@ -49,7 +49,6 @@ internal static unsafe class Program
         VerifyOptional();
         VerifyNullable();
         VerifyUnions();
-        VerifyIntegerBoundary();
         VerifyProtocolSurfaceIsPrivate();
         VerifyGeneratedContract();
         VerifyPrimitiveProtocol();
@@ -63,6 +62,7 @@ internal static unsafe class Program
         VerifySafeHandleOwnership();
         VerifyStreamProtocolOwnership();
         VerifyMediaAndHandleProtocol();
+        VerifyTupleOwnership();
         Console.WriteLine("managed_foundation=ok");
         return 0;
     }
@@ -79,6 +79,13 @@ internal static unsafe class Program
             VerifyStreamProtocolOwnership();
             VerifyMediaAndHandleProtocol();
             Console.WriteLine("managed_abi_migration=ok");
+            return 0;
+        }
+
+        if (args.Length == 1 && args[0] == "tuple-ownership")
+        {
+            VerifyTupleOwnership();
+            Console.WriteLine("managed_tuple_ownership=ok");
             return 0;
         }
 
@@ -310,22 +317,6 @@ internal static unsafe class Program
         Require(!omitted.IsSet, "optional union omission changed");
         Require(supplied.IsSet && supplied.Value == text, "optional union value changed");
         Require(nullable is null, "nullable union null changed");
-    }
-
-    private static void VerifyIntegerBoundary()
-    {
-        Require(BamlInteger.Require(BamlInteger.Minimum, "$.min") == BamlInteger.Minimum, "min rejected");
-        Require(BamlInteger.Require(BamlInteger.Maximum, "$.max") == BamlInteger.Maximum, "max rejected");
-        foreach (long value in new[]
-                 {
-                     BamlInteger.Minimum - 1,
-                     BamlInteger.Maximum + 1,
-                     long.MinValue,
-                     long.MaxValue,
-                 })
-        {
-            Expect<BamlProtocolException>(() => _ = BamlInteger.Require(value, "$.value"));
-        }
     }
 
     private static void VerifyProtocolSurfaceIsPrivate()
@@ -748,8 +739,8 @@ internal static unsafe class Program
         [
             BamlGeneratedValue.CreateNull(),
             BamlGeneratedValue.CreateBool(true),
-            BamlGeneratedValue.CreateInt(BamlInteger.Minimum),
-            BamlGeneratedValue.CreateInt(BamlInteger.Maximum),
+            BamlGeneratedValue.CreateInt(long.MinValue),
+            BamlGeneratedValue.CreateInt(long.MaxValue),
             BamlGeneratedValue.CreateFloat(1.25),
             BamlGeneratedValue.CreateString("héllo\0雪"),
             BamlGeneratedValue.CreateBytes([0, 1, 254, 255]),
@@ -798,20 +789,15 @@ internal static unsafe class Program
         Expect<BamlProtocolException>(() =>
             _ = stringRegistry.Encode(stringType, "\ud800"));
 
+        // A BAML int is 64-bit: every long crosses unchanged.
         Require(
-            PrimitiveProtocol.Decode(new BamlOutboundValue { IntValue = BamlInteger.Minimum }).ReadInt()
-                == BamlInteger.Minimum,
+            PrimitiveProtocol.Decode(new BamlOutboundValue { IntValue = long.MinValue }).ReadInt()
+                == long.MinValue,
             "minimum outbound BAML integer changed");
         Require(
-            PrimitiveProtocol.Decode(new BamlOutboundValue { IntValue = BamlInteger.Maximum }).ReadInt()
-                == BamlInteger.Maximum,
+            PrimitiveProtocol.Decode(new BamlOutboundValue { IntValue = long.MaxValue }).ReadInt()
+                == long.MaxValue,
             "maximum outbound BAML integer changed");
-        Expect<BamlProtocolException>(() =>
-            _ = PrimitiveProtocol.Decode(
-                new BamlOutboundValue { IntValue = BamlInteger.Minimum - 1 }));
-        Expect<BamlProtocolException>(() =>
-            _ = PrimitiveProtocol.Decode(
-                new BamlOutboundValue { IntValue = BamlInteger.Maximum + 1 }));
         Expect<BamlProtocolException>(() =>
             _ = PrimitiveProtocol.Decode(
                 new BamlOutboundValue { FloatValue = double.PositiveInfinity }));
@@ -1648,7 +1634,7 @@ internal static unsafe class Program
 
         BamlValue explicitNull = BamlValue.Null;
         BamlValue boolValue = BamlValue.Bool(true);
-        BamlValue intValue = BamlValue.Int(BamlInteger.Maximum);
+        BamlValue intValue = BamlValue.Int(long.MaxValue);
         BamlValue floatValue = BamlValue.Float(1.5);
         BamlValue bigIntValue = BamlValue.BigInt(
             BigInteger.Parse("123456789012345678901234567890", CultureInfo.InvariantCulture));
@@ -1665,8 +1651,8 @@ internal static unsafe class Program
             explicitNull.Kind == BamlValueKind.Null
                 && explicitNull.Type.Kind == BamlTypeDescriptorKind.Null
                 && boolValue.As<bool>()
-                && intValue.As<long>() == BamlInteger.Maximum
-                && intValue.As<long?>() == BamlInteger.Maximum
+                && intValue.As<long>() == long.MaxValue
+                && intValue.As<long?>() == long.MaxValue
                 && floatValue.As<double>() == 1.5
                 && bigIntValue.As<BigInteger>()
                     == BigInteger.Parse(
@@ -1698,7 +1684,6 @@ internal static unsafe class Program
         Expect<BamlTypeMappingException>(() => _ = BamlValue.From<string?>(null));
         Expect<BamlTypeMappingException>(() => _ = explicitNull.As<string>());
         Expect<BamlTypeMismatchException>(() => _ = stringValue.As<long>());
-        Expect<BamlTypeMappingException>(() => _ = BamlValue.Int(BamlInteger.Maximum + 1));
         Expect<BamlTypeMappingException>(() => _ = BamlValue.Float(double.PositiveInfinity));
         Expect<BamlTypeMappingException>(() => _ = BamlValue.List([null!]));
         Expect<BamlTypeMappingException>(() => _ = BamlValue.Map(
@@ -2654,27 +2639,14 @@ internal static unsafe class Program
         BamlGeneratedRegistryBuilder handleRegistryBuilder =
             BamlGeneratedContract.CreateRegistryBuilder(BamlGeneratedContract.Version);
         var handleContext = new BamlGeneratedCodecContext(handleRegistryBuilder.Build());
-        byte[] responseMetadata = resourceWire.Ty.ToByteArray();
-        BamlGeneratedValue exactHandle = handleContext.Handle(
-            handle,
-            "baml.http.Response",
-            responseMetadata);
+        BamlGeneratedValue exactHandle = handleContext.Handle(handle, "baml.http.Response");
         Require(
-            ReferenceEquals(
-                handleContext.ReadHandle(
-                    exactHandle,
-                    "baml.http.Response",
-                    responseMetadata),
-                handle),
+            ReferenceEquals(handleContext.ReadHandle(exactHandle, "baml.http.Response"), handle),
             "exact opaque-resource codec changed wrapper ownership");
-        byte[] globMetadata = new BamlTy
-        {
-            ClassTy = new BamlTyClass { Name = "baml.glob.Glob" },
-        }.ToByteArray();
         Expect<BamlTypeMappingException>(() =>
-            _ = handleContext.Handle(handle, "baml.glob.Glob", globMetadata));
+            _ = handleContext.Handle(handle, "baml.glob.Glob"));
         Expect<BamlProtocolException>(() =>
-            _ = handleContext.ReadHandle(exactHandle, "baml.glob.Glob", globMetadata));
+            _ = handleContext.ReadHandle(exactHandle, "baml.glob.Glob"));
 
         var rowsClass = new BamlTyClass { Name = "baml.csv.Rows" };
         rowsClass.TypeArgs.Add(PrimitiveType(BamlTyPrimitiveKind.BamlTyPrimitiveString));
@@ -2844,6 +2816,94 @@ internal static unsafe class Program
             "a type naming one declaration twice did not release each occurrence exactly once");
     }
 
+    private static void VerifyTupleOwnership()
+    {
+        BamlApiV1 table = CreateValidTable();
+        var api = new NativeApi(&table, "test");
+        var responseType = new BamlTy { ClassTy = new BamlTyClass { Name = "baml.http.Response" } };
+        BamlTy intType = PrimitiveType(BamlTyPrimitiveKind.BamlTyPrimitiveInt);
+        BamlTy stringType = PrimitiveType(BamlTyPrimitiveKind.BamlTyPrimitiveString);
+        BamlOutboundValue Response(ulong key) => new()
+        {
+            HandleValue = new BamlOutboundHandle
+            {
+                Key = key,
+                HandleType = BamlHandleType.AdtTaggedHeapHandle,
+                Ty = responseType.Clone(),
+            },
+        };
+        static BamlTy TupleType(params BamlTy[] slots)
+        {
+            var tuple = new BamlTyTuple();
+            tuple.Items.Add(slots.Select(slot => slot.Clone()));
+            return new BamlTy { Tuple = tuple };
+        }
+
+        var malformed = new BamlValueTuple
+        {
+            TupleType = TupleType(intType, stringType),
+        };
+        malformed.Items.Add(new BamlOutboundValue { IntValue = 1 });
+        var outer = new BamlValueTuple
+        {
+            TupleType = TupleType(responseType, responseType, TupleType(intType, stringType)),
+        };
+        outer.Items.Add(Response(900));
+        outer.Items.Add(Response(901));
+        outer.Items.Add(new BamlOutboundValue { TupleValue = malformed });
+        clonedHandles = 0;
+        releasedHandles = 0;
+        Expect<BamlProtocolException>(() =>
+            _ = PrimitiveProtocol.DecodeCallResult(
+                new BamlOutboundResult { Ok = new BamlOutboundValue { TupleValue = outer } }
+                    .ToByteArray(),
+                "tuple",
+                api));
+        Require(
+            releasedHandles == 2 && clonedHandles == 0,
+            $"a tuple slot failure did not release the earlier slots' handles exactly once (released {releasedHandles}, cloned {clonedHandles})");
+
+        var untyped = new BamlValueTuple();
+        untyped.Items.Add(Response(903));
+        untyped.Items.Add(Response(904));
+        releasedHandles = 0;
+        Expect<BamlProtocolException>(() =>
+            _ = PrimitiveProtocol.DecodeCallResult(
+                new BamlOutboundResult { Ok = new BamlOutboundValue { TupleValue = untyped } }
+                    .ToByteArray(),
+                "tuple",
+                api));
+        Require(
+            releasedHandles == 2 && clonedHandles == 0,
+            $"a tuple missing its type did not release its slots' handles exactly once (released {releasedHandles}, cloned {clonedHandles})");
+
+        var pair = new BamlValueTuple { TupleType = TupleType(responseType, intType) };
+        pair.Items.Add(Response(902));
+        pair.Items.Add(new BamlOutboundValue { IntValue = 7 });
+        releasedHandles = 0;
+        var value = new BamlValue(PrimitiveProtocol.DecodeCallResult(
+            new BamlOutboundResult { Ok = new BamlOutboundValue { TupleValue = pair } }.ToByteArray(),
+            "tuple",
+            api));
+        Require(
+            value.Kind == BamlValueKind.Tuple && releasedHandles == 0 && clonedHandles == 0,
+            "a decoded tuple did not keep its slot handle");
+        Require(!value.TryGet(out (string, long) _), "a tuple of other slot types was accepted");
+        Require(
+            !value.TryGet(out (Baml.BamlHandle, long, long) _),
+            "a tuple of another arity was accepted");
+        IReadOnlyList<BamlValue> slots = value.As<IReadOnlyList<BamlValue>>();
+        IReadOnlyList<BamlValue> again = value.As<IReadOnlyList<BamlValue>>();
+        Require(
+            slots.Count == 2
+                && slots[0].Kind == BamlValueKind.Handle
+                && slots[0].Equals(again[0])
+                && slots[1].As<long>() == 7L
+                && releasedHandles == 0
+                && clonedHandles == 0,
+            "the list fallback claimed, cloned or released a slot handle");
+    }
+
     private static BamlOutboundResult MediaHandleResult(
         string classIdentity,
         ulong key,
@@ -2870,7 +2930,7 @@ internal static unsafe class Program
 
     private static BamlApiV1 CreateValidTable() => new()
     {
-        AbiVersion = 5,
+        AbiVersion = 6,
         StructSize = (nuint)sizeof(BamlApiV1),
         Version = &Version,
         InitializeRuntimeFromBlob = &Initialize,
@@ -3064,7 +3124,7 @@ internal static unsafe class Program
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void RegisterHostRelease(delegate* unmanaged[Cdecl]<ulong, void> callback)
+    private static void RegisterHostRelease(delegate* unmanaged[Cdecl]<ulong, ulong, void> callback)
     {
     }
 

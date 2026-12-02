@@ -12,6 +12,7 @@
 
 pub(crate) mod agent_command;
 pub(crate) mod auth;
+pub(crate) mod build_record;
 pub(crate) mod bytecode_cache;
 #[cfg(test)]
 mod cache_test_support;
@@ -30,9 +31,9 @@ mod embed_telemetry;
 pub(crate) mod format;
 pub(crate) mod generate;
 pub(crate) mod help_command;
+pub(crate) mod hot_reload;
 pub(crate) mod ide_command;
 pub(crate) mod init_command;
-pub(crate) mod log_output;
 pub(crate) mod lsp;
 pub(crate) mod optional_duration;
 pub(crate) mod output;

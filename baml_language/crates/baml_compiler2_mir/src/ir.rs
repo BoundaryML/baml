@@ -3,7 +3,7 @@
 //! This module defines the core types for the Mid-level Intermediate Representation:
 //! functions as control flow graphs, basic blocks, statements, terminators, and operands.
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use baml_base::{Name, Span};
 pub use baml_compiler2_ast::BuiltinKind;
@@ -317,6 +317,39 @@ pub struct BasicBlock<'db> {
     /// suspend. Fixed at creation, like `unwind`; the emitter derives the
     /// bytecode's shield table from it.
     pub shielded: bool,
+    /// Set on a block the inliner copied out of a callee: whose body it came
+    /// from and where it was called. `None` for the function's own code.
+    /// Fixed at creation, like `unwind`, and never merged away: the emitter
+    /// records the scope of the block each instruction's statement is in, so
+    /// an error raised there still reports the callee's frame.
+    pub inline: Option<Arc<InlineScope<'db>>>,
+}
+
+/// The call an inlined block stands in for. A stack trace taken while the
+/// block runs shows one frame for `callee`, as if the call had been made,
+/// below the frame of the code that called it: the `parent` scope's callee,
+/// or the function the block is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineScope<'db> {
+    /// The function the block was copied from: a declared function, or a
+    /// lambda of the function the block is in.
+    pub callee: MirFunctionId<'db>,
+    /// The span of the call the copy replaced, in the caller's source.
+    pub call_span: Option<Span>,
+    /// The scope of the block that held the call, when that block was
+    /// itself inlined.
+    pub parent: Option<Arc<InlineScope<'db>>>,
+    /// Whether `callee` is written in Rust and the block is from the BAML
+    /// form of it. The frame a stack trace shows is then the Rust
+    /// function's, which has no file and no lines.
+    pub native: bool,
+}
+
+impl<'db> InlineScope<'db> {
+    /// This scope and its ancestors, innermost first.
+    pub fn chain(&self) -> impl Iterator<Item = &InlineScope<'db>> {
+        std::iter::successors(Some(self), |scope| scope.parent.as_deref())
+    }
 }
 
 impl BasicBlock<'_> {
@@ -332,6 +365,7 @@ impl BasicBlock<'_> {
             handling: None,
             landing: None,
             shielded: false,
+            inline: None,
         }
     }
 
@@ -418,7 +452,7 @@ pub enum StatementKind<'db> {
     /// Only ever targets a local whose `is_captured` is set, and every read,
     /// write, or closure capture of that local is dominated by one of its
     /// `FreshCell`s: that is what makes a deref load discardable
-    /// ([`Rvalue::can_discard`]) and per-iteration closures correct.
+    /// and per-iteration closures correct.
     FreshCell { local: Local, carry_value: bool },
 
     /// Compiler intrinsic — a void side effect (log, send event).
@@ -485,6 +519,15 @@ pub enum TypeTest<'db> {
 }
 
 impl TypeTest<'_> {
+    /// Every template the test carries, for rewriting in place.
+    pub fn for_each_template_mut(&mut self, f: &mut impl FnMut(&mut TyTemplate)) {
+        match self {
+            Self::Class { args, .. } => args.iter_mut().for_each(f),
+            Self::Enum(_) => {}
+            Self::Template(template) => f(template),
+        }
+    }
+
     /// Every frame type-argument slot the test reads.
     pub fn for_each_type_arg_ref(&self, f: &mut impl FnMut(u32)) {
         match self {
@@ -803,6 +846,7 @@ pub enum IndexKind {
     Array,
     /// Map indexing: `map[key]`
     Map,
+    Tuple,
 }
 
 /// A place in memory (lvalue).
@@ -922,7 +966,9 @@ pub enum BoundFrame {
 #[derive(Debug, Clone)]
 pub enum Rvalue<'db> {
     /// Detached settings, or null when hook selection is suppressed.
-    TraceHookSettings { with_settings: bool },
+    TraceHookSettings {
+        with_settings: bool,
+    },
     /// Use an operand directly.
     Use(Operand<'db>),
 
@@ -934,7 +980,10 @@ pub enum Rvalue<'db> {
     },
 
     /// Unary operation: `!_1`, `-_1`
-    UnaryOp { op: UnaryOp, operand: Operand<'db> },
+    UnaryOp {
+        op: UnaryOp,
+        operand: Operand<'db>,
+    },
 
     /// Strings joined left to right, in one step: `concat(_1, _2, _3)`. What
     /// a chain of string `+` (and so a template) lowers to; always three or
@@ -974,7 +1023,6 @@ pub enum Rvalue<'db> {
     /// - Classes: assigned unique IDs starting at 100
     TypeTag(Place),
 
-    /// Get length of array: `len(_1)`
     Len(Place),
 
     /// Type check for pattern matching: `is_type(_1, Type)`
@@ -1005,7 +1053,10 @@ pub enum Rvalue<'db> {
     /// emitter to sniff out. `tag` is a `baml_type::typetag` constant; the
     /// emitter lowers this to the same `IsType`-against-`Int` bytecode as the
     /// other coarse tag checks.
-    IsTypeTag { operand: Operand<'db>, tag: i64 },
+    IsTypeTag {
+        operand: Operand<'db>,
+        tag: i64,
+    },
 
     /// Whether the type value `ty` satisfies the interface bound `bound`, the
     /// check a `let type T extends I = …` statement makes: the question a
@@ -1184,13 +1235,6 @@ impl<'db> Rvalue<'db> {
         }
     }
 
-    /// Whether an unused evaluation can be erased, including its operand reads.
-    /// Allocation identity is unobservable when the result does not escape, but
-    /// evaluating an initializer can still fail (checked arithmetic or indexing).
-    pub fn can_discard(&self) -> bool {
-        self.can_discard_with(|_| false)
-    }
-
     /// A bounds proof applies to this evaluation site, not to the entire local.
     pub(crate) fn can_discard_with(&self, in_bounds: impl Fn(&Place) -> bool) -> bool {
         fn read(place: &Place, in_bounds: &impl Fn(&Place) -> bool) -> bool {
@@ -1240,6 +1284,14 @@ impl<'db> Rvalue<'db> {
             | Self::CurrentPackage
             | Self::Uint8Array(_)
             | Self::MakeGenericFunction { .. } => true,
+            // An instance with a finalizer is observed when it is collected.
+            Self::Aggregate {
+                kind:
+                    AggregateKind::Class {
+                        finalizable: true, ..
+                    },
+                ..
+            } => false,
             // Joining strings cannot fail.
             Self::Array(_, elements)
             | Self::ConcatStrings(elements)
@@ -1279,9 +1331,19 @@ pub enum AggregateKind<'db> {
     /// `enclosing_generic_params()`). These templates are emitted as
     /// `LoadType` instructions before `AllocInstance` so the VM can store
     /// resolved `Ty` values in `Instance::class_type_args`.
+    ///
+    /// `finalizable` says the class may have a `cleanup` finalizer, as the
+    /// package that wrote the literal sees it. The collector runs the
+    /// finalizer when the instance dies, so building one is an effect even
+    /// when nothing reads the result: `Rvalue::can_discard_with` refuses it,
+    /// and with it every pass that drops unused evaluations.
     Class {
         class: baml_compiler2_hir_ty::extern_loc::ClassRef<'db>,
         type_arg_templates: Vec<TyTemplate>,
+        finalizable: bool,
+    },
+    Tuple {
+        element_templates: Vec<TyTemplate>,
     },
 }
 
@@ -1405,6 +1467,17 @@ pub enum FunctionOwner<'db> {
     Synthetic(Box<MirFunctionId<'db>>),
 }
 
+impl<'db> MirFunctionId<'db> {
+    /// The source file the function is written in. A synthetic function is
+    /// written inside its owner.
+    pub fn file(&self, db: &'db dyn crate::Db) -> baml_base::SourceFile {
+        match self {
+            MirFunctionId::Declared(function) => function.file(db),
+            MirFunctionId::Synthetic { parent, .. } => parent.file(db),
+        }
+    }
+}
+
 impl MirFunctionId<'_> {
     /// The name this function displays as — the declaration's canonical
     /// display name, or the synthetic spelling `<lambda(owner, i)>` /
@@ -1463,6 +1536,15 @@ impl MirFunctionId<'_> {
 }
 
 impl<'db> FunctionOwner<'db> {
+    /// The source file the owner is written in.
+    pub fn file(&self, db: &'db dyn crate::Db) -> baml_base::SourceFile {
+        match self {
+            FunctionOwner::Function(function) => function.file(db),
+            FunctionOwner::Let(binding) => binding.file(db),
+            FunctionOwner::Synthetic(id) => id.file(db),
+        }
+    }
+
     /// The spelling a synthetic function names this owner by — see
     /// [`MirFunctionId::short_name`].
     pub fn short_name(&self, db: &dyn crate::Db) -> String {

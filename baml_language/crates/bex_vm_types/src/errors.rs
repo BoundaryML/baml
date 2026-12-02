@@ -25,13 +25,6 @@ pub enum VmPanic {
     #[error("division by zero: {left:?} / {right:?}")]
     DivisionByZero { left: Value, right: Value },
 
-    /// An `int` (i63) arithmetic operation overflowed the representable
-    /// range `[INT_MIN, INT_MAX]`. Carries a human-readable description of
-    /// the operation (e.g. `"4611686018427387903 + 1"`); built only on the
-    /// cold overflow path, so the `String` alloc never touches hot code.
-    #[error("integer overflow: {message}")]
-    IntegerOverflow { message: String },
-
     // Raised by array and byte-array subscripting, so the message stays generic
     // ("index", not "array index").
     #[error("index out of bounds: {index} of {length}")]
@@ -231,6 +224,15 @@ pub enum VmInternalError {
         got: ::core::any::TypeId,
     },
 
+    /// A `@@rust_type` instance holds a payload of another kind than its
+    /// class declares, which [`crate::RustInstance::fits`] rules out.
+    #[error("a `{class}` instance holds a {got:?} payload, not a {expected:?} one")]
+    RustPayloadMismatch {
+        class: &'static str,
+        expected: baml_base::RustPayloadKind,
+        got: baml_base::RustPayloadKind,
+    },
+
     #[error("cannot apply binary operation: {left} {op} {right}")]
     CannotApplyBinOp { left: Type, right: Type, op: BinOp },
 
@@ -269,14 +271,6 @@ pub enum VmInternalError {
     #[error("global slot {} was read before its initializer ran", slot.raw())]
     GlobalReadBeforeInit { slot: crate::GlobalIndex },
 
-    /// A native resource handle (SSE stream, WebSocket stream, …) did not
-    /// resolve in the registry that owns it. The sysop holds a live
-    /// `ResourceHandle` for the whole call and the registry entry is removed
-    /// only when the last handle drops, so a missing entry is a registry
-    /// invariant violation rather than anything user code can provoke.
-    #[error("resource handle {key} of kind `{kind}` did not resolve in its registry")]
-    UnresolvedResourceHandle { kind: &'static str, key: usize },
-
     /// A bridge-layer fault that prevented a host operation from
     /// proceeding — e.g. `external_to_outbound` could not serialize a
     /// `BexExternalValue` (engine→bridge wire-encoding bug), or the
@@ -311,10 +305,6 @@ pub enum VmInternalError {
     /// catchable `InvalidArgument` for the program to handle.
     #[error("malformed argument: {message}")]
     MalformedArgument { message: String },
-    /// A compiled function body (`Function::compiled_body`) violated
-    /// the contract the call path relies on, e.g. by yielding.
-    #[error("compiled body: {message}")]
-    CompiledBody { message: String },
 
     /// A `VirtualCall` found no `implements` rule for the receiver's runtime
     /// concrete type and the call's interface. The type checker only emits a
@@ -325,6 +315,9 @@ pub enum VmInternalError {
     /// failure kinds.)
     #[error("virtual call could not resolve interface method `{method}`")]
     UnresolvedVirtualCall { method: String },
+
+    #[error("tuple of {arity} elements allocated at the type `{ty}`")]
+    TupleTypeMismatch { arity: usize, ty: String },
 
     /// An impl rule's `interface_head` does not point at an `Object::Interface`.
     /// The head is bound to the rule's interface declaration at load/graft, so
@@ -500,14 +493,6 @@ impl VmRustFnError {
         Self::Thrown {
             value,
             throw_kind: ThrowKind::Fresh,
-        }
-    }
-
-    #[must_use]
-    pub const fn thrown_rethrow(value: Value) -> Self {
-        Self::Thrown {
-            value,
-            throw_kind: ThrowKind::Rethrow,
         }
     }
 }

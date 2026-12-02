@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use baml_type::TypeName;
 use bex_engine::{BexEngine, BexExternalValue, EngineError, FunctionCallContextBuilder};
-use bex_external_types::{BexExternalAdt, MediaKind, WireFunctionParamTy, WireHead, WireTy};
+use bex_external_types::{
+    BexExternalAdt, ConcreteMediaKind, WireFunctionParamTy, WireHead, WireTy,
+};
 use bex_resource_types::{HostValueArc, HostValueKind};
 use common::compile_for_engine;
 use indexmap::IndexMap;
@@ -293,7 +295,7 @@ async fn the_json_alias_takes_a_json_typed_tree() {
 }
 
 #[tokio::test]
-async fn an_opaque_host_value_is_rust_data() {
+async fn an_opaque_host_value_is_a_host_value_instance() {
     let source = r#"
         function keep(x: unknown) -> unknown { x }
         function count(x: int) -> int { x }
@@ -309,29 +311,19 @@ async fn an_opaque_host_value_is_rust_data() {
     );
     let message = refusal(call(source, "count", vec![opaque]).await);
     assert!(
-        message.contains("Value of type '$rust_type' does not match the declared type `int`"),
+        message.contains("Value of type 'baml.host.Value' does not match the declared type `int`"),
         "{message}"
     );
 }
 
 #[tokio::test]
 async fn a_class_holding_native_data_cannot_be_built_by_a_host() {
-    // `baml.media.Image` keeps its payload in a `$rust_type` field: a host
-    // sends the media itself, never the wrapper by its fields.
+    // `baml.media.Image` is a `@@rust_type` class: a host sends the media
+    // itself, never the class by its fields.
     let source = r#"
         function width(x: image) -> int { 1 }
     "#;
-    let forged = instance(
-        "baml.media.Image",
-        vec![],
-        &[(
-            "_data",
-            BexExternalValue::HostValue(HostValueArc::new(
-                bex_resource_types::HostKey::new(7_002).expect("nonzero"),
-                HostValueKind::Opaque,
-            )),
-        )],
-    );
+    let forged = instance("baml.media.Image", vec![], &[]);
     let message = refusal(call(source, "width", vec![forged]).await);
     assert!(
         message.contains("is a media value; send the media itself"),
@@ -345,7 +337,7 @@ async fn media_lands_as_its_kind() {
         function width(x: image) -> int { 1 }
     "#;
     let picture = BexExternalValue::Adt(BexExternalAdt::Media(bex_vm_types::MediaValue::from_url(
-        MediaKind::Image,
+        ConcreteMediaKind::Image,
         "https://example.test/p.png",
         Some("image/png"),
     )));
@@ -354,7 +346,7 @@ async fn media_lands_as_its_kind() {
         BexExternalValue::Int(1)
     );
     let clip = BexExternalValue::Adt(BexExternalAdt::Media(bex_vm_types::MediaValue::from_url(
-        MediaKind::Audio,
+        ConcreteMediaKind::Audio,
         "https://example.test/a.mp3",
         Some("audio/mpeg"),
     )));
@@ -780,4 +772,100 @@ async fn a_type_value_naming_an_undeclared_variant_is_refused() {
         call(source, "lit_value", vec![red]).await,
         Ok(BexExternalValue::Variant { variant_name, .. }) if variant_name == "Red"
     ),);
+}
+
+#[tokio::test]
+async fn a_tuple_is_built_at_its_stated_slot_types_and_is_invariant() {
+    let source = r#"
+        function second(t: (int, string)) -> string { t.1 }
+        function first_of_wide(t: (int | string, string?)) -> int | string { t.0 }
+        function wide_is_wide(t: (int | string, string?)) -> bool {
+            is_of<(int | string, string?)>(t) && !is_of<(int, string)>(t)
+        }
+        function is_of<T>(t: unknown) -> bool { t is T }
+        function slot_is_wide(t: unknown) -> bool { is_of<(int | string, string)>(t) }
+        function slot_is_int(t: unknown) -> bool { is_of<(int, string)>(t) }
+    "#;
+    let tuple = |element_types: Vec<WireTy>, items| BexExternalValue::Tuple {
+        element_types,
+        items,
+    };
+    let pair = || {
+        tuple(
+            vec![WireTy::int(), WireTy::string()],
+            vec![BexExternalValue::Int(1), s("a")],
+        )
+    };
+    assert_eq!(call(source, "second", vec![pair()]).await.unwrap(), s("a"));
+    let declared_wide = || {
+        tuple(
+            vec![
+                WireTy::Union(Box::new([WireTy::int(), WireTy::string()])),
+                WireTy::optional(WireTy::string()),
+            ],
+            vec![BexExternalValue::Int(1), s("a")],
+        )
+    };
+    let wide = call(source, "first_of_wide", vec![declared_wide()])
+        .await
+        .unwrap();
+    assert!(
+        matches!(&wide, BexExternalValue::Int(1))
+            || matches!(&wide, BexExternalValue::Union { value, .. }
+                if **value == BexExternalValue::Int(1)),
+        "{wide:?}"
+    );
+    assert_eq!(
+        call(source, "wide_is_wide", vec![declared_wide()])
+            .await
+            .unwrap(),
+        BexExternalValue::Bool(true)
+    );
+    let message = refusal(call(source, "first_of_wide", vec![pair()]).await);
+    assert!(
+        message.contains("does not match the declared type") && message.contains("(int, string)"),
+        "{message}"
+    );
+    let stated_wide = || {
+        tuple(
+            vec![
+                WireTy::Union(Box::new([WireTy::int(), WireTy::string()])),
+                WireTy::string(),
+            ],
+            vec![BexExternalValue::Int(1), s("a")],
+        )
+    };
+    assert_eq!(
+        call(source, "slot_is_wide", vec![stated_wide()])
+            .await
+            .unwrap(),
+        BexExternalValue::Bool(true)
+    );
+    assert_eq!(
+        call(source, "slot_is_int", vec![stated_wide()])
+            .await
+            .unwrap(),
+        BexExternalValue::Bool(false)
+    );
+    assert_eq!(
+        call(source, "slot_is_wide", vec![pair()]).await.unwrap(),
+        BexExternalValue::Bool(false)
+    );
+    assert_eq!(
+        call(source, "slot_is_int", vec![pair()]).await.unwrap(),
+        BexExternalValue::Bool(true)
+    );
+    assert!(refusal(call(source, "second", vec![stated_wide()]).await).contains("`(int, string)`"));
+    let swapped = tuple(
+        vec![WireTy::string(), WireTy::int()],
+        vec![s("a"), BexExternalValue::Int(1)],
+    );
+    assert!(refusal(call(source, "second", vec![swapped]).await).contains("`(int, string)`"));
+    let short = tuple(vec![WireTy::int()], vec![BexExternalValue::Int(1)]);
+    assert!(refusal(call(source, "second", vec![short]).await).contains("`(int, string)`"));
+    let mislabeled = tuple(
+        vec![WireTy::string(), WireTy::string()],
+        vec![BexExternalValue::Int(1), s("a")],
+    );
+    assert!(refusal(call(source, "second", vec![mislabeled]).await).contains("`string`"));
 }

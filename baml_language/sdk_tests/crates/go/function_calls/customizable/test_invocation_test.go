@@ -143,6 +143,25 @@ func Test_invocation_lifecycle(t *testing.T) {
 			t.Fatalf("pre-cancel: calls=%d err=%v", calls, err)
 		}
 	})
+	// The engine takes the token's clone for each call; the token Go holds
+	// stays live and controls the next call too.
+	t.Run("a_token_outlives_the_calls_it_controls", func(t *testing.T) {
+		token, err := baml.SpawnCancelTokenNew(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for call := 0; call < 3; call++ {
+			if _, err := baml_sdk.HelloWorld(ctx, baml_sdk.WithOptions(baml_sdk.BamlOptions{Cancel: &token})); err != nil {
+				t.Fatalf("call %d with a live token: %v", call, err)
+			}
+		}
+		if _, err := token.Cancel(ctx); err != nil {
+			t.Fatalf("cancel after its calls: %v", err)
+		}
+		if _, err := baml_sdk.HelloWorld(ctx, baml_sdk.WithOptions(baml_sdk.BamlOptions{Cancel: &token})); err == nil {
+			t.Fatal("a cancelled token admitted a call")
+		}
+	})
 	t.Run("composite_token_observes_every_source", func(t *testing.T) {
 		for index := 0; index < 2; index++ {
 			a, err := baml.SpawnCancelTokenNew(ctx)
@@ -361,10 +380,14 @@ func Test_invocation_inheritance(t *testing.T) {
 						if err != nil || before.DistinctId == nil || *before.DistinctId != "A" {
 							panic("B lost A")
 						}
+						bamlVersion, ok := before.Metadata["baml.ctx.baml_version"].(string)
+						if !ok || bamlVersion == "" {
+							panic("missing native BAML version")
+						}
 						_, err = baml_sdk.HostCallableTestsCallIntCallback(b, func(c context.Context, value int64) int64 {
 							_, err := baml_sdk.HostCallableTestsCallIntCallback(c, func(d context.Context, value int64) int64 {
 								current, err := trace.CurrentContext(d)
-								want := map[string]any{"outer": int64(1), "inner": int64(2), "shared": "C"}
+								want := map[string]any{"outer": int64(1), "inner": int64(2), "shared": "C", "baml.ctx.baml_version": bamlVersion}
 								if err != nil || current.DistinctId == nil || *current.DistinctId != "C" || !reflect.DeepEqual(current.Metadata, want) {
 									panic(fmt.Sprintf("D context: %#v %v", current, err))
 								}

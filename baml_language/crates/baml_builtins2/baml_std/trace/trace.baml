@@ -11,8 +11,9 @@ enum Mode {
 /// By default, the innermost span a thrown error or a panic escapes records
 /// that error, unless it passes `error = false`; the spans the error then
 /// unwinds through record only that they failed. `error = true` records it at
-/// that span too. An LLM function's default policy requests its error, so
-/// `error = false` does not leave it out. A cancelled span records only that
+/// that span too. An LLM function's default policy requests its inputs,
+/// output and error, so `false` and `trace.empty_span()` do not leave them
+/// out; use `@trace.redact`, `trace.timing()` or `trace.hidden()`. A cancelled span records only that
 /// it was cancelled.
 /// `http_bodies = false` in `baml.toml` overrides every option here: no error
 /// value is recorded, since an error can quote a response body.
@@ -45,13 +46,11 @@ class ContextOptions {
 /// Equality includes the recording scope, not just its local span number.
 /// There is no public constructor, component access, or serialization API.
 class SpanId {
-    _handle: $rust_type,
+    @@rust_type("SpanId")
 }
 
 /// Immutable, reusable tracing options. Builders leave their receiver unchanged.
 class Options {
-    _handle: $rust_type,
-
     /// Compose a shallow patch without reading ambient context.
     //baml:mut_vm
     function context(
@@ -68,18 +67,16 @@ class Options {
         $rust_function
     }
 
-    /// Select Span mode and replace all three capture requests.
-    /// Capture outputs and errors by default; inputs require an explicit request.
-    function span(
-        self,
-        inputs: bool? = null,
-        output: bool? = true,
-        error: bool? = true,
-    ) -> Options throws never {
+    /// Select Span mode and replace all three capture requests, by default
+    /// with requests for inputs, output and error, as `trace.span` does.
+    function span(self, inputs: bool? = true, output: bool? = true, error: bool? = true) -> Options
+        throws never
+    {
         self._span(inputs, output, error)
     }
 
-    /// Select Span mode without requesting value capture.
+    /// Select Span mode without requesting value capture: the span records
+    /// no inputs, no output and no error.
     /// Applicable function-policy requests still capture values.
     function empty_span(self) -> Options throws never {
         self._span(false, false, false)
@@ -103,12 +100,12 @@ class Options {
     function reserve(self) -> ReservedSpan throws never {
         $rust_function
     }
+
+    @@rust_type("TraceOptions")
 }
 
 /// A single-use reservation. Inspection remains available after attachment.
 class ReservedSpan {
-    _handle: $rust_type,
-
     //baml:mut_vm
     function id(self) -> SpanId throws never {
         $rust_function
@@ -119,6 +116,8 @@ class ReservedSpan {
     function inspect(self) -> Settings throws never {
         $rust_function
     }
+
+    @@rust_type("ReservedSpan")
 }
 
 function options(mode: Mode? = null) -> Options throws never {
@@ -142,17 +141,19 @@ function timing() -> Options throws never {
     $rust_function
 }
 
-/// Record this invocation individually, capturing outputs and errors by default.
-/// Inputs require an explicit request.
-function span(
-    inputs: bool? = null,
-    output: bool? = true,
-    error: bool? = true,
-) -> Options throws never {
+/// Record this invocation individually, capturing its inputs, output and error
+/// by default: a span asked for by name shows what went in and what came out.
+/// Pass `inputs = false`, `output = false` or `error = false` to leave one
+/// out, or use `empty_span` to record the invocation alone. A value that must
+/// never be recorded is withheld with `@trace.redact` wherever it is captured.
+function span(inputs: bool? = true, output: bool? = true, error: bool? = true) -> Options
+    throws never
+{
     _span(inputs, output, error)
 }
 
-/// Record this invocation individually without requesting value capture.
+/// Record this invocation individually without requesting value capture:
+/// the span records no inputs, no output and no error.
 /// Applicable function-policy requests still capture values.
 function empty_span() -> Options throws never {
     _span(false, false, false)
@@ -208,8 +209,6 @@ class SpanError {
 /// `close`. Inputs are captured at creation. The first ending wins; `close`
 /// makes no claim about the outcome.
 class Span {
-    _handle: $rust_type,
-
     //baml:mut_vm
     function id(self) -> SpanId? throws never {
         $rust_function
@@ -235,11 +234,9 @@ class Span {
     /// Record an error with its existing baml.errors.Context and end the operation.
     //baml:mut_vm
     //baml:fallible
-    function fail_with_context<E>(
-        self,
-        error: E,
-        context: baml.errors.Context,
-    ) -> void throws never {
+    function fail_with_context<E>(self, error: E, context: baml.errors.Context) -> void
+        throws never
+    {
         $rust_function
     }
 
@@ -262,6 +259,8 @@ class Span {
     function _activate(self) -> void throws SpanError {
         $rust_function
     }
+
+    @@rust_type
 }
 
 /// Start an operation associated with a name or an existing function value.

@@ -43,13 +43,6 @@ use crate::{
 static STDLIB_HONEST_DERIVATIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// Number of stdlib `package_interface`s derived honestly (from source, not
-/// from a seed) since process start. Zero on a warm run whose stdlib interface
-/// seed served every stdlib package; one per stdlib package on a cold run.
-pub fn stdlib_honest_derivations() -> usize {
-    STDLIB_HONEST_DERIVATIONS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 // ── Data types ─────────────────────────────────────────────────────────────
 
 /// Fully-resolved typed interface for a package.
@@ -98,6 +91,9 @@ pub struct PackageInterface<N: Head = DeclName> {
     pub reexports: IndexMap<Vec<Name>, IndexMap<Name, ReExport<N>>>,
 }
 
+/// The version every interface this compiler exports is stamped with.
+pub const COMPILER_VERSION: &str = baml_version::CANONICAL_VERSION;
+
 /// A package interface as an artifact carries it: the rows, with every head
 /// addressed by a slot of the blob's own dependency table.
 ///
@@ -113,6 +109,13 @@ pub struct PackageInterface<N: Head = DeclName> {
 /// bytes mean the same declarations in every database and under every alias.
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct WireInterface {
+    /// What the exporting package's manifest claims it is (BEP-085). Part of
+    /// the payload, so the interface digest covers it: the same rows under
+    /// another name or version are another interface.
+    pub claimed: baml_base::ClaimedIdentity,
+    /// The compiler that exported the interface ([`COMPILER_VERSION`]), in
+    /// the payload for the same reason.
+    pub compiler_version: String,
     pub dependencies: Vec<Locator>,
     pub rows: PackageInterface<WireName>,
 }
@@ -256,12 +259,44 @@ fn try_map_functions<N: Head, M: Head, E>(
         .collect()
 }
 
+/// What an exported class holds: its fields, or Rust-owned state in their
+/// place. A class has one or the other, never both.
+#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub enum ExportedClassBody<N: Head = DeclName> {
+    /// A plain class: its fields, in declaration order.
+    Fields(Vec<(Name, Ty<N>, ExportedFieldAttrs)>),
+    /// A `@@rust_type` class: its state lives in Rust, of this kind, and only
+    /// its own functions create an instance, so a dependent may not write a
+    /// literal of it.
+    RustType(baml_base::RustPayloadKind),
+}
+
+impl<N: Head> ExportedClassBody<N> {
+    /// The fields, of which a `@@rust_type` class has none.
+    pub fn fields(&self) -> &[(Name, Ty<N>, ExportedFieldAttrs)] {
+        match self {
+            Self::Fields(fields) => fields,
+            Self::RustType(_) => &[],
+        }
+    }
+
+    fn try_map_heads<M: Head, E>(
+        &self,
+        f: &mut impl FnMut(&N) -> Result<M, E>,
+    ) -> Result<ExportedClassBody<M>, E> {
+        Ok(match self {
+            Self::Fields(fields) => ExportedClassBody::Fields(try_map_fields(fields, f)?),
+            Self::RustType(kind) => ExportedClassBody::RustType(*kind),
+        })
+    }
+}
+
 /// A type exported from a package.
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub enum ExportedType<N: Head = DeclName> {
     Class {
         qtn: N,
-        fields: Vec<(Name, Ty<N>, ExportedFieldAttrs)>,
+        body: ExportedClassBody<N>,
         methods: Vec<ExportedFunction<N>>,
         generic_params: Vec<ParamTy>,
         generic_param_bounds: Vec<Vec<baml_type::Interface<N>>>,
@@ -297,13 +332,13 @@ impl<N: Head> ExportedType<N> {
         Ok(match self {
             Self::Class {
                 qtn,
-                fields,
+                body,
                 methods,
                 generic_params,
                 generic_param_bounds,
             } => ExportedType::Class {
                 qtn: f(qtn)?,
-                fields: try_map_fields(fields, f)?,
+                body: body.try_map_heads(f)?,
                 methods: try_map_functions(methods, f)?,
                 generic_params: generic_params.clone(),
                 generic_param_bounds: try_map_bounds(generic_param_bounds, f)?,
@@ -1122,11 +1157,11 @@ fn validate_row_identities(
             }
             listed(kind, namespace, &key)?;
             match row {
-                ExportedType::Class { fields, .. } => {
+                ExportedType::Class { body, .. } => {
                     unique_members(
                         "class field",
                         &key,
-                        &mut fields.iter().map(|(field, ..)| field),
+                        &mut body.fields().iter().map(|(field, ..)| field),
                     )?;
                 }
                 ExportedType::Enum { variants, .. } => {
@@ -1391,7 +1426,12 @@ pub fn export_interface(
         })
         .unwrap_or_else(|never| match never {});
     let dependencies = table.locators(db, |dependency| interface_digest(db, dependency));
-    WireInterface { dependencies, rows }
+    WireInterface {
+        claimed: root.claim(db),
+        compiler_version: COMPILER_VERSION.to_owned(),
+        dependencies,
+        rows,
+    }
 }
 
 /// The digest of the interface a dependent of `root` compiles against:
@@ -1575,6 +1615,7 @@ pub fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty, fuel:
         },
         Ty::Future(value, error) => Ty::Future(Box::new(recurse(value)), Box::new(recurse(error))),
         Ty::Union(members) => Ty::Union(members.iter().map(recurse).collect()),
+        Ty::Tuple(elements) => Ty::Tuple(elements.iter().map(recurse).collect()),
         Ty::Class(name, args) => Ty::Class(name.clone(), args.iter().map(recurse).collect()),
         Ty::Interface(name, args, pins) => Ty::Interface(
             name.clone(),
@@ -1716,9 +1757,15 @@ fn lower_class_export<'db>(
     }
 
     let qtn = qualify_def(db, Definition::Class(class_loc), name);
+    // A `@@rust_type` class exports no fields: a field written on one is
+    // already an error, and its state lives in Rust.
+    let body = match class_data.attrs.rust_type {
+        Some(kind) => ExportedClassBody::RustType(kind),
+        None => ExportedClassBody::Fields(fields),
+    };
     ExportedType::Class {
         qtn,
-        fields,
+        body,
         methods,
         generic_params: class_frame,
         generic_param_bounds: plain_bounds(
@@ -2426,21 +2473,6 @@ pub fn package_resolution_context(
 // ── PackageResolutionContext lookup methods ─────────────────────────────────
 
 impl<'db> PackageResolutionContext<'db> {
-    /// The items of the package `root`, when this package can see it: itself
-    /// or a declared dependency.
-    pub fn items_for_root(
-        &'db self,
-        db: &'db dyn baml_compiler2_hir::Db,
-        root: baml_base::SourceRoot,
-    ) -> Option<&'db PackageItems<'db>> {
-        if root == self.own {
-            return Some(&self.own_items);
-        }
-        (self.dep_interfaces.iter().any(|(_, dep, _)| *dep == root)
-            && !is_served_from_interface(db, root))
-        .then(|| baml_compiler2_hir::package::package_items(db, root))
-    }
-
     /// Resolve a type by path: a bare name in the namespace `ns_context`, or
     /// a fully qualified path (`root.…` in this package, `<edge>.…` in a
     /// dependency), read from the head HIR gives it

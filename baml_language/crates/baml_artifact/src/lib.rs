@@ -137,7 +137,32 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 ///
 /// Version 30: a class field and an enum variant carry their `@json`
 /// attributes.
-pub const FORMAT_VERSION: u32 = 30;
+///
+/// Version 31: a package interface opens with the package's claimed identity
+/// and the compiler version, both covered by its digest, and a
+/// `ProgramPackage` carries the package's `metadata` (BEP-085).
+///
+/// Version 32: an interface's exported class row holds a body that is either
+/// the class's fields or the `@@rust_type` kind of the Rust-owned state in
+/// their place, so a dependent refuses a literal of such a class.
+///
+/// Version 33: the packed dispatch envelope carries the heap collection
+/// policy (`[pack.gc]`) and the variables that may override it.
+///
+/// Version 34: a `ProgramPackage` carries the record of the build that
+/// produced it, and the artifact telemetry policy `omit_source` (BEP-088).
+///
+/// Version 35: the packed dispatch envelope carries the variable its `log.*`
+/// filter is read from.
+///
+/// Version 36: `Bytecode` carries `inline_frames` and `inline_table`, the
+/// calls the optimizer inlined into a function and the PCs each one covers,
+/// which a stack trace expands back into frames.
+///
+/// Version 37: `int` is 64-bit and its arithmetic wraps. An int constant may
+/// lie outside the inline range of a runtime `Value`, folded constants and
+/// compiled bodies change meaning, and `Rng.random_int` draws all 64 bits.
+pub const FORMAT_VERSION: u32 = 37;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

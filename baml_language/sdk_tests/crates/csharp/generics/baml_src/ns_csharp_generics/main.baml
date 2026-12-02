@@ -69,7 +69,7 @@ function optional_maybe<T>(value: T? = null) -> T? {
 }
 
 function map_values<T>(values: map<string, T>) -> T[] {
-  values.values()
+  values.values().collect()
 }
 
 function wrap<T>(value: T) -> Box<T> {

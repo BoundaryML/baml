@@ -77,6 +77,7 @@ mod bex_work;
 mod conversion;
 mod function_call_context;
 mod future;
+pub mod gc_settings;
 mod hydrate;
 pub use future::LeakedFuture;
 #[cfg(not(target_arch = "wasm32"))]
@@ -96,14 +97,12 @@ mod telemetry;
 #[cfg(not(target_arch = "wasm32"))]
 pub use bcs_api::diagnostics::Diagnostic as CloudAuthorizationFailure;
 mod thread;
-/// Compiled bodies supplied through [`EngineConfig::compiled_bodies`].
-pub use bex_vm::{CompiledBodies, CompiledBodyTable, compiled_rt::STACKFUL_FIBERS_SUPPORTED};
 #[cfg(not(target_arch = "wasm32"))]
 pub use btel_types::ProcessStatus;
-#[cfg(not(target_arch = "wasm32"))]
-pub use telemetry::TelemetryRecording;
 #[cfg(all(not(target_arch = "wasm32"), feature = "telemetry_diagnostics"))]
 pub use telemetry::append_diagnostics_line;
+#[cfg(not(target_arch = "wasm32"))]
+pub use telemetry::{BuildProvider, TelemetryRecording};
 mod task_report;
 pub use task_report::{StuckTask, TaskReport, Waiting, WaitsOn};
 mod telemetry_network;
@@ -148,6 +147,7 @@ pub use function_call_context::{
     BoundaryContext, BoundaryStorageContext, FunctionCallContext, FunctionCallContextBuilder,
     InheritedInvocationState, InvocationCapture,
 };
+pub use gc_settings::{GcConfig, GcConfigError};
 use indexmap::IndexMap;
 use invocation::PreparedInvocation;
 pub use sys_types::{CallId, ClassDefinition, ClassFieldDefinition};
@@ -172,6 +172,13 @@ pub trait RuntimeCompiler: Send + Sync + 'static {
         &self,
         request: bex_vm_types::RuntimeCompileRequest,
     ) -> Result<bex_vm::RuntimeCompileArtifact, Vec<bex_vm_types::RuntimeCompileDiagnostic>>;
+
+    /// Each declaration of `files` by its tokens, which a hot swap compares
+    /// with the program as built (BEP-087).
+    fn declaration_fingerprints(
+        &self,
+        files: &IndexMap<String, String>,
+    ) -> bex_vm_types::DeclFingerprints;
 }
 
 /// The declarations of every runtime package a sys-op's type arguments reach,
@@ -487,12 +494,65 @@ pub enum BexCallArg {
     OmittedDefault,
 }
 
+/// A call's arguments, as the peer that sent them. Which one it was decides
+/// what a value may be: only the runtime builds its own tagged instances.
+enum SentArgs {
+    /// A host's values; a defaulted parameter may be omitted.
+    Host(Vec<BexCallArg>),
+    /// The runtime's own values (a sys-op calling back into BAML), one per
+    /// parameter.
+    Runtime(Vec<sys_types::OpValue>),
+}
+
+impl SentArgs {
+    fn len(&self) -> usize {
+        match self {
+            SentArgs::Host(args) => args.len(),
+            SentArgs::Runtime(args) => args.len(),
+        }
+    }
+
+    /// Whether the argument at `idx` was omitted for its default.
+    fn is_omitted(&self, idx: usize) -> bool {
+        match self {
+            SentArgs::Host(args) => matches!(args.get(idx), Some(BexCallArg::OmittedDefault)),
+            SentArgs::Runtime(_) => false,
+        }
+    }
+
+    /// The live object the argument at `idx` references, if it is one.
+    fn handle(&self, idx: usize) -> Option<&bex_external_types::Handle> {
+        let value = match self {
+            SentArgs::Host(args) => match args.get(idx)? {
+                BexCallArg::Provided(value) => value.as_ref(),
+                BexCallArg::OmittedDefault => return None,
+            },
+            SentArgs::Runtime(args) => match args.get(idx)? {
+                sys_types::OpValue::External(value) => value,
+                sys_types::OpValue::RustInstance { .. } | sys_types::OpValue::Instance { .. } => {
+                    return None;
+                }
+            },
+        };
+        match value {
+            BexExternalValue::Handle(handle)
+            | BexExternalValue::Adt(bex_external_types::BexExternalAdt::TaggedHeapHandle {
+                heap_handle: handle,
+                ..
+            }) => Some(handle),
+            _ => None,
+        }
+    }
+}
+
 enum CallableArgs {
     Positional(Vec<BexExternalValue>),
     Named {
         required: indexmap::IndexMap<String, BexExternalValue>,
         optional: indexmap::IndexMap<String, BexExternalValue>,
     },
+    /// The runtime's own values, in parameter order.
+    Runtime(Vec<sys_types::OpValue>),
 }
 
 // ============================================================================
@@ -725,6 +785,33 @@ impl Drop for RootCallWork {
             self.engine.lifecycle_changed.notify_waiters();
         }
     }
+}
+
+/// Drops the queued hot swaps when an install is abandoned before its park.
+/// After the install, nothing is left queued, so dropping it does nothing.
+struct CancelPendingSwaps<'a>(&'a BexHeap);
+
+impl Drop for CancelPendingSwaps<'_> {
+    fn drop(&mut self) {
+        self.0.hotswap_cancel_pending();
+    }
+}
+
+/// Why `BexEngine::hotswap_patch` installed nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum HotswapError {
+    #[error(
+        "hot swapping is off: start with `baml run --hot`, or set `EngineConfig::hotswap_baseline` after `baml_env::set_hotswap_enabled`"
+    )]
+    Disabled,
+    #[error("hot swapping needs a runtime compiler, and none is installed")]
+    NoCompiler,
+    #[error("the new source does not compile: {0}")]
+    Compile(String),
+    #[error("{}", .0.join("; "))]
+    Rejected(Vec<String>),
+    #[error("a changed client failed to build: {0}")]
+    Initializer(String),
 }
 
 /// Errors that can occur during engine execution.
@@ -1032,15 +1119,23 @@ pub struct EngineConfig {
     /// Recorded engines in one OS process must receive the same launch context:
     /// recordings share a process identity and queries expose one process row.
     /// The caller owns this invariant; engines do not coordinate global state.
+    /// Automatic application version metadata is overlaid on each program's
+    /// execution context, without changing this shared process context.
     pub launch_context: btel_types::context::Context,
     pub runtime_compiler: Option<Arc<dyn RuntimeCompiler>>,
+    /// The root package's source as built, which every hot swap is compared
+    /// with (BEP-087). `None` turns hot swapping off. The program must have
+    /// been compiled after `baml_env::set_hotswap_enabled`, so no caller looks
+    /// through a function a swap can replace.
+    pub hotswap_baseline: Option<bex_vm_types::DeclFingerprints>,
     pub clock_mode: btel_clock::ClockMode,
     /// Publisher-owned artifact settings; absent for ordinary source execution.
     pub artifact_telemetry: Option<btel_settings::artifact::ArtifactTelemetry>,
     #[cfg(not(target_arch = "wasm32"))]
     pub recording: Option<TelemetryRecording>,
-    /// Compiled bodies and the verified digest of the artifact containing `program`.
-    pub compiled_bodies: Option<bex_vm::CompiledBodies>,
+    /// The heap's collection policy before the environment: baked values and
+    /// the variable names that override them (`BAML_GC_*` by default).
+    pub gc: GcConfig,
 }
 
 impl Default for EngineConfig {
@@ -1048,11 +1143,12 @@ impl Default for EngineConfig {
         Self {
             launch_context: btel_types::context::Context::default(),
             runtime_compiler: None,
+            hotswap_baseline: None,
             clock_mode: btel_settings::clock::DEFAULT_MODE,
             artifact_telemetry: None,
             #[cfg(not(target_arch = "wasm32"))]
             recording: None,
-            compiled_bodies: None,
+            gc: GcConfig::default(),
         }
     }
 }
@@ -1199,6 +1295,14 @@ pub struct BexEngine {
     /// System operations provider.
     sys_ops: std::sync::Arc<sys_ops::SysOps>,
     runtime_compiler: Option<Arc<dyn RuntimeCompiler>>,
+    /// Serializes `hotswap_patch`, so swaps install in the order they arrive.
+    hotswap_lock: tokio::sync::Mutex<()>,
+    /// The source as built, when hot swapping is on: what every patch is
+    /// compared with.
+    hotswap_baseline: Option<bex_vm_types::DeclFingerprints>,
+    /// The source the last installed patch, or the build, declared: what the
+    /// next patch reports its changes against.
+    hotswap_applied: std::sync::Mutex<bex_vm_types::DeclFingerprints>,
     /// Context passed to `sys_ops` that need engine-level information.
     sys_op_ctx: sys_types::EngineSysOpContext,
     /// Process argv passed in at engine creation. Exposed to BAML via
@@ -1236,6 +1340,11 @@ pub struct BexEngine {
     /// with every VM so spawned workers see the same index. The source of truth
     /// for interface dispatch, recursive aliases, and named-item lookup.
     packages: Arc<bex_vm::package_load::PackageIndex>,
+
+    /// Every class the runtime builds (`sys_types::generated::RUNTIME_BUILT_CLASSES`)
+    /// the program loads, by its pointer: a value of one comes back from a
+    /// BAML callback to the runtime in the runtime's own form.
+    runtime_built_classes: HashMap<HeapPtr, baml_base::LangItem>,
 
     /// Value-scoped runtime class/interface dispatch table.
     dynamic_dispatch: Arc<bex_vm::package_load::DynDispatchTables>,
@@ -1338,7 +1447,7 @@ fn host_call_type_arg(
 ) -> Result<bex_vm_types::RuntimeTy, bex_vm::errors::VmInternalError> {
     let bad_slot = || bex_vm::errors::VmInternalError::BridgeFailure {
         message: format!(
-            "call_host_value: missing or non-Type {slot_name} (sysop arg slot \
+            "_call_host_value: missing or non-Type {slot_name} (sysop arg slot \
              {slot_index}); this is an engine/compiler ABI bug — expected the \
              VM to pack args as [handle, args_array, ret_ty, throws_ty]"
         ),
@@ -1359,7 +1468,7 @@ fn host_call_type_arg(
     }
 }
 
-/// The host callable a `call_host_value` sys-op calls, read off its closure:
+/// The host callable a `_call_host_value` sys-op calls, read off its closure:
 /// the host's own reference to it and the parameters it declares.
 fn host_callee(
     handle: Option<Value>,
@@ -1371,7 +1480,7 @@ fn host_callee(
     bex_vm::errors::VmInternalError,
 > {
     let malformed = || bex_vm::errors::VmInternalError::BridgeFailure {
-        message: "call_host_value: missing or non-HostClosure handle in sysop arg slot 0"
+        message: "_call_host_value: missing or non-HostClosure handle in sysop arg slot 0"
             .to_string(),
     };
     let ptr = handle
@@ -1906,12 +2015,43 @@ impl BexEngine {
         let EngineConfig {
             launch_context,
             runtime_compiler,
+            hotswap_baseline,
             clock_mode,
             artifact_telemetry,
             #[cfg(not(target_arch = "wasm32"))]
             recording,
-            compiled_bodies,
+            gc,
         } = config;
+        // Before any other work: a bad GC variable stops startup here.
+        let gc = gc
+            .resolve()
+            .map_err(|error| EngineError::Other(error.to_string()))?;
+        // Application identity is execution context, independent of recording.
+        // Apply it before any package initializer executes, so pack and every
+        // bridge inherit the same root metadata. The language version is shared
+        // with the recorded process context; app identity belongs to this program,
+        // since one OS process can host multiple differently versioned programs.
+        let mut versions = btel_types::context::ContextPatch::default();
+        versions.metadata.insert(
+            "baml.ctx.baml_version".into(),
+            Some(btel_types::context::ContextValue::String(
+                baml_version::CANONICAL_VERSION.to_owned(),
+            )),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        let process_context = launch_context.with_patch(&versions);
+        if let Some(version) = bytecode_program
+            .packages
+            .get(bytecode_program.root as usize)
+            .and_then(|package| package.metadata.as_ref())
+            .and_then(|metadata| metadata.claimed.version.as_ref())
+        {
+            versions.metadata.insert(
+                "baml.ctx.app_version".into(),
+                Some(btel_types::context::ContextValue::String(version.clone())),
+            );
+        }
+        let launch_context = launch_context.with_patch(&versions);
         let auto_telemetry_level = match &artifact_telemetry {
             Some(policy) => policy.resolve_level(),
             None => btel_settings::mode::from_env()
@@ -1929,44 +2069,48 @@ impl BexEngine {
         let argv: Arc<[String]> = Arc::from(argv);
         let process_euid = ProcessEuid::current();
         let engine_id = Self::next_engine_id();
-        let program_id = ProgramId::new_random();
+        let program_id = bytecode_program
+            .linked_id()
+            .map_or_else(ProgramId::new_random, ProgramId);
         let source_snapshot_id = bytecode_program
             .source_content_hash
             .map(bex_events::ids::SourceSnapshotId);
         #[cfg(not(target_arch = "wasm32"))]
+        let program_build = bytecode_program.build().cloned();
+        #[cfg(not(target_arch = "wasm32"))]
         let trace_scope = recording
             .as_ref()
-            .map_or_else(btel_types::RecordingId::generate, TelemetryRecording::id);
+            .map_or_else(btel_types::new_recording_id, TelemetryRecording::id);
         #[cfg(target_arch = "wasm32")]
-        let trace_scope = btel_types::RecordingId::generate();
+        let trace_scope = btel_types::new_recording_id();
 
         // The init order, before the executable is consumed.
         let init_order = bytecode_program.init_order.clone();
 
-        // Convert the pure bytecode to a VM-ready program with native functions attached
-        let bytecode = bex_vm::vm::convert_program_with_compiled_bodies(
-            bytecode_program,
-            auto_telemetry_level.is_some(),
-            compiled_bodies,
-        )
-        .map_err(EngineError::VmInternalError)?;
+        // Convert the pure bytecode to a VM-ready program with native functions
+        // attached. It is lowered below, once float boxing has settled the
+        // constants.
+        let bytecode =
+            bex_vm::vm::convert_program_for_load(bytecode_program, auto_telemetry_level.is_some())
+                .map_err(EngineError::VmInternalError)?;
 
         // Extract compile-time objects for the heap
         let mut compile_time_objects: Vec<Object> = bytecode.objects.into_iter().collect();
 
-        // Box every reachable `ConstValue::Float` that has no inline `Value`
-        // encoding (NaN, ±inf, extreme magnitudes) into a compile-time
-        // `Object::Float`. `bytecode.globals` are rewritten further down,
-        // during the `ConstValue` → `Value` conversion, using the returned
-        // index map.
-        let float_indices = bex_vm_types::types::box_compile_time_floats(
+        // Box every reachable numeric constant that has no inline `Value`
+        // encoding (floats: NaN, ±inf, extreme magnitudes; ints outside the
+        // inline range) into a compile-time `Object::Float` / `Object::Int`.
+        // `bytecode.globals` are rewritten further down, during the
+        // `ConstValue` → `Value` conversion, using the returned index map.
+        let boxed_constants = bex_vm_types::types::box_compile_time_constants(
             &mut compile_time_objects,
             &bytecode.globals,
         );
 
         // Boxing changes constant kinds, so rebuild compact code and select
         // exact calls together. Plain lowering here would erase specialization.
-        bex_vm::prepare_compact_code(&mut compile_time_objects, &bytecode.globals);
+        bex_vm::prepare_compact_code(&mut compile_time_objects, &bytecode.globals)
+            .map_err(EngineError::VmInternalError)?;
 
         // The class and enum indices sys-op results are allocated through, by
         // name: each package's own tables under the package's display name.
@@ -1998,11 +2142,18 @@ impl BexEngine {
             compile_time_objects,
             &bytecode.packages,
             bytecode.root,
+            gc,
         );
         // Shared with every VM so spawned workers see the same package index
         // without re-resolving it.
         let packages = Arc::new(package_index);
         let root_package = packages.root();
+        // Calls consult redirects only in a program that can be swapped.
+        let hotswap_baseline = hotswap_baseline.filter(|_| baml_env::hotswap_enabled());
+        if hotswap_baseline.is_some() {
+            heap.hotswap_enable();
+        }
+        let hotswap_applied = hotswap_baseline.clone().unwrap_or_default();
         let method_owners: HashMap<HeapPtr, HeapPtr> = packages
             .package_ptrs()
             .flat_map(|package_ptr| {
@@ -2080,18 +2231,15 @@ impl BexEngine {
             pending_globals[slot] = true;
         }
 
-        // Float globals with no inline encoding were redirected to
-        // compile-time Object::Float entries by the boxing pre-pass above; the
-        // rest resolve inline in `to_value`.
+        // Numeric globals with no inline encoding were redirected to
+        // compile-time boxes by the boxing pre-pass above; the rest resolve
+        // inline in `to_value`.
         let globals_vec: Vec<Value> = bytecode
             .globals
             .into_iter()
-            .map(|cv| match cv {
-                bex_vm_types::ConstValue::Float(f) if float_indices.contains_key(&f.to_bits()) => {
-                    let idx = float_indices[&f.to_bits()];
-                    Value::object(heap.compile_time_ptr(idx))
-                }
-                other => other.to_value(|idx| heap.compile_time_ptr(idx.into_raw())),
+            .map(|cv| match boxed_constants.index_of(&cv) {
+                Some(idx) => Value::object(heap.compile_time_ptr(idx)),
+                None => cv.to_value(|idx| heap.compile_time_ptr(idx.into_raw())),
             })
             .collect();
         // Mutable during `$init` so `StoreGlobal` can populate top-level let
@@ -2115,8 +2263,10 @@ impl BexEngine {
                     // Compile-time metadata is copied once, before any VM executes.
                     Some(recording) => recording.start(
                         source_snapshot_id.map(|id| id.0),
+                        Some(program_id.0),
+                        program_build,
                         Arc::new(heap.static_function_metadata()),
-                        &launch_context,
+                        &process_context,
                     )?,
                     None => (
                         btel_processor::TelemetryRuntime::new().map_err(|error| {
@@ -2147,6 +2297,11 @@ impl BexEngine {
                 })
             })
             .transpose()?;
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(telemetry) = &telemetry {
+            telemetry.start_network_recording();
+        }
 
         // No VM runs outside a heap permit, `$init` included: the permit
         // manager exists before the first VM does, and each package's `$init`
@@ -2307,11 +2462,12 @@ impl BexEngine {
                     identity.name().to_string(),
                     btel_snapshot::host::HostDeclaration {
                         identity: identity.clone(),
-                        fields: definition
-                            .fields
-                            .iter()
-                            .map(|field| field.name.clone())
-                            .collect(),
+                        fields: match &definition.body {
+                            sys_types::ClassDefinitionBody::Fields(fields) => {
+                                fields.iter().map(|field| field.name.clone()).collect()
+                            }
+                            sys_types::ClassDefinitionBody::RuntimeOwned => Vec::new(),
+                        },
                         variants: None,
                     },
                 )
@@ -2364,6 +2520,7 @@ impl BexEngine {
         );
 
         let sys_op_ctx = sys_types::EngineSysOpContext {
+            http_readers: Arc::default(),
             llm_functions: Arc::new(llm_functions),
             class_definitions: Arc::new(class_definitions),
             enum_definitions: Arc::new(enum_definitions),
@@ -2413,6 +2570,9 @@ impl BexEngine {
             resolved_enum_names,
             sys_ops,
             runtime_compiler,
+            hotswap_lock: tokio::sync::Mutex::new(()),
+            hotswap_baseline,
+            hotswap_applied: std::sync::Mutex::new(hotswap_applied),
             sys_op_ctx,
             argv,
             heap_permit_manager,
@@ -2433,6 +2593,10 @@ impl BexEngine {
                 delivering: false,
             }),
             unhandled_spawn_delivery: tokio::sync::Mutex::new(()),
+            runtime_built_classes: sys_types::generated::RUNTIME_BUILT_CLASSES
+                .iter()
+                .filter_map(|&item| Some((packages.lang_declaration(item)?, item)))
+                .collect(),
             packages,
             dynamic_dispatch,
             _dynamic_dispatch_permit: dynamic_dispatch_permit,
@@ -2442,11 +2606,6 @@ impl BexEngine {
             panic_class_ptrs,
             stdlib_heads,
         })
-    }
-
-    #[must_use]
-    pub fn process_euid(&self) -> ProcessEuid {
-        self.process_euid
     }
 
     #[must_use]
@@ -3053,6 +3212,27 @@ impl BexEngine {
 
         self.collect_garbage_with_reason("shutdown").await;
         #[cfg(not(target_arch = "wasm32"))]
+        if let Err(error) = tokio::spawn(Arc::clone(self).finish_shutdown_native(shutdown)).await {
+            tracing::error!(%error, "native shutdown task failed");
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.finish_network_spans();
+            shutdown.complete();
+        }
+    }
+
+    /// Once native cleanup starts, its guard and reader joins survive dropping
+    /// the host's shutdown future, just like the final telemetry join does.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn finish_shutdown_native(self: Arc<Self>, shutdown: ShutdownGuard) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sys_op_ctx
+            .http_readers
+            .shutdown(std::time::Duration::from_millis(100))
+            .await;
+        self.finish_network_spans();
+        #[cfg(not(target_arch = "wasm32"))]
         {
             // All normal executions and their poll scopes have ended. Joining
             // may encode/deliver a final file; never block a runtime worker or
@@ -3094,8 +3274,6 @@ impl BexEngine {
             }
             self.bex_work.join_worker().await;
         }
-        #[cfg(target_arch = "wasm32")]
-        shutdown.complete();
     }
 
     fn enqueue_unhandled_spawn_errors(
@@ -3231,6 +3409,53 @@ impl BexEngine {
         self.heap.resolve_handle_ptr(handle.slab_key())
     }
 
+    /// Whether `handle` was issued by this engine. A handle keeps its object
+    /// live, so this is all a host-held reference needs to name an object of
+    /// this engine, and it reads no heap.
+    pub fn owns_handle(&self, handle: &bex_external_types::Handle) -> bool {
+        self.heap.owns_handle(handle)
+    }
+
+    /// A `baml.spawn.CancelToken` holding `state`, for a host frame that runs
+    /// no BAML (a traced host function) but holds a token: issued without a
+    /// heap object, so a host thread never waits on the heap for one. Sent
+    /// back into BAML, it becomes an instance here ([`Self::issued`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn issue_cancel_token(
+        &self,
+        state: bex_vm_types::cancellation::CancelTokenState,
+    ) -> Result<BexExternalValue, EngineError> {
+        let class = self
+            .packages
+            .lang_declaration(bex_vm::lang_items::BAML_SPAWN_CANCEL_TOKEN)
+            .ok_or_else(|| EngineError::TypeMismatch {
+                message: format!("the program declares no `{CANCEL_TOKEN_CLASS}`"),
+            })?;
+        // SAFETY: a standard-library class is a compile-time object, which
+        // never moves.
+        let bex_vm_types::Object::Class(declaration) = (unsafe { class.get() }) else {
+            panic!("the CancelToken lang item is not a class")
+        };
+        let ty = crate::conversion::to_annotation(&bex_vm_types::RealizedTy::Class(
+            bex_vm_types::TypeHead::new(class, declaration.type_tag),
+            Box::new([]),
+        ))?;
+        Ok(BexExternalValue::Adt(
+            bex_external_types::BexExternalAdt::CancelToken(
+                bex_external_types::CancelTokenCapability::new(
+                    Arc::new(state),
+                    ty,
+                    &(Arc::clone(&self.heap) as Arc<dyn bex_external_types::WeakHeapRef>),
+                ),
+            ),
+        ))
+    }
+
+    /// Whether this runtime issued `token`: a token dies with its runtime.
+    pub(crate) fn issued(&self, token: &bex_external_types::CancelTokenCapability) -> bool {
+        token.issued_by(&(Arc::clone(&self.heap) as Arc<dyn bex_external_types::WeakHeapRef>))
+    }
+
     /// Explicitly trigger garbage collection.
     ///
     /// Requests and waits for all heap permit holders to park.
@@ -3325,14 +3550,16 @@ impl BexEngine {
                 Some(_) => engine.task_report_for_task().await,
                 None => TaskReport::default(),
             };
-            Ok(if op == SysOp::BamlFutureTaskStack {
-                future
-                    .and_then(|future| report.task_settling(future))
-                    .map_or(BexExternalValue::Null, StuckTask::stack_trace_value)
-            } else {
-                let held_up = future.map(|future| report.holding_up(future));
-                BexExternalValue::String(held_up.unwrap_or_default().to_string().into())
-            })
+            Ok(sys_types::OpValue::External(
+                if op == SysOp::BamlFutureTaskStack {
+                    future
+                        .and_then(|future| report.task_settling(future))
+                        .map_or(BexExternalValue::Null, StuckTask::stack_trace_value)
+                } else {
+                    let held_up = future.map(|future| report.holding_up(future));
+                    BexExternalValue::String(held_up.unwrap_or_default().to_string().into())
+                },
+            ))
         }))
     }
 
@@ -3368,6 +3595,9 @@ impl BexEngine {
         let mut all_roots = self.heap.collect_handle_roots();
 
         heap_guard.collect_roots(&mut all_roots);
+        // An occupied hot swap redirect may be all that keeps a replacement's
+        // package alive.
+        all_roots.extend(self.heap.hotswap_roots());
 
         tracing::debug!(
             "GC: {} total roots from {} handles and {} parked heap permits",
@@ -3397,7 +3627,7 @@ impl BexEngine {
         #[cfg(feature = "heap_debug")]
         for &ptr in &all_roots {
             assert!(
-                forwarding.contains_key(&ptr),
+                forwarding.get(ptr).is_some(),
                 "heap_debug: post-GC integrity sweep — root {ptr:?} was not \
                  reached by the GC BFS (collect_roots produced it but it is \
                  not in the forwarding map)"
@@ -3411,6 +3641,7 @@ impl BexEngine {
             &forwarding,
             &*self.heap,
         ));
+        self.heap.hotswap_forward(&heap_guard, &forwarding);
 
         // Bug H, check 3 (heap_debug only): after `forward_roots`, no
         // holder root should still point into the inactive (former
@@ -3422,7 +3653,7 @@ impl BexEngine {
             heap_guard.collect_roots(&mut roots_after);
             for &ptr in &roots_after {
                 assert!(
-                    !self.heap.debug_ptr_in_inactive(ptr),
+                    !forwarding.in_from_space(ptr),
                     "heap_debug: post-forward_roots — root {ptr:?} still points \
                      into the inactive space (forward_roots missed it)"
                 );
@@ -3430,6 +3661,7 @@ impl BexEngine {
         }
 
         self.heap.verify_quick();
+        drop(forwarding);
 
         // Roots are forwarded; a panic past this point leaves a readable heap.
         drop(abort_on_unwind);
@@ -3577,6 +3809,39 @@ impl BexEngine {
         self: &Arc<Self>,
         function_name: &str,
         args: Vec<BexCallArg>,
+        call_ctx: FunctionCallContext,
+        copy_objects: bool,
+    ) -> Result<BexCallResult, EngineError> {
+        self.call_named_with_outcome(function_name, SentArgs::Host(args), call_ctx, copy_objects)
+            .await
+    }
+
+    /// Call a function by name for the runtime's own code (a sys-op calling
+    /// back into BAML): its arguments are the runtime's own values, and so is
+    /// its result ([`Self::runtime_result`]).
+    pub(crate) async fn call_function_for_runtime(
+        self: &Arc<Self>,
+        function_name: &str,
+        args: Vec<sys_types::OpValue>,
+        call_ctx: FunctionCallContext,
+    ) -> Result<sys_types::OpValue, EngineError> {
+        // The result comes back as a handle, read once the call is done.
+        let result = self
+            .call_named_with_outcome(
+                function_name,
+                SentArgs::Runtime(args),
+                call_ctx,
+                /* copy_objects = */ false,
+            )
+            .await
+            .and_then(|result| result.value)?;
+        self.runtime_result(result).await
+    }
+
+    async fn call_named_with_outcome(
+        self: &Arc<Self>,
+        function_name: &str,
+        args: SentArgs,
         mut call_ctx: FunctionCallContext,
         copy_objects: bool,
     ) -> Result<BexCallResult, EngineError> {
@@ -3605,7 +3870,7 @@ impl BexEngine {
         function_index: HeapPtr,
         kind: bex_vm_types::FunctionKind,
         function_name: &str,
-        args: Vec<BexCallArg>,
+        args: SentArgs,
         FunctionCallContext {
             host_call_id,
             boundary,
@@ -3620,8 +3885,6 @@ impl BexEngine {
             deadline_ns: _,
             deadline,
             bound_runtime: _,
-            peer,
-
             type_args,
         }: FunctionCallContext,
         copy_objects: bool,
@@ -3688,16 +3951,8 @@ impl BexEngine {
         // variables in its signature (`Stream.next`'s `T | Done`), and the
         // receiver carries them concretely. Explicit bindings win, since
         // `collect_live_type_var_bindings` only fills unbound keys.
-        for (declared, arg) in declared_param_types.iter().zip(&args) {
-            let BexCallArg::Provided(value) = arg else {
-                continue;
-            };
-            let (BexExternalValue::Handle(handle)
-            | BexExternalValue::Adt(bex_external_types::BexExternalAdt::TaggedHeapHandle {
-                heap_handle: handle,
-                ..
-            })) = value.as_ref()
-            else {
+        for (idx, declared) in declared_param_types.iter().enumerate() {
+            let Some(handle) = args.handle(idx) else {
                 continue;
             };
             if let Some(ptr) = self.resolve_handle(thread.proof(), handle)
@@ -3711,18 +3966,9 @@ impl BexEngine {
         // from the declared types, so a value's type is settled by the time it
         // is inferred from or checked. A runtime declaration a host names in a
         // value is referenced by handle and resolves to itself.
-        let mut landed: Vec<Option<Value>> = Vec::with_capacity(args.len());
-        for (idx, arg) in args.iter().enumerate() {
-            landed.push(match arg {
-                BexCallArg::Provided(value) => Some(
-                    self.hydrate_from(peer, &mut thread, value)
-                        .map_err(|refusal| {
-                            argument_refused(function_name, &params, idx, &refusal)
-                        })?,
-                ),
-                BexCallArg::OmittedDefault => None,
-            });
-        }
+        let landed = self
+            .land_args(&mut thread, args)
+            .map_err(|(idx, refusal)| argument_refused(function_name, &params, idx, &refusal))?;
 
         // A call is generic iff the callee declares any generic params, OR a
         // TypeVar appears in a parameter / the return type. The declared-params
@@ -3936,12 +4182,181 @@ impl BexEngine {
         vm.set_root_context(self.launch_context.clone());
         let root_thread = BexThread::new_root(vm, TaskCancel::root(cancel));
         let inactive = self.heap_permit_manager.new_permit(root_thread).await;
-        let mut permit = inactive.acquire().await;
-        // A callback a sys-op runs for its caller, such as a server's request
-        // handler, is a spawned future: its body runs from here. Unmarked, it
-        // would record its start at its completion, as if cancelled unstarted.
-        permit.vm.mark_telemetry_running();
-        permit
+        inactive.acquire().await
+    }
+
+    /// Install a new version of the running program from its complete source,
+    /// `files` (project-relative path to text), compared with the program as
+    /// built (BEP-087). Returns the functions it swapped or restored since the
+    /// last patch. An edit that needs a restart installs nothing, and neither
+    /// does a changed client whose initializer fails, though any writes that
+    /// initializer made to live objects remain.
+    pub async fn hotswap_patch(
+        self: &Arc<Self>,
+        files: IndexMap<String, String>,
+    ) -> Result<Vec<String>, HotswapError> {
+        let Some(baseline) = &self.hotswap_baseline else {
+            return Err(HotswapError::Disabled);
+        };
+        let compiler = self
+            .runtime_compiler
+            .clone()
+            .ok_or(HotswapError::NoCompiler)?;
+        let _serial = self.hotswap_lock.lock().await;
+        let thread = self.new_admin_thread().await;
+        let root = thread.vm.hotswap_root();
+        let request = {
+            let aliased = thread.vm.hotswap_dependencies(root);
+            let packages = Self::mounts_reached(&thread.vm, &aliased)
+                .map_err(|error| HotswapError::Compile(error.to_string()))?;
+            bex_vm_types::RuntimeCompileRequest {
+                files,
+                packages,
+                aliases: aliased
+                    .iter()
+                    .map(|(alias, ptr)| {
+                        (
+                            alias.clone(),
+                            bex_vm_types::RuntimePackageIdentity::of(*ptr),
+                        )
+                    })
+                    .collect(),
+                mode: bex_vm_types::RuntimeCompileMode::Package,
+                record_build: None,
+            }
+        };
+        // Compile without the heap permit, as `Package.compile` does.
+        let inactive = thread.release();
+        let compiled = catch_unwind(AssertUnwindSafe(|| {
+            let fingerprints = compiler.declaration_fingerprints(&request.files);
+            compiler
+                .compile(request)
+                .map(|artifact| (artifact, fingerprints))
+        }));
+        let thread = inactive.acquire().await;
+        let (artifact, fingerprints) = match compiled {
+            Ok(Ok(compiled)) => compiled,
+            Ok(Err(diagnostics)) => {
+                let messages: Vec<String> = diagnostics
+                    .into_iter()
+                    .filter(|diagnostic| {
+                        diagnostic.severity == bex_vm_types::RuntimeDiagnosticSeverity::Error
+                    })
+                    .map(|diagnostic| diagnostic.message)
+                    .collect();
+                return Err(HotswapError::Compile(messages.join("\n")));
+            }
+            Err(_) => return Err(HotswapError::Compile("the compiler panicked".to_string())),
+        };
+        let installed = self
+            .hotswap_install(thread, &artifact, baseline, &fingerprints)
+            .await;
+        // Every patch swaps all that differs from the build; report this one.
+        // Recorded before the collection below, which a caller may cancel.
+        let reported = installed.map(|names| {
+            let mut applied = self
+                .hotswap_applied
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changes = bex_vm::hotswap::hotswap_changes(&applied, &fingerprints);
+            *applied = fingerprints;
+            names
+                .into_iter()
+                .filter(|name| changes.contains(name))
+                .collect()
+        });
+        // A patch allocates a package, installed or not; with every call
+        // blocked elsewhere, nothing else would notice the pressure.
+        self.maybe_collect_garbage().await;
+        reported
+    }
+
+    /// Link a compiled patch against the running program, build its changed
+    /// clients, and install it. Consumes `thread`, so its permit is released
+    /// however this returns.
+    async fn hotswap_install(
+        self: &Arc<Self>,
+        mut thread: ActiveHeapPermit<BexThread>,
+        artifact: &bex_vm::RuntimeCompileArtifact,
+        baseline: &bex_vm_types::DeclFingerprints,
+        fingerprints: &bex_vm_types::DeclFingerprints,
+    ) -> Result<Vec<String>, HotswapError> {
+        // Pointers may have moved while the permit was released.
+        let root = thread.vm.hotswap_root();
+        let aliased = thread.vm.hotswap_dependencies(root);
+        let applied = self
+            .hotswap_applied
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let initializers = thread
+            .vm
+            .hotswap_prepare_patch(root, artifact, baseline, &applied, fingerprints, &aliased)
+            .map_err(HotswapError::Rejected)?;
+        // Changed clients build once, before anything is installed, with this
+        // VM seeing the patched call graph.
+        for index in 0..initializers {
+            let helper = thread.vm.hotswap_initializer(index);
+            thread.vm.set_entry_point(helper, &[]);
+            let value = loop {
+                match thread.vm.exec() {
+                    Ok(VmExecState::Complete(value)) => break value,
+                    Ok(VmExecState::Event { .. } | VmExecState::Log { .. }) => {
+                        thread.vm.stack.push(Value::NULL);
+                    }
+                    // Offer a waiting collection the permit, as `$init` does.
+                    // The prepared patch is rooted on this VM.
+                    Ok(VmExecState::EarlyYield) => thread = thread.release().acquire().await,
+                    Ok(VmExecState::Checkpoint) => thread.vm.pass_checkpoint(),
+                    Ok(_) => {
+                        return Err(HotswapError::Initializer(
+                            "an initializer may not wait, spawn or perform io".to_string(),
+                        ));
+                    }
+                    Err(error) => {
+                        return Err(HotswapError::Initializer(describe_init_failure(
+                            &self.heap,
+                            thread.proof(),
+                            &thread.vm.hotswap_package_name(),
+                            &error,
+                            &HashMap::new(),
+                        )));
+                    }
+                }
+            };
+            thread.vm.hotswap_store_initialized(index, value);
+        }
+        let names = thread.vm.hotswap_queue();
+        // A caller that drops this future before the park below installs
+        // nothing: the queued swaps go with it.
+        let _abandon = CancelPendingSwaps(&self.heap);
+        // Install with every VM parked, the way a collection runs: no call is
+        // mid-selection when a redirect changes. The queue roots the swaps.
+        drop(thread.release());
+        {
+            #[cfg(not(target_arch = "wasm32"))]
+            let park_request_guard = ParkRequestGuard::new(Arc::clone(&self.park_requested));
+            let parked = self.heap_permit_manager.request_park().await;
+            #[cfg(not(target_arch = "wasm32"))]
+            drop(park_request_guard);
+            self.heap.hotswap_apply_pending(&parked);
+        }
+        Ok(names)
+    }
+
+    /// A thread for the engine's own work over the heap: no telemetry, no
+    /// invocation, and its own heap permit.
+    async fn new_admin_thread(self: &Arc<Self>) -> ActiveHeapPermit<BexThread> {
+        let mut vm = self.new_vm(self.next_bex_thread_id(), None);
+        // Initializers see the context the program was launched with, as at
+        // startup.
+        vm.set_root_context(self.launch_context.clone());
+        let thread = BexThread::new_root(vm, TaskCancel::root(CancellationToken::new()));
+        self.heap_permit_manager
+            .new_permit(thread)
+            .await
+            .acquire()
+            .await
     }
 
     /// A VM over this engine's heap and program for task `thread_id`, running
@@ -4266,20 +4681,109 @@ impl BexEngine {
         .and_then(|result| result.value)
     }
 
-    pub async fn call_callable_with_outcome(
+    /// Invoke a callable for the runtime's own code (a sys-op calling back
+    /// into BAML): its arguments are the runtime's own values, and so is its
+    /// result ([`Self::runtime_result`]).
+    pub(crate) async fn call_callable_for_runtime(
         self: &Arc<Self>,
         handle: bex_external_types::Handle,
-        args: Vec<BexExternalValue>,
+        args: Vec<sys_types::OpValue>,
         call_ctx: FunctionCallContext,
-        copy_objects: bool,
-    ) -> Result<BexCallResult, EngineError> {
-        self.call_callable_with_outcome_impl(
-            handle,
-            CallableArgs::Positional(args),
-            call_ctx,
-            copy_objects,
+    ) -> Result<sys_types::OpValue, EngineError> {
+        // The result comes back as a handle, read once the call is done.
+        let result = self
+            .call_callable_with_outcome_impl(
+                handle,
+                CallableArgs::Runtime(args),
+                call_ctx,
+                /* copy_objects = */ false,
+            )
+            .await
+            .and_then(|result| result.value)?;
+        self.runtime_result(result).await
+    }
+
+    /// A callback's result as the runtime takes it back: an instance of a
+    /// class the runtime builds in the runtime's own form (a tagged instance
+    /// as its state, a class holding one by its fields), and anything else
+    /// as its external value, at its own type. `result` is the call's result
+    /// in handle form: an object as a handle, a primitive as itself.
+    async fn runtime_result(
+        &self,
+        result: BexExternalValue,
+    ) -> Result<sys_types::OpValue, EngineError> {
+        let BexExternalValue::Handle(handle) = result else {
+            return Ok(sys_types::OpValue::External(result));
+        };
+        let vm = self.new_vm(self.next_bex_thread_id(), None);
+        let permit = self
+            .heap_permit_manager
+            .new_permit(())
+            .await
+            .acquire()
+            .await;
+        let ptr = self
+            .resolve_handle(permit.proof(), &handle)
+            .ok_or_else(|| EngineError::Other("a callback's result handle is stale".to_string()))?;
+        self.runtime_value(&vm, permit.proof(), Value::object(ptr))
+    }
+
+    /// [`Self::runtime_result`] for a value on the heap.
+    fn runtime_value(
+        &self,
+        vm: &BexVm,
+        proof: bex_heap::PermitProof<'_>,
+        value: Value,
+    ) -> Result<sys_types::OpValue, EngineError> {
+        if let Some(ptr) = value.as_object_ptr() {
+            // SAFETY: `proof` keeps the collector from moving or freeing the
+            // object while it is read.
+            match unsafe { ptr.get() } {
+                Object::RustInstance(instance) => {
+                    if let Some(&class) = self.runtime_built_classes.get(&instance.class) {
+                        return Ok(sys_types::OpValue::RustInstance {
+                            class,
+                            payload: instance.payload.clone(),
+                        });
+                    }
+                }
+                Object::Instance => {
+                    // SAFETY: as above; the tag says the cell is an instance.
+                    let instance =
+                        unsafe { bex_vm_types::InstanceRef::of(ptr) }.expect("an instance pointer");
+                    if let Some(&class) = self.runtime_built_classes.get(&instance.class()) {
+                        let fields = instance
+                            .fields()
+                            .map(|field| match field {
+                                bex_vm_types::Field::Value(value) => {
+                                    self.runtime_value(vm, proof, value)
+                                }
+                                bex_vm_types::Field::Float(float) => {
+                                    Ok(sys_types::OpValue::External(BexExternalValue::Float(float)))
+                                }
+                                bex_vm_types::Field::Int(int) => {
+                                    Ok(sys_types::OpValue::External(BexExternalValue::Int(int)))
+                                }
+                            })
+                            .collect::<Result<_, _>>()?;
+                        return Ok(sys_types::OpValue::Instance { class, fields });
+                    }
+                }
+                _ => {}
+            }
+        }
+        let own_ty = vm
+            .value_concrete_ty(value)
+            .ok_or_else(|| EngineError::TypeMismatch {
+                message: "a callback returned a value with no BAML type".to_string(),
+            })?;
+        self.convert_vm_value_to_external_with_type(
+            value,
+            &bex_vm_types::RealizedTy::from(own_ty),
+            vm,
+            proof,
         )
-        .await
+        .map(sys_types::OpValue::External)
     }
 
     /// Invoke a host-returned callable using ordered required arguments and
@@ -4324,8 +4828,6 @@ impl BexEngine {
             deadline_ns: _,
             deadline,
             bound_runtime: _,
-            peer,
-
             type_args,
         } = call_ctx;
         // A callable value is already specialized: its type arguments were
@@ -4536,19 +5038,27 @@ impl BexEngine {
         // it (the receiver is injected below), so the visible arity drops by one.
         let self_offset = usize::from(receiver.is_some());
         let user_arity = arity.saturating_sub(self_offset);
+        let positional_arity = |given: usize| {
+            if given == user_arity {
+                Ok(())
+            } else {
+                Err(EngineError::TypeMismatch {
+                    message: format!("callable expects {user_arity} argument(s), got {given}"),
+                })
+            }
+        };
         let args = match args {
             CallableArgs::Positional(args) => {
-                if args.len() != user_arity {
-                    return Err(EngineError::TypeMismatch {
-                        message: format!(
-                            "callable expects {user_arity} argument(s), got {}",
-                            args.len()
-                        ),
-                    });
-                }
-                args.into_iter()
-                    .map(|arg| BexCallArg::Provided(Box::new(arg)))
-                    .collect()
+                positional_arity(args.len())?;
+                SentArgs::Host(
+                    args.into_iter()
+                        .map(|arg| BexCallArg::Provided(Box::new(arg)))
+                        .collect(),
+                )
+            }
+            CallableArgs::Runtime(args) => {
+                positional_arity(args.len())?;
+                SentArgs::Runtime(args)
             }
             CallableArgs::Named {
                 required,
@@ -4597,7 +5107,7 @@ impl BexEngine {
                         ),
                     });
                 }
-                ordered
+                SentArgs::Host(ordered)
             }
         };
 
@@ -4613,15 +5123,10 @@ impl BexEngine {
         if let Some(receiver) = receiver {
             landed.push(Some(receiver));
         }
-        for (idx, arg) in args.iter().enumerate() {
-            landed.push(match arg {
-                BexCallArg::Provided(value) => Some(
-                    self.hydrate_from(peer, &mut thread, value)
-                        .map_err(|refusal| callable_argument_refused(idx, &refusal))?,
-                ),
-                BexCallArg::OmittedDefault => None,
-            });
-        }
+        landed.extend(
+            self.land_args(&mut thread, args)
+                .map_err(|(idx, refusal)| callable_argument_refused(idx, &refusal))?,
+        );
 
         // A slot the seed left symbolic (a method reached through its raw
         // function object, with the class's variables unbound; a generic
@@ -4780,6 +5285,13 @@ impl BexEngine {
             thread.vm.set_entry_trace(&options, None);
         }
         thread.vm.set_root_context(context);
+        // A callback a sys-op runs for its caller, such as a server's request
+        // handler, is a spawned future: its body runs from here. Unmarked, it
+        // would record its start at its completion, as if cancelled unstarted.
+        // Marking it announces the thread, so it waits for the caller's
+        // context: announced before, the future would record the launch
+        // context instead.
+        thread.vm.mark_telemetry_running();
         Ok(())
     }
 
@@ -4931,7 +5443,7 @@ impl BexEngine {
     fn validate_bound_args(
         function: HeapPtr,
         function_name: &str,
-        args: &[BexCallArg],
+        args: &SentArgs,
     ) -> Result<(), EngineError> {
         let params = Self::function_params_of(function)?;
         if args.len() != params.len() {
@@ -4944,12 +5456,11 @@ impl BexEngine {
             });
         }
 
-        for (idx, arg) in args.iter().enumerate() {
-            if matches!(arg, BexCallArg::OmittedDefault) && !params[idx].2 {
+        for (idx, (name, _, has_default)) in params.iter().enumerate() {
+            if args.is_omitted(idx) && !has_default {
                 return Err(EngineError::TypeMismatch {
                     message: format!(
-                        "Argument `{}` for function `{function_name}` cannot be omitted; only parameters with defaults may use omitted defaults",
-                        params[idx].0
+                        "Argument `{name}` for function `{function_name}` cannot be omitted; only parameters with defaults may use omitted defaults",
                     ),
                 });
             }
@@ -4985,13 +5496,6 @@ impl BexEngine {
         sys_types::resolve_name(&self.resolved_function_names, name)
             .found()
             .map(|(k, _)| k)
-    }
-
-    /// Get the return type for a function by dereferencing its heap object.
-    pub fn function_return_type(&self, name: &str) -> Option<RuntimeTy> {
-        let resolved = self.resolve_function_name(name)?;
-        let (ptr, _kind) = self.resolved_function_names.get(resolved)?;
-        Self::function_return_type_of(*ptr).and_then(|ty| named_ty(&ty).ok())
     }
 
     fn function_return_type_of(function: HeapPtr) -> Option<bex_vm_types::RuntimeTy> {
@@ -5228,7 +5732,7 @@ impl BexEngine {
             test_init,
             bex_vm_types::FunctionKind::Bytecode,
             "$init_test",
-            vec![BexCallArg::Provided(Box::new(collector.clone()))],
+            SentArgs::Host(vec![BexCallArg::Provided(Box::new(collector.clone()))]),
             ctx(),
             true, // return value is null, doesn't matter
         )
@@ -5264,7 +5768,7 @@ impl BexEngine {
         if i_am_checking {
             let checking = GcCheckGuard(&self.checking_gc);
             // We won the CAS, so we own the GC check.
-            if bex_vm::compiled_rt::collection_due(&self.heap) {
+            if self.heap.should_gc() {
                 let inactive = permit.release();
                 self.collect_garbage_with_reason("automatic").await;
                 permit = inactive.acquire().await;
@@ -5291,7 +5795,7 @@ impl BexEngine {
             .is_ok();
         if i_am_checking {
             let _checking = GcCheckGuard(&self.checking_gc);
-            if bex_vm::compiled_rt::collection_due(&self.heap) {
+            if self.heap.should_gc() {
                 self.collect_garbage_with_reason("automatic").await;
             }
         }
@@ -5338,20 +5842,19 @@ impl BexEngine {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         for RootedPendingFinalizer { instance, cleanup } in pending {
-            let ctx = FunctionCallContextBuilder::new(sys_types::CallId::next())
-                .for_runtime()
-                .build();
+            let ctx = FunctionCallContextBuilder::new(sys_types::CallId::next()).build();
             // The finalizer is called as the function it is: the collector
             // read it off the instance's class, so no name is resolved — a
             // class no host name reaches is finalized like any other.
             // `Box::pin` breaks the async-recursion cycle: a `cleanup` body can
             // allocate and trigger another collection, which re-enters this
             // drain — boxing erases the otherwise-infinite future size.
-            let call = Box::pin(self.call_callable(
+            let call = Box::pin(self.call_callable_for_runtime(
                 cleanup,
-                vec![BexExternalValue::Handle(instance)],
+                vec![sys_types::OpValue::External(BexExternalValue::Handle(
+                    instance,
+                ))],
                 ctx,
-                /* copy_objects = */ false,
             ));
             if let Err(e) = call.await {
                 tracing::warn!("BEP-042 cleanup finalizer failed: {e}");
@@ -5422,7 +5925,7 @@ impl BexEngine {
             .logger
             .capture_with(capture.boundary_id, call, |trace_heap| {
                 let metadata = TraceLogMetadata {
-                    level: Some(level.as_str().to_owned()),
+                    level,
                     event_name: event_name.map(str::to_owned),
                     source: Self::source_location_from_event(source_location),
                     timestamp_ms: epoch_ms(),
@@ -5467,6 +5970,7 @@ impl BexEngine {
                 Object::String(value) => value.to_string(),
                 Object::Bigint(value) => value.to_string(),
                 Object::Float(value) => value.to_string(),
+                Object::Int(value) => value.to_string(),
                 _ => return None,
             },
         };
@@ -6350,7 +6854,10 @@ impl BexEngine {
                         let return_value = match value.as_object_ptr() {
                             Some(ptr)
                                 if !copy_objects
-                                    && !matches!(unsafe { ptr.get() }, Object::Float(_)) =>
+                                    && !matches!(
+                                        unsafe { ptr.get() },
+                                        Object::Float(_) | Object::Int(_)
+                                    ) =>
                             {
                                 BexExternalValue::Handle(self.heap.create_handle(ptr))
                             }
@@ -6440,7 +6947,7 @@ impl BexEngine {
                                 return Err(EngineError::VmInternalError(
                                     bex_vm::errors::VmInternalError::BridgeFailure {
                                         message: format!(
-                                            "call_host_value: got {} sysop arguments, expected 4",
+                                            "_call_host_value: got {} sysop arguments, expected 4",
                                             args.len()
                                         ),
                                     },
@@ -6562,8 +7069,7 @@ impl BexEngine {
                                     )],
                                 );
                                 // The token crosses as any `CancelToken` value
-                                // does, by its fields, its state a payload row
-                                // the bridge reads.
+                                // does, as a live reference to the instance.
                                 Some(self.convert_vm_value_to_external_with_type(
                                     token,
                                     &bex_vm_types::RealizedTy::Unknown,
@@ -6672,9 +7178,20 @@ impl BexEngine {
                                 // A host callback's return is a value the
                                 // host built; any other op's, the runtime's.
                                 let landed = if operation == SysOp::BamlHostCallHostValue {
+                                    // A host completes with an external value: it
+                                    // has no way to name a runtime instance.
+                                    let sys_types::OpValue::External(external) = external else {
+                                        return Err(EngineError::VmInternalError(
+                                            bex_vm::errors::VmInternalError::BridgeFailure {
+                                                message: "a host callable completed with a \
+                                                          runtime instance"
+                                                    .to_string(),
+                                            },
+                                        ));
+                                    };
                                     self.hydrate_host_value_into(thread, &external, &declared_ret)
                                 } else {
-                                    self.land_op_result_into(thread, &external, &declared_ret)
+                                    self.land_op_result_into(thread, external, &declared_ret)
                                 };
                                 let landed = match landed {
                                     Ok(landed) => Ok(landed),
@@ -7100,7 +7617,7 @@ impl BexEngine {
             let engine = self.clone();
             return SysOpResult::Async(Box::pin(async move {
                 engine.collect_garbage().await;
-                Ok(BexExternalValue::Null)
+                Ok(BexExternalValue::Null.into())
             }));
         }
         let args = args.iter().map(std::convert::Into::into).collect();
@@ -7425,7 +7942,7 @@ impl BexEngine {
                     name: name.name.clone(),
                     docstring: class.docstring.clone(),
                     fields: class
-                        .fields
+                        .declared_fields()
                         .iter()
                         .map(|field| {
                             Ok((
@@ -7514,9 +8031,10 @@ impl BexEngine {
                 .iter()
                 .zip(rule.field_links.iter())
                 .map(|(field, slot)| {
-                    let class_field = class.fields.get(*slot as usize).ok_or_else(|| {
-                        internal("a witness rule has an out-of-range field link".to_string())
-                    })?;
+                    let class_field =
+                        class.declared_fields().get(*slot as usize).ok_or_else(|| {
+                            internal("a witness rule has an out-of-range field link".to_string())
+                        })?;
                     Ok((field.name.clone(), baml_type::Name::new(&class_field.name)))
                 })
                 .collect::<Result<Vec<_>, EngineError>>()?;
@@ -7584,8 +8102,9 @@ impl BexEngine {
             };
             let package_ptr = match vm.get_object(wrapper_ptr) {
                 Object::Package(_) => wrapper_ptr,
-                Object::Instance(wrapper) => {
-                    wrapper.load_field(0).as_object_ptr().ok_or_else(|| {
+                Object::Instance => {
+                    let wrapper = vm.get_instance(wrapper_ptr).expect("an instance pointer");
+                    wrapper.load_value(0).as_object_ptr().ok_or_else(|| {
                         EngineError::TypeMismatch {
                             message: format!(
                                 "Package.compile dependency `{alias}` is not initialized"
@@ -7625,6 +8144,7 @@ impl BexEngine {
                     })
                     .collect(),
                 mode: bex_vm_types::RuntimeCompileMode::Package,
+                record_build: None,
             },
             pins,
         })
@@ -7653,8 +8173,10 @@ impl BexEngine {
             .ok_or_else(|| invalid("Session.eval receiver is not an instance".to_string()))?;
         let package_ptr = match vm.get_object(wrapper_ptr) {
             Object::Package(_) => wrapper_ptr,
-            Object::Instance(wrapper) => wrapper
-                .load_field(0)
+            Object::Instance => vm
+                .get_instance(wrapper_ptr)
+                .expect("an instance pointer")
+                .load_value(0)
                 .as_object_ptr()
                 .ok_or_else(|| invalid("Session is not initialized".to_string()))?,
             _ => {
@@ -7767,6 +8289,7 @@ impl BexEngine {
                 packages,
                 aliases,
                 mode: bex_vm_types::RuntimeCompileMode::Session(Box::new(session)),
+                record_build: None,
             },
             pins: IndexMap::new(),
         })
@@ -7944,9 +8467,25 @@ impl BexEngine {
             }
         }
 
-        let PendingRuntimeCompile { request, pins } = pending;
+        #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
+        let PendingRuntimeCompile { mut request, pins } = pending;
         let compiler = self.runtime_compiler.clone();
-        SysOpResult::Async(Box::pin(async move {
+        // A whole package compiled while builds register with BCS is a build
+        // of its own (BEP-088): the compile describes it, and it registers
+        // once the compile succeeds.
+        #[cfg(not(target_arch = "wasm32"))]
+        let delivery = self
+            .telemetry
+            .as_ref()
+            .and_then(|telemetry| telemetry.delivery.clone())
+            .filter(|_| matches!(request.mode, bex_vm_types::RuntimeCompileMode::Package));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            request.record_build = delivery
+                .as_ref()
+                .and_then(telemetry::RecordingDelivery::record_build);
+        }
+        let compile = async move {
             let Some(compiler) = compiler else {
                 // `reflect.*._compile` declares only `CompilationError`
                 // (and `SessionBusy`), so an absent compiler is not an error
@@ -7977,15 +8516,21 @@ impl BexEngine {
                         details: None,
                     }])
                 });
+            #[cfg(not(target_arch = "wasm32"))]
+            if let (Some(delivery), Ok(artifact)) = (&delivery, &compiled) {
+                if let Some(build) = &artifact.build {
+                    delivery.register_build(build);
+                }
+            }
             match compiled {
-                Ok(artifact) => Ok(BexExternalValue::Instance {
-                    class_name: "reflect.CompileArtifact".to_string(),
-                    type_args: Vec::new(),
-                    fields: indexmap::indexmap! {
-                        "_inner".to_string() => BexExternalValue::RustData(Arc::new(
-                            bex_vm::RuntimeCompileArtifactSlot::new(bex_vm::PinnedArtifact { artifact, pins }),
-                        )),
-                    },
+                Ok(artifact) => Ok(sys_types::OpValue::RustInstance {
+                    class: bex_vm::lang_items::REFLECT_COMPILE_ARTIFACT,
+                    payload: bex_vm_types::RustPayload::Foreign(Arc::new(
+                        bex_vm::RuntimeCompileArtifactSlot::new(bex_vm::PinnedArtifact {
+                            artifact,
+                            pins,
+                        }),
+                    )),
                 }),
                 Err(diagnostics) => {
                     let message = diagnostics
@@ -8014,7 +8559,8 @@ impl BexEngine {
                     ))
                 }
             }
-        }))
+        };
+        SysOpResult::Async(Box::pin(compile))
     }
 }
 
@@ -8023,17 +8569,15 @@ impl sys_types::VmSpawner for BexEngine {
     async fn spawn_with_function(
         self: Arc<Self>,
         function_name: String,
-        args: Vec<BexExternalValue>,
+        args: Vec<sys_types::OpValue>,
         cancel: CancellationToken,
-    ) -> Result<BexExternalValue, Box<dyn Send + Sync + 'static>> {
-        self.call_function(
+    ) -> Result<sys_types::OpValue, Box<dyn Send + Sync + 'static>> {
+        self.call_function_for_runtime(
             &function_name,
             args,
             FunctionCallContextBuilder::new(sys_types::CallId::next())
                 .with_cancel_token(cancel)
-                .for_runtime()
                 .build(),
-            true,
         )
         .await
         .map_err(|e| Box::new(e) as Box<dyn Send + Sync + 'static>)
@@ -8042,17 +8586,15 @@ impl sys_types::VmSpawner for BexEngine {
     async fn spawn_with_callable(
         self: Arc<Self>,
         callable: bex_external_types::Handle,
-        args: Vec<BexExternalValue>,
+        args: Vec<sys_types::OpValue>,
         cancel: CancellationToken,
-    ) -> Result<BexExternalValue, Box<dyn Send + Sync + 'static>> {
-        self.call_callable(
+    ) -> Result<sys_types::OpValue, Box<dyn Send + Sync + 'static>> {
+        self.call_callable_for_runtime(
             callable,
             args,
             FunctionCallContextBuilder::new(sys_types::CallId::next())
                 .with_cancel_token(cancel)
-                .for_runtime()
                 .build(),
-            true,
         )
         .await
         .map_err(|e| Box::new(e) as Box<dyn Send + Sync + 'static>)
@@ -8072,20 +8614,18 @@ impl sys_types::VmSpawner for InvocationSpawner {
     async fn spawn_with_function(
         self: Arc<Self>,
         function_name: String,
-        args: Vec<BexExternalValue>,
+        args: Vec<sys_types::OpValue>,
         cancel: CancellationToken,
-    ) -> Result<BexExternalValue, Box<dyn Send + Sync + 'static>> {
+    ) -> Result<sys_types::OpValue, Box<dyn Send + Sync + 'static>> {
         self.capture
             .runtime
-            .call_function(
+            .call_function_for_runtime(
                 &function_name,
                 args,
                 FunctionCallContextBuilder::new(sys_types::CallId::next())
                     .with_cancel_token(cancel)
-                    .for_runtime()
                     .with_inherited_state(self.capture.state.clone())
                     .build(),
-                true,
             )
             .await
             .map_err(|e| Box::new(e) as Box<dyn Send + Sync + 'static>)
@@ -8094,20 +8634,18 @@ impl sys_types::VmSpawner for InvocationSpawner {
     async fn spawn_with_callable(
         self: Arc<Self>,
         callable: bex_external_types::Handle,
-        args: Vec<BexExternalValue>,
+        args: Vec<sys_types::OpValue>,
         cancel: CancellationToken,
-    ) -> Result<BexExternalValue, Box<dyn Send + Sync + 'static>> {
+    ) -> Result<sys_types::OpValue, Box<dyn Send + Sync + 'static>> {
         self.capture
             .runtime
-            .call_callable(
+            .call_callable_for_runtime(
                 callable,
                 args,
                 FunctionCallContextBuilder::new(sys_types::CallId::next())
                     .with_cancel_token(cancel)
-                    .for_runtime()
                     .with_inherited_state(self.capture.state.clone())
                     .build(),
-                true,
             )
             .await
             .map_err(|e| Box::new(e) as Box<dyn Send + Sync + 'static>)
@@ -8124,7 +8662,7 @@ impl sys_types::VmSpawner for InvocationSpawner {
 // (no dedicated `bex_vm` unit test today — a follow-up could add one if
 // the integration-only coverage proves slow to diagnose regressions).
 //
-// The former `call_host_value_tests` module asserted the same shape against
+// The former `_call_host_value_tests` module asserted the same shape against
 // the now-deleted `op_error_to_catchable_throw` helper; removing it avoids
 // duplicating the same expectations across crates.
 
@@ -8375,7 +8913,7 @@ mod type_identity_tests {
             .alloc(Object::Class(Box::new(bex_vm_types::types::Class {
                 declared_crossing: baml_type::ClassCrossing::Fields,
                 path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Foo")),
-                fields: Vec::new(),
+                body: bex_vm_types::ClassBody::Fields(Vec::new()),
                 description: None,
                 alias: None,
                 docstring: None,
@@ -8484,6 +9022,66 @@ mod type_identity_tests {
         assert_eq!(landed.ty, baml_type::RealizedTy::int());
     }
 
+    #[tokio::test]
+    async fn a_cycle_through_a_tuple_fails_outbound_conversion() {
+        use bex_vm_types::{
+            RealizedTy, Value,
+            types::{Array, Tuple},
+        };
+
+        let engine = engine();
+        let mut thread = engine.new_root_thread(CancellationToken::new()).await;
+        let list_ty = RealizedTy::List(Box::new(RealizedTy::Unknown));
+        let tuple_ty = RealizedTy::Tuple(Box::new([list_ty.clone()]));
+        let list = thread
+            .tlab_mut()
+            .alloc(Object::Array(Array::new(tuple_ty.clone(), Vec::new())));
+        let tuple = thread.tlab_mut().alloc(Object::Tuple(
+            Tuple::new(vec![list_ty], vec![Value::object(list)]).unwrap(),
+        ));
+        let shared = thread.tlab_mut().alloc(Object::Tuple(
+            Tuple::new(
+                vec![tuple_ty.clone(), tuple_ty.clone()],
+                vec![Value::object(tuple), Value::object(tuple)],
+            )
+            .unwrap(),
+        ));
+        let Object::Array(array) = thread.vm.get_object(list) else {
+            unreachable!("allocated as an array")
+        };
+        // SAFETY: this test is the array's only reader or writer.
+        unsafe { array.data_unchecked_mut() }.push(Value::object(tuple));
+
+        for (value, ty) in [(tuple, &tuple_ty), (shared, &RealizedTy::Unknown)] {
+            let error = engine
+                .convert_vm_value_to_external_with_type(
+                    Value::object(value),
+                    ty,
+                    &thread.vm,
+                    thread.proof(),
+                )
+                .expect_err("a cyclic value has no finite host form");
+            assert!(
+                matches!(&error, super::EngineError::CannotConvert { type_name } if type_name.starts_with("cyclic")),
+                "{error}"
+            );
+        }
+
+        unsafe { array.data_unchecked_mut() }.clear();
+        let exported = engine
+            .convert_vm_value_to_external_with_type(
+                Value::object(shared),
+                &RealizedTy::Unknown,
+                &thread.vm,
+                thread.proof(),
+            )
+            .expect("a shared, acyclic tuple converts");
+        let bex_external_types::BexExternalValue::Tuple { items, .. } = exported else {
+            panic!("a tuple exports as a tuple, got {exported:?}")
+        };
+        assert_eq!(items.len(), 2);
+    }
+
     /// A handle from a *different* engine does not resolve here, so a
     /// statement carrying one is refused rather than anchored to whatever
     /// occupies the same slot locally.
@@ -8501,7 +9099,7 @@ mod type_identity_tests {
                         Vec::new(),
                         baml_type::Name::new("Foo"),
                     ),
-                    fields: Vec::new(),
+                    body: bex_vm_types::ClassBody::Fields(Vec::new()),
                     description: None,
                     alias: None,
                     docstring: None,
@@ -8581,3 +9179,113 @@ mod type_identity_tests {
 
 #[cfg(test)]
 mod completion_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod trace_control_tests {
+    use std::{sync::Arc, time::Duration};
+
+    use baml_test_support::compile_source;
+    use bex_external_types::{
+        BexExternalAdt, BexExternalValue, TaggedHeapHandleKind, TraceControl,
+    };
+    use bex_heap::HeapPermit as _;
+    use sys_native::SysOpsExt as _;
+
+    use super::{BexEngine, FunctionCallContextBuilder};
+
+    /// A trace control's reference carries the instance's own payload, and
+    /// naming it as this engine's reads nothing while the collector holds
+    /// the heap.
+    #[tokio::test]
+    async fn a_trace_control_reads_without_the_heap() {
+        let program = compile_source(
+            "function options() -> trace.Options { trace.span(output = false) }\n\
+             function reserve() -> trace.ReservedSpan { trace.span(error = false).reserve() }",
+        );
+        let engine = Arc::new(
+            BexEngine::new(program, Arc::new(sys_native::SysOps::native()), Vec::new())
+                .expect("engine construction should succeed"),
+        );
+        let other = Arc::new(
+            BexEngine::new(
+                compile_source(""),
+                Arc::new(sys_native::SysOps::native()),
+                Vec::new(),
+            )
+            .expect("engine construction should succeed"),
+        );
+        for name in ["options", "reserve"] {
+            let value = engine
+                .call_function(
+                    name,
+                    Vec::new(),
+                    FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+                    true,
+                )
+                .await
+                .expect("the call succeeds");
+            let BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle {
+                kind: TaggedHeapHandleKind::TraceControl(control),
+                heap_handle,
+                ..
+            }) = &value
+            else {
+                panic!("`{name}` crosses as a reference carrying its control: {value:?}")
+            };
+
+            let parked = tokio::time::timeout(
+                Duration::from_secs(5),
+                engine.heap_permit_manager.request_park(),
+            )
+            .await
+            .expect("no permit is outstanding between calls");
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), async {
+                    engine
+                        .heap_permit_manager
+                        .new_permit(())
+                        .await
+                        .acquire()
+                        .await
+                })
+                .await
+                .is_err(),
+                "reading the instance would wait for the collector"
+            );
+            assert!(engine.owns_handle(heap_handle));
+            assert!(!other.owns_handle(heap_handle));
+            match (name, control) {
+                ("options", TraceControl::Options(options)) => {
+                    assert_eq!(options.output, Some(false));
+                }
+                ("reserve", TraceControl::Reservation(reservation)) => {
+                    assert_eq!(reservation.options.error, Some(false));
+                }
+                (name, control) => panic!("`{name}` carries {control:?}"),
+            }
+            drop(parked);
+
+            let permit = engine
+                .heap_permit_manager
+                .new_permit(())
+                .await
+                .acquire()
+                .await;
+            let ptr = engine
+                .resolve_handle(permit.proof(), heap_handle)
+                .expect("the reference is live");
+            // SAFETY: the permit keeps the collector from moving or freeing
+            // the object while it is read.
+            let bex_vm_types::Object::RustInstance(instance) = (unsafe { ptr.get() }) else {
+                panic!("a trace control is a `@@rust_type` instance")
+            };
+            assert_eq!(
+                TraceControl::of(&instance.payload).as_ref(),
+                Some(control),
+                "the reference carries the instance's payload, not a copy"
+            );
+        }
+        engine.shutdown().await;
+        other.shutdown().await;
+    }
+}

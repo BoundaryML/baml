@@ -3,7 +3,7 @@ source: crates/baml_tests/src/compiler2_tir/phase5.rs
 expression: output
 ---
 namespace baml:
-  class Array<T> { methods: [filled, generate, length, at, push, pop, remove_at, concat, for_each, filter, filter_map, reverse, sort_by, sort_by_key, slice, join, map, some, every, find, find_index, find_last, find_last_index, includes, index_of, last_index_of, reduce, flat_map, clear, shift, unshift, insert, splice] }
+  class Array<T> { methods: [filled, generate, length, at, push, pop, remove_at, concat, for_each, filter, _inlined_filter, _copy, _truncate, filter_map, reverse, sort_by, sort_by_key, slice, join, map, _inlined_map, _results, some, _inlined_some, every, _inlined_every, find, _inlined_find, find_index, _inlined_find_index, find_last, find_last_index, includes, index_of, last_index_of, reduce, _inlined_reduce, flat_map, clear, shift, unshift, insert, splice] }
   class Bigint { methods: [abs, isqrt, pow, ilog, to_int, parse, random, _random_byte_count, _random_in_range] }
   class Bool { methods: [random] }
   type Concrete
@@ -13,7 +13,7 @@ namespace baml:
   type FromLlmOutput
   type Hash
   class Int { methods: [abs, isqrt, pow, ilog, leading_zeros, leading_ones, trailing_zeros, trailing_ones, count_zeros, count_ones, parse, random, _random_in_range, max_value, min_value] }
-  class Map<K, V> { methods: [length, has, keys, values, set, get, index, delete, get_or_insert, clear] }
+  class Map<K, V> { methods: [length, has, keys, values, _entries, entries, _entry_at, from_entries, set, get, index, delete, get_or_insert, clear] }
   class Null { methods: [] }
   type Sortable
   class String { methods: [from, length, char_count, is_empty, byte_length, to_lower_case, to_upper_case, trim, trim_start, trim_end, includes, starts_with, ends_with, split, chars, lines, slice, replace, index_of, last_index_of, at, code_point_at, repeat, replace_all, _as_string, _replace_literal, _replace_all_literal, is_numeric, is_alphabetic, is_alphanumeric, is_uppercase, is_lowercase, is_whitespace, is_control, is_graphic, is_ascii, is_ascii_numeric, is_ascii_alphabetic, is_ascii_alphanumeric, is_ascii_uppercase, is_ascii_lowercase, is_ascii_whitespace, is_ascii_control, is_ascii_graphic, is_ascii_hex, to_utf8, from_utf8, to_code_points, from_code_points] }
@@ -21,8 +21,9 @@ namespace baml:
   class TaggedString { methods: [] }
   type ToJson
   type ToString
-  class Uint8Array { methods: [length, at, push, pop, concat, includes, index_of, reverse, slice, zeroes, from_array, to_array, from_hex, to_hex, from_base64, to_base64, _to_string_impl, sort] }
+  class Uint8Array { methods: [length, at, concat, includes, index_of, reverse, slice, zeroes, from_array, to_array, from_hex, to_hex, from_base64, to_base64, _to_string_impl, sort] }
   function _cleanup_begin<T>
+  function _compare_structural_default
   function _equals_structural_default
   function _from_json_structural_default<T>
   function _hash_structural_default
@@ -63,7 +64,9 @@ namespace baml.csv:
   class WriterOptions { methods: [] }
   class _Headers { methods: [] }
   class _NeedData { methods: [] }
+  class _ReaderState { methods: [] }
   class _Skip { methods: [] }
+  class _WriterState { methods: [] }
   function _buffer
   function _cell_by_index<T>
   function _cell_by_name<T>
@@ -164,15 +167,19 @@ namespace baml.hash:
   type Hasher
 namespace baml.host:
   class Value { methods: [] }
-  function call_host_value<T, E>
+  function _call_host_value<T, E>
 namespace baml.http:
   class Request { methods: [from_url, set_method, set_headers, set_body, set_timeout, set_connect_timeout] }
   class Response { methods: [text, bytes, ok, new, new_streaming, write, end] }
-  class Server { methods: [bind, serve, _serve] }
+  class Server { methods: [addr, bind, serve, _serve] }
   class ServerRequest { methods: [] }
   class SseStream { methods: [next, close] }
   class TlsConfig { methods: [new, _new] }
   type WsAccept
+  class _ResponseBody { methods: [text, bytes, write, end] }
+  class _ServerState { methods: [] }
+  class _SseState { methods: [next, close] }
+  class _TlsKeys { methods: [] }
   function _default_connect_timeout
   function _default_timeout
   function _fetch
@@ -195,6 +202,7 @@ namespace baml.iter:
   class ArrayIterator<T> { methods: [new] }
   class Chain<T, E, E2> { methods: [] }
   class Done { methods: [] }
+  class Enumerate<T, E> { methods: [] }
   class Filter<T, E, E2> { methods: [] }
   class FilterMap<T, R, E, E2> { methods: [] }
   class FlatMap<T, R, E, E2, E3> { methods: [] }
@@ -202,6 +210,7 @@ namespace baml.iter:
   type Iterable
   type Iterator
   class Map<T, R, E, E2> { methods: [] }
+  class MapIterator<K, V> { methods: [] }
   class Peekable<T, E> { methods: [peek] }
   class Range { methods: [new] }
   class Repeat<T> { methods: [new] }
@@ -210,7 +219,9 @@ namespace baml.iter:
   class StepBy<T, E> { methods: [] }
   class Take<T, E> { methods: [] }
   class TakeWhile<T, E, E2> { methods: [] }
+  class Zip<T, U, E, E2> { methods: [] }
   function flatten<R, E, E3, I>
+  function unzip<A, B, E>
 namespace baml.json:
   class DecodeError { methods: [] }
   enum Naming
@@ -276,7 +287,6 @@ namespace baml.panics:
   class HostContractViolation { methods: [] }
   class HostUnavailable { methods: [] }
   class IndexOutOfBounds { methods: [] }
-  class IntegerOverflow { methods: [] }
   class InvalidFieldAccess { methods: [] }
   class MapKeyNotFound { methods: [] }
   class NegativeBitShift { methods: [] }
@@ -328,12 +338,11 @@ namespace baml.spawn:
 namespace baml.sync:
   class Permit { methods: [release] }
   class Semaphore { methods: [new, capacity, active_count, queued_count, acquire, with, _admit] }
+  class Ticket { methods: [] }
   function _admitted
   function _enter
   function _exit
   function _held<K>
-  function _permit
-  function _release_permit
   function _wait
   function _wait_permit
   function atomic<R, E>
@@ -345,9 +354,10 @@ namespace baml.sys:
   class ReadPipe { methods: [close, lines] }
   class ReadPipeLines { methods: [] }
   type Stdio
-  class Subprocess { methods: [wait, kill, close, cleanup] }
+  class Subprocess { methods: [pid, wait, kill, close, cleanup] }
   class WritePipe { methods: [close] }
   class _ProcessOptions { methods: [] }
+  class _SubprocessState { methods: [wait, kill, close] }
   function _run
   function _shell
   function _sleep

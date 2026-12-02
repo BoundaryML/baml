@@ -26,6 +26,7 @@
 mod emit;
 mod routing;
 mod translate_ty;
+mod tuples;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -37,12 +38,16 @@ use baml_sdkgen_types::{ClassCrossing, Function, Symbol, SymbolPool, Ty};
 pub use baml_sdkgen_types::{NamingConvention, OutputType};
 
 use crate::{
-    emit::{render_class, render_enum, render_fns_holder, render_opaque_class, render_union},
+    emit::{
+        render_class, render_enum, render_fns_holder, render_opaque_class, render_tuple_record,
+        render_union,
+    },
     routing::{PackagePath, java_identifier, route},
     translate_ty::{
         AliasTable, CrossingTable, TranslateCtx, UnionSink, descriptor_expr, descriptor_expr_opt,
         registry_arm_expr,
     },
+    tuples::TupleTable,
 };
 
 /// Banner prepended to every generated `.java` file. Mirrors the TS
@@ -160,6 +165,22 @@ fn to_source_code_internal(
                 .insert(java_identifier(name.name().as_str()));
         }
     }
+    let root_pkg = PackagePath {
+        segments: Vec::new(),
+    };
+    let mut root_reserved = sink.reserved.get(&root_pkg).cloned().unwrap_or_default();
+    root_reserved.extend(
+        [
+            anchor_ident,
+            target_ident.as_str(),
+            options_ident.as_str(),
+            invocation_ident.as_str(),
+            "Fns",
+            "Fns$",
+        ]
+        .map(str::to_string),
+    );
+    let tuples = TupleTable::collect(pool, &aliases, &crossings, &root_reserved);
     // Typemap entries generated into Baml.java's static initializer:
     // (BAML FQN, Java binary name, per-kind payload). Field order is
     // carried explicitly because the JVM does not guarantee
@@ -197,6 +218,7 @@ fn to_source_code_internal(
         let ctx = TranslateCtx {
             aliases: &aliases,
             crossings: &crossings,
+            tuples: &tuples,
             pkg: pkg.clone(),
         };
 
@@ -208,12 +230,14 @@ fn to_source_code_internal(
                 let ident = java_identifier(class.name.name().as_str());
                 match class.crossing {
                     // A class that crosses as its own wire value (media, a
-                    // prompt) or as a live capability (a stream, a function
-                    // spec) is the runtime library's wrapper, never generated.
+                    // prompt), as a live capability (a stream, a function
+                    // spec) or as a host's handle to its own value is the
+                    // runtime library's wrapper, never generated.
                     ClassCrossing::Media(_)
                     | ClassCrossing::Prompt
                     | ClassCrossing::Stream
-                    | ClassCrossing::FunctionSpec => continue,
+                    | ClassCrossing::FunctionSpec
+                    | ClassCrossing::HostValue => continue,
                     ClassCrossing::Opaque => {
                         type_idents_per_package
                             .entry(pkg.clone())
@@ -312,6 +336,26 @@ fn to_source_code_internal(
         out.insert(java_file_path(&pkg, &ident), with_package(&pkg, &body));
     }
 
+    let mut tuple_registry: Vec<(String, String)> = Vec::new();
+    {
+        let ctx = TranslateCtx {
+            aliases: &aliases,
+            crossings: &crossings,
+            tuples: &tuples,
+            pkg: root_pkg.clone(),
+        };
+        for (identity, decl) in tuples.iter() {
+            out.insert(
+                java_file_path(&root_pkg, &decl.ident),
+                with_package(&root_pkg, &render_tuple_record(decl, &ctx, &mut sink)),
+            );
+            tuple_registry.push((
+                format!("baml_sdk.{}", decl.ident),
+                descriptor_expr(identity, &ctx, &mut sink),
+            ));
+        }
+    }
+
     // Per-package free-function holders. `Fns$` when a generated type
     // in the same package is already named `Fns`.
     for (pkg, mut entries) in fns_per_package {
@@ -327,6 +371,7 @@ fn to_source_code_internal(
         let ctx = TranslateCtx {
             aliases: &aliases,
             crossings: &crossings,
+            tuples: &tuples,
             pkg: pkg.clone(),
         };
         out.insert(
@@ -352,6 +397,7 @@ fn to_source_code_internal(
         let ctx = TranslateCtx {
             aliases: &aliases,
             crossings: &crossings,
+            tuples: &tuples,
             pkg: pkg.clone(),
         };
         alias_bodies.push((
@@ -364,7 +410,8 @@ fn to_source_code_internal(
                 .filter(|t| !matches!(t, Ty::Null))
                 .cloned()
                 .collect();
-            let (union_binary, arm_entries) = union_registration(&pkg, &ident, &arms, &aliases);
+            let (union_binary, arm_entries) =
+                union_registration(&pkg, &ident, &arms, &aliases, &crossings);
             // Two registrations — by the arm SET (structural, derived runtime-side)
             // AND by the alias's own FQN: the engine may send self_type either
             // resolved (the member union) or as the alias node, depending on how
@@ -426,6 +473,11 @@ fn to_source_code_internal(
     for (alias_fqn, body) in &alias_bodies {
         registrations.push_str(&format!(
             "        baml_bridge.TypeRegistry.registerAliasBody({alias_fqn:?}, {body});\n"
+        ));
+    }
+    for (record, identity) in &tuple_registry {
+        registrations.push_str(&format!(
+            "        baml_bridge.TypeRegistry.registerTuple({record:?}, {identity});\n"
         ));
     }
     for reg in &union_registry {
@@ -617,7 +669,7 @@ pub fn to_source_code_with_bytecode_and_metadata(
 /// `crate::translate_ty::registry_arm_expr` / `descriptor_expr`; this token no
 /// longer feeds any registry key or wire comparison, so it carries the raw
 /// literal value with no escaping.)
-pub(crate) fn signature_token(ty: &Ty, aliases: &AliasTable) -> String {
+pub(crate) fn signature_token(ty: &Ty, aliases: &AliasTable, crossings: &CrossingTable) -> String {
     match ty {
         Ty::Int => "int".to_string(),
         Ty::Bigint => "bigint".to_string(),
@@ -633,26 +685,32 @@ pub(crate) fn signature_token(ty: &Ty, aliases: &AliasTable) -> String {
         // registry key can't silently first-win. (The class *descriptor* path
         // stays bare — see `descriptor_expr`'s `Class` arm — so class decode still
         // resolves by FQN.)
+        Ty::Class(name, _) if crate::translate_ty::is_host_value(name, crossings) => {
+            "handle".to_string()
+        }
         Ty::Class(name, args) => {
             let base = baml_fqn(name);
             if args.is_empty() {
                 base
             } else {
-                let inner: Vec<String> = args.iter().map(|a| signature_token(a, aliases)).collect();
+                let inner: Vec<String> = args
+                    .iter()
+                    .map(|a| signature_token(a, aliases, crossings))
+                    .collect();
                 format!("{base}<{}>", inner.join(","))
             }
         }
         Ty::Enum(name) | Ty::EnumVariant(name, _) => baml_fqn(name),
         Ty::TypeAlias(name) => match aliases.get(name) {
-            Some((resolved, false)) => signature_token(resolved, aliases),
+            Some((resolved, false)) => signature_token(resolved, aliases, crossings),
             _ => baml_fqn(name),
         },
         Ty::TypeVar(name) => format!("tv:{}", name.as_str()),
-        Ty::List(inner) => format!("list<{}>", signature_token(inner, aliases)),
+        Ty::List(inner) => format!("list<{}>", signature_token(inner, aliases, crossings)),
         Ty::Map { key, value, .. } => format!(
             "map<{},{}>",
-            signature_token(key, aliases),
-            signature_token(value, aliases)
+            signature_token(key, aliases, crossings),
+            signature_token(value, aliases, crossings)
         ),
         Ty::Literal(lit, ..) => match lit {
             baml_base::Literal::Int(v) => format!("lit:int:{v}"),
@@ -663,7 +721,6 @@ pub(crate) fn signature_token(ty: &Ty, aliases: &AliasTable) -> String {
         },
         Ty::Media(kind) => format!("media:{}", format!("{kind:?}").to_lowercase()),
         Ty::Function { .. } => "callable".to_string(),
-        Ty::RustType => "handle".to_string(),
         // Types the Java SDK does not model yet collapse to the opaque
         // `unknown` token (the conservative "?"-token fallback).
         Ty::Interface(..)
@@ -673,6 +730,13 @@ pub(crate) fn signature_token(ty: &Ty, aliases: &AliasTable) -> String {
         | Ty::Never
         | Ty::Future(..) => "unknown".to_string(),
         Ty::Union(..) => "union".to_string(), // banned by validate(); defensive
+        Ty::Tuple(items) => {
+            let inner: Vec<String> = items
+                .iter()
+                .map(|i| signature_token(i, aliases, crossings))
+                .collect();
+            format!("tuple<{}>", inner.join(","))
+        }
     }
 }
 
@@ -701,15 +765,16 @@ fn union_registration(
     ident: &str,
     arms: &[Ty],
     aliases: &AliasTable,
+    crossings: &CrossingTable,
 ) -> (String, Vec<(String, String)>) {
     let union_binary = format!("{}.{}", pkg.java_package(), ident);
-    let arm_tokens = crate::translate_ty::union_arm_tokens(arms);
+    let arm_tokens = crate::translate_ty::union_arm_tokens(arms, crossings);
     let arm_entries: Vec<(String, String)> = arms
         .iter()
         .zip(&arm_tokens)
         .map(|(arm, token)| {
             (
-                registry_arm_expr(arm, aliases),
+                registry_arm_expr(arm, aliases, crossings),
                 format!("{union_binary}${token}Value"),
             )
         })
@@ -982,6 +1047,235 @@ mod tests {
 
     fn emit_sdk(pool: &SymbolPool) -> HashMap<PathBuf, String> {
         to_source_code(pool, &[], NamingConvention::PreserveCase)
+    }
+
+    fn t_tuple(items: Vec<Ty>) -> Ty {
+        Ty::Tuple(items.into())
+    }
+
+    fn tuple_fn(ns: &[&str], fn_name: &str, arg: Ty, ret: Ty, span: u32) -> (Name, Symbol) {
+        let n = name("user", ns, fn_name);
+        let mut function = method_fn(fn_name, ("x", arg), ret, span);
+        function.name = BaseName::new(fn_name);
+        (n, Symbol::Function(function))
+    }
+
+    fn file<'a>(out: &'a HashMap<PathBuf, String>, path: &str) -> &'a str {
+        out.get(&PathBuf::from(path))
+            .unwrap_or_else(|| panic!("no {path} in {:?}", out.keys().collect::<Vec<_>>()))
+    }
+
+    #[test]
+    fn tuple_records_are_generated_and_registered_by_identity() {
+        let holder = name("user", &[], "Holder");
+        let pair = t_tuple(vec![t_int(), t_string()]);
+        let pool = SymbolPool::from([
+            (
+                holder.clone(),
+                class_sym_with_props(&holder, &[], vec![("pairs", t_list(pair.clone()))], 0),
+            ),
+            tuple_fn(
+                &["lorem"],
+                "nest",
+                t_tuple(vec![t_int(), t_opt(t_string())]),
+                t_tuple(vec![pair, Ty::Bool]),
+                1,
+            ),
+        ]);
+        let out = emit_sdk(&pool);
+
+        assert!(
+            file(&out, "Tuple2_IntString.java")
+                .contains("public record Tuple2_IntString(long item0, java.lang.String item1) {}"),
+            "{}",
+            file(&out, "Tuple2_IntString.java")
+        );
+        assert!(file(&out, "Tuple2_IntString.java").contains("package baml_sdk;"));
+        assert!(
+            file(&out, "Tuple2_IntOptionalString.java").contains(
+                "public record Tuple2_IntOptionalString(long item0, java.lang.@org.jspecify.annotations.Nullable String item1) {}"
+            ),
+            "{}",
+            file(&out, "Tuple2_IntOptionalString.java")
+        );
+        assert!(
+            file(&out, "Tuple2_Tuple2_IntStringBoolean.java").contains(
+                "public record Tuple2_Tuple2_IntStringBoolean(baml_sdk.Tuple2_IntString item0, boolean item1) {}"
+            ),
+            "{}",
+            file(&out, "Tuple2_Tuple2_IntStringBoolean.java")
+        );
+
+        assert!(
+            file(&out, "Holder.java").contains("java.util.List<baml_sdk.Tuple2_IntString> pairs"),
+            "{}",
+            file(&out, "Holder.java")
+        );
+        let fns = file(&out, "lorem/Fns.java");
+        assert!(
+            fns.contains("public static baml_sdk.Tuple2_Tuple2_IntStringBoolean nest(baml_sdk.Tuple2_IntOptionalString x)"),
+            "{fns}"
+        );
+        assert!(
+            fns.contains("baml_bridge.BamlType.tuple(baml_bridge.BamlType.tuple(baml_bridge.BamlType.INT, baml_bridge.BamlType.STRING), baml_bridge.BamlType.BOOL)"),
+            "{fns}"
+        );
+
+        let anchor = file(&out, "Baml.java");
+        for registration in [
+            r#"registerTuple("baml_sdk.Tuple2_IntString", baml_bridge.BamlType.tuple(baml_bridge.BamlType.INT, baml_bridge.BamlType.STRING));"#,
+            r#"registerTuple("baml_sdk.Tuple2_IntOptionalString", baml_bridge.BamlType.tuple(baml_bridge.BamlType.INT, baml_bridge.BamlType.optional(baml_bridge.BamlType.STRING)));"#,
+            r#"registerTuple("baml_sdk.Tuple2_Tuple2_IntStringBoolean", baml_bridge.BamlType.tuple(baml_bridge.BamlType.tuple(baml_bridge.BamlType.INT, baml_bridge.BamlType.STRING), baml_bridge.BamlType.BOOL));"#,
+        ] {
+            assert!(
+                anchor.contains(registration),
+                "missing {registration} in {anchor}"
+            );
+        }
+        assert_eq!(anchor.matches("registerTuple(").count(), 3, "{anchor}");
+    }
+
+    #[test]
+    fn tuple_identity_keeps_order_repeats_singletons_and_products_of_unions() {
+        let bool_pair = |first: Ty| t_tuple(vec![first, Ty::Bool]);
+        let pool = SymbolPool::from([
+            tuple_fn(
+                &[],
+                "a",
+                t_tuple(vec![t_int(), t_string()]),
+                t_tuple(vec![t_string(), t_int()]),
+                0,
+            ),
+            tuple_fn(
+                &[],
+                "b",
+                t_tuple(vec![t_int(), t_int()]),
+                t_tuple(vec![t_int()]),
+                1,
+            ),
+            tuple_fn(
+                &[],
+                "c",
+                bool_pair(t_union(vec![t_int(), t_string()])),
+                t_union(vec![bool_pair(t_int()), bool_pair(t_string())]),
+                2,
+            ),
+        ]);
+        let out = emit_sdk(&pool);
+        for record in [
+            "Tuple2_IntString",
+            "Tuple2_StringInt",
+            "Tuple2_IntInt",
+            "Tuple1_Int",
+            "Tuple2_IntOrStringBoolean",
+            "Tuple2_IntBoolean",
+            "Tuple2_StringBoolean",
+        ] {
+            assert!(
+                out.contains_key(&PathBuf::from(format!("{record}.java"))),
+                "no {record}"
+            );
+        }
+        let fns = file(&out, "Fns.java");
+        assert!(
+            fns.contains("public static baml_sdk.Tuple1_Int b(baml_sdk.Tuple2_IntInt x)"),
+            "{fns}"
+        );
+        assert!(
+            fns.contains("baml_bridge.Union2<baml_sdk.Tuple2_IntBoolean, baml_sdk.Tuple2_StringBoolean> c(baml_sdk.Tuple2_IntOrStringBoolean x)"),
+            "{fns}"
+        );
+        assert!(
+            file(&out, "Tuple2_IntOrStringBoolean.java").contains(
+                "(baml_bridge.Union2<java.lang.Long, java.lang.String> item0, boolean item1)"
+            ),
+            "{}",
+            file(&out, "Tuple2_IntOrStringBoolean.java")
+        );
+    }
+
+    #[test]
+    fn tuple_identity_erases_aliases_and_disambiguates_colliding_tokens() {
+        let label = name("user", &[], "Label");
+        let a_node = name("user", &["a"], "Node");
+        let b_node = name("user", &["b"], "Node");
+        let pool = SymbolPool::from([
+            (
+                label.clone(),
+                Symbol::TypeAlias(TypeAlias {
+                    name: label.clone(),
+                    resolves_to: t_string(),
+                    recursive: false,
+                    origin: origin(0),
+                }),
+            ),
+            (a_node.clone(), class_sym(&a_node, &[], 1)),
+            (b_node.clone(), class_sym(&b_node, &[], 2)),
+            tuple_fn(
+                &[],
+                "f",
+                t_tuple(vec![t_alias(label), t_int()]),
+                t_tuple(vec![t_string(), t_int()]),
+                3,
+            ),
+            tuple_fn(
+                &[],
+                "g",
+                t_tuple(vec![t_class(a_node), t_int()]),
+                t_tuple(vec![t_class(b_node), t_int()]),
+                4,
+            ),
+        ]);
+        let out = emit_sdk(&pool);
+        let anchor = file(&out, "Baml.java");
+        assert_eq!(anchor.matches("registerTuple(").count(), 3, "{anchor}");
+        let fns = file(&out, "Fns.java");
+        assert!(
+            fns.contains("baml_sdk.Tuple2_StringInt f(baml_sdk.Tuple2_StringInt x)"),
+            "{fns}"
+        );
+        assert!(
+            fns.contains("baml_sdk.Tuple2_NodeInt2 g(baml_sdk.Tuple2_NodeInt x)"),
+            "{fns}"
+        );
+        assert!(file(&out, "Tuple2_NodeInt.java").contains("(baml_sdk.a.Node item0, long item1)"));
+        assert!(file(&out, "Tuple2_NodeInt2.java").contains("(baml_sdk.b.Node item0, long item1)"));
+    }
+
+    #[test]
+    fn generic_tuples_have_no_record_and_bytes_slots_compare_by_value() {
+        let mut generic = method_fn(
+            "pick",
+            ("x", t_tuple(vec![t_typevar("T"), t_int()])),
+            t_typevar("T"),
+            0,
+        );
+        generic.generic_params = vec![BaseName::new("T")];
+        let pool = SymbolPool::from([
+            (name("user", &[], "pick"), Symbol::Function(generic)),
+            tuple_fn(
+                &[],
+                "bytes",
+                t_tuple(vec![t_uint8array(), t_float()]),
+                t_int(),
+                1,
+            ),
+        ]);
+        let out = emit_sdk(&pool);
+        let anchor = file(&out, "Baml.java");
+        assert_eq!(anchor.matches("registerTuple(").count(), 1, "{anchor}");
+        let fns = file(&out, "Fns.java");
+        assert!(fns.contains("pick(java.lang.Object x"), "{fns}");
+        let record = file(&out, "Tuple2_Uint8ArrayFloat.java");
+        assert!(record.contains("(byte[] item0, double item1)"), "{record}");
+        assert!(
+            record.contains("java.util.Arrays.equals(this.item0, other.item0)"),
+            "{record}"
+        );
+        assert!(
+            record.contains("java.util.Arrays.hashCode(this.item0)"),
+            "{record}"
+        );
     }
 
     #[test]
@@ -1352,7 +1646,7 @@ mod tests {
         class.properties = vec![ClassProperty {
             name: BaseName::new("_inner"),
             docstring: None,
-            ty: Ty::RustType,
+            ty: Ty::Unknown,
             json_fallback: false,
             json_flatten: false,
             json_rename: None,
@@ -1376,6 +1670,8 @@ mod tests {
         assert!(!file.contains("public Package("), "{file}");
         assert!(!file.contains("_inner"), "{file}");
         assert!(!file.contains("equals("), "{file}");
+        // Not generic: no type arguments to read back.
+        assert!(!file.contains("bamlTypeArgs"), "{file}");
         // Methods send the instance itself as the receiver; a position typed as
         // the class decodes through its descriptor.
         assert!(file.contains(
@@ -1393,6 +1689,44 @@ mod tests {
         assert!(
             !anchor.contains("registerClass(\"reflect.Package\""),
             "{anchor}"
+        );
+    }
+
+    /// A generic opaque class reads back the type arguments the engine stated
+    /// for its instance, escaping the readback from a BAML method that claims
+    /// its name.
+    #[test]
+    fn generic_opaque_class_reads_back_its_type_arguments() {
+        let mut pool = SymbolPool::new();
+        let n = name("baml", &["sap"], "_ParseCache");
+        let Symbol::Class(mut class) = class_sym_with_methods(
+            &n,
+            vec![],
+            vec![method_fn(
+                "bamlTypeArgs",
+                ("text", t_string()),
+                t_string(),
+                1,
+            )],
+            0,
+        ) else {
+            unreachable!("class_sym_with_methods builds a class");
+        };
+        class.crossing = baml_sdkgen_types::ClassCrossing::Opaque;
+        class.generic_params = vec![BaseName::new("T")];
+        pool.insert(n, Symbol::Class(class));
+        let out = emit_sdk(&pool);
+        let file = &out[&PathBuf::from("baml/sap/_ParseCache.java")];
+
+        assert!(
+            file.contains("public final class _ParseCache<T> extends baml_bridge.BamlOpaque {"),
+            "{file}"
+        );
+        assert!(
+            file.contains(
+                "    public java.util.List<baml_bridge.BamlType> bamlTypeArgs$() {\n        return baml_bridge.TypeRegistry.typeArgsOf(this);\n    }\n"
+            ),
+            "{file}"
         );
     }
 
@@ -2020,6 +2354,99 @@ mod tests {
         assert!(file.contains("package baml_sdk.void$;"));
     }
 
+    /// A host's own value is the host's handle, `baml_bridge.BamlHandle`, in
+    /// every position a type names it, and its class emits nothing.
+    #[test]
+    fn host_value_class_is_the_host_handle() {
+        use baml_sdkgen_types::{CallableParam, ClassCrossing, CodegenFunctionParamMode};
+        let host_value = name("baml", &["host"], "Value");
+        let holder = name("user", &[], "Holder");
+        let rec = name("user", &[], "Rec");
+        let pool_with = |handle: Ty| {
+            let callback = Ty::Function {
+                params: Box::new([
+                    CallableParam {
+                        name: Some(BaseName::new("x")),
+                        ty: handle.clone(),
+                        mode: CodegenFunctionParamMode::Required,
+                    },
+                    CallableParam {
+                        name: Some(BaseName::new("y")),
+                        ty: t_int(),
+                        mode: CodegenFunctionParamMode::Required,
+                    },
+                    CallableParam {
+                        name: Some(BaseName::new("z")),
+                        ty: handle.clone(),
+                        mode: CodegenFunctionParamMode::Required,
+                    },
+                ]),
+                ret: Box::new(handle.clone()),
+                throws: Box::new(Ty::Never),
+            };
+            let mut pool = SymbolPool::new();
+            pool.insert(
+                holder.clone(),
+                class_sym_with_props(
+                    &holder,
+                    &[],
+                    vec![
+                        ("handle", handle.clone()),
+                        ("maybe", t_opt(handle.clone())),
+                        ("either", t_union(vec![handle.clone(), t_int()])),
+                        ("many", t_list(handle.clone())),
+                        ("rec", t_alias(rec.clone())),
+                    ],
+                    0,
+                ),
+            );
+            pool.insert(
+                rec.clone(),
+                Symbol::TypeAlias(TypeAlias {
+                    name: rec.clone(),
+                    resolves_to: t_union(vec![handle.clone(), t_list(t_alias(rec.clone()))]),
+                    recursive: true,
+                    origin: origin(1),
+                }),
+            );
+            let Symbol::Class(mut with_method) = class_sym_with_methods(
+                &name("user", &[], "Host"),
+                vec![method_fn("call", ("cb", callback), handle, 2)],
+                Vec::new(),
+                2,
+            ) else {
+                unreachable!("class_sym_with_methods builds a class");
+            };
+            with_method.properties = vec![ClassProperty {
+                name: BaseName::new("x"),
+                docstring: None,
+                ty: t_int(),
+                json_fallback: false,
+                json_flatten: false,
+                json_rename: None,
+            }];
+            pool.insert(name("user", &[], "Host"), Symbol::Class(with_method));
+            pool
+        };
+        let mut pool = pool_with(t_class(host_value.clone()));
+        pool.insert(
+            host_value.clone(),
+            crossing_sym(&host_value, ClassCrossing::HostValue, 3),
+        );
+        let host_value = emit_sdk(&pool);
+
+        let holder_file = &host_value[&PathBuf::from("Holder.java")];
+        assert!(
+            holder_file.contains("baml_bridge.BamlHandle"),
+            "{holder_file}"
+        );
+        let definitions: Vec<_> = host_value
+            .keys()
+            .filter(|path| path.ends_with("Value.java"))
+            .collect();
+        assert!(definitions.is_empty(), "{definitions:?}");
+    }
+
     /// A class with no members, crossing as `crossing`.
     fn crossing_sym(n: &Name, crossing: baml_sdkgen_types::ClassCrossing, span: u32) -> Symbol {
         let Symbol::Class(mut class) = class_sym(n, &[], span) else {
@@ -2036,7 +2463,11 @@ mod tests {
         let img = name("baml", &["media"], "Image");
         pool.insert(
             img.clone(),
-            crossing_sym(&img, ClassCrossing::Media(baml_base::MediaKind::Image), 0),
+            crossing_sym(
+                &img,
+                ClassCrossing::Media(baml_base::ConcreteMediaKind::Image),
+                0,
+            ),
         );
         let stream = name("ai", &["stream"], "Stream");
         pool.insert(
@@ -2062,7 +2493,11 @@ mod tests {
         let clip = name("user", &["shapes"], "Clip");
         pool.insert(
             clip.clone(),
-            crossing_sym(&clip, ClassCrossing::Media(baml_base::MediaKind::Video), 6),
+            crossing_sym(
+                &clip,
+                ClassCrossing::Media(baml_base::ConcreteMediaKind::Video),
+                6,
+            ),
         );
         let user_prompt = name("user", &["shapes"], "Prompt");
         pool.insert(user_prompt.clone(), class_sym(&user_prompt, &[], 7));
@@ -2079,7 +2514,11 @@ mod tests {
         let mut pool = SymbolPool::new();
         pool.insert(
             clip.clone(),
-            crossing_sym(&clip, ClassCrossing::Media(baml_base::MediaKind::Video), 0),
+            crossing_sym(
+                &clip,
+                ClassCrossing::Media(baml_base::ConcreteMediaKind::Video),
+                0,
+            ),
         );
         let holder = name("user", &["shapes"], "Holder");
         pool.insert(

@@ -13,8 +13,8 @@ fn blob_path(project: &std::path::Path, hex: &str) -> std::path::PathBuf {
         .step_by(2)
         .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
         .collect();
-    btel_reader::layout::SourceLayout::for_project(project)
-        .blob_path(btel_reader::CasId::from_bytes(bytes.try_into().unwrap()))
+    btel_core::reader::layout::SourceLayout::for_project(project)
+        .blob_path(btel_core::cas::CasId::from_bytes(bytes.try_into().unwrap()))
 }
 
 /// Captured inputs and value CAS ids of a function's calls, oldest first.
@@ -103,7 +103,7 @@ async fn structured_comparisons_use_captured_content_across_blobs_and_queries() 
 
     let mut options = baml_query_btel::IndexOptions::default();
     options.values.render.max_depth = 0;
-    let layout = btel_reader::layout::SourceLayout::for_project(project.path());
+    let layout = btel_core::reader::layout::SourceLayout::for_project(project.path());
     let mut unrendered = baml_query_btel::Index::open(layout.clone(), options.clone()).unwrap();
     let independent = sql(
         &mut unrendered,
@@ -239,7 +239,7 @@ async fn missing_and_corrupt_blobs_are_reported_not_answered() {
 /// when it is a group of recorded definitions.
 fn blobs(project: &std::path::Path) -> Vec<(u64, Option<Vec<String>>)> {
     let mut blobs = Vec::new();
-    let mut pending = vec![btel_reader::layout::SourceLayout::for_project(project).cas];
+    let mut pending = vec![btel_core::reader::layout::SourceLayout::for_project(project).cas];
     while let Some(directory) = pending.pop() {
         for entry in std::fs::read_dir(directory).unwrap() {
             let entry = entry.unwrap();
@@ -249,10 +249,10 @@ fn blobs(project: &std::path::Path) -> Vec<(u64, Option<Vec<String>>)> {
             } else {
                 let bytes = std::fs::read(entry.path()).unwrap();
                 let decoded =
-                    btel_snapshot::decode_blob(&bytes, &btel_snapshot::DecodeLimits::default())
+                    btel_core::cas::decode_blob(&bytes, &btel_core::cas::DecodeLimits::default())
                         .unwrap();
                 let members = match decoded.root {
-                    btel_snapshot::DecodedRoot::Definitions(members) => Some(
+                    btel_core::cas::DecodedRoot::Definitions(members) => Some(
                         members
                             .iter()
                             .map(|member| member.name().to_string())
@@ -381,12 +381,13 @@ async fn captured_images_store_each_content_once_and_render_as_descriptors() {
     let (small, large): (Vec<u64>, Vec<u64>) = sizes.iter().partition(|size| **size < 1024);
     assert_eq!(large.len(), 4, "{sizes:?}");
     assert_eq!(small.len(), 5, "{sizes:?}");
-    // The list names its element class, whose definition is stored once.
+    // An image is a value of its own type, which names no declaration: no
+    // definition is stored.
     let definitions: Vec<_> = blobs(project.path())
         .into_iter()
         .filter_map(|(_, members)| members)
         .collect();
-    assert_eq!(definitions, vec![vec!["baml.media.Image".to_owned()]]);
+    assert!(definitions.is_empty(), "{definitions:?}");
     assert!(large.iter().all(|size| (32 << 10..33 << 10).contains(size)));
 
     let mut index = index(project.path());
@@ -405,8 +406,136 @@ async fn captured_images_store_each_content_once_and_render_as_descriptors() {
     );
     let descriptor = json!({"$media": "image", "mime": "image/png", "base64_len": (32 << 10) + 1});
     for row in &result.rows {
-        assert_eq!(row[0]["_data"], descriptor, "{}", row[0]);
+        assert_eq!(row[0], descriptor, "{}", row[0]);
         assert_eq!((&row[1], &row[2]), (&json!(1), &json!(0)));
     }
     assert_eq!(result.rows.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dotted_and_bracketed_tuple_slots_read_the_same() {
+    let project = tempfile::tempdir().unwrap();
+    let source = r#"
+        function Pair(n: int) -> ((int, string), bool?) { ((n, "a"), null) }
+        function main(n: int) -> int {
+            Pair(n);
+            n
+        }
+    "#;
+    let results = record_program(project.path(), source, &["Pair"], &[("main", 4)]).await;
+    assert_eq!(results, vec![Ok(bex_engine::BexExternalValue::Int(4))]);
+    let mut index = index(project.path());
+    let pairs = [
+        ("output_value.0", "output_value[0]"),
+        ("output_value.0.0", "output_value[0][0]"),
+        ("output_value.0.1", "output_value[0][1]"),
+        ("output_value[0].1", "output_value[0][1]"),
+        ("output_value.1", "output_value[1]"),
+        ("output_value.2", "output_value[2]"),
+        ("output_value.0.2", "output_value[0][2]"),
+    ];
+    let select = pairs
+        .iter()
+        .enumerate()
+        .map(|(at, (dotted, bracketed))| format!("{dotted} AS d{at}, {bracketed} AS b{at}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let result = sql(
+        &mut index,
+        &format!("SELECT {select} FROM spans WHERE span_name = 'user.Pair'"),
+    );
+    assert_eq!(result.rows.len(), 1, "{:?}", result.outcome.diagnostics);
+    for (at, (dotted, _)) in pairs.iter().enumerate() {
+        assert_eq!(
+            column(&result, &format!("d{at}")),
+            column(&result, &format!("b{at}")),
+            "{dotted}"
+        );
+    }
+    assert_eq!(column(&result, "d0"), vec![&json!([4, "a"])]);
+    assert_eq!(column(&result, "d1"), vec![&json!(4)]);
+    assert_eq!(column(&result, "d2"), vec![&json!("a")]);
+    assert_eq!(column(&result, "d4"), vec![&json!(null)]);
+    let filtered = sql(
+        &mut index,
+        "SELECT COUNT(*) FROM spans WHERE span_name = 'user.Pair' AND output_value.0.1 = 'a' AND output_value.0.0 = output_value[0][0]",
+    );
+    assert_eq!(filtered.rows, vec![vec![json!(1)]]);
+}
+
+/// A media value renders as a descriptor without its content; a path that
+/// ends in `base64` on it reads the content, from the value's own blob or
+/// from the child blob a large content lives in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn base64_on_a_media_value_reads_its_content() {
+    let project = tempfile::tempdir().unwrap();
+    let source = r#"
+        function Show(small: image, large: image, linked: image) -> int { 0 }
+        function main(n: int) -> int {
+            let chunk = "iVBORw0K";
+            let i = 0;
+            while (i < 12) {
+                chunk = chunk + chunk;
+                i = i + 1;
+            }
+            Show(
+                baml.media.Image.from_base64("iVBORw0KGgo=", "image/png"),
+                baml.media.Image.from_base64(chunk + "a", "image/png"),
+                baml.media.Image.from_url("https://example.com/cat.png", "image/png"),
+            );
+            n
+        }
+    "#;
+    let results = record_program(project.path(), source, &["Show"], &[("main", 0)]).await;
+    assert_eq!(results, vec![Ok(bex_engine::BexExternalValue::Int(0))]);
+    // The large content is past the leaf size: it is a blob of its own.
+    let sizes = blob_sizes(project.path());
+    assert_eq!(
+        sizes.iter().filter(|size| **size >= 32 << 10).count(),
+        1,
+        "{sizes:?}"
+    );
+
+    let mut index = index(project.path());
+    let result = sql(
+        &mut index,
+        "SELECT input_args['small']['base64'] AS small,
+           input_args['large']['base64'] AS large,
+           input_args['linked']['base64'] AS linked,
+           baml_value_state(input_args['linked']['base64']) AS linked_state,
+           baml_value_state(input_args['small']['mime']) AS other_key,
+           input_args['small'] AS described,
+           input_args['linked'] AS described_link
+         FROM spans WHERE span_name = 'user.Show'",
+    );
+    assert_eq!(
+        result.outcome.status,
+        Status::Complete,
+        "{:?}",
+        result.outcome.diagnostics
+    );
+    assert_eq!(result.rows.len(), 1);
+    let row = &result.rows[0];
+    assert_eq!(row[0], json!("iVBORw0KGgo="));
+    assert_eq!(row[1], json!("iVBORw0K".repeat(1 << 12) + "a"));
+    // Media that names a URL holds no content, and no other key reads media.
+    assert_eq!(
+        row[2..5],
+        [serde_json::Value::Null, json!("missing"), json!("missing")]
+    );
+    // The value itself is still described without its content.
+    assert_eq!(
+        row[5],
+        json!({"$media": "image", "mime": "image/png", "base64_len": 12})
+    );
+    assert_eq!(row[6]["url"], json!("https://example.com/cat.png"));
+    assert_eq!(row[6].get("base64_len"), None);
+
+    // The content is a value like any other text: a predicate reads it.
+    let found = sql(
+        &mut index,
+        "SELECT COUNT(*) FROM spans
+         WHERE span_name = 'user.Show' AND input_args['small']['base64'] = 'iVBORw0KGgo='",
+    );
+    assert_eq!(found.rows, vec![vec![json!(1)]]);
 }

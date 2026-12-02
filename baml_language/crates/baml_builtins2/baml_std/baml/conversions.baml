@@ -34,72 +34,78 @@ interface ToString {
 /// `baml.ToString` without a dependency cycle. The kind views below are
 /// declared here for the same reason.
 implement root.ToString for reflect.Type {
-  function to_string(self) -> string throws never {
-    self._to_string_impl()
-  }
+    function to_string(self) -> string throws never {
+        self._to_string_impl()
+    }
 }
 
 /// Renders a `reflect.Class` as the type it wraps, like `reflect.Type`.
 implement root.ToString for reflect.Class {
-  function to_string(self) -> string throws never {
-    self.as_type()._to_string_impl()
-  }
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
 }
 
 /// Renders a `reflect.Enum` as the type it wraps, like `reflect.Type`.
 implement root.ToString for reflect.Enum {
-  function to_string(self) -> string throws never {
-    self.as_type()._to_string_impl()
-  }
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
 }
 
 /// Renders a `reflect.Union` as the type it wraps, like `reflect.Type`.
 implement root.ToString for reflect.Union {
-  function to_string(self) -> string throws never {
-    self.as_type()._to_string_impl()
-  }
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
 }
 
 /// Renders a `reflect.Literal` as the type it wraps, like `reflect.Type`.
 implement root.ToString for reflect.Literal {
-  function to_string(self) -> string throws never {
-    self.as_type()._to_string_impl()
-  }
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
 }
 
 /// Renders a `reflect.Array` as the type it wraps, like `reflect.Type`.
 implement root.ToString for reflect.Array {
-  function to_string(self) -> string throws never {
-    self.as_type()._to_string_impl()
-  }
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
 }
 
 /// Renders a `reflect.Map` as the type it wraps, like `reflect.Type`.
 implement root.ToString for reflect.Map {
-  function to_string(self) -> string throws never {
-    self.as_type()._to_string_impl()
-  }
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
 }
 
 /// Renders a `reflect.Interface` as the type it wraps, like `reflect.Type`.
 implement root.ToString for reflect.Interface {
-  function to_string(self) -> string throws never {
-    self.as_type()._to_string_impl()
-  }
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
 }
 
 /// Renders a `reflect.Primitive` as the type it wraps, like `reflect.Type`.
 implement root.ToString for reflect.Primitive {
-  function to_string(self) -> string throws never {
-    self.as_type()._to_string_impl()
-  }
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
 }
 
 /// Renders a `reflect.Function` as the type it wraps, like `reflect.Type`.
 implement root.ToString for reflect.Function {
-  function to_string(self) -> string throws never {
-    self.as_type()._to_string_impl()
-  }
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
+}
+
+implement root.ToString for reflect.Tuple {
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
 }
 
 /// (internal) The structural rendering used by the default `baml.ToString` body.
@@ -311,5 +317,11 @@ function _from_json_structural_default<T>(j: root.json.json) -> T throws root.js
 //baml:mut_vm
 //baml:may_yield
 function _equals_structural_default(a: unknown, b: unknown) -> bool throws never {
+    $rust_function
+}
+
+//baml:mut_vm
+//baml:may_yield
+function _compare_structural_default(a: unknown, b: unknown) -> root.ops.Ordering throws never {
     $rust_function
 }

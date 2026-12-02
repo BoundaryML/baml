@@ -1,7 +1,7 @@
 /// An untyped JSON value.
 ///
 /// JSON's one number type splits into three arms here. `parse` reads an integral
-/// number as `int` when it fits BAML's 63-bit `int`, as `bigint` otherwise, and
+/// number as `int` when it fits BAML's 64-bit `int`, as `bigint` otherwise, and
 /// reads a number with a fraction or exponent as `float`. Decoding into a
 /// declared `int` (`to<int>`, `decode<int>`) is strict and rejects values
 /// outside the `int` range instead.
@@ -102,7 +102,7 @@ function parse(s: string) -> json throws ParseError {
 
 /// Parses JSON text and decodes it into `T`.
 ///
-/// `decode<T>(s)` is `to<T>(parse(s))`: the text is parsed first, then `T`
+/// For standard JSON, `decode<T>(s)` is `to<T>(parse(s))`: the text is parsed first, then `T`
 /// drives the walk by the rules of `to<T>`, `baml.FromJson` overrides
 /// included. The walk is a shape check rather than a coercion, so
 /// `decode<int>("\"5\"")` fails: a JSON string does not become an `int`.
@@ -112,11 +112,16 @@ function parse(s: string) -> json throws ParseError {
 /// class that uses the most of its keys. A class field whose type admits
 /// `null` may be missing from the text, and is then `null`.
 ///
+/// Positional data also accepts tuple parentheses: `(1, "a")` and `(1,)`.
+/// A tuple target requires exactly one value per slot, including nullable
+/// slots. Encoding always writes JSON arrays. `parse` itself accepts standard
+/// JSON only.
+///
 /// `naming` picks the names fields and variants go by; see `to<T>`.
 ///
 /// # Throws
 ///
-/// - `baml.json.ParseError` if `s` is not valid JSON, or holds a number with
+/// - `baml.json.ParseError` if `s` is not valid JSON or parenthesized positional data, or holds a number with
 ///   a fraction or exponent too large for a `float`, such as `1e400`.
 /// - `baml.json.DecodeError` if the parsed JSON does not fit `T`, or if a
 ///   `baml.FromJson` override rejects it. `path` locates the offending node.
@@ -132,10 +137,9 @@ function parse(s: string) -> json throws ParseError {
 /// let user = baml.json.decode<User>(`{"name": "Ada", "age": 36}`);
 /// assert.equal(user.age, 36);
 /// ```
-function decode<T>(
-    s: string,
-    naming: Naming = Naming.Declared,
-) -> T throws ParseError | DecodeError {
+function decode<T>(s: string, naming: Naming = Naming.Declared) -> T
+    throws ParseError | DecodeError
+{
     _decode<T>(s, _aliased(naming))
 }
 
@@ -192,12 +196,9 @@ function stringify(
 /// `aliased` holds.
 //baml:mut_vm
 //baml:may_yield
-function _stringify(
-    value: unknown,
-    aliased: bool,
-    indent: int | string,
-    omit_nulls: bool,
-) -> string throws SerializationError {
+function _stringify(value: unknown, aliased: bool, indent: int | string, omit_nulls: bool) -> string
+    throws SerializationError
+{
     $rust_function
 }
 
@@ -236,11 +237,9 @@ function _stringify(
 ///   names which.
 /// - `baml.json.SerializationError` if `naming` is `Naming.Aliased` and the
 ///   value holds a `@skip` enum variant, which then has no name.
-function from(
-    value: unknown,
-    naming: Naming = Naming.Declared,
-    omit_nulls: bool = false,
-) -> json throws SerializationError {
+function from(value: unknown, naming: Naming = Naming.Declared, omit_nulls: bool = false) -> json
+    throws SerializationError
+{
     _from(value, _aliased(naming), omit_nulls)
 }
 
@@ -263,7 +262,7 @@ function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json throws S
 /// package is honored.
 ///
 /// The walk is a shape check rather than a coercion. A JSON string does not
-/// become an `int`, and a number outside BAML's 63-bit `int` is rejected
+/// become an `int`, and a number outside BAML's 64-bit `int` is rejected
 /// rather than widened to `float`. A `bigint` decodes from an integral JSON
 /// number, or from a JSON string holding an optional sign and ASCII decimal
 /// digits; leading zeroes and negative zero are normalized, and fractions,
@@ -402,7 +401,7 @@ function path<T>(j: json, selector: string) -> T throws PathError {
             throw PathError {
                 message: "leaf does not coerce to the requested type",
                 selector: selector,
-            }
+            };
         },
     }
 }
@@ -433,8 +432,6 @@ function path_or<T>(j: json, selector: string, default: T) -> T throws never {
 ///
 /// A field whose type admits `null` (`T?`, `json`) is omitted from
 /// `required`, as the decoder lets it be missing. Maps use schema-valued
-/// `additionalProperties`, and unions use `anyOf`. Enums lower to a string
-/// `enum` of their variant names. A nullable type becomes a `["T", "null"]`
 /// type list where it can, and `anyOf` otherwise. A nullable enum also lists
 /// `null` in its `enum`, and a nullable literal uses `anyOf`, because `enum`
 /// and `const` restrict the value whatever `type` says.
@@ -495,10 +492,9 @@ function path_or<T>(j: json, selector: string, default: T) -> T throws never {
 ///   instance.
 /// - `baml.errors.Unsupported` for a class, enum, or alias the reflection
 ///   context cannot resolve.
-function schema(
-    t: reflect.Type,
-    naming: Naming = Naming.Declared,
-) -> json throws root.errors.Unsupported {
+function schema(t: reflect.Type, naming: Naming = Naming.Declared) -> json
+    throws root.errors.Unsupported
+{
     _schema(t, _aliased(naming))
 }
 

@@ -92,14 +92,29 @@ fn push_num_lit_error(
 /// Lower the raw text of an `INTEGER_LITERAL` token (`42`, `1_000`, `0xFF`,
 /// `0o755`, `0b1010`) into its value, emitting diagnostics for invalid
 /// literals and returning `0` as the placeholder (compilation already
-/// failed). Signs are handled by callers; the VM's i63 `int` range is
-/// enforced later in type inference.
+/// failed). Signs are handled by callers.
 pub fn lower_int_literal(
     text: &str,
     token_range: text_size::TextRange,
     diags: &mut Vec<LoweringDiagnostic>,
 ) -> i64 {
     match baml_base::num_lit::parse_int_literal(text) {
+        Ok(v) => v,
+        Err(e) => {
+            push_num_lit_error(e, token_range, diags);
+            0
+        }
+    }
+}
+
+/// [`lower_int_literal`] for a literal written directly under a unary minus:
+/// its negative value, which reaches `i64::MIN`.
+pub fn lower_negated_int_literal(
+    text: &str,
+    token_range: text_size::TextRange,
+    diags: &mut Vec<LoweringDiagnostic>,
+) -> i64 {
+    match baml_base::num_lit::parse_negated_int_literal(text) {
         Ok(v) => v,
         Err(e) => {
             push_num_lit_error(e, token_range, diags);
@@ -192,7 +207,6 @@ mod tests {
         (Bool) => { TypeExprKind::Bool.at(text_size::TextRange::default()) };
         (Null) => { TypeExprKind::Null.at(text_size::TextRange::default()) };
         (Never) => { TypeExprKind::Never.at(text_size::TextRange::default()) };
-        (Rust) => { TypeExprKind::Rust.at(text_size::TextRange::default()) };
 
         // ── Path ──
         (Path($name:expr)) => {
@@ -245,7 +259,6 @@ mod tests {
             TypeExprKind::Null => TypeExprKind::Null,
             TypeExprKind::Uint8Array => TypeExprKind::Uint8Array,
             TypeExprKind::Never => TypeExprKind::Never,
-            TypeExprKind::Rust => TypeExprKind::Rust,
             TypeExprKind::Path {
                 path,
                 generic_args,
@@ -284,6 +297,9 @@ mod tests {
             },
             TypeExprKind::Union { variants } => TypeExprKind::Union {
                 variants: variants.iter().map(strip_spans).collect(),
+            },
+            TypeExprKind::Tuple { elements } => TypeExprKind::Tuple {
+                elements: elements.iter().map(strip_spans).collect(),
             },
             TypeExprKind::Literal { value } => TypeExprKind::Literal {
                 value: value.clone(),
@@ -785,7 +801,7 @@ function Demo(items: string[]) -> string {
     fn ast_does_not_treat_upcast_target_as_method_type_args() {
         let source = r#"
 function main(m: MultiFormat) -> string {
-  return m.as<Converter<int>>.convert()
+  return m.upcast<Converter<int>>().convert()
 }
 "#;
         let function = first_function(parse_and_lower(source));
@@ -808,7 +824,7 @@ function main(m: MultiFormat) -> string {
         };
         assert!(
             type_args.is_empty(),
-            ".as<Interface> target must not be lowered as method type args"
+            ".upcast<Interface>() target must not be lowered as method type args"
         );
 
         let Expr::MemberAccess { base, member } = &body.exprs[*callee] else {
@@ -1054,6 +1070,18 @@ function Broken(: int = 1, value: int = 2) -> int {
             function.defaults.expr(default_id),
             Expr::Literal(_)
         ));
+    }
+
+    /// `upcast` is a keyword only in the interface view, so `env.upcast`
+    /// still reads an environment variable of that name: it is recorded as
+    /// one, as `env.OTHER` is, and is not a path into `env`.
+    #[test]
+    fn env_access_reads_a_variable_named_upcast() {
+        let source = "function f() -> string? { env.upcast ?? env.OTHER }";
+        let (_items, diags, env_var_refs) = lower_file(&parse(source), None, None);
+        assert!(diags.is_empty(), "expected no diagnostics, got: {diags:#?}");
+        let names: Vec<&str> = env_var_refs.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["upcast", "OTHER"]);
     }
 
     #[test]
@@ -1457,39 +1485,6 @@ function add(a: int, b: int) -> int {
         }
     }
 
-    // ── 4.5: TypeExprKind::Rust is produced for $rust_type field type ────────────
-
-    #[test]
-    fn field_with_rust_type_produces_type_expr_rust() {
-        let source = r#"
-class Media {
-  _data $rust_type
-}
-"#;
-        let items = parse_and_lower(source);
-        let class = items
-            .into_iter()
-            .find_map(|item| {
-                if let Item::Class(c) = item {
-                    Some(c)
-                } else {
-                    None
-                }
-            })
-            .expect("expected a ClassDef");
-
-        let field = class
-            .fields
-            .iter()
-            .find(|f| f.name.as_str() == "_data")
-            .expect("expected _data field");
-
-        match &field.type_expr.kind {
-            TypeExprKind::Rust => {}
-            other => panic!("expected TypeExprKind::Rust, got {other:?}"),
-        }
-    }
-
     // ── Roundtrip: parse representative stub content without panics ───────────
 
     #[test]
@@ -1569,37 +1564,6 @@ class Map<K, V> {
         if let Item::Class(c) = &items[0] {
             assert_eq!(c.name.as_str(), "Map");
             assert_eq!(c.generic_params.len(), 2);
-        } else {
-            panic!("expected Item::Class");
-        }
-    }
-
-    #[test]
-    fn roundtrip_no_panic_on_media_stub_with_rust_type() {
-        let source = r#"
-class Media {
-  _data $rust_type
-
-  function url(self) -> string {
-    $rust_function
-  }
-
-  function base64(self) -> string {
-    $rust_function
-  }
-}
-"#;
-        let items = parse_and_lower(source);
-        assert_eq!(items.len(), 1);
-        if let Item::Class(c) = &items[0] {
-            assert_eq!(c.name.as_str(), "Media");
-            assert!(c.generic_params.is_empty());
-            let data_field = c.fields.iter().find(|f| f.name.as_str() == "_data");
-            assert!(data_field.is_some(), "expected _data field");
-            assert!(
-                matches!(&data_field.unwrap().type_expr.kind, TypeExprKind::Rust),
-                "_data field should have TypeExprKind::Rust"
-            );
         } else {
             panic!("expected Item::Class");
         }
@@ -2398,14 +2362,20 @@ function build(name: string) -> unknown {
         let Some(FunctionBodyDef::Expr(body, _)) = &function.body else {
             panic!("expected expression body");
         };
-        let entries = body
+        let entries: Vec<_> = body
             .exprs
             .iter()
             .find_map(|(_, expr)| match expr {
-                Expr::Map { entries } => Some(entries),
+                Expr::Map { members } => Some(members),
                 _ => None,
             })
-            .expect("map");
+            .expect("map")
+            .iter()
+            .map(|member| match member {
+                crate::ast::MapExprMember::Entry(entry) => entry,
+                crate::ast::MapExprMember::Spread(_) => panic!("no spread was written"),
+            })
+            .collect();
         assert_eq!(entries.len(), 6);
         assert!(
             matches!(&body.exprs[entries[0].key], Expr::Path(path) if path.segments() == [baml_base::Name::new("name")])
@@ -2419,6 +2389,63 @@ function build(name: string) -> unknown {
         assert!(matches!(&body.exprs[entries[3].key], Expr::Binary { .. }));
         assert!(matches!(&body.exprs[entries[4].key], Expr::Call { .. }));
         assert!(matches!(&body.exprs[entries[5].key], Expr::Index { .. }));
+    }
+
+    /// A spread keeps its source position among the plain elements: the
+    /// order is what the literal means.
+    #[test]
+    fn list_and_map_spreads_lower_in_source_order() {
+        use crate::ast::{ArrayExprElement, MapExprMember};
+
+        let function = first_function(parse_and_lower(
+            r#"
+function build(xs: int[], m: map<string, int>) -> unknown {
+  let list = [...xs, 1, ...xs, 2,];
+  { ...m, "k": 1, ...m }
+}
+"#,
+        ));
+        let Some(FunctionBodyDef::Expr(body, _)) = &function.body else {
+            panic!("expected expression body");
+        };
+        let elements = body
+            .exprs
+            .iter()
+            .find_map(|(_, expr)| match expr {
+                Expr::Array { elements } => Some(elements),
+                _ => None,
+            })
+            .expect("list");
+        assert!(matches!(
+            elements.as_slice(),
+            [
+                ArrayExprElement::Spread(_),
+                ArrayExprElement::Item(_),
+                ArrayExprElement::Spread(_),
+                ArrayExprElement::Item(_),
+            ]
+        ));
+        let members = body
+            .exprs
+            .iter()
+            .find_map(|(_, expr)| match expr {
+                Expr::Map { members } => Some(members),
+                _ => None,
+            })
+            .expect("map");
+        assert!(matches!(
+            members.as_slice(),
+            [
+                MapExprMember::Spread(_),
+                MapExprMember::Entry(_),
+                MapExprMember::Spread(_),
+            ]
+        ));
+        for member in members {
+            if let MapExprMember::Spread(operand) = member {
+                assert!(matches!(&body.exprs[*operand], Expr::Path(_)));
+            }
+        }
     }
 }
 
@@ -2453,6 +2480,12 @@ mod traverse_coverage_tests {
             r#"function h(xs: int[]) -> int throws never {
   if let [first, ..rest] = xs { return first }
   return 0
+}"#,
+            // A spread operand is a child of its literal like any element.
+            r#"function s(xs: int[], m: map<string, int>) -> int throws string {
+  let list = [0, ...xs, ...[throw "list"]]
+  let merged = { "a": 1, ...m, ...{ "b": xs.length() } }
+  return list.length() + merged.length()
 }"#,
             // Backtick templates carry their expressions twice — once in
             // `segments`, once in the desugared tag payload — from the same

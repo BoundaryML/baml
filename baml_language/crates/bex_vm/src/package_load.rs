@@ -21,7 +21,7 @@ use std::sync::{
 };
 
 use baml_base::{LangItem, LangPackage};
-use baml_type::{MediaKind, Name};
+use baml_type::{ConcreteMediaKind, Name};
 use bex_heap::BexHeap;
 use bex_vm_types::{
     HeapPtr, Object, ObjectIndex, RootVisitor, TypeHead, Weak,
@@ -523,6 +523,7 @@ fn fill_package_slots(
                     )
                 })
                 .collect(),
+            metadata: pkg.metadata.clone(),
             classes: resolve_members(heap, &pkg.classes),
             enums: resolve_members(heap, &pkg.enums),
             interfaces: resolve_members(heap, &pkg.interfaces),
@@ -651,7 +652,7 @@ pub enum TimeClass {
 #[derive(Debug, Default)]
 pub struct StdlibHeads {
     time: Vec<(TimeClass, TypeHead)>,
-    media: Vec<(MediaKind, TypeHead)>,
+    media: Vec<(ConcreteMediaKind, TypeHead)>,
     json: Option<TypeHead>,
     classes: Vec<(StdlibClass, TypeHead)>,
 }
@@ -724,11 +725,10 @@ impl StdlibHeads {
         .into_iter()
         .filter_map(|(class, item)| Some((class, head(item)?)))
         .collect();
-        // A runtime media value is an instance of one of these classes; there
-        // is no `Generic` media value, and no wrapper class for it.
-        let media = MediaKind::ALL
+        // A runtime media value is an instance of one of these classes.
+        let media = ConcreteMediaKind::ALL
             .into_iter()
-            .filter_map(|kind| Some((kind, head(kind.wrapper_class()?)?)))
+            .filter_map(|kind| Some((kind, head(kind.wrapper_class())?)))
             .collect();
         let classes = StdlibClass::ALL
             .into_iter()
@@ -750,9 +750,8 @@ impl StdlibHeads {
             .map(|(class, _)| *class)
     }
 
-    /// The wrapper class of media of `kind`, if the standard library declares
-    /// one (it declares none for the generic `media`).
-    pub fn media_wrapper(&self, kind: MediaKind) -> Option<TypeHead> {
+    /// The wrapper class of media of `kind`, if the program loads it.
+    pub fn media_wrapper(&self, kind: ConcreteMediaKind) -> Option<TypeHead> {
         self.media
             .iter()
             .find(|(k, _)| *k == kind)
@@ -760,7 +759,7 @@ impl StdlibHeads {
     }
 
     /// Which media wrapper class `head` is, if any.
-    pub fn media_kind(&self, head: TypeHead) -> Option<MediaKind> {
+    pub fn media_kind(&self, head: TypeHead) -> Option<ConcreteMediaKind> {
         self.media
             .iter()
             .find(|(_, h)| *h == head)
@@ -843,9 +842,10 @@ pub fn build_heap_with_packages(
     mut compile_time_objects: Vec<Object>,
     packages: &[ProgramPackage],
     root: u32,
+    gc: bex_heap::gc_policy::GcSettings,
 ) -> (Arc<BexHeap>, PackageIndex) {
     let layout = reserve_package_slots(&mut compile_time_objects, packages);
-    let mut heap = BexHeap::build_unsealed_default(compile_time_objects);
+    let mut heap = BexHeap::build_unsealed_default_with_gc(compile_time_objects, gc);
     let index = fill_package_slots(&mut heap, packages, root, &layout);
     // Every slot is now real (impl rules carry heads in their patterns), so
     // this is the one point where the whole image can bind — and prove it
@@ -943,8 +943,7 @@ mod tests {
             "dead owners must sweep their rules"
         );
         let forwarded_owner = forwarding
-            .get(&owners[0])
-            .copied()
+            .get(owners[0])
             .expect("live owner must be forwarded");
         assert!(
             !tables.rules_for_class(forwarded_owner).is_empty(),

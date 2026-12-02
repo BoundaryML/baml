@@ -83,6 +83,9 @@ pub enum TypeExprKind {
     Union {
         variants: Vec<TypeExpr>,
     },
+    Tuple {
+        elements: Vec<TypeExpr>,
+    },
     /// Literal types in unions: `"user"`, `200`, `3.14`, `true`.
     Literal {
         value: baml_base::Literal,
@@ -99,8 +102,6 @@ pub enum TypeExprKind {
     Unknown,
     /// The `type` meta-type keyword
     Type,
-    /// `$rust_type` — opaque Rust-managed state field type.
-    Rust,
     /// Error recovery sentinel
     Error,
     /// No type was written at this slot (an omitted annotation), as distinct
@@ -219,6 +220,11 @@ impl TypeExpr {
                     variant.collect_spans(out);
                 }
             }
+            TypeExprKind::Tuple { elements } => {
+                for element in elements {
+                    element.collect_spans(out);
+                }
+            }
             TypeExprKind::Function {
                 params,
                 ret,
@@ -241,7 +247,6 @@ impl TypeExpr {
             | TypeExprKind::Null
             | TypeExprKind::Uint8Array
             | TypeExprKind::Never
-            | TypeExprKind::Rust
             | TypeExprKind::Literal { .. }
             | TypeExprKind::Media { .. }
             | TypeExprKind::Unknown
@@ -356,6 +361,19 @@ impl std::fmt::Display for TypeExprKind {
                 }
                 Ok(())
             }
+            TypeExprKind::Tuple { elements } => {
+                write!(f, "(")?;
+                for (i, e) in elements.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{e}")?;
+                }
+                if elements.len() == 1 {
+                    write!(f, ",")?;
+                }
+                write!(f, ")")
+            }
             TypeExprKind::Literal { value, .. } => write!(f, "{value}"),
             TypeExprKind::Function {
                 params,
@@ -388,7 +406,6 @@ impl std::fmt::Display for TypeExprKind {
             }
             TypeExprKind::Unknown => write!(f, "unknown"),
             TypeExprKind::Type => write!(f, "reflect.Type"),
-            TypeExprKind::Rust => write!(f, "$rust_type"),
             TypeExprKind::Error => write!(f, "error"),
             TypeExprKind::Missing => write!(f, "?"),
             TypeExprKind::Infer => write!(f, "_"),
@@ -509,7 +526,10 @@ impl ExprBody {
                 format!("{}?.{member}", self.display_expr_inner(*base, depth + 1))
             }
             Expr::Upcast { base, target } => {
-                format!("{}.as<{target}>", self.display_expr_inner(*base, depth + 1))
+                format!(
+                    "{}.upcast<{target}>()",
+                    self.display_expr_inner(*base, depth + 1)
+                )
             }
             Expr::QualifiedPath {
                 qself,
@@ -593,10 +613,74 @@ impl ExprBody {
                     format!("{}`…`", self.display_expr_inner(*tag, depth + 1))
                 }
             },
+            Expr::Tuple { elements } => {
+                let elems: Vec<_> = elements
+                    .iter()
+                    .map(|e| self.display_expr_inner(*e, depth + 1))
+                    .collect();
+                match elems.as_slice() {
+                    [only] => format!("({only},)"),
+                    _ => format!("({})", elems.join(", ")),
+                }
+            }
             Expr::Literal(lit) => lit.to_string(),
             Expr::Null => "null".to_string(),
             _ => "...".to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod display_expr_tests {
+    use super::*;
+
+    fn path(body: &mut ExprBody, name: &str) -> ExprId {
+        body.exprs
+            .alloc(Expr::Path(Path::new(vec![Name::new(name)])))
+    }
+
+    fn int(body: &mut ExprBody, value: i64) -> ExprId {
+        body.exprs.alloc(Expr::Literal(Literal::Int(value)))
+    }
+
+    #[test]
+    fn tuples_and_tuple_access_render_as_source() {
+        let mut body = ExprBody::default();
+        let a = path(&mut body, "a");
+        let b = path(&mut body, "b");
+        let pair = body.exprs.alloc(Expr::Tuple {
+            elements: vec![a, b],
+        });
+        let single = body.exprs.alloc(Expr::Tuple { elements: vec![a] });
+        assert_eq!(body.display_expr(pair), "(a, b)");
+        assert_eq!(body.display_expr(single), "(a,)");
+
+        let zero = int(&mut body, 0);
+        let one = int(&mut body, 1);
+        let first = body.exprs.alloc(Expr::Index {
+            base: single,
+            index: zero,
+        });
+        let nested = body.exprs.alloc(Expr::Index {
+            base: first,
+            index: one,
+        });
+        assert_eq!(body.display_expr(nested), "(a,)[0][1]");
+
+        let t = path(&mut body, "t");
+        let i = path(&mut body, "i");
+        let sum = body.exprs.alloc(Expr::Binary {
+            op: BinaryOp::Add,
+            lhs: i,
+            rhs: one,
+        });
+        let computed = body.exprs.alloc(Expr::Index {
+            base: t,
+            index: sum,
+        });
+        assert_eq!(body.display_expr(computed), "t[i + 1]");
+        let optional = body.exprs.alloc(Expr::OptionalIndex { base: t, index: i });
+        assert_eq!(body.display_expr(optional), "t?.[i]");
     }
 }
 
@@ -846,6 +930,49 @@ impl MapExprEntry {
     }
 }
 
+/// One member of a map literal, in source order. The order is semantic: a
+/// later member overrides an earlier one that has an equal key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MapExprMember {
+    /// `key: value`
+    Entry(MapExprEntry),
+    /// `...map`: every entry of the map, copied in at this position.
+    Spread(ExprId),
+}
+
+impl MapExprMember {
+    pub fn entry(key: ExprId, value: ExprId) -> Self {
+        Self::Entry(MapExprEntry::explicit(key, value))
+    }
+
+    /// The member's subexpressions, in evaluation order.
+    pub fn exprs(&self) -> impl Iterator<Item = ExprId> + use<> {
+        let (first, second) = match self {
+            Self::Entry(entry) => (entry.key, Some(entry.value)),
+            Self::Spread(expr) => (*expr, None),
+        };
+        std::iter::once(first).chain(second)
+    }
+}
+
+/// One element of a list literal, in source order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayExprElement {
+    /// `value`
+    Item(ExprId),
+    /// `...list`: every element of the list, copied in at this position.
+    Spread(ExprId),
+}
+
+impl ArrayExprElement {
+    /// The element's expression: the value, or the spread's operand.
+    pub fn expr(self) -> ExprId {
+        match self {
+            Self::Item(expr) | Self::Spread(expr) => expr,
+        }
+    }
+}
+
 /// Expressions — modeled after `Expr` in `body.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
@@ -950,11 +1077,18 @@ pub enum Expr {
         fields: Vec<ObjectExprField>,
         spreads: Vec<SpreadField>,
     },
+    /// `[a, ...b]`. A spread copies the elements of its operand into the
+    /// new list; it never makes the new list an alias of the operand.
     Array {
+        elements: Vec<ArrayExprElement>,
+    },
+    Tuple {
         elements: Vec<ExprId>,
     },
+    /// `{ k: v, ...m }`. A spread copies the entries of its operand into the
+    /// new map.
     Map {
-        entries: Vec<MapExprEntry>,
+        members: Vec<MapExprMember>,
     },
     Block {
         stmts: Vec<StmtId>,
@@ -967,7 +1101,7 @@ pub enum Expr {
         base: ExprId,
         member: Name,
     },
-    /// Explicit static projection/upcast: `expr.as<T>`.
+    /// Explicit static projection/upcast: `expr.upcast<T>()`.
     Upcast {
         base: ExprId,
         target: TypeExpr,
@@ -1277,7 +1411,10 @@ pub enum Pattern {
     /// Progressive widening like `let x: int: float` is naturally
     /// impossible because `Pattern::Type` doesn't itself have a sub-
     /// pattern slot.
-    Bind { name: Name, subpat: Option<PatId> },
+    Bind {
+        name: Name,
+        subpat: Option<PatId>,
+    },
     /// `pkg.Foo { a, b: <pat>, ... }` — class destructure. `class` is the
     /// dotted path as segments (single-element vec for unqualified names).
     /// Class destructures cannot carry `: T` ascriptions.
@@ -1299,6 +1436,7 @@ pub enum Pattern {
         suffix: Vec<PatId>,
         ascription: Option<TypeExpr>,
     },
+    Tuple(Vec<PatId>),
     /// Bare type expression in pattern position. Subsumes literal patterns
     /// (`42`, `"hi"`, `true`), `null`, enum variants (`Status.Active`),
     /// path types, generics, function types, etc. — anything in `TypeExpr`.
@@ -1396,6 +1534,11 @@ impl Pattern {
                     patterns[id].collect_bound_names(patterns, out);
                 }
                 for id in suffix {
+                    patterns[*id].collect_bound_names(patterns, out);
+                }
+            }
+            Pattern::Tuple(elements) => {
+                for id in elements {
                     patterns[*id].collect_bound_names(patterns, out);
                 }
             }
@@ -1718,6 +1861,9 @@ pub enum NativeDirective {
     Fallible,
     /// `//baml:local_twin`: the function has a local twin.
     LocalTwin,
+    /// `//baml:runtime_only`: only the running engine calls the function, as
+    /// it takes state only the runtime builds.
+    RuntimeOnly,
 }
 
 impl NativeDirective {

@@ -7,11 +7,11 @@
 use baml_base::{Literal, Name, num_lit};
 use baml_syntax::{
     nodes::{
-        AnyArrayPatternElement, AnyElse, AnyExpr, AnyForHeader, AnyForInit, AnyForStep,
-        AnyMatchScrutinee, AnyObjectCtor, AnyObjectKey, AnyObjectMember, AnyPattern, AnyStmt,
-        AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingPattern, Block, DestructurePattern,
-        FileTree, GenericArgs, HeaderStmt, IfExpr, IfLetExpr, LambdaExpr, LetStmt, ObjectLiteral,
-        ParamList, PathExpr, StringLit, TestDef, UnaryExpr, WithClause,
+        AnyArrayElement, AnyArrayPatternElement, AnyElse, AnyExpr, AnyForHeader, AnyForInit,
+        AnyForStep, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor, AnyObjectKey, AnyObjectMember,
+        AnyPattern, AnyStmt, AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingPattern, Block,
+        DestructurePattern, FileTree, GenericArgs, HeaderStmt, IfExpr, IfLetExpr, LambdaExpr,
+        LetStmt, ObjectLiteral, ParamList, PathExpr, StringLit, TestDef, UnaryExpr, WithClause,
     },
     ops,
     token::TokenKind,
@@ -23,10 +23,11 @@ use super::{View, templates, types};
 use crate::{
     EnvVarRef, LoweringDiagnostic,
     ast::{
-        ArrayRestPat, AssignOp, AstSourceMap, BinaryOp, CallArg, CatchArm, CatchClause,
-        CatchClauseKind, DefaultExprId, Expr, ExprBody, ExprId, FieldPat, FunctionDefaults,
-        LambdaDef, LambdaKind, LetOrigin, LoopOrigin, MapExprEntry, MatchArm, ObjectExprField,
-        Param, PatId, Pattern, SpreadField, Stmt, StmtId, TypeExpr, TypeExprKind, UnaryOp,
+        ArrayExprElement, ArrayRestPat, AssignOp, AstSourceMap, BinaryOp, CallArg, CatchArm,
+        CatchClause, CatchClauseKind, DefaultExprId, Expr, ExprBody, ExprId, FieldPat,
+        FunctionDefaults, LambdaDef, LambdaKind, LetOrigin, LoopOrigin, MapExprMember, MatchArm,
+        ObjectExprField, Param, PatId, Pattern, SpreadField, Stmt, StmtId, TypeExpr, TypeExprKind,
+        UnaryOp,
     },
     lower_cst::check_missing_type,
     lower_expr_body::{LoweringContext, strip_raw_string_delimiters, strip_string_delimiters},
@@ -202,6 +203,9 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
             let node = *v.node(id);
             let span = v.range_of(id);
             warn_const_introducer(ctx, v, node.introducer);
+            if let Ok(pattern) = node.pattern {
+                check_const_pattern(ctx, v, pattern, node.introducer);
+            }
             let pattern = match node.pattern {
                 Ok(pattern) => self::pattern(ctx, v, pattern),
                 Err(_) => ctx.alloc_pattern(Pattern::Wildcard, span),
@@ -372,6 +376,9 @@ pub(super) fn let_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<LetStmt>) 
         .and_then(|else_branch| else_branch.block.ok())
         .map(|block| block_expr(ctx, v, block));
     warn_const_introducer(ctx, v, node.introducer);
+    if let Ok(pattern) = node.pattern {
+        check_const_pattern(ctx, v, pattern, node.introducer);
+    }
     let pattern = pattern.unwrap_or_else(|| ctx.alloc_pattern(Pattern::Wildcard, span));
     ctx.alloc_stmt(
         Stmt::Let {
@@ -459,6 +466,9 @@ fn for_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<baml_syntax::nodes::F
     };
     let binding = header.and_then(|header| {
         warn_const_introducer(ctx, v, header.introducer);
+        if let Ok(pattern) = header.pattern {
+            check_const_pattern(ctx, v, pattern, header.introducer);
+        }
         header
             .pattern
             .ok()
@@ -597,6 +607,46 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
             let token = v.node(id).token;
             let expr = literal_token(ctx, v, token.idx);
             ctx.alloc_expr(expr, span)
+        }
+        AnyExpr::Tuple(id) => {
+            let elements = v
+                .tree
+                .list(v.node(id).elements)
+                .iter()
+                .map(|element| expression(ctx, v, element.item))
+                .collect();
+            ctx.alloc_expr(Expr::Tuple { elements }, span)
+        }
+        AnyExpr::TupleField(id) => {
+            let node = *v.node(id);
+            let mut base = expression_in_chain(ctx, v, node.base);
+            let range = v.token_range(node.slot.idx);
+            let mut start = range.start();
+            let optional = v.tree.tokens().kind(node.dot.idx) == TokenKind::QuestionDot;
+            for (index, part) in v.text(node.slot.idx).split('.').enumerate() {
+                let end = start + text_size::TextSize::of(part);
+                let expr = if optional && index == 0 {
+                    Expr::OptionalMemberAccess {
+                        base,
+                        member: Name::new(part),
+                    }
+                } else {
+                    Expr::MemberAccess {
+                        base,
+                        member: Name::new(part),
+                    }
+                };
+                let next = ctx.alloc_expr(expr, TextRange::new(span.start(), end));
+                ctx.source_map
+                    .member_access_member_spans
+                    .insert(next, TextRange::new(start, end));
+                if ctx.needs_chain_wrap.remove(&base) || (optional && index == 0) {
+                    ctx.needs_chain_wrap.insert(next);
+                }
+                base = next;
+                start = end + text_size::TextSize::from(1);
+            }
+            base
         }
         AnyExpr::String(id) => string_literal(ctx, v, id),
         AnyExpr::FieldAccess(id) => {
@@ -802,29 +852,56 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
             let elements: Vec<_> = v.tree.list(node.elements).to_vec();
             let elements = elements
                 .into_iter()
-                .map(|element| expression(ctx, v, element.value))
+                .filter_map(|element| array_element(ctx, v, element.value, expression))
                 .collect();
             ctx.alloc_expr(Expr::Array { elements }, span)
         }
         AnyExpr::Map(id) => {
             let node = *v.node(id);
             let entries: Vec<_> = v.tree.list(node.entries).to_vec();
-            let entries = entries
+            let members = entries
                 .into_iter()
-                .filter_map(|entry| {
-                    let entry = *v.node(entry);
-                    let key = expression(ctx, v, entry.key);
-                    // An entry with no value is not one, as in the rowan
-                    // lowering (the parser reported it).
-                    let value = expression(ctx, v, entry.value.ok()?);
-                    Some(MapExprEntry::explicit(key, value))
+                .filter_map(|member| match member {
+                    AnyMapMember::Entry(entry) => {
+                        let entry = *v.node(entry);
+                        let key = expression(ctx, v, entry.key);
+                        // An entry with no value is not one, as in the rowan
+                        // lowering (the parser reported it).
+                        let value = expression(ctx, v, entry.value.ok()?);
+                        Some(MapExprMember::entry(key, value))
+                    }
+                    // A spread with no operand was reported by the parser.
+                    AnyMapMember::Spread(spread) => {
+                        let operand = v.node(spread).value.ok()?;
+                        Some(MapExprMember::Spread(expression(ctx, v, operand)))
+                    }
+                    AnyMapMember::Bogus(_) => None,
                 })
                 .collect();
-            ctx.alloc_expr(Expr::Map { entries }, span)
+            ctx.alloc_expr(Expr::Map { members }, span)
         }
         AnyExpr::Backtick(id) => templates::backtick_expr(ctx, v, id),
         AnyExpr::TaggedTemplate(id) => templates::tagged_template_expr(ctx, v, id),
         AnyExpr::Bogus(_) => ctx.alloc_expr(Expr::Missing, span),
+    }
+}
+
+/// One element of a list literal: a value, lowered by `value`, or a
+/// `...operand`, whose operand is always an ordinary expression. A spread
+/// with no operand was reported by the parser and is no element.
+pub(super) fn array_element(
+    ctx: &mut LoweringContext,
+    v: View<'_>,
+    element: AnyArrayElement,
+    value: impl FnOnce(&mut LoweringContext, View<'_>, AnyExpr) -> ExprId,
+) -> Option<ArrayExprElement> {
+    match element {
+        AnyArrayElement::Expr(expr) => Some(ArrayExprElement::Item(value(ctx, v, expr))),
+        AnyArrayElement::Spread(spread) => {
+            let operand = v.node(spread).value.ok()?;
+            Some(ArrayExprElement::Spread(expression(ctx, v, operand)))
+        }
+        AnyArrayElement::Bogus(_) => None,
     }
 }
 
@@ -969,6 +1046,17 @@ fn call_expr(
         AnyExpr::GenericApply(_) => expression_in_chain(ctx, v, callee_node),
         callee => callee_without_receiver_args(ctx, v, callee),
     };
+    let callee = if matches!(node.callee, AnyExpr::Paren(_)) {
+        ctx.alloc_expr(
+            Expr::Block {
+                stmts: Vec::new(),
+                tail_expr: Some(callee),
+            },
+            v.range_any(&node.callee),
+        )
+    } else {
+        callee
+    };
     let (args, label_spans) = call_args(ctx, v, node.args);
     let args = ctx.complete_client_resolve_call(callee, args, span);
     let id = ctx.alloc_expr(
@@ -988,7 +1076,7 @@ fn call_expr(
 
 /// The `<…>` on the receiver of a member callee (`Box<T>.from(j)`): the base
 /// of a member-access chain that is itself a generic application, not
-/// reached through an `.as<…>`.
+/// reached through an `.upcast<…>()`.
 fn receiver_generic_args(v: View<'_>, callee: AnyExpr) -> Option<Id<GenericArgs>> {
     let base = match callee {
         AnyExpr::FieldAccess(id) => v.node(id).base,
@@ -1362,8 +1450,7 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
         match member {
             AnyObjectMember::Field(field) => {
                 let field = *v.node(field);
-                // Only a name keys a field of a constructed object (a string
-                // or template key is a map's); the rowan lowering read none.
+                // A `Bogus` key (a quoted one) was reported by the parser.
                 let AnyObjectKey::Name(key) = field.key else {
                     continue;
                 };
@@ -1518,6 +1605,16 @@ fn unary_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<UnaryExpr>) -> Expr
         }
         _ => None,
     };
+    // `-<literal>` past the positive range of `int` is one negative literal,
+    // never a positive intermediate: `-9223372036854775808` (the smallest
+    // `int`) has no positive counterpart. Its operand is not lowered.
+    if matches!(op, ops::UnaryOp::Neg)
+        && let Some(text) = direct_int_lit
+        && baml_base::num_lit::parse_int_literal(text).is_err()
+        && let Ok(value) = baml_base::num_lit::parse_negated_int_literal(text)
+    {
+        return ctx.alloc_expr(Expr::Literal(Literal::Int(value)), span);
+    }
     let expr = expr_or_missing(ctx, v, node.operand, span);
     match op {
         // `~x` is `-x - 1`, every node of it synthesized.
@@ -1542,23 +1639,13 @@ fn unary_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<UnaryExpr>) -> Expr
             ctx.synthesizing = prev_synth;
             result
         }
-        ops::UnaryOp::Neg => {
-            // `-<literal>` beyond the positive range is one negative literal
-            // (`INT_MIN`), never a positive intermediate the VM rejects.
-            if let Some(text) = direct_int_lit
-                && let Ok(value) = baml_base::num_lit::parse_int_literal(text)
-                && value > (i64::MAX >> 1)
-            {
-                return ctx.alloc_expr(Expr::Literal(Literal::Int(value.wrapping_neg())), span);
-            }
-            ctx.alloc_expr(
-                Expr::Unary {
-                    op: UnaryOp::Neg,
-                    expr,
-                },
-                span,
-            )
-        }
+        ops::UnaryOp::Neg => ctx.alloc_expr(
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                expr,
+            },
+            span,
+        ),
         ops::UnaryOp::Not => ctx.alloc_expr(
             Expr::Unary {
                 op: UnaryOp::Not,
@@ -1566,25 +1653,6 @@ fn unary_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<UnaryExpr>) -> Expr
             },
             span,
         ),
-        // `--x` is `-(-x)`.
-        ops::UnaryOp::PreDec => {
-            let inner = ctx.alloc_expr(
-                Expr::Unary {
-                    op: UnaryOp::Neg,
-                    expr,
-                },
-                span,
-            );
-            ctx.alloc_expr(
-                Expr::Unary {
-                    op: UnaryOp::Neg,
-                    expr: inner,
-                },
-                span,
-            )
-        }
-        // `++x` has no meaning; the operand stands (as in the rowan lowering).
-        ops::UnaryOp::PreInc => expr,
     }
 }
 
@@ -1620,6 +1688,9 @@ fn if_let_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<IfLetExpr>) -> Exp
     let node = *v.node(id);
     let span = v.range_of(id);
     warn_const_introducer(ctx, v, node.introducer);
+    if let Ok(pattern) = node.pattern {
+        check_const_pattern(ctx, v, pattern, node.introducer);
+    }
     let pattern = match node.pattern {
         Ok(pattern) => self::pattern(ctx, v, pattern),
         Err(_) => ctx.alloc_pattern(Pattern::Wildcard, span),
@@ -1715,6 +1786,25 @@ pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPatter
             ctx.alloc_pattern(Pattern::Wildcard, span)
         }
         AnyPattern::Destructure(id) => destructure_pattern(ctx, v, id),
+        AnyPattern::Tuple(id) => {
+            let elements: Vec<_> = v
+                .tree
+                .list(v.node(id).elements)
+                .iter()
+                .map(|element| self::pattern(ctx, v, element.item))
+                .collect();
+            let types: Option<Vec<_>> = elements
+                .iter()
+                .map(|id| pattern_type_expr(ctx, *id))
+                .collect();
+            match types {
+                Some(elements) => ctx.alloc_pattern(
+                    Pattern::Type(TypeExprKind::Tuple { elements }.at(span)),
+                    span,
+                ),
+                None => ctx.alloc_pattern(Pattern::Tuple(elements), span),
+            }
+        }
         AnyPattern::Array(id) => array_pattern(ctx, v, id),
         AnyPattern::Type(id) => {
             let ty = types::lower_type(v, &mut ctx.diags, v.node(id).ty);
@@ -1755,6 +1845,13 @@ fn binding_pattern(ctx: &mut LoweringContext, v: View<'_>, id: Id<BindingPattern
         ctx.diags
             .push(LoweringDiagnostic::ReservedConstBindingName { span: name_span });
     }
+    if let Some(introducer) = node.introducer
+        && let Some(sub) = node
+            .ascription
+            .and_then(|ascription| ascription.pattern.ok())
+    {
+        check_const_pattern(ctx, v, sub, introducer);
+    }
     let subpat = node
         .ascription
         .and_then(|ascription| ascription.pattern.ok())
@@ -1773,6 +1870,9 @@ fn destructure_pattern(
     let span = v.range_of(id);
     if let Some(introducer) = node.introducer {
         warn_const_introducer(ctx, v, introducer);
+    }
+    if let Some(introducer) = node.introducer {
+        check_const_pattern(ctx, v, AnyPattern::Destructure(id), introducer);
     }
     let path = *v.node(node.path);
     let mut class = vec![v.name(path.head)];
@@ -1899,5 +1999,40 @@ impl LoweringContext {
             },
             span,
         )
+    }
+}
+
+fn check_const_pattern(
+    ctx: &mut LoweringContext,
+    v: View<'_>,
+    pattern: AnyPattern,
+    introducer: baml_syntax::Token![LetIntroducer],
+) {
+    if v.tree.tokens().kind(introducer.idx) != TokenKind::Const {
+        return;
+    }
+    let range = v.range_any(&pattern);
+    for token in v.tree.tokens().iter() {
+        let span = v.token_range(token);
+        if range.contains_range(span) && v.tree.tokens().kind(token) == TokenKind::Let {
+            ctx.diags.push(LoweringDiagnostic::LetInConstDestructure {
+                span,
+                const_span: v.token_range(introducer.idx),
+            });
+        }
+    }
+}
+
+fn pattern_type_expr(ctx: &LoweringContext, pattern: PatId) -> Option<TypeExpr> {
+    match &ctx.patterns[pattern] {
+        Pattern::Type(ty) => Some(ty.clone()),
+        Pattern::Or(alternatives) => {
+            let variants = alternatives
+                .iter()
+                .map(|id| pattern_type_expr(ctx, *id))
+                .collect::<Option<Vec<_>>>()?;
+            Some(TypeExprKind::Union { variants }.at(ctx.source_map.pattern_span(pattern)))
+        }
+        _ => None,
     }
 }

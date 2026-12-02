@@ -121,6 +121,14 @@ public struct BamlTypeDescriptor: @unchecked Sendable, Equatable {
         return BamlTypeDescriptor(ty)
     }
 
+    public static func tuple(_ items: [BamlTypeDescriptor]) -> BamlTypeDescriptor {
+        var tuple = BamlBridge_Cffi_V1_BamlTyTuple()
+        tuple.items = items.map(\.raw)
+        var ty = BamlBridge_Cffi_V1_BamlTy()
+        ty.tuple = tuple
+        return BamlTypeDescriptor(ty)
+    }
+
     public static func map(
         key: BamlTypeDescriptor,
         value: BamlTypeDescriptor
@@ -192,18 +200,24 @@ public struct BamlTypeDescriptor: @unchecked Sendable, Equatable {
         case .audio: media.kind = .audio
         case .video: media.kind = .video
         case .pdf: media.kind = .pdf
-        case .generic: media.kind = .generic
         }
         var ty = BamlBridge_Cffi_V1_BamlTy()
         ty.media = media
         return BamlTypeDescriptor(ty)
     }
 
-    /// Opaque engine-owned state: a `$rust_type` field.
-    public static var rustType: BamlTypeDescriptor {
+    /// The media type `media`, which admits media of every kind.
+    public static var anyMedia: BamlTypeDescriptor {
+        var media = BamlBridge_Cffi_V1_BamlTyMedia()
+        media.kind = .generic
         var ty = BamlBridge_Cffi_V1_BamlTy()
-        ty.rustType = BamlBridge_Cffi_V1_BamlTyRustType()
+        ty.media = media
         return BamlTypeDescriptor(ty)
+    }
+
+    /// A host's own value: a `baml.host.Value`.
+    public static var hostValue: BamlTypeDescriptor {
+        classType("baml.host.Value")
     }
 
     private static func literal(
@@ -277,6 +291,13 @@ public struct BamlSlot<Value>: @unchecked Sendable {
 struct BamlSlotNode: @unchecked Sendable {
     let type: BamlTypeDescriptor
     let shape: Shape
+    let codec: BamlSlotCodec?
+
+    init(type: BamlTypeDescriptor, shape: Shape, codec: BamlSlotCodec? = nil) {
+        self.type = type
+        self.shape = shape
+        self.codec = codec
+    }
 
     indirect enum Shape {
         /// The value's node implies its type, or (a recursive alias) the
@@ -289,6 +310,7 @@ struct BamlSlotNode: @unchecked Sendable {
         case optional(wrapped: BamlSlotNode)
         /// A `BamlUnionN`: one arm per case, in case order.
         case union(arms: [BamlSlotNode])
+        case tuple(items: [BamlSlotNode])
     }
 
     /// The single shape-mismatch exit. Slots are built only through typed
@@ -296,6 +318,62 @@ struct BamlSlotNode: @unchecked Sendable {
     /// generator, never a property of a user's value.
     func mismatch(_ expected: String) -> Never {
         preconditionFailure("BamlSlot for \(expected) has shape \(shape)")
+    }
+}
+
+/// How a value whose Swift type alone cannot say how to cross (a native
+/// tuple, or a container holding one) encodes, decodes and compares.
+///
+/// A class, not a struct: a node holding a struct of closures is copied
+/// through an outlined copy function, and Swift 6.1's IRGen crashes emitting
+/// that copy inside a function generic over a parameter pack (`BamlSlots.tuple`,
+/// `BamlSlot._classType`).
+final class BamlSlotCodec {
+    let encode: (Any) throws -> BamlInboundValue
+    let decode: (BamlOutboundValue) throws -> Any
+    let equal: (Any, Any) -> Bool
+
+    init(
+        encode: @escaping (Any) throws -> BamlInboundValue,
+        decode: @escaping (BamlOutboundValue) throws -> Any,
+        equal: @escaping (Any, Any) -> Bool
+    ) {
+        self.encode = encode
+        self.decode = decode
+        self.equal = equal
+    }
+}
+
+extension BamlSlot {
+    public func _bamlEncode(_ value: Value) throws -> BamlInboundValue {
+        if let codec = node.codec { return try codec.encode(value) }
+        guard let encodable = Value.self as? any BamlEncodable.Type else {
+            node.mismatch("a \(Value.self) that is BamlEncodable")
+        }
+        func encode<E: BamlEncodable>(_: E.Type) throws -> BamlInboundValue {
+            try (value as! E)._bamlEncode(as: BamlSlot<E>(node))
+        }
+        return try encode(encodable)
+    }
+
+    public func _bamlDecode(_ value: BamlOutboundValue) throws -> Value {
+        if let codec = node.codec { return try codec.decode(value) as! Value }
+        guard let decodable = Value.self as? any BamlDecodable.Type else {
+            node.mismatch("a \(Value.self) that is BamlDecodable")
+        }
+        func decode<D: BamlDecodable>(_: D.Type) throws -> Value {
+            try D._bamlDecode(value, as: BamlSlot<D>(node)) as! Value
+        }
+        return try decode(decodable)
+    }
+
+    public func _bamlEqual(_ lhs: Value, _ rhs: Value) -> Bool {
+        if let codec = node.codec { return codec.equal(lhs, rhs) }
+        guard let equatable = Value.self as? any Equatable.Type else {
+            node.mismatch("a \(Value.self) that is Equatable")
+        }
+        func equal<E: Equatable>(_: E.Type) -> Bool { (lhs as! E) == (rhs as! E) }
+        return equal(equatable)
     }
 }
 
@@ -383,28 +461,73 @@ extension BamlSlot {
 /// from its arguments, so generated slot expressions need no annotations.
 public enum BamlSlots {
     public static func list<Element>(_ item: BamlSlot<Element>) -> BamlSlot<[Element]> {
-        BamlSlot(BamlSlotNode(type: .list(item.type), shape: .list(item: item.node)))
+        let type = BamlTypeDescriptor.list(item.type)
+        let codec = item.node.codec.map { _ in
+            BamlSlotCodec(
+                encode: { try BamlInboundValue.listNode($0 as! [Element], stating: type, item._bamlEncode) },
+                decode: { try listItems($0).map { try item._bamlDecode(BamlOutboundValue($0)) } },
+                equal: { lhs, rhs in
+                    let lhs = lhs as! [Element], rhs = rhs as! [Element]
+                    return lhs.count == rhs.count && zip(lhs, rhs).allSatisfy(item._bamlEqual)
+                }
+            )
+        }
+        return BamlSlot(BamlSlotNode(type: type, shape: .list(item: item.node), codec: codec))
     }
 
     public static func map<Value>(_ value: BamlSlot<Value>) -> BamlSlot<[String: Value]> {
-        BamlSlot(BamlSlotNode(
-            type: .map(key: .string, value: value.type),
-            shape: .map(value: value.node)
-        ))
+        let type = BamlTypeDescriptor.map(key: .string, value: value.type)
+        let codec = value.node.codec.map { _ in
+            BamlSlotCodec(
+                encode: { try BamlInboundValue.mapNode($0 as! [String: Value], stating: type, value._bamlEncode) },
+                decode: { try decodeMap($0, value._bamlDecode) },
+                equal: { lhs, rhs in
+                    let lhs = lhs as! [String: Value], rhs = rhs as! [String: Value]
+                    return lhs.count == rhs.count && lhs.allSatisfy { key, item in
+                        rhs[key].map { value._bamlEqual(item, $0) } ?? false
+                    }
+                }
+            )
+        }
+        return BamlSlot(BamlSlotNode(type: type, shape: .map(value: value.node), codec: codec))
     }
 
     /// `Wrapped | null`, filled by a Swift `Optional`.
     public static func optional<Wrapped>(_ wrapped: BamlSlot<Wrapped>) -> BamlSlot<Wrapped?> {
         BamlSlot(BamlSlotNode(
             type: .optional(wrapped.type),
-            shape: .optional(wrapped: wrapped.node)
+            shape: .optional(wrapped: wrapped.node),
+            codec: optionalCodec(wrapped)
         ))
     }
 
     /// A type that already admits null (the stdlib `json` alias), filled by a
     /// Swift `Optional` whose `nil` is that null: the type stays as it is.
     public static func nullable<Wrapped>(_ wrapped: BamlSlot<Wrapped>) -> BamlSlot<Wrapped?> {
-        BamlSlot(BamlSlotNode(type: wrapped.type, shape: .optional(wrapped: wrapped.node)))
+        BamlSlot(BamlSlotNode(
+            type: wrapped.type,
+            shape: .optional(wrapped: wrapped.node),
+            codec: optionalCodec(wrapped)
+        ))
+    }
+
+    private static func optionalCodec<Wrapped>(_ wrapped: BamlSlot<Wrapped>) -> BamlSlotCodec? {
+        wrapped.node.codec.map { _ in
+            BamlSlotCodec(
+                encode: { value in
+                    guard let value = value as! Wrapped? else { return BamlInboundValue() }
+                    return try wrapped._bamlEncode(value)
+                },
+                decode: { try decodeOptional($0, wrapped._bamlDecode) as Any },
+                equal: { lhs, rhs in
+                    switch (lhs as! Wrapped?, rhs as! Wrapped?) {
+                    case (nil, nil): return true
+                    case (let lhs?, let rhs?): return wrapped._bamlEqual(lhs, rhs)
+                    default: return false
+                    }
+                }
+            )
+        }
     }
 
     /// The type of a union slot. A merged leaf arm (`"a" | "b"`) is itself a
@@ -425,9 +548,16 @@ public enum BamlSlots {
         return BamlTypeDescriptor(ty)
     }
 
-    /// The slot of a `BamlUnionN`: one arm per case, in case order.
-    static func union<Value>(_ arms: [BamlSlotNode]) -> BamlSlot<Value> {
-        BamlSlot(BamlSlotNode(type: unionType(arms), shape: .union(arms: arms)))
+    static func union<Value>(
+        _ nodes: [BamlSlotNode],
+        arms: () -> [BamlUnionArm],
+        split: @escaping (Value) -> (Int, Any),
+        join: @escaping (Int, Any) -> Value
+    ) -> BamlSlot<Value> {
+        let codec = nodes.contains { $0.codec != nil }
+            ? unionCodec(arms(), split: split, join: join)
+            : nil
+        return BamlSlot(BamlSlotNode(type: unionType(nodes), shape: .union(arms: nodes), codec: codec))
     }
 }
 
@@ -465,9 +595,6 @@ public protocol BamlEncodable {
 /// one within the bound crosses is [`BamlWireDepth`]'s exact measure, taken
 /// once the value is built.
 ///
-/// Only a list, map or class adds a wire level, and only the three encoders
-/// here build one (`BamlInboundValue` is opaque outside this module), so no
-/// other encoder can nest without being counted. Encoding is synchronous, so
 /// one value's levels are all entered and left on one thread: the count is
 /// per thread, and costs no frame of its own on the recursion.
 enum BamlValueNesting {
@@ -574,7 +701,7 @@ enum BamlWireDepth {
         func deepest(_ types: [BamlBridge_Cffi_V1_BamlTy]) -> Int { types.map(nested).max() ?? 0 }
         guard let arm = type.ty else { return 0 }
         switch arm {
-        case .primitive, .enum, .literal, .unknown, .media, .enumVariant, .rustType, .metaType,
+        case .primitive, .enum, .literal, .unknown, .media, .enumVariant, .metaType,
             .resource, .promptAst, .typeVar, .never:
             return 1
         case .classTy(let cls):
@@ -589,6 +716,8 @@ enum BamlWireDepth {
             return 1 + (optional.hasInner ? nested(optional.inner) : 0)
         case .union(let union):
             return 1 + deepest(union.options)
+        case .tuple(let tuple):
+            return 1 + deepest(tuple.items)
         case .interface(let interface):
             let bindings = interface.bindings.map { 1 + ($0.hasTy ? nested($0.ty) : 0) }.max() ?? 0
             return 1 + max(deepest(interface.typeArgs), bindings)
@@ -643,14 +772,15 @@ extension BamlBridge_Cffi_V1_InboundMapEntry {
     }
 }
 
-/// Release every engine handle clone `value` holds. Host values (callables
-/// and opaque errors) are this host's own registry keys, not engine handles.
+/// Release what `value`, encoded for a send that never reached the engine,
+/// holds: each engine handle clone, and the reference each host value
+/// (callable or opaque error) took to this host's own key.
 func releaseInbound(_ value: BamlBridge_Cffi_V1_InboundValue) {
     switch value.value {
     case .handle(let handle):
         switch BamlHandle.keySpace(of: handle.handleType) {
         case .engine: _ = BamlApi.handleRelease(handle.key)
-        case .host: break
+        case .host: HostCallableRegistry.shared.release(handle.key, count: 1)
         }
     case .classValue(let cls): for field in cls.fields { releaseInbound(field.value) }
     case .listValue(let list): for item in list.values { releaseInbound(item) }
@@ -658,15 +788,6 @@ func releaseInbound(_ value: BamlBridge_Cffi_V1_InboundValue) {
     case nil, .stringValue, .intValue, .floatValue, .boolValue, .enumValue, .uint8ArrayValue,
         .bigintValue, .tyValue, .mediaValue, .promptAstValue, .jsNumberValue:
         break
-    }
-}
-
-extension BamlSlot where Value: BamlEncodable {
-    /// `value` as a node of this slot, through `Value`'s conformance: a
-    /// caller that knows `Value` concretely calls a leaf, which is never
-    /// refused, and a container, which may be, alike.
-    public func _bamlEncode(_ value: Value) throws -> BamlInboundValue {
-        try value._bamlEncode(as: self)
     }
 }
 
@@ -796,21 +917,7 @@ extension Array: BamlEncodable where Element: BamlEncodable {
     public func _bamlEncode(as slot: BamlSlot<[Element]>) throws -> BamlInboundValue {
         guard case .list(let item) = slot.node.shape else { slot.node.mismatch("a list") }
         let itemSlot = BamlSlot<Element>(item)
-        try BamlValueNesting.enter()
-        defer { BamlValueNesting.leave() }
-        // The descent keeps no wire message in this frame: the list is
-        // assembled once every item is encoded.
-        var items: [BamlInboundValue] = []
-        items.reserveCapacity(count)
-        do {
-            for element in self {
-                items.append(try element._bamlEncode(as: itemSlot))
-            }
-        } catch {
-            for item in items { releaseInbound(item.raw) }
-            throw error
-        }
-        return .listNode(items, stating: slot.type)
+        return try .listNode(self, stating: slot.type) { try $0._bamlEncode(as: itemSlot) }
     }
 }
 
@@ -822,19 +929,7 @@ extension Dictionary: BamlEncodable where Key == String, Value: BamlEncodable {
     public func _bamlEncode(as slot: BamlSlot<[String: Value]>) throws -> BamlInboundValue {
         guard case .map(let value) = slot.node.shape else { slot.node.mismatch("a map") }
         let valueSlot = BamlSlot<Value>(value)
-        try BamlValueNesting.enter()
-        defer { BamlValueNesting.leave() }
-        var entries: [(key: String, value: BamlInboundValue)] = []
-        entries.reserveCapacity(count)
-        do {
-            for (key, value) in self {
-                entries.append((key, try value._bamlEncode(as: valueSlot)))
-            }
-        } catch {
-            for entry in entries { releaseInbound(entry.value.raw) }
-            throw error
-        }
-        return .mapNode(entries, stating: slot.type)
+        return try .mapNode(self, stating: slot.type) { try $0._bamlEncode(as: valueSlot) }
     }
 }
 
@@ -847,9 +942,9 @@ public struct BamlField {
     let name: String
     let encode: () throws -> BamlInboundValue
 
-    public init<Value: BamlEncodable>(_ name: String, _ value: Value, as slot: BamlSlot<Value>) {
+    public init<Value>(_ name: String, _ value: Value, as slot: BamlSlot<Value>) {
         self.name = name
-        self.encode = { try value._bamlEncode(as: slot) }
+        self.encode = { try slot._bamlEncode(value) }
     }
 
     /// A prebuilt node, for runtime-owned values with no Swift model.
@@ -899,6 +994,46 @@ extension BamlInboundValue {
         return BamlInboundValue(v)
     }
 
+    static func listNode<Element>(
+        _ values: [Element],
+        stating type: BamlTypeDescriptor,
+        _ encode: (Element) throws -> BamlInboundValue
+    ) throws -> BamlInboundValue {
+        try BamlValueNesting.enter()
+        defer { BamlValueNesting.leave() }
+        var items: [BamlInboundValue] = []
+        items.reserveCapacity(values.count)
+        do {
+            for value in values {
+                items.append(try encode(value))
+            }
+        } catch {
+            for item in items { releaseInbound(item.raw) }
+            throw error
+        }
+        return .listNode(items, stating: type)
+    }
+
+    static func mapNode<Value>(
+        _ values: [String: Value],
+        stating type: BamlTypeDescriptor,
+        _ encode: (Value) throws -> BamlInboundValue
+    ) throws -> BamlInboundValue {
+        try BamlValueNesting.enter()
+        defer { BamlValueNesting.leave() }
+        var entries: [(key: String, value: BamlInboundValue)] = []
+        entries.reserveCapacity(values.count)
+        do {
+            for (key, value) in values {
+                entries.append((key, try encode(value)))
+            }
+        } catch {
+            for entry in entries { releaseInbound(entry.value.raw) }
+            throw error
+        }
+        return .mapNode(entries, stating: type)
+    }
+
     /// A list node, assembled from its encoded items.
     static func listNode(_ items: [BamlInboundValue], stating type: BamlTypeDescriptor) -> BamlInboundValue {
         var list = BamlBridge_Cffi_V1_InboundListValue()
@@ -930,7 +1065,7 @@ extension BamlInboundValue {
     /// A struct built without a handle has no media to send and goes as
     /// null, which no media slot admits.
     public static func baml_media(_ data: BamlHandle?) throws -> BamlInboundValue {
-        try data?._bamlEncode(as: ._leaf(.rustType)) ?? BamlInboundValue()
+        try data?._bamlEncode(as: ._leaf(.unknown)) ?? BamlInboundValue()
     }
 
     /// Build an enum value: `name` is the BAML enum FQN, `variant`
@@ -954,9 +1089,7 @@ public struct BamlArgument {
     enum Source {
         /// A value, which may be refused.
         case value(() throws -> BamlInboundValue)
-        /// A host callable (or null), whose encoding registers it. The engine
-        /// releases the registration once it holds the handle, so a call that
-        /// fails before then releases it itself.
+        /// A host callable (or null), whose encoding registers it.
         case callable(BamlHostCallable?)
     }
 
@@ -966,8 +1099,8 @@ public struct BamlArgument {
     }
 
     /// `value` as a node of its declared parameter type.
-    public init<Value: BamlEncodable>(_ name: String, _ value: Value, as slot: BamlSlot<Value>) {
-        self.init(name: name) { try value._bamlEncode(as: slot) }
+    public init<Value>(_ name: String, _ value: Value, as slot: BamlSlot<Value>) {
+        self.init(name: name) { try slot._bamlEncode(value) }
     }
 
     /// `value` under its own Swift type's slot, for a parameter whose
@@ -989,25 +1122,13 @@ public struct BamlArgument {
 
     /// An engine handle used as a receiver: its type is the engine's.
     init(_ name: String, handle: BamlHandle) {
-        self.init(name: name) { try handle._bamlEncode(as: ._leaf(.rustType)) }
+        self.init(name: name) { try handle._bamlEncode(as: ._leaf(.unknown)) }
     }
 
     func encode() throws -> BamlInboundValue {
         switch source {
         case .value(let encode): return try encode()
         case .callable(let callable): return callable?._bamlEncode() ?? BamlInboundValue()
-        }
-    }
-
-    /// Release what `encoded`, this argument's encoding, holds, for a call
-    /// the engine never receives.
-    func release(_ encoded: BamlBridge_Cffi_V1_InboundValue) {
-        switch source {
-        case .value: releaseInbound(encoded)
-        case .callable:
-            if case .handle(let handle)? = encoded.value {
-                HostCallableRegistry.shared.release(handle.key)
-            }
         }
     }
 }
@@ -1082,7 +1203,7 @@ func encodeCallArgs(
     } catch {
         if case .reservation(let owner)? = msg.invocation.trace.selection { _ = BamlApi.handleRelease(owner) }
         if msg.invocation.hasCancel { releaseInbound(msg.invocation.cancel) }
-        for (argument, entry) in zip(args, msg.kwargs) { argument.release(entry.value) }
+        for entry in msg.kwargs { releaseInbound(entry.value) }
         _ = BamlApi.releaseFunctionCall(callId)
         throw error
     }

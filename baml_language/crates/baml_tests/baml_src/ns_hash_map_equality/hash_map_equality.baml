@@ -86,7 +86,7 @@ test "map key equality retains ancestor cycle detection" {
     let second: map<CyclicKey, int> = {};
     second.set(CyclicKey { owner: second }, 1);
     assert.is_true(first == second);
-    second.set(second.keys()[0], 2);
+    second.set(second.keys().collect()[0], 2);
     assert.is_true(first != second)
 }
 

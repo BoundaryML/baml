@@ -5,8 +5,8 @@
 //! representation (`BexValue`, `BexExternalValue`).
 
 use ::bex_heap::{BexValue, PermitProof};
-use ::bex_vm_types::{HeapPtr, Object, Value, ValueKind, float_order};
-use baml_type::{ClassCrossing, Literal};
+use ::bex_vm_types::{Field, HeapPtr, InstanceRef, Object, Value, ValueKind, float_order};
+use baml_type::{ClassCrossing, Literal, normalize::TypeContext};
 use bex_external_types::{
     BexExternalAdt, BexExternalValue, Handle, UnionMetadata, WireHead, WireTy,
     is_canonical_json_alias, runtime_ty_structurally_equal, selected_arm_equal,
@@ -227,11 +227,11 @@ fn heads_match_their_kind(vm: &BexVm, ty: &bex_vm_types::RealizedTy) -> Result<(
         | Anchored::Media(_)
         | Anchored::Literal(..)
         | Anchored::List(_)
+        | Anchored::Tuple(_)
         | Anchored::Map { .. }
         | Anchored::Union(_)
         | Anchored::Function { .. }
         | Anchored::Future(..)
-        | Anchored::RustType
         | Anchored::Type
         | Anchored::Resource
         | Anchored::PromptAst
@@ -365,17 +365,33 @@ impl BexEngine {
         vm: &BexVm,
         permit: PermitProof<'_>,
     ) -> Result<BexExternalValue, EngineError> {
+        self.convert_vm_value_on_path(value, declared_type, vm, permit, &mut Vec::new())
+    }
+
+    fn convert_vm_value_on_path(
+        &self,
+        value: Value,
+        declared_type: &bex_vm_types::RealizedTy,
+        vm: &BexVm,
+        permit: PermitProof<'_>,
+        path: &mut Vec<*mut Object>,
+    ) -> Result<BexExternalValue, EngineError> {
         let selected_interface = find_implemented_interface_union_member(value, declared_type, vm)?;
         // Select union arms while the value is still a live VM value. Some
         // values intentionally become opaque tagged handles at the host
         // boundary; re-selecting from that host carrier would discard the
         // heap-owned nominal identity that made the arm unambiguous.
-        let selected_runtime = selected_interface.or_else(|| match declared_type {
-            bex_vm_types::RealizedTy::Union(members) => find_matching_union_member(value, members),
-            _ => None,
-        });
-        let effective_type =
-            selected_runtime.unwrap_or_else(|| resolve_effective_type(value, declared_type));
+        // The shape rules pick the arm of most values cheaply; a value they
+        // don't discriminate (a function value) takes the first arm it is a
+        // member of. A value inhabits its declared type, so some arm holds it.
+        let selected_runtime = match (selected_interface, declared_type) {
+            (Some(member), _) => Some(member),
+            (None, bex_vm_types::RealizedTy::Union(members)) => {
+                Some(select_union_member(value, members, vm)?)
+            }
+            (None, _) => None,
+        };
+        let effective_type = selected_runtime.unwrap_or(declared_type);
 
         let external = match value.kind() {
             ValueKind::OmittedArg => {
@@ -388,7 +404,7 @@ impl BexEngine {
             ValueKind::Bool(b) => BexExternalValue::Bool(b),
             ValueKind::Float(f) => BexExternalValue::Float(f),
             ValueKind::Object(idx) => {
-                self.convert_heap_ptr_to_external_with_type(idx, effective_type, vm, permit)?
+                self.convert_heap_ptr_to_external_with_type(idx, effective_type, vm, permit, path)?
             }
         };
 
@@ -412,32 +428,50 @@ impl BexEngine {
     /// This method uses unsafe calls to dereference `HeapPtr`. It is safe because:
     /// - We only read objects, never write
     /// - The caller ensures the pointer is valid (from a handle which is a GC root)
-    //
-    // BUG: this walk has no cycle detection (no visited set, no depth
-    // budget). BAML permits self-referencing values; one reaching the host
-    // boundary makes this recursion diverge. Reproduced via the python
-    // bridge with `class Node { value int  next Node? }` and a body doing
-    // `n.next = n`: the call never returns — a process sample shows every
-    // frame pinned in this function's recursion for minutes at full CPU
-    // (no catchable failure ever surfaces, so `call_and_encode` cannot
-    // fold it into the result envelope). Every language bridge is exposed
-    // identically (`BexExternalValue` and the outbound protobuf are both
-    // trees, so no bridge can see — let alone handle — a cycle). The fix
-    // belongs here: track visited `HeapPtr`s (identity, not equality) and
-    // return an `EngineError` so a cyclic value surfaces on the
-    // envelope's error arm in every SDK.
     fn convert_heap_ptr_to_external_with_type(
         &self,
         ptr: HeapPtr,
         effective_type: &bex_vm_types::RealizedTy,
         vm: &BexVm,
         permit: PermitProof<'_>,
+        path: &mut Vec<*mut Object>,
     ) -> Result<BexExternalValue, EngineError> {
         // SAFETY: We only read objects, and the pointer comes from a valid handle.
         let obj = unsafe { ptr.get() };
+        let container = match obj {
+            Object::Array(_) => "list",
+            Object::Tuple(_) => "tuple",
+            Object::Map(_) => "map",
+            Object::Instance => "class instance",
+            _ => {
+                return self.convert_object_to_external(ptr, obj, effective_type, vm, permit, path);
+            }
+        };
+        if path.contains(&ptr.as_ptr()) {
+            return Err(EngineError::CannotConvert {
+                type_name: format!(
+                    "cyclic {container} (a value that contains itself cannot cross to the host)"
+                ),
+            });
+        }
+        path.push(ptr.as_ptr());
+        let result = self.convert_object_to_external(ptr, obj, effective_type, vm, permit, path);
+        path.pop();
+        result
+    }
 
+    fn convert_object_to_external(
+        &self,
+        ptr: HeapPtr,
+        obj: &Object,
+        effective_type: &bex_vm_types::RealizedTy,
+        vm: &BexVm,
+        permit: PermitProof<'_>,
+        path: &mut Vec<*mut Object>,
+    ) -> Result<BexExternalValue, EngineError> {
         match obj {
             Object::Float(f) => Ok(BexExternalValue::Float(*f)),
+            Object::Int(i) => Ok(BexExternalValue::Int(*i)),
             Object::String(s) => Ok(BexExternalValue::String(s.clone())),
 
             Object::Array(arr) => {
@@ -458,13 +492,27 @@ impl BexEngine {
                 let snapshot = arr.to_vec();
                 let items: Result<Vec<_>, _> = snapshot
                     .iter()
-                    .map(|v| {
-                        self.convert_vm_value_to_external_with_type(*v, element_type, vm, permit)
-                    })
+                    .map(|v| self.convert_vm_value_on_path(*v, element_type, vm, permit, path))
                     .collect();
                 Ok(BexExternalValue::Array {
                     element_type: to_annotation(element_type)?,
                     items: items?,
+                })
+            }
+
+            Object::Tuple(tuple) => {
+                let slots: &[bex_vm_types::RealizedTy] = match effective_type {
+                    bex_vm_types::RealizedTy::Tuple(slots) if slots.len() == tuple.len() => slots,
+                    _ => &tuple.element_tys,
+                };
+                let items = tuple
+                    .slot_values()
+                    .zip(slots.iter())
+                    .map(|(v, slot)| self.convert_vm_value_on_path(v, slot, vm, permit, path))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(BexExternalValue::Tuple {
+                    element_types: slots.iter().map(to_annotation).collect::<Result<_, _>>()?,
+                    items,
                 })
             }
 
@@ -505,8 +553,8 @@ impl BexEngine {
                             };
                             Ok((
                                 key,
-                                self.convert_vm_value_to_external_with_type(
-                                    *v, value_type, vm, permit,
+                                self.convert_vm_value_on_path(
+                                    *v, value_type, vm, permit, path,
                                 )?,
                             ))
                         })
@@ -518,101 +566,61 @@ impl BexEngine {
                 })
             }
 
-            Object::Instance(instance) => {
-                let Object::Class(class) = (unsafe { instance.class.get() }) else {
-                    panic!("Instance.class should point to a Class object")
-                };
-                debug_assert_eq!(
-                    class.fields.len(),
-                    instance.fields.len(),
-                    "Class '{}' has {} fields but instance has {} fields",
-                    class.name(),
-                    class.fields.len(),
-                    instance.fields.len(),
-                );
+            Object::Instance => {
+                let instance = unsafe { InstanceRef::of(ptr) }.expect("an instance pointer");
+                let class = instance.class_object();
                 let ty = || {
                     to_annotation(&bex_vm_types::RealizedTy::Class(
-                        bex_vm_types::TypeHead::new(instance.class, class.type_tag),
-                        instance.class_type_args.clone(),
+                        bex_vm_types::TypeHead::new(instance.class(), class.type_tag),
+                        instance.type_args().into(),
                     ))
                 };
                 match class.crossing() {
                     ClassCrossing::Fields => Ok(BexExternalValue::Instance {
                         class_name: class.name().to_string(),
                         type_args: instance
-                            .class_type_args
+                            .type_args()
                             .iter()
                             .map(to_annotation)
                             .collect::<Result<Vec<_>, _>>()?,
-                        fields: self.instance_fields(instance, class, vm, permit)?,
+                        fields: self.instance_fields(instance, class, vm, permit, path)?,
                     }),
                     // An instance no host reads into stays on the heap and
                     // crosses as a rooted reference: a standard-library
-                    // capability, or an instance of a declaration made at
-                    // run time, which no host has a type for. The engine's
-                    // proxy kinds select the host wrapper; the wire `ty` is
-                    // annotation-only, and method generic substitution
-                    // recovers the instance's head and class type arguments
-                    // after resolving the handle.
-                    ClassCrossing::Opaque => {
-                        Ok(BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle {
-                            kind: bex_external_types::TaggedHeapHandleKind::RuntimeValue,
-                            ty: ty()?,
-                            heap_handle: self.heap.create_handle(ptr),
-                        }))
-                    }
-                    ClassCrossing::Stream => {
-                        Ok(BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle {
-                            kind: bex_external_types::TaggedHeapHandleKind::Stream,
-                            ty: ty()?,
-                            heap_handle: self.heap.create_handle(ptr),
-                        }))
-                    }
-                    ClassCrossing::FunctionSpec => {
-                        Ok(BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle {
-                            kind: bex_external_types::TaggedHeapHandleKind::FunctionSpec,
-                            ty: ty()?,
-                            heap_handle: self.heap.create_handle(ptr),
-                        }))
-                    }
-                    // A media value and a rendered prompt cross as the
-                    // payload their wrapper holds; a host builds a fresh
-                    // wrapper around it.
-                    form @ (ClassCrossing::Media(_) | ClassCrossing::Prompt) => {
-                        let payload = class
-                            .fields
-                            .iter()
-                            .position(|field| {
-                                field.name == bex_external_types::MEDIA_WRAPPER_DATA_FIELD
-                            })
-                            .and_then(|slot| instance.fields[slot].load().as_object_ptr())
-                            .and_then(|data| match unsafe { data.get() } {
-                                Object::RustData(arc) => {
-                                    bex_external_types::try_convert_rust_data(arc)
-                                }
-                                _ => None,
-                            });
-                        match (form, payload) {
-                            (
-                                ClassCrossing::Media(kind),
-                                Some(BexExternalValue::Adt(BexExternalAdt::Media(media))),
-                            ) if media.kind == kind => {
-                                Ok(BexExternalValue::Adt(BexExternalAdt::Media(media)))
-                            }
-                            (
-                                ClassCrossing::Prompt,
-                                Some(BexExternalValue::Adt(BexExternalAdt::PromptAst(prompt))),
-                            ) => Ok(BexExternalValue::Adt(BexExternalAdt::PromptAst(prompt))),
-                            _ => Err(EngineError::VmInternalError(
-                                bex_vm::errors::VmInternalError::BridgeFailure {
-                                    message: format!(
-                                        "an instance of `{}` does not hold its payload",
-                                        class.name()
-                                    ),
-                                },
-                            )),
-                        }
-                    }
+                    // capability, a `@@rust_type` instance, or an instance of
+                    // a declaration made at run time. The `ty` sent with it
+                    // names its class and type arguments for the host; method
+                    // generic substitution still recovers them from the
+                    // resolved instance, never from anything a host sends.
+                    ClassCrossing::Opaque => Ok(self.live_reference(
+                        ptr,
+                        bex_external_types::TaggedHeapHandleKind::RuntimeValue,
+                        ty()?,
+                    )),
+                    ClassCrossing::Stream => Ok(self.live_reference(
+                        ptr,
+                        bex_external_types::TaggedHeapHandleKind::Stream,
+                        ty()?,
+                    )),
+                    ClassCrossing::FunctionSpec => Ok(self.live_reference(
+                        ptr,
+                        bex_external_types::TaggedHeapHandleKind::FunctionSpec,
+                        ty()?,
+                    )),
+                    // A media value, a rendered prompt and a host's value are
+                    // `@@rust_type` classes, whose instances are
+                    // `RustInstance`s.
+                    crossing @ (ClassCrossing::Media(_)
+                    | ClassCrossing::Prompt
+                    | ClassCrossing::HostValue) => Err(EngineError::VmInternalError(
+                        bex_vm::errors::VmInternalError::BridgeFailure {
+                            message: format!(
+                                "`{}` crosses as {crossing:?} but is a plain instance, \
+                                 not a payload-backed one",
+                                class.name()
+                            ),
+                        },
+                    )),
                 }
             }
 
@@ -707,8 +715,7 @@ impl BexEngine {
                 self.to_statement(&type_value.ty)?,
             ))),
             Object::Uint8Array(bytes) => Ok(BexExternalValue::Uint8Array(bytes.to_vec())),
-            Object::RustData(arc) => Ok(bex_external_types::try_convert_rust_data(arc)
-                .unwrap_or_else(|| BexExternalValue::RustData(arc.clone()))),
+            Object::RustInstance(instance) => self.rust_instance_reference(ptr, instance),
             Object::HostClosure(_) => Err(EngineError::CannotConvert {
                 type_name: "host_closure".to_string(),
             }),
@@ -725,24 +732,128 @@ impl BexEngine {
 }
 
 impl BexEngine {
+    /// The live reference a `@@rust_type` instance (`instance`, at `ptr`)
+    /// crosses as: its state has no form outside the VM, so it crosses by
+    /// reference, as an `Instance` of the same crossing does.
+    pub(crate) fn rust_instance_reference(
+        &self,
+        ptr: HeapPtr,
+        instance: &bex_vm_types::RustInstance,
+    ) -> Result<BexExternalValue, EngineError> {
+        // SAFETY: a live instance's class is a compile-time class object.
+        let Object::Class(class) = (unsafe { instance.class.get() }) else {
+            panic!("RustInstance.class should point to a Class object")
+        };
+        let ty = to_annotation(&bex_vm_types::RealizedTy::Class(
+            bex_vm_types::TypeHead::new(instance.class, class.type_tag),
+            Box::from(instance.class_type_args.as_slice()),
+        ))?;
+        let not_its_payload = || {
+            EngineError::VmInternalError(bex_vm::errors::VmInternalError::BridgeFailure {
+                message: format!(
+                    "an instance of `{}` holds {:?}, which is not what it crosses as",
+                    class.name(),
+                    instance.payload.kind()
+                ),
+            })
+        };
+        let kind = match class.crossing() {
+            // A media value and a rendered prompt cross as themselves; a host
+            // builds a fresh instance around one it sends.
+            ClassCrossing::Media(kind) => {
+                return match instance.payload.as_media() {
+                    Some(media) if media.kind == kind => Ok(BexExternalValue::Adt(
+                        BexExternalAdt::Media(std::sync::Arc::clone(media)),
+                    )),
+                    _ => Err(not_its_payload()),
+                };
+            }
+            ClassCrossing::Prompt => {
+                let bex_vm_types::RustPayload::Prompt(prompt) = &instance.payload else {
+                    return Err(not_its_payload());
+                };
+                return Ok(BexExternalValue::Adt(BexExternalAdt::PromptAst(
+                    std::sync::Arc::clone(prompt),
+                )));
+            }
+            // A host's own value crosses as the host's reference to it, which
+            // the host resolves back to its own object.
+            ClassCrossing::HostValue => {
+                let bex_vm_types::RustPayload::HostValue(host) = &instance.payload else {
+                    return Err(not_its_payload());
+                };
+                return Ok(BexExternalValue::HostValue(std::sync::Arc::clone(host)));
+            }
+            // A trace control's reference carries its payload, so a host
+            // configuring a call reads it without the heap.
+            ClassCrossing::Opaque => bex_external_types::TraceControl::of(&instance.payload)
+                .map_or(
+                    bex_external_types::TaggedHeapHandleKind::RuntimeValue,
+                    bex_external_types::TaggedHeapHandleKind::TraceControl,
+                ),
+            ClassCrossing::Stream => bex_external_types::TaggedHeapHandleKind::Stream,
+            ClassCrossing::FunctionSpec => bex_external_types::TaggedHeapHandleKind::FunctionSpec,
+            // The compiler never gives a `@@rust_type` class a crossing by
+            // its fields.
+            crossing @ ClassCrossing::Fields => {
+                return Err(EngineError::VmInternalError(
+                    bex_vm::errors::VmInternalError::BridgeFailure {
+                        message: format!(
+                            "`{}` is a `@@rust_type` class but crosses as {crossing:?}",
+                            class.name()
+                        ),
+                    },
+                ));
+            }
+        };
+        Ok(self.live_reference(ptr, kind, ty))
+    }
+
+    /// A rooted reference to the instance at `ptr`, for a class that crosses
+    /// by reference: the engine's proxy `kind` selects the host wrapper, and
+    /// method generic substitution recovers the instance's head and class type
+    /// arguments after resolving the handle.
+    fn live_reference(
+        &self,
+        ptr: HeapPtr,
+        kind: bex_external_types::TaggedHeapHandleKind,
+        ty: bex_external_types::AnnotationTy,
+    ) -> BexExternalValue {
+        BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle {
+            kind,
+            ty,
+            heap_handle: self.heap.create_handle(ptr),
+        })
+    }
+
     /// An instance's fields, each at its type under the instance's type
     /// arguments.
     fn instance_fields(
         &self,
-        instance: &bex_vm_types::Instance,
+        instance: InstanceRef,
         class: &bex_vm_types::Class,
         vm: &BexVm,
         permit: PermitProof<'_>,
+        path: &mut Vec<*mut Object>,
     ) -> Result<indexmap::IndexMap<String, BexExternalValue>, EngineError> {
         class
-            .fields
+            .instance_fields()
             .iter()
-            .zip(instance.fields.iter())
-            .map(|(field, slot)| {
+            .zip(instance.fields())
+            .map(|(field, value)| {
+                let value = match value {
+                    Field::Value(value) => value,
+                    Field::Float(float) => {
+                        return Ok((field.name.clone(), BexExternalValue::Float(float)));
+                    }
+                    Field::Int(int) => {
+                        return Ok((field.name.clone(), BexExternalValue::Int(int)));
+                    }
+                };
                 // An instance is fully bound, so its field types are realized.
                 let field_type = field
                     .field_template
-                    .substitute(&instance.class_type_args, vm)
+                    .substitute(instance.type_args(), vm)
                     .map_err(|error| {
                         EngineError::VmInternalError(
                             bex_vm::errors::VmInternalError::TypeSubstitution {
@@ -755,12 +866,7 @@ impl BexEngine {
                     })?;
                 Ok((
                     field.name.clone(),
-                    self.convert_vm_value_to_external_with_type(
-                        slot.load(),
-                        &field_type,
-                        vm,
-                        permit,
-                    )?,
+                    self.convert_vm_value_on_path(value, &field_type, vm, permit, path)?,
                 ))
             })
             .collect()
@@ -772,18 +878,19 @@ impl BexEngine {
 // ============================================================================
 
 /// If `ptr` references a boxed `Object::Float` (NaN, ±inf, extreme
-/// magnitudes), return its `BexExternalValue::Float` projection so callers can
-/// surface a primitive instead of an opaque handle.
+/// magnitudes) or `Object::Int` (outside the inline range), return its
+/// primitive `BexExternalValue` projection so callers can surface a primitive
+/// instead of an opaque handle.
 ///
 /// # Safety
 ///
 /// Caller must hold a GC permit (the `HeapPtr` deref invariant). Mirrors the
 /// surrounding accessors that take `PermitProof` and dereference `HeapPtr`.
-unsafe fn unbox_float_object(ptr: HeapPtr) -> Option<BexExternalValue> {
-    if let Object::Float(f) = unsafe { ptr.get() } {
-        Some(BexExternalValue::Float(*f))
-    } else {
-        None
+unsafe fn unbox_numeric_object(ptr: HeapPtr) -> Option<BexExternalValue> {
+    match unsafe { ptr.get() } {
+        Object::Float(f) => Some(BexExternalValue::Float(*f)),
+        Object::Int(i) => Some(BexExternalValue::Int(*i)),
+        _ => None,
     }
 }
 
@@ -903,7 +1010,7 @@ impl BexEngine {
             ValueKind::Float(f) => BexExternalValue::Float(f),
             ValueKind::Object(ptr) => {
                 // SAFETY: caller holds the engine permit (heap is borrowed).
-                if let Some(v) = unsafe { unbox_float_object(ptr) } {
+                if let Some(v) = unsafe { unbox_numeric_object(ptr) } {
                     return v;
                 }
                 let handle = self.heap.create_handle(ptr);
@@ -944,7 +1051,7 @@ pub(crate) fn owned_external_value(
         ValueKind::Float(f) => BexExternalValue::Float(f),
         ValueKind::Object(ptr) => {
             // SAFETY: `permit` witnesses GC liveness for the deref.
-            if let Some(v) = unsafe { unbox_float_object(ptr) } {
+            if let Some(v) = unsafe { unbox_numeric_object(ptr) } {
                 return v;
             }
             BexValue::HeapPtr(&ptr)
@@ -1080,6 +1187,13 @@ pub(crate) fn collect_live_type_var_bindings<DeclaredHead: Clone, ConcreteHead: 
         (RuntimeTy::List(declared), RuntimeTy::List(concrete)) => {
             collect_live_type_var_bindings(declared, concrete, out);
         }
+        (RuntimeTy::Tuple(declared), RuntimeTy::Tuple(concrete))
+            if declared.len() == concrete.len() =>
+        {
+            for (declared, concrete) in declared.iter().zip(concrete.iter()) {
+                collect_live_type_var_bindings(declared, concrete, out);
+            }
+        }
         (
             RuntimeTy::Map {
                 key: declared_key,
@@ -1125,6 +1239,7 @@ pub(crate) fn collect_live_type_var_bindings<DeclaredHead: Clone, ConcreteHead: 
             RuntimeTy::Class(..)
             | RuntimeTy::Interface(..)
             | RuntimeTy::List(_)
+            | RuntimeTy::Tuple(_)
             | RuntimeTy::Map { .. }
             | RuntimeTy::Union(_)
             | RuntimeTy::Future(..)
@@ -1145,7 +1260,6 @@ pub(crate) fn collect_live_type_var_bindings<DeclaredHead: Clone, ConcreteHead: 
             | RuntimeTy::Literal(..)
             | RuntimeTy::Enum(_)
             | RuntimeTy::EnumVariant(..)
-            | RuntimeTy::RustType
             | RuntimeTy::Type
             | RuntimeTy::Resource
             | RuntimeTy::PromptAst
@@ -1197,8 +1311,8 @@ pub(crate) fn contains_type_var<N: Clone>(ty: &baml_type::RuntimeTy<N>) -> bool 
 /// Combine two types into a normalized union — the `RuntimeTy` seam over the
 /// shared [`baml_type_runtime::union_ty`]. Used when the same `TypeVar` is
 /// inferred from several arguments (`choose(5, "a")` → `T = int | string`) or a
-/// host-only sibling (`choose(5, host_obj)` → `int | rust_type`, the type an
-/// opaque host value has).
+/// host-only sibling (`choose(5, host_obj)` → `int | baml.host.Value`, the
+/// type an opaque host value has).
 #[cfg(test)]
 pub(crate) fn union_runtime_ty(
     a: &baml_type::RuntimeTy,
@@ -1368,6 +1482,13 @@ fn find_matching_member(
                 runtime_ty_structurally_equal(key_type, key)
                     && runtime_ty_structurally_equal(value_type, value)
             }
+            (BexExternalValue::Tuple { element_types, .. }, WireTy::Tuple(slots)) => {
+                element_types.len() == slots.len()
+                    && element_types
+                        .iter()
+                        .zip(slots.iter())
+                        .all(|(own, slot)| runtime_ty_structurally_equal(own, slot))
+            }
             _ => false,
         };
         if exact_container {
@@ -1499,6 +1620,24 @@ fn value_matches_type(value: &BexExternalValue, ty: &WireTy) -> bool {
         ) => entries
             .values()
             .all(|value| value_matches_type(value, expected_value)),
+        (
+            BexExternalValue::Tuple {
+                element_types,
+                items,
+            },
+            WireTy::Tuple(slots),
+        ) => {
+            element_types.len() == slots.len()
+                && element_types
+                    .iter()
+                    .zip(slots)
+                    .all(|(own, slot)| runtime_ty_structurally_equal(own, slot))
+                && items.len() == slots.len()
+                && items
+                    .iter()
+                    .zip(slots.iter())
+                    .all(|(item, slot)| value_matches_type(item, slot))
+        }
         // `BexExternalValue::Instance` now carries its wire-supplied class
         // type args, so we can disambiguate `Foo<int>` from `Foo<string>` at
         // the FFI boundary instead of name-only. The comparison is name-only
@@ -1538,14 +1677,16 @@ fn value_matches_type(value: &BexExternalValue, ty: &WireTy) -> bool {
                 && variant_name == expected_variant.as_str()
         }
         (BexExternalValue::Adt(BexExternalAdt::Media(media)), WireTy::Media(expected_kind)) => {
-            *expected_kind == baml_type::MediaKind::Generic || media.kind == *expected_kind
+            expected_kind.admits(media.kind)
         }
         (BexExternalValue::HostValue(value), WireTy::Function { .. }) => {
             value.kind == bex_external_types::HostValueKind::Callable
         }
-        (BexExternalValue::RustData(_), WireTy::RustType) => true,
-        (BexExternalValue::HostValue(value), WireTy::RustType) => {
+        // A host's own value is a `baml.host.Value`.
+        (BexExternalValue::HostValue(value), WireTy::Class(WireHead::Static(name), args)) => {
             value.kind == bex_external_types::HostValueKind::Opaque
+                && args.is_empty()
+                && *name == baml_type::TypeName::of_lang_item(bex_vm::lang_items::BAML_HOST_VALUE)
         }
         (
             BexExternalValue::Adt(BexExternalAdt::Type(_) | BexExternalAdt::WireType(_)),
@@ -1637,6 +1778,12 @@ fn runtime_ty_compatible(wire: &WireTy, expected: &WireTy) -> bool {
             T::Int | T::String | T::Bool | T::Float | T::Null | T::Bigint | T::Uint8Array,
         ) => false,
         (T::List(w), T::List(e)) => runtime_ty_compatible(w, e),
+        (T::Tuple(w), T::Tuple(e)) => {
+            w.len() == e.len()
+                && w.iter()
+                    .zip(e.iter())
+                    .all(|(w, e)| runtime_ty_compatible(w, e))
+        }
         (
             T::Map {
                 key: wk, value: wv, ..
@@ -1680,18 +1827,27 @@ fn callable_frame_is_complete(vm: &BexVm, callable: &Object) -> bool {
     }
 }
 
-/// For union types, find which member matches the actual runtime value.
-///
-/// If the declared type is not a union, returns it unchanged.
-fn resolve_effective_type(
+/// The arm of the union `members` that the live `value` goes out as: the
+/// shape rules' pick, else the first arm it is a member of.
+fn select_union_member<'m>(
     value: Value,
-    declared_type: &bex_vm_types::RealizedTy,
-) -> &bex_vm_types::RealizedTy {
-    match declared_type {
-        bex_vm_types::RealizedTy::Union(members) => find_matching_union_member(value, members)
-            .unwrap_or_else(|| members.first().unwrap_or(declared_type)),
-        _ => declared_type,
+    members: &'m [bex_vm_types::RealizedTy],
+    vm: &BexVm,
+) -> Result<&'m bex_vm_types::RealizedTy, EngineError> {
+    if let Some(member) = find_matching_union_member(value, members, vm) {
+        debug_assert_ne!(
+            bex_vm::value_is_member(vm, value, member.as_ty()),
+            Some(false),
+            "the shape rules picked an arm the value is not a member of"
+        );
+        return Ok(member);
     }
+    members
+        .iter()
+        .find(|member| bex_vm::value_is_member(vm, value, member.as_ty()) == Some(true))
+        .ok_or_else(|| EngineError::TypeMismatch {
+            message: "a value is a member of no arm of its declared union".to_string(),
+        })
 }
 
 /// Select a declared interface arm using nominal facts from the live program.
@@ -1710,7 +1866,7 @@ fn find_implemented_interface_union_member<'a>(
     {
         return Ok(None);
     }
-    if find_matching_union_member(value, members).is_some() {
+    if find_matching_union_member(value, members, vm).is_some() {
         return Ok(None);
     }
 
@@ -1759,24 +1915,33 @@ fn find_float_union_member(
         })
 }
 
-/// Find the union member that matches the runtime value's type.
-fn find_matching_union_member(
-    value: Value,
+/// The union member an int value selects: its literal, else `int`.
+fn find_int_union_member(
+    value: i64,
     members: &[bex_vm_types::RealizedTy],
 ) -> Option<&bex_vm_types::RealizedTy> {
+    members
+        .iter()
+        .find(|member| {
+            matches!(member, bex_vm_types::RealizedTy::Literal(Literal::Int(expected), _) if value == *expected)
+        })
+        .or_else(|| {
+            members
+                .iter()
+                .find(|member| matches!(member, bex_vm_types::RealizedTy::Int))
+        })
+}
+
+/// Find the union member that matches the runtime value's type.
+fn find_matching_union_member<'a>(
+    value: Value,
+    members: &'a [bex_vm_types::RealizedTy],
+    ctx: &impl TypeContext<bex_vm_types::TypeHead>,
+) -> Option<&'a bex_vm_types::RealizedTy> {
     let direct = match value.kind() {
         ValueKind::OmittedArg => None,
         ValueKind::Null => members.iter().find(|m| matches!(m, bex_vm_types::RealizedTy::Null)),
-        ValueKind::Int(value) => members
-            .iter()
-            .find(|member| {
-                matches!(member, bex_vm_types::RealizedTy::Literal(Literal::Int(expected), _) if value == *expected)
-            })
-            .or_else(|| {
-                members
-                    .iter()
-                    .find(|member| matches!(member, bex_vm_types::RealizedTy::Int))
-            }),
+        ValueKind::Int(value) => find_int_union_member(value, members),
         ValueKind::Bool(value) => members
             .iter()
             .find(|member| {
@@ -1792,6 +1957,7 @@ fn find_matching_union_member(
             let obj = unsafe { ptr.get() };
             match obj {
                 Object::Float(value) => find_float_union_member(*value, members),
+                Object::Int(value) => find_int_union_member(*value, members),
                 Object::String(value) => members
                     .iter()
                     .find(|member| {
@@ -1803,32 +1969,12 @@ fn find_matching_union_member(
                             .iter()
                             .find(|member| matches!(member, bex_vm_types::RealizedTy::String))
                     }),
-                Object::Instance(inst) => {
-                    let class_obj = unsafe { inst.class.get() };
-                    if let Object::Class(class) = class_obj {
-                        // Compare both class name and type args.  When the
-                        // union member has empty type args (e.g. a bare `Foo`)
-                        // it matches any instance of `Foo` regardless of its
-                        // class_type_args — preserving first-match semantics
-                        // for `Foo<int> | Foo`.  When type args are present
-                        // on the union member they must equal the instance's
-                        // class_type_args exactly.
-                        let head = bex_vm_types::TypeHead::new(inst.class, class.type_tag);
-                        members.iter().find(|m| {
-                            matches!(m, bex_vm_types::RealizedTy::Class(tn, expected_args)
-                                if *tn == head
-                                && (expected_args.is_empty()
-                                    || (expected_args.len() == inst.class_type_args.len()
-                                        && expected_args
-                                            .iter()
-                                            .zip(inst.class_type_args.iter())
-                                            .all(|(e, a)| {
-                                                e == a
-                                            }))))
-                        })
-                    } else {
-                        None
-                    }
+                Object::Instance => {
+                    let inst = unsafe { InstanceRef::of(ptr) }.expect("an instance pointer");
+                    matching_class_member(inst.class(), inst.type_args(), members)
+                }
+                Object::RustInstance(inst) => {
+                    matching_class_member(inst.class, &inst.class_type_args, members)
                 }
                 Object::Variant(variant) => {
                     let enum_obj = unsafe { variant.enm.get() };
@@ -1873,6 +2019,13 @@ fn find_matching_union_member(
                                 && runtime_ty_structurally_equal(actual_value, value))
                     })
                 }
+                Object::Tuple(tuple) => members.iter().find(|member| {
+                    matches!(member, bex_vm_types::RealizedTy::Tuple(slots)
+                        if slots.len() == tuple.len()
+                            && slots.iter().zip(tuple.element_tys.iter()).all(
+                                |(slot, own)| ctx.equivalent(own.as_ty(), slot.as_ty()),
+                            ))
+                }),
                 Object::Uint8Array(_) => members
                     .iter()
                     .find(|m| matches!(m, bex_vm_types::RealizedTy::Uint8Array)),
@@ -1901,7 +2054,6 @@ fn find_matching_union_member(
                 | Object::Class(_)
                 | Object::Enum(_)
                 | Object::Future(_)
-                | Object::RustData(_)
                 | Object::Type(_) => None,
                 Object::Tombstone => Object::tombstone_reached(),
                 #[cfg(feature = "heap_debug")]
@@ -1912,33 +2064,63 @@ fn find_matching_union_member(
     direct.or_else(|| {
         members.iter().find(|member| {
             matches!(member, bex_vm_types::RealizedTy::Union(nested)
-                if find_matching_union_member(value, nested).is_some())
+                if find_matching_union_member(value, nested, ctx).is_some())
         })
     })
 }
 
-/// The generated host SDKs expose primitive media through the corresponding
-/// handle-backed stdlib wrapper class. Some bridges therefore annotate the
-/// class-shaped `_data` payload with that wrapper's exact FQN even when the
-/// contextual BAML slot is the primitive `image`/`audio`/`video`/`pdf` type.
+/// The union member an instance of `class` at `class_type_args` matches.
+///
+/// Compares both class and type args. When the union member has empty type
+/// args (e.g. a bare `Foo`) it matches any instance of `Foo` regardless of its
+/// `class_type_args`, preserving first-match semantics for `Foo<int> | Foo`.
+/// When type args are present on the union member they must equal the
+/// instance's `class_type_args` exactly.
+fn matching_class_member<'m>(
+    class: HeapPtr,
+    class_type_args: &[bex_vm_types::RealizedTy],
+    members: &'m [bex_vm_types::RealizedTy],
+) -> Option<&'m bex_vm_types::RealizedTy> {
+    let Object::Class(declaration) = (unsafe { class.get() }) else {
+        return None;
+    };
+    let head = bex_vm_types::TypeHead::new(class, declaration.type_tag);
+    members.iter().find(|m| {
+        matches!(m, bex_vm_types::RealizedTy::Class(tn, expected_args)
+            if *tn == head
+            && (expected_args.is_empty()
+                || (expected_args.len() == class_type_args.len()
+                    && expected_args
+                        .iter()
+                        .zip(class_type_args.iter())
+                        .all(|(e, a)| e == a))))
+    })
+}
+
+/// The media kind a stdlib media wrapper class (`baml.media.Image`, …) is,
+/// when `annotation` names one. A media value crosses as its portable ADT,
+/// and inhabits a slot that names its wrapper class as well as one that names
+/// the primitive `image`/`audio`/`video`/`pdf` type.
 ///
 /// Keep this conversion contextual: the same wrapper remains an ordinary
 /// nominal class when passed as the receiver of a `baml.media.Image` method.
-pub(crate) fn stdlib_media_wrapper_kind(annotation: &WireTy) -> Option<baml_type::MediaKind> {
+pub(crate) fn stdlib_media_wrapper_kind(
+    annotation: &WireTy,
+) -> Option<baml_type::ConcreteMediaKind> {
     let WireTy::Class(WireHead::Static(name), args) = annotation else {
         return None;
     };
     if !args.is_empty() {
         return None;
     }
-    baml_type::MediaKind::from_wrapper_class_name(&name.render_dotted(false))
+    baml_type::ConcreteMediaKind::from_wrapper_class_name(&name.render_dotted(false))
 }
 
 #[cfg(test)]
 mod outbound_selection_tests {
     use std::sync::Arc;
 
-    use baml_type::{Freshness, MediaKind, Name, TypeName};
+    use baml_type::{ConcreteMediaKind, Freshness, Name, TypeName};
     use bex_heap::{BexHeap, Tlab};
     use bex_vm_types::{
         EnumVariant, MediaContent, MediaValue, Object, Value,
@@ -1946,6 +2128,62 @@ mod outbound_selection_tests {
     };
 
     use super::*;
+
+    struct NoHeapFacts;
+
+    impl TypeContext<bex_vm_types::TypeHead> for NoHeapFacts {
+        fn well_known(
+            &self,
+            _: baml_type::normalize::WellKnownHead,
+        ) -> Option<bex_vm_types::TypeHead> {
+            None
+        }
+        fn alias_def(
+            &self,
+            _: &bex_vm_types::TypeHead,
+        ) -> Option<baml_type::Ty<bex_vm_types::TypeHead>> {
+            None
+        }
+        fn implements_interface(
+            &self,
+            _: &baml_type::Ty<bex_vm_types::TypeHead>,
+            _: &baml_type::Interface<bex_vm_types::TypeHead>,
+        ) -> bool {
+            false
+        }
+        fn type_var_bound(
+            &self,
+            _: &baml_type::ParamTy,
+        ) -> Vec<baml_type::Interface<bex_vm_types::TypeHead>> {
+            Vec::new()
+        }
+        fn interface_requires(
+            &self,
+            _: &baml_type::Interface<bex_vm_types::TypeHead>,
+            _: &baml_type::Interface<bex_vm_types::TypeHead>,
+        ) -> bool {
+            false
+        }
+        fn enum_variants(&self, _: &bex_vm_types::TypeHead) -> Option<Vec<Name>> {
+            None
+        }
+        fn associated_type_bound(
+            &self,
+            _: &baml_type::Interface<bex_vm_types::TypeHead>,
+            _: Name,
+        ) -> Vec<baml_type::Interface<bex_vm_types::TypeHead>> {
+            Vec::new()
+        }
+        fn project(
+            &self,
+            _: &baml_type::Ty<bex_vm_types::TypeHead>,
+            _: &baml_type::Interface<bex_vm_types::TypeHead>,
+            _: &Name,
+            _: u32,
+        ) -> baml_type::normalize::ProjectionStep<bex_vm_types::TypeHead> {
+            baml_type::normalize::ProjectionStep::Opaque
+        }
+    }
 
     fn list(inner: WireTy) -> WireTy {
         WireTy::List(Box::new(inner))
@@ -1966,7 +2204,7 @@ mod outbound_selection_tests {
         WireTy::Literal(Literal::Float(value.to_string()), Freshness::Regular)
     }
 
-    fn media_value(kind: MediaKind) -> BexExternalValue {
+    fn media_value(kind: ConcreteMediaKind) -> BexExternalValue {
         BexExternalValue::Adt(BexExternalAdt::Media(Arc::new(MediaValue::new(
             kind,
             MediaContent::Url {
@@ -1977,15 +2215,11 @@ mod outbound_selection_tests {
         ))))
     }
 
-    fn media_wrapper_ty(kind: MediaKind) -> WireTy {
-        let name = match kind {
-            MediaKind::Image => "baml.media.Image",
-            MediaKind::Audio => "baml.media.Audio",
-            MediaKind::Video => "baml.media.Video",
-            MediaKind::Pdf => "baml.media.Pdf",
-            MediaKind::Generic => panic!("generic media has no stdlib wrapper class"),
-        };
-        WireTy::static_class_with_args(TypeName::from_dotted_path(name), Box::new([]))
+    fn media_wrapper_ty(kind: ConcreteMediaKind) -> WireTy {
+        WireTy::static_class_with_args(
+            TypeName::from_dotted_path(kind.wrapper_class_name()),
+            Box::new([]),
+        )
     }
 
     #[test]
@@ -2038,14 +2272,52 @@ mod outbound_selection_tests {
 
         let happy_value = Value::object(tlab.alloc_variant(enum_ptr, 0));
         assert_eq!(
-            find_matching_union_member(happy_value, &members),
+            find_matching_union_member(happy_value, &members, &NoHeapFacts),
             Some(&happy)
         );
 
         let sad_value = Value::object(tlab.alloc_variant(enum_ptr, 1));
         assert_eq!(
-            find_matching_union_member(sad_value, &members),
+            find_matching_union_member(sad_value, &members, &NoHeapFacts),
             Some(&broad)
+        );
+    }
+
+    #[test]
+    fn vm_tuple_selects_the_arm_its_carried_types_are_equivalent_to() {
+        use bex_vm_types::RealizedTy as Ty;
+        let mut tlab = Tlab::new(BexHeap::new(Vec::new()));
+        let tuple = |tlab: &mut Tlab, slots: Vec<Ty>| {
+            let values = vec![Value::int(1); slots.len()];
+            Value::object(tlab.alloc_tuple(bex_vm_types::Tuple::new(slots, values).unwrap()))
+        };
+        let optional = Ty::Tuple(Box::new([Ty::Union(Box::new([Ty::Int, Ty::Null]))]));
+        let spelled = Ty::Tuple(Box::new([Ty::Union(Box::new([
+            Ty::Literal(Literal::Int(5), Freshness::Regular),
+            Ty::Int,
+        ]))]));
+        let pair = Ty::Tuple(Box::new([Ty::Int, Ty::Int]));
+        let members = [optional.clone(), pair.clone(), spelled.clone()];
+
+        let exact = tuple(&mut tlab, vec![Ty::Int]);
+        assert_eq!(
+            find_matching_union_member(exact, &members, &NoHeapFacts),
+            Some(&spelled),
+            "`(int,)` is equivalent to `(5 | int,)` and not to `(int?,)`"
+        );
+        let wide = tuple(&mut tlab, vec![Ty::Union(Box::new([Ty::Int, Ty::Null]))]);
+        assert_eq!(
+            find_matching_union_member(wide, &members, &NoHeapFacts),
+            Some(&optional)
+        );
+        assert_eq!(
+            find_matching_union_member(exact, std::slice::from_ref(&optional), &NoHeapFacts),
+            None
+        );
+        let two = tuple(&mut tlab, vec![Ty::Int, Ty::Int]);
+        assert_eq!(
+            find_matching_union_member(two, &members, &NoHeapFacts),
+            Some(&pair)
         );
     }
 
@@ -2060,7 +2332,7 @@ mod outbound_selection_tests {
             tlab.alloc(Object::Class(Box::new(Class {
                 declared_crossing: baml_type::ClassCrossing::Fields,
                 path,
-                fields: Vec::new(),
+                body: bex_vm_types::ClassBody::Fields(Vec::new()),
                 description: None,
                 alias: None,
                 docstring: None,
@@ -2117,11 +2389,11 @@ mod outbound_selection_tests {
         let members = [partial_arm.clone(), done_arm.clone()];
 
         assert_eq!(
-            find_matching_union_member(dynamic_value, &members),
+            find_matching_union_member(dynamic_value, &members, &NoHeapFacts),
             Some(&partial_arm),
         );
         assert_eq!(
-            find_matching_union_member(done_value, &members),
+            find_matching_union_member(done_value, &members, &NoHeapFacts),
             Some(&done_arm),
         );
     }
@@ -2129,14 +2401,15 @@ mod outbound_selection_tests {
     #[test]
     fn portable_media_selects_the_nested_prompt_part_wrapper_union() {
         let media_part = WireTy::Union(Box::new([
-            media_wrapper_ty(MediaKind::Image),
-            media_wrapper_ty(MediaKind::Audio),
-            media_wrapper_ty(MediaKind::Video),
-            media_wrapper_ty(MediaKind::Pdf),
+            media_wrapper_ty(ConcreteMediaKind::Image),
+            media_wrapper_ty(ConcreteMediaKind::Audio),
+            media_wrapper_ty(ConcreteMediaKind::Video),
+            media_wrapper_ty(ConcreteMediaKind::Pdf),
         ]));
         let prompt_part = WireTy::Union(Box::new([WireTy::string(), media_part.clone()]));
 
-        let wrapped = maybe_wrap_union(media_value(MediaKind::Image), &prompt_part).unwrap();
+        let wrapped =
+            maybe_wrap_union(media_value(ConcreteMediaKind::Image), &prompt_part).unwrap();
         let BexExternalValue::Union { value, metadata } = wrapped else {
             panic!("expected prompt-part union metadata")
         };
@@ -2147,7 +2420,7 @@ mod outbound_selection_tests {
         assert!(matches!(
             *value,
             BexExternalValue::Adt(BexExternalAdt::Media(ref media))
-                if media.kind == MediaKind::Image
+                if media.kind == ConcreteMediaKind::Image
         ));
     }
 
@@ -2208,6 +2481,48 @@ mod outbound_selection_tests {
             panic!("expected union wrapper")
         };
         assert_eq!(metadata.selected_option, string_map);
+    }
+
+    #[test]
+    fn tuple_uses_its_slot_types_to_select_union_arm() {
+        let exact = WireTy::Tuple(Box::new([WireTy::int(), WireTy::optional(WireTy::int())]));
+        let broader = WireTy::Tuple(Box::new([
+            WireTy::int(),
+            WireTy::optional(WireTy::string()),
+        ]));
+        let value = BexExternalValue::Tuple {
+            element_types: vec![WireTy::int(), WireTy::optional(WireTy::int())],
+            items: vec![BexExternalValue::Int(1), BexExternalValue::Null],
+        };
+        let wrapped = maybe_wrap_union(
+            value,
+            &WireTy::Union(Box::new([broader, exact.clone(), WireTy::string()])),
+        )
+        .unwrap();
+        let BexExternalValue::Union { metadata, .. } = wrapped else {
+            panic!("expected union wrapper")
+        };
+        assert_eq!(metadata.selected_option, exact);
+    }
+
+    #[test]
+    fn tuple_rejects_union_arms_with_different_carried_slots() {
+        let pair = WireTy::Tuple(Box::new([WireTy::int(), WireTy::string()]));
+        let triple = WireTy::Tuple(Box::new([WireTy::int(), WireTy::string(), WireTy::Bool]));
+        let swapped = WireTy::Tuple(Box::new([WireTy::string(), WireTy::int()]));
+        let value = BexExternalValue::Tuple {
+            element_types: vec![string_literal("x"), WireTy::int()],
+            items: vec![
+                BexExternalValue::String("x".into()),
+                BexExternalValue::Int(2),
+            ],
+        };
+        assert!(!value_matches_type(&value, &swapped));
+        assert!(!value_matches_type(&value, &pair));
+        assert!(!value_matches_type(&value, &triple));
+        assert!(
+            maybe_wrap_union(value, &WireTy::Union(Box::new([pair, triple, swapped]))).is_err()
+        );
     }
 
     #[test]
@@ -2330,8 +2645,11 @@ mod inference_unifier_tests {
     fn null() -> RuntimeTy {
         RuntimeTy::null()
     }
-    fn rust() -> RuntimeTy {
-        RuntimeTy::RustType
+    fn host_value() -> RuntimeTy {
+        RuntimeTy::Class(
+            baml_type::QualifiedTypeName::from_dotted_path("baml.host.Value"),
+            Box::new([]),
+        )
     }
     fn never() -> RuntimeTy {
         RuntimeTy::Never
@@ -2382,10 +2700,10 @@ mod inference_unifier_tests {
     }
     #[test]
     fn union_host_only_with_known() {
-        // 00b3 T25: choose(5, host_obj) ⇒ int | rust_type.
+        // 00b3 T25: choose(5, host_obj) ⇒ int | baml.host.Value.
         assert_eq!(
-            union_runtime_ty(&int(), &rust()),
-            union(vec![int(), rust()])
+            union_runtime_ty(&int(), &host_value()),
+            union(vec![int(), host_value()])
         );
     }
 

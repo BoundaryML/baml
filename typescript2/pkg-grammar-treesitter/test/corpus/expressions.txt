@@ -566,7 +566,7 @@ upcast expression
 ==================
 
 function read_name(p: Person) -> string {
-  return p.as<Named>.name
+  return p.upcast<Named>().name
 }
 
 ---
@@ -589,6 +589,42 @@ function read_name(p: Person) -> string {
               (identifier)
               (type_path
                 (identifier)))
+            (property_identifier)))))))
+
+==================
+upcast names a member when no type argument follows
+==================
+
+function read(l: Lift) -> bool {
+  l.upcast + l.upcast() < l.upcast
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_path
+          (identifier))))
+    (type_path
+      (identifier))
+    (function_body
+      (expression_statement
+        (binary_expression
+          (binary_expression
+            (member_expression
+              (identifier)
+              (property_identifier))
+            (call_expression
+              (member_expression
+                (identifier)
+                (property_identifier))
+              (arguments)))
+          (member_expression
+            (identifier)
             (property_identifier)))))))
 
 ==================
@@ -793,3 +829,126 @@ let c = Extract @spec("raw");
         (property_identifier))
       (arguments
         (string)))))
+
+==================
+tuple literals and numeric slot access
+==================
+
+function F(t: (int, (string, bool))?) -> (int,) {
+  let p = (1, "a",);
+  let one = (p.0,);
+  let deep = t?.1.0;
+  (t.0)(p)
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (optional_type
+          (tuple_type
+            (type_path
+              (identifier))
+            (tuple_type
+              (type_path
+                (identifier))
+              (type_path
+                (identifier)))))))
+    (tuple_type
+      (type_path
+        (identifier)))
+    (function_body
+      (let_declaration
+        (type_pattern
+          (type_path
+            (identifier)))
+        (tuple_expression
+          (number)
+          (string)))
+      (let_declaration
+        (type_pattern
+          (type_path
+            (identifier)))
+        (tuple_expression
+          (tuple_field_expression
+            (identifier)
+            (tuple_index))))
+      (let_declaration
+        (type_pattern
+          (type_path
+            (identifier)))
+        (tuple_field_expression
+          (tuple_field_expression
+            (identifier)
+            (tuple_index))
+          (tuple_index)))
+      (expression_statement
+        (call_expression
+          (parenthesized_expression
+            (tuple_field_expression
+              (identifier)
+              (tuple_index)))
+          (arguments
+            (identifier)))))))
+
+==================
+spread in array literals and map literals
+==================
+
+function f() -> json {
+  let a = [0, ...xs, ...ys.slice(0, 1), 3];
+  let m = { ...defaults, "type": 3, ...{ "k": [...xs] } };
+  { ...m }
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_path
+      (identifier))
+    (function_body
+      (let_declaration
+        (type_pattern
+          (type_path
+            (identifier)))
+        (array_expression
+          (number)
+          (spread_element
+            (identifier))
+          (spread_element
+            (call_expression
+              (member_expression
+                (identifier)
+                (property_identifier))
+              (arguments
+                (number)
+                (number))))
+          (number)))
+      (let_declaration
+        (type_pattern
+          (type_path
+            (identifier)))
+        (map_expression
+          (spread_element
+            (identifier))
+          (map_entry
+            (string)
+            (number))
+          (spread_element
+            (map_expression
+              (map_entry
+                (string)
+                (array_expression
+                  (spread_element
+                    (identifier))))))))
+      (expression_statement
+        (map_expression
+          (spread_element
+            (identifier)))))))

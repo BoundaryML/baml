@@ -10,8 +10,9 @@ use std::{collections::HashMap, process::ExitCode, sync::Arc};
 use baml_exec::{
     CONTEXT_ENV, DispatchResult, Interrupts, PACK_SECTION_NAME, PackEnvelope, PackMode,
     clamp_exit_code, context_source_from_env, dispatch_target_with_context,
-    ensure_single_stdin_consumer, load_json_source, load_launch_context, parse_multi_target_argv,
-    parse_target_argv, print_error,
+    ensure_single_stdin_consumer, load_json_source, load_launch_context,
+    log_output::{LogFilter, LogOutput},
+    parse_multi_target_argv, parse_target_argv, print_error,
 };
 use bex_engine::{
     BexEngine, CallId, FunctionCallContextBuilder, UserFunctionCatalog, UserFunctionInfo,
@@ -25,45 +26,6 @@ fn extract_artifact() -> Result<&'static [u8], String> {
             "No embedded BAML package found. This binary must be built with `baml pack`."
                 .to_string()
         })
-}
-
-fn compiled_bodies_disabled(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
-        let value = value.trim();
-        value.eq_ignore_ascii_case("0")
-            || value.eq_ignore_ascii_case("off")
-            || value.eq_ignore_ascii_case("false")
-    })
-}
-
-/// Compiled bodies must match the authenticated artifact fingerprint.
-pub fn run_embedded(
-    artifact: &[u8],
-    compiled_bodies: Option<&'static bex_engine::CompiledBodyTable>,
-) -> ExitCode {
-    let envelope: Result<(PackEnvelope, [u8; 32]), String> =
-        baml_artifact::decode_with_digest(baml_artifact::ArtifactKind::PackedProgram, artifact)
-            .map_err(|e| format!("Failed to deserialize pack envelope: {e}"));
-    match envelope {
-        Ok((envelope, artifact_fingerprint)) => {
-            let compiled_bodies = compiled_bodies
-                .filter(|_| {
-                    !compiled_bodies_disabled(baml_env::raw_var("BAML_COMPILED_BODIES").as_deref())
-                })
-                .map(|table| bex_engine::CompiledBodies {
-                    table,
-                    artifact_fingerprint,
-                });
-            match envelope.mode {
-                PackMode::Single => run_single(envelope, compiled_bodies),
-                PackMode::Subcommand => run_subcommand(envelope, compiled_bodies),
-            }
-        }
-        Err(e) => {
-            print_error(e);
-            ExitCode::FAILURE
-        }
-    }
 }
 
 /// Build `baml.argv` per BEP-027 §"baml.argv in packaged binaries":
@@ -92,11 +54,16 @@ fn target_is_typed(info: &UserFunctionInfo) -> bool {
     !info.param_names.is_empty()
 }
 
-const WORKER_STACK: usize = 8 << 20;
-
 pub fn main() -> ExitCode {
-    match extract_artifact() {
-        Ok(artifact) => run_embedded(artifact, None),
+    let envelope = extract_artifact().and_then(|artifact| {
+        baml_artifact::decode::<PackEnvelope>(baml_artifact::ArtifactKind::PackedProgram, artifact)
+            .map_err(|e| format!("Failed to deserialize pack envelope: {e}"))
+    });
+    match envelope {
+        Ok(envelope) => match envelope.mode {
+            PackMode::Single => run_single(envelope),
+            PackMode::Subcommand => run_subcommand(envelope),
+        },
         Err(e) => {
             print_error(e);
             ExitCode::FAILURE
@@ -108,8 +75,8 @@ fn new_engine(
     program: bex_vm_types::Program,
     argv: Vec<String>,
     telemetry: btel_settings::artifact::ArtifactTelemetry,
+    gc: bex_engine::GcConfig,
     launch_context: btel_types::context::Context,
-    compiled_bodies: Option<bex_engine::CompiledBodies>,
 ) -> Result<BexEngine, bex_engine::EngineError> {
     let recording = bex_engine::TelemetryRecording::from_artifact(&telemetry)?.with_host("pack");
     BexEngine::new_with_config(
@@ -121,7 +88,7 @@ fn new_engine(
             runtime_compiler: Some(bex_project::runtime_compiler()),
             artifact_telemetry: Some(telemetry),
             recording: Some(recording),
-            compiled_bodies,
+            gc,
             ..Default::default()
         },
     )
@@ -147,10 +114,7 @@ fn clap_exit(err: &baml_exec::clap_reexport::Error) -> ExitCode {
 
 /// Single-target dispatch: the binary acts like a one-shot CLI; flags on
 /// the binary bind directly to the target's parameters.
-fn run_single(
-    envelope: PackEnvelope,
-    compiled_bodies: Option<bex_engine::CompiledBodies>,
-) -> ExitCode {
+fn run_single(envelope: PackEnvelope) -> ExitCode {
     debug_assert_eq!(
         envelope.targets.len(),
         1,
@@ -181,15 +145,12 @@ fn run_single(
 
     let argv = build_argv(&exe, &target.subcommand_name, &tokens);
     let target_name = target.qualified_name.clone();
-    launch(envelope, argv, &target_name, parsed, compiled_bodies)
+    launch(envelope, argv, &target_name, parsed)
 }
 
 /// Multi-subcommand dispatch: the binary acts like a multi-tool, with
 /// one subcommand per packed function.
-fn run_subcommand(
-    envelope: PackEnvelope,
-    compiled_bodies: Option<bex_engine::CompiledBodies>,
-) -> ExitCode {
+fn run_subcommand(envelope: PackEnvelope) -> ExitCode {
     let (exe, trailing) = os_args();
 
     let Some(catalog) = function_catalog(&envelope.program) else {
@@ -227,7 +188,7 @@ fn run_subcommand(
         .find(|t| t.qualified_name == chosen)
         .expect("parse_multi_target_argv returned an unregistered target");
     let argv = build_argv(&exe, &chosen_entry.subcommand_name, &trailing);
-    launch(envelope, argv, &chosen, parsed, compiled_bodies)
+    launch(envelope, argv, &chosen, parsed)
 }
 
 /// Load the call's inputs, then initialize the engine and dispatch. Inputs
@@ -238,8 +199,24 @@ fn launch(
     argv: Vec<String>,
     target_name: &str,
     parsed: baml_exec::ParsedTargetArgs,
-    compiled_bodies: Option<bex_engine::CompiledBodies>,
 ) -> ExitCode {
+    // A packed program's stdio is its own, so its `log.*` events stay off it
+    // unless the log variable asks; telemetry records them either way. On
+    // stderr: stdout stays the program's.
+    let log_env_var = match envelope.log.env_var() {
+        Ok(name) => name,
+        Err(e) => {
+            print_error(e);
+            return ExitCode::FAILURE;
+        }
+    };
+    let log_output = match LogFilter::from_env(log_env_var) {
+        Ok(filter) => LogOutput::status(filter.unwrap_or(LogFilter::Off), "packed program"),
+        Err(e) => {
+            print_error(e);
+            return ExitCode::FAILURE;
+        }
+    };
     let context_source = match context_source_from_env() {
         Ok(source) => source,
         Err(e) => {
@@ -280,14 +257,19 @@ fn launch(
         }
     };
 
-    let has_compiled_bodies =
-        compiled_bodies.is_some_and(|bodies| !bodies.table.entries.is_empty());
+    let gc = match envelope.gc.engine_config() {
+        Ok(gc) => gc,
+        Err(e) => {
+            print_error(e);
+            return ExitCode::FAILURE;
+        }
+    };
     let engine = match new_engine(
         envelope.program,
         argv,
         envelope.telemetry,
+        gc,
         launch_context,
-        compiled_bodies,
     ) {
         Ok(e) => Arc::new(e),
         Err(e) => {
@@ -301,7 +283,7 @@ fn launch(
         parsed.cli_values,
         json_args,
         parsed.output_format.unwrap_or_default(),
-        has_compiled_bodies,
+        log_output,
     )
 }
 
@@ -311,14 +293,12 @@ fn finalize_dispatch(
     cli_values: HashMap<String, bex_engine::BexExternalValue>,
     json_args: Option<serde_json::Value>,
     output_format: baml_exec::OutputFormat,
-    has_compiled_bodies: bool,
+    log_output: LogOutput,
 ) -> ExitCode {
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
-    builder.enable_all();
-    if has_compiled_bodies {
-        builder.thread_stack_size(WORKER_STACK);
-    }
-    let rt = match builder.build() {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt,
         Err(e) => {
             print_error(format_args!("failed to create runtime: {e}"));
@@ -333,24 +313,29 @@ fn finalize_dispatch(
             return ExitCode::FAILURE;
         }
     };
-    let result = rt.block_on(dispatch_target_with_context(
-        Arc::clone(engine),
-        target_name,
-        cli_values,
-        json_args,
-        output_format,
-        FunctionCallContextBuilder::new(CallId::next())
-            .with_cancel_token(interrupts.token())
-            .build(),
-        || {},
-    ));
+    let (call_context, logs) = log_output.call_context(
+        FunctionCallContextBuilder::new(CallId::next()).with_cancel_token(interrupts.token()),
+    );
+    let result = log_output.block_on(
+        &rt,
+        dispatch_target_with_context(
+            Arc::clone(engine),
+            target_name,
+            cli_values,
+            json_args,
+            output_format,
+            call_context,
+            || log_output.print(logs.as_ref()),
+        ),
+        logs.as_ref(),
+    );
     interrupts.root_finished();
     engine.record_process_exit(match &result {
         Ok(DispatchResult::Ok | DispatchResult::Exit(0)) => bex_engine::ProcessStatus::Success,
         _ if engine.root_panicked() => bex_engine::ProcessStatus::Panicked,
         _ => bex_engine::ProcessStatus::Error,
     });
-    rt.block_on(engine.shutdown());
+    log_output.block_on(&rt, engine.shutdown(), logs.as_ref());
     if let Some(error) = engine.initial_cloud_authorization_error() {
         print_error(format_args!("{error}"));
         return ExitCode::FAILURE;
@@ -385,21 +370,5 @@ fn finalize_dispatch(
             print_error(e);
             ExitCode::FAILURE
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::compiled_bodies_disabled;
-
-    #[test]
-    fn compiled_bodies_env_off_values() {
-        for value in ["0", "off", "OFF", "Off", "false", "FALSE", " 0 ", "False"] {
-            assert!(compiled_bodies_disabled(Some(value)), "{value:?}");
-        }
-        for value in ["1", "on", "true", "", "yes", "no", "rust"] {
-            assert!(!compiled_bodies_disabled(Some(value)), "{value:?}");
-        }
-        assert!(!compiled_bodies_disabled(None));
     }
 }

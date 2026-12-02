@@ -358,7 +358,9 @@ fn tir_contains_projection(ty: &Tir2Ty) -> bool {
         Tir2Ty::Map {
             key: k, value: v, ..
         } => tir_contains_projection(k) || tir_contains_projection(v),
-        Tir2Ty::Union(members) => members.iter().any(tir_contains_projection),
+        Tir2Ty::Union(members) | Tir2Ty::Tuple(members) => {
+            members.iter().any(tir_contains_projection)
+        }
         Tir2Ty::Class(_, type_args) => type_args.iter().any(tir_contains_projection),
         Tir2Ty::Interface(_, type_args, associated_bindings) => {
             type_args.iter().any(tir_contains_projection)
@@ -474,6 +476,13 @@ fn lower_tir_template(
                 .iter()
                 .map(|ty| lower_tir_template(ty, resolved, generic_layout, mode))
                 .collect::<Option<Vec<_>>>()?,
+        )),
+        Tir2Ty::Tuple(parts) => Some(TyTemplate::Tuple(
+            parts
+                .iter()
+                .map(|ty| lower_tir_template(ty, resolved, generic_layout, mode))
+                .collect::<Option<Vec<_>>>()?
+                .into(),
         )),
         Tir2Ty::Class(qtn, type_args) => {
             if mode == TemplateMode::Pattern || type_args.iter().any(tir_contains_symbolic) {
@@ -751,6 +760,13 @@ pub(crate) fn ty_to_pattern_template_from_resolved_ty(ty: &RuntimeTy) -> Option<
                 .map(ty_to_pattern_template_from_resolved_ty)
                 .collect::<Option<Vec<_>>>()?,
         )),
+        RuntimeTy::Tuple(elements) => Some(TyTemplate::Tuple(
+            elements
+                .iter()
+                .map(ty_to_pattern_template_from_resolved_ty)
+                .collect::<Option<Vec<_>>>()?
+                .into(),
+        )),
         RuntimeTy::Class(tn, args) if !args.is_empty() => Some(TyTemplate::class(
             tn.clone(),
             args.iter()
@@ -889,7 +905,7 @@ fn member_is_opaque_for_tag_proof(m: &RuntimeTy) -> bool {
         | RuntimeTy::Future(..)
         | RuntimeTy::List(..)
         | RuntimeTy::Map { .. }
-        | RuntimeTy::RustType
+        | RuntimeTy::Tuple(..)
         | RuntimeTy::Type
         | RuntimeTy::Resource
         | RuntimeTy::PromptAst
@@ -1017,6 +1033,7 @@ fn switch_member_tag_sufficient(member: &RuntimeTy, scrutinee: Option<&RuntimeTy
         // A specific variant type (`Color.Red`) needs variant-level discrimination
         // the shared `ENUM` tag can't express, so always take the precise chain.
         RuntimeTy::EnumVariant(..) => false,
+        RuntimeTy::Tuple(..) => false,
         RuntimeTy::Class(name, args) => {
             if args.is_empty() {
                 return true;
@@ -1542,10 +1559,11 @@ fn resolution_external_function<'db>(
 
 // Re-use ExprId from baml_compiler2_ast (already imported above via ExprId)
 use baml_compiler2_ast::{
-    AssignOp as AstAssignOp, AstSourceMap, BinaryOp as AstBinaryOp, Expr as AstExpr,
-    ExprBody as AstExprBody, ExprId as AstExprId, Literal as AstLiteral, LoopOrigin,
-    PatId as AstPatId, Pattern as AstPattern, Stmt as AstStmt, StmtId as AstStmtId,
-    TypeExpr as AstTypeExpr, TypeExprKind as AstTypeExprKind, UnaryOp as AstUnaryOp,
+    ArrayExprElement as AstArrayElement, AssignOp as AstAssignOp, AstSourceMap,
+    BinaryOp as AstBinaryOp, Expr as AstExpr, ExprBody as AstExprBody, ExprId as AstExprId,
+    Literal as AstLiteral, LoopOrigin, MapExprMember as AstMapMember, PatId as AstPatId,
+    Pattern as AstPattern, Stmt as AstStmt, StmtId as AstStmtId, TypeExpr as AstTypeExpr,
+    TypeExprKind as AstTypeExprKind, UnaryOp as AstUnaryOp,
 };
 use baml_compiler2_hir::{
     body::{FunctionBody, LetBody, let_body, let_body_source_map},
@@ -2019,6 +2037,23 @@ impl<'db> LoweringContext<'db> {
     /// A class the language ships and lowering constructs by identity
     /// (`baml.TaggedString`, `baml.spawn.Params`), whichever lane serves the
     /// package. Its absence is a compiler/stdlib mismatch.
+    /// The aggregate kind of a `class` literal written in this body.
+    fn class_aggregate(
+        &self,
+        class: ClassRef<'db>,
+        type_arg_templates: Vec<TyTemplate>,
+    ) -> AggregateKind<'db> {
+        AggregateKind::Class {
+            finalizable: crate::escape::may_finalize(
+                self.db,
+                self.file.source_root(self.db),
+                &class,
+            ),
+            class,
+            type_arg_templates,
+        }
+    }
+
     fn lang_class(
         &self,
         package: baml_base::LangPackage,
@@ -2221,7 +2256,7 @@ impl<'db> LoweringContext<'db> {
                 .into_iter()
                 .find(|(tn, _, _)| tn == target_tn);
         }
-        for (name, generics, associated) in self.l1_impl_views_for_recv(actual_ty) {
+        for (name, generics, associated) in self.l1_impl_views_for_recv(actual_ty, target_tn) {
             let Some(views) = self.interface_closure_type_name_views(&name, &generics, &associated)
             else {
                 continue;
@@ -2375,6 +2410,99 @@ impl<'db> LoweringContext<'db> {
 
         self.loop_context = prev_loop;
         self.builder.set_current_block(bb_exit);
+        Ok(())
+    }
+
+    /// A `for let` over a collection typed `never`: only the collection
+    /// runs, and the checker types the loop and the code after it as dead.
+    /// The collection need not end its block with a terminator (a call typed
+    /// `never` returns to a successor), so the block ends with an
+    /// unreachable, as `let … else` does. The body is still lowered, in a
+    /// dead block, so every binding it declares gets its local (the tripwire
+    /// in [`Self::verify_bindings_recorded`]), as the code after a `return`
+    /// is; the statements after the loop follow in another dead block.
+    fn lower_dead_for_loop(
+        &mut self,
+        stmt_id: AstStmtId,
+        binding: AstPatId,
+        collection: AstExprId,
+        body: AstExprId,
+    ) -> Lowered<()> {
+        let coll_ty = self.expr_ty(collection)?;
+        let coll_local = self.builder.temp(coll_ty);
+        self.lower_expr(collection, Place::local(coll_local))?;
+        if !self.builder.is_current_terminated() {
+            self.builder.unreachable();
+        }
+
+        let bb_body = self.builder.create_block();
+        let bb_exit = self.builder.create_block();
+        let prev_loop = self.loop_context.take();
+        self.loop_context = Some(LoopContext {
+            break_target: bb_exit,
+            continue_target: bb_body,
+            defer_depth: self.defer_stack.len(),
+        });
+
+        self.builder.set_current_block(bb_body);
+        self.declare_dead_pattern_bindings(binding, binding, DefinitionSite::Statement(stmt_id))?;
+        let body_temp = self.builder.temp(self.expr_ty(body)?);
+        self.lower_expr(body, Place::local(body_temp))?;
+        if !self.builder.is_current_terminated() {
+            self.builder.unreachable();
+        }
+
+        self.loop_context = prev_loop;
+        self.builder.set_current_block(bb_exit);
+        Ok(())
+    }
+
+    /// Declares a local for every binding `pat_id` introduces without
+    /// matching the pattern: for a pattern in dead code whose scrutinee
+    /// never exists (a `for let` over `never`). HIR registered each binding
+    /// against the root pattern and [`Self::verify_bindings_recorded`]
+    /// expects a local for each, while a projection (a class field, a tuple
+    /// slot) would need a value's type that `never` does not have.
+    fn declare_dead_pattern_bindings(
+        &mut self,
+        pat_id: AstPatId,
+        root: AstPatId,
+        site: DefinitionSite,
+    ) -> Lowered<()> {
+        match self.body.patterns[pat_id].clone() {
+            AstPattern::Bind { name, subpat } => {
+                let ty = self
+                    .tir_pat_type(pat_id)
+                    .map(|ty| self.runtime().convert(ty))
+                    .unwrap_or(RuntimeTy::Never);
+                self.declare_binding(root, site, &name, ty)?;
+                if let Some(subpat) = subpat {
+                    self.declare_dead_pattern_bindings(subpat, root, site)?;
+                }
+            }
+            AstPattern::Class { fields, .. } => {
+                for field in fields {
+                    self.declare_dead_pattern_bindings(field.pat, root, site)?;
+                }
+            }
+            AstPattern::Array {
+                prefix,
+                rest,
+                suffix,
+                ..
+            } => {
+                let rest = rest.and_then(|rest| rest.pat);
+                for element in prefix.into_iter().chain(rest).chain(suffix) {
+                    self.declare_dead_pattern_bindings(element, root, site)?;
+                }
+            }
+            AstPattern::Tuple(elements) | AstPattern::Or(elements) => {
+                for element in elements {
+                    self.declare_dead_pattern_bindings(element, root, site)?;
+                }
+            }
+            AstPattern::Wildcard | AstPattern::Type(_) => {}
+        }
         Ok(())
     }
 
@@ -3182,6 +3310,9 @@ impl<'db> LoweringContext<'db> {
             },
             Tir2Ty::Union(types) => {
                 Tir2Ty::Union(types.into_iter().map(Self::runtime_ready_ty).collect())
+            }
+            Tir2Ty::Tuple(types) => {
+                Tir2Ty::Tuple(types.into_iter().map(Self::runtime_ready_ty).collect())
             }
             Tir2Ty::Function {
                 params,
@@ -4028,7 +4159,7 @@ impl<'db> LoweringContext<'db> {
     }
 
     /// The interface view a WRITTEN qualifier names, for either spelling that
-    /// carries one: `expr.as<I>` and `(Base as I).item`. Both pin which
+    /// carries one: `expr.upcast<I>()` and `(Base as I).item`. Both pin which
     /// interface the member dispatches through; only where the receiver comes
     /// from differs, and that is the caller's concern.
     fn written_qualifier_interface_view(
@@ -4095,8 +4226,13 @@ impl<'db> LoweringContext<'db> {
     /// Every impl block applying to `recv` — a concrete-headed receiver, possibly
     /// carrying the enclosing function's rigid type variables — enumerated through
     /// the canonical L1 substrate, with each impl's generic bounds discharged by
-    /// the canonical algebra against this scope's bounds.
-    fn l1_impl_views_for_recv(&self, recv: &Tir2Ty) -> Vec<InterfaceTypeView> {
+    /// the canonical algebra against this scope's bounds. Structural roots
+    /// are kept only when their `requires` closure reaches `target_tn`.
+    fn l1_impl_views_for_recv(
+        &self,
+        recv: &Tir2Ty,
+        target_tn: &DeclName,
+    ) -> Vec<InterfaceTypeView> {
         // hir_ty's substrate: alias transparency and impl-bound discharge
         // are internal to it (its own facts). Dispatch is by BASE type
         // (hir_ty's operand-dispatch discipline) - a literal-typed
@@ -4108,6 +4244,12 @@ impl<'db> LoweringContext<'db> {
             self.db,
             baml_compiler2_hir::file_package::file_package(self.db, self.file).root,
             &recv,
+            // Structural roots are bare names; keep those whose closure
+            // reaches the target.
+            |name| {
+                self.interface_closure_type_name_views(name, &[], &[])
+                    .is_some_and(|views| views.iter().any(|(tn, _, _)| tn == target_tn))
+            },
         )
         .into_iter()
         .map(|view| {
@@ -4141,6 +4283,13 @@ impl<'db> LoweringContext<'db> {
         // to the direct-call path, which would name an interface-keyed global
         // that a required method has no body for.
         let recv_ty = &widen_literal_bases(recv_ty);
+        if let Tir2Ty::Tuple(_) = recv_ty {
+            let compare = self.baml_decl("ops", "Compare");
+            return self
+                .interface_ref_of_type_name(&compare)
+                .and_then(|interface| self.interface_method_shape(interface, method))
+                .map(|_| (compare, Box::default(), Box::default()));
+        }
         // Only concrete receivers — interfaces/type-vars dispatch via the
         // arms above. Containers are concrete too (`implements<T> I for T[]`),
         // and so is a reflected type value (`reflect.Type` is its canonical
@@ -4344,6 +4493,24 @@ impl<'db> LoweringContext<'db> {
         match self.tir_expr_type(expr_id) {
             Some(Tir2Ty::List(elem)) => Ok(self.ty_to_template(elem, &generic_params)),
             _ => Err(self.internal_error("the checker typed an array literal as no list", expr_id)),
+        }
+    }
+
+    fn tuple_element_templates(
+        &self,
+        expr_id: AstExprId,
+        arity: usize,
+    ) -> Lowered<Vec<TyTemplate>> {
+        let generic_params = self.enclosing_generic_params();
+        match self.tir_expr_type(expr_id) {
+            Some(Tir2Ty::Tuple(slots)) if slots.len() == arity => Ok(slots
+                .iter()
+                .map(|slot| self.ty_to_template(slot, &generic_params))
+                .collect()),
+            _ => Err(self.internal_error(
+                "the checker typed a tuple literal as no tuple of its arity",
+                expr_id,
+            )),
         }
     }
 
@@ -5678,14 +5845,10 @@ impl<'db> LoweringContext<'db> {
                 self.builder.assign(
                     Place::local(ret),
                     Rvalue::Aggregate {
-                        kind: AggregateKind::Class {
-                            class: self.lang_class(
-                                baml_base::LangPackage::Baml,
-                                &[],
-                                "TaggedString",
-                            ),
-                            type_arg_templates: vec![],
-                        },
+                        kind: self.class_aggregate(
+                            self.lang_class(baml_base::LangPackage::Baml, &[], "TaggedString"),
+                            vec![],
+                        ),
                         fields: vec![
                             Operand::Copy(Place::local(parts_local)),
                             Operand::Copy(Place::local(values_local)),
@@ -6017,29 +6180,75 @@ impl<'db> LoweringContext<'db> {
             }
 
             AstExpr::Array { elements } => {
-                let operands: Vec<Operand<'db>> = elements
+                // The elements before the first spread initialize the list.
+                // With no spread that is every element, and the literal is
+                // the one `Rvalue::Array` it has always been.
+                let leading = elements
+                    .iter()
+                    .take_while(|element| matches!(element, AstArrayElement::Item(_)))
+                    .count();
+                let operands: Vec<Operand<'db>> = elements[..leading]
+                    .iter()
+                    .map(|element| self.lower_to_operand(element.expr()))
+                    .collect::<Lowered<Vec<_>>>()?;
+                let element_ty = self.array_element_template(expr_id)?;
+                if leading == elements.len() {
+                    self.builder
+                        .assign(dest, Rvalue::Array(element_ty, operands));
+                } else {
+                    self.lower_array_spread_tail(
+                        expr_id,
+                        element_ty,
+                        operands,
+                        &elements[leading..],
+                        dest,
+                    )?;
+                }
+            }
+
+            AstExpr::Tuple { elements } => {
+                let fields: Vec<Operand<'db>> = elements
                     .iter()
                     .map(|&e| self.lower_to_operand(e))
                     .collect::<Lowered<Vec<_>>>()?;
-                let element_ty = self.array_element_template(expr_id)?;
-                self.builder
-                    .assign(dest, Rvalue::Array(element_ty, operands));
+                let element_templates = self.tuple_element_templates(expr_id, fields.len())?;
+                self.builder.assign(
+                    dest,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Tuple { element_templates },
+                        fields,
+                    },
+                );
             }
 
-            AstExpr::Map { entries } => {
+            AstExpr::Map { members } => {
                 let (key_ty, value_ty) = self.map_kv_templates(expr_id)?;
                 let map = Place::local(self.builder.temp(self.expr_ty(expr_id)?));
                 self.builder
                     .assign(map.clone(), Rvalue::Map(key_ty, value_ty, Vec::new()));
-                for entry in entries {
-                    let key = self.lower_to_operand(entry.key)?;
-                    let value = self.lower_to_operand(entry.value)?;
-                    let ignored = Place::local(self.builder.temp(RuntimeTy::Unknown));
-                    self.emit_map_call(
-                        "set",
-                        vec![Operand::Copy(map.clone()), key, value],
-                        ignored,
-                    );
+                // Members run strictly in source order, each one landing in
+                // the map before the next is evaluated: an entry is one
+                // `set`, a spread one `set` per entry of its operand. A
+                // later member therefore overrides an earlier one with an
+                // equal key, and `set` keeps that key's first position.
+                for member in members {
+                    match member {
+                        AstMapMember::Entry(entry) => {
+                            let key = self.lower_to_operand(entry.key)?;
+                            let value = self.lower_to_operand(entry.value)?;
+                            let ignored = Place::local(self.builder.temp(RuntimeTy::Unknown));
+                            self.emit_map_call(
+                                "set",
+                                vec![Operand::Copy(map.clone()), key, value],
+                                ignored,
+                            );
+                        }
+                        AstMapMember::Spread(operand) => {
+                            let source = self.builder.temp(self.expr_ty(operand)?);
+                            self.lower_expr(operand, Place::local(source))?;
+                            self.emit_map_spread(&map, source);
+                        }
+                    }
                 }
                 self.builder.assign(dest, Rvalue::Use(Operand::Copy(map)));
             }
@@ -6055,7 +6264,7 @@ impl<'db> LoweringContext<'db> {
             }
 
             AstExpr::Upcast { base, .. } => {
-                // `.as<I>` is a static type projection. Runtime representation
+                // `.upcast<I>()` is a static type projection. Runtime representation
                 // is the original value.
                 self.lower_expr(base, dest)?;
             }
@@ -6844,7 +7053,7 @@ impl<'db> LoweringContext<'db> {
             // viewed at the declaring interface. TIR typed the root as
             // `RuntimeTy::Interface`, so reuse that and let the interface-prefix
             // routing below resolve the field view (same path as
-            // `self.as<I>.field`). Without this the `default` root is not a
+            // `self.upcast<I>().field`). Without this the `default` root is not a
             // local -> null -> `string + null` VM crash.
             let place = self.value_place(self_local);
             let ty = self
@@ -7760,7 +7969,7 @@ impl<'db> LoweringContext<'db> {
         self.chain_null_exits.push(bb_null);
 
         // Lower target as lvalue (this will trigger null checks at each ?. node)
-        let place = self.lower_lvalue(inner_target)?;
+        let place = self.lower_store_place(inner_target)?;
 
         // Lower value and assign.
         self.lower_expr(value, place)?;
@@ -7792,7 +8001,7 @@ impl<'db> LoweringContext<'db> {
 
         self.chain_null_exits.push(bb_null);
 
-        let place = self.lower_lvalue(inner_target)?;
+        let place = self.lower_store_place(inner_target)?;
         self.emit_assign_op(place, inner_target, op, value)?;
 
         self.chain_null_exits.pop();
@@ -7882,11 +8091,13 @@ impl<'db> LoweringContext<'db> {
         dest: Place,
     ) -> Lowered<()> {
         let base_op = self.lower_to_operand(base)?;
+        let base_ty = self.expr_ty(base)?;
+        let base_local = self.operand_to_local(base_op, base_ty);
 
         // Test: base == null
         let is_null = Rvalue::BinaryOp {
             op: BinOp::Eq,
-            left: base_op,
+            left: Operand::Copy(Place::Local(base_local)),
             right: Operand::Constant(Constant::Null),
         };
         let test_local = self.builder.temp(RuntimeTy::Bool);
@@ -7900,7 +8111,13 @@ impl<'db> LoweringContext<'db> {
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_access);
 
             self.builder.set_current_block(bb_access);
-            self.lower_member_access(expr_id, base, field, dest)?;
+            self.lower_member_access_with_base(
+                expr_id,
+                base,
+                field,
+                dest,
+                Some(&Operand::Copy(Place::Local(base_local))),
+            )?;
             // Don't create our own join — the OptionalChain handler does that
         } else {
             // Standalone (no wrapping OptionalChain) — fall back to own null/join blocks
@@ -7911,7 +8128,13 @@ impl<'db> LoweringContext<'db> {
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_access);
 
             self.builder.set_current_block(bb_access);
-            self.lower_member_access(expr_id, base, field, dest.clone())?;
+            self.lower_member_access_with_base(
+                expr_id,
+                base,
+                field,
+                dest.clone(),
+                Some(&Operand::Copy(Place::Local(base_local))),
+            )?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(bb_join);
             }
@@ -7933,11 +8156,13 @@ impl<'db> LoweringContext<'db> {
         index: AstExprId,
         dest: Place,
     ) -> Lowered<()> {
+        let base_ty = self.expr_ty(base)?;
         let base_op = self.lower_to_operand(base)?;
+        let base_local = self.operand_to_local(base_op, base_ty.clone());
 
         let is_null = Rvalue::BinaryOp {
             op: BinOp::Eq,
-            left: base_op,
+            left: Operand::Copy(Place::Local(base_local)),
             right: Operand::Constant(Constant::Null),
         };
         let test_local = self.builder.temp(RuntimeTy::Bool);
@@ -7950,7 +8175,7 @@ impl<'db> LoweringContext<'db> {
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_access);
 
             self.builder.set_current_block(bb_access);
-            self.lower_optional_index_access(base, index, dest, bb_null)?;
+            self.lower_optional_index_access(base_local, &base_ty, index, dest, bb_null)?;
         } else {
             let bb_null = self.builder.create_block();
             let bb_join = self.builder.create_block();
@@ -7959,7 +8184,7 @@ impl<'db> LoweringContext<'db> {
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_access);
 
             self.builder.set_current_block(bb_access);
-            self.lower_optional_index_access(base, index, dest.clone(), bb_null)?;
+            self.lower_optional_index_access(base_local, &base_ty, index, dest.clone(), bb_null)?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(bb_join);
             }
@@ -7981,13 +8206,13 @@ impl<'db> LoweringContext<'db> {
     /// needs the extra check; a non-null index lowers straight to the access.
     fn lower_optional_index_access(
         &mut self,
-        base: AstExprId,
+        base_local: Local,
+        base_ty: &RuntimeTy,
         index: AstExprId,
         dest: Place,
         bb_null: BlockId,
     ) -> Lowered<()> {
-        let base_ty = self.expr_ty(base)?;
-        let base_op = self.lower_to_operand(base)?;
+        let base_op = Operand::Copy(Place::Local(base_local));
         let index_ty = self.expr_ty(index)?;
         // Lower the index once and reuse it for both the null check and the
         // access, so a side-effectful subscript isn't evaluated twice.
@@ -8005,7 +8230,7 @@ impl<'db> LoweringContext<'db> {
                 .branch(Operand::Copy(Place::Local(test_local)), bb_null, bb_real);
             self.builder.set_current_block(bb_real);
         }
-        self.emit_index_access(base_op, &base_ty, index_op, index_ty, dest);
+        self.emit_index_access(base_op, base_ty, index_op, index_ty, dest);
         Ok(())
     }
 
@@ -8716,7 +8941,17 @@ impl<'db> LoweringContext<'db> {
                             .map_or_else(|| Operand::Constant(Constant::Null), Operand::Copy)
                     } else {
                         // Multi-segment receiver (e.g. `user.profile.items`): lower as field chain.
-                        let recv_ty = self.expr_ty(callee)?; // approximation; actual type not critical here
+                        // The receiver's own type: the checker records one per
+                        // path segment.
+                        let recv_ty = self
+                            .tir_path_segment_type(callee, receiver_segments.len() - 1)
+                            .map(|ty| self.convert_tir_ty_for_runtime(ty))
+                            .ok_or_else(|| {
+                                self.internal_error(
+                                    "no type recorded for the receiver of a method call",
+                                    callee,
+                                )
+                            })?;
                         let recv_local = self.builder.temp(recv_ty);
                         self.lower_multi_segment_path_as_field_chain(
                             callee,
@@ -10434,10 +10669,7 @@ impl<'db> LoweringContext<'db> {
             self.builder.assign(
                 dest,
                 Rvalue::Aggregate {
-                    kind: AggregateKind::Class {
-                        class,
-                        type_arg_templates,
-                    },
+                    kind: self.class_aggregate(class, type_arg_templates),
                     fields: field_operands,
                 },
             );
@@ -10521,10 +10753,7 @@ impl<'db> LoweringContext<'db> {
             self.builder.assign(
                 dest,
                 Rvalue::Aggregate {
-                    kind: AggregateKind::Class {
-                        class,
-                        type_arg_templates,
-                    },
+                    kind: self.class_aggregate(class, type_arg_templates),
                     fields: result,
                 },
             );
@@ -10539,6 +10768,43 @@ impl<'db> LoweringContext<'db> {
         field: &Name,
         dest: Place,
     ) -> Lowered<()> {
+        self.lower_member_access_with_base(expr_id, base, field, dest, None)
+    }
+
+    fn lower_member_access_with_base(
+        &mut self,
+        expr_id: AstExprId,
+        base: AstExprId,
+        field: &Name,
+        dest: Place,
+        cached_base: Option<&Operand<'db>>,
+    ) -> Lowered<()> {
+        if let Ok(slot) = field.as_str().parse::<usize>() {
+            let base_ty = self.expr_ty(base)?;
+            let base = match cached_base {
+                Some(base) => base.clone(),
+                None => self.lower_to_operand(base)?,
+            };
+            let base_local = self.builder.temp(base_ty);
+            self.builder
+                .assign(Place::local(base_local), Rvalue::Use(base));
+            let index = self.builder.temp(RuntimeTy::Int);
+            self.builder.assign(
+                Place::local(index),
+                Rvalue::Use(Operand::Constant(Constant::Int(
+                    i64::try_from(slot).expect("tuple slot"),
+                ))),
+            );
+            self.builder.assign(
+                dest,
+                Rvalue::Use(Operand::Copy(Place::Index {
+                    base: Box::new(Place::local(base_local)),
+                    index,
+                    kind: IndexKind::Tuple,
+                })),
+            );
+            return Ok(());
+        }
         // Check if TIR resolved this to a method or free function — if so, emit a function constant
         // (unbound) or MakeBoundMethod (bound). Field and Variant resolutions fall through to the
         // existing lowering paths below.
@@ -10563,7 +10829,10 @@ impl<'db> LoweringContext<'db> {
                     // Bound method reference: lower receiver and emit MakeBoundMethod.
                     let item = resolution.callable(self.db);
                     if let Some(item) = item {
-                        let receiver_op = self.lower_to_operand(base)?;
+                        let receiver_op = match cached_base {
+                            Some(base) => base.clone(),
+                            None => self.lower_to_operand(base)?,
+                        };
                         self.assign_bound_method_value(expr_id, dest, item, receiver_op)?;
                         return Ok(());
                     }
@@ -10619,7 +10888,10 @@ impl<'db> LoweringContext<'db> {
         if let Some(view) = self.dispatch_target_for_member_access(expr_id, base, field)
             && self.mir_interface_declares_method(&view.0, field)
         {
-            let recv_op = self.lower_to_operand(base)?;
+            let recv_op = match cached_base {
+                Some(base) => base.clone(),
+                None => self.lower_to_operand(base)?,
+            };
             let recv_local = self.builder.temp(self.expr_ty(base)?);
             self.builder
                 .assign(Place::local(recv_local), Rvalue::Use(recv_op));
@@ -10642,7 +10914,10 @@ impl<'db> LoweringContext<'db> {
 
         // Regular field access
         let base_ty = self.expr_ty(base)?;
-        let base_op = self.lower_to_operand(base)?;
+        let base_op = match cached_base {
+            Some(base) => base.clone(),
+            None => self.lower_to_operand(base)?,
+        };
         let field_str = field.to_string();
 
         // Unwrap Optional — when called from lower_optional_member_access,
@@ -10784,6 +11059,18 @@ impl<'db> LoweringContext<'db> {
         None
     }
 
+    /// The class the path prefix ending at `prefix_idx` denotes, with its
+    /// class arguments: the receiver the next segment's field slot is looked
+    /// up on.
+    ///
+    /// The prefix's type has two sources, the ladder TIR recorded and the
+    /// type the previous slot produced (`current_ty`). Both can name the
+    /// class through an alias. A declared field type reaches them without the
+    /// root unfold that [`Self::convert_tir_ty_for_runtime`] gives an
+    /// expression's type, and the runtime type keeps an alias by name when
+    /// its expansion reaches a recursive alias (`type JsonBox = Box<json>`,
+    /// `type Tree = Box<Tree[]>`). The alias rungs come last, so a prefix
+    /// that already names its class keeps the arguments it carries.
     fn class_receiver_for_path_prefix(
         &self,
         expr_id: AstExprId,
@@ -10799,11 +11086,35 @@ impl<'db> LoweringContext<'db> {
         {
             return Some(target);
         }
-
-        match current_ty {
-            RuntimeTy::Class(tn, type_args) => Some((tn.clone(), type_args.to_vec())),
-            _ => None,
+        if let RuntimeTy::Class(tn, type_args) = current_ty {
+            return Some((tn.clone(), type_args.to_vec()));
         }
+
+        let tir_alias = match tir_prefix_ty {
+            Some(Tir2Ty::TypeAlias(alias)) => Some(alias),
+            _ => None,
+        };
+        let current_alias = match current_ty {
+            RuntimeTy::TypeAlias(alias) => Some(alias),
+            _ => None,
+        };
+        tir_alias
+            .into_iter()
+            .chain(current_alias)
+            .find_map(|alias| self.class_dispatch_target_behind_alias(alias))
+    }
+
+    /// The class `alias` names, or `None` when it names anything else.
+    ///
+    /// Normalization unfolds an alias once at the root, which exposes the
+    /// class head of a recursive alias too (`type Tree = Box<Tree[]>` unfolds
+    /// to `Box<Tree[]>`), so resolving it never visits an alias twice.
+    fn class_dispatch_target_behind_alias(
+        &self,
+        alias: &DeclName,
+    ) -> Option<(DeclName, Vec<RuntimeTy>)> {
+        let unfolded = self.resolve_ty_projections(&Tir2Ty::TypeAlias(alias.clone()));
+        self.class_dispatch_target_for_tir_ty(&unfolded)
     }
 
     fn lower_index(&mut self, base: AstExprId, index: AstExprId, dest: Place) -> Lowered<()> {
@@ -10829,11 +11140,8 @@ impl<'db> LoweringContext<'db> {
         let base_local = self.operand_to_local(base_op, base_ty.clone());
         let index_local = self.operand_to_local(index_op, index_ty);
 
-        // Unwrap Optional — when called from lower_optional_index,
-        // the base type is T? but we've already null-checked.
-        let unwrapped_ty = base_ty.strip_null();
-
-        if !matches!(&unwrapped_ty, RuntimeTy::List(..) | RuntimeTy::Uint8Array) {
+        let kind = self.index_kind_of(base_ty);
+        if kind == IndexKind::Map {
             self.emit_map_call(
                 "index",
                 vec![
@@ -10850,9 +11158,42 @@ impl<'db> LoweringContext<'db> {
             Rvalue::Use(Operand::Copy(Place::Index {
                 base: Box::new(Place::Local(base_local)),
                 index: index_local,
-                kind: IndexKind::Array,
+                kind,
             })),
         );
+    }
+
+    fn index_kind_of(&self, base_ty: &RuntimeTy) -> IndexKind {
+        index_kind_for(
+            &self
+                .unfold_index_receiver(base_ty, &mut Vec::new())
+                .strip_null(),
+        )
+    }
+
+    fn unfold_index_receiver(&self, ty: &RuntimeTy, seen: &mut Vec<DeclName>) -> RuntimeTy {
+        match ty {
+            RuntimeTy::TypeAlias(name) if !seen.contains(name) => {
+                let Some(target) = self.resolved_aliases.aliases.get(name) else {
+                    return ty.clone();
+                };
+                seen.push(name.clone());
+                let unfolded = self.unfold_index_receiver(&self.runtime().convert(target), seen);
+                seen.pop();
+                unfolded
+            }
+            RuntimeTy::Union(members) => {
+                let mut flat = Vec::with_capacity(members.len());
+                for member in members {
+                    match self.unfold_index_receiver(member, seen) {
+                        RuntimeTy::Union(inner) => flat.extend(inner.into_vec()),
+                        other => flat.push(other),
+                    }
+                }
+                RuntimeTy::Union(flat.into())
+            }
+            _ => ty.clone(),
+        }
     }
 
     fn emit_map_call(&mut self, method: &str, args: Vec<Operand<'db>>, dest: Place) {
@@ -10874,6 +11215,195 @@ impl<'db> LoweringContext<'db> {
             self.builder
                 .assign(dest, Rvalue::Use(Operand::Copy(call_dest)));
         }
+    }
+
+    /// `baml.Array.<method>(args)`: a native list operation as an ordinary
+    /// call, its result in `dest`. Like the map operations, it reads the
+    /// element type from the receiver, not from call type arguments.
+    fn emit_array_call(&mut self, method: &str, args: Vec<Operand<'db>>, dest: Local) {
+        let callee = Operand::Constant(Constant::Function(self.lang_class_method(
+            baml_base::LangPackage::Baml,
+            "Array",
+            method,
+        )));
+        let resume = self.builder.create_block();
+        self.builder.call(callee, args, Place::local(dest), resume);
+        self.builder.set_current_block(resume);
+    }
+
+    /// A list literal from its first spread on: `[a, b, ...xs, c, ...ys]`
+    /// with `leading` holding the already-lowered `a, b`.
+    ///
+    /// The literal is one fresh list, created with the literal's own element
+    /// type before the first spread operand is evaluated, and every later
+    /// element is appended to it in source order as soon as it has been
+    /// evaluated: a plain element with `push`, a spread with one in-place
+    /// `splice` at the end, which reads the operand once and copies its
+    /// element references. So the operand is evaluated exactly once, its
+    /// contents are read at the spread's own position (an element evaluated
+    /// later cannot change what was copied), it is never written, and the
+    /// result never aliases it. Both are ordinary calls of the stdlib's
+    /// native list methods, so every MIR consumer already handles them.
+    ///
+    /// The operand's static type is not inspected here: the checker
+    /// accepted it as a list (aliases included), and `splice` takes the
+    /// value as it is.
+    fn lower_array_spread_tail(
+        &mut self,
+        expr_id: AstExprId,
+        element_ty: TyTemplate,
+        leading: Vec<Operand<'db>>,
+        rest: &[AstArrayElement],
+        dest: Place,
+    ) -> Lowered<()> {
+        let list = self.builder.temp(self.expr_ty(expr_id)?);
+        self.builder
+            .assign(Place::local(list), Rvalue::Array(element_ty, leading));
+        for element in rest {
+            match *element {
+                AstArrayElement::Item(item) => {
+                    let value = self.lower_to_operand(item)?;
+                    let length = self.builder.temp(RuntimeTy::Int);
+                    self.emit_array_call(
+                        "push",
+                        vec![Operand::Copy(Place::local(list)), value],
+                        length,
+                    );
+                }
+                AstArrayElement::Spread(operand) => {
+                    let source = self.builder.temp(self.expr_ty(operand)?);
+                    self.lower_expr(operand, Place::local(source))?;
+                    // `list.splice(list.length(), 0, source)`: insert at the
+                    // end, remove nothing. `start == length()` is always in
+                    // range, so the call's declared `InvalidArgument` cannot
+                    // be raised.
+                    let end = self.array_len_local(list);
+                    let none = self.const_int_local(0);
+                    let ignored = self.builder.temp(RuntimeTy::Null);
+                    self.emit_array_call(
+                        "splice",
+                        vec![
+                            Operand::Copy(Place::local(list)),
+                            Operand::Copy(Place::local(end)),
+                            Operand::Copy(Place::local(none)),
+                            Operand::Copy(Place::local(source)),
+                        ],
+                        ignored,
+                    );
+                }
+            }
+        }
+        self.builder
+            .assign(dest, Rvalue::Use(Operand::Copy(Place::local(list))));
+        Ok(())
+    }
+
+    /// Copies every entry of the map in `source` into `map`, a map literal
+    /// under construction: one `set` per entry, in `source`'s iteration
+    /// order.
+    ///
+    /// `source` is read exactly once, by one native call that takes the
+    /// map's lock and returns all of its entries together as the flat list
+    /// `[key0, value0, key1, value1, ...]` (`baml.Map._entries`). The copy is
+    /// therefore one state of `source`: every key is paired with the value
+    /// it had in that state, whatever another task does to `source` before,
+    /// between or after the `set`s. Two reads (`keys()`, then `values()`)
+    /// would not give that: the VM can switch tasks when a native call
+    /// returns, and a map changed between them would pair a key with
+    /// another key's value. The loop indexes the snapshot only, never
+    /// `source`, so a `set` that runs user code (a key's `hash`/`equals`)
+    /// and yields changes nothing that is copied. `source` is never written.
+    ///
+    /// The snapshot is an `unknown[]` and its elements are read as
+    /// `unknown`: `set` takes them as the values they are, and the checker
+    /// already proved the operand's key and value types fit the literal's.
+    /// The operand's static type is not inspected (the checker accepted it
+    /// as a map, aliases included).
+    fn emit_map_spread(&mut self, map: &Place, source: Local) {
+        let entries = self
+            .builder
+            .temp(RuntimeTy::List(Box::new(RuntimeTy::Unknown)));
+        self.emit_map_call(
+            "_entries",
+            vec![Operand::Copy(Place::local(source))],
+            Place::local(entries),
+        );
+        // Twice the entry count. It is the snapshot's own length, which
+        // nothing else can reach, never `source`'s.
+        let length = self.array_len_local(entries);
+        let key_index = self.const_int_local(0);
+        let one = self.const_int_local(1);
+        let two = self.const_int_local(2);
+
+        let header = self.builder.create_block();
+        let body = self.builder.create_block();
+        let exit = self.builder.create_block();
+        if !self.builder.is_current_terminated() {
+            self.builder.goto(header);
+        }
+
+        self.builder.set_current_block(header);
+        let more = self.builder.temp(RuntimeTy::Bool);
+        self.builder.assign(
+            Place::local(more),
+            Rvalue::BinaryOp {
+                op: BinOp::Lt,
+                left: Operand::Copy(Place::local(key_index)),
+                right: Operand::Copy(Place::local(length)),
+            },
+        );
+        self.builder
+            .branch(Operand::Copy(Place::local(more)), body, exit);
+
+        self.builder.set_current_block(body);
+        let key = self.builder.temp(RuntimeTy::Unknown);
+        self.builder.assign(
+            Place::local(key),
+            Rvalue::Use(Operand::Copy(Place::Index {
+                base: Box::new(Place::Local(entries)),
+                index: key_index,
+                kind: IndexKind::Array,
+            })),
+        );
+        let value_index = self.builder.temp(RuntimeTy::Int);
+        self.builder.assign(
+            Place::local(value_index),
+            Rvalue::BinaryOp {
+                op: BinOp::Add,
+                left: Operand::Copy(Place::local(key_index)),
+                right: Operand::Copy(Place::local(one)),
+            },
+        );
+        let value = self.builder.temp(RuntimeTy::Unknown);
+        self.builder.assign(
+            Place::local(value),
+            Rvalue::Use(Operand::Copy(Place::Index {
+                base: Box::new(Place::Local(entries)),
+                index: value_index,
+                kind: IndexKind::Array,
+            })),
+        );
+        let ignored = Place::local(self.builder.temp(RuntimeTy::Unknown));
+        self.emit_map_call(
+            "set",
+            vec![
+                Operand::Copy(map.clone()),
+                Operand::Copy(Place::local(key)),
+                Operand::Copy(Place::local(value)),
+            ],
+            ignored,
+        );
+        self.builder.assign(
+            Place::local(key_index),
+            Rvalue::BinaryOp {
+                op: BinOp::Add,
+                left: Operand::Copy(Place::local(key_index)),
+                right: Operand::Copy(Place::local(two)),
+            },
+        );
+        self.builder.goto(header);
+
+        self.builder.set_current_block(exit);
     }
 
     /// If the expression is a simple local variable reference (single-segment path
@@ -11123,6 +11653,37 @@ impl<'db> LoweringContext<'db> {
                 && method.as_str() == kind.primary_method()
             {
                 let layout = self.call_argument_layout(expr_id, value_ops.len())?;
+                // `x.to_string()` on a primitive, like `string.from(x)` (see
+                // `PrimitiveRendering`): no package can override how a
+                // primitive renders (E0139), so it skips the structural
+                // renderer. A string is itself; anything else is formatted.
+                if kind == baml_type::StructuralInterface::ToString
+                    && value_ops.len() == 1
+                    && let Some(rendering) = primitive_rendering(&self_ty)
+                {
+                    match rendering {
+                        PrimitiveRendering::Itself => {
+                            let [value] = <[_; 1]>::try_from(value_ops).expect("one receiver");
+                            self.builder.assign(dest.clone(), Rvalue::Use(value));
+                        }
+                        PrimitiveRendering::Formatted => {
+                            let func = self.lang_function(
+                                baml_base::LangPackage::Baml,
+                                &[],
+                                "_to_string_primitive",
+                            );
+                            self.emit_direct_structural_call(
+                                func,
+                                value_ops,
+                                0,
+                                layout,
+                                RuntimeTy::String,
+                                dest.clone(),
+                            );
+                        }
+                    }
+                    return Ok(true);
+                }
                 let mut args = Vec::new();
                 if kind.native_type_arg_count() != 0 {
                     let ty = self.ty_to_template(&self_ty, &self.enclosing_generic_params());
@@ -12219,6 +12780,9 @@ impl LoweringContext<'_> {
                 body,
             } => {
                 let coll_tir_ty = self.tir_expr_type(collection).cloned();
+                if matches!(coll_tir_ty, Some(Tir2Ty::Never)) {
+                    return self.lower_dead_for_loop(stmt_id, binding, collection, body);
+                }
                 let iterable_view = coll_tir_ty
                     .as_ref()
                     .and_then(|ty| self.iterable_view_for_tir_ty(ty));
@@ -12316,7 +12880,7 @@ impl LoweringContext<'_> {
                     // receiver's impl is resolved, so there is no `Place` to
                     // assign through.
                 } else {
-                    let place = self.lower_lvalue(target)?;
+                    let place = self.lower_store_place(target)?;
                     self.lower_expr(value, place)?;
                 }
             }
@@ -12329,7 +12893,7 @@ impl LoweringContext<'_> {
                 } else if self.try_lower_virtual_field_assign_op(target, op, value)? {
                     // Handled — see `AstStmt::Assign`.
                 } else {
-                    let place = self.lower_lvalue(target)?;
+                    let place = self.lower_store_place(target)?;
                     self.emit_assign_op(place, target, op, value)?;
                 }
             }
@@ -12371,6 +12935,23 @@ impl LoweringContext<'_> {
             AstAssignOp::Shl => BinOp::Shl,
             AstAssignOp::Shr => BinOp::Shr,
         }
+    }
+
+    fn lower_store_place(&mut self, expr_id: AstExprId) -> Lowered<Place> {
+        let place = self.lower_lvalue(expr_id)?;
+        if matches!(
+            place,
+            Place::Index {
+                kind: IndexKind::Tuple,
+                ..
+            }
+        ) {
+            return Err(self.internal_error(
+                "a store to a tuple slot (TIR should have rejected this program)",
+                expr_id,
+            ));
+        }
+        Ok(place)
     }
 
     fn lower_lvalue(&mut self, expr_id: AstExprId) -> Lowered<Place> {
@@ -12512,16 +13093,10 @@ impl LoweringContext<'_> {
                 let index_op = self.lower_to_operand(index_id)?;
                 let index_ty = self.expr_ty(index_id)?;
                 let index_local = self.operand_to_local(index_op, index_ty);
-                let unwrapped_ty = base_ty.strip_null();
-                let kind = if matches!(&unwrapped_ty, RuntimeTy::List(..) | RuntimeTy::Uint8Array) {
-                    IndexKind::Array
-                } else {
-                    IndexKind::Map
-                };
                 Ok(Place::Index {
                     base: Box::new(base_place),
                     index: index_local,
-                    kind,
+                    kind: self.index_kind_of(&base_ty),
                 })
             }
             AstExpr::OptionalMemberAccess { base, member } => {
@@ -12629,16 +13204,10 @@ impl LoweringContext<'_> {
                 let index_op = self.lower_to_operand(index_id)?;
                 let index_ty = self.expr_ty(index_id)?;
                 let index_local = self.operand_to_local(index_op, index_ty);
-                let unwrapped_ty = base_ty.strip_null();
-                let kind = if matches!(&unwrapped_ty, RuntimeTy::List(..) | RuntimeTy::Uint8Array) {
-                    IndexKind::Array
-                } else {
-                    IndexKind::Map
-                };
                 Ok(Place::Index {
                     base: Box::new(Place::Local(base_local)),
                     index: index_local,
-                    kind,
+                    kind: self.index_kind_of(&base_ty),
                 })
             }
             _ => {
@@ -13326,7 +13895,7 @@ impl<'db> LoweringContext<'db> {
     /// pattern it does not match.
     fn pattern_test_can_reject_covered_values(&self, pat_id: AstPatId) -> bool {
         match &self.body.patterns[pat_id] {
-            AstPattern::Or(parts) => parts
+            AstPattern::Or(parts) | AstPattern::Tuple(parts) => parts
                 .iter()
                 .any(|p| self.pattern_test_can_reject_covered_values(*p)),
             AstPattern::Bind {
@@ -13441,6 +14010,19 @@ impl<'db> LoweringContext<'db> {
         self.builder.assign(Place::local(test_local), test);
         self.builder
             .branch(Operand::Copy(Place::Local(test_local)), success, failure);
+    }
+
+    fn emit_tuple_shape_branch(
+        &mut self,
+        scrutinee: Local,
+        arity: usize,
+        success: BlockId,
+        failure: BlockId,
+    ) {
+        let is_tuple = self.builder.create_block();
+        self.emit_is_type_tag_branch(scrutinee, baml_type::typetag::TUPLE, is_tuple, failure);
+        self.builder.set_current_block(is_tuple);
+        self.lower_array_pattern_length_test(scrutinee, false, arity, success, failure);
     }
 
     /// Emit a `match`/`is` pattern test from a pattern-template build.
@@ -13650,14 +14232,18 @@ impl<'db> LoweringContext<'db> {
             // The class arm names its declaration; the tag is whoever lays
             // that declaration into an image assigns.
             RuntimeTy::Class(tn, _) => layout::class_ref_of(self.db, tn).map(SwitchKey::Class),
+            RuntimeTy::Tuple(..) => None,
             _ => None,
         }
     }
 
     fn pattern_contains_structural(&self, pat_id: AstPatId) -> bool {
         match &self.body.patterns[pat_id] {
-            AstPattern::Class { .. } | AstPattern::Array { .. } => true,
+            AstPattern::Class { .. } | AstPattern::Array { .. } | AstPattern::Tuple(_) => true,
             AstPattern::Or(parts) => parts.iter().any(|p| self.pattern_contains_structural(*p)),
+            AstPattern::Bind {
+                subpat: Some(sub), ..
+            } => self.pattern_contains_structural(*sub),
             AstPattern::Wildcard | AstPattern::Bind { .. } | AstPattern::Type(_) => false,
         }
     }
@@ -14209,6 +14795,46 @@ impl<'db> LoweringContext<'db> {
                     }
                 }
             }
+            AstPattern::Tuple(elements) => {
+                let arity = elements.len();
+                let statically_tuple = matches!(
+                    self.builder.local_ty(scrutinee),
+                    RuntimeTy::Tuple(slots) if slots.len() == arity
+                );
+                let refutable: Vec<(usize, AstPatId)> = elements
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|(_, sub)| !self.is_irrefutable_catch_all(*sub))
+                    .collect();
+                let shape_success = if refutable.is_empty() {
+                    success
+                } else {
+                    self.builder.create_block()
+                };
+                if statically_tuple {
+                    self.builder.goto(shape_success);
+                } else {
+                    self.emit_tuple_shape_branch(scrutinee, arity, shape_success, failure);
+                }
+                if !refutable.is_empty() {
+                    self.builder.set_current_block(shape_success);
+                    let last = refutable.len() - 1;
+                    for (n, (idx, sub)) in refutable.into_iter().enumerate() {
+                        let next = if n == last {
+                            success
+                        } else {
+                            self.builder.create_block()
+                        };
+                        let elem_local =
+                            self.project_tuple_pattern_element(scrutinee, sub, idx, arity)?;
+                        self.lower_pattern_test(elem_local, sub, next, failure)?;
+                        if n < last {
+                            self.builder.set_current_block(next);
+                        }
+                    }
+                }
+            }
             AstPattern::Array {
                 prefix,
                 rest,
@@ -14337,7 +14963,10 @@ impl<'db> LoweringContext<'db> {
             AstPattern::Or(parts) => parts
                 .iter()
                 .any(|part| self.is_irrefutable_catch_all(*part)),
-            AstPattern::Type(_) | AstPattern::Class { .. } | AstPattern::Array { .. } => false,
+            AstPattern::Type(_)
+            | AstPattern::Class { .. }
+            | AstPattern::Array { .. }
+            | AstPattern::Tuple(_) => false,
         }
     }
 
@@ -14443,6 +15072,17 @@ impl<'db> LoweringContext<'db> {
                     self.bind_pattern_inner(field_local, f.pat, root, f.pat, site)?;
                 }
             }
+            AstPattern::Tuple(elements) => {
+                let arity = elements.len();
+                for (idx, elem_pat) in elements.into_iter().enumerate() {
+                    if !self.pattern_binds_names(elem_pat) {
+                        continue;
+                    }
+                    let elem_local =
+                        self.project_tuple_pattern_element(scrutinee, elem_pat, idx, arity)?;
+                    self.bind_pattern_inner(elem_local, elem_pat, root, elem_pat, site)?;
+                }
+            }
             AstPattern::Array {
                 prefix,
                 rest,
@@ -14518,8 +15158,68 @@ impl<'db> LoweringContext<'db> {
                     self.collect_pattern_bindings(part, out);
                 }
             }
+            AstPattern::Tuple(elements) => {
+                for part in elements {
+                    self.collect_pattern_bindings(part, out);
+                }
+            }
             AstPattern::Wildcard | AstPattern::Type(_) => {}
         }
+    }
+
+    fn pattern_binds_names(&self, pat_id: AstPatId) -> bool {
+        let mut bindings = Vec::new();
+        self.collect_pattern_bindings(pat_id, &mut bindings);
+        !bindings.is_empty()
+    }
+
+    fn project_tuple_pattern_element(
+        &mut self,
+        scrutinee: Local,
+        elem_pat: AstPatId,
+        index: usize,
+        arity: usize,
+    ) -> Lowered<Local> {
+        fn slot(ty: &RuntimeTy, index: usize, arity: usize, out: &mut Vec<RuntimeTy>) {
+            match ty {
+                RuntimeTy::Tuple(slots) if slots.len() == arity => out.push(slots[index].clone()),
+                RuntimeTy::Union(members) => {
+                    for member in members {
+                        slot(member, index, arity, out);
+                    }
+                }
+                RuntimeTy::Unknown
+                | RuntimeTy::Interface(..)
+                | RuntimeTy::TypeVar(_)
+                | RuntimeTy::AssociatedTypeProjection { .. }
+                | RuntimeTy::TypeAlias(_) => out.push(RuntimeTy::Unknown),
+                _ => {}
+            }
+        }
+        let mut slots = Vec::new();
+        slot(&self.builder.local_ty(scrutinee), index, arity, &mut slots);
+        let elem_ty = match slots.len() {
+            0 => self.pat_ty(elem_pat)?,
+            1 => slots.pop().expect("one slot"),
+            _ => RuntimeTy::Union(slots.into()),
+        };
+        let index_local = self.builder.temp(RuntimeTy::Int);
+        self.builder.assign(
+            Place::local(index_local),
+            Rvalue::Use(Operand::Constant(Constant::Int(
+                i64::try_from(index).expect("a tuple slot index fits i64"),
+            ))),
+        );
+        let elem_local = self.builder.temp(elem_ty);
+        self.builder.assign(
+            Place::local(elem_local),
+            Rvalue::Use(Operand::Copy(Place::Index {
+                base: Box::new(Place::Local(scrutinee)),
+                index: index_local,
+                kind: IndexKind::Tuple,
+            })),
+        );
+        Ok(elem_local)
     }
 
     /// Declare every name an or-pattern binds, once, ahead of the
@@ -14615,6 +15315,17 @@ impl<'db> LoweringContext<'db> {
                         &field.field,
                     )?;
                     self.assign_pattern_to_existing(field_local, field.pat, root, field.pat, site)?;
+                }
+            }
+            AstPattern::Tuple(elements) => {
+                let arity = elements.len();
+                for (idx, elem_pat) in elements.into_iter().enumerate() {
+                    if !self.pattern_binds_names(elem_pat) {
+                        continue;
+                    }
+                    let elem_local =
+                        self.project_tuple_pattern_element(scrutinee, elem_pat, idx, arity)?;
+                    self.assign_pattern_to_existing(elem_local, elem_pat, root, elem_pat, site)?;
                 }
             }
             AstPattern::Array {
@@ -14793,6 +15504,7 @@ fn format_type_tag_name(tag: i64) -> String {
         baml_type::typetag::NULL => "null".to_string(),
         baml_type::typetag::FLOAT => "float".to_string(),
         baml_type::typetag::LIST => "list".to_string(),
+        baml_type::typetag::TUPLE => "tuple".to_string(),
         baml_type::typetag::MAP => "map".to_string(),
         baml_type::typetag::ENUM => "enum".to_string(),
         baml_type::typetag::FUNCTION => "function".to_string(),
@@ -15158,26 +15870,91 @@ fn check_function_call_layouts(function: &MirFunction<'_>) -> Result<(), MirInte
         .try_for_each(check_function_call_layouts)
 }
 
-/// Lower one function to MIR.
+/// Lower one function to MIR, with the calls the optimizer inlines replaced
+/// by their callees' bodies at [`OptLevel::Two`](crate::OptLevel::Two).
 ///
-/// Tracked (with `(func_loc, opt)` as the memo key) so emit's parallel Pass-4
-/// stage can warm the shared memo table from worker database handles and the
-/// main thread's re-query is a cache hit branded with its own `'db` — see
-/// `lower_seed_mirs` in the emit crate. `no_eq`: nothing tracked consumes the
-/// output, so backdating is inert and the MIR tree carries no `PartialEq`.
+/// Both halves are tracked (with `(func_loc, opt)` as the memo key) so emit's
+/// parallel Pass-4 stage can warm the shared memo table from worker database
+/// handles and the main thread's re-query is a cache hit branded with its own
+/// `'db` — see `lower_seed_mirs` in the emit crate.
 ///
 /// Lowering runs on CHECKED programs only, so it cannot fail on a user's
 /// account: `Err` is an internal inconsistency between what the checker
 /// recorded and what lowering finds. Such a function has no MIR — never a
 /// placeholder body that compiles and misbehaves when run — and the compile
 /// fails with the error.
-#[salsa::tracked(returns(ref), no_eq)]
 pub fn lower_function<'db>(
+    db: &'db dyn crate::Db,
+    func_loc: FunctionLoc<'db>,
+    opt: crate::OptLevel,
+) -> &'db Result<MirFunction<'db>, MirInternalError> {
+    if opt >= crate::OptLevel::Two
+        && let Some(inlined) = lower_function_inlined(db, func_loc, opt)
+    {
+        return inlined;
+    }
+    lower_function_local(db, func_loc, opt)
+}
+
+/// One function's MIR from its own source alone: no pass has looked at
+/// another function's body. This is what the inliner copies from, so reading
+/// a callee never depends on a caller's result, however they call each other.
+///
+/// `no_eq`: nothing tracked compares the output, so backdating is inert and
+/// the MIR tree carries no `PartialEq`.
+#[salsa::tracked(returns(ref), no_eq)]
+pub(crate) fn lower_function_local<'db>(
     db: &'db dyn crate::Db,
     func_loc: FunctionLoc<'db>,
     opt: crate::OptLevel,
 ) -> Result<MirFunction<'db>, MirInternalError> {
     lower_function_impl(db, func_loc, opt)
+}
+
+/// [`lower_function_local`] with eligible calls inlined and the result
+/// cleaned up again, or `None` when no call was inlined and the local MIR
+/// stands as it is.
+#[salsa::tracked(returns(ref), no_eq)]
+fn lower_function_inlined<'db>(
+    db: &'db dyn crate::Db,
+    func_loc: FunctionLoc<'db>,
+    opt: crate::OptLevel,
+) -> Option<Result<MirFunction<'db>, MirInternalError>> {
+    let local = lower_function_local(db, func_loc, opt).as_ref().ok()?;
+    let mut mir = local.clone();
+    if !optimize::inline::inline_function(db, func_loc, &mut mir, opt) {
+        return None;
+    }
+    optimize::optimize_function_tree(db, &mut mir, opt);
+    // With the closures gone, what they captured need not live in cells.
+    if optimize::inline::release_cells(&mut mir) {
+        optimize::optimize_function_tree(db, &mut mir, opt);
+    }
+    Some(Ok(mir))
+}
+
+/// An `ai.Client.invoke` implementation, or `ai.stream.TurnStream._settle`:
+/// the functions whose returned turn telemetry charges as model usage.
+pub fn is_model_invoke<'db>(db: &'db dyn crate::Db, func_loc: FunctionLoc<'db>) -> bool {
+    use baml_compiler2_hir_ty::callable::{callable_display_name, callable_owner_type};
+    let function = DeclRef::Source(func_loc);
+    let Some(owner) = callable_owner_type(db, function) else {
+        return false;
+    };
+    if !baml_compiler2_hir::package::lang_roots(db).is(baml_base::LangPackage::Ai, owner.root()) {
+        return false;
+    }
+    let namespace: Vec<&str> = owner.namespace().iter().map(Name::as_str).collect();
+    match (
+        namespace.as_slice(),
+        owner.name().as_str(),
+        callable_display_name(db, function).as_str(),
+    ) {
+        // The interface's own `invoke` is abstract, so only implementations
+        // reach codegen.
+        ([], "Client", "invoke") | (["stream"], "TurnStream", "_settle") => true,
+        _ => false,
+    }
 }
 
 fn lower_function_impl<'db>(
@@ -15251,6 +16028,7 @@ fn lower_function_impl<'db>(
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 }],
                 entry: BlockId(0),
                 // The body is a lone `Unreachable`: control never enters it,
@@ -15269,6 +16047,29 @@ fn lower_function_impl<'db>(
             lambdas: vec![],
             signature: None,
         }),
+    }
+}
+
+fn index_kind_for(ty: &RuntimeTy) -> IndexKind {
+    if is_tuple_runtime_ty(ty) {
+        IndexKind::Tuple
+    } else if matches!(ty, RuntimeTy::List(..) | RuntimeTy::Uint8Array) {
+        IndexKind::Array
+    } else {
+        IndexKind::Map
+    }
+}
+
+fn is_tuple_runtime_ty(ty: &RuntimeTy) -> bool {
+    match ty {
+        RuntimeTy::Tuple(_) => true,
+        RuntimeTy::Union(members) => {
+            !members.is_empty()
+                && members
+                    .iter()
+                    .all(|member| matches!(member, RuntimeTy::Tuple(_)))
+        }
+        _ => false,
     }
 }
 
