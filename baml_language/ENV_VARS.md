@@ -42,7 +42,6 @@ Windows keeps an empty `login/cache/<endpoint-hash>.lock` beside each credential
 | `BAML_LOG` | Level for `log.*` output: `off`, `error`, `warn`, `info`, `debug`, `trace`. For `baml run` and `baml test` it is the same as `--log` and defaults to `info`. A packed program prints none by default; set it to print them to stderr. Its publisher can rename the variable with `[pack.env_var_names]` (`BAML_LOG = "ACME_LOG"`), but cannot turn it off. Telemetry records `log.*` events whatever this is set to. |
 | `BAML_TELEMETRY` | Runtime tracing level: `off`, `low`, `medium` (default), `high`. Set `off` to disable recording and cloud uploads in CLI runs/tests and native generated SDKs/packed programs using the standard control, including when logged in. |
 | `BOUNDARY_API_URL` | Boundary API gateway for login, cloud queries and telemetry. Overrides `[boundary].api_url`; default `https://api.prod.bcs.boundaryml.com`. |
-| `BOUNDARY_CONTROL_API_URL` | Control-plane endpoint for dashboard management. Overrides `[boundary].control_api_url`; default `https://services.cloud.boundaryml.com` with the production API gateway. A custom API gateway requires an explicit control-plane endpoint. URLs must use HTTPS or loopback HTTP. |
 | `BOUNDARY_API_KEY` | Non-interactive Boundary credential for cloud queries and telemetry. Takes precedence over saved user login. The sentinel `local` selects local recordings instead of cloud uploads when the artifact permits this API-key binding. |
 | `BOUNDARY_PROJECT` | Cloud target as `org_handle/project_name`. Overrides `[boundary].project`; `baml cloud --project` takes precedence. |
 | `BAML_CLI_ALLOW_DIRECT` | Hides the "don't run baml-cli directly" warning. The wrapper sets it. |
@@ -52,7 +51,7 @@ Windows keeps an empty `login/cache/<endpoint-hash>.lock` beside each credential
 
 ## Dashboards
 
-Run `baml cloud auth login` before managing dashboards. The saved login is refreshed at `BOUNDARY_API_URL`; dashboard management sends the resulting access token to `BOUNDARY_CONTROL_API_URL`. Uploads and downloads use a short-lived capability for one bundle at the returned data-plane endpoint. Dashboard commands use the saved user login, independently of `BOUNDARY_API_KEY`.
+Run `baml cloud auth login` before managing dashboards. Dashboard management and HTML storage use the API data plane selected by `BOUNDARY_API_URL` or `[boundary].api_url`. The saved login is sent only to that endpoint; uploads and downloads use a short-lived capability for one bundle. Dashboard commands use the saved user login, independently of `BOUNDARY_API_KEY`.
 
 Create with `baml cloud dashboard create dashboard.html --project acme/app --key overview --name Overview`. Creation needs `dashboards:write` and stores the HTML in `production` unless `--env` or `--environment` selects another environment. Update with `baml cloud dashboard update dashboard.html --id dsh_0123456789abcdef0123456789abcdef --name Overview --expected-version 1`; a stale version fails rather than overwriting another save.
 

@@ -1,8 +1,8 @@
-//! Dashboard management uses the control plane. The saved login is refreshed only at its API
-//! endpoint; storage requests carry a capability for one bundle, never the login.
+//! Dashboard management and HTML use the configured API data plane. The saved login stays
+//! at that endpoint; a transfer carries only its capability for one bundle.
 use std::{
     io::Read as _,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -11,9 +11,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{
-    ApiErrorBody, Client, Endpoint, Error, HttpFailure, Secret, StoredSession, error::Result,
-};
+use crate::{ApiErrorBody, Endpoint, Error, HttpFailure, Secret, StoredSession, error::Result};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
@@ -38,7 +36,8 @@ pub struct Publication {
 struct PreparedVersion {
     dashboard_id: String,
     version_id: String,
-    data_plane_url: String,
+    #[serde(default)]
+    data_plane_url: Option<String>,
     upload_token: Secret,
     expires_at: u64,
 }
@@ -72,27 +71,21 @@ pub struct RetrievedDashboard {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ReadAccess {
-    data_plane_url: String,
+    #[serde(default)]
+    data_plane_url: Option<String>,
     bundle_id: String,
     access_token: Secret,
     expires_at: u64,
 }
 
-struct Access {
-    token: Secret,
-    expires_at: u64,
-}
-
 pub struct DashboardClient {
-    control: Endpoint,
-    api: Client,
+    endpoint: Endpoint,
     login: StoredSession,
     http: reqwest::blocking::Client,
-    access: Mutex<Option<Access>>,
 }
 
 impl DashboardClient {
-    pub fn new(control: Endpoint, api: Client, login: StoredSession) -> Result<Self> {
+    pub fn new(endpoint: Endpoint, login: StoredSession) -> Result<Self> {
         require(
             login
                 .refresh_token
@@ -101,137 +94,53 @@ impl DashboardClient {
             "Dashboard operations require a saved login; run baml cloud auth login",
         )?;
         Ok(Self {
-            control,
-            api,
+            endpoint,
             login,
             http: reqwest::blocking::Client::builder()
                 .timeout(REQUEST_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(transport)?,
-            access: Mutex::new(None),
         })
     }
 
-    fn token(&self) -> Result<Secret> {
-        let timestamp = now()?;
-        let mut access = self
-            .access
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(access) = access
-            .as_ref()
-            .filter(|access| access.expires_at > timestamp)
-        {
-            return Ok(access.token.clone());
-        }
-        let session = self.api.refresh(&self.login)?;
-        require(
-            session.expires_at > now()?,
-            "Boundary returned an expired login",
-        )?;
-        let token = session.access_token;
-        *access = Some(Access {
-            token: token.clone(),
-            expires_at: session.expires_at,
-        });
-        Ok(token)
-    }
-
     fn url(&self, segments: &[&str]) -> Result<url::Url> {
-        let mut url = url::Url::parse(self.control.as_str())?;
+        let mut url = url::Url::parse(self.endpoint.as_str())?;
         url.path_segments_mut()
-            .map_err(|()| Error::Endpoint("Boundary control API must be a base URL"))?
+            .map_err(|()| Error::Endpoint("Boundary API must be a base URL"))?
             .pop_if_empty()
             .extend(segments);
         Ok(url)
     }
 
     fn send(&self, method: &Method, url: &url::Url, body: Option<&Value>) -> Result<Response> {
-        for attempt in 0..2 {
-            let token = self.token()?;
-            let mut request = self
-                .http
-                .request(method.clone(), url.clone())
-                .bearer_auth(token.expose());
-            if let Some(body) = body {
-                request = request.json(body);
-            }
-            let response = request.send().map_err(transport)?;
-            // A refused access token changes nothing. Renew once at the login's own endpoint.
-            if attempt == 0 && response.status() == StatusCode::UNAUTHORIZED {
-                let mut access = self
-                    .access
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if access
-                    .as_ref()
-                    .is_some_and(|access| access.token.expose() == token.expose())
-                {
-                    *access = None;
-                }
-                continue;
-            }
-            if !response.status().is_success() {
-                return Err(failure(
-                    response,
-                    &[token.expose(), self.login.refresh_token.expose()],
-                )
-                .into());
-            }
-            return Ok(response);
+        let mut request = self
+            .http
+            .request(method.clone(), url.clone())
+            .bearer_auth(self.login.refresh_token.expose());
+        if let Some(body) = body {
+            request = request.json(body);
         }
-        unreachable!("the last request returns")
+        let response = request.send().map_err(transport)?;
+        if !response.status().is_success() {
+            return Err(failure(response, &[self.login.refresh_token.expose()]).into());
+        }
+        Ok(response)
     }
 
     fn get<T: DeserializeOwned>(&self, url: &url::Url) -> Result<T> {
         read_json(self.send(&Method::GET, url, None)?)
     }
 
-    fn project(&self, selected: &str) -> Result<String> {
-        #[derive(Deserialize)]
-        struct Session {
-            organizations: Vec<Organization>,
-        }
-        #[derive(Deserialize)]
-        struct Organization {
-            slug: Option<String>,
-            projects: Vec<Project>,
-        }
-        #[derive(Deserialize)]
-        struct Project {
-            id: String,
-            name: String,
-        }
-        let (organization, project) = selected
-            .split_once('/')
-            .filter(|(org, project)| {
-                !org.is_empty() && !project.is_empty() && !project.contains('/')
-            })
-            .ok_or(Error::Protocol(
-                "Cloud project must be organization/project",
-            ))?;
-        let session: Session = self.get(&self.url(&["v1", "session"])?)?;
-        session
-            .organizations
-            .into_iter()
-            .filter(|org| org.slug.as_deref() == Some(organization))
-            .flat_map(|org| org.projects)
-            .find(|candidate| candidate.name == project)
-            .map(|project| project.id)
-            .ok_or_else(|| HttpFailure::new(StatusCode::NOT_FOUND).into())
-    }
-
     fn metadata(&self, lookup: &DashboardLookup) -> Result<PublishedDashboard> {
         match lookup {
             DashboardLookup::Key { project, key } => {
-                let project = self.project(project)?;
                 let dashboard: PublishedDashboard =
-                    self.get(&self.url(&["v1", "projects", &project, "dashboards", key])?)?;
+                    self.get(&self.url(&["v1", "projects", project, "dashboards", key])?)?;
                 require(
                     dashboard_id(&dashboard.id)
                         && dashboard.key == *key
-                        && dashboard.project_id == project,
+                        && (project.contains('/') || dashboard.project_id == *project),
                     "Boundary returned a different dashboard",
                 )?;
                 Ok(dashboard)
@@ -280,26 +189,14 @@ impl DashboardClient {
                 None,
             )
         } else {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Environment {
-                project_id: String,
-                environment_id: String,
-            }
             let DashboardLookup::Key { project, key } = &publication.lookup else {
                 return Err(Error::Protocol("Create a dashboard with --key, not --id"));
             };
-            let mut lookup = self.url(&["v1", "environment-lookup"])?;
-            lookup
-                .query_pairs_mut()
-                .append_pair("project", project)
-                .append_pair("environment", &publication.environment);
-            let environment: Environment = self.get(&lookup)?;
             (
-                self.url(&["v1", "projects", &environment.project_id, "dashboards"])?,
-                json!({"key": key, "name": publication.name, "environmentId": environment.environment_id, "sha256": sha256, "size": size}),
+                self.url(&["v1", "projects", project, "dashboards"])?,
+                json!({"key": key, "name": publication.name, "environmentId": publication.environment, "sha256": sha256, "size": size}),
                 None,
-                Some(environment.project_id),
+                Some(project.clone()),
             )
         };
         let upload: PreparedVersion = read_json(self.send(&Method::POST, &url, Some(&body))?)?;
@@ -313,8 +210,13 @@ impl DashboardClient {
                 .is_none_or(|id| *id == upload.dashboard_id),
             "Boundary prepared a different dashboard",
         )?;
-        let (storage, remaining) =
-            self.dashboard_storage(&upload.data_plane_url, upload.expires_at)?;
+        let (storage, remaining) = self.dashboard_storage(
+            upload
+                .data_plane_url
+                .as_deref()
+                .unwrap_or(self.endpoint.as_str()),
+            upload.expires_at,
+        )?;
         let response = self
             .http
             .put(format!(
@@ -340,7 +242,8 @@ impl DashboardClient {
             "Boundary published a different dashboard bundle",
         )?;
         require(
-            expected_project.is_none_or(|project| project == published.project_id),
+            expected_project
+                .is_none_or(|project| project.contains('/') || project == published.project_id),
             "Boundary published a dashboard in a different project",
         )?;
         if let DashboardLookup::Key { key, .. } = &publication.lookup {
@@ -360,7 +263,7 @@ impl DashboardClient {
     fn dashboard_storage(&self, url: &str, expires_at: u64) -> Result<(Endpoint, Duration)> {
         let storage = Endpoint::parse(url)?;
         require(
-            !self.control.as_str().starts_with("https:") || storage.as_str().starts_with("https:"),
+            !self.endpoint.as_str().starts_with("https:") || storage.as_str().starts_with("https:"),
             "Boundary dashboard transfer cannot downgrade HTTPS",
         )?;
         let remaining = Duration::from_secs(expires_at)
@@ -377,17 +280,9 @@ impl DashboardClient {
     }
 
     fn storage_failure(&self, response: Response, capability: &Secret) -> HttpFailure {
-        let access = self
-            .access
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         failure(
             response,
-            &[
-                self.login.refresh_token.expose(),
-                capability.expose(),
-                access.as_ref().map_or("", |access| access.token.expose()),
-            ],
+            &[self.login.refresh_token.expose(), capability.expose()],
         )
     }
 
@@ -409,8 +304,13 @@ impl DashboardClient {
                 version_id(&access.bundle_id),
                 "Boundary returned an invalid dashboard bundle ID",
             )?;
-            let (storage, remaining) =
-                self.dashboard_storage(&access.data_plane_url, access.expires_at)?;
+            let (storage, remaining) = self.dashboard_storage(
+                access
+                    .data_plane_url
+                    .as_deref()
+                    .unwrap_or(self.endpoint.as_str()),
+                access.expires_at,
+            )?;
             let response = self
                 .http
                 .get(format!(
@@ -461,13 +361,6 @@ impl DashboardClient {
 // Allow slow uplinks at 64 KiB/s plus response time, bounded by ten minutes and the capability.
 fn upload_timeout(size: u64, remaining: Duration) -> Duration {
     Duration::from_secs(30_u64.saturating_add(size.div_ceil(64 * 1024)).min(600)).min(remaining)
-}
-
-fn now() -> Result<u64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Protocol("System clock is before the Unix epoch"))?
-        .as_secs())
 }
 
 fn require(condition: bool, message: &'static str) -> Result<()> {

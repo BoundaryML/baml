@@ -209,15 +209,10 @@ impl Selection {
 fn client(cx: &CommandContext) -> Result<bcs_api::dashboards::DashboardClient> {
     let settings = settings(cx)?;
     let endpoint = settings.endpoint()?;
-    let control = settings.control_endpoint(&endpoint)?;
     let stored = bcs_api::store(&endpoint)
         .read()?
         .context("Dashboard operations require a saved login; run baml cloud auth login")?;
-    Ok(bcs_api::dashboards::DashboardClient::new(
-        control,
-        bcs_api::Client::new(endpoint)?,
-        stored,
-    )?)
+    Ok(bcs_api::dashboards::DashboardClient::new(endpoint, stored)?)
 }
 
 impl UploadArgs {

@@ -1,6 +1,6 @@
 use serde_json::json;
 use wiremock::{
-    Mock, MockServer, Request, ResponseTemplate,
+    Mock, MockServer, ResponseTemplate,
     matchers::{body_json, header, method, path, query_param},
 };
 
@@ -9,74 +9,34 @@ use super::*;
 const DASHBOARD: &str = "dsh_0123456789abcdef0123456789abcdef";
 const VERSION: &str = "dsv_0123456789abcdef0123456789abcdef";
 const REFRESH: &str = "bdry_session_native";
-const ACCESS: &str = "bdry_session_access";
 
 struct Servers {
     api: MockServer,
-    control: MockServer,
     storage: MockServer,
 }
-
 impl Servers {
     async fn start() -> Self {
-        let servers = Self {
+        Self {
             api: MockServer::start().await,
-            control: MockServer::start().await,
             storage: MockServer::start().await,
-        };
-        Mock::given(method("POST"))
-            .and(path("/v1/auth/refresh"))
-            .and(body_json(json!({"refreshToken": REFRESH})))
-            .respond_with(ResponseTemplate::new(200).set_body_json(session(ACCESS)))
-            .expect(1)
-            .mount(&servers.api)
-            .await;
-        servers
+        }
     }
     async fn run<T: Send + 'static>(
         &self,
         call: impl FnOnce(DashboardClient) -> T + Send + 'static,
     ) -> T {
         let api = self.api.uri();
-        let control = self.control.uri();
-        tokio::task::spawn_blocking(move || call(client(&api, &control)))
+        tokio::task::spawn_blocking(move || call(client(&api)))
             .await
             .unwrap()
     }
-    async fn project(&self) {
-        Mock::given(method("GET"))
-            .and(path("/v1/session"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"organizations": [
-                    {"slug": "acme", "projects": [{"id": "app", "name": "app"}]}
-                ]})),
-            )
-            .mount(&self.control)
-            .await;
-    }
-    async fn environment(&self) {
-        Mock::given(method("GET"))
-            .and(path("/v1/environment-lookup"))
-            .and(query_param("project", "acme/app"))
-            .and(query_param("environment", "production"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"projectId": "app", "environmentId": "env-production"})),
-            )
-            .expect(1)
-            .mount(&self.control)
-            .await;
-    }
     async fn credentials(&self, storage_token: &str) {
-        let api = self.api.received_requests().await.unwrap();
-        assert_eq!(api.len(), 1);
-        assert!(!api[0].headers.contains_key("authorization"));
-        for request in self.control.received_requests().await.unwrap() {
+        for request in self.api.received_requests().await.unwrap() {
+            let bundle = request.url.path().ends_with("/bundle");
             assert_eq!(
                 request.headers.get("authorization").unwrap(),
-                &format!("Bearer {ACCESS}")
+                &format!("Bearer {}", if bundle { storage_token } else { REFRESH })
             );
-            assert!(!String::from_utf8_lossy(&request.body).contains(REFRESH));
         }
         for request in self.storage.received_requests().await.unwrap() {
             assert_eq!(
@@ -84,17 +44,11 @@ impl Servers {
                 &format!("Bearer {storage_token}")
             );
             assert!(!format!("{:?}", request.headers).contains(REFRESH));
-            assert!(!format!("{:?}", request.headers).contains(ACCESS));
         }
     }
 }
-
-fn client(api: &str, control: &str) -> DashboardClient {
-    DashboardClient::new(Endpoint::parse(control).unwrap(), Client::new(Endpoint::parse(api).unwrap()).unwrap(),
-        serde_json::from_value(json!({"refreshToken": REFRESH, "caller": {"userId": "user", "email": "user@example.test"}})).unwrap()).unwrap()
-}
-fn session(token: &str) -> Value {
-    json!({"accessToken": token, "refreshToken": REFRESH, "expiresAt": 4_102_444_800_u64, "caller": {"userId": "user", "email": "user@example.test"}})
+fn client(api: &str) -> DashboardClient {
+    DashboardClient::new(Endpoint::parse(api).unwrap(), serde_json::from_value(json!({"refreshToken": REFRESH, "caller": {"userId":"user", "email":"user@example.test"}})).unwrap()).unwrap()
 }
 fn lookup() -> DashboardLookup {
     DashboardLookup::Key {
@@ -129,9 +83,6 @@ fn read_access(storage: &str) -> Value {
 async fn publication_uses_separate_credentials_and_exact_bytes_for_create_and_update() {
     for expected in [None, Some(4)] {
         let servers = Servers::start().await;
-        if expected.is_none() {
-            servers.environment().await;
-        }
         let html = b"<!doctype html>\n<h1>Private dashboard</h1>".to_vec();
         let mut body = json!({"name": "Overview", "sha256": hex::encode(Sha256::digest(&html)), "size": html.len()});
         let prepare = if let Some(expected) = expected {
@@ -139,15 +90,19 @@ async fn publication_uses_separate_credentials_and_exact_bytes_for_create_and_up
             format!("/v1/dashboards/{DASHBOARD}/versions")
         } else {
             body["key"] = json!("overview");
-            body["environmentId"] = json!("env-production");
-            "/v1/projects/app/dashboards".into()
+            body["environmentId"] = json!("production");
+            "/v1/projects/acme%2Fapp/dashboards".into()
         };
         Mock::given(method("POST"))
             .and(path(&prepare))
             .and(body_json(body))
-            .respond_with(ResponseTemplate::new(201).set_body_json(pending(&servers.storage.uri())))
+            .respond_with(ResponseTemplate::new(201).set_body_json({
+                let mut value = pending(&servers.api.uri());
+                value.as_object_mut().unwrap().remove("dataPlaneUrl");
+                value
+            }))
             .expect(1)
-            .mount(&servers.control)
+            .mount(&servers.api)
             .await;
         Mock::given(method("PUT"))
             .and(path(format!("/v1/dashboard-versions/{VERSION}/bundle")))
@@ -158,7 +113,7 @@ async fn publication_uses_separate_credentials_and_exact_bytes_for_create_and_up
                     .set_body_json(metadata(&html, expected.map_or(1, |version| version + 1))),
             )
             .expect(1)
-            .mount(&servers.storage)
+            .mount(&servers.api)
             .await;
         let sent = html.clone();
         let published = servers
@@ -176,14 +131,19 @@ async fn publication_uses_separate_credentials_and_exact_bytes_for_create_and_up
             published.latest.version,
             expected.map_or(1, |version| version + 1)
         );
+        let requests = servers.api.received_requests().await.unwrap();
         assert_eq!(
-            servers.storage.received_requests().await.unwrap()[0].body,
+            requests
+                .iter()
+                .find(|request| request.method == reqwest::Method::PUT)
+                .unwrap()
+                .body,
             html
         );
-        let control = servers.control.received_requests().await.unwrap();
-        assert_eq!(control.len(), if expected.is_some() { 1 } else { 2 });
+        let control = servers.api.received_requests().await.unwrap();
+        assert_eq!(control.len(), 2);
         assert!(
-            control.iter().all(
+            control.iter().filter(|request| request.method != reqwest::Method::PUT).all(
                 |request| !String::from_utf8_lossy(&request.body).contains("Private dashboard")
             )
         );
@@ -197,8 +157,8 @@ async fn rejected_preparation_never_uploads_and_public_errors_redact_the_session
         let servers = Servers::start().await;
         Mock::given(method("POST")).and(path(format!("/v1/dashboards/{DASHBOARD}/versions")))
             .respond_with(ResponseTemplate::new(status).insert_header("Retry-After", "7").set_body_json(json!({
-                "code": "PERMISSION_REQUIRED", "retryable": false, "message": format!("denied {REFRESH} {ACCESS}")
-            }))).expect(1).mount(&servers.control).await;
+                "code": "PERMISSION_REQUIRED", "retryable": false, "message": format!("denied {REFRESH}")
+            }))).expect(1).mount(&servers.api).await;
         let error = servers
             .run(|client| client.publish_dashboard(&publication(Some(1)), b"html".to_vec()))
             .await
@@ -213,7 +173,6 @@ async fn rejected_preparation_never_uploads_and_public_errors_redact_the_session
             "PERMISSION_REQUIRED"
         );
         assert!(!format!("{error:?} {error}").contains(REFRESH));
-        assert!(!format!("{error:?} {error}").contains(ACCESS));
         assert!(
             servers
                 .storage
@@ -222,7 +181,7 @@ async fn rejected_preparation_never_uploads_and_public_errors_redact_the_session
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(servers.control.received_requests().await.unwrap().len(), 1);
+        assert_eq!(servers.api.received_requests().await.unwrap().len(), 1);
     }
 }
 
@@ -241,7 +200,7 @@ async fn untrusted_upload_locations_and_expired_tokens_never_receive_a_credentia
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(201).set_body_json(response))
             .expect(1)
-            .mount(&servers.control)
+            .mount(&servers.api)
             .await;
         assert!(
             servers
@@ -277,22 +236,21 @@ fn upload_budget_scales_with_size_and_respects_capability_expiry() {
 #[tokio::test]
 async fn get_downloads_exact_bytes_with_only_the_read_capability_and_delete_uses_access() {
     let servers = Servers::start().await;
-    servers.project().await;
     let html = b"<!doctype html>\n<h1>Private saved dashboard</h1>";
     let mut renamed = metadata(html, 2);
     renamed["latest"]["id"] = json!("dsv_ffffffffffffffffffffffffffffffff");
     Mock::given(method("GET"))
-        .and(path("/v1/projects/app/dashboards/overview"))
+        .and(path("/v1/projects/acme%2Fapp/dashboards/overview"))
         .respond_with(ResponseTemplate::new(200).set_body_json(renamed))
         .expect(3)
-        .mount(&servers.control)
+        .mount(&servers.api)
         .await;
     Mock::given(method("GET"))
         .and(path(format!("/v1/dashboards/{DASHBOARD}/bundle-access")))
         .and(query_param("version", "2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(read_access(&servers.storage.uri())))
         .expect(1)
-        .mount(&servers.control)
+        .mount(&servers.api)
         .await;
     Mock::given(method("GET"))
         .and(path(format!("/v1/dashboard-versions/{VERSION}/bundle")))
@@ -304,7 +262,7 @@ async fn get_downloads_exact_bytes_with_only_the_read_capability_and_delete_uses
         .and(path(format!("/v1/dashboards/{DASHBOARD}/delete")))
         .respond_with(ResponseTemplate::new(204))
         .expect(1)
-        .mount(&servers.control)
+        .mount(&servers.api)
         .await;
     servers
         .run(move |client| {
@@ -324,7 +282,7 @@ async fn get_downloads_exact_bytes_with_only_the_read_capability_and_delete_uses
         .await;
     servers.credentials("read-secret").await;
     let deleted = servers
-        .control
+        .api
         .received_requests()
         .await
         .unwrap()
@@ -345,7 +303,7 @@ async fn invalid_read_capabilities_and_tampered_downloads_are_rejected() {
                     .set_body_json(json!({"dashboard": metadata(b"html", 2), "versions": []})),
             )
             .expect(1)
-            .mount(&servers.control)
+            .mount(&servers.api)
             .await;
         let mut access = read_access(&servers.storage.uri());
         match invalid {
@@ -358,7 +316,7 @@ async fn invalid_read_capabilities_and_tampered_downloads_are_rejected() {
             .and(path(format!("/v1/dashboards/{DASHBOARD}/bundle-access")))
             .respond_with(ResponseTemplate::new(200).set_body_json(access))
             .expect(1)
-            .mount(&servers.control)
+            .mount(&servers.api)
             .await;
         Mock::given(method("GET"))
             .respond_with(
@@ -395,10 +353,10 @@ async fn read_and_delete_denials_preserve_status_and_redact_the_login() {
         .respond_with(
             ResponseTemplate::new(403)
                 .set_body_json(json!({"code": "PERMISSION_REQUIRED", "retryable": false,
-                "message": format!("denied {REFRESH} {ACCESS}")})),
+                "message": format!("denied {REFRESH}")})),
         )
         .expect(1)
-        .mount(&servers.control)
+        .mount(&servers.api)
         .await;
         let error = servers
             .run(move |client| {
@@ -412,7 +370,6 @@ async fn read_and_delete_denials_preserve_status_and_redact_the_login() {
             .await;
         assert_eq!(error.status(), Some(StatusCode::FORBIDDEN));
         assert!(!format!("{error:?} {error}").contains(REFRESH));
-        assert!(!format!("{error:?} {error}").contains(ACCESS));
         assert!(
             servers
                 .storage
@@ -425,65 +382,38 @@ async fn read_and_delete_denials_preserve_status_and_redact_the_login() {
 }
 
 #[tokio::test]
-async fn delete_by_id_does_not_need_read_and_renews_a_refused_access_token_once() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let api = MockServer::start().await;
-    let control = MockServer::start().await;
-    let refreshes = Arc::new(AtomicUsize::new(0));
-    let count = refreshes.clone();
-    Mock::given(method("POST"))
-        .and(path("/v1/auth/refresh"))
-        .respond_with(move |_: &Request| {
-            ResponseTemplate::new(200).set_body_json(session(
-                if count.fetch_add(1, Ordering::SeqCst) == 0 {
-                    ACCESS
-                } else {
-                    "bdry_session_renewed"
-                },
-            ))
-        })
-        .expect(2)
-        .mount(&api)
-        .await;
+async fn a_refused_native_login_is_not_retried_or_sent_elsewhere() {
+    let servers = Servers::start().await;
     Mock::given(method("POST"))
         .and(path(format!("/v1/dashboards/{DASHBOARD}/delete")))
-        .and(header("authorization", format!("Bearer {ACCESS}")))
         .respond_with(ResponseTemplate::new(401))
         .expect(1)
-        .mount(&control)
+        .mount(&servers.api)
         .await;
-    Mock::given(method("POST"))
-        .and(path(format!("/v1/dashboards/{DASHBOARD}/delete")))
-        .and(header("authorization", "Bearer bdry_session_renewed"))
-        .respond_with(ResponseTemplate::new(204))
-        .expect(1)
-        .mount(&control)
-        .await;
-    let api_url = api.uri();
-    let control_url = control.uri();
-    tokio::task::spawn_blocking(move || {
-        assert_eq!(
-            client(&api_url, &control_url)
-                .delete_dashboard(&DashboardLookup::Id(DASHBOARD.into()))
-                .unwrap(),
-            DASHBOARD
-        );
-    })
-    .await
-    .unwrap();
-    assert_eq!(refreshes.load(Ordering::SeqCst), 2);
-    assert_eq!(control.received_requests().await.unwrap().len(), 2);
+    let error = servers
+        .run(|client| client.delete_dashboard(&DashboardLookup::Id(DASHBOARD.into())))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(StatusCode::UNAUTHORIZED));
+    assert_eq!(servers.api.received_requests().await.unwrap().len(), 1);
+    assert!(
+        servers
+            .storage
+            .received_requests()
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
 async fn publication_rejects_metadata_for_a_different_bundle_or_project() {
     for field in ["version", "project"] {
         let servers = Servers::start().await;
-        servers.environment().await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(201).set_body_json(pending(&servers.storage.uri())))
             .expect(1)
-            .mount(&servers.control)
+            .mount(&servers.api)
             .await;
         let mut published = metadata(b"html", 1);
         if field == "version" {
@@ -498,7 +428,14 @@ async fn publication_rejects_metadata_for_a_different_bundle_or_project() {
             .await;
         assert!(
             servers
-                .run(|client| client.publish_dashboard(&publication(None), b"html".to_vec()))
+                .run(|client| {
+                    let mut publication = publication(None);
+                    publication.lookup = DashboardLookup::Key {
+                        project: "app".into(),
+                        key: "overview".into(),
+                    };
+                    client.publish_dashboard(&publication, b"html".to_vec())
+                })
                 .await
                 .is_err()
         );
@@ -518,7 +455,7 @@ async fn management_and_storage_redirects_never_receive_credentials() {
         Mock::given(method("POST"))
             .respond_with(preparation)
             .expect(1)
-            .mount(&servers.control)
+            .mount(&servers.api)
             .await;
         Mock::given(method("PUT"))
             .respond_with(ResponseTemplate::new(307).insert_header("Location", redirected.uri()))
