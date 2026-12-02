@@ -691,17 +691,418 @@ mod tests {
 
             // Also verify target-native 128-bit atomic VCode instructions in disassembly.
             let disasm = native.disassembly.as_deref().expect("disassembly emitted");
-            if triple.starts_with("aarch64-") {
+            if triple == "aarch64-apple-darwin" {
                 assert!(
-                    disasm.contains("load_acquire_128") && disasm.contains("store_release_128"),
-                    "expected aarch64 `load_acquire_128`/`store_release_128` in disassembly for {triple}\n{disasm}"
+                    disasm.contains("dmb ishst ; stp ")
+                        && disasm.lines().any(|l| {
+                            let t = l.trim();
+                            t.starts_with("ldp ") && t.ends_with(']') && !t.contains("[sp")
+                        }),
+                    "expected Apple Silicon relaxed FEAT_LSE2 bare `ldp` / `dmb ishst ; stp` in disassembly for {triple}\n{disasm}"
                 );
+                assert!(
+                    !disasm.contains("dmb ish ")
+                        && !disasm.contains("dmb ishld")
+                        && !disasm.contains("load_acquire_128")
+                        && !disasm.contains("store_release_128"),
+                    "Apple Silicon relaxed heap slots must emit zero SeqCst `dmb ish`/`dmb ishld` and zero LL/SC `ldaxp`/`stxp` for {triple}\n{disasm}"
+                );
+            } else if triple.starts_with("aarch64-") {
+                let host_aarch64_lse2 = {
+                    #[cfg(target_arch = "aarch64")]
+                    {
+                        triple == TargetTriple::host().0
+                            && std::arch::is_aarch64_feature_detected!("lse2")
+                    }
+                    #[cfg(not(target_arch = "aarch64"))]
+                    {
+                        false
+                    }
+                };
+                if host_aarch64_lse2 {
+                    assert!(
+                        disasm.contains("dmb ishst ; stp ")
+                            && !disasm.contains("dmb ish ")
+                            && !disasm.contains("dmb ishld")
+                            && !disasm.contains("load_acquire_128")
+                            && !disasm.contains("store_release_128"),
+                        "expected LSE2-capable host AArch64 relaxed `ldp` / `dmb ishst ; stp` in disassembly for {triple}\n{disasm}"
+                    );
+                } else {
+                    assert!(
+                        disasm.contains("load_acquire_128") && disasm.contains("store_release_128"),
+                        "expected aarch64 `load_acquire_128`/`store_release_128` in disassembly for {triple}\n{disasm}"
+                    );
+                }
             } else {
-                assert!(
-                    disasm.contains("cmpxchg16b"),
-                    "expected x86_64 `cmpxchg16b` in disassembly for {triple}\n{disasm}"
-                );
+                let host_x86_avx = {
+                    #[cfg(target_arch = "x86_64")]
+                    {
+                        triple == TargetTriple::host().0
+                            && std::arch::is_x86_feature_detected!("avx")
+                    }
+                    #[cfg(not(target_arch = "x86_64"))]
+                    {
+                        false
+                    }
+                };
+                if host_x86_avx {
+                    assert!(
+                        disasm.contains("vmovdqa")
+                            && !disasm.contains("mfence")
+                            && !disasm.contains("cmpxchg16b"),
+                        "expected x86_64 AVX relaxed `vmovdqa` without `mfence`/`cmpxchg16b` in disassembly for {triple}\n{disasm}"
+                    );
+                } else {
+                    assert!(
+                        disasm.contains("cmpxchg16b"),
+                        "expected x86_64 `cmpxchg16b` in disassembly for {triple}\n{disasm}"
+                    );
+                }
             }
+        }
+    }
+
+    #[test]
+    fn verifies_lse2_and_avx_i128_atomic_vcode_and_machine_bytes() {
+        let program = atomic_slots_program();
+        let roots = CompileRoots::root_package(&program);
+        let opts = CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Release,
+            emit_clif: false,
+            emit_disassembly: true,
+        };
+
+        // 1. AArch64 Apple Silicon (`aarch64-apple-darwin`): relaxed FEAT_LSE2 heap slots.
+        let darwin = compile(
+            &program,
+            &roots,
+            None,
+            &TargetTriple("aarch64-apple-darwin".to_string()),
+            &opts,
+        )
+        .expect("compile aarch64-apple-darwin");
+        let darwin_disasm = darwin.disassembly.as_deref().expect("disassembly emitted");
+        let lse2_relaxed_loads = darwin_disasm
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                t.starts_with("ldp ") && t.ends_with(']') && !t.contains("[sp")
+            })
+            .count();
+        let lse2_pub_stores = darwin_disasm
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                t.starts_with("dmb ishst ; stp ") && t.ends_with(']')
+            })
+            .count();
+        assert!(
+            lse2_relaxed_loads >= 4,
+            "expected >= 4 relaxed FEAT_LSE2 bare `ldp` loads on aarch64-apple-darwin, got {lse2_relaxed_loads}\n{darwin_disasm}"
+        );
+        assert!(
+            lse2_pub_stores >= 4,
+            "expected >= 4 publication-safe FEAT_LSE2 `dmb ishst ; stp` stores on aarch64-apple-darwin, got {lse2_pub_stores}\n{darwin_disasm}"
+        );
+        assert!(
+            !darwin_disasm.contains("dmb ish ")
+                && !darwin_disasm.contains("dmb ish\n")
+                && !darwin_disasm.contains("dmb ishld")
+                && !darwin_disasm.contains("load_acquire_128")
+                && !darwin_disasm.contains("store_release_128"),
+            "aarch64-apple-darwin relaxed heap slots must emit zero SeqCst `dmb ish`/`dmb ishld` and zero LL/SC 128-bit atomics\n{darwin_disasm}"
+        );
+
+        // Verify exact encoded ARM64 machine words in the emitted Mach-O object:
+        // - `dmb ish`   = 0xD503_3BBF
+        // - `dmb ishst` = 0xD503_3ABF
+        // - `dmb ishld` = 0xD503_39BF
+        // - 64-bit signed-offset `ldp rt1, rt2, [rn, #0]`: top 17 bits = 0xA940_0000 (mask 0xFFFF_8000)
+        // - 64-bit signed-offset `stp rt1, rt2, [rn, #0]`: top 17 bits = 0xA900_0000 (mask 0xFFFF_8000)
+        let dmb_ish: u32 = 0xD503_3BBF;
+        let dmb_ishst: u32 = 0xD503_3ABF;
+        let dmb_ishld: u32 = 0xD503_39BF;
+        let words: Vec<u32> = darwin
+            .object
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| u32::from_le_bytes(c))
+            .collect();
+        let encoded_lse2_relaxed_loads = words
+            .windows(3)
+            .filter(|w| {
+                let is_ldp_zero = (w[1] & 0xFFFF_8000) == 0xA940_0000;
+                let rt1 = w[1] & 0x1F;
+                let rn = (w[1] >> 5) & 0x1F;
+                let rt2 = (w[1] >> 10) & 0x1F;
+                is_ldp_zero
+                    && rt1 != rt2
+                    && rn != 31
+                    && w[0] != dmb_ish
+                    && w[2] != dmb_ishld
+                    && w[2] != dmb_ish
+            })
+            .count();
+        let encoded_lse2_pub_stores = words
+            .windows(3)
+            .filter(|w| w[0] == dmb_ishst && (w[1] & 0xFFFF_8000) == 0xA900_0000 && w[2] != dmb_ish)
+            .count();
+        assert!(
+            encoded_lse2_relaxed_loads >= 4,
+            "expected >= 4 encoded bare `ldp rt1, rt2, [rn]` loads (no dmb ish/ishld) in Mach-O bytes, found {encoded_lse2_relaxed_loads}"
+        );
+        assert!(
+            encoded_lse2_pub_stores >= 4,
+            "expected >= 4 encoded `dmb ishst ; stp rt1, rt2, [rn]` stores (no trailing dmb ish) in Mach-O bytes, found {encoded_lse2_pub_stores}"
+        );
+
+        // 2. Portable AArch64 Linux (`aarch64-unknown-linux-gnu` without `has_lse2`):
+        //    falls back to LL/SC `load_acquire_128` / `store_release_128` (`ldaxp`/`stxp`).
+        let linux_arm64_overrides: &[(&str, &str)] =
+            if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+                &[("has_lse2", "false")]
+            } else {
+                &[]
+            };
+        let linux_arm64 = codegen::compile_program_with_isa_overrides(
+            &program,
+            &roots,
+            None,
+            &TargetTriple("aarch64-unknown-linux-gnu".to_string()),
+            opts,
+            linux_arm64_overrides,
+        )
+        .expect("compile aarch64-unknown-linux-gnu");
+        let linux_arm64_disasm = linux_arm64
+            .disassembly
+            .as_deref()
+            .expect("disassembly emitted");
+        assert!(
+            linux_arm64_disasm.contains("load_acquire_128")
+                && linux_arm64_disasm.contains("store_release_128"),
+            "portable aarch64-unknown-linux-gnu must fall back to LL/SC `load_acquire_128`/`store_release_128`\n{linux_arm64_disasm}"
+        );
+        assert!(
+            !linux_arm64_disasm.contains("dmb ish ; ldp ")
+                && !linux_arm64_disasm.contains("dmb ish ; stp ")
+                && !linux_arm64_disasm.contains("dmb ishst ; stp "),
+            "portable aarch64-unknown-linux-gnu without LSE2 must not emit LSE2 `ldp`/`stp` atomics\n{linux_arm64_disasm}"
+        );
+
+        // 3. x86_64 with `has_avx = true`: relaxed VEX `vmovdqa` loads & stores with ZERO `mfence`.
+        let x64_avx = codegen::compile_program_with_isa_overrides(
+            &program,
+            &roots,
+            None,
+            &TargetTriple("x86_64-unknown-linux-gnu".to_string()),
+            opts,
+            &[("has_avx", "true")],
+        )
+        .expect("compile x86_64 +avx");
+        let x64_avx_disasm = x64_avx.disassembly.as_deref().expect("disassembly emitted");
+        let vmovdqa_count = x64_avx_disasm.matches("vmovdqa ").count();
+        assert!(
+            vmovdqa_count >= 8,
+            "expected >= 8 VEX `vmovdqa` instructions (4 loads + 4 stores) on x86_64 +avx, got {vmovdqa_count}\n{x64_avx_disasm}"
+        );
+        assert!(
+            x64_avx_disasm.contains("vmovq ")
+                && x64_avx_disasm.contains("vpextrq ")
+                && x64_avx_disasm.contains("vpunpcklqdq "),
+            "expected VEX `vmovq`, `vpextrq`, `vpunpcklqdq` on x86_64 +avx\n{x64_avx_disasm}"
+        );
+        assert!(
+            !x64_avx_disasm.contains("mfence"),
+            "x86_64 +avx relaxed 128-bit atomic loads/stores must emit zero `mfence` (x86-TSO)\n{x64_avx_disasm}"
+        );
+        assert!(
+            !x64_avx_disasm.contains("cmpxchg16b"),
+            "x86_64 +avx 128-bit atomic load/store must emit zero `cmpxchg16b`\n{x64_avx_disasm}"
+        );
+        assert!(
+            !x64_avx_disasm.contains("vmovdqu"),
+            "x86_64 +avx 128-bit atomic load/store must use aligned `vmovdqa`, never `vmovdqu`\n{x64_avx_disasm}"
+        );
+        // Verify VEX-encoded `vmovdqa` load (opcode 0x6F) and store (opcode 0x7F) appear in ELF bytes.
+        let has_vex_vmovdqa_load = x64_avx
+            .object
+            .windows(3)
+            .any(|w| w[0] == 0xC5 && (w[1] & 0x7F) == 0x79 && w[2] == 0x6F)
+            || x64_avx.object.windows(4).any(|w| {
+                w[0] == 0xC4 && (w[1] & 0x1F) == 0x01 && (w[2] & 0x7F) == 0x79 && w[3] == 0x6F
+            });
+        let has_vex_vmovdqa_store = x64_avx
+            .object
+            .windows(3)
+            .any(|w| w[0] == 0xC5 && (w[1] & 0x7F) == 0x79 && w[2] == 0x7F)
+            || x64_avx.object.windows(4).any(|w| {
+                w[0] == 0xC4 && (w[1] & 0x1F) == 0x01 && (w[2] & 0x7F) == 0x79 && w[3] == 0x7F
+            });
+        assert!(
+            has_vex_vmovdqa_load && has_vex_vmovdqa_store,
+            "expected VEX-encoded vmovdqa load (0x6F) and store (0x7F) bytes in x86_64 +avx object"
+        );
+
+        // 4. x86_64 with `has_avx = false` (baseline portable): falls back to `cmpxchg16b`.
+        let x64_baseline = codegen::compile_program_with_isa_overrides(
+            &program,
+            &roots,
+            None,
+            &TargetTriple("x86_64-unknown-linux-gnu".to_string()),
+            opts,
+            &[("has_avx", "false")],
+        )
+        .expect("compile x86_64 baseline");
+        let x64_baseline_disasm = x64_baseline
+            .disassembly
+            .as_deref()
+            .expect("disassembly emitted");
+        assert!(
+            x64_baseline_disasm.contains("cmpxchg16b"),
+            "x86_64 baseline without AVX must fall back to `cmpxchg16b`\n{x64_baseline_disasm}"
+        );
+        assert!(
+            !x64_baseline_disasm.contains("vmovdqa"),
+            "x86_64 baseline without AVX must not emit `vmovdqa`\n{x64_baseline_disasm}"
+        );
+    }
+
+    #[test]
+    fn verifies_seqcst_i128_atomics_without_relaxed_flag() {
+        use std::str::FromStr;
+
+        use cranelift_codegen::{
+            Context,
+            control::ControlPlane,
+            ir::{AbiParam, Function, InstBuilder, MemFlagsData, Signature, types},
+            isa,
+            settings::{self, Configurable},
+        };
+        use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+        use target_lexicon::Triple;
+
+        // Verify `MemFlagsData` `"relaxed"` text Display and `set_by_name` round-trip.
+        let mut parsed = MemFlagsData::new();
+        assert!(!parsed.relaxed());
+        assert_eq!(parsed.set_by_name("relaxed"), Ok(true));
+        assert!(parsed.relaxed());
+        assert!(parsed.to_string().contains("relaxed"));
+
+        let build_seqcst_fn = |isa: &dyn isa::TargetIsa| {
+            let mut sig = Signature::new(isa.default_call_conv());
+            sig.params.push(AbiParam::new(types::I64));
+            sig.params.push(AbiParam::new(types::I64));
+            sig.params.push(AbiParam::new(types::I64));
+            sig.returns.push(AbiParam::new(types::I64));
+            sig.returns.push(AbiParam::new(types::I64));
+
+            let mut func =
+                Function::with_name_signature(cranelift_codegen::ir::UserFuncName::user(0, 0), sig);
+            let mut fb_ctx = FunctionBuilderContext::new();
+            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
+            let block = builder.create_block();
+            builder.append_block_params_for_function_params(block);
+            builder.switch_to_block(block);
+            builder.seal_block(block);
+
+            let addr = builder.block_params(block)[0];
+            let lo = builder.block_params(block)[1];
+            let hi = builder.block_params(block)[2];
+            let val = builder.ins().iconcat(lo, hi);
+            // Non-relaxed `MemFlagsData::trusted()` MUST remain full SeqCst!
+            let flags = MemFlagsData::trusted();
+            assert!(!flags.relaxed());
+            builder.ins().atomic_store(flags, val, addr);
+            let loaded = builder.ins().atomic_load(types::I128, flags, addr);
+            let (out_lo, out_hi) = builder.ins().isplit(loaded);
+            builder.ins().return_(&[out_lo, out_hi]);
+            builder.finalize(isa.frontend_config());
+            func
+        };
+
+        // 1. AArch64 LSE2 non-relaxed -> `dmb ish ; stp ; dmb ish` and `dmb ish ; ldp ; dmb ishld`.
+        {
+            let mut flag_builder = settings::builder();
+            flag_builder.set("opt_level", "speed").unwrap();
+            let mut isa_builder =
+                isa::lookup(Triple::from_str("aarch64-apple-darwin").unwrap()).unwrap();
+            isa_builder.set("has_lse2", "true").unwrap();
+            let isa = isa_builder
+                .finish(settings::Flags::new(flag_builder))
+                .unwrap();
+
+            let mut ctx = Context::for_function(build_seqcst_fn(isa.as_ref()));
+            ctx.set_disasm(true);
+            let mut ctrl = ControlPlane::default();
+            let compiled = ctx.compile(isa.as_ref(), &mut ctrl).unwrap();
+            let vcode = compiled.vcode.as_deref().expect("vcode emitted");
+            assert!(
+                vcode.contains("dmb ish ; ldp ")
+                    && vcode.contains(" ; dmb ishld")
+                    && vcode.contains("dmb ish ; stp ")
+                    && vcode.contains(" ; dmb ish"),
+                "non-relaxed AArch64 LSE2 must emit full SeqCst fences\n{vcode}"
+            );
+            assert!(
+                !vcode.contains("dmb ishst"),
+                "non-relaxed AArch64 LSE2 must not weaken store to `dmb ishst`\n{vcode}"
+            );
+
+            let dmb_ish: u32 = 0xD503_3BBF;
+            let dmb_ishld: u32 = 0xD503_39BF;
+            let words: Vec<u32> = compiled
+                .buffer
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&c| u32::from_le_bytes(c))
+                .collect();
+            assert!(
+                words.windows(3).any(|w| {
+                    let is_ldp_zero = (w[1] & 0xFFFF_8000) == 0xA940_0000;
+                    let rt1 = w[1] & 0x1F;
+                    let rt2 = (w[1] >> 10) & 0x1F;
+                    w[0] == dmb_ish && is_ldp_zero && rt1 != rt2 && w[2] == dmb_ishld
+                }),
+                "expected encoded `dmb ish ; ldp ; dmb ishld` in SeqCst AArch64 LSE2 code"
+            );
+            assert!(
+                words.windows(3).any(|w| {
+                    w[0] == dmb_ish && (w[1] & 0xFFFF_8000) == 0xA900_0000 && w[2] == dmb_ish
+                }),
+                "expected encoded `dmb ish ; stp ; dmb ish` in SeqCst AArch64 LSE2 code"
+            );
+        }
+
+        // 2. x86_64 AVX non-relaxed -> VEX `vmovdqa` load & store WITH `mfence`.
+        {
+            let mut flag_builder = settings::builder();
+            flag_builder.set("opt_level", "speed").unwrap();
+            let mut isa_builder =
+                isa::lookup(Triple::from_str("x86_64-unknown-linux-gnu").unwrap()).unwrap();
+            isa_builder.set("has_cmpxchg16b", "true").unwrap();
+            isa_builder.set("has_avx", "true").unwrap();
+            let isa = isa_builder
+                .finish(settings::Flags::new(flag_builder))
+                .unwrap();
+
+            let mut ctx = Context::for_function(build_seqcst_fn(isa.as_ref()));
+            ctx.set_disasm(true);
+            let mut ctrl = ControlPlane::default();
+            let compiled = ctx.compile(isa.as_ref(), &mut ctrl).unwrap();
+            let vcode = compiled.vcode.as_deref().expect("vcode emitted");
+            assert!(
+                vcode.matches("vmovdqa ").count() >= 2 && vcode.contains("mfence"),
+                "non-relaxed x86_64 AVX must emit `vmovdqa` + `mfence` (SeqCst)\n{vcode}"
+            );
+            assert!(
+                !vcode.contains("cmpxchg16b"),
+                "x86_64 AVX SeqCst load/store must not fall back to `cmpxchg16b`\n{vcode}"
+            );
         }
     }
 

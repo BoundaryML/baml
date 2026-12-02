@@ -68,3 +68,6 @@ sdks/csharp/DEVELOPMENT.md
 # Type-system quiz ledgers
 tools/type_quiz/SPEC_GAPS.md
 tools/type_quiz/COMPILER_DIVERGENCE.md
+
+# Vendored crate patch logs
+vendor/cranelift-codegen/PATCHES.md

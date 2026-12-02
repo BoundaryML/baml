@@ -348,23 +348,27 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Atomically loads a 16-byte `Value` (`I128`) from a 16-byte-aligned,
-    /// writable shared heap or global slot (`atomic_load.i128`).
+    /// shared heap or global slot (`atomic_load.i128` with `relaxed` tear-free
+    /// ordering: bare `ldp` on `AArch64` LSE2, bare `vmovdqa` on `x86_64` `+avx`).
     fn load_value_atomic(&mut self, base: ir::Value, byte_offset: i32) -> ir::Value {
         let addr = if byte_offset == 0 {
             base
         } else {
             self.builder.ins().iadd_imm_s(base, i64::from(byte_offset))
         };
-        let val = self
-            .builder
-            .ins()
-            .atomic_load(types::I128, MemFlagsData::trusted(), addr);
+        let val = self.builder.ins().atomic_load(
+            types::I128,
+            MemFlagsData::trusted().with_relaxed(true),
+            addr,
+        );
         self.builder.declare_value_needs_stack_map(val);
         val
     }
 
     /// Atomically stores a 16-byte `Value` (`I128`) into a 16-byte-aligned,
-    /// writable shared heap or global slot (`atomic_store.i128`).
+    /// writable shared heap or global slot (`atomic_store.i128` with `relaxed`
+    /// publication-safe ordering: `dmb ishst ; stp` on `AArch64` LSE2, bare
+    /// `vmovdqa` on `x86_64` `+avx`).
     fn store_value_atomic(&mut self, base: ir::Value, byte_offset: i32, val: ir::Value) {
         let addr = if byte_offset == 0 {
             base
@@ -373,7 +377,7 @@ impl<'a> FuncLowerer<'a, '_> {
         };
         self.builder
             .ins()
-            .atomic_store(MemFlagsData::trusted(), val, addr);
+            .atomic_store(MemFlagsData::trusted().with_relaxed(true), val, addr);
     }
 
     /// Calls a runtime `out: *mut Value` helper via its anchor stub and loads the result.

@@ -1498,10 +1498,11 @@ fn geometric_semi_space_sizing_reuses_spare_under_gradual_growth() {
 }
 
 /// Multi-threaded 128-bit tear-resistance stress test: 8 OS threads concurrently
-/// issue `atomic_store_value`, `atomic_load_value`, and `atomic_cas_value` on a
-/// single shared 16-byte-aligned `Value` slot using distinct `(header, payload)`
-/// pairs satisfying `payload == header * 0x1000_0001_0000_0001`, asserting ZERO
-/// torn reads across hundreds of thousands of iterations.
+/// issue `atomic_store_value`, `atomic_store_value_pub`, `atomic_load_value`,
+/// `atomic_load_value_relaxed`, and `atomic_cas_value` on a single shared
+/// 16-byte-aligned `Value` slot using distinct `(header, payload)` pairs
+/// satisfying `payload == header * 0x1000_0001_0000_0001`, asserting ZERO torn
+/// reads across hundreds of thousands of iterations.
 #[test]
 fn atomic_value_128_no_tearing_under_multithreaded_contention() {
     use std::{
@@ -1510,7 +1511,10 @@ fn atomic_value_128_no_tearing_under_multithreaded_contention() {
         thread,
     };
 
-    use baml_runtime_abi::{atomic_cas_value, atomic_load_value, atomic_store_value};
+    use baml_runtime_abi::{
+        atomic_cas_value, atomic_load_value, atomic_load_value_relaxed, atomic_store_value,
+        atomic_store_value_pub,
+    };
 
     const THREADS: usize = 8;
     const ITERS: usize = 100_000;
@@ -1550,22 +1554,30 @@ fn atomic_value_128_no_tearing_under_multithreaded_contention() {
             for iter in 0..ITERS {
                 let tag = ((tid as u64 + 1) << 20) | (iter as u64 + 1);
                 let next = make_pair(tag);
-                if (tid + iter) % 3 == 0 {
-                    let cur = unsafe { atomic_load_value(ptr) };
-                    check_untorn(cur);
-                    match unsafe { atomic_cas_value(ptr, cur, next) } {
-                        Ok(prev) => {
-                            check_untorn(prev);
-                            cas_successes.fetch_add(1, Ordering::Relaxed);
-                        }
-                        Err(actual) => {
-                            check_untorn(actual);
+                match (tid + iter) % 4 {
+                    0 => {
+                        let cur = unsafe { atomic_load_value(ptr) };
+                        check_untorn(cur);
+                        match unsafe { atomic_cas_value(ptr, cur, next) } {
+                            Ok(prev) => {
+                                check_untorn(prev);
+                                cas_successes.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Err(actual) => {
+                                check_untorn(actual);
+                            }
                         }
                     }
-                } else {
-                    unsafe { atomic_store_value(ptr, next) };
-                    let observed = unsafe { atomic_load_value(ptr) };
-                    check_untorn(observed);
+                    1 => {
+                        unsafe { atomic_store_value(ptr, next) };
+                        let observed = unsafe { atomic_load_value(ptr) };
+                        check_untorn(observed);
+                    }
+                    _ => {
+                        unsafe { atomic_store_value_pub(ptr, next) };
+                        let observed = unsafe { atomic_load_value_relaxed(ptr) };
+                        check_untorn(observed);
+                    }
                 }
             }
         }));
@@ -1575,7 +1587,7 @@ fn atomic_value_128_no_tearing_under_multithreaded_contention() {
         h.join().expect("worker thread must not panic");
     }
 
-    let final_val = unsafe { atomic_load_value(slot.0.get()) };
+    let final_val = unsafe { atomic_load_value_relaxed(slot.0.get()) };
     check_untorn(final_val);
     assert!(
         cas_successes.load(Ordering::Relaxed) > 0,

@@ -32,7 +32,8 @@ pub use value::{
     DYNAMIC_BIT, FORWARDED_BIT, HEADER_CALLABLE_TAG_MASK, HEADER_PAYLOAD_BITS, HEADER_PAYLOAD_MASK,
     HEADER_PAYLOAD_SHIFT, ObjectHeader, PANIC_BIT, SLICE_MARK_BIT, THROWN_BIT, TYPE_ID_MASK,
     VALUE_ALIGN, VALUE_SIZE, Value, ValueHeader, ValuePayload, WORD_SIZE, atomic_cas_value,
-    atomic_load_value, atomic_store_value, fnv1a_27, tag,
+    atomic_load_value, atomic_load_value_relaxed, atomic_store_value, atomic_store_value_pub,
+    fnv1a_27, tag,
 };
 
 #[cfg(test)]
@@ -267,5 +268,13 @@ mod tests {
         // CAS back to NULL succeeds.
         assert_eq!(unsafe { atomic_cas_value(ptr, v2, Value::NULL) }, Ok(v2));
         assert_eq!(unsafe { atomic_load_value(ptr) }, Value::NULL);
+
+        // Relaxed load & publication-safe store roundtrip.
+        unsafe { atomic_store_value_pub(ptr, v1) };
+        assert_eq!(unsafe { atomic_load_value_relaxed(ptr) }, v1);
+        unsafe { atomic_store_value_pub(ptr, v2) };
+        assert_eq!(unsafe { atomic_load_value_relaxed(ptr) }, v2);
+        unsafe { atomic_store_value_pub(ptr, Value::NULL) };
+        assert_eq!(unsafe { atomic_load_value_relaxed(ptr) }, Value::NULL);
     }
 }
