@@ -2373,22 +2373,42 @@ pub unsafe extern "C" fn baml_rt_take_exception(
 }
 
 /// Raises a runtime panic message with formatted context on `mutator`.
+///
+/// Marks the allocated panic string's `ObjectHeader` with `PANIC_BIT` so
+/// compiled `IsTypeTag { tag: typetag::PANIC }` checks treat runtime panics
+/// identically to `baml.panics.*` instances.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_panic(mutator: *mut Mutator, msg_ptr: *const u8, msg_len: usize) {
     let m = unsafe { &mut *mutator };
     let msg = unsafe { raw_str(msg_ptr, msg_len) };
     let formatted = format!("panic: {msg}");
     let val = m.alloc_string(&formatted);
+    unsafe {
+        let obj = val.as_ptr_unchecked().cast::<StringObject>();
+        (*obj).header = (*obj).header.with_panic();
+    }
     let mark = m.root_mark();
     let r_val = m.push_root(val);
-    let ctx_str = format!(
-        "stack anchor: pc={:#x} fp={:#x} sp={:#x}",
-        m.header.anchor_pc, m.header.anchor_fp, m.header.anchor_sp
-    );
+    let (pc, fp, sp) = if m.header.anchor_head.is_null() {
+        (0, 0, 0)
+    } else {
+        unsafe {
+            let seg = &*m.header.anchor_head;
+            (seg.anchor_pc, seg.anchor_fp, seg.anchor_sp)
+        }
+    };
+    let ctx_str = format!("stack anchor: pc={pc:#x} fp={fp:#x} sp={sp:#x}");
     let ctx = m.alloc_string(&ctx_str);
     let v = m.get_root(r_val);
     m.pop_roots_to(mark);
     m.set_exception_with_context(v, ctx);
+}
+
+/// IEEE-754 floating-point remainder (`a % b`), matching Rust/BAML semantics
+/// (including `finite % ±Inf == finite` and exact precision for large quotients).
+#[unsafe(no_mangle)]
+pub extern "C" fn baml_rt_fmod(a: f64, b: f64) -> f64 {
+    a % b
 }
 
 // ============================================================================

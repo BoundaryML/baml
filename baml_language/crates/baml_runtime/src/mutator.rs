@@ -18,14 +18,14 @@ use baml_runtime_abi::{
     value::{ObjectHeader, VALUE_ALIGN, Value, tag},
 };
 
-use crate::heap::{self, Anchor, GcRoots, Heap, INITIAL_SPACE_SIZE, StackMaps};
+use crate::heap::{self, GcRoots, Heap, INITIAL_SPACE_SIZE, StackMaps};
 
 /// Per-worker runtime state whose `header` prefix lives at offset 0 for direct
 /// access from Cranelift-compiled code via the pinned mutator register.
 #[repr(C)]
 pub struct Mutator {
     /// Fixed C-ABI prefix at offset 0 (`alloc_ptr`, `alloc_limit`, `stack_limit`,
-    /// frame anchor, globals slice, exception slots).
+    /// frame anchor segment head, globals slice, exception slots).
     pub header: MutatorHeader,
     /// Two-space Cheney garbage-collected heap.
     pub heap: Heap,
@@ -39,8 +39,6 @@ pub struct Mutator {
     pub external_roots: Vec<usize>,
     /// Process command-line arguments exposed via `baml_rt_argv`.
     pub argv: Vec<String>,
-    /// Upper stack bound for compiled frame-pointer walking.
-    pub stack_base: usize,
 }
 
 const _: () = assert!(offset_of!(Mutator, header) == 0);
@@ -77,9 +75,7 @@ impl Mutator {
                 alloc_ptr,
                 alloc_limit,
                 stack_limit: ptr::null_mut(),
-                anchor_sp: 0,
-                anchor_pc: 0,
-                anchor_fp: 0,
+                anchor_head: ptr::null_mut(),
                 globals_ptr,
                 globals_len: global_count,
                 thrown_value: Value::NULL,
@@ -93,7 +89,6 @@ impl Mutator {
             root_values: Vec::with_capacity(64),
             external_roots: Vec::new(),
             argv: Vec::new(),
-            stack_base: 0,
         })
     }
 
@@ -129,14 +124,6 @@ impl Mutator {
         unsafe {
             *self.header.globals_ptr.add(idx) = val;
         }
-    }
-
-    /// Resets the compiled frame anchor after a compiled call returns.
-    #[inline]
-    pub fn clear_anchor(&mut self) {
-        self.header.anchor_sp = 0;
-        self.header.anchor_pc = 0;
-        self.header.anchor_fp = 0;
     }
 
     // ========================================================================
@@ -271,15 +258,9 @@ impl Mutator {
     /// after releasing all borrows on `self.heap`, with a valid `*mut Mutator`
     /// and pinned old spaces.
     pub fn collect(&mut self, needed: usize) {
-        let anchor = Anchor {
-            sp: self.header.anchor_sp,
-            pc: self.header.anchor_pc,
-            fp: self.header.anchor_fp,
-        };
         let roots = GcRoots {
             stack_maps: &self.stack_maps,
-            anchor,
-            stack_base: self.stack_base,
+            anchor_head: self.header.anchor_head.cast_const(),
             globals_ptr: self.header.globals_ptr,
             globals_len: self.header.globals_len,
             root_values: &mut self.root_values,

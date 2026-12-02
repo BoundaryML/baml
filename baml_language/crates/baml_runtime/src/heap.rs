@@ -29,11 +29,11 @@ use baml_runtime_abi::{
         TYPE_SIZE,
     },
     object::{
-        ArrayObject, ArrayStorageObject, BigintObject, BoundMethodObject, BytesObject,
-        BytesStorageObject, CellObject, ClassObject, CleanupFn, ClosureObject, EnumVariantObject,
-        FutureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, OwnedObject,
-        PlainObject, RealizedFunctionObject, RustInstanceObject, StringObject, StringSliceObject,
-        TupleObject, TypeObject, checked_align_up_16,
+        AnchorSegment, ArrayObject, ArrayStorageObject, BigintObject, BoundMethodObject,
+        BytesObject, BytesStorageObject, CellObject, ClassObject, CleanupFn, ClosureObject,
+        EnumVariantObject, FutureObject, InstanceObject, MapEntriesObject, MapIndexObject,
+        MapObject, OwnedObject, PlainObject, RealizedFunctionObject, RustInstanceObject,
+        StringObject, StringSliceObject, TupleObject, TypeObject, checked_align_up_16,
     },
     value::{HEADER_PAYLOAD_MASK, ObjectHeader, VALUE_ALIGN, Value, ValueHeader, WORD_SIZE, tag},
 };
@@ -201,14 +201,6 @@ impl StackMaps {
     }
 }
 
-/// Frame anchor recorded when compiled code enters the runtime.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Anchor {
-    pub sp: usize,
-    pub pc: usize,
-    pub fp: usize,
-}
-
 /// Finalizers and pinned old spaces returned by [`collect`] so the caller
 /// (`Mutator::collect`) can execute `CleanupFn` hooks after releasing borrows
 /// on `Heap`, with a valid `*mut Mutator` pointer and pinned old-space memory.
@@ -298,8 +290,7 @@ impl Drop for Heap {
 /// Root sources supplied to a Cheney collection cycle.
 pub struct GcRoots<'a> {
     pub stack_maps: &'a StackMaps,
-    pub anchor: Anchor,
-    pub stack_base: usize,
+    pub anchor_head: *const AnchorSegment,
     pub globals_ptr: *mut Value,
     pub globals_len: usize,
     pub root_values: &'a mut [Value],
@@ -379,8 +370,8 @@ unsafe fn copy_into(
         seen_slices: Vec::new(),
     };
 
-    // 1. Walk compiled stack frames starting from anchor.
-    unsafe { copier.walk_stack(roots.stack_maps, roots.anchor, roots.stack_base) };
+    // 1. Walk compiled stack frames across all linked anchor segments.
+    unsafe { copier.walk_stack(roots.stack_maps, roots.anchor_head) };
 
     // 2. Walk program globals via raw pointer (avoids aliasing compiled globals_ptr).
     if !roots.globals_ptr.is_null() {
@@ -612,34 +603,40 @@ impl Copier {
         addr >= self.to_start && addr < self.to_alloc
     }
 
-    unsafe fn walk_stack(&mut self, maps: &StackMaps, anchor: Anchor, base: usize) {
-        let mut sp = anchor.sp;
-        let mut pc = anchor.pc;
-        let mut fp = anchor.fp;
-
-        while sp != 0 {
-            if let Some(entries) = maps.slots(pc) {
-                for &entry in entries {
-                    let entry = entry as usize;
-                    if entry & STACK_MAP_VALUE == 0 {
-                        unsafe { self.forward_word((sp + entry) as *mut usize) };
-                    } else {
-                        unsafe {
-                            self.forward_value(
-                                (sp + (entry & !STACK_MAP_VALUE)) as *mut Value,
-                                true,
-                            );
+    unsafe fn walk_stack(&mut self, maps: &StackMaps, anchor_head: *const AnchorSegment) {
+        let mut seg = anchor_head;
+        while !seg.is_null() {
+            let (stop_fp, mut sp, mut pc, mut fp) = unsafe {
+                (
+                    (*seg).stop_fp,
+                    (*seg).anchor_sp,
+                    (*seg).anchor_pc,
+                    (*seg).anchor_fp,
+                )
+            };
+            if fp != 0 {
+                while fp != 0 && fp != stop_fp {
+                    if let Some(entries) = maps.slots(pc) {
+                        for &entry in entries {
+                            let entry = entry as usize;
+                            if entry & STACK_MAP_VALUE == 0 {
+                                unsafe { self.forward_word((sp + entry) as *mut usize) };
+                            } else {
+                                unsafe {
+                                    self.forward_value(
+                                        (sp + (entry & !STACK_MAP_VALUE)) as *mut Value,
+                                        true,
+                                    );
+                                }
+                            }
                         }
                     }
+                    sp = fp + 2 * WORD_SIZE;
+                    pc = unsafe { *((fp + WORD_SIZE) as *const usize) };
+                    fp = unsafe { *(fp as *const usize) };
                 }
             }
-
-            if fp == 0 || (base != 0 && fp >= base) {
-                break;
-            }
-            sp = fp + 2 * WORD_SIZE;
-            pc = unsafe { *((fp + WORD_SIZE) as *const usize) };
-            fp = unsafe { *(fp as *const usize) };
+            seg = unsafe { (*seg).prev.cast_const() };
         }
     }
 
@@ -989,7 +986,7 @@ impl Copier {
     unsafe fn rewrite_flattened_slices(&self, roots: &mut GcRoots<'_>) {
         // 1. Rewrite roots: stack frames, globals, root_values, external_roots, exceptions.
         unsafe {
-            self.rewrite_stack_slices(roots.stack_maps, roots.anchor, roots.stack_base);
+            self.rewrite_stack_slices(roots.stack_maps, roots.anchor_head);
         }
         if !roots.globals_ptr.is_null() {
             for i in 0..roots.globals_len {
@@ -1044,31 +1041,39 @@ impl Copier {
         }
     }
 
-    unsafe fn rewrite_stack_slices(&self, maps: &StackMaps, anchor: Anchor, base: usize) {
-        let mut sp = anchor.sp;
-        let mut pc = anchor.pc;
-        let mut fp = anchor.fp;
-        while sp != 0 {
-            if let Some(entries) = maps.slots(pc) {
-                for &entry in entries {
-                    let entry = entry as usize;
-                    if entry & STACK_MAP_VALUE == 0 {
-                        unsafe { self.rewrite_word_slice((sp + entry) as *mut usize) };
-                    } else {
-                        unsafe {
-                            self.rewrite_value_slice(
-                                (sp + (entry & !STACK_MAP_VALUE)) as *mut Value,
-                            );
+    unsafe fn rewrite_stack_slices(&self, maps: &StackMaps, anchor_head: *const AnchorSegment) {
+        let mut seg = anchor_head;
+        while !seg.is_null() {
+            let (stop_fp, mut sp, mut pc, mut fp) = unsafe {
+                (
+                    (*seg).stop_fp,
+                    (*seg).anchor_sp,
+                    (*seg).anchor_pc,
+                    (*seg).anchor_fp,
+                )
+            };
+            if fp != 0 {
+                while fp != 0 && fp != stop_fp {
+                    if let Some(entries) = maps.slots(pc) {
+                        for &entry in entries {
+                            let entry = entry as usize;
+                            if entry & STACK_MAP_VALUE == 0 {
+                                unsafe { self.rewrite_word_slice((sp + entry) as *mut usize) };
+                            } else {
+                                unsafe {
+                                    self.rewrite_value_slice(
+                                        (sp + (entry & !STACK_MAP_VALUE)) as *mut Value,
+                                    );
+                                }
+                            }
                         }
                     }
+                    sp = fp + 2 * WORD_SIZE;
+                    pc = unsafe { *((fp + WORD_SIZE) as *const usize) };
+                    fp = unsafe { *(fp as *const usize) };
                 }
             }
-            if fp == 0 || (base != 0 && fp >= base) {
-                break;
-            }
-            sp = fp + 2 * WORD_SIZE;
-            pc = unsafe { *((fp + WORD_SIZE) as *const usize) };
-            fp = unsafe { *(fp as *const usize) };
+            seg = unsafe { (*seg).prev.cast_const() };
         }
     }
 

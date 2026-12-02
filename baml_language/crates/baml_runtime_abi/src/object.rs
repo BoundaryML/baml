@@ -697,6 +697,27 @@ pub struct PackageObject {
 
 unsafe impl Sync for PackageObject {}
 
+/// Linked anchor segment pushed onto the stack by every C->BAML entry stub
+/// (`TrampolineFn`, `ProgramInitFn`, and class hook adapters).
+///
+/// Each segment records the entry stub's own frame pointer as `stop_fp` so GC
+/// stack walking terminates cleanly without ever dereferencing Rust frames, and
+/// links via `prev` so re-entrant BAML -> Rust -> BAML callbacks preserve outer
+/// compiled frames across moving Cheney GC cycles.
+#[repr(C)]
+pub struct AnchorSegment {
+    /// Previous enclosing C->BAML anchor segment (null at outermost entry).
+    pub prev: *mut AnchorSegment,
+    /// Frame pointer of the C->BAML entry stub bounding this segment's walk.
+    pub stop_fp: usize,
+    /// Saved compiled frame `sp` at the most recent runtime call in this segment.
+    pub anchor_sp: usize,
+    /// Saved compiled return address `pc` at the most recent runtime call.
+    pub anchor_pc: usize,
+    /// Saved compiled frame pointer `fp` at the most recent runtime call.
+    pub anchor_fp: usize,
+}
+
 /// Fixed `#[repr(C)]` ABI prefix of the runtime `Mutator`.
 ///
 /// Pinned in a callee-saved register (`x21` on `aarch64`, `r15` on `x86_64`) so
@@ -710,21 +731,17 @@ pub struct MutatorHeader {
     pub alloc_limit: *mut u8,
     /// Stack overflow check threshold (offset 16).
     pub stack_limit: *mut u8,
-    /// Saved compiled frame `sp` at last runtime call (offset 24).
-    pub anchor_sp: usize,
-    /// Saved compiled return address `pc` at last runtime call (offset 32).
-    pub anchor_pc: usize,
-    /// Saved compiled frame pointer `fp` at last runtime call (offset 40).
-    pub anchor_fp: usize,
-    /// Base pointer to the program's global `Value` slots (offset 48).
+    /// Head of the linked list of active C->BAML [`AnchorSegment`] frames (offset 24).
+    pub anchor_head: *mut AnchorSegment,
+    /// Base pointer to the program's global `Value` slots (offset 32).
     pub globals_ptr: *mut Value,
-    /// Number of global `Value` slots (offset 56).
+    /// Number of global `Value` slots (offset 40).
     pub globals_len: usize,
-    /// Active thrown exception value (offset 64).
+    /// Active thrown exception value (offset 48).
     pub thrown_value: Value,
-    /// Optional context / stack-trace value attached to the exception (offset 80).
+    /// Optional context / stack-trace value attached to the exception (offset 64).
     pub thrown_context: Value,
-    /// Non-zero when an uncaught exception is pending (offset 96).
+    /// Non-zero when an uncaught exception is pending (offset 80).
     pub has_exception: u64,
     pub _pad: u64,
 }

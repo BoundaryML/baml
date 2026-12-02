@@ -9,7 +9,7 @@
 use std::{ffi::c_void, ptr};
 
 use baml_runtime_abi::{
-    layout::{FIELD_FLAG_OPTIONAL, FIELD_FLAG_SKIP},
+    layout::{FIELD_FLAG_JSON_OMIT_NULL, FIELD_FLAG_OPTIONAL, FIELD_FLAG_SKIP},
     object::{
         ArrayObject, ArrayStorageObject, ClassObject, EnumVariantObject, FieldDesc, InstanceObject,
         MapEntriesObject, MapObject, TupleObject, TypeKind, TypeObject,
@@ -33,6 +33,19 @@ pub unsafe fn parse_json_value(
     unsafe { parse_serde_json_value(mutator, &node, ty) }
 }
 
+/// Parses a JSON text string structurally into `ty`, bypassing only the top-level
+/// custom `from_json_fn` hook on `ty` (used by `baml._from_json_structural_default`
+/// so custom `FromJson` hooks can delegate without infinite recursion).
+pub unsafe fn parse_json_value_structural(
+    mutator: &mut Mutator,
+    raw: &str,
+    ty: *const TypeObject,
+) -> Result<Value, String> {
+    let node: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
+    unsafe { parse_serde_json_depth(mutator, &node, ty, 0, true) }
+}
+
 /// Converts a parsed [`serde_json::Value`] into a BAML [`Value`] conforming to `ty`.
 ///
 /// Every intermediate heap allocation is rooted in `mutator.root_values` so
@@ -43,7 +56,7 @@ pub unsafe fn parse_serde_json_value(
     node: &serde_json::Value,
     ty: *const TypeObject,
 ) -> Result<Value, String> {
-    unsafe { parse_serde_json_depth(mutator, node, ty, 0) }
+    unsafe { parse_serde_json_depth(mutator, node, ty, 0, false) }
 }
 
 unsafe fn parse_serde_json_depth(
@@ -51,6 +64,7 @@ unsafe fn parse_serde_json_depth(
     node: &serde_json::Value,
     ty: *const TypeObject,
     depth: usize,
+    skip_top_custom_hook: bool,
 ) -> Result<Value, String> {
     if depth >= MAX_RECURSION_DEPTH {
         return Err("maximum JSON nesting depth exceeded".to_string());
@@ -138,7 +152,7 @@ unsafe fn parse_serde_json_depth(
             } else {
                 ptr::null()
             };
-            unsafe { parse_serde_json_depth(mutator, node, inner, depth + 1) }
+            unsafe { parse_serde_json_depth(mutator, node, inner, depth + 1, false) }
         }
         TypeKind::Union => {
             let args_len = unsafe { (*ty).args_len };
@@ -149,7 +163,7 @@ unsafe fn parse_serde_json_depth(
             let mut last_err = String::new();
             for i in 0..args_len {
                 let member = unsafe { *args_ptr.add(i) };
-                match unsafe { parse_serde_json_depth(mutator, node, member, depth + 1) } {
+                match unsafe { parse_serde_json_depth(mutator, node, member, depth + 1, false) } {
                     Ok(v) => return Ok(v),
                     Err(e) => {
                         // Ensure a failing union member never leaves a dirty exception behind.
@@ -177,14 +191,15 @@ unsafe fn parse_serde_json_depth(
             let r_arr = mutator.push_root(arr);
 
             for (i, item) in items.iter().enumerate() {
-                let elem =
-                    match unsafe { parse_serde_json_depth(mutator, item, elem_ty, depth + 1) } {
-                        Ok(v) => v,
-                        Err(e) => {
-                            mutator.pop_roots_to(mark);
-                            return Err(format!("array element [{i}]: {e}"));
-                        }
-                    };
+                let elem = match unsafe {
+                    parse_serde_json_depth(mutator, item, elem_ty, depth + 1, false)
+                } {
+                    Ok(v) => v,
+                    Err(e) => {
+                        mutator.pop_roots_to(mark);
+                        return Err(format!("array element [{i}]: {e}"));
+                    }
+                };
                 let cur_arr = mutator.get_root(r_arr);
                 unsafe { array_push(mutator, cur_arr, elem) };
             }
@@ -217,14 +232,14 @@ unsafe fn parse_serde_json_depth(
                 };
                 let r_key = mutator.push_root(key_val);
 
-                let val_val = match unsafe { parse_serde_json_depth(mutator, v, val_ty, depth + 1) }
-                {
-                    Ok(vv) => vv,
-                    Err(e) => {
-                        mutator.pop_roots_to(mark);
-                        return Err(format!("map key `{k}`: {e}"));
-                    }
-                };
+                let val_val =
+                    match unsafe { parse_serde_json_depth(mutator, v, val_ty, depth + 1, false) } {
+                        Ok(vv) => vv,
+                        Err(e) => {
+                            mutator.pop_roots_to(mark);
+                            return Err(format!("map key `{k}`: {e}"));
+                        }
+                    };
                 let cur_map = mutator.get_root(r_map);
                 let cur_key = mutator.get_root(r_key);
                 unsafe { map_set(mutator, cur_map, cur_key, val_val) };
@@ -255,7 +270,9 @@ unsafe fn parse_serde_json_depth(
             let mark = mutator.root_mark();
             for (i, item) in items.iter().enumerate() {
                 let elem_ty = unsafe { *args_ptr.add(i) };
-                let v = match unsafe { parse_serde_json_depth(mutator, item, elem_ty, depth + 1) } {
+                let v = match unsafe {
+                    parse_serde_json_depth(mutator, item, elem_ty, depth + 1, false)
+                } {
                     Ok(v) => v,
                     Err(e) => {
                         mutator.pop_roots_to(mark);
@@ -285,8 +302,9 @@ unsafe fn parse_serde_json_depth(
                 return Err("class type has null ClassObject".to_string());
             }
 
-            // Custom `implements baml.FromJson` hook takes precedence.
-            if let Some(from_json_fn) = unsafe { (*class).from_json_fn } {
+            // Custom `implements baml.FromJson` hook takes precedence unless bypassed
+            // by a top-level structural-default delegation.
+            if !skip_top_custom_hook && let Some(from_json_fn) = unsafe { (*class).from_json_fn } {
                 let mark = mutator.root_mark();
                 let json_val = json_node_to_dynamic_value(mutator, node);
                 let r_json = mutator.push_root(json_val);
@@ -342,7 +360,7 @@ unsafe fn parse_serde_json_depth(
                     }
                 }) {
                     match unsafe {
-                        parse_serde_json_depth(mutator, field_node, field_ty, depth + 1)
+                        parse_serde_json_depth(mutator, field_node, field_ty, depth + 1, false)
                     } {
                         Ok(v) => v,
                         Err(e) => {
@@ -589,13 +607,26 @@ pub unsafe fn stringify_json_value(
     serde_json::to_string(&node).map_err(|e| format!("JSON serialization error: {e}"))
 }
 
+/// Serializes a BAML [`Value`] structurally into a JSON string, bypassing only
+/// the top-level custom `ClassObject::to_json_fn` hook on `val` (used by
+/// `baml._to_json_default` so custom `ToJson` hooks can delegate without
+/// infinite recursion while still honoring nested custom hooks).
+pub unsafe fn stringify_json_value_structural(
+    mutator: &mut Mutator,
+    val: Value,
+    ty: *const TypeObject,
+) -> Result<String, String> {
+    let node = unsafe { value_to_serde_json_depth(mutator, val, ty, 0, true)? };
+    serde_json::to_string(&node).map_err(|e| format!("JSON serialization error: {e}"))
+}
+
 /// Converts a BAML [`Value`] into a [`serde_json::Value`], guarded against cycles.
 pub unsafe fn value_to_serde_json(
     mutator: &mut Mutator,
     val: Value,
     ty: *const TypeObject,
 ) -> Result<serde_json::Value, String> {
-    unsafe { value_to_serde_json_depth(mutator, val, ty, 0) }
+    unsafe { value_to_serde_json_depth(mutator, val, ty, 0, false) }
 }
 
 unsafe fn unwrap_optional_type(mut ty: *const TypeObject) -> *const TypeObject {
@@ -614,6 +645,7 @@ unsafe fn value_to_serde_json_depth(
     val: Value,
     ty: *const TypeObject,
     depth: usize,
+    skip_top_custom_hook: bool,
 ) -> Result<serde_json::Value, String> {
     if depth >= MAX_RECURSION_DEPTH {
         return Err("cycle or maximum JSON serialization depth exceeded".to_string());
@@ -672,7 +704,8 @@ unsafe fn value_to_serde_json_depth(
                     break;
                 }
                 let elem = unsafe { *ArrayStorageObject::data_ptr(storage).add(i) };
-                match unsafe { value_to_serde_json_depth(mutator, elem, elem_ty, depth + 1) } {
+                match unsafe { value_to_serde_json_depth(mutator, elem, elem_ty, depth + 1, false) }
+                {
                     Ok(v) => out.push(v),
                     Err(e) => {
                         mutator.pop_roots_to(mark);
@@ -706,7 +739,8 @@ unsafe fn value_to_serde_json_depth(
                 } else {
                     ptr::null()
                 };
-                match unsafe { value_to_serde_json_depth(mutator, elem, elem_ty, depth + 1) } {
+                match unsafe { value_to_serde_json_depth(mutator, elem, elem_ty, depth + 1, false) }
+                {
                     Ok(v) => out.push(v),
                     Err(e) => {
                         mutator.pop_roots_to(mark);
@@ -776,7 +810,9 @@ unsafe fn value_to_serde_json_depth(
                     i += 1;
                     continue;
                 }
-                match unsafe { value_to_serde_json_depth(mutator, entry.val, val_ty, depth + 1) } {
+                match unsafe {
+                    value_to_serde_json_depth(mutator, entry.val, val_ty, depth + 1, false)
+                } {
                     Ok(v) => {
                         out.insert(k_str, v);
                     }
@@ -796,8 +832,9 @@ unsafe fn value_to_serde_json_depth(
             let inst = val.as_ptr_unchecked().cast::<InstanceObject>();
             let class = unsafe { (*inst).class };
 
-            // Custom `implements baml.ToJson` hook takes precedence.
-            if let Some(to_json_fn) = unsafe { (*class).to_json_fn } {
+            // Custom `implements baml.ToJson` hook takes precedence unless bypassed
+            // by a top-level structural-default delegation.
+            if !skip_top_custom_hook && let Some(to_json_fn) = unsafe { (*class).to_json_fn } {
                 let (ih, ip) = mutator.get_root(r_inst).to_parts();
                 let mut out = Value::NULL;
                 let m_ptr = ptr::from_mut(mutator).cast::<c_void>();
@@ -807,8 +844,9 @@ unsafe fn value_to_serde_json_depth(
                     mutator.pop_roots_to(mark);
                     return Err(msg);
                 }
-                let res =
-                    unsafe { value_to_serde_json_depth(mutator, out, ptr::null(), depth + 1) };
+                let res = unsafe {
+                    value_to_serde_json_depth(mutator, out, ptr::null(), depth + 1, false)
+                };
                 mutator.pop_roots_to(mark);
                 return res;
             }
@@ -831,14 +869,16 @@ unsafe fn value_to_serde_json_depth(
                     .cast::<InstanceObject>();
                 let field_val =
                     unsafe { *InstanceObject::slots_ptr(cur_inst).add(generic_count + i) };
-                if omit_nulls && field_val.is_null() {
+                if (omit_nulls || (flags & FIELD_FLAG_JSON_OMIT_NULL != 0)) && field_val.is_null() {
                     continue;
                 }
                 let fname = unsafe { raw_str((*fd).name_ptr, (*fd).name_len) };
                 let jname = unsafe { raw_str((*fd).json_name_ptr, (*fd).json_name_len) };
                 let key = if jname.is_empty() { fname } else { jname };
                 let fty = unsafe { (*fd).ty };
-                match unsafe { value_to_serde_json_depth(mutator, field_val, fty, depth + 1) } {
+                match unsafe {
+                    value_to_serde_json_depth(mutator, field_val, fty, depth + 1, false)
+                } {
                     Ok(jv) => {
                         obj.insert(key.to_string(), jv);
                     }
@@ -890,6 +930,38 @@ pub unsafe extern "C" fn baml_rt_json_parse(
     }
 }
 
+/// Parses a BAML string structurally as JSON into `ty`, bypassing only the
+/// top-level custom `from_json_fn` hook on `ty`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_json_parse_structural(
+    mutator: *mut Mutator,
+    json_hdr: usize,
+    json_pay: usize,
+    ty: *const TypeObject,
+    out: *mut Value,
+) {
+    let m = unsafe { &mut *mutator };
+    let json_str = Value::from_parts(json_hdr, json_pay);
+    let Some(raw) = (unsafe { read_str(json_str) }) else {
+        m.throw_message("JsonParseError: expected string input");
+        if !out.is_null() {
+            unsafe { *out = Value::NULL };
+        }
+        return;
+    };
+    let owned = raw.to_string();
+    let res = match unsafe { parse_json_value_structural(m, &owned, ty) } {
+        Ok(val) => val,
+        Err(err) => {
+            m.throw_message(&format!("JsonParseError: {err}"));
+            Value::NULL
+        }
+    };
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
 /// Serializes a BAML [`Value`] into a JSON `StringObject` written to `out`; sets an exception on error.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_json_stringify(
@@ -901,6 +973,31 @@ pub unsafe extern "C" fn baml_rt_json_stringify(
 ) {
     let m = unsafe { &mut *mutator };
     let res = match unsafe { stringify_json_value(m, Value::from_parts(val_hdr, val_pay), ty) } {
+        Ok(s) => m.alloc_string(&s),
+        Err(err) => {
+            m.throw_message(&format!("JsonStringifyError: {err}"));
+            Value::NULL
+        }
+    };
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
+/// Serializes a BAML [`Value`] structurally into a JSON `StringObject`,
+/// bypassing only the top-level custom `to_json_fn` hook on `val`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_json_stringify_structural(
+    mutator: *mut Mutator,
+    val_hdr: usize,
+    val_pay: usize,
+    ty: *const TypeObject,
+    out: *mut Value,
+) {
+    let m = unsafe { &mut *mutator };
+    let res = match unsafe {
+        stringify_json_value_structural(m, Value::from_parts(val_hdr, val_pay), ty)
+    } {
         Ok(s) => m.alloc_string(&s),
         Err(err) => {
             m.throw_message(&format!("JsonStringifyError: {err}"));

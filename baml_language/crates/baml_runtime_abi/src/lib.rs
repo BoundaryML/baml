@@ -20,7 +20,7 @@ pub use exports::{
     ProgramInitFn, STACK_MAPS_SYMBOL, TrampolineFn, UNWIND_TABLE_SYMBOL, UnwindEntry, UnwindTable,
 };
 pub use object::{
-    ArrayObject, ArrayStorageObject, BigintObject, BoundMethodObject, BytesObject,
+    AnchorSegment, ArrayObject, ArrayStorageObject, BigintObject, BoundMethodObject, BytesObject,
     BytesStorageObject, CellObject, ClassObject, CleanupFn, ClosureObject, EnumObject,
     EnumVariantObject, EqFn, FieldDesc, FromJsonFn, FutureObject, HostClosureObject, ImplRuleDesc,
     InstanceObject, InterfaceObject, MapEntriesObject, MapEntry, MapIndexObject, MapObject,
@@ -172,11 +172,24 @@ mod tests {
 
     #[test]
     fn mutator_and_export_offsets() {
+        assert_eq!(size_of::<AnchorSegment>(), 40);
+        assert_eq!(align_of::<AnchorSegment>(), 8);
+        assert_eq!(layout::ANCHOR_SEGMENT_PREV_OFFSET, 0);
+        assert_eq!(layout::ANCHOR_SEGMENT_STOP_FP_OFFSET, 8);
+        assert_eq!(layout::ANCHOR_SEGMENT_SP_OFFSET, 16);
+        assert_eq!(layout::ANCHOR_SEGMENT_PC_OFFSET, 24);
+        assert_eq!(layout::ANCHOR_SEGMENT_FP_OFFSET, 32);
+
         assert_eq!(layout::MUTATOR_ALLOC_PTR_OFFSET, 0);
         assert_eq!(layout::MUTATOR_ALLOC_LIMIT_OFFSET, 8);
         assert_eq!(layout::MUTATOR_STACK_LIMIT_OFFSET, 16);
-        assert_eq!(layout::MUTATOR_THROWN_VALUE_OFFSET, 64);
-        assert_eq!(layout::MUTATOR_HAS_EXCEPTION_OFFSET, 96);
+        assert_eq!(layout::MUTATOR_ANCHOR_HEAD_OFFSET, 24);
+        assert_eq!(layout::MUTATOR_GLOBALS_PTR_OFFSET, 32);
+        assert_eq!(layout::MUTATOR_GLOBALS_LEN_OFFSET, 40);
+        assert_eq!(layout::MUTATOR_THROWN_VALUE_OFFSET, 48);
+        assert_eq!(layout::MUTATOR_THROWN_CONTEXT_OFFSET, 64);
+        assert_eq!(layout::MUTATOR_HAS_EXCEPTION_OFFSET, 80);
+        assert_eq!(layout::MUTATOR_HEADER_SIZE, 96);
 
         assert_eq!(exports::EXPORT_TABLE_VERSION_OFFSET, 0);
         assert_eq!(exports::PACK_DISPATCH_MODE_OFFSET, 0);

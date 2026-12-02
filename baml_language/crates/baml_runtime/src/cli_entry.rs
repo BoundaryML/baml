@@ -69,15 +69,10 @@ pub unsafe fn run_packed_cli(
     let mut mutator = Mutator::new(global_count, maps, unwind_table);
     mutator.argv = args.to_vec();
 
-    // Establish an upper stack bound for compiled frame-pointer walking.
-    let stack_marker = 0usize;
-    mutator.stack_base = (&raw const stack_marker) as usize;
-
     // 1. Run global package `$init` routine.
     if let Some(init) = init_fn {
         let m_ptr = ptr::from_mut(mutator.as_mut()).cast::<c_void>();
         unsafe { init(m_ptr) };
-        mutator.clear_anchor();
         if let Some((exc, ctx)) = mutator.take_exception() {
             unsafe { report_exception(&mut mutator, "initialization failed", exc, ctx, stderr) };
             return 1;
@@ -218,7 +213,6 @@ pub unsafe fn run_packed_cli(
     let mut out = Value::NULL;
     let m_ptr = ptr::from_mut(mutator.as_mut()).cast::<c_void>();
     unsafe { (func.trampoline)(m_ptr, args_ptr, args_len, &raw mut out) };
-    mutator.clear_anchor();
     mutator.pop_external_roots_to(ext_mark);
     drop(call_args);
 

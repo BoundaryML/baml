@@ -8,12 +8,13 @@ use core::mem::{align_of, offset_of, size_of};
 
 use crate::{
     object::{
-        ArrayObject, ArrayStorageObject, BigintObject, BoundMethodObject, BytesObject,
-        BytesStorageObject, CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject,
-        FieldDesc, FutureObject, HostClosureObject, ImplRuleDesc, InstanceObject, InterfaceObject,
-        MapEntriesObject, MapEntry, MapIndexObject, MapObject, MutatorHeader, Object, OwnedObject,
-        PackageObject, PlainObject, RawFunctionObject, RealizedFunctionObject, RustInstanceObject,
-        StringObject, StringSliceObject, TupleObject, TypeObject,
+        AnchorSegment, ArrayObject, ArrayStorageObject, BigintObject, BoundMethodObject,
+        BytesObject, BytesStorageObject, CellObject, ClassObject, ClosureObject, EnumObject,
+        EnumVariantObject, FieldDesc, FutureObject, HostClosureObject, ImplRuleDesc,
+        InstanceObject, InterfaceObject, MapEntriesObject, MapEntry, MapIndexObject, MapObject,
+        MutatorHeader, Object, OwnedObject, PackageObject, PlainObject, RawFunctionObject,
+        RealizedFunctionObject, RustInstanceObject, StringObject, StringSliceObject, TupleObject,
+        TypeObject,
     },
     value::{VALUE_ALIGN, VALUE_SIZE, Value},
 };
@@ -45,6 +46,7 @@ pub const FIELD_FLAG_OPTIONAL: u32 = 1 << 0;
 pub const FIELD_FLAG_SKIP: u32 = 1 << 1;
 pub const FIELD_FLAG_FLATTEN: u32 = 1 << 2;
 pub const FIELD_FLAG_FALLBACK: u32 = 1 << 3;
+pub const FIELD_FLAG_JSON_OMIT_NULL: u32 = 1 << 4;
 
 // ============================================================================
 // Value offsets
@@ -561,15 +563,28 @@ const _: () = assert!(PACKAGE_SIZE == 32);
 const _: () = assert!(align_of::<PackageObject>() == 16);
 
 // ============================================================================
-// MutatorHeader (pinned register ABI)
+// AnchorSegment & MutatorHeader (pinned register ABI)
 // ============================================================================
+
+pub const ANCHOR_SEGMENT_PREV_OFFSET: usize = offset_of!(AnchorSegment, prev);
+pub const ANCHOR_SEGMENT_STOP_FP_OFFSET: usize = offset_of!(AnchorSegment, stop_fp);
+pub const ANCHOR_SEGMENT_SP_OFFSET: usize = offset_of!(AnchorSegment, anchor_sp);
+pub const ANCHOR_SEGMENT_PC_OFFSET: usize = offset_of!(AnchorSegment, anchor_pc);
+pub const ANCHOR_SEGMENT_FP_OFFSET: usize = offset_of!(AnchorSegment, anchor_fp);
+pub const ANCHOR_SEGMENT_SIZE: usize = size_of::<AnchorSegment>();
+
+const _: () = assert!(ANCHOR_SEGMENT_PREV_OFFSET == 0);
+const _: () = assert!(ANCHOR_SEGMENT_STOP_FP_OFFSET == 8);
+const _: () = assert!(ANCHOR_SEGMENT_SP_OFFSET == 16);
+const _: () = assert!(ANCHOR_SEGMENT_PC_OFFSET == 24);
+const _: () = assert!(ANCHOR_SEGMENT_FP_OFFSET == 32);
+const _: () = assert!(ANCHOR_SEGMENT_SIZE == 40);
+const _: () = assert!(align_of::<AnchorSegment>() == 8);
 
 pub const MUTATOR_ALLOC_PTR_OFFSET: usize = offset_of!(MutatorHeader, alloc_ptr);
 pub const MUTATOR_ALLOC_LIMIT_OFFSET: usize = offset_of!(MutatorHeader, alloc_limit);
 pub const MUTATOR_STACK_LIMIT_OFFSET: usize = offset_of!(MutatorHeader, stack_limit);
-pub const MUTATOR_ANCHOR_SP_OFFSET: usize = offset_of!(MutatorHeader, anchor_sp);
-pub const MUTATOR_ANCHOR_PC_OFFSET: usize = offset_of!(MutatorHeader, anchor_pc);
-pub const MUTATOR_ANCHOR_FP_OFFSET: usize = offset_of!(MutatorHeader, anchor_fp);
+pub const MUTATOR_ANCHOR_HEAD_OFFSET: usize = offset_of!(MutatorHeader, anchor_head);
 pub const MUTATOR_GLOBALS_PTR_OFFSET: usize = offset_of!(MutatorHeader, globals_ptr);
 pub const MUTATOR_GLOBALS_LEN_OFFSET: usize = offset_of!(MutatorHeader, globals_len);
 pub const MUTATOR_THROWN_VALUE_OFFSET: usize = offset_of!(MutatorHeader, thrown_value);
@@ -580,13 +595,11 @@ pub const MUTATOR_HEADER_SIZE: usize = size_of::<MutatorHeader>();
 const _: () = assert!(MUTATOR_ALLOC_PTR_OFFSET == 0);
 const _: () = assert!(MUTATOR_ALLOC_LIMIT_OFFSET == 8);
 const _: () = assert!(MUTATOR_STACK_LIMIT_OFFSET == 16);
-const _: () = assert!(MUTATOR_ANCHOR_SP_OFFSET == 24);
-const _: () = assert!(MUTATOR_ANCHOR_PC_OFFSET == 32);
-const _: () = assert!(MUTATOR_ANCHOR_FP_OFFSET == 40);
-const _: () = assert!(MUTATOR_GLOBALS_PTR_OFFSET == 48);
-const _: () = assert!(MUTATOR_GLOBALS_LEN_OFFSET == 56);
-const _: () = assert!(MUTATOR_THROWN_VALUE_OFFSET == 64);
-const _: () = assert!(MUTATOR_THROWN_CONTEXT_OFFSET == 80);
-const _: () = assert!(MUTATOR_HAS_EXCEPTION_OFFSET == 96);
-const _: () = assert!(MUTATOR_HEADER_SIZE == 112);
+const _: () = assert!(MUTATOR_ANCHOR_HEAD_OFFSET == 24);
+const _: () = assert!(MUTATOR_GLOBALS_PTR_OFFSET == 32);
+const _: () = assert!(MUTATOR_GLOBALS_LEN_OFFSET == 40);
+const _: () = assert!(MUTATOR_THROWN_VALUE_OFFSET == 48);
+const _: () = assert!(MUTATOR_THROWN_CONTEXT_OFFSET == 64);
+const _: () = assert!(MUTATOR_HAS_EXCEPTION_OFFSET == 80);
+const _: () = assert!(MUTATOR_HEADER_SIZE == 96);
 const _: () = assert!(align_of::<MutatorHeader>() == 16);
