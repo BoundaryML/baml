@@ -29,10 +29,10 @@ pub use object::{
     ToStringFn, TupleObject, TypeKind, TypeObject, align_up_16, checked_align_up_16,
 };
 pub use value::{
-    BUSY_BIT, DYNAMIC_BIT, FORWARDED_BIT, HEADER_CALLABLE_TAG_MASK, HEADER_PAYLOAD_BITS,
-    HEADER_PAYLOAD_MASK, HEADER_PAYLOAD_SHIFT, ObjectHeader, PANIC_BIT, SLICE_MARK_BIT, THROWN_BIT,
-    TYPE_ID_MASK, VALUE_ALIGN, VALUE_SIZE, Value, ValueHeader, ValuePayload, WORD_SIZE, fnv1a_27,
-    tag,
+    DYNAMIC_BIT, FORWARDED_BIT, HEADER_CALLABLE_TAG_MASK, HEADER_PAYLOAD_BITS, HEADER_PAYLOAD_MASK,
+    HEADER_PAYLOAD_SHIFT, ObjectHeader, PANIC_BIT, SLICE_MARK_BIT, THROWN_BIT, TYPE_ID_MASK,
+    VALUE_ALIGN, VALUE_SIZE, Value, ValueHeader, ValuePayload, WORD_SIZE, atomic_cas_value,
+    atomic_load_value, atomic_store_value, fnv1a_27, tag,
 };
 
 #[cfg(test)]
@@ -87,7 +87,6 @@ mod tests {
         assert!(h.is_slice_marked());
         assert!(h.is_panic());
         assert!(!h.is_forwarded());
-        assert!(!h.is_busy());
 
         // Non-callable value tags strip the 27-bit payload and flag bits.
         let vtag = h.to_value_header();
@@ -199,5 +198,74 @@ mod tests {
         assert_eq!(exports::UNWIND_TABLE_SYMBOL, "baml_unwind_table");
         assert_eq!(exports::PROGRAM_INIT_SYMBOL, "baml_program_init");
         assert_eq!(exports::GLOBAL_COUNT_SYMBOL, "baml_global_count");
+    }
+
+    #[test]
+    fn value_u128_roundtrip_and_byte_layout() {
+        let header: usize = 0x0123_4567_89AB_CDEF;
+        let payload: usize = 0xFEDC_BA98_7654_3210;
+        let val = Value::from_parts(header, payload);
+
+        let raw = val.to_u128();
+        assert_eq!(
+            raw,
+            (header as u128) | ((payload as u128) << 64),
+            "header must occupy bits 0..64 and payload bits 64..128"
+        );
+        assert_eq!(Value::from_u128(raw), val);
+
+        // Verify exact byte-for-byte correspondence with `#[repr(C, align(16))] Value`.
+        let val_bytes: [u8; 16] = unsafe { core::mem::transmute(val) };
+        let u128_bytes: [u8; 16] = raw.to_le_bytes();
+        assert_eq!(val_bytes, u128_bytes);
+        assert_eq!(&val_bytes[0..8], &header.to_le_bytes());
+        assert_eq!(&val_bytes[8..16], &payload.to_le_bytes());
+
+        // Also check common constructors.
+        for sample in [
+            Value::NULL,
+            Value::OMITTED,
+            Value::bool(true),
+            Value::int(-123_456_789),
+            Value::float(core::f64::consts::PI),
+        ] {
+            assert_eq!(Value::from_u128(sample.to_u128()), sample);
+        }
+    }
+
+    #[test]
+    fn atomic_value_load_store_and_cas() {
+        let mut slot = Value::NULL;
+        let ptr = &raw mut slot;
+
+        let loaded0 = unsafe { atomic_load_value(ptr) };
+        assert_eq!(loaded0, Value::NULL);
+
+        let v1 = Value::int(0x1122_3344_5566_7788);
+        unsafe { atomic_store_value(ptr, v1) };
+        assert_eq!(unsafe { atomic_load_value(ptr) }, v1);
+
+        let v2 = Value::from_parts(0x0000_0005_0000_0011, 0x0000_7FFF_DEAD_BEE0);
+        // CAS mismatch (wrong header)
+        let wrong_hdr = Value::from_parts(tag::FLOAT as usize, v1.payload.0);
+        assert_eq!(unsafe { atomic_cas_value(ptr, wrong_hdr, v2) }, Err(v1));
+        assert_eq!(unsafe { atomic_load_value(ptr) }, v1);
+
+        // CAS mismatch (wrong payload)
+        let wrong_pay = Value::int(0x1122_3344_5566_7789);
+        assert_eq!(unsafe { atomic_cas_value(ptr, wrong_pay, v2) }, Err(v1));
+        assert_eq!(unsafe { atomic_load_value(ptr) }, v1);
+
+        // CAS success
+        assert_eq!(unsafe { atomic_cas_value(ptr, v1, v2) }, Ok(v1));
+        assert_eq!(unsafe { atomic_load_value(ptr) }, v2);
+
+        // Subsequent CAS with stale expected fails with v2.
+        assert_eq!(unsafe { atomic_cas_value(ptr, v1, Value::NULL) }, Err(v2));
+        assert_eq!(unsafe { atomic_load_value(ptr) }, v2);
+
+        // CAS back to NULL succeeds.
+        assert_eq!(unsafe { atomic_cas_value(ptr, v2, Value::NULL) }, Ok(v2));
+        assert_eq!(unsafe { atomic_load_value(ptr) }, Value::NULL);
     }
 }

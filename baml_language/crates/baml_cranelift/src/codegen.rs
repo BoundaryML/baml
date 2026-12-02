@@ -127,6 +127,14 @@ fn build_isa(
             })?;
     }
 
+    // Enable `cmpxchg16b` on x86_64 so Cranelift natively lowers 128-bit atomic
+    // `Value` slot operations (`atomic_load.i128`, `atomic_store.i128`, `atomic_cas.i128`).
+    if matches!(triple.architecture, Architecture::X86_64) {
+        isa_builder
+            .set("has_cmpxchg16b", "true")
+            .map_err(|e| CompileError::Codegen(format!("failed to set has_cmpxchg16b: {e}")))?;
+    }
+
     let flags = settings::Flags::new(flag_builder);
     isa_builder
         .finish(flags)

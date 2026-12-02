@@ -1496,3 +1496,89 @@ fn geometric_semi_space_sizing_reuses_spare_under_gradual_growth() {
         );
     }
 }
+
+/// Multi-threaded 128-bit tear-resistance stress test: 8 OS threads concurrently
+/// issue `atomic_store_value`, `atomic_load_value`, and `atomic_cas_value` on a
+/// single shared 16-byte-aligned `Value` slot using distinct `(header, payload)`
+/// pairs satisfying `payload == header * 0x1000_0001_0000_0001`, asserting ZERO
+/// torn reads across hundreds of thousands of iterations.
+#[test]
+fn atomic_value_128_no_tearing_under_multithreaded_contention() {
+    use std::{
+        cell::UnsafeCell,
+        sync::{Arc, Barrier},
+        thread,
+    };
+
+    use baml_runtime_abi::{atomic_cas_value, atomic_load_value, atomic_store_value};
+
+    const THREADS: usize = 8;
+    const ITERS: usize = 100_000;
+    const MAGIC: u64 = 0x1000_0001_0000_0001;
+
+    struct SharedSlot(UnsafeCell<Value>);
+    unsafe impl Sync for SharedSlot {}
+
+    let make_pair = |tag: u64| -> Value {
+        let pay = tag.wrapping_mul(MAGIC);
+        #[allow(clippy::cast_possible_truncation)]
+        Value::from_parts(tag as usize, pay as usize)
+    };
+    let check_untorn = |v: Value| {
+        let hdr = v.header.0 as u64;
+        let pay = v.payload.0 as u64;
+        assert_eq!(
+            pay,
+            hdr.wrapping_mul(MAGIC),
+            "TORN 128-BIT VALUE READ: header={hdr:#018x}, payload={pay:#018x} (expected {:#018x})",
+            hdr.wrapping_mul(MAGIC),
+        );
+    };
+
+    let slot = Arc::new(SharedSlot(UnsafeCell::new(make_pair(1))));
+    let barrier = Arc::new(Barrier::new(THREADS));
+    let cas_successes = Arc::new(AtomicUsize::new(0));
+
+    let mut handles = Vec::with_capacity(THREADS);
+    for tid in 0..THREADS {
+        let slot = Arc::clone(&slot);
+        let barrier = Arc::clone(&barrier);
+        let cas_successes = Arc::clone(&cas_successes);
+        handles.push(thread::spawn(move || {
+            let ptr = slot.0.get();
+            barrier.wait();
+            for iter in 0..ITERS {
+                let tag = ((tid as u64 + 1) << 20) | (iter as u64 + 1);
+                let next = make_pair(tag);
+                if (tid + iter) % 3 == 0 {
+                    let cur = unsafe { atomic_load_value(ptr) };
+                    check_untorn(cur);
+                    match unsafe { atomic_cas_value(ptr, cur, next) } {
+                        Ok(prev) => {
+                            check_untorn(prev);
+                            cas_successes.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(actual) => {
+                            check_untorn(actual);
+                        }
+                    }
+                } else {
+                    unsafe { atomic_store_value(ptr, next) };
+                    let observed = unsafe { atomic_load_value(ptr) };
+                    check_untorn(observed);
+                }
+            }
+        }));
+    }
+
+    for h in handles {
+        h.join().expect("worker thread must not panic");
+    }
+
+    let final_val = unsafe { atomic_load_value(slot.0.get()) };
+    check_untorn(final_val);
+    assert!(
+        cas_successes.load(Ordering::Relaxed) > 0,
+        "expected at least one successful 128-bit CAS under contention"
+    );
+}

@@ -667,10 +667,6 @@ impl Copier {
 
         #[cfg(feature = "checks")]
         {
-            assert!(
-                !val.header.is_busy(),
-                "GC invariant violation: BUSY_BIT set on slot {slot:p}"
-            );
             if !val.is_heap_ptr() {
                 assert_eq!(
                     val.header.0 & !TYPE_ID_MASK,
