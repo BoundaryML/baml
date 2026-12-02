@@ -8,7 +8,10 @@ use std::{
     io::Write as _,
     os::{
         fd::FromRawFd as _,
-        unix::process::{CommandExt as _, ExitStatusExt as _},
+        unix::{
+            fs::PermissionsExt as _,
+            process::{CommandExt as _, ExitStatusExt as _},
+        },
     },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -402,4 +405,79 @@ exit 0"#,
         std::fs::read_to_string(tmp.path().join("received")).unwrap(),
         "HUP\n"
     );
+}
+
+#[test]
+fn wrapper_forwards_signals_for_delegated_commands_and_version() {
+    let built = common::ensure_built();
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("wrapper-home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
+    let selected_cli = tmp.path().join("selected-cli");
+    std::fs::write(&selected_cli, CHILD).unwrap();
+    std::fs::set_permissions(&selected_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let wrapper = tmp.path().join("wrapper");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let output = command(&built.baml_cli, tmp.path())
+        .args(["pack", "--project-dir"])
+        .arg(repo.join("baml_language/wrapper"))
+        .args(["main", "--host-binary"])
+        .arg(&built.baml_pack_host)
+        .arg("--output")
+        .arg(&wrapper)
+        .env("BAML_WRAPPER_BCS_TELEMETRY", "off")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "wrapper build failed: {output:?}");
+
+    for args in [["check"], ["--version"]] {
+        for (signal, name) in [
+            (libc::SIGINT, "INT"),
+            (libc::SIGTERM, "TERM"),
+            (libc::SIGHUP, "HUP"),
+        ] {
+            for name in ["ready", "received", "allow-exit", "child-pid"] {
+                let _ = std::fs::remove_file(tmp.path().join(name));
+            }
+            let mut parent = ProcessGroup(
+                command(&wrapper, tmp.path())
+                    .args(args)
+                    .env("BAML_HOME", &home)
+                    .env("BAML_TOOLCHAIN", &selected_cli)
+                    .env("BAML_WRAPPER_BCS_TELEMETRY", "off")
+                    .process_group(0)
+                    .spawn()
+                    .unwrap(),
+            );
+            wait_for(&tmp.path().join("ready"), &mut parent.0);
+            send(parent.0.id(), signal);
+            wait_for(&tmp.path().join("received"), &mut parent.0);
+            assert!(
+                parent.0.try_wait().unwrap().is_none(),
+                "wrapper abandoned CLI cleanup"
+            );
+            std::fs::write(tmp.path().join("allow-exit"), "").unwrap();
+            assert_eq!(wait(&mut parent.0).code(), Some(23));
+            assert_eq!(
+                std::fs::read_to_string(tmp.path().join("received")).unwrap(),
+                format!("{name}\n")
+            );
+            let pid: libc::pid_t = std::fs::read_to_string(tmp.path().join("child-pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            #[expect(
+                unsafe_code,
+                reason = "query the fixture child's liveness without sending a signal"
+            )]
+            let alive = unsafe { libc::kill(pid, 0) };
+            assert_eq!(alive, -1, "selected CLI still alive after wrapper exit");
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+        }
+    }
 }
