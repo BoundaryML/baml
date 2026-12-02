@@ -1,6 +1,6 @@
 # baml_bridge
 
-The BAML runtime bridge for Rust. Generated BAML SDKs (`baml-cli generate`
+The BAML runtime bridge for Rust. Generated BAML SDKs (`baml generate`
 with `output_type = "rust"`) depend on this crate: it boots the BAML engine,
 converts values across the boundary via the `BamlValue` trait, and surfaces
 BAML's typed `throws` contracts as `Result<T, baml_bridge::Error<E>>`.
@@ -23,6 +23,27 @@ match the bridge the SDK was built with.
 
  See the BAML documentation for getting started:
 <https://docs.boundaryml.com>.
+
+## Checking in the generated crate
+
+The generated SDK includes a `.gitignore` that ignores the crate's generated
+files. For a project that rebuilds the SDK from source, run `baml generate`
+before building the Rust project.
+
+If you commit the generated SDK, force-add the generated files after
+generation. On the first add, plain `git add baml_sdk/` can succeed while
+staging only `.gitignore`.
+
+```sh
+git add --force -- baml_sdk/.gitignore baml_sdk/Cargo.toml baml_sdk/src/ \
+  baml_sdk/.baml-generator-output-root baml_sdk/.baml-generator-output.json
+git diff --cached --name-only -- baml_sdk/
+```
+
+Use your configured output path if it differs from `baml_sdk/`. Review the
+staged paths before committing, especially if you keep your own files under
+`src/`. On the first add, check for `Cargo.toml`, the Rust sources, and the
+embedded program at `src/_inlinedbaml.bin`.
 
 ## Building generated structs
 
