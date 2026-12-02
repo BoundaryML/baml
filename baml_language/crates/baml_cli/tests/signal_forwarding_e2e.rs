@@ -5,7 +5,10 @@ mod common;
 
 use std::{
     fs::File,
-    os::{fd::FromRawFd as _, unix::process::CommandExt as _},
+    os::{
+        fd::FromRawFd as _,
+        unix::process::{CommandExt as _, ExitStatusExt as _},
+    },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
@@ -223,7 +226,6 @@ fn child_exit_restores_root_signal_cancellation() {
     let mut parent = spawn(&binary, tmp.path(), false);
     wait_for(&tmp.path().join("waiting"), &mut parent.0);
     send(parent.0.id(), libc::SIGTERM, false);
-    use std::os::unix::process::ExitStatusExt as _;
     assert_eq!(wait(&mut parent.0).signal(), Some(libc::SIGTERM));
     assert!(tmp.path().join("root-cleanup").exists());
 }
