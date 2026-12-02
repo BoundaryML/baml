@@ -2411,10 +2411,15 @@
 ;;;; Rules for `AtomicLoad` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 (rule (lower (atomic_load (valid_atomic_transaction ty) (little_or_native_endian flags) addr))
       (load_acquire ty flags addr))
-;; Lower 128-bit `atomic_load` with FEAT_LSE2 single-copy atomic `dmb ish ; ldp ; dmb ishld`
+;; Lower relaxed 128-bit `atomic_load` with FEAT_LSE2 single-copy atomic bare `ldp` (0 fences)
+(rule 3 (lower (and (use_lse2)
+                    (atomic_load $I128 (little_or_native_endian flags) addr)))
+      (if-let true (mem_flags_relaxed flags))
+      (load_acquire_128_lse2 flags addr true))
+;; Lower SeqCst 128-bit `atomic_load` with FEAT_LSE2 single-copy atomic `dmb ish ; ldp ; dmb ishld`
 (rule 2 (lower (and (use_lse2)
                     (atomic_load $I128 (little_or_native_endian flags) addr)))
-      (load_acquire_128_lse2 flags addr))
+      (load_acquire_128_lse2 flags addr false))
 ;; Lower 128-bit `atomic_load` through a special case
 (rule 1 (lower (atomic_load $I128 (little_or_native_endian flags) addr))
       (load_acquire_128 flags addr))
@@ -2424,12 +2429,19 @@
                 src @ (value_type (valid_atomic_transaction ty))
                 addr))
       (side_effect (store_release ty flags src addr)))
-;; Lower 128-bit `atomic_store` with FEAT_LSE2 single-copy atomic `dmb ish ; stp ; dmb ish`
+;; Lower relaxed 128-bit `atomic_store` with FEAT_LSE2 publication-safe `dmb ishst ; stp`
+(rule 3 (lower (and (use_lse2)
+                    (atomic_store (little_or_native_endian flags)
+                                  src @ (value_type $I128)
+                                  addr)))
+      (if-let true (mem_flags_relaxed flags))
+      (side_effect (store_release_128_lse2 flags src addr true)))
+;; Lower SeqCst 128-bit `atomic_store` with FEAT_LSE2 single-copy atomic `dmb ish ; stp ; dmb ish`
 (rule 2 (lower (and (use_lse2)
                     (atomic_store (little_or_native_endian flags)
                                   src @ (value_type $I128)
                                   addr)))
-      (side_effect (store_release_128_lse2 flags src addr)))
+      (side_effect (store_release_128_lse2 flags src addr false)))
 ;; Lower 128-bit `atomic_store` through a special case
 (rule 1 (lower (atomic_store (little_or_native_endian flags)
                 src @ (value_type $I128)

@@ -224,6 +224,7 @@ impl MemFlagsData {
             }
             "can_move" => self.with_can_move(true),
             "volatile" => self.with_volatile(true),
+            "relaxed" => self.with_relaxed(true),
 
             other => match TrapCode::from_str(other) {
                 Ok(code) => self.with_trap_code(Some(code)),
@@ -392,6 +393,27 @@ impl MemFlagsData {
     /// Set or clear the `volatile` flag, returning new flags.
     pub const fn with_volatile(mut self, enabled: bool) -> Self {
         self.flags = self.flags.with_volatile(enabled);
+        self
+    }
+
+    /// Test if the `relaxed` flag is set.
+    ///
+    /// Marks a tear-free, publication-safe relaxed atomic memory operation:
+    /// on hardware supporting single-copy 128-bit atomics, elides full `SeqCst`
+    /// fences (emitting bare `ldp` / `dmb ishst ; stp` on AArch64 `FEAT_LSE2`,
+    /// and bare VEX `vmovdqa` load / store without `mfence` on x86_64 `+avx`).
+    pub const fn relaxed(self) -> bool {
+        self.flags.relaxed()
+    }
+
+    /// Set or clear the `relaxed` flag.
+    pub fn set_relaxed(&mut self, enabled: bool) {
+        *self = self.with_relaxed(enabled);
+    }
+
+    /// Set or clear the `relaxed` flag, returning new flags.
+    pub const fn with_relaxed(mut self, enabled: bool) -> Self {
+        self.flags = self.flags.with_relaxed(enabled);
         self
     }
 

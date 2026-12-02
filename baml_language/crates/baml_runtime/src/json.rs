@@ -14,7 +14,7 @@ use baml_runtime_abi::{
         ArrayObject, ArrayStorageObject, ClassObject, EnumVariantObject, FieldDesc, InstanceObject,
         MapEntriesObject, MapObject, TupleObject, TypeKind, TypeObject,
     },
-    value::{Value, atomic_load_value, atomic_store_value, tag},
+    value::{Value, atomic_load_value_relaxed, atomic_store_value_pub, tag},
 };
 
 use crate::{
@@ -384,7 +384,7 @@ unsafe fn parse_serde_json_depth(
                     .as_ptr_unchecked()
                     .cast::<InstanceObject>();
                 unsafe {
-                    atomic_store_value(
+                    atomic_store_value_pub(
                         InstanceObject::slots_ptr(cur_inst).add(generic_count + i),
                         field_val,
                     );
@@ -706,8 +706,9 @@ unsafe fn value_to_serde_json_depth(
                 if i >= cur_len || storage.is_null() {
                     break;
                 }
-                let elem =
-                    unsafe { atomic_load_value(ArrayStorageObject::data_ptr(storage).add(i)) };
+                let elem = unsafe {
+                    atomic_load_value_relaxed(ArrayStorageObject::data_ptr(storage).add(i))
+                };
                 match unsafe { value_to_serde_json_depth(mutator, elem, elem_ty, depth + 1, false) }
                 {
                     Ok(v) => out.push(v),
@@ -732,7 +733,8 @@ unsafe fn value_to_serde_json_depth(
                     .get_root(r_tup)
                     .as_ptr_unchecked()
                     .cast::<TupleObject>();
-                let elem = unsafe { atomic_load_value(TupleObject::slots_ptr(cur_tup).add(i)) };
+                let elem =
+                    unsafe { atomic_load_value_relaxed(TupleObject::slots_ptr(cur_tup).add(i)) };
                 let elem_ty = if !eff_ty.is_null()
                     && unsafe {
                         (*eff_ty).kind == TypeKind::Tuple
@@ -786,7 +788,7 @@ unsafe fn value_to_serde_json_depth(
                     i += 1;
                     continue;
                 }
-                let entry_key = unsafe { atomic_load_value(&raw const (*entry_ptr).key) };
+                let entry_key = unsafe { atomic_load_value_relaxed(&raw const (*entry_ptr).key) };
                 let k_str = if entry_key.type_id() == tag::ENUM_VARIANT {
                     let ev = entry_key.as_ptr_unchecked().cast::<EnumVariantObject>();
                     let jname = unsafe { raw_str((*ev).json_name_ptr, (*ev).json_name_len) };
@@ -815,7 +817,7 @@ unsafe fn value_to_serde_json_depth(
                     i += 1;
                     continue;
                 }
-                let entry_val = unsafe { atomic_load_value(&raw const (*entry_ptr).val) };
+                let entry_val = unsafe { atomic_load_value_relaxed(&raw const (*entry_ptr).val) };
                 match unsafe {
                     value_to_serde_json_depth(mutator, entry_val, val_ty, depth + 1, false)
                 } {
@@ -874,7 +876,9 @@ unsafe fn value_to_serde_json_depth(
                     .as_ptr_unchecked()
                     .cast::<InstanceObject>();
                 let field_val = unsafe {
-                    atomic_load_value(InstanceObject::slots_ptr(cur_inst).add(generic_count + i))
+                    atomic_load_value_relaxed(
+                        InstanceObject::slots_ptr(cur_inst).add(generic_count + i),
+                    )
                 };
                 if (omit_nulls || (flags & FIELD_FLAG_JSON_OMIT_NULL != 0)) && field_val.is_null() {
                     continue;

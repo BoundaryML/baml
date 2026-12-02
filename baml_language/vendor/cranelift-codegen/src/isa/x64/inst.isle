@@ -1359,6 +1359,9 @@
 (decl pure mem_flags_with_aligned (MemFlagsData) MemFlagsData)
 (extern constructor mem_flags_with_aligned mem_flags_with_aligned)
 
+(decl pure mem_flags_relaxed (MemFlagsData) bool)
+(extern constructor mem_flags_relaxed mem_flags_relaxed)
+
 ;;;; Helpers for Merging and Sinking Immediates/Loads  ;;;;;;;;;;;;;;;;;;;;;;;;;
 
 ;; Generate a mask for the bit-width of the given type

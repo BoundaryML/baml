@@ -561,6 +561,11 @@ impl Context for IsleContext<'_, '_, MInst, X64Backend> {
     }
 
     #[inline]
+    fn mem_flags_relaxed(&mut self, flags: MemFlagsData) -> bool {
+        flags.relaxed()
+    }
+
+    #[inline]
     fn shift_mask(&mut self, ty: Type) -> u8 {
         debug_assert!(ty.lane_bits().is_power_of_two());
 

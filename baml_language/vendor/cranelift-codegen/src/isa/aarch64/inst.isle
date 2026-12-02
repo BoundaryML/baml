@@ -400,12 +400,15 @@
         (flags MemFlagsData))
 
        ;; Read 128 bits from 16-byte-aligned address `rn` using FEAT_LSE2 single-copy
-       ;; atomic `dmb ish ; ldp ; dmb ishld` (sequentially consistent, read-only).
+       ;; atomic `ldp`.
+       ;; When `relaxed` is `false`: `dmb ish ; ldp ; dmb ishld` (full SeqCst).
+       ;; When `relaxed` is `true`: bare `ldp` (tear-free, read-only, 0 fences).
        (LoadAcquire128Lse2
         (rt1 WritableReg)
         (rt2 WritableReg)
         (rn Reg)
-        (flags MemFlagsData))
+        (flags MemFlagsData)
+        (relaxed bool))
 
        ;; Write the lowest `ty` bits of `rt` to address `rn`.
        ;; This instruction is sequentially consistent.
@@ -425,12 +428,15 @@
         (flags MemFlagsData))
 
        ;; Write 128 bits from `rt1` and `rt2` to 16-byte-aligned address `rn` using
-       ;; FEAT_LSE2 single-copy atomic `dmb ish ; stp ; dmb ish` (sequentially consistent).
+       ;; FEAT_LSE2 single-copy atomic `stp`.
+       ;; When `relaxed` is `false`: `dmb ish ; stp ; dmb ish` (full SeqCst).
+       ;; When `relaxed` is `true`: `dmb ishst ; stp` (Store-Store publication barrier).
        (StoreRelease128Lse2
         (rt1 Reg)
         (rt2 Reg)
         (rn Reg)
-        (flags MemFlagsData))
+        (flags MemFlagsData)
+        (relaxed bool))
 
        ;; A memory fence.  This must provide ordering to ensure that, at a minimum, neither loads
        ;; nor stores may move forwards or backwards across the fence.  Currently emitted as "dmb
@@ -2201,6 +2207,9 @@
 (decl use_lse2 () Inst)
 (extern extractor use_lse2 use_lse2)
 
+(decl pure mem_flags_relaxed (MemFlagsData) bool)
+(extern constructor mem_flags_relaxed mem_flags_relaxed)
+
 ;; Matches any instruction when the `has_dotprod` (FEAT_DotProd) setting is on.
 (decl use_dotprod () Inst)
 (extern extractor use_dotprod use_dotprod)
@@ -3169,12 +3178,12 @@
             (_ Unit (emit (MInst.LoadAcquire128 dst_lo dst_hi addr scratch flags))))
         (value_regs dst_lo dst_hi)))
 
-;; Helper for emitting `MInst.LoadAcquire128Lse2` instructions.
-(decl load_acquire_128_lse2 (MemFlagsData Reg) ValueRegs)
-(rule (load_acquire_128_lse2 flags addr)
+;; Helper for emitting `MInst.LoadAcquire128Lse2` instructions (SeqCst or relaxed).
+(decl load_acquire_128_lse2 (MemFlagsData Reg bool) ValueRegs)
+(rule (load_acquire_128_lse2 flags addr relaxed)
       (let ((dst_lo WritableReg (temp_writable_reg $I64))
             (dst_hi WritableReg (temp_writable_reg $I64))
-            (_ Unit (emit (MInst.LoadAcquire128Lse2 dst_lo dst_hi addr flags))))
+            (_ Unit (emit (MInst.LoadAcquire128Lse2 dst_lo dst_hi addr flags relaxed))))
         (value_regs dst_lo dst_hi)))
 
 ;; Helper for emitting `MInst.StoreRelease` instructions.
@@ -3192,13 +3201,14 @@
                                                         scratch
                                                         flags))))
 
-;; Helper for emitting `MInst.StoreRelease128Lse2` instructions.
-(decl store_release_128_lse2 (MemFlagsData ValueRegs Reg) SideEffectNoResult)
-(rule (store_release_128_lse2 flags src addr)
+;; Helper for emitting `MInst.StoreRelease128Lse2` instructions (SeqCst or relaxed).
+(decl store_release_128_lse2 (MemFlagsData ValueRegs Reg bool) SideEffectNoResult)
+(rule (store_release_128_lse2 flags src addr relaxed)
       (SideEffectNoResult.Inst (MInst.StoreRelease128Lse2 (value_regs_get src 0)
                                                           (value_regs_get src 1)
                                                           addr
-                                                          flags)))
+                                                          flags
+                                                          relaxed)))
 
 ;; Helper for generating a `tst` instruction.
 ;;

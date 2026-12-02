@@ -1937,11 +1937,21 @@ impl Inst {
                 let scratch = pretty_print_ireg(scratch.to_reg(), OperandSize::Size64);
                 format!("load_acquire_128 {rt1}, {rt2}, [{rn}], scratch={scratch}")
             }
-            &Inst::LoadAcquire128Lse2 { rt1, rt2, rn, .. } => {
+            &Inst::LoadAcquire128Lse2 {
+                rt1,
+                rt2,
+                rn,
+                relaxed,
+                ..
+            } => {
                 let rt1 = pretty_print_ireg(rt1.to_reg(), OperandSize::Size64);
                 let rt2 = pretty_print_ireg(rt2.to_reg(), OperandSize::Size64);
                 let rn = pretty_print_ireg(rn, OperandSize::Size64);
-                format!("dmb ish ; ldp {rt1}, {rt2}, [{rn}] ; dmb ishld")
+                if relaxed {
+                    format!("ldp {rt1}, {rt2}, [{rn}]")
+                } else {
+                    format!("dmb ish ; ldp {rt1}, {rt2}, [{rn}] ; dmb ishld")
+                }
             }
             &Inst::StoreRelease {
                 access_ty, rt, rn, ..
@@ -1971,11 +1981,21 @@ impl Inst {
                 let scratch = pretty_print_ireg(scratch.to_reg(), OperandSize::Size64);
                 format!("store_release_128 {rt1}, {rt2}, [{rn}], scratch={scratch}")
             }
-            &Inst::StoreRelease128Lse2 { rt1, rt2, rn, .. } => {
+            &Inst::StoreRelease128Lse2 {
+                rt1,
+                rt2,
+                rn,
+                relaxed,
+                ..
+            } => {
                 let rt1 = pretty_print_ireg(rt1, OperandSize::Size64);
                 let rt2 = pretty_print_ireg(rt2, OperandSize::Size64);
                 let rn = pretty_print_ireg(rn, OperandSize::Size64);
-                format!("dmb ish ; stp {rt1}, {rt2}, [{rn}] ; dmb ish")
+                if relaxed {
+                    format!("dmb ishst ; stp {rt1}, {rt2}, [{rn}]")
+                } else {
+                    format!("dmb ish ; stp {rt1}, {rt2}, [{rn}] ; dmb ish")
+                }
             }
             &Inst::Fence {} => {
                 format!("dmb ish")

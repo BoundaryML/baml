@@ -879,3 +879,153 @@ pub unsafe fn atomic_cas_value(
         }
     }
 }
+
+/// Tear-free, relaxed 128-bit load of a 16-byte [`Value`] from `ptr` for
+/// ordinary shared heap and global slots.
+///
+/// Matches our vendored Cranelift `0.138.0`'s relaxed `atomic_load.i128` path:
+/// - On `aarch64` with `FEAT_LSE2` (all Apple Silicon / `target_feature = "lse2"`):
+///   bare read-only single-copy 128-bit atomic `ldp` (0 fences; `ARMv8`
+///   address-dependency orders subsequent dependent loads).
+/// - On `x86_64` with `target_feature = "avx"`: read-only single-copy 128-bit
+///   atomic VEX `vmovdqa` + `vmovq` + `vpextrq` (0 fences).
+/// - On portable pre-LSE2 `aarch64` / non-AVX `x86_64`: delegates to
+///   [`atomic_load_value`].
+///
+/// # Safety
+/// - `ptr` must be non-null, 16-byte aligned (`ptr as usize % VALUE_ALIGN == 0`),
+///   and point to a valid [`Value`] slot. On targets without `FEAT_LSE2` or AVX,
+///   the slot must also be **writable** (see [`atomic_load_value`]).
+#[inline]
+pub unsafe fn atomic_load_value_relaxed(ptr: *const Value) -> Value {
+    debug_assert!(!ptr.is_null(), "atomic_load_value_relaxed: null pointer");
+    debug_assert_eq!(
+        (ptr as usize) % VALUE_ALIGN,
+        0,
+        "atomic_load_value_relaxed: pointer {ptr:p} is not 16-byte aligned"
+    );
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_feature = "lse2")
+    ))]
+    {
+        let lo: usize;
+        let hi: usize;
+        unsafe {
+            core::arch::asm!(
+                "ldp {lo}, {hi}, [{ptr}]",
+                ptr = in(reg) ptr,
+                lo = out(reg) lo,
+                hi = out(reg) hi,
+                options(nostack, preserves_flags),
+            );
+        }
+        Value::from_parts(lo, hi)
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+    {
+        let lo: usize;
+        let hi: usize;
+        unsafe {
+            core::arch::asm!(
+                "vmovdqa {tmp}, xmmword ptr [{ptr}]",
+                "vmovq {lo}, {tmp}",
+                "vpextrq {hi}, {tmp}, 1",
+                ptr = in(reg) ptr,
+                tmp = out(xmm_reg) _,
+                lo = out(reg) lo,
+                hi = out(reg) hi,
+                options(nostack, preserves_flags),
+            );
+        }
+        Value::from_parts(lo, hi)
+    }
+
+    #[cfg(not(any(
+        all(
+            target_arch = "aarch64",
+            any(target_os = "macos", target_feature = "lse2")
+        ),
+        all(target_arch = "x86_64", target_feature = "avx")
+    )))]
+    {
+        unsafe { atomic_load_value(ptr) }
+    }
+}
+
+/// Tear-free, publication-safe 128-bit store of a 16-byte [`Value`] to `ptr`
+/// for ordinary shared heap and global slots.
+///
+/// Guarantees prior object-initialization stores are visible before the stored
+/// pointer becomes visible to other threads, without emitting a full `SeqCst`
+/// barrier (`dmb ish` / `mfence`). Matches our vendored Cranelift `0.138.0`'s
+/// relaxed `atomic_store.i128` path:
+/// - On `aarch64` with `FEAT_LSE2` (all Apple Silicon / `target_feature = "lse2"`):
+///   `dmb ishst` (Store-Store publication barrier) + single-copy 128-bit atomic `stp`.
+/// - On `x86_64` with `target_feature = "avx"`: bare VEX `vmovdqa` store
+///   (0 `mfence`; x86-TSO guarantees Store-Store ordering in hardware).
+/// - On portable pre-LSE2 `aarch64` / non-AVX `x86_64`: delegates to
+///   [`atomic_store_value`].
+///
+/// # Safety
+/// - `ptr` must be non-null, 16-byte aligned (`ptr as usize % VALUE_ALIGN == 0`),
+///   and point to a valid, writable [`Value`] slot.
+#[inline]
+pub unsafe fn atomic_store_value_pub(ptr: *mut Value, val: Value) {
+    debug_assert!(!ptr.is_null(), "atomic_store_value_pub: null pointer");
+    debug_assert_eq!(
+        (ptr as usize) % VALUE_ALIGN,
+        0,
+        "atomic_store_value_pub: pointer {ptr:p} is not 16-byte aligned"
+    );
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_feature = "lse2")
+    ))]
+    {
+        let (lo, hi) = val.to_parts();
+        unsafe {
+            core::arch::asm!(
+                "dmb ishst",
+                "stp {lo}, {hi}, [{ptr}]",
+                ptr = in(reg) ptr,
+                lo = in(reg) lo,
+                hi = in(reg) hi,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+    {
+        let (lo, hi) = val.to_parts();
+        unsafe {
+            core::arch::asm!(
+                "vmovq {lo_xmm}, {lo}",
+                "vmovq {hi_xmm}, {hi}",
+                "vpunpcklqdq {lo_xmm}, {lo_xmm}, {hi_xmm}",
+                "vmovdqa xmmword ptr [{ptr}], {lo_xmm}",
+                ptr = in(reg) ptr,
+                lo = in(reg) lo,
+                hi = in(reg) hi,
+                lo_xmm = out(xmm_reg) _,
+                hi_xmm = out(xmm_reg) _,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+
+    #[cfg(not(any(
+        all(
+            target_arch = "aarch64",
+            any(target_os = "macos", target_feature = "lse2")
+        ),
+        all(target_arch = "x86_64", target_feature = "avx")
+    )))]
+    {
+        unsafe { atomic_store_value(ptr, val) }
+    }
+}

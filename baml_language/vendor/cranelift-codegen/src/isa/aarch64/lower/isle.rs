@@ -187,6 +187,10 @@ impl Context for IsleContext<'_, '_, MInst, AArch64Backend> {
         }
     }
 
+    fn mem_flags_relaxed(&mut self, flags: MemFlagsData) -> bool {
+        flags.relaxed()
+    }
+
     fn atomic_cas_128_args(
         &mut self,
         rd_lo: WritableReg,

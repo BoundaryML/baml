@@ -3523,7 +3523,17 @@
       (side_effect (side_effect_concat
        (x64_movrm ty (to_amode flags address (zero_offset)) value)
        (x64_mfence_zo))))
-;; Lower 128-bit `atomic_store` using VEX `vmovdqa` + `mfence` on AVX CPUs
+;; Lower relaxed 128-bit `atomic_store` using bare VEX `vmovdqa` (0 `mfence`) on AVX CPUs:
+;; x86-TSO already guarantees Store-Store publication ordering in hardware.
+(rule 3 (lower (atomic_store (little_or_native_endian flags) value @ (value_type $I128) address))
+      (if-let true (has_avx))
+      (if-let true (mem_flags_relaxed flags))
+      (let ((regs ValueRegs (put_in_regs value))
+            (lo Xmm (x64_vmovq_a (value_regs_get_gpr regs 0)))
+            (hi Xmm (x64_vmovq_a (value_regs_get_gpr regs 1)))
+            (vec Xmm (x64_vpunpcklqdq_b lo hi)))
+        (side_effect (x64_vmovdqa_b_mem (to_amode (mem_flags_with_aligned flags) address (zero_offset)) vec))))
+;; Lower SeqCst 128-bit `atomic_store` using VEX `vmovdqa` + `mfence` on AVX CPUs
 ;; (Intel SDM Vol. 3 §8.1.1, AMD APM Vol. 2 §7.3.1): single-copy 128-bit atomic
 ;; store without a `lock cmpxchg16b` retry loop or fixed register clobbers.
 (rule 2 (lower (atomic_store (little_or_native_endian flags) value @ (value_type $I128) address))

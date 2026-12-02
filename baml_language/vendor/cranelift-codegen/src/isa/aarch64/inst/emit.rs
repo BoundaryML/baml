@@ -555,6 +555,10 @@ fn enc_dmb_ish() -> u32 {
     0xD5033BBF
 }
 
+fn enc_dmb_ishst() -> u32 {
+    0xD5033ABF
+}
+
 fn enc_dmb_ishld() -> u32 {
     0xD50339BF
 }
@@ -2197,6 +2201,7 @@ impl MachInstEmit for Inst {
                 rt2,
                 rn,
                 flags,
+                relaxed,
             } => {
                 let rt1 = rt1.to_reg();
                 let rt2 = rt2.to_reg();
@@ -2205,9 +2210,11 @@ impl MachInstEmit for Inst {
                     machreg_to_gpr(rt2),
                     "ARMv8 LDP requires distinct destination registers"
                 );
-                // dmb ish (fences prior `stlr`/stores so SeqCst Store Buffering holds;
-                // see LLVM #62652 / GCC PR108891)
-                sink.put4(enc_dmb_ish());
+                if !relaxed {
+                    // dmb ish (fences prior `stlr`/stores so SeqCst Store Buffering holds;
+                    // see LLVM #62652 / GCC PR108891)
+                    sink.put4(enc_dmb_ish());
+                }
                 if let Some(trap_code) = flags.trap_code() {
                     sink.add_trap(trap_code);
                 }
@@ -2222,8 +2229,10 @@ impl MachInstEmit for Inst {
                     rt1,
                     rt2,
                 ));
-                // dmb ishld (Acquire barrier for subsequent loads and stores)
-                sink.put4(enc_dmb_ishld());
+                if !relaxed {
+                    // dmb ishld (Acquire barrier for subsequent loads and stores)
+                    sink.put4(enc_dmb_ishld());
+                }
             }
             &Inst::StoreRelease {
                 access_ty,
@@ -2276,9 +2285,15 @@ impl MachInstEmit for Inst {
                 rt2,
                 rn,
                 flags,
+                relaxed,
             } => {
-                // dmb ish
-                sink.put4(enc_dmb_ish());
+                if relaxed {
+                    // dmb ishst (Store-Store publication barrier for freshly initialized objects)
+                    sink.put4(enc_dmb_ishst());
+                } else {
+                    // dmb ish
+                    sink.put4(enc_dmb_ish());
+                }
                 if let Some(trap_code) = flags.trap_code() {
                     sink.add_trap(trap_code);
                 }
@@ -2293,8 +2308,10 @@ impl MachInstEmit for Inst {
                     rt1,
                     rt2,
                 ));
-                // dmb ish
-                sink.put4(enc_dmb_ish());
+                if !relaxed {
+                    // dmb ish
+                    sink.put4(enc_dmb_ish());
+                }
             }
             &Inst::Fence {} => {
                 sink.put4(enc_dmb_ish()); // dmb ish
