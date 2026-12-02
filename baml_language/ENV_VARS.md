@@ -55,7 +55,9 @@ Run `baml cloud auth login` before managing dashboards. Dashboard management and
 
 Create with `baml cloud dashboard create dashboard.html --project acme/app --key overview --name Overview`. Creation needs `dashboards:write` and stores the HTML in `production` unless `--env` or `--environment` selects another environment. Update with `baml cloud dashboard update dashboard.html --id dsh_0123456789abcdef0123456789abcdef --name Overview --expected-version 1`; a stale version fails rather than overwriting another save.
 
-Get metadata with `baml cloud dashboard get --project acme/app --key overview`; add `--output dashboard.html` to save the verified HTML privately. Reads need `dashboards:read`. Delete with `baml cloud dashboard delete --id dsh_0123456789abcdef0123456789abcdef`; deletion needs `dashboards:delete`. Update and delete accept `--key` with a project, which also needs `dashboards:read` to resolve the dashboard ID. Use `--id` to update or delete with only the respective mutation scope. Get also accepts `--id`.
+Get metadata with `baml cloud dashboard get --project acme/app --key overview`; add `--output dashboard.html` to save the verified HTML. Reads need `dashboards:read`. Delete with `baml cloud dashboard delete --id dsh_0123456789abcdef0123456789abcdef`; deletion needs `dashboards:delete`. Update and delete accept `--key` with a project, which also needs `dashboards:read` to resolve the dashboard ID. Use `--id` to update or delete with only the respective mutation scope. Get also accepts `--id`.
+
+Downloads use owner-only `0600` permissions on Unix. On Windows, downloads inherit the target directory's ACL, so privacy depends on that directory's access permissions.
 
 ## Memory
 
