@@ -2244,7 +2244,7 @@ fn match_impl_head(
 /// [`reduce_ground_projections`]'s PLAIN entry for the export layer:
 /// plain (closed) input interns on the way in, and the reduced ground
 /// result exits through the closed boundary.
-pub(crate) fn reduce_ground_projections_plain(
+pub fn reduce_ground_projections_plain(
     db: &dyn baml_compiler2_hir::Db,
     ty: &baml_type::Ty,
     fuel: u32,

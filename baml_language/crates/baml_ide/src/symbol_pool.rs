@@ -95,6 +95,13 @@ fn hide_from_host_sdk(name: &str) -> bool {
         .is_some_and(|(_, suffix)| !matches!(suffix, "spec" | "stream"))
 }
 
+/// A parameter or return type as the package's interface exports it: ground
+/// associated-type projections reduced (`T.Item` with `T extends
+/// Src<Item = string>` is `string`), as `exported_function` reduces them.
+fn exported(db: &ProjectDatabase, ty: &TirTy) -> TirTy {
+    baml_compiler2_hir_ty::impls::reduce_ground_projections_plain(db, ty, 8)
+}
+
 /// A builtin lowered where it is called (an intrinsic, `$await_any`, the
 /// spawn terminal) has no function a host could call by name: it owns no
 /// slot, so the engine has nothing to resolve.
@@ -321,7 +328,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                         !(strips_injected_client && param.name.as_str() == "client")
                     })
                     .map(|(index, param)| {
-                        let ty = to_codegen(&param.ty);
+                        let ty = to_codegen(&exported(db, &param.ty));
                         cg::FunctionArgument {
                             injected: strips_injected_client
                                 && param.name.as_str() == "on_event"
@@ -337,7 +344,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                     })
                     .collect();
 
-                let return_type = to_codegen(&signature.ret);
+                let return_type = to_codegen(&exported(db, &signature.ret));
 
                 let cg_method = cg::Function {
                     name: method.name.clone(),
@@ -546,7 +553,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                 .enumerate()
                 .filter(|(_, param)| !(strips_injected_client && param.name.as_str() == "client"))
                 .map(|(index, param)| {
-                    let ty = to_codegen(&param.ty);
+                    let ty = to_codegen(&exported(db, &param.ty));
                     cg::FunctionArgument {
                         injected: strips_injected_client
                             && param.name.as_str() == "on_event"
@@ -562,7 +569,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                 })
                 .collect();
 
-            let return_type = to_codegen(&signature.ret);
+            let return_type = to_codegen(&exported(db, &signature.ret));
 
             let cg_func = cg::Function {
                 name: func.name.clone(),
