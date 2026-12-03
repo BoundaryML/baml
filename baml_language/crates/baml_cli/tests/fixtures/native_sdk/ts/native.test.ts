@@ -1,0 +1,179 @@
+// End to end: the TypeScript SDK generated with backend = "native" against
+// the library `baml pack --native --shared` built from the same project.
+import { describe, expect, it } from "vitest";
+import {
+  Address,
+  Mood,
+  MyError,
+  Person,
+  birthday_sync,
+  counts_sync,
+  divide_sync,
+  do_panic_sync,
+  echo_int,
+  echo_int_sync,
+  echo_unknown_sync,
+  maybe_mood_sync,
+  nap,
+  nap_sync,
+  pick,
+  pick_sync,
+  round_trip_complex_profile_sync,
+  throw_my_error,
+  throw_my_error_sync,
+  with_default_sync,
+  echo_alias_union_sync,
+  echo_lit_sync,
+} from "./baml_sdk/index.js";
+import { spawnSync } from "node:child_process";
+import * as rt from "./baml_sdk/_baml_native.js";
+import {
+  BamlAbortError,
+  BamlError,
+  BamlPanic,
+  BamlRefusedError,
+  BamlTimeoutError,
+} from "./baml_sdk/_baml_native.js";
+import { makeProfile } from "./profile_value.js";
+
+const ada = () =>
+  new Person({
+    name: "Ada",
+    age: 36,
+    tags: ["math", "engines"],
+    address: new Address({ street: "12 Main St", zip: 12345 }),
+    nick: null,
+  });
+
+describe("native back end", () => {
+  it("sync and async scalars", async () => {
+    expect(echo_int_sync(41)).toBe(41);
+    expect(echo_int_sync(-(2 ** 53) + 1)).toBe(-(2 ** 53) + 1);
+    expect(await echo_int(7)).toBe(7);
+  });
+
+  it("class round trip builds the generated class", () => {
+    const older = birthday_sync(ada());
+    expect(older).toBeInstanceOf(Person);
+    expect(older.address).toBeInstanceOf(Address);
+    expect(older).toEqual(new Person({ ...ada(), age: 37 }));
+  });
+
+  it("nested profile round trips", () => {
+    const profile = makeProfile();
+    expect(round_trip_complex_profile_sync(profile)).toEqual(profile);
+  });
+
+  it("many async calls at once", async () => {
+    const t = performance.now();
+    const results = await Promise.all(Array.from({ length: 500 }, () => nap(50)));
+    expect(results).toEqual(new Array(500).fill(50));
+    expect(performance.now() - t).toBeLessThan(2000);
+  });
+
+  it("AbortSignal cancels the library call", async () => {
+    const ctl = new AbortController();
+    const pending = nap(5000, { $baml: { signal: ctl.signal } });
+    await new Promise((r) => setTimeout(r, 50));
+    const t = performance.now();
+    ctl.abort();
+    await expect(pending).rejects.toBeInstanceOf(BamlAbortError);
+    expect(performance.now() - t).toBeLessThan(500);
+    expect(() => echo_int_sync(1, { $baml: { signal: AbortSignal.abort() } })).toThrow(BamlAbortError);
+    expect(echo_int_sync(1)).toBe(1);
+  });
+
+  it("timeoutMs, sync and async", async () => {
+    const t = performance.now();
+    await expect(nap(5000, { $baml: { timeoutMs: 50 } })).rejects.toBeInstanceOf(BamlTimeoutError);
+    expect(() => nap_sync(5000, { $baml: { timeoutMs: 50 } })).toThrow(BamlTimeoutError);
+    expect(performance.now() - t).toBeLessThan(1000);
+    expect(nap_sync(1, { $baml: { timeoutMs: 5000 } })).toBe(1);
+  });
+
+  it("a thrown class is the generated class", async () => {
+    let caught: unknown;
+    try {
+      throw_my_error_sync(7);
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(BamlError);
+    const err = caught as BamlError;
+    expect(err.value).toBeInstanceOf(MyError);
+    expect((err.value as MyError).code).toBe(7);
+    expect(err.className).toBe("user.MyError");
+    await expect(throw_my_error(8)).rejects.toBeInstanceOf(BamlError);
+  });
+
+  it("panics", () => {
+    expect(() => do_panic_sync("kaboom")).toThrow(BamlPanic);
+    expect(() => do_panic_sync("kaboom")).toThrow(/kaboom/);
+    expect(() => divide_sync(1, 0)).toThrow(BamlPanic);
+  });
+
+  it("arguments the encoder or the library refuses", () => {
+    expect(() => echo_int_sync("seven" as any)).toThrow(/echo_int: invalid argument/);
+    expect(() => pick_sync(1.5 as any)).toThrow(TypeError);
+    // The library refuses: a required argument omitted, a value nested too deep.
+    expect(() => (with_default_sync as any)(undefined)).toThrow(BamlRefusedError);
+    let deep: unknown = 1;
+    for (let i = 0; i < 300; i++) deep = [deep];
+    expect(() => echo_unknown_sync(deep)).toThrow(BamlRefusedError);
+  });
+
+  it("unknown values cross self-described", () => {
+    for (const v of [null, true, 3, 2.5, "s", [1, "a", null], { k: [1, 2] }, 2n ** 70n]) {
+      expect(echo_unknown_sync(v)).toEqual(v);
+    }
+    expect(echo_unknown_sync(ada())).toEqual(ada());
+  });
+
+  it("unions, optionals, defaults, maps", async () => {
+    expect(pick_sync(1)).toBe(1);
+    expect(pick_sync("a")).toBe("a");
+    expect(pick_sync(ada())).toEqual(ada());
+    expect(await pick("b")).toBe("b");
+    expect(maybe_mood_sync(Mood.Happy)).toBe(Mood.Happy);
+    expect(maybe_mood_sync(null)).toBe(null);
+    expect(with_default_sync(1)).toBe(110);
+    expect(with_default_sync(1, { b: 2 })).toBe(102);
+    expect(counts_sync(["a", "bb"])).toEqual({ a: 1, bb: 2 });
+  });
+
+  it("a union through an alias is flattened like the library", () => {
+    for (const v of [1, "s", true]) expect(echo_alias_union_sync(v as any)).toEqual(v);
+  });
+
+  it("a literal union decodes by value", () => {
+    expect(echo_lit_sync("red")).toBe("red");
+    expect(echo_lit_sync("green")).toBe("green");
+  });
+
+  it("a library from another version of the program fails at load", () => {
+    const v2 = process.env.BAML_NATIVE_LIBRARY_V2;
+    if (!v2) return;
+    const r = spawnSync("node", ["--input-type=module", "-e", "const s = await import('./ts_js/baml_sdk/index.js'); s.echo_int_sync(1);"], { env: { ...process.env, BAML_NATIVE_LIBRARY: v2 }, encoding: "utf8" });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/another version of the program/);
+  });
+
+  it("two SDKs on one library file refuse instead of losing results", () => {
+    const r = spawnSync("node", ["--input-type=module", "-e", "const a = await import('./ts_js/baml_sdk/index.js'); const b = await import('./ts_js/twin_sdk/index.js'); a.echo_int_sync(1); b.echo_int_sync(2);"], { env: process.env, encoding: "utf8" });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/already loaded in this process by another SDK/);
+  });
+
+  it("a stopped event pump fails waiting and later calls", async () => {
+    const st: any = rt.ensure();
+    const real = st.lib.nextEvent;
+    st.lib.nextEvent = () => -4; // BAML_LIB_ERR_INTERNAL
+    try {
+      await expect(nap(20)).rejects.toThrow(/event pump stopped/);
+    } finally {
+      st.lib.nextEvent = real;
+    }
+    await expect(nap(1)).rejects.toThrow(/event pump stopped/);
+    st.broken = null; // let the other tests of this process go on
+  });
+});

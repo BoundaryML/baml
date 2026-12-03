@@ -1,0 +1,88 @@
+// The native back end's own end-to-end project: one function per behaviour
+// the generated SDKs must show (sync, async, many at once, cancellation, a
+// thrown class, a panic, a refused argument, unknown, unions, enums).
+
+class Address {
+  street string
+  zip int
+}
+
+class Person {
+  name string
+  age int
+  tags string[]
+  address Address
+  nick string?
+}
+
+enum Mood {
+  Happy
+  Sad
+}
+
+class MyError {
+  code int
+  message string
+}
+
+function echo_int(x: int) -> int {
+  x
+}
+
+function birthday(p: Person) -> Person {
+  Person { name: p.name, age: p.age + 1, tags: p.tags, address: p.address, nick: p.nick }
+}
+
+function nap(ms: int) -> int {
+  baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+  ms
+}
+
+function throw_my_error(code: int) -> int throws MyError {
+  throw MyError { code: code, message: "boom" }
+}
+
+function do_panic(message: string) -> int {
+  baml.sys.panic(message)
+}
+
+function divide(a: int, b: int) -> int {
+  a / b
+}
+
+function echo_unknown(x: unknown) -> unknown {
+  x
+}
+
+function pick(x: int | string | Person) -> int | string | Person {
+  x
+}
+
+function maybe_mood(m: Mood?) -> Mood? {
+  m
+}
+
+function with_default(a: int, b: int = 10) -> int {
+  a * 100 + b
+}
+
+function counts(words: string[]) -> map<string, int> {
+  let out: map<string, int> = {};
+  for (let w in words) {
+    out[w] = w.length();
+  }
+  out
+}
+
+// A union through an alias: the library flattens it to int | string | bool.
+type AB = int | string
+
+function echo_alias_union(x: AB | bool) -> AB | bool {
+  x
+}
+
+// The library orders a union's members its own way, per site; a library
+// packed with the members reordered must still decode right.
+function echo_lit(x: "red" | "green") -> "red" | "green" {
+  x
+}
