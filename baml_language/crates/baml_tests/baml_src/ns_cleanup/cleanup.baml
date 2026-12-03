@@ -1,12 +1,9 @@
-// BEP-042 `cleanup` magic-method tests (Commit 1: the run-once latch).
+// BEP-042 / BEP-093 `baml.Cleanup` finalizer tests.
 //
-// `cleanup` is recognized by name — a class that defines `function cleanup(self) -> void { ... }`
-// gets a finalizer whose body runs at most once per instance, whether invoked explicitly or via
-// `defer`. Commit 1 covers those two trigger paths. The run-once guarantee is the per-instance
-// latch flipped by `root._cleanup_begin`.
-//
-// The invalid-signature diagnostics formerly listed here now live in
-// `ns_compiler/ns_regression_diagnostics/regression_diagnostics.baml`.
+// A class registers a finalizer via an in-body `implements baml.Cleanup { function cleanup(self) -> void throws never { ... } }`.
+// The finalizer body runs at most once per instance, whether invoked explicitly,
+// via `defer`, generically via `T extends baml.Cleanup`, or by the garbage collector.
+// The run-once guarantee is the per-instance latch flipped by `baml._cleanup_begin`.
 
 // A class whose `cleanup` appends a marker to its own `log` field, so the
 // number of markers observed after the fact is exactly the number of times the
@@ -14,8 +11,10 @@
 class CleanupResource {
     log: string[],
 
-    function cleanup(self) -> void {
-        self.log.push("cleaned");
+    implements baml.Cleanup {
+        function cleanup(self) -> void {
+            self.log.push("cleaned");
+        }
     }
 }
 
@@ -37,9 +36,7 @@ test "cleanup_runs_once_on_explicit_double_call" {
 function cleanup_via_defer_main() -> string[] {
     let r = CleanupResource { log: [] };
     {
-        defer {
-            r.cleanup()
-        }
+        defer { r.cleanup() }
         r.log.push("body")
     };
     r.log
@@ -56,9 +53,7 @@ function cleanup_explicit_then_defer_main() -> string[] {
     let r = CleanupResource { log: [] };
     r.cleanup();
     {
-        defer {
-            r.cleanup()
-        }
+        defer { r.cleanup() }
     };
     r.log
 }
@@ -82,15 +77,15 @@ test "cleanup_runs_once_per_distinct_instance" {
     assert.equal(cleanup_per_instance_main(), 2)
 }
 
-// `throws never` is the language-blessed "provably cannot fail" spelling and
-// is equivalent to no throws clause — it must be accepted as the magic shape
-// (latch injected), not rejected. If it were treated as malformed, no guard
-// would be injected and the body would run twice.
+// Explicit `throws never` matches `baml.Cleanup.cleanup` directly and gets the
+// run-once latch.
 class CleanupThrowsNeverR {
     log: string[],
 
-    function cleanup(self) -> void throws never {
-        self.log.push("cleaned");
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never {
+            self.log.push("cleaned");
+        }
     }
 }
 
@@ -109,8 +104,10 @@ test "cleanup_with_explicit_throws_never_is_accepted" {
 class Resource {
     log: string[],
 
-    function cleanup(self) -> void throws never {
-        self.log.push("cleaned");
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never {
+            self.log.push("cleaned");
+        }
     }
 }
 

@@ -143,17 +143,17 @@ impl BamlPackageBaml for PackageBamlImpl {
         super::hashing::hash_structural_default(vm, *value, *state)
     }
 
-    /// `baml._cleanup_begin(value)` — BEP-042 `cleanup` run-once guard.
+    /// `baml._cleanup_begin(value)` — BEP-042 / BEP-093 `baml.Cleanup` run-once guard.
     ///
     /// Atomically test-and-sets `value`'s per-instance "cleaned" latch and
     /// returns `true` iff this is the first `cleanup` invocation on that
     /// instance (so the compiled guard runs the body); a later invocation —
-    /// explicit, `defer`, or (Commit 2) the GC finalizer — returns `false` and
-    /// the body is skipped. The latch is set on entry: a `cleanup` that throws
-    /// is still considered cleaned and will not be retried.
+    /// explicit, `defer`, or the GC finalizer — returns `false` and the body
+    /// is skipped. The latch is set on entry: a `cleanup` that panics is still
+    /// considered cleaned and will not be retried.
     ///
-    /// The guard is only emitted for a class's `cleanup(self)`, whose `self`
-    /// is an instance.
+    /// The guard is only emitted for in-body `implements baml.Cleanup` methods,
+    /// whose `self` is always an instance.
     fn _cleanup_begin(vm: &BexVm, value: &Value) -> bool {
         let subject = value
             .as_object_ptr()

@@ -1242,16 +1242,8 @@ fn test_heap_teardown_drops_live_payloads() {
     assert_eq!(Arc::strong_count(&payload), 1);
 }
 
-/// A class whose `cleanup` method is the function at `cleanup`.
+/// A class whose `baml.Cleanup` finalizer is the function at `cleanup`.
 fn class_with_cleanup(name: &str, cleanup: bex_vm_types::HeapPtr) -> Class {
-    let mut methods = IndexMap::new();
-    methods.insert(
-        Name::new(baml_base::CLEANUP_METHOD),
-        bex_vm_types::types::ClassMethodDef {
-            function: bex_vm_types::ObjectIndex::from_raw(0),
-            function_ptr: cleanup,
-        },
-    );
     Class {
         path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new(name)),
         body: bex_vm_types::ClassBody::Fields(Vec::new()),
@@ -1265,8 +1257,11 @@ fn class_with_cleanup(name: &str, cleanup: bex_vm_types::HeapPtr) -> Class {
         declared_crossing: baml_type::ClassCrossing::Fields,
         media: None,
         type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
-        cleanup: Some(0),
-        methods,
+        cleanup: Some(bex_vm_types::types::ClassMethodDef {
+            function: bex_vm_types::ObjectIndex::from_raw(0),
+            function_ptr: cleanup,
+        }),
+        methods: IndexMap::new(),
         generic_param_count: 0,
         owner: bex_vm_types::types::Owner::anonymous(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),

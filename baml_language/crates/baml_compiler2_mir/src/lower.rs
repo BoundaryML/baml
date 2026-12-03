@@ -5245,6 +5245,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         self.lower_default_parameter_prologue(func_data, &parameter_defaults)?;
         self.lower_trace_hook_prologue(func_loc)?;
+        self.lower_cleanup_guard_prologue(func_loc, ret);
 
         // Lower root expression into return place
         let root_expr = self.body.root_expr;
@@ -5281,6 +5282,47 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         mir.lambdas = std::mem::take(&mut self.pending_lambdas);
 
         Ok(mir)
+    }
+
+    /// BEP-042 / BEP-093: emit the run-once guard prologue for a class's
+    /// in-body `implements baml.Cleanup { function cleanup(self) ... }` method:
+    ///
+    /// ```ignore
+    /// if (!baml._cleanup_begin(self)) { return null; }
+    /// ```
+    ///
+    /// Emitted in MIR lowering (after name resolution) so bare inherent
+    /// `cleanup` methods and methods of unrelated interfaces are never guarded.
+    fn lower_cleanup_guard_prologue(&mut self, function: FunctionLoc<'db>, ret: Local) {
+        if !baml_compiler2_hir_ty::layout::is_cleanup_finalizer(self.db, function) {
+            return;
+        }
+        let Some(self_local) = self.self_local() else {
+            return;
+        };
+        let Some(begin_fn) =
+            lang_function(self.db, baml_base::LangPackage::Baml, &[], "_cleanup_begin")
+        else {
+            return;
+        };
+        let begin_id = self.interner.intern_func(begin_fn);
+        let first_call = self.temp(RuntimeTy::Bool);
+        let check_block = self.builder.create_block();
+        let body_block = self.builder.create_block();
+        let bail_block = self.builder.create_block();
+        self.builder.call(
+            Operand::Constant(Constant::Function(begin_id)),
+            vec![Operand::Copy(self.value_place(self_local))],
+            Place::local(first_call),
+            check_block,
+        );
+        self.builder.set_current_block(check_block);
+        self.builder
+            .branch(Operand::copy_local(first_call), body_block, bail_block);
+        self.builder.set_current_block(bail_block);
+        self.assign_constant(Place::local(ret), Constant::Null);
+        self.builder.goto(self.exit_block);
+        self.builder.set_current_block(body_block);
     }
 
     fn lower_trace_hook_prologue(&mut self, function: FunctionLoc<'db>) -> Lowered<()> {

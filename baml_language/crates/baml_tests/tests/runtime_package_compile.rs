@@ -339,7 +339,9 @@ function main() -> string[] {
   let pkg = reflect.Package.compile({ "app.baml": `
 class Resource {
   log string[]
-  function cleanup(self) -> void { self.log.push("cleaned"); }
+  implements baml.Cleanup {
+    function cleanup(self) -> void throws never { self.log.push("cleaned"); }
+  }
 }
 function abandon(log: string[]) -> void {
   let resource = Resource { log: log };

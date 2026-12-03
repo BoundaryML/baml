@@ -20,7 +20,6 @@ use baml_compiler2_hir::{
 };
 use baml_compiler2_hir_ty::{
     callable::ExternalCallTarget,
-    cleanup::{CleanupMethod, cleanup_method},
     extern_loc::{
         ClassRef, EnumRef, ExternFunctionLoc, ExternRowAddr, FunctionRef,
         GlobalRef as HirGlobalRef, InterfaceRef,
@@ -1118,22 +1117,16 @@ impl<'db> ModuleInterner<'db> {
             .collect();
 
         let mut methods = Vec::new();
-        let mut cleanup = None;
         for &method in &class.methods {
             if owns_no_slot(db, method) {
-                debug_assert!(
-                    cleanup_method(db, method) != Some(CleanupMethod::Finalizer),
-                    "a class's finalizer owns a slot"
-                );
                 continue;
             }
             let func_id = self.intern_func(DeclRef::Source(method));
             methods.push((function_data(db, method).name.clone(), func_id));
-            if cleanup_method(db, method) == Some(CleanupMethod::Finalizer) {
-                debug_assert!(cleanup.is_none(), "a class has at most one finalizer");
-                cleanup = Some(func_id);
-            }
         }
+        let cleanup = layout::class_cleanup_method(db, class_loc)
+            .filter(|&method| !owns_no_slot(db, method))
+            .map(|method| self.intern_func(DeclRef::Source(method)));
 
         LocalClassDecl {
             fields,

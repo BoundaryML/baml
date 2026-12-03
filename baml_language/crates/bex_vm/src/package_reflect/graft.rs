@@ -1465,6 +1465,9 @@ fn relocate(
             for method in class.methods.values_mut() {
                 method.function_ptr = image.objects[method.function.raw()];
             }
+            if let Some(cleanup) = &mut class.cleanup {
+                cleanup.function_ptr = image.objects[cleanup.function.raw()];
+            }
         }
         // No pointers to bind beyond the operand and head walks above.
         Object::Enum(_)

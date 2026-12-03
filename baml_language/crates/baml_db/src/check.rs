@@ -608,19 +608,6 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 }
             }
         }
-        // BEP-042: `cleanup` is a reserved finalizer name, so a class's own
-        // method called `cleanup` must have the finalizer's shape (E0144).
-        for &func_loc in baml_compiler2_hir::item_data::file_functions(db, file) {
-            match baml_compiler2_hir_ty::cleanup::cleanup_method(db, func_loc) {
-                Some(baml_compiler2_hir_ty::cleanup::CleanupMethod::Malformed) => {
-                    diagnostics.push(malformed_cleanup_diagnostic(db, file, func_loc));
-                }
-                Some(baml_compiler2_hir_ty::cleanup::CleanupMethod::Native) => {
-                    diagnostics.push(native_cleanup_diagnostic(db, file, func_loc));
-                }
-                Some(baml_compiler2_hir_ty::cleanup::CleanupMethod::Finalizer) | None => {}
-            }
-        }
         // Global initializer effect diagnostics: io reachable from
         // an initializer, which `$init` cannot run (E0163).
         //
@@ -1815,68 +1802,6 @@ fn tir_rendered_to_diagnostic_for_file(
     let message = rich_source_aware_tir_type_error_message(db, file, &rendered.error);
     let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
     tir_rendered_to_diagnostic_with_message(&vp, rendered, file.file_id(db), message)
-}
-
-/// E0144 for a class's own `cleanup` method that is not shaped as a
-/// finalizer, at the method's name.
-fn malformed_cleanup_diagnostic<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    method: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> Diagnostic {
-    use baml_compiler2_hir::item_data::{
-        MethodOwner, class_data, function_source_map, method_owner,
-    };
-    let Some(MethodOwner::Class(class)) = method_owner(db, method) else {
-        unreachable!("only a class's own method is a `cleanup` finalizer")
-    };
-    let class_name = &class_data(db, class).name;
-    Diagnostic::error(
-        DiagnosticId::CleanupMagicMethodSignature,
-        format!(
-            "`cleanup` on class `{class_name}` must have the signature \
-             `cleanup(self) -> void`; it is a reserved magic finalizer name"
-        ),
-    )
-    .with_primary(
-        Span {
-            file_id: file.file_id(db),
-            range: function_source_map(db, method).name_span,
-        },
-        "expected `cleanup(self) -> void`",
-    )
-    .with_phase(DiagnosticPhase::Type)
-}
-
-/// The E0144 report for a native `cleanup`, which the run-once guard cannot
-/// wrap, at the method's name.
-fn native_cleanup_diagnostic<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    method: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> Diagnostic {
-    use baml_compiler2_hir::item_data::{
-        MethodOwner, class_data, function_source_map, method_owner,
-    };
-    let Some(MethodOwner::Class(class)) = method_owner(db, method) else {
-        unreachable!("only a class's own method is a `cleanup` finalizer")
-    };
-    let class_name = &class_data(db, class).name;
-    Diagnostic::error(
-        DiagnosticId::CleanupMagicMethodSignature,
-        format!(
-            "`cleanup` on class `{class_name}` must have a BAML body: it runs at most once \
-             per instance, which a native body cannot guarantee"
-        ),
-    )
-    .with_primary(
-        Span {
-            file_id: file.file_id(db),
-            range: function_source_map(db, method).name_span,
-        },
-        "a native `cleanup`",
-    )
-    .with_phase(DiagnosticPhase::Type)
 }
 
 fn new_tir_diagnostic(
