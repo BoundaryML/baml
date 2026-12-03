@@ -390,6 +390,77 @@ impl NTy {
     }
 }
 
+impl NTy {
+    /// The full structural key of this shape, for checking a library against
+    /// the SDK when it loads: no depth limit (classes appear by name and are
+    /// checked on their own, and the library reads a recursive alias inside
+    /// itself as `unknown`, so keys are finite), literals with their values,
+    /// and union members sorted (the library orders them per site). The
+    /// generated runtime computes the same key from `describe`.
+    pub fn check_key(&self, plan: &NativePlan) -> String {
+        match self {
+            NTy::Optional(t) => format!("opt({})", t.check_key(plan)),
+            NTy::List(t) => format!("list({})", t.check_key(plan)),
+            NTy::Map(k, v) => format!("map({},{})", k.check_key(plan), v.check_key(plan)),
+            NTy::Tuple(items) => format!(
+                "tuple({})",
+                items
+                    .iter()
+                    .map(|t| t.check_key(plan))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            NTy::Union(i) => {
+                let mut members: Vec<String> = plan.unions[*i]
+                    .members
+                    .iter()
+                    .map(|t| t.check_key(plan))
+                    .collect();
+                members.sort();
+                format!("union({})", members.join("|"))
+            }
+            leaf => leaf.key(plan),
+        }
+    }
+}
+
+impl NativePlan {
+    /// `[[describe name, [field check keys]], ...]` for every class with a
+    /// codec, and `[[function describe name, [param keys], result key], ...]`
+    /// for every supported function, as JSON for the generated runtime.
+    pub fn shapes_json(&self, function_describe_name: impl Fn(&str) -> Option<String>) -> String {
+        let classes: Vec<serde_json::Value> = self
+            .classes
+            .iter()
+            .map(|c| {
+                serde_json::json!([
+                    describe_name(&c.name),
+                    c.fields
+                        .iter()
+                        .map(|(_, t)| t.check_key(self))
+                        .collect::<Vec<_>>()
+                ])
+            })
+            .collect();
+        let functions: Vec<serde_json::Value> = self
+            .functions
+            .iter()
+            .filter_map(|(fqn, f)| {
+                let f = f.as_ref().ok()?;
+                Some(serde_json::json!([
+                    function_describe_name(fqn)?,
+                    f.params
+                        .iter()
+                        .map(|t| t.check_key(self))
+                        .collect::<Vec<_>>(),
+                    f.ret.check_key(self)
+                ]))
+            })
+            .collect();
+        serde_json::json!({ "classes": classes, "functions": functions }).to_string()
+    }
+}
+
 /// `lit:<JSON>`; float literals are all `lit:float` (JSON loses the
 /// difference between `1` and `1.0` in some hosts).
 fn literal_key(lit: &Literal) -> String {
@@ -795,5 +866,50 @@ mod tests {
         );
         let err = plan.function("user.f").unwrap_err();
         assert!(err.contains("function values need handles"), "{err}");
+    }
+
+    #[test]
+    fn a_union_through_an_alias_is_flattened_like_the_library() {
+        // type AB = int | string; f(x: AB | bool)
+        let ab = Symbol::TypeAlias(TypeAlias {
+            name: name("AB"),
+            resolves_to: Ty::Union(vec![Ty::Int, Ty::String].into()),
+            recursive: false,
+            origin: Origin {
+                source_file_path: "m.baml".into(),
+                span_start: 0,
+            },
+        });
+        let plan = plan_of(
+            func(
+                vec![Ty::Union(vec![Ty::TypeAlias(name("AB")), Ty::Bool].into())],
+                Ty::Int,
+            ),
+            vec![(name("AB"), ab)],
+        );
+        let f = plan.function("user.f").unwrap();
+        let NTy::Union(u) = f.params[0] else {
+            panic!("{:?}", f.params[0])
+        };
+        assert_eq!(
+            plan.unions[u].members,
+            vec![NTy::Int, NTy::String, NTy::Bool]
+        );
+    }
+
+    #[test]
+    fn check_keys_carry_literal_values_and_sort_union_members() {
+        let lit = |s: &str| Ty::Literal(Literal::String(s.into()), Freshness::Regular);
+        let plan = plan_of(
+            func(
+                vec![Ty::Union(vec![lit("red"), lit("green")].into())],
+                Ty::List(Box::new(Ty::Union(vec![Ty::String, Ty::Int].into()))),
+            ),
+            vec![],
+        );
+        assert_eq!(
+            plan.shapes_json(|_| Some("f".into())),
+            r#"{"classes":[],"functions":[["f",["union(lit:\"green\"|lit:\"red\")"],"list(union(int|string))"]]}"#
+        );
     }
 }

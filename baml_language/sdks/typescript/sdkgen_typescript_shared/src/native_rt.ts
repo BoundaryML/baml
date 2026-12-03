@@ -192,7 +192,7 @@ export class Writer {
     for (let i = 0; i < n; i++) {
       const c = s.charCodeAt(i);
       if (c >= 0x80) {
-        p = start + b.utf8Write(s, start);
+        p = start + (b as any).utf8Write(s, start);
         break;
       }
       b[p++] = c;
@@ -277,7 +277,7 @@ export class Reader {
     const n = this.u32();
     const p = this.p;
     this.p = p + n;
-    return this.buf.utf8Slice(p, p + n);
+    return (this.buf as any).utf8Slice(p, p + n);
   }
 
   /** A copy: the buffer behind the reader is reused. */

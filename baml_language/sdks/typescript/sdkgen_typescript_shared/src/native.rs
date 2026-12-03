@@ -426,11 +426,17 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
             .get(fqn)
             .map(|&i| ctx.functions[i].1.clone())
     });
+    let shapes = plan.shapes_json(|fqn| {
+        ctx.function_index
+            .get(fqn)
+            .map(|&i| ctx.functions[i].1.clone())
+    });
     out.push_str(&g.out);
     writeln!(
         out,
-        "const SITES = {};\n\nregisterCodecs({{ FUNCS, FUNC_ARITY, WHY, SITES, UNION_OCCURRENCES, bindClasses, bindUnions }});",
-        ts_string(&sites)
+        "const SITES = {};\nconst SHAPES = {};\n\nregisterCodecs({{ FUNCS, FUNC_ARITY, WHY, SITES, SHAPES, UNION_OCCURRENCES, bindClasses, bindUnions }});",
+        ts_string(&sites),
+        ts_string(&shapes)
     )
     .unwrap();
     out
@@ -1120,7 +1126,7 @@ mod tests {
         assert!(codecs.contains(
             "  const o = Object.create(C0.prototype);\n  o[\"name\"] = v1;\n  o[\"age\"] = v2;\n  o[\"nick\"] = o3;\n  return o;\n"
         ), "{codecs}");
-        assert!(codecs.contains("registerCodecs({ FUNCS, FUNC_ARITY, WHY, SITES, UNION_OCCURRENCES, bindClasses, bindUnions });"));
+        assert!(codecs.contains("registerCodecs({ FUNCS, FUNC_ARITY, WHY, SITES, SHAPES, UNION_OCCURRENCES, bindClasses, bindUnions });"));
     }
 
     #[test]

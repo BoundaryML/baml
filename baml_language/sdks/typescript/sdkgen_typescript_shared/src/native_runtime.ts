@@ -50,6 +50,7 @@ export interface Codecs {
   FUNC_ARITY: readonly number[];
   WHY: Readonly<Record<string, string>>;
   SITES: string;
+  SHAPES: string;
   UNION_OCCURRENCES: number;
   bindClasses(st: State, byName: Map<string, any>): void;
   bindUnions(perms: (number[] | null)[]): void;
@@ -90,26 +91,30 @@ class Placeholder {
   }
 }
 
-function placeholder(name: string): any {
-  const cls = { [name]: class extends Placeholder {} }[name];
-  return new Proxy(cls, {
-    get(target, prop, receiver) {
-      if (prop in target || typeof prop === "symbol") return Reflect.get(target, prop, receiver);
-      return () => unavailable(`${name}.${String(prop)}`);
-    },
-  });
+/** Media values need handles, which the native library does not have yet. */
+class MediaPlaceholder extends Placeholder {
+  static fromUrl(..._args: unknown[]): never {
+    return unavailable(`${this.name}.fromUrl`);
+  }
+  static fromBase64(..._args: unknown[]): never {
+    return unavailable(`${this.name}.fromBase64`);
+  }
+  static fromFile(..._args: unknown[]): never {
+    return unavailable(`${this.name}.fromFile`);
+  }
 }
 
-export const BamlReference: any = placeholder("BamlReference");
-export const BamlImage: any = placeholder("BamlImage");
-export const BamlAudio: any = placeholder("BamlAudio");
-export const BamlPdf: any = placeholder("BamlPdf");
-export const BamlVideo: any = placeholder("BamlVideo");
-export const BamlPrompt: any = placeholder("BamlPrompt");
-export const BamlStream: any = placeholder("BamlStream");
-export const BamlFunctionSpec: any = placeholder("BamlFunctionSpec");
-export const BamlTypeMap: any = placeholder("BamlTypeMap");
-export const reflectType: any = placeholder("Type");
+// Classes, not values: the generated tree uses these names as types too.
+export class BamlReference extends Placeholder {}
+export class BamlImage extends MediaPlaceholder {}
+export class BamlAudio extends MediaPlaceholder {}
+export class BamlPdf extends MediaPlaceholder {}
+export class BamlVideo extends MediaPlaceholder {}
+export class BamlPrompt extends Placeholder {}
+export class BamlStream<_N = unknown, _Y = unknown, _F = unknown> extends Placeholder {}
+export class BamlFunctionSpec<_O = unknown> extends Placeholder {}
+export class BamlTypeMap extends Placeholder {}
+export class reflectType extends Placeholder {}
 export class TraceUsageError extends Error {}
 export const registerCapture = (..._args: unknown[]): void => undefined;
 export const captureFor = (..._args: unknown[]): undefined => undefined;
@@ -140,6 +145,9 @@ const OK = 0;
 const TOO_SMALL = 1;
 const EMPTY = 2;
 const ALREADY = 3;
+const EVENT_FINISHED = 1;
+/** The byte format this runtime reads (`"format"` in describe). */
+const FORMAT = 2;
 
 const OUT_CAP = 4096;
 
@@ -170,6 +178,8 @@ export class State {
   readonly describe: any;
   readonly fids: number[] = [];
   readonly why: string[] = [];
+  /** Per generated function: may it wait (sleep, I/O, await)? */
+  readonly mayWait: boolean[] = [];
   private out = Buffer.alloc(OUT_CAP);
   private res = Buffer.alloc(24);
   private ev = Buffer.alloc(24);
@@ -187,7 +197,15 @@ export class State {
     const err = Buffer.alloc(4096);
     const errLen = Buffer.alloc(8);
     const rc = this.lib.init(cfg, err, errLen);
-    if (rc !== OK && rc !== ALREADY) {
+    if (rc === ALREADY) {
+      // Another SDK in this process loaded the same library file (dlopen hands
+      // back the same instance). Two pumps on one wake pipe would take each
+      // other's events, so refuse.
+      throw new Error(
+        `the BAML library ${libPath} is already loaded in this process by another SDK; load each library file from one generated package only`,
+      );
+    }
+    if (rc !== OK) {
       const n = Math.min(errLen.readUInt32LE(0), err.length);
       throw new Error(`BAML library ${libPath} failed to start (${rc}): ${err.toString("utf8", 0, n)}`);
     }
@@ -195,6 +213,11 @@ export class State {
     const doc = Buffer.alloc(size);
     this.lib.describe(doc, size);
     this.describe = JSON.parse(doc.toString("utf8"));
+    if (this.describe.format !== FORMAT) {
+      throw new Error(
+        `the BAML library ${libPath} uses byte format ${this.describe.format}; this SDK reads format ${FORMAT}: regenerate the SDK with the matching BAML`,
+      );
+    }
     this.bind();
   }
 
@@ -217,10 +240,12 @@ export class State {
         this.fids.push(f.id);
         this.why.push("");
       }
+      this.mayWait.push(f === undefined || f.may_wait !== false);
     });
     registry.types = this.describe.types;
     const byName = new Map<string, any>();
     for (const t of this.describe.types) byName.set(t.qualified_name, t);
+    this.checkShapes(JSON.parse(c.SHAPES), funcs, byName);
     c.bindClasses(this, byName);
     const perms: (number[] | null)[] = new Array(c.UNION_OCCURRENCES).fill(null);
     for (const [owner, shape] of JSON.parse(c.SITES)) {
@@ -230,6 +255,55 @@ export class State {
       if (t !== undefined) this.walk(shape, t, perms);
     }
     c.bindUnions(perms);
+  }
+
+  /** A library packed from another version of the program must not give
+   * wrong values: every class and function the SDK knows is compared, type
+   * by type, with describe; any difference fails the load. */
+  private checkShapes(shapes: any, funcs: Map<string, any>, byName: Map<string, any>): void {
+    const bad: string[] = [];
+    for (const [qn, keys] of shapes.classes) {
+      const t = byName.get(qn);
+      if (t === undefined) continue;
+      const got = (t.fields ?? []).map((f: any) => this.checkKey(f.type));
+      if (t.kind !== "class" || got.join("\u0000") !== keys.join("\u0000")) {
+        bad.push(`class ${qn}: library [${got}], SDK [${keys}]`);
+      }
+    }
+    for (const [name, params, ret] of shapes.functions) {
+      const f = funcs.get(name);
+      if (f === undefined) continue;
+      const got = f.params.map((p: any) => this.checkKey(p.type));
+      const gotRet = this.checkKey(f.returns);
+      if (got.join("\u0000") !== params.join("\u0000") || gotRet !== ret) {
+        bad.push(`function ${name}: library [${got}] -> ${gotRet}, SDK [${params}] -> ${ret}`);
+      }
+    }
+    if (bad.length > 0) {
+      throw new Error(
+        `the BAML library ${this.path} was built from another version of the program than this SDK (regenerate the SDK or repack the library):\n  ${bad.slice(0, 20).join("\n  ")}`,
+      );
+    }
+  }
+
+  /** `NTy::check_key` from a describe type: full depth, literal values,
+   * sorted union members. */
+  private checkKey(t: any): string {
+    switch (t.kind) {
+      case "optional":
+        return `opt(${this.checkKey(t.of)})`;
+      case "list":
+        return `list(${this.checkKey(t.of)})`;
+      case "map":
+        return `map(${this.checkKey(t.key)},${this.checkKey(t.value)})`;
+      case "tuple":
+        return `tuple(${t.items.map((x: any) => this.checkKey(x)).join(",")})`;
+      case "union":
+        return `union(${t.members.map((x: any) => this.checkKey(x)).sort().join("|")})`;
+      case "never":
+        return "null";
+    }
+    return this.key(t, 0);
   }
 
   checkClass(byName: Map<string, any>, qn: string, fields: string[]): number | null {
@@ -360,11 +434,13 @@ export class State {
   private callSyncTimeout(fid: number, args: Uint8Array, timeoutMs: number, fqn: string): Reader {
     const cid = this.start(fid, args);
     let result: [number, Buffer] | null = null;
-    this.pending.set(cid, { resolve: (r) => (result = r), reject: () => undefined });
+    let failure: unknown = null;
+    this.pending.set(cid, { resolve: (r) => (result = r), reject: (e) => (failure = e) });
     const deadline = Date.now() + timeoutMs;
     const sleeper = new Int32Array(new SharedArrayBuffer(4));
     while (result === null) {
       this.drain();
+      if (failure !== null) throw failure;
       if (result !== null) break;
       if (Date.now() >= deadline) {
         this.pending.delete(cid);
@@ -378,7 +454,20 @@ export class State {
     return new Reader(data);
   }
 
+  private broken: string | null = null;
+
+  /** The event pump cannot go on: fail every waiting call, and every later
+   * call at once, instead of letting them hang. */
+  private failAll(why: string): void {
+    this.broken = why;
+    const pending = [...this.pending.values()];
+    this.pending.clear();
+    for (const p of pending) p.reject(new Error(`the BAML library's event pump stopped: ${why}`));
+    this.socket?.unref();
+  }
+
   private start(fid: number, args: Uint8Array): number {
+    if (this.broken !== null) throw new Error(`the BAML library's event pump stopped: ${this.broken}`);
     const cid = this.lib.call(0, fid, args, args.length, 0);
     if (cid === 0) throw new Error("the BAML library is not initialized");
     return cid;
@@ -387,6 +476,14 @@ export class State {
   async callAsync(fi: number, args: Uint8Array, opts: CallOptions | null | undefined, fqn: string): Promise<Reader> {
     const fid = this.fid(fi, fqn);
     if (opts) checkControls(opts);
+    if (!this.mayWait[fi] && (opts?.timeoutMs ?? null) === null) {
+      // A function that never waits (`may_wait` false in describe) finishes
+      // on the calling thread: run it inline instead of a round trip
+      // through a library worker and the wake pipe (no cancellation point
+      // exists to miss: such code is not cancellable anyway).
+      if (opts?.signal?.aborted) throw abortError("aborted before the call started");
+      return this.callSync(fi, args, null, fqn);
+    }
     const signal = opts?.signal ?? null;
     if (signal?.aborted) throw abortError("aborted before the call started");
     const timeoutMs = opts?.timeoutMs ?? null;
@@ -438,7 +535,8 @@ export class State {
     if (this.socket === null) {
       const socket = new net.Socket({ fd: this.lib.wakeFd(), readable: true, writable: false });
       socket.on("data", () => this.drain());
-      socket.on("error", () => undefined);
+      socket.on("error", (e) => this.failAll(`wake pipe: ${String(e)}`));
+      socket.on("close", () => this.failAll("wake pipe closed"));
       this.socket = socket;
     }
     if (this.pending.size === 0) this.socket.ref();
@@ -450,6 +548,14 @@ export class State {
 
   /** Pops every queued event and settles its call. */
   drain(): void {
+    try {
+      this.drainEvents();
+    } catch (e) {
+      this.failAll(String(e));
+    }
+  }
+
+  private drainEvents(): void {
     const ev = this.ev;
     for (;;) {
       const rc = this.lib.nextEvent(ev, this.evbuf, this.evbuf.length);
@@ -459,7 +565,12 @@ export class State {
         this.evbuf = Buffer.alloc(Math.max(n, this.evbuf.length * 2));
         continue;
       }
-      if (rc !== OK) break;
+      if (rc !== OK) {
+        this.failAll(`baml_lib_next_event returned ${rc}`);
+        return;
+      }
+      // A kind this runtime does not know (partial results, later) is skipped.
+      if (ev.readUInt32LE(8) !== EVENT_FINISHED) continue;
       const cid = ev.readUInt32LE(0) + ev.readUInt32LE(4) * 4294967296;
       const waiter = this.pending.get(cid);
       if (waiter === undefined) continue;
@@ -515,8 +626,11 @@ function throwStatus(status: number, data: Buffer, fqn: string): never {
       throw new BamlCancelledError("cancelled");
     case TIMED_OUT:
       throw new BamlTimeoutError("timed out");
-    case EXITED:
-      process.exit(new Reader(data).i64());
+    case EXITED: {
+      // As the default back end: a code that does not fit an i32 exits 1.
+      const code = new Reader(data).i64();
+      process.exit(code >= -2147483648 && code <= 2147483647 ? code : 1);
+    }
     case REFUSED:
       throw new BamlRefusedError(`${fqn}: ${data.toString("utf8")}`, { value: data.toString("utf8") });
   }

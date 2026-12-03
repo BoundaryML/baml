@@ -279,6 +279,9 @@ _I64_MAX = (1 << 63) - 1
 # Statuses of a finished call.
 RETURNED, THREW, PANICKED, EXITED, CANCELLED, TIMED_OUT, REFUSED = range(7)
 _OK, _TOO_SMALL, _EMPTY, _ALREADY = 0, 1, 2, 3
+_EVENT_FINISHED = 1
+# The byte format this runtime reads (`"format"` in describe).
+_FORMAT = 2
 
 
 def e_bigint(v, w):
@@ -553,6 +556,11 @@ def _set_result(fut, r):
         fut.set_result(r)
 
 
+def _set_exception(fut, e):
+    if not fut.done():
+        fut.set_exception(e)
+
+
 def _default_library_path() -> str:
     here = os.path.dirname(os.path.abspath(__file__))
     ext = {"darwin": "dylib", "win32": "dll"}.get(sys.platform, "so")
@@ -592,17 +600,31 @@ class _State:
         cfg = _Config(ctypes.sizeof(_Config), workers, max_calls)
         err, n = ctypes.create_string_buffer(4096), sz()
         rc = lib.baml_lib_init(ctypes.byref(cfg), err, 4096, ctypes.byref(n))
-        if rc not in (_OK, _ALREADY):
+        if rc == _ALREADY:
+            # Another SDK in this process loaded the same library file (dlopen
+            # hands back the same instance). Two event pumps on one wake
+            # descriptor would take each other's events, so refuse.
+            raise RuntimeError(
+                f"the BAML library {path} is already loaded in this process by another SDK; "
+                "load each library file from one generated package only"
+            )
+        if rc != _OK:
             msg = err.raw[: min(n.value, 4096)].decode(errors="replace")
             raise RuntimeError(f"BAML library {path} failed to start ({rc}): {msg}")
         size = lib.baml_lib_describe(None, 0)
         doc = ctypes.create_string_buffer(size)
         lib.baml_lib_describe(doc, size)
         self.describe = json.loads(doc.raw[:size])
+        if self.describe.get("format") != _FORMAT:
+            raise RuntimeError(
+                f"the BAML library {path} uses byte format {self.describe.get('format')}; "
+                f"this SDK reads format {_FORMAT}: regenerate the SDK with the matching BAML"
+            )
 
         self.lib = lib
         self.path = path
         self._call_sync = lib.baml_lib_call_sync
+        self._cffi = _load_cffi(path)
         self._call = lib.baml_lib_call
         self._cancel = lib.baml_lib_cancel
         self._take = lib.baml_lib_take
@@ -634,8 +656,10 @@ class _State:
         funcs = {f["name"]: f for f in self.describe["functions"]}
         self.fids = []
         self.why = []
+        self.may_wait = []
         for name, arity in zip(c.FUNCS, c.FUNC_ARITY):
             f = funcs.get(name)
+            self.may_wait.append(f is None or f.get("may_wait", True) is not False)
             if f is None:
                 self.fids.append(-1)
                 self.why.append(f"the library {os.path.basename(self.path)} does not export it")
@@ -646,6 +670,7 @@ class _State:
                 self.fids.append(f["id"])
                 self.why.append("")
         by_name = {t["qualified_name"]: t for t in self.types}
+        self._check_shapes(json.loads(c.SHAPES), funcs, by_name)
         c._bind_classes(self, by_name)
         _state_sd_class = c.SD_CLASS
         _state_sd_enum = c.SD_ENUM
@@ -661,6 +686,50 @@ class _State:
             if t is not None:
                 self._walk(shape, t, perms)
         c._bind_unions(perms)
+
+    def _check_shapes(self, shapes, funcs, by_name):
+        """A library packed from another version of the program must not give
+        wrong values: every class and function the SDK knows is compared,
+        type by type, with describe; any difference fails the load."""
+        bad = []
+        for qn, keys in shapes["classes"]:
+            t = by_name.get(qn)
+            if t is None:
+                continue
+            got = [self.check_key(f["type"]) for f in t.get("fields", ())]
+            if t.get("kind") != "class" or got != keys:
+                bad.append(f"class {qn}: library {got}, SDK {keys}")
+        for name, params, ret in shapes["functions"]:
+            f = funcs.get(name)
+            if f is None:
+                continue
+            got = [self.check_key(p["type"]) for p in f["params"]]
+            got_ret = self.check_key(f["returns"])
+            if got != params or got_ret != ret:
+                bad.append(f"function {name}: library {got} -> {got_ret}, SDK {params} -> {ret}")
+        if bad:
+            raise RuntimeError(
+                f"the BAML library {self.path} was built from another version of the program than this SDK "
+                "(regenerate the SDK or repack the library):\n  " + "\n  ".join(bad[:20])
+            )
+
+    def check_key(self, t):
+        """`NTy::check_key` from a describe type: full depth, literal values,
+        sorted union members."""
+        k = t.get("kind")
+        if k == "optional":
+            return f"opt({self.check_key(t['of'])})"
+        if k == "list":
+            return f"list({self.check_key(t['of'])})"
+        if k == "map":
+            return f"map({self.check_key(t['key'])},{self.check_key(t['value'])})"
+        if k == "tuple":
+            return "tuple(" + ",".join(self.check_key(x) for x in t["items"]) + ")"
+        if k == "union":
+            return "union(" + "|".join(sorted(self.check_key(x) for x in t["members"])) + ")"
+        if k == "never":
+            return "null"
+        return self.key(t, 0)
 
     def check_class(self, by_name, qn, fields):
         """The type id of class `qn` when the library lists it, after
@@ -872,6 +941,25 @@ class _State:
 
     # -- calls -------------------------------------------------------------------
 
+    broken = None
+
+    def fail_all(self, why):
+        """The event pump cannot go on: fail every waiting call, and every
+        later call at once, instead of letting them hang."""
+        self.broken = why
+        with self.lock:
+            pending, self.pending = self.pending, {}
+        for target in pending.values():
+            err = RuntimeError(f"the BAML library's event pump stopped: {why}")
+            if type(target) is _Waiter:
+                target.result = err
+                target.event.set()
+            else:
+                try:
+                    target.get_loop().call_soon_threadsafe(_set_exception, target, err)
+                except RuntimeError:
+                    pass
+
     def unavailable(self, fi, fqn):
         raise NativeUnavailableError(f"`{fqn}` is not available on the native back end: {self.why[fi]}")
 
@@ -883,6 +971,9 @@ class _State:
             _check_options(opts)
         if opts and opts.get("timeout_ms") is not None:
             return self._call_sync_timeout(fid, args, opts["timeout_ms"], fqn)
+        cf = self._cffi
+        if cf is not None:
+            return cf.call_sync(self, fid, args, fqn)
         try:
             slot = self.slots.pop()
         except IndexError:
@@ -905,6 +996,8 @@ class _State:
         return data
 
     def _start(self, fid, args):
+        if self.broken:
+            raise RuntimeError(f"the BAML library's event pump stopped: {self.broken}")
         cid = self._call(0, fid, args, len(args), 0)
         if cid == 0:
             raise RuntimeError("the BAML library is not initialized")
@@ -938,6 +1031,8 @@ class _State:
                 select.select([self.fd], [], [], min(left, 0.05))
                 self.drain(None, block=True)
             r = waiter.result
+        if isinstance(r, BaseException):
+            raise r
         status, data = r
         if status:
             raise_status(status, data, fqn)
@@ -949,6 +1044,12 @@ class _State:
             self.unavailable(fi, fqn)
         if opts:
             _check_options(opts)
+        if not self.may_wait[fi] and not (opts and opts.get("timeout_ms") is not None):
+            # A function that never waits (`may_wait` false in describe)
+            # finishes on the calling thread: run it inline instead of a
+            # round trip through a library worker and the wake descriptor
+            # (such code has no cancellation point anyway).
+            return self.call_sync(fi, args, None, fqn)
         loop = asyncio.get_running_loop()
         if loop not in self.loops:
             self.attach(loop)
@@ -1002,37 +1103,50 @@ class _State:
         if not self.drain_lock.acquire(blocking=block):
             return
         try:
-            ev, pev = self.ev, self.pev
-            while True:
-                buf = self.evbuf
-                rc = self._next_event(pev, buf, len(buf))
-                if rc == _EMPTY:
-                    return
-                if rc == _TOO_SMALL:
-                    self.evbuf = ctypes.create_string_buffer(max(ev.len, 2 * len(buf)))
-                    continue
-                if rc != _OK:
-                    return
-                r = (ev.status, buf[: ev.len])
-                cid = ev.call
-                with self.lock:
-                    target = self.pending.pop(cid, None)
-                    if target is None:
-                        self.early[cid] = r
-                        continue
-                if type(target) is _Waiter:
-                    target.result = r
-                    target.event.set()
-                elif target.get_loop() is loop:
-                    if not target.done():
-                        target.set_result(r)
-                else:
-                    try:
-                        target.get_loop().call_soon_threadsafe(_set_result, target, r)
-                    except RuntimeError:
-                        pass  # its loop is closed
+            self._drain(loop)
+        except BaseException as e:  # noqa: BLE001 - a pump that stops must not strand its calls
+            self.fail_all(repr(e))
+            if loop is not None:
+                try:
+                    loop.remove_reader(self.fd)
+                except Exception:
+                    pass
         finally:
             self.drain_lock.release()
+
+    def _drain(self, loop):
+        ev, pev = self.ev, self.pev
+        while True:
+            buf = self.evbuf
+            rc = self._next_event(pev, buf, len(buf))
+            if rc == _EMPTY:
+                return
+            if rc == _TOO_SMALL:
+                self.evbuf = ctypes.create_string_buffer(max(ev.len, 2 * len(buf)))
+                continue
+            if rc != _OK:
+                self.fail_all(f"baml_lib_next_event returned {rc}")
+                return
+            if ev.kind != _EVENT_FINISHED:
+                continue  # a kind this runtime does not know (partial results, later)
+            r = (ev.status, buf[: ev.len])
+            cid = ev.call
+            with self.lock:
+                target = self.pending.pop(cid, None)
+                if target is None:
+                    self.early[cid] = r
+                    continue
+            if type(target) is _Waiter:
+                target.result = r
+                target.event.set()
+            elif target.get_loop() is loop:
+                if not target.done():
+                    target.set_result(r)
+            else:
+                try:
+                    target.get_loop().call_soon_threadsafe(_set_result, target, r)
+                except RuntimeError:
+                    pass  # its loop is closed
 
 
 _OPTIONS = frozenset(("trace", "cancel", "timeout_ms"))
@@ -1048,6 +1162,58 @@ def _check_options(opts):
         raise ValueError(f"unknown _baml option(s): {', '.join(sorted(unknown))}")
     if opts.get("cancel") is not None:
         _unavailable("`_baml={'cancel': ...}` (cancel tokens are handles)")
+
+
+class _Cffi:
+    """The hot `baml_lib_call_sync` through cffi (ABI mode, no compiler),
+    used when cffi is installed: about 2x cheaper per call than ctypes
+    (measured: 0.57 against 1.06 µs for the raw call). Everything else
+    stays on ctypes."""
+
+    def __init__(self, ffi, lib):
+        self.ffi = ffi
+        self.call = lib.baml_lib_call_sync
+        self.take = lib.baml_lib_take
+        self.slots = []
+
+    def call_sync(self, st, fid, args, fqn):
+        ffi = self.ffi
+        try:
+            out, res = self.slots.pop()
+        except IndexError:
+            out, res = ffi.new("uint8_t[]", _SLOT_CAP), ffi.new("baml_lib_result *")
+        rc = self.call(0, fid, args, len(args), 0, out, _SLOT_CAP, res)
+        status, n = res.status, res.len
+        if rc == _OK:
+            data = ffi.buffer(out, n)[:]
+        elif rc == _TOO_SMALL:
+            big = ffi.new("uint8_t[]", n)
+            self.take(res.call, big, n, ffi.NULL)
+            data = ffi.buffer(big, n)[:]
+        else:
+            self.slots.append((out, res))
+            raise RuntimeError(f"baml_lib_call_sync failed ({rc})")
+        self.slots.append((out, res))
+        if status:
+            raise_status(status, data, fqn)
+        return data
+
+
+def _load_cffi(path):
+    if os.environ.get("BAML_NATIVE_NO_CFFI"):
+        return None
+    try:
+        import cffi
+    except ImportError:
+        return None
+    ffi = cffi.FFI()
+    ffi.cdef(
+        "typedef struct { uint64_t call; uint32_t status; uint32_t reserved; uint64_t len; } baml_lib_result;"
+        "int32_t baml_lib_call_sync(uint32_t, uint64_t, const uint8_t *, size_t, uint64_t, uint8_t *, size_t,"
+        " baml_lib_result *);"
+        "int32_t baml_lib_take(uint64_t, uint8_t *, size_t, size_t *);"
+    )
+    return _Cffi(ffi, ffi.dlopen(path))
 
 
 def _check_timeout(timeout_ms):
@@ -1070,7 +1236,9 @@ def raise_status(status, data, fqn):
     if status == EXITED:
         sys.stdout.flush()
         sys.stderr.flush()
-        os._exit(_I64u(data, 0)[0])
+        code = _I64u(data, 0)[0]
+        # As the default back end: a code that does not fit an i32 exits 1.
+        os._exit(code if -(1 << 31) <= code < (1 << 31) else 1)
     if status == REFUSED:
         msg = bytes(data).decode(errors="replace")
         raise BamlRefusedError(f"{fqn}: {msg}", class_name=None)

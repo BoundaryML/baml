@@ -483,8 +483,14 @@ pub(crate) fn render_codecs(
             .get(fqn)
             .map(|&i| ctx.functions[i].1.clone())
     });
+    let shapes = plan.shapes_json(|fqn| {
+        ctx.function_index
+            .get(fqn)
+            .map(|&i| ctx.functions[i].1.clone())
+    });
     out.push_str(&g.out);
     writeln!(out, "SITES = {}", py_string(&sites)).unwrap();
+    writeln!(out, "SHAPES = {}", py_string(&shapes)).unwrap();
     out
 }
 
