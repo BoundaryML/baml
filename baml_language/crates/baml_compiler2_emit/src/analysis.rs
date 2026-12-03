@@ -2546,7 +2546,10 @@ mod tests {
         Statement {
             kind: StatementKind::Assign {
                 destination: Place::Local(destination),
-                value: Rvalue::LoadType(baml_compiler2_mir::TyTemplate::TypeArgRef(slot)),
+                value: Rvalue::LoadType {
+                    template: baml_compiler2_mir::TyTemplate::TypeArgRef(slot),
+                    scoped_ty: None,
+                },
             },
             span: None,
         }

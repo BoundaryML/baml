@@ -761,7 +761,7 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
             }
             Ok(())
         }
-        Rvalue::LoadType(template) => {
+        Rvalue::LoadType { template, .. } => {
             write!(f, "load_type({})", Names::of(db).template(template))
         }
         Rvalue::CurrentPackage => f.write_str("current_package"),

@@ -177,7 +177,7 @@ pub fn walk_rvalue_places<'a>(rvalue: &'a Rvalue<'_>, f: &mut impl FnMut(&'a Pla
                 walk_operand_places(arg, f);
             }
         }
-        Rvalue::LoadType(_)
+        Rvalue::LoadType { .. }
         | Rvalue::TraceHookSettings { .. }
         | Rvalue::CurrentPackage
         | Rvalue::MakeGenericFunction { .. } => {
@@ -244,7 +244,7 @@ pub fn walk_rvalue_type_slots(rvalue: &Rvalue<'_>, f: &mut impl FnMut(u32)) {
             iface.for_each_type_arg_ref(f);
         }
         Rvalue::VirtualFieldAccess { iface, .. } => iface.for_each_type_arg_ref(f),
-        Rvalue::LoadType(template) => template.for_each_type_arg_ref(f),
+        Rvalue::LoadType { template, .. } => template.for_each_type_arg_ref(f),
         Rvalue::Use(_)
         | Rvalue::BinaryOp { .. }
         | Rvalue::UnaryOp { .. }
@@ -309,7 +309,7 @@ pub fn for_each_rvalue_template_mut(rvalue: &mut Rvalue<'_>, f: &mut impl FnMut(
             iface.for_each_template_mut(f);
         }
         Rvalue::VirtualFieldAccess { iface, .. } => iface.for_each_template_mut(f),
-        Rvalue::LoadType(template) => f(template),
+        Rvalue::LoadType { template, .. } => f(template),
         Rvalue::Use(_)
         | Rvalue::BinaryOp { .. }
         | Rvalue::UnaryOp { .. }
@@ -621,7 +621,7 @@ pub fn rvalue_reads(
         | Rvalue::MakeBoundMethod { .. }
         | Rvalue::MakeVirtualBoundMethod { .. }
         | Rvalue::MakeVirtualFunction { .. }
-        | Rvalue::LoadType(_)
+        | Rvalue::LoadType { .. }
         | Rvalue::CurrentPackage
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::MakeGenericFunctionFromValue { .. } => {}
@@ -799,7 +799,7 @@ pub fn rvalue_allocates_identity(rvalue: &Rvalue<'_>) -> bool {
         | Rvalue::VirtualFieldAccess { .. }
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::MakeGenericFunctionFromValue { .. }
-        | Rvalue::LoadType(_)
+        | Rvalue::LoadType { .. }
         | Rvalue::CurrentPackage => false,
     }
 }
@@ -870,7 +870,7 @@ pub fn rvalue_can_trap<'db>(body: &MirFunctionBody<'db>, rvalue: &Rvalue<'db>) -
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::MakeGenericFunctionFromValue { .. }
         | Rvalue::MakeVirtualFunction { .. }
-        | Rvalue::LoadType(_)
+        | Rvalue::LoadType { .. }
         | Rvalue::CurrentPackage => false,
     }
 }

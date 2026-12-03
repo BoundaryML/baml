@@ -1203,7 +1203,12 @@ pub enum Rvalue<'db> {
     ///
     /// Emitted by the `reflect.Type.of<T>()` intrinsic.
     /// Lowers to `Instruction::LoadType(const_idx)` in bytecode.
-    LoadType(TyTemplate),
+    LoadType {
+        template: TyTemplate,
+        /// The symbolic type at the load site when scoped bindings are in
+        /// force. A frame slot alone cannot identify a lexical binding.
+        scoped_ty: Option<Box<RuntimeTy>>,
+    },
 
     /// Reify the package lexically enclosing this call site: the unit's own,
     /// identified by whoever lays the unit into an executable; dynamically
@@ -1280,7 +1285,7 @@ impl<'db> Rvalue<'db> {
                 read(place, &in_bounds)
             }
             Self::TraceHookSettings { .. } => false,
-            Self::LoadType(_)
+            Self::LoadType { .. }
             | Self::CurrentPackage
             | Self::Uint8Array(_)
             | Self::MakeGenericFunction { .. } => true,
