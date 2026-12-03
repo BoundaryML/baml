@@ -1,7 +1,7 @@
 //! End-to-end native executable tests for the clean-room Cranelift AOT stack:
 //! BAML source -> `ProjectDatabase` -> `.bmeta` + `.bcu` bytes -> **`drop(db)`**
 //! -> `baml_mir_linker::link` + `optimize(Two)` -> `baml_cranelift::compile`
-//! -> link `.o` + `libbaml_runtime.a` via `cc` -> execute native binary.
+//! -> link `.o` + `libbex2_runtime.a` via `cc` -> execute native binary.
 
 use std::{
     collections::HashMap,
@@ -167,27 +167,48 @@ fn find_root_func(program: &LinkedMirProgram, name: &str) -> FuncId {
     panic!("root function `{name}` not found");
 }
 
-/// Locates `libbaml_runtime.a` built by `cargo build --profile fasttest -p baml_runtime --features entry,checks`.
+/// Locates `libbex2_runtime.a` built by `cargo build --profile fasttest -p bex2_runtime --features entry,checks`.
 fn runtime_archive_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
         && let Some(profile_dir) = exe.parent().and_then(Path::parent)
     {
-        let candidate = profile_dir.join("libbaml_runtime.a");
+        let candidate = profile_dir.join("libbex2_runtime.a");
         if candidate.exists() {
             return candidate;
         }
     }
     let fallback =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fasttest/libbaml_runtime.a");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fasttest/libbex2_runtime.a");
     assert!(
         fallback.exists(),
-        "libbaml_runtime.a not found at {} — run `cargo build --profile fasttest -p baml_runtime --features entry,checks` first",
+        "libbex2_runtime.a not found at {} — run `cargo build --profile fasttest -p bex2_runtime --features entry,checks` first",
         fallback.display()
     );
     fallback
 }
 
-/// Links `native_obj` against `libbaml_runtime.a` in `dir` and returns the executable path.
+/// Locates `libbex2_io.a` built by `cargo build --profile fasttest -p bex2_io --features checks`.
+fn io_archive_path() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(profile_dir) = exe.parent().and_then(Path::parent)
+    {
+        let candidate = profile_dir.join("libbex2_io.a");
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    let fallback =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fasttest/libbex2_io.a");
+    assert!(
+        fallback.exists(),
+        "libbex2_io.a not found at {} — run `cargo build --profile fasttest -p bex2_io --features checks` first",
+        fallback.display()
+    );
+    fallback
+}
+
+/// Links `native_obj` against `libbex2_runtime.a` (and conditionally `libbex2_io.a`
+/// when `native_obj.needs_io_runtime == true`) in `dir` and returns the executable path.
 fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf {
     let obj_path = dir.join(format!("{name}.o"));
     let bin_path = dir.join(name);
@@ -195,7 +216,22 @@ fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf
 
     let rt_lib = runtime_archive_path();
     let mut cmd = Command::new("cc");
-    cmd.arg(&obj_path).arg(&rt_lib).arg("-o").arg(&bin_path);
+    cmd.arg(&obj_path);
+    if native_obj.needs_io_runtime {
+        cmd.arg(io_archive_path());
+    }
+    cmd.arg(&rt_lib).arg("-o").arg(&bin_path);
+    #[cfg(target_os = "macos")]
+    if native_obj.needs_io_runtime {
+        cmd.args([
+            "-framework",
+            "Security",
+            "-framework",
+            "CoreFoundation",
+            "-framework",
+            "SystemConfiguration",
+        ]);
+    }
     #[cfg(target_os = "linux")]
     cmd.args(["-lpthread", "-ldl", "-lm"]);
 
@@ -1794,4 +1830,838 @@ function main_test() -> string throws never {
         );
         assert_eq!(out, expected, "failed at opt={opt:?}");
     }
+}
+
+// ============================================================================
+// 19. Concurrency: `spawn` + `await` (values, errors, catch, Future methods)
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_spawn_await_values_errors_and_catch() {
+    let src = r#"
+class Boom {
+    code: int,
+    msg: string,
+}
+
+function might_fail(fail: bool) -> int throws Boom {
+    if (fail) {
+        throw Boom { code: 42, msg: "kaboom" };
+    }
+    123
+}
+
+function main_test() -> string throws never {
+    let f_ok = spawn { might_fail(false) };
+    let v_ok = (await f_ok) catch (e) {
+        let b: Boom => -b.code,
+    };
+    let ok_settled = f_ok.is_settled();
+    let ok_result = f_ok.is_result();
+    let ok_err = f_ok.is_error();
+    let ok_cancel = f_ok.is_cancelled();
+    let ok_state = match (f_ok.state()) {
+        baml.future.State.Ready => "Ready",
+        baml.future.State.Error => "Error",
+        baml.future.State.Cancelled => "Cancelled",
+        baml.future.State.Pending => "Pending",
+    };
+
+    let f_err = spawn { might_fail(true) };
+    let v_err = (await f_err) catch (e) {
+        let b: Boom => `err:${b.code}:${b.msg}`,
+    };
+    let err_is_err = f_err.is_error();
+    let err_state = match (f_err.state()) {
+        baml.future.State.Error => "Error",
+        _ => "Other",
+    };
+
+    `${v_ok}|${ok_settled},${ok_result},${ok_err},${ok_cancel},${ok_state}|${v_err}|${err_is_err},${err_state}`
+}
+"#;
+
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "123|true,true,false,false,Ready|err:42:kaboom|true,Error"
+    );
+}
+
+// ============================================================================
+// 20. Concurrency: Future combinators (`all`, `all_settled`, `race`, `any`, `with_timeout`)
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_future_combinators() {
+    let src = r#"
+class MyErr {
+    label: string,
+}
+
+function main_test() -> string throws never {
+    // 1. Future.all
+    let all_vals = await baml.future.all([
+        spawn { 10 },
+        spawn { 20 },
+        spawn { 30 },
+    ]);
+    let all_sum = all_vals[0] + all_vals[1] + all_vals[2];
+
+    // 2. Future.all_settled (mix of success, typed error, and cancellation)
+    let tok = baml.spawn.CancelToken.new();
+    let f_s: baml.future.Future<int, MyErr> = spawn { 7 };
+    let f_e: baml.future.Future<int, MyErr> = spawn {
+        throw MyErr { label: "bad" };
+        0
+    };
+    let f_c: baml.future.Future<int, MyErr> = spawn with tok {
+        baml.sys.sleep(baml.time.Duration.from_seconds(5));
+        99
+    };
+    let _ = tok.cancel();
+    let settled = await baml.future.all_settled([f_s, f_e, f_c]);
+    let settled_tags: string[] = [];
+    for (let item in settled) {
+        let tag = match (item) {
+            let s: baml.future.Success<int> => `S:${s.value}`,
+            let f: baml.future.Failure<MyErr> => `F:${f.error.label}`,
+            let p: baml.future.Panicked => "P",
+        };
+        settled_tags.push(tag);
+    }
+
+    // 3. Future.race (fast winner beats slow sleeper)
+    let r = await baml.future.race([
+        spawn {
+            baml.sys.sleep(baml.time.Duration.from_seconds(5));
+            "slow"
+        },
+        spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+            "fast"
+        },
+    ]);
+
+    // 4. Future.any (skips fast error and returns first success)
+    let any_ok = (await baml.future.any([
+        spawn {
+            throw MyErr { label: "e1" };
+            0
+        },
+        spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+            55
+        },
+    ])) catch (e) {
+        let af: baml.future.AllFailed<MyErr> => -1,
+    };
+
+    // 5. Future.any when ALL fail -> AllFailed in input order
+    let any_all_err = (await baml.future.any([
+        spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+            throw MyErr { label: "first" };
+            0
+        },
+        spawn {
+            throw MyErr { label: "second" };
+            0
+        },
+    ])) catch (e) {
+        let af: baml.future.AllFailed<MyErr> => {
+            `${af.errors[0].label},${af.errors[1].label}`
+        },
+    };
+
+    // 6. Future.with_timeout (fast completes, slow times out with baml.errors.Timeout)
+    let wt_ok = baml.future.with_timeout(baml.time.Duration.from_seconds(2), () -> {
+        "in_time"
+    }) catch (e) {
+        let t: baml.errors.Timeout => "timed_out",
+    };
+
+    let wt_to = baml.future.with_timeout(baml.time.Duration.from_milliseconds(15), () -> {
+        baml.sys.sleep(baml.time.Duration.from_seconds(5));
+        "never"
+    }) catch (e) {
+        let t: baml.errors.Timeout => `timeout:${t.timeout_type}`,
+    };
+
+    `${all_sum}|${settled_tags.join(",")}|${r}|${any_ok}|${any_all_err}|${wt_ok}|${wt_to}`
+}
+"#;
+
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "60|S:7,F:bad,P|fast|55|first,second|in_time|timeout:limit"
+    );
+}
+
+// ============================================================================
+// 21. Concurrency: CancelToken hierarchy, `Root`, cancel-before-start, shielded `defer`
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_cancel_token_hierarchy_root_and_shielded_defer() {
+    let src = r#"
+class LogBox {
+    entries: string[],
+}
+
+function main_test() -> string throws never {
+    let log = LogBox { entries: [] };
+
+    // 1. CancelToken.new + CancelToken.any + idempotent cancel() return count
+    let t1 = baml.spawn.CancelToken.new();
+    let t2 = baml.spawn.CancelToken.new();
+    let any_tok = baml.spawn.CancelToken.any([t1, t2]);
+    let c1 = t2.cancel();
+    let c2 = t2.cancel();
+    let any_fired = any_tok.is_cancelled();
+    let t1_still_alive = !t1.is_cancelled();
+
+    // 2. Task spawned with already-cancelled token never starts its body!
+    let pre_ran = false;
+    let f_pre = spawn with any_tok {
+        pre_ran = true;
+        99
+    };
+    let pre_caught = (await f_pre) catch_all_panics (e) {
+        let c: baml.panics.Cancelled => "pre_cancelled",
+        _ => "other",
+    };
+
+    // 3. Parent->child propagation, Root detachment, and shielded `defer` cleanup!
+    let parent_tok = baml.spawn.CancelToken.new();
+    let root_done: baml.future.Future<string, never>[] = [];
+    let child_done: baml.future.Future<string, never>[] = [];
+
+    let parent = spawn with parent_tok {
+        defer {
+            // Inside `defer` (BasicBlock::shielded == true): sleep MUST complete
+            // despite `parent_tok` already being cancelled!
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+            log.entries.push("defer_ok");
+        }
+        let child = spawn {
+            baml.sys.sleep(baml.time.Duration.from_seconds(5));
+            "child_survived"
+        };
+        child_done.push(child);
+
+        let detached = spawn with baml.spawn.Root.new() {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(25));
+            "root_survived"
+        };
+        root_done.push(detached);
+
+        baml.sys.sleep(baml.time.Duration.from_seconds(5));
+        "parent_survived"
+    };
+
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+    let _ = parent_tok.cancel();
+
+    let parent_res = (await parent) catch_all_panics (e) {
+        let c: baml.panics.Cancelled => "parent_cancelled",
+        _ => "parent_other",
+    };
+    let child_res = (await child_done[0]) catch_all_panics (e) {
+        let c: baml.panics.Cancelled => "child_cancelled",
+        _ => "child_other",
+    };
+    let root_res = await root_done[0];
+
+    `${c1},${c2},${any_fired},${t1_still_alive}|${pre_ran},${pre_caught}|${parent_res}|${child_res}|${root_res}|${log.entries.join(",")}`
+}
+"#;
+
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "1,0,true,true|false,pre_cancelled|parent_cancelled|child_cancelled|root_survived|defer_ok"
+    );
+}
+
+// ============================================================================
+// 22. Concurrency: `baml.sys.sleep` timers & cancellation during sleep
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_sleep_timers_and_cancel_during_sleep() {
+    let src = r#"
+function main_test() -> string throws never {
+    // Three concurrent sleepers finish in timer order (5ms < 20ms < 40ms).
+    let f1 = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(35));
+        "third"
+    };
+    let f2 = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+        "first"
+    };
+    let f3 = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(18));
+        "second"
+    };
+    let winner = await baml.future.race([f1, f2, f3]);
+
+    // Cancelling a long sleeper returns promptly with Cancelled.
+    let sleeper = spawn {
+        baml.sys.sleep(baml.time.Duration.from_seconds(30));
+        "woke"
+    };
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+    let cancelled = sleeper.cancel();
+    let res = (await sleeper) catch_all_panics (e) {
+        let c: baml.panics.Cancelled => "cancelled_ok",
+        _ => "wrong_err",
+    };
+
+    `${winner}|${cancelled}|${res}`
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let target_fid = find_root_func(&program, "main_test");
+    let func_index = roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("main_test in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).unwrap(),
+        display_name: "main_test".to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile sleep timers");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "sleep_timers", &obj);
+
+    let t0 = std::time::Instant::now();
+    let out = run_binary(
+        &bin,
+        &[],
+        &[("BAML_WORKERS", "4"), ("BAML_TELEMETRY", "off")],
+    );
+    let elapsed = t0.elapsed();
+    assert!(
+        out.status.success(),
+        "sleep_timers failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "first|true|cancelled_ok"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "cancelling 30s sleeper took too long: {elapsed:?}"
+    );
+}
+
+// ============================================================================
+// 23. Concurrency: `Semaphore` capacity limiting & multi-semaphore atomic admission
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_semaphore_and_multi_semaphore_admission() {
+    let src = r#"
+class Stats {
+    current: int,
+    peak: int,
+    completed: int,
+}
+
+function main_test() -> string throws never {
+    // 1. Non-positive capacity throws InvalidArgument.
+    let bad_cap = {
+        let _ = baml.sync.Semaphore.new(0);
+        "missed"
+    } catch (e) {
+        let err: baml.errors.InvalidArgument => "invalid_ok",
+    };
+
+    // 2. Capacity-2 semaphore limits concurrent `spawn with sem` tasks to <= 2.
+    let sem = baml.sync.Semaphore.new(2) catch (e) {
+        _ => baml.sys.panic("unexpected")
+    };
+    let stats = Stats { current: 0, peak: 0, completed: 0 };
+    let tasks: baml.future.Future<int, never>[] = [];
+    let i = 0;
+    while (i < 12) {
+        tasks.push(spawn with sem {
+            baml.sync.atomic(stats, () -> {
+                stats.current += 1;
+                if (stats.current > stats.peak) {
+                    stats.peak = stats.current;
+                }
+            });
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+            baml.sync.atomic(stats, () -> {
+                stats.current -= 1;
+                stats.completed += 1;
+            });
+            1
+        });
+        i += 1;
+    }
+    let _ = await baml.future.all(tasks);
+
+    // 3. Multi-semaphore atomic admission: opposite orders [s1, s2] vs [s2, s1] never deadlock!
+    let s1 = baml.sync.Semaphore.new(1) catch (e) {
+        _ => baml.sys.panic("unexpected")
+    };
+    let s2 = baml.sync.Semaphore.new(1) catch (e) {
+        _ => baml.sys.panic("unexpected")
+    };
+    let multi: baml.future.Future<int, never>[] = [];
+    let j = 0;
+    while (j < 8) {
+        if (j % 2 == 0) {
+            multi.push(spawn with s1, s2 {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(2));
+                10
+            });
+        } else {
+            multi.push(spawn with s2, s1 {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(2));
+                20
+            });
+        }
+        j += 1;
+    }
+    let multi_vals = await baml.future.all(multi);
+    let multi_sum = 0;
+    for (let v in multi_vals) {
+        multi_sum += v;
+    }
+
+    // 4. Explicit acquire / Permit.release & `with`
+    let p = sem.acquire();
+    let active_while_held = sem.active_count();
+    p.release();
+    let active_after = sem.active_count();
+    let with_val = sem.with(() -> { 77 });
+
+    `${bad_cap}|${sem.capacity()}|${stats.peak <= 2}|${stats.completed}|${multi_sum}|${active_while_held},${active_after},${with_val}`
+}
+"#;
+
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "invalid_ok|2|true|12|120|1,0,77");
+}
+
+// ============================================================================
+// 24. Concurrency: `baml.sync.atomic` mutual exclusion, reentrancy, and opposite-order locking
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_sync_atomic_mutex_and_reentrancy() {
+    let src = r#"
+class Account {
+    balance: int,
+
+    function deposit(self, amount: int) -> void throws never {
+        baml.sync.atomic(self, () -> void {
+            self.balance += amount;
+        })
+    }
+}
+
+function transfer(from: Account, to: Account, amount: int) -> bool throws never {
+    baml.sync.atomic([from, to], () -> bool {
+        if (from.balance < amount) {
+            return false;
+        }
+        // Reentrant nested atomic calls on `from` and `to`!
+        from.deposit(-amount);
+        to.deposit(amount);
+        true
+    })
+}
+
+function main_test() -> string throws never {
+    let alice = Account { balance: 1000 };
+    let bob = Account { balance: 1000 };
+
+    // 40 concurrent opposite-direction transfers (20 A->B and 20 B->A) with GC pressure!
+    let futs: baml.future.Future<bool, never>[] = [];
+    let i = 0;
+    while (i < 20) {
+        futs.push(spawn { transfer(alice, bob, 10) });
+        futs.push(spawn { transfer(bob, alice, 10) });
+        i += 1;
+    }
+    let _ = await baml.future.all(futs);
+
+    // Total conservation invariant: alice + bob == 2000, and both balanced at 1000!
+    `${alice.balance}|${bob.balance}|${alice.balance + bob.balance}`
+}
+"#;
+
+    for envs in [
+        &[("BAML_WORKERS", "4")][..],
+        &[("BAML_WORKERS", "4"), ("BAML_GC_STRESS", "1")][..],
+        &[("BAML_WORKERS", "4"), ("BAML_MIGRATE_STRESS", "1")][..],
+    ] {
+        let out = compile_and_run_single(src, "main_test", &[], envs, CompileOptions::default());
+        assert_eq!(out, "1000|1000|2000", "failed with envs={envs:?}");
+    }
+}
+
+// ============================================================================
+// 25. Concurrency: Multi-worker work-stealing `par_sum` (8 OSWorkers)
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_multi_worker_work_stealing_par_sum() {
+    let src = r#"
+function par_sum(lo: int, hi: int) -> int throws never {
+    let len = hi - lo;
+    if (len <= 64) {
+        let acc = 0;
+        let i = lo;
+        while (i < hi) {
+            acc += i;
+            i += 1;
+        }
+        return acc;
+    }
+    let mid = lo + len / 2;
+    let left = spawn { par_sum(lo, mid) };
+    let right_sum = par_sum(mid, hi);
+    (await left) + right_sum
+}
+
+function main_test() -> int throws never {
+    par_sum(1, 10001)
+}
+"#;
+
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "8")],
+        CompileOptions::default(),
+    );
+    // sum(1..=10000) = 10000 * 10001 / 2 = 50005000
+    assert_eq!(out, "50005000");
+}
+
+// ============================================================================
+// 26. Concurrency: 10,000+ spawn/await GC stress & migration stress
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_10k_spawn_await_gc_and_migrate_stress() {
+    let src = r#"
+class Boxed {
+    tag: string,
+    val: int,
+}
+
+function run_wave(count: int) -> int throws never {
+    let futs: baml.future.Future<Boxed, never>[] = [];
+    let i = 0;
+    while (i < count) {
+        let n = i;
+        futs.push(spawn {
+            Boxed { tag: `item_${n}`, val: n }
+        });
+        i += 1;
+    }
+    let total = 0;
+    let j = 0;
+    while (j < count) {
+        let b = await futs[j];
+        total += b.val;
+        j += 1;
+    }
+    total
+}
+
+function main_test(waves: int, per_wave: int) -> int throws never {
+    let acc = 0;
+    let w = 0;
+    while (w < waves) {
+        acc += run_wave(per_wave);
+        w += 1;
+    }
+    acc
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let target_fid = find_root_func(&program, "main_test");
+    let func_index = roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("main_test in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).unwrap(),
+        display_name: "main_test".to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile 10k stress");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "stress_10k", &obj);
+
+    // 1. Full 10,000 spawn/await tasks across 8 workers (20 waves x 500 = 10,000 tasks).
+    let expected_10k = (20i64 * (500 * 499 / 2)).to_string();
+    let out_norm = run_binary(
+        &bin,
+        &["--waves", "20", "--per_wave", "500"],
+        &[("BAML_WORKERS", "8"), ("BAML_TELEMETRY", "off")],
+    );
+    assert!(
+        out_norm.status.success(),
+        "10k normal failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out_norm.stdout),
+        String::from_utf8_lossy(&out_norm.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_norm.stdout).trim(),
+        expected_10k
+    );
+
+    // 2. Same 10,000 tasks under `BAML_MIGRATE_STRESS=1` across 4 workers!
+    let out_mig = run_binary(
+        &bin,
+        &["--waves", "20", "--per_wave", "500"],
+        &[
+            ("BAML_WORKERS", "4"),
+            ("BAML_MIGRATE_STRESS", "1"),
+            ("BAML_TELEMETRY", "off"),
+        ],
+    );
+    assert!(
+        out_mig.status.success(),
+        "10k migrate stress failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out_mig.stdout),
+        String::from_utf8_lossy(&out_mig.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_mig.stdout).trim(),
+        expected_10k
+    );
+
+    // 3. Aggressive `BAML_GC_STRESS=1` + `BAML_MIGRATE_STRESS=1` combined (GC on every alloc!).
+    let expected_gc = (4i64 * (40 * 39 / 2)).to_string();
+    let out_gc = run_binary(
+        &bin,
+        &["--waves", "4", "--per_wave", "40"],
+        &[
+            ("BAML_WORKERS", "4"),
+            ("BAML_GC_STRESS", "1"),
+            ("BAML_MIGRATE_STRESS", "1"),
+            ("BAML_TELEMETRY", "off"),
+        ],
+    );
+    assert!(
+        out_gc.status.success(),
+        "GC+migrate stress failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out_gc.stdout),
+        String::from_utf8_lossy(&out_gc.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out_gc.stdout).trim(), expected_gc);
+}
+
+// ============================================================================
+// 27. Concurrency: STW Safepoint responsiveness (`hog` tight call-free loop + GC)
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_stw_safepoint_hog_tight_loop() {
+    let src = r#"
+function tight_hog(iters: int) -> int throws never {
+    let acc = 0;
+    let i = 0;
+    // Call-free tight loop: MUST still hit backedge safepoint poll for concurrent STW GC!
+    while (i < iters) {
+        acc = (acc * 31 + i) & 1073741823;
+        i += 1;
+    }
+    acc
+}
+
+function alloc_gc_storm(rounds: int) -> int throws never {
+    let last = 0;
+    let r = 0;
+    while (r < rounds) {
+        let s = `round_${r}_payload_data`;
+        last += s.length();
+        if (r % 5 == 0) {
+            baml.sys.collect_garbage();
+        }
+        r += 1;
+    }
+    last
+}
+
+function main_test() -> string throws never {
+    let hog1 = spawn { tight_hog(5000000) };
+    let hog2 = spawn { tight_hog(5000000) };
+    let gc1 = spawn { alloc_gc_storm(200) };
+    let gc2 = spawn { alloc_gc_storm(200) };
+    let r1 = await hog1;
+    let r2 = await hog2;
+    let g1 = await gc1;
+    let g2 = await gc2;
+    `${r1 == r2}|${g1 == g2}|${g1 > 0}`
+}
+"#;
+
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "true|true|true");
+}
+
+// ============================================================================
+// 28. Async I/O (`bex2_io`): `needs_io_runtime` gating, `baml.fs`, `baml.sys.shell`
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_async_io_gating_fs_and_shell() {
+    // 1. Pure compute + spawn + sleep MUST NOT require `bex2_io`.
+    let pure_src = r#"
+function main_test() -> int throws never {
+    let f = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+        42
+    };
+    await f
+}
+"#;
+    let pure_prog = link_single_package(pure_src, OptLevel::Two);
+    let pure_roots = CompileRoots::root_package(&pure_prog);
+    let pure_obj = baml_cranelift::compile(
+        &pure_prog,
+        &pure_roots,
+        None,
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile pure spawn+sleep");
+    assert!(
+        !pure_obj.needs_io_runtime,
+        "pure compute + spawn + sleep must set needs_io_runtime == false"
+    );
+
+    // 2. Program calling `baml.fs` + `baml.sys.shell` + `baml.sys.pid` MUST set
+    //    `needs_io_runtime == true` and execute cleanly (including under GC stress).
+    let io_src = r#"
+function main_test(path: string) -> string throws baml.errors.Io | baml.errors.ParseError | baml.errors.Timeout | baml.errors.InvalidArgument {
+    let pid = baml.sys.pid();
+    let n = baml.fs.write(path, "hello-from-bex2-io");
+    let content = baml.fs.read(path);
+    baml.fs.remove(path);
+    let sh = baml.sys.shell("echo shell-ok", capture_output = true);
+    let sh_out = string.from_utf8(sh.stdout);
+    `${pid > 0}|${n}|${content}|${sh.ok()}|${sh_out}`
+}
+"#;
+    let io_prog = link_single_package(io_src, OptLevel::Two);
+    let io_roots = CompileRoots::root_package(&io_prog);
+    let target_fid = find_root_func(&io_prog, "main_test");
+    let func_index = io_roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("main_test in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).unwrap(),
+        display_name: "main_test".to_string(),
+    };
+    let io_obj = baml_cranelift::compile(
+        &io_prog,
+        &io_roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile async I/O program");
+    assert!(
+        io_obj.needs_io_runtime,
+        "program calling baml.fs/baml.sys.shell must set needs_io_runtime == true"
+    );
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "io_test", &io_obj);
+    let scratch_file = tmp.path().join("sample.txt");
+
+    let out = run_binary(
+        &bin,
+        &["--path", scratch_file.to_str().unwrap()],
+        &[("BAML_WORKERS", "4"), ("BAML_GC_STRESS", "1")],
+    );
+    assert!(
+        out.status.success(),
+        "io_test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "true|18|hello-from-bex2-io|true|shell-ok"
+    );
 }

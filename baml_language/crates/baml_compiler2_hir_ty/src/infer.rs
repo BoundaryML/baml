@@ -11443,7 +11443,10 @@ impl<'db> InferenceContext<'db> {
         // both. Throws from this handler's own arms stay in the outer channel.
         // Caught values need not satisfy the enclosing callable's contract.
         self.throws_channels.push(ThrowsChannel::default());
+        let entry_diverges = self.diverges;
+        self.diverges = Diverges::Maybe;
         let base_ty = self.infer_branch(body, base, &branch_expectation);
+        let mut catch_diverges = self.diverges;
         let channel = self
             .throws_channels
             .pop()
@@ -11634,12 +11637,14 @@ impl<'db> InferenceContext<'db> {
             }
             self.diverges = Diverges::Maybe;
             let arm_ty = self.infer_branch(body, arm.body, &branch_expectation);
+            catch_diverges = catch_diverges.and(self.diverges);
             self.flow = entry_flow;
             arm_tys.push(arm_ty);
             // Definitely-handled facts leave the set; the survivors
             // are the next arm's world and, at the end, the rethrow.
             facts.retain(|fact| !definite.contains(fact));
         }
+        self.diverges = entry_diverges.or(catch_diverges);
         if clause.kind.requires_error_coverage() {
             self.judge_catch_coverage(
                 catch_expr,

@@ -2,7 +2,7 @@
 //! anchor stubs, and read-only declaration snapshots for parallel codegen.
 
 use baml_bcu::{FuncId, TypeDefId};
-use baml_runtime_abi::exports::{
+use bex2_heap_types::exports::{
     EXPORT_TABLE_SYMBOL, GLOBAL_COUNT_SYMBOL, PACK_DISPATCH_SYMBOL, PROGRAM_INIT_SYMBOL,
     STACK_MAPS_SYMBOL, UNWIND_TABLE_SYMBOL,
 };
@@ -57,13 +57,23 @@ pub(crate) struct RuntimeFuncs {
     pub alloc_cell: RuntimeCallSpec,
     pub alloc_bound_method: RuntimeCallSpec,
     pub collect: RuntimeCallSpec,
+    pub safepoint_or_overflow: RuntimeCallSpec,
+    pub safepoint_poll: RuntimeCallSpec,
 
     pub string_concat: RuntimeCallSpec,
     pub string_len: RuntimeCallSpec,
     pub string_byte_len: RuntimeCallSpec,
     pub string_slice: RuntimeCallSpec,
     pub string_eq: RuntimeCallSpec,
+    pub string_to_utf8: RuntimeCallSpec,
+    pub string_from_utf8: RuntimeCallSpec,
     pub value_to_string: RuntimeCallSpec,
+    pub value_to_string_default: RuntimeCallSpec,
+
+    pub bytes_from_raw: RuntimeCallSpec,
+    pub bytes_zeroes: RuntimeCallSpec,
+    pub bytes_concat: RuntimeCallSpec,
+    pub bytes_slice: RuntimeCallSpec,
 
     pub array_len: RuntimeCallSpec,
     pub array_get: RuntimeCallSpec,
@@ -87,6 +97,7 @@ pub(crate) struct RuntimeFuncs {
     pub value_eq: RuntimeCallSpec,
     pub is_type: RuntimeCallSpec,
     pub virtual_call: RuntimeCallSpec,
+    pub virtual_resolve: RuntimeCallSpec,
     pub virtual_field_get: RuntimeCallSpec,
     pub virtual_field_set: RuntimeCallSpec,
 
@@ -106,21 +117,134 @@ pub(crate) struct RuntimeFuncs {
     pub json_parse_structural: RuntimeCallSpec,
     pub json_stringify: RuntimeCallSpec,
     pub json_stringify_structural: RuntimeCallSpec,
+
+    // ── Bigint operations ────────────────────────────────────────────────
+    pub bigint_from_i64: RuntimeCallSpec,
+    pub bigint_binop: RuntimeCallSpec,
+    pub bigint_cmp: RuntimeCallSpec,
+    pub bigint_neg: RuntimeCallSpec,
+    pub bigint_abs: RuntimeCallSpec,
+    pub bigint_to_int: RuntimeCallSpec,
+
+    // ── Concurrency & scheduler primitives ───────────────────────────────
+    pub register_cancelled_class: RuntimeCallSpec,
+    pub shield_enter: RuntimeCallSpec,
+    pub shield_exit: RuntimeCallSpec,
+
+    pub spawn_plan: RuntimeCallSpec,
+    #[allow(dead_code)]
+    pub spawn_simple: RuntimeCallSpec,
+    pub await_slow: RuntimeCallSpec,
+    pub await_any: RuntimeCallSpec,
+    pub sleep: RuntimeCallSpec,
+    pub sync_atomic_wait: RuntimeCallSpec,
+    pub semaphore_wait_permit: RuntimeCallSpec,
+
+    pub future_cancel: RuntimeCallSpec,
+    pub future_is_settled: RuntimeCallSpec,
+    pub future_is_cancelled: RuntimeCallSpec,
+    pub future_is_result: RuntimeCallSpec,
+    pub future_is_error: RuntimeCallSpec,
+    pub future_state: RuntimeCallSpec,
+    pub future_id: RuntimeCallSpec,
+
+    pub cancel_token_new: RuntimeCallSpec,
+    pub cancel_token_any: RuntimeCallSpec,
+    pub cancel_token_cancel: RuntimeCallSpec,
+    pub cancel_token_is_cancelled: RuntimeCallSpec,
+
+    pub semaphore_new: RuntimeCallSpec,
+    pub semaphore_capacity: RuntimeCallSpec,
+    pub semaphore_active_count: RuntimeCallSpec,
+    pub semaphore_queued_count: RuntimeCallSpec,
+    pub semaphore_admit: RuntimeCallSpec,
+    pub semaphore_admitted: RuntimeCallSpec,
+    pub semaphore_permit: RuntimeCallSpec,
+    pub semaphore_release_permit: RuntimeCallSpec,
+    pub permit_release: RuntimeCallSpec,
+
+    pub sync_held: RuntimeCallSpec,
+    pub sync_enter: RuntimeCallSpec,
+    pub sync_exit: RuntimeCallSpec,
+
+    /// Optional `bex2_io` direct-poll async I/O symbols — ONLY declared when
+    /// `reach.needs_io_runtime == true` so pure-compute / `spawn` / `sleep`
+    /// objects never emit any `baml_io_*` or `baml_rt_async_*` references.
+    pub io: Option<IoRuntimeFuncs>,
+}
+
+/// Optional `bex2_io` (`libbex2_io.a`) direct-poll C-ABI helper symbols.
+#[derive(Debug, Clone)]
+pub(crate) struct IoRuntimeFuncs {
+    pub io_wait: RuntimeCallSpec,
+    pub async_poll: RuntimeCallSpec,
+    pub async_drop: RuntimeCallSpec,
+
+    // baml.fs
+    pub fs_open_start: RuntimeCallSpec,
+    pub fs_read_start: RuntimeCallSpec,
+    pub fs_write_start: RuntimeCallSpec,
+    pub fs_write_bytes_start: RuntimeCallSpec,
+    pub fs_exists_start: RuntimeCallSpec,
+    pub fs_remove_start: RuntimeCallSpec,
+    pub fs_size_start: RuntimeCallSpec,
+    pub fs_mkdir_start: RuntimeCallSpec,
+    pub fs_remove_dir_start: RuntimeCallSpec,
+    pub fs_remove_dir_all_start: RuntimeCallSpec,
+    pub fs_rename_start: RuntimeCallSpec,
+    pub fs_canonicalize_start: RuntimeCallSpec,
+    pub fs_file_read_start: RuntimeCallSpec,
+    pub fs_file_bytes_start: RuntimeCallSpec,
+    pub fs_file_write_some_start: RuntimeCallSpec,
+    pub fs_file_flush_start: RuntimeCallSpec,
+    pub fs_file_close_start: RuntimeCallSpec,
+    pub fs_file_seek_from_start: RuntimeCallSpec,
+
+    // baml.http
+    pub http_fetch_start: RuntimeCallSpec,
+    pub http_send_start: RuntimeCallSpec,
+    pub http_response_text_start: RuntimeCallSpec,
+    pub http_response_bytes_start: RuntimeCallSpec,
+    pub http_response_new_start: RuntimeCallSpec,
+
+    // baml.net
+    pub net_tcp_connect_start: RuntimeCallSpec,
+    pub net_tcp_read_start: RuntimeCallSpec,
+    pub net_tcp_write_some_start: RuntimeCallSpec,
+    pub net_tcp_close_start: RuntimeCallSpec,
+    pub net_tcp_listener_bind_start: RuntimeCallSpec,
+    pub net_tcp_listener_accept_start: RuntimeCallSpec,
+    pub net_tcp_listener_close_start: RuntimeCallSpec,
+
+    // baml.sys
+    pub sys_shell_start: RuntimeCallSpec,
+    pub sys_run_start: RuntimeCallSpec,
+    pub sys_pid_start: RuntimeCallSpec,
+    pub sys_current_dir_start: RuntimeCallSpec,
+    pub sys_platform_start: RuntimeCallSpec,
 }
 
 impl RuntimeFuncs {
-    /// Declares all `baml_rt_*` imports and their corresponding anchor stubs in `module`.
-    pub(crate) fn declare<M: Module>(module: &mut M, c_conv: CallConv) -> EmitResult<Self> {
-        let mut decl = |name: &'static str,
-                        params: &[ir::Type],
-                        ret: Option<ir::Type>,
-                        needs_anchor: bool|
-         -> EmitResult<RuntimeCallSpec> {
+    /// Declares all `baml_rt_*` imports (and conditionally `baml_io_*` imports
+    /// when `needs_io_runtime == true`) and their anchor stubs in `module`.
+    pub(crate) fn declare<M: Module>(
+        module: &mut M,
+        c_conv: CallConv,
+        needs_io_runtime: bool,
+    ) -> EmitResult<Self> {
+        fn decl_raw<M: Module>(
+            module: &mut M,
+            c_conv: CallConv,
+            name: &'static str,
+            params: &[ir::Type],
+            rets: &[ir::Type],
+            needs_anchor: bool,
+        ) -> EmitResult<RuntimeCallSpec> {
             let mut sig = Signature::new(c_conv);
             for &p in params {
                 sig.params.push(AbiParam::new(p));
             }
-            if let Some(r) = ret {
+            for &r in rets {
                 sig.returns.push(AbiParam::new(r));
             }
             let rt_func_id = module.declare_function(name, Linkage::Import, &sig)?;
@@ -135,12 +259,76 @@ impl RuntimeFuncs {
                 anchor_func_id,
                 sig,
             })
-        };
+        }
 
         let p = types::I64;
         let i32_t = types::I32;
         let i8_t = types::I8;
         let f64_t = types::F64;
+
+        // Naked `return_to_scheduler` stubs: NEVER wrapped in anchor stubs so
+        // SwitchFrame sits directly below the compiled BAML caller frame!
+        let spawn_plan = decl_raw(
+            module,
+            c_conv,
+            "baml_rt_spawn_plan",
+            &[p, p, p],
+            &[p, p],
+            false,
+        )?;
+        let spawn_simple = decl_raw(
+            module,
+            c_conv,
+            "baml_rt_spawn_simple",
+            &[p, p],
+            &[p, p],
+            false,
+        )?;
+        let await_slow = decl_raw(
+            module,
+            c_conv,
+            "baml_rt_await_slow",
+            &[p, p, p],
+            &[p, p],
+            false,
+        )?;
+        let await_any = decl_raw(
+            module,
+            c_conv,
+            "baml_rt_await_any",
+            &[p, p, p],
+            &[p, p],
+            false,
+        )?;
+        let sleep = decl_raw(module, c_conv, "baml_rt_sleep", &[p, p, p], &[p, p], false)?;
+        let sync_atomic_wait = decl_raw(
+            module,
+            c_conv,
+            "baml_rt_sync_atomic_wait",
+            &[p, p, p],
+            &[p, p],
+            false,
+        )?;
+        let semaphore_wait_permit = decl_raw(
+            module,
+            c_conv,
+            "baml_rt_semaphore_wait_permit",
+            &[p, p, p],
+            &[p, p],
+            false,
+        )?;
+
+        let mut decl = |name: &'static str,
+                        params: &[ir::Type],
+                        ret: Option<ir::Type>,
+                        needs_anchor: bool|
+         -> EmitResult<RuntimeCallSpec> {
+            let rets: &[ir::Type] = match &ret {
+                Some(r) => std::slice::from_ref(r),
+                None => &[],
+            };
+            decl_raw(module, c_conv, name, params, rets, needs_anchor)
+        };
 
         Ok(Self {
             alloc: decl("baml_rt_alloc", &[p, p], Some(p), true)?,
@@ -169,13 +357,28 @@ impl RuntimeFuncs {
                 true,
             )?,
             collect: decl("baml_rt_collect", &[p], None, true)?,
+            safepoint_or_overflow: decl("baml_rt_safepoint_or_overflow", &[p], None, true)?,
+            safepoint_poll: decl("baml_rt_safepoint_poll", &[p], None, true)?,
 
             string_concat: decl("baml_rt_string_concat", &[p, p, p, p, p, p], None, true)?,
             string_len: decl("baml_rt_string_len", &[p, p], Some(p), false)?,
             string_byte_len: decl("baml_rt_string_byte_len", &[p, p], Some(p), false)?,
             string_slice: decl("baml_rt_string_slice", &[p, p, p, p, p, p], None, true)?,
             string_eq: decl("baml_rt_string_eq", &[p, p, p, p], Some(i8_t), false)?,
+            string_to_utf8: decl("baml_rt_string_to_utf8", &[p, p, p, p], None, true)?,
+            string_from_utf8: decl("baml_rt_string_from_utf8", &[p, p, p, p], None, true)?,
             value_to_string: decl("baml_rt_value_to_string", &[p, p, p, p], None, true)?,
+            value_to_string_default: decl(
+                "baml_rt_value_to_string_default",
+                &[p, p, p, p],
+                None,
+                true,
+            )?,
+
+            bytes_from_raw: decl("baml_rt_bytes_from_raw", &[p, p, p, p], None, true)?,
+            bytes_zeroes: decl("baml_rt_bytes_zeroes", &[p, p, p], None, true)?,
+            bytes_concat: decl("baml_rt_bytes_concat", &[p, p, p, p, p, p], None, true)?,
+            bytes_slice: decl("baml_rt_bytes_slice", &[p, p, p, p, p, p], None, true)?,
 
             array_len: decl("baml_rt_array_len", &[p, p], Some(p), false)?,
             array_get: decl("baml_rt_array_get", &[p, p, p, p, p], None, true)?,
@@ -188,8 +391,8 @@ impl RuntimeFuncs {
             array_concat: decl("baml_rt_array_concat", &[p, p, p, p, p, p], None, true)?,
 
             map_len: decl("baml_rt_map_len", &[p, p], Some(p), false)?,
-            map_has: decl("baml_rt_map_has", &[p, p, p, p, p], Some(i8_t), false)?,
-            map_get_or_null: decl("baml_rt_map_get_or_null", &[p, p, p, p, p, p], None, false)?,
+            map_has: decl("baml_rt_map_has", &[p, p, p, p, p], Some(i8_t), true)?,
+            map_get_or_null: decl("baml_rt_map_get_or_null", &[p, p, p, p, p, p], None, true)?,
             map_get: decl("baml_rt_map_get", &[p, p, p, p, p, p], None, true)?,
             map_set: decl("baml_rt_map_set", &[p, p, p, p, p, p, p], None, true)?,
             map_remove: decl("baml_rt_map_remove", &[p, p, p, p, p, p], None, true)?,
@@ -202,6 +405,12 @@ impl RuntimeFuncs {
                 "baml_rt_virtual_call",
                 &[p, p, p, p, i32_t, p, p, p],
                 None,
+                true,
+            )?,
+            virtual_resolve: decl(
+                "baml_rt_virtual_resolve",
+                &[p, p, p, p, i32_t],
+                Some(p),
                 true,
             )?,
             virtual_field_get: decl(
@@ -243,6 +452,248 @@ impl RuntimeFuncs {
                 None,
                 true,
             )?,
+
+            bigint_from_i64: decl("baml_rt_bigint_from_i64", &[p, p, p], None, true)?,
+            bigint_binop: decl(
+                "baml_rt_bigint_binop",
+                &[p, i32_t, p, p, p, p, p],
+                None,
+                true,
+            )?,
+            bigint_cmp: decl("baml_rt_bigint_cmp", &[p, p, p, p], Some(p), false)?,
+            bigint_neg: decl("baml_rt_bigint_neg", &[p, p, p, p], None, true)?,
+            bigint_abs: decl("baml_rt_bigint_abs", &[p, p, p, p], None, true)?,
+            bigint_to_int: decl("baml_rt_bigint_to_int", &[p, p, p], Some(p), true)?,
+
+            register_cancelled_class: decl(
+                "baml_rt_register_cancelled_class",
+                &[p, p],
+                None,
+                false,
+            )?,
+            shield_enter: decl("baml_rt_shield_enter", &[p], None, false)?,
+            shield_exit: decl("baml_rt_shield_exit", &[p], None, false)?,
+
+            spawn_plan,
+            spawn_simple,
+            await_slow,
+            await_any,
+            sleep,
+            sync_atomic_wait,
+            semaphore_wait_permit,
+
+            future_cancel: decl("baml_rt_future_cancel", &[p, p, p], Some(i8_t), false)?,
+            future_is_settled: decl("baml_rt_future_is_settled", &[p, p], Some(i8_t), false)?,
+            future_is_cancelled: decl("baml_rt_future_is_cancelled", &[p, p], Some(i8_t), false)?,
+            future_is_result: decl("baml_rt_future_is_result", &[p, p], Some(i8_t), false)?,
+            future_is_error: decl("baml_rt_future_is_error", &[p, p], Some(i8_t), false)?,
+            future_state: decl("baml_rt_future_state", &[p, p, p, p, p], None, false)?,
+            future_id: decl("baml_rt_future_id", &[p, p], Some(p), false)?,
+
+            cancel_token_new: decl("baml_rt_cancel_token_new", &[p, p, p], None, true)?,
+            cancel_token_any: decl("baml_rt_cancel_token_any", &[p, p, p, p, p], None, true)?,
+            cancel_token_cancel: decl("baml_rt_cancel_token_cancel", &[p, p, p], Some(p), false)?,
+            cancel_token_is_cancelled: decl(
+                "baml_rt_cancel_token_is_cancelled",
+                &[p, p],
+                Some(i8_t),
+                false,
+            )?,
+
+            semaphore_new: decl("baml_rt_semaphore_new", &[p, p, p, p, p], None, true)?,
+            semaphore_capacity: decl("baml_rt_semaphore_capacity", &[p, p], Some(p), false)?,
+            semaphore_active_count: decl(
+                "baml_rt_semaphore_active_count",
+                &[p, p],
+                Some(p),
+                false,
+            )?,
+            semaphore_queued_count: decl(
+                "baml_rt_semaphore_queued_count",
+                &[p, p],
+                Some(p),
+                false,
+            )?,
+            semaphore_admit: decl("baml_rt_semaphore_admit", &[p, p, p, p], None, true)?,
+            semaphore_admitted: decl("baml_rt_semaphore_admitted", &[p, p], Some(i8_t), false)?,
+            semaphore_permit: decl("baml_rt_semaphore_permit", &[p, p, p, p, p], None, true)?,
+            semaphore_release_permit: decl(
+                "baml_rt_semaphore_release_permit",
+                &[p, p, p],
+                None,
+                false,
+            )?,
+            permit_release: decl("baml_rt_permit_release", &[p, p, p], None, false)?,
+
+            sync_held: decl("baml_rt_sync_held", &[p, p, p, p], None, true)?,
+            sync_enter: decl("baml_rt_sync_enter", &[p, p, p, p], None, true)?,
+            sync_exit: decl("baml_rt_sync_exit", &[p, p, p], None, false)?,
+
+            io: if needs_io_runtime {
+                let io_wait = decl_raw(module, c_conv, "baml_rt_io_wait", &[p, p], &[p, p], false)?;
+                let mut decl_io = |name: &'static str,
+                                   params: &[ir::Type],
+                                   ret: Option<ir::Type>,
+                                   needs_anchor: bool|
+                 -> EmitResult<RuntimeCallSpec> {
+                    let rets: &[ir::Type] = match &ret {
+                        Some(r) => std::slice::from_ref(r),
+                        None => &[],
+                    };
+                    decl_raw(module, c_conv, name, params, rets, needs_anchor)
+                };
+                Some(IoRuntimeFuncs {
+                    io_wait,
+                    async_poll: decl_io("baml_rt_async_poll", &[p, p, p], Some(p), true)?,
+                    async_drop: decl_io("baml_rt_async_drop", &[p], None, false)?,
+
+                    fs_open_start: decl_io("baml_io_fs_open_start", &[p; 8], Some(p), true)?,
+                    fs_read_start: decl_io("baml_io_fs_read_start", &[p; 5], Some(p), true)?,
+                    fs_write_start: decl_io("baml_io_fs_write_start", &[p; 6], Some(p), true)?,
+                    fs_write_bytes_start: decl_io(
+                        "baml_io_fs_write_bytes_start",
+                        &[p; 6],
+                        Some(p),
+                        true,
+                    )?,
+                    fs_exists_start: decl_io("baml_io_fs_exists_start", &[p; 4], Some(p), true)?,
+                    fs_remove_start: decl_io("baml_io_fs_remove_start", &[p; 4], Some(p), true)?,
+                    fs_size_start: decl_io("baml_io_fs_size_start", &[p; 4], Some(p), true)?,
+                    fs_mkdir_start: decl_io("baml_io_fs_mkdir_start", &[p; 6], Some(p), true)?,
+                    fs_remove_dir_start: decl_io(
+                        "baml_io_fs_remove_dir_start",
+                        &[p; 4],
+                        Some(p),
+                        true,
+                    )?,
+                    fs_remove_dir_all_start: decl_io(
+                        "baml_io_fs_remove_dir_all_start",
+                        &[p; 4],
+                        Some(p),
+                        true,
+                    )?,
+                    fs_rename_start: decl_io("baml_io_fs_rename_start", &[p; 6], Some(p), true)?,
+                    fs_canonicalize_start: decl_io(
+                        "baml_io_fs_canonicalize_start",
+                        &[p; 4],
+                        Some(p),
+                        true,
+                    )?,
+                    fs_file_read_start: decl_io(
+                        "baml_io_fs_file_read_start",
+                        &[p; 5],
+                        Some(p),
+                        true,
+                    )?,
+                    fs_file_bytes_start: decl_io(
+                        "baml_io_fs_file_bytes_start",
+                        &[p; 4],
+                        Some(p),
+                        true,
+                    )?,
+                    fs_file_write_some_start: decl_io(
+                        "baml_io_fs_file_write_some_start",
+                        &[p; 6],
+                        Some(p),
+                        true,
+                    )?,
+                    fs_file_flush_start: decl_io(
+                        "baml_io_fs_file_flush_start",
+                        &[p; 4],
+                        Some(p),
+                        true,
+                    )?,
+                    fs_file_close_start: decl_io(
+                        "baml_io_fs_file_close_start",
+                        &[p; 4],
+                        Some(p),
+                        true,
+                    )?,
+                    fs_file_seek_from_start: decl_io(
+                        "baml_io_fs_file_seek_from_start",
+                        &[p; 8],
+                        Some(p),
+                        true,
+                    )?,
+
+                    http_fetch_start: decl_io("baml_io_http_fetch_start", &[p; 10], Some(p), true)?,
+                    http_send_start: decl_io("baml_io_http_send_start", &[p; 11], Some(p), true)?,
+                    http_response_text_start: decl_io(
+                        "baml_io_http_response_text_start",
+                        &[p; 5],
+                        Some(p),
+                        true,
+                    )?,
+                    http_response_bytes_start: decl_io(
+                        "baml_io_http_response_bytes_start",
+                        &[p; 5],
+                        Some(p),
+                        true,
+                    )?,
+                    http_response_new_start: decl_io(
+                        "baml_io_http_response_new_start",
+                        &[p; 7],
+                        Some(p),
+                        true,
+                    )?,
+
+                    net_tcp_connect_start: decl_io(
+                        "baml_io_net_tcp_connect_start",
+                        &[p; 8],
+                        Some(p),
+                        true,
+                    )?,
+                    net_tcp_read_start: decl_io(
+                        "baml_io_net_tcp_read_start",
+                        &[p; 5],
+                        Some(p),
+                        true,
+                    )?,
+                    net_tcp_write_some_start: decl_io(
+                        "baml_io_net_tcp_write_some_start",
+                        &[p; 6],
+                        Some(p),
+                        true,
+                    )?,
+                    net_tcp_close_start: decl_io(
+                        "baml_io_net_tcp_close_start",
+                        &[p; 4],
+                        Some(p),
+                        true,
+                    )?,
+                    net_tcp_listener_bind_start: decl_io(
+                        "baml_io_net_tcp_listener_bind_start",
+                        &[p; 5],
+                        Some(p),
+                        true,
+                    )?,
+                    net_tcp_listener_accept_start: decl_io(
+                        "baml_io_net_tcp_listener_accept_start",
+                        &[p; 5],
+                        Some(p),
+                        true,
+                    )?,
+                    net_tcp_listener_close_start: decl_io(
+                        "baml_io_net_tcp_listener_close_start",
+                        &[p; 4],
+                        Some(p),
+                        true,
+                    )?,
+
+                    sys_shell_start: decl_io("baml_io_sys_shell_start", &[p; 9], Some(p), true)?,
+                    sys_run_start: decl_io("baml_io_sys_run_start", &[p; 11], Some(p), true)?,
+                    sys_pid_start: decl_io("baml_io_sys_pid_start", &[p], Some(p), true)?,
+                    sys_current_dir_start: decl_io(
+                        "baml_io_sys_current_dir_start",
+                        &[p; 2],
+                        Some(p),
+                        true,
+                    )?,
+                    sys_platform_start: decl_io("baml_io_sys_platform_start", &[p], Some(p), true)?,
+                })
+            } else {
+                None
+            },
         })
     }
 
@@ -260,12 +711,21 @@ impl RuntimeFuncs {
             &self.alloc_cell,
             &self.alloc_bound_method,
             &self.collect,
+            &self.safepoint_or_overflow,
+            &self.safepoint_poll,
             &self.string_concat,
             &self.string_len,
             &self.string_byte_len,
             &self.string_slice,
             &self.string_eq,
+            &self.string_to_utf8,
+            &self.string_from_utf8,
             &self.value_to_string,
+            &self.value_to_string_default,
+            &self.bytes_from_raw,
+            &self.bytes_zeroes,
+            &self.bytes_concat,
+            &self.bytes_slice,
             &self.array_len,
             &self.array_get,
             &self.array_set,
@@ -286,6 +746,7 @@ impl RuntimeFuncs {
             &self.value_eq,
             &self.is_type,
             &self.virtual_call,
+            &self.virtual_resolve,
             &self.virtual_field_get,
             &self.virtual_field_set,
             &self.throw,
@@ -301,10 +762,66 @@ impl RuntimeFuncs {
             &self.json_parse_structural,
             &self.json_stringify,
             &self.json_stringify_structural,
+            &self.bigint_from_i64,
+            &self.bigint_binop,
+            &self.bigint_cmp,
+            &self.bigint_neg,
+            &self.bigint_abs,
+            &self.bigint_to_int,
+            &self.cancel_token_new,
+            &self.cancel_token_any,
+            &self.semaphore_new,
+            &self.semaphore_admit,
+            &self.semaphore_permit,
+            &self.sync_held,
+            &self.sync_enter,
         ];
-        all.into_iter()
+        let mut specs: Vec<&RuntimeCallSpec> = all
+            .into_iter()
             .filter(|s| s.anchor_func_id.is_some())
-            .collect()
+            .collect();
+        if let Some(io) = &self.io {
+            let io_all = [
+                &io.async_poll,
+                &io.fs_open_start,
+                &io.fs_read_start,
+                &io.fs_write_start,
+                &io.fs_write_bytes_start,
+                &io.fs_exists_start,
+                &io.fs_remove_start,
+                &io.fs_size_start,
+                &io.fs_mkdir_start,
+                &io.fs_remove_dir_start,
+                &io.fs_remove_dir_all_start,
+                &io.fs_rename_start,
+                &io.fs_canonicalize_start,
+                &io.fs_file_read_start,
+                &io.fs_file_bytes_start,
+                &io.fs_file_write_some_start,
+                &io.fs_file_flush_start,
+                &io.fs_file_close_start,
+                &io.fs_file_seek_from_start,
+                &io.http_fetch_start,
+                &io.http_send_start,
+                &io.http_response_text_start,
+                &io.http_response_bytes_start,
+                &io.http_response_new_start,
+                &io.net_tcp_connect_start,
+                &io.net_tcp_read_start,
+                &io.net_tcp_write_some_start,
+                &io.net_tcp_close_start,
+                &io.net_tcp_listener_bind_start,
+                &io.net_tcp_listener_accept_start,
+                &io.net_tcp_listener_close_start,
+                &io.sys_shell_start,
+                &io.sys_run_start,
+                &io.sys_pid_start,
+                &io.sys_current_dir_start,
+                &io.sys_platform_start,
+            ];
+            specs.extend(io_all.into_iter().filter(|s| s.anchor_func_id.is_some()));
+        }
+        specs
     }
 }
 
@@ -512,7 +1029,7 @@ impl CompiledSymbols {
         c_conv: CallConv,
         colocated: bool,
     ) -> EmitResult<Self> {
-        let runtime = RuntimeFuncs::declare(module, c_conv)?;
+        let runtime = RuntimeFuncs::declare(module, c_conv, reach.needs_io_runtime)?;
 
         // 1. Internal compiled BAML functions.
         let mut internal_funcs = Vec::with_capacity(reach.funcs.len());

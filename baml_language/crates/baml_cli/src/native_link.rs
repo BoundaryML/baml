@@ -15,10 +15,11 @@ use anyhow::{Context, Result, anyhow};
 use baml_cranelift::NativeObject;
 
 const RUNTIME_LIB_ENV: &str = "BAML_RUNTIME_LIB";
+const IO_LIB_ENV: &str = "BAML_IO_LIB";
 const BAML_CC_ENV: &str = "BAML_CC";
 const CC_ENV: &str = "CC";
 
-/// Full Windows MSVC static library list required by `std` + `baml_runtime`
+/// Full Windows MSVC static library list required by `std` + `bex2_runtime`
 /// (matching `rustc --print=native-static-libs` on `*-pc-windows-msvc`).
 const MSVC_SYSTEM_LIBS: &[&str] = &[
     "ws2_32.lib",
@@ -34,12 +35,25 @@ const MSVC_SYSTEM_LIBS: &[&str] = &[
     "synchronization.lib",
 ];
 
-/// Static library filename for `baml_runtime` on `target_triple`.
+/// Additional Windows MSVC system libraries required when linking `bex2_io`
+/// (`rustls-platform-verifier` / `aws-lc-rs`).
+const MSVC_IO_SYSTEM_LIBS: &[&str] = &["crypt32.lib", "secur32.lib", "ncrypt.lib"];
+
+/// Static library filename for `bex2_runtime` on `target_triple`.
 pub(crate) fn runtime_lib_filename(target_triple: &str) -> &'static str {
     if is_windows_msvc(target_triple) {
-        "baml_runtime.lib"
+        "bex2_runtime.lib"
     } else {
-        "libbaml_runtime.a"
+        "libbex2_runtime.a"
+    }
+}
+
+/// Static library filename for `bex2_io` on `target_triple`.
+pub(crate) fn io_lib_filename(target_triple: &str) -> &'static str {
+    if is_windows_msvc(target_triple) {
+        "bex2_io.lib"
+    } else {
+        "libbex2_io.a"
     }
 }
 
@@ -51,8 +65,8 @@ pub(crate) fn host_target_triple() -> String {
         .unwrap_or_else(|_| baml_cranelift::TargetTriple::host().0)
 }
 
-/// Discover the prebuilt `baml_runtime` static library (`libbaml_runtime.a` /
-/// `baml_runtime.lib`) for `target_triple`.
+/// Discover the prebuilt `bex2_runtime` static library (`libbex2_runtime.a` /
+/// `bex2_runtime.lib`) for `target_triple`.
 ///
 /// Resolution order:
 /// 1. Explicit `--runtime-lib <PATH>`.
@@ -123,7 +137,7 @@ fn resolve_runtime_lib_with(
         "could not locate `{filename}` for target `{target_triple}`.\n\
          Searched:\n\
          {searched_list}\n\
-         Build the static runtime with `cargo build -p baml_runtime --features entry`, \
+         Build the static runtime with `cargo build -p bex2_runtime --features entry`, \
          or pass its path via `--runtime-lib <PATH>` or `{RUNTIME_LIB_ENV}=<PATH>`."
     )
 }
@@ -140,16 +154,128 @@ fn validate_runtime_lib_file(path: &Path, source: &str) -> Result<PathBuf> {
     }
     anyhow::bail!(
         "runtime library not found at `{}` (from `{source}`). \
-         Build it with `cargo build -p baml_runtime --features entry` or verify the path.",
+         Build it with `cargo build -p bex2_runtime --features entry` or verify the path.",
         path.display()
     )
 }
 
-/// Link an in-memory Cranelift [`NativeObject`] against `runtime_lib` and
-/// atomically install the resulting standalone executable at `output_path`.
+/// Discover the optional `bex2_io` static library (`libbex2_io.a` / `bex2_io.lib`)
+/// when `NativeObject::needs_io_runtime == true`.
+///
+/// Resolution order:
+/// 1. Explicit `--io-lib <PATH>`.
+/// 2. `BAML_IO_LIB` environment variable (if non-empty).
+/// 3. Sibling of `runtime_lib` (`<runtime_lib_dir>/<io_lib_filename>`).
+/// 4. Sibling of the current executable (`<exe_dir>/<io_lib_filename>`),
+///    when linking for the host target.
+pub(crate) fn resolve_io_lib(
+    explicit: Option<&Path>,
+    runtime_lib: &Path,
+    target_triple: &str,
+) -> Result<PathBuf> {
+    let env_val = non_empty_os_var(IO_LIB_ENV);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let host = host_target_triple();
+    resolve_io_lib_with(
+        explicit,
+        env_val.as_deref(),
+        runtime_lib.parent(),
+        exe_dir.as_deref(),
+        target_triple,
+        &host,
+    )
+}
+
+fn resolve_io_lib_with(
+    explicit: Option<&Path>,
+    env_val: Option<&OsStr>,
+    runtime_lib_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+    target_triple: &str,
+    host_triple: &str,
+) -> Result<PathBuf> {
+    if let Some(path) = explicit {
+        return validate_io_lib_file(path, "--io-lib");
+    }
+
+    if let Some(raw) = env_val {
+        let path = PathBuf::from(raw);
+        return validate_io_lib_file(&path, IO_LIB_ENV);
+    }
+
+    let filename = io_lib_filename(target_triple);
+    let mut searched = vec![format!("environment variable `{IO_LIB_ENV}` (not set)")];
+
+    if let Some(dir) = runtime_lib_dir {
+        let sibling = dir.join(filename);
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+        searched.push(format!(
+            "sibling of runtime library (`{}`)",
+            sibling.display()
+        ));
+    }
+
+    let is_host = target_triple == host_triple;
+    if is_host {
+        if let Some(dir) = exe_dir {
+            let sibling = dir.join(filename);
+            if sibling.is_file() {
+                return Ok(sibling);
+            }
+            searched.push(format!(
+                "sibling of current executable (`{}`)",
+                sibling.display()
+            ));
+        }
+    } else {
+        searched.push(format!(
+            "skipped host executable sibling because target `{target_triple}` differs from host `{host_triple}`"
+        ));
+    }
+
+    let searched_list = searched
+        .into_iter()
+        .map(|entry| format!("  - {entry}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    anyhow::bail!(
+        "program requires async I/O (`bex2_io`), but could not locate `{filename}` for target `{target_triple}`.\n\
+         Searched:\n\
+         {searched_list}\n\
+         Build the static I/O runtime with `cargo build -p bex2_io`, \
+         or pass its path via `--io-lib <PATH>` or `{IO_LIB_ENV}=<PATH>`."
+    )
+}
+
+fn validate_io_lib_file(path: &Path, source: &str) -> Result<PathBuf> {
+    if path.is_file() {
+        return Ok(path.to_path_buf());
+    }
+    if path.is_dir() {
+        anyhow::bail!(
+            "I/O library path `{}` (from `{source}`) is a directory, not a static library file",
+            path.display()
+        );
+    }
+    anyhow::bail!(
+        "I/O library not found at `{}` (from `{source}`). \
+         Build it with `cargo build -p bex2_io` or verify the path.",
+        path.display()
+    )
+}
+
+/// Link an in-memory Cranelift [`NativeObject`] against `runtime_lib` (and
+/// optional `io_lib` when `obj.needs_io_runtime == true`) and atomically
+/// install the resulting standalone executable at `output_path`.
 pub(crate) fn link_executable(
     obj: &NativeObject,
     runtime_lib: &Path,
+    io_lib: Option<&Path>,
     output_path: &Path,
     target_triple: &str,
 ) -> Result<()> {
@@ -196,6 +322,7 @@ pub(crate) fn link_executable(
         linker_override.as_deref(),
         &obj_path,
         runtime_lib,
+        io_lib,
         &staged_out,
     )?;
 
@@ -418,11 +545,13 @@ fn invoke_linker(
     linker_override: Option<&OsStr>,
     obj_path: &Path,
     runtime_lib: &Path,
+    io_lib: Option<&Path>,
     staged_out: &Path,
 ) -> Result<(String, Output)> {
     let is_msvc = is_windows_msvc(target_triple);
     let safe_obj = safe_linker_path(obj_path, is_msvc);
     let safe_runtime = safe_linker_path(runtime_lib, is_msvc);
+    let safe_io = io_lib.map(|p| safe_linker_path(p, is_msvc));
     let safe_out = safe_linker_path(staged_out, is_msvc);
 
     if is_apple_darwin(target_triple) {
@@ -434,11 +563,24 @@ fn invoke_linker(
         if let Some(arch) = darwin_arch_flag(target_triple) {
             cmd.args(["-arch", arch]);
         }
-        cmd.arg(&safe_obj)
-            .arg(&safe_runtime)
+        cmd.arg(&safe_obj);
+        if let Some(io_path) = &safe_io {
+            cmd.arg(io_path);
+        }
+        cmd.arg(&safe_runtime)
             .arg("-o")
             .arg(&safe_out)
             .arg("-Wl,-dead_strip");
+        if safe_io.is_some() {
+            cmd.args([
+                "-framework",
+                "Security",
+                "-framework",
+                "CoreFoundation",
+                "-framework",
+                "SystemConfiguration",
+            ]);
+        }
         let label = format_linker_label(&program, &extra_args);
         let output = cmd
             .output()
@@ -449,10 +591,16 @@ fn invoke_linker(
             .map(parse_linker_command)
             .unwrap_or_else(|| (OsString::from("cc"), Vec::new()));
         let mut cmd = Command::new(&program);
-        cmd.args(&extra_args)
-            .arg(&safe_obj)
-            .arg(&safe_runtime)
-            .arg("-o")
+        cmd.args(&extra_args).arg(&safe_obj);
+        if let Some(io_path) = &safe_io {
+            cmd.arg("-Wl,--start-group")
+                .arg(io_path)
+                .arg(&safe_runtime)
+                .arg("-Wl,--end-group");
+        } else {
+            cmd.arg(&safe_runtime);
+        }
+        cmd.arg("-o")
             .arg(&safe_out)
             .args(["-Wl,--gc-sections", "-lm", "-lpthread", "-ldl"]);
         let label = format_linker_label(&program, &extra_args);
@@ -465,12 +613,17 @@ fn invoke_linker(
         out_arg.push(safe_out.as_os_str());
         let build_msvc_cmd = |program: &OsStr, extra_args: &[OsString]| {
             let mut cmd = Command::new(program);
-            cmd.args(extra_args)
-                .arg(&safe_obj)
-                .arg(&safe_runtime)
+            cmd.args(extra_args).arg(&safe_obj);
+            if let Some(io_path) = &safe_io {
+                cmd.arg(io_path);
+            }
+            cmd.arg(&safe_runtime)
                 .arg(&out_arg)
                 .args(["/OPT:REF", "/SUBSYSTEM:CONSOLE"])
                 .args(MSVC_SYSTEM_LIBS);
+            if safe_io.is_some() {
+                cmd.args(MSVC_IO_SYSTEM_LIBS);
+            }
             cmd
         };
 
@@ -540,20 +693,87 @@ mod tests {
     fn runtime_lib_filename_matches_platform() {
         assert_eq!(
             runtime_lib_filename("aarch64-apple-darwin"),
-            "libbaml_runtime.a"
+            "libbex2_runtime.a"
         );
         assert_eq!(
             runtime_lib_filename("x86_64-unknown-linux-gnu"),
-            "libbaml_runtime.a"
+            "libbex2_runtime.a"
         );
         assert_eq!(
             runtime_lib_filename("x86_64-pc-windows-msvc"),
-            "baml_runtime.lib"
+            "bex2_runtime.lib"
         );
         assert_eq!(
             runtime_lib_filename("aarch64-pc-windows-msvc"),
-            "baml_runtime.lib"
+            "bex2_runtime.lib"
         );
+        assert_eq!(io_lib_filename("aarch64-apple-darwin"), "libbex2_io.a");
+        assert_eq!(io_lib_filename("x86_64-unknown-linux-gnu"), "libbex2_io.a");
+        assert_eq!(io_lib_filename("x86_64-pc-windows-msvc"), "bex2_io.lib");
+    }
+
+    #[test]
+    fn resolve_io_lib_precedence_and_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let explicit = tmp.path().join("explicit-io.a");
+        let env_lib = tmp.path().join("env-io.a");
+        let rt_dir = tmp.path().join("rt");
+        let exe_dir = tmp.path().join("bin");
+        fs::create_dir_all(&rt_dir).unwrap();
+        fs::create_dir_all(&exe_dir).unwrap();
+        let rt_sibling = rt_dir.join("libbex2_io.a");
+        let exe_sibling = exe_dir.join("libbex2_io.a");
+
+        fs::write(&explicit, b"explicit").unwrap();
+        fs::write(&env_lib, b"env").unwrap();
+        fs::write(&rt_sibling, b"rt-sibling").unwrap();
+        fs::write(&exe_sibling, b"exe-sibling").unwrap();
+
+        let host = "aarch64-apple-darwin";
+        assert_eq!(
+            resolve_io_lib_with(
+                Some(&explicit),
+                Some(env_lib.as_os_str()),
+                Some(&rt_dir),
+                Some(&exe_dir),
+                host,
+                host
+            )
+            .unwrap(),
+            explicit
+        );
+        assert_eq!(
+            resolve_io_lib_with(
+                None,
+                Some(env_lib.as_os_str()),
+                Some(&rt_dir),
+                Some(&exe_dir),
+                host,
+                host
+            )
+            .unwrap(),
+            env_lib
+        );
+        assert_eq!(
+            resolve_io_lib_with(None, None, Some(&rt_dir), Some(&exe_dir), host, host).unwrap(),
+            rt_sibling
+        );
+        assert_eq!(
+            resolve_io_lib_with(None, None, None, Some(&exe_dir), host, host).unwrap(),
+            exe_sibling
+        );
+        let err = resolve_io_lib_with(
+            None,
+            None,
+            None,
+            Some(&exe_dir),
+            "x86_64-unknown-linux-gnu",
+            host,
+        )
+        .unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("cargo build -p bex2_io"), "{msg}");
+        assert!(msg.contains("--io-lib"), "{msg}");
     }
 
     #[test]
@@ -563,7 +783,7 @@ mod tests {
         let env_lib = tmp.path().join("env.a");
         let sibling_dir = tmp.path().join("bin");
         fs::create_dir_all(&sibling_dir).unwrap();
-        let sibling = sibling_dir.join("libbaml_runtime.a");
+        let sibling = sibling_dir.join("libbex2_runtime.a");
 
         fs::write(&explicit, b"explicit").unwrap();
         fs::write(&env_lib, b"env").unwrap();
@@ -608,7 +828,7 @@ mod tests {
         .unwrap_err();
         let msg = format!("{err}");
         assert!(
-            msg.contains("cargo build -p baml_runtime --features entry"),
+            msg.contains("cargo build -p bex2_runtime --features entry"),
             "{msg}"
         );
         assert!(msg.contains("--runtime-lib"), "{msg}");
