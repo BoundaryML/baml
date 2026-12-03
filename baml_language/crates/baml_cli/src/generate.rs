@@ -122,6 +122,9 @@ struct GeneratorDef {
     /// another. Other generators leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
+    /// `backend`: how the SDK calls BAML. `"bridge"` unless set; `"native"`
+    /// is accepted for the Rust generator.
+    backend: sdkgen_rust::Backend,
 }
 
 impl AddGeneratorArgs {
@@ -518,10 +521,10 @@ impl GenerateArgs {
                         .package_name
                         .as_deref()
                         .unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME);
-                    let generated = sdkgen_rust::to_source_code_with_bytecode_and_metadata(
+                    let generated = sdkgen_rust::to_source_code_for_backend(
                         &pool,
                         &baml_bytecode,
-                        &embedded_baml_toml,
+                        Some(&embedded_baml_toml),
                         &sdkgen_rust::RustGenOptions {
                             naming_convention: generator.naming_convention,
                             package_name: crate_name.to_string(),
@@ -532,6 +535,7 @@ impl GenerateArgs {
                             manifest_extra: None,
                             edition: "2024".to_string(),
                         },
+                        generator.backend,
                     );
                     report_skipped(&reporter, "Rust", &generated.warnings, self.show_all_skips);
                     generated
@@ -840,10 +844,47 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
             (None, Some(_)) => Err(()),
         };
 
+        let backend = match generator.backend.as_ref() {
+            None => Some(sdkgen_rust::Backend::Bridge),
+            Some(value) => parse_required_property::<sdkgen_rust::Backend>(
+                name,
+                "backend",
+                Some(value),
+                sdkgen_rust::Backend::VALUES,
+                table_range,
+                &mut diags,
+            )
+            .and_then(|backend| {
+                if backend == sdkgen_rust::Backend::Native
+                    && output_type.is_some_and(|t| t != OutputType::Rust)
+                {
+                    diags.push(
+                        Diagnostic::error(
+                            DiagnosticId::InvalidGeneratorPropertyValue,
+                            format!(
+                                "generator `{name}`: `backend = \"native\"` is not supported for this `output_type` yet"
+                            ),
+                        )
+                        .with_primary(
+                            Span {
+                                file_id: manifest_file_id(),
+                                range: to_text_range(value.span()),
+                            },
+                            "use `bridge`, or `rust` as the output type",
+                        )
+                        .with_phase(DiagnosticPhase::Validation),
+                    );
+                    None
+                } else {
+                    Some(backend)
+                }
+            }),
+        };
+
         // Skip codegen for sections that failed validation; their
         // diagnostics block the run upstream.
-        let (Some(output_type), Some(naming_convention), Ok(package_name)) =
-            (output_type, naming_convention, package_name)
+        let (Some(output_type), Some(naming_convention), Ok(package_name), Some(backend)) =
+            (output_type, naming_convention, package_name, backend)
         else {
             continue;
         };
@@ -924,6 +965,7 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
             naming_convention,
             sdk_import_path,
             max_typed_union_arity,
+            backend,
         });
     }
 

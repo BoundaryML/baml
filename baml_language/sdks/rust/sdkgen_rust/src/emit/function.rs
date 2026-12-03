@@ -112,6 +112,20 @@ fn emit_binding(
         reason,
     };
 
+    let native_backend = ctx.analysis.backend == crate::Backend::Native;
+    if native_backend
+        && let Some(reason) = crate::native::function_skip(
+            fqn,
+            function,
+            local,
+            matches!(callable, CallableId::Method { .. }),
+            !class_params.is_empty(),
+            ctx.analysis,
+        )
+    {
+        return Err(skip(reason));
+    }
+
     // The class's params (for instance methods) and the callee's own
     // `<...>` params come into scope for translating this binding's
     // signature: a `Ty::TypeVar` naming either resolves to that Rust
@@ -202,6 +216,7 @@ fn emit_binding(
     let arguments = idents::ident(&arguments_name);
     let mut params = Vec::new();
     let mut converts = Vec::new();
+    let mut native_params: Vec<crate::native::Param<'_>> = Vec::new();
     let mut argument_stmts = Vec::new();
     // Callable parameters contribute two generic parameters each — the
     // closure type and its `HostCallback` marker — merged into the binding's
@@ -284,8 +299,28 @@ fn emit_binding(
         }
         let ty = translate_ty::translate(&arg.ty, &gctx)
             .map_err(|u| skip(format!("argument `{arg_name}`: {}", u.reason)))?;
-        let slot =
-            declared(&arg.ty).map_err(|u| skip(format!("argument `{arg_name}`: {}", u.reason)))?;
+        let slot = if native_backend {
+            // The native back end writes no bridge type descriptors.
+            TokenStream::new()
+        } else {
+            declared(&arg.ty).map_err(|u| skip(format!("argument `{arg_name}`: {}", u.reason)))?
+        };
+        let native_value = if is_multi_arm_union(&arg.ty) || arg.default.is_some() {
+            quote! { &#param }
+        } else if let baml_sdkgen_types::Ty::Class(name, _) = &arg.ty
+            && gctx.analysis.crossing(name) != Some(ClassCrossing::HostValue)
+        {
+            quote! { ::std::borrow::Borrow::<#ty>::borrow(&#param) }
+        } else {
+            quote! { &#param }
+        };
+        native_params.push(crate::native::Param {
+            ident: param.clone(),
+            baml_name: arg_name,
+            ty: &arg.ty,
+            has_default: arg.default.is_some(),
+            value: native_value,
+        });
         if arg.default.is_some() {
             // A defaulted BAML parameter: the wrapper accepts anything
             // convertible into `OptionalArg` so call sites pass a plain
@@ -459,6 +494,66 @@ fn emit_binding(
     } else {
         TokenStream::new()
     };
+
+    if native_backend {
+        let receiver_value = match receiver {
+            Receiver::None => None,
+            Receiver::RefSelf => match callable {
+                CallableId::Method { class, .. } => Some((class, quote! { self })),
+                CallableId::Function(_) => None,
+            },
+        };
+        let library_fqn = match callable {
+            CallableId::Function(name) => crate::native::library_name(name),
+            CallableId::Method { class, method } => {
+                format!("{}.{}", crate::native::library_name(class), method.as_str())
+            }
+        };
+        let crate::native::Bodies {
+            sync,
+            async_,
+            sync_with,
+            async_with,
+        } = crate::native::function_bodies(
+            &library_fqn,
+            receiver_value.as_ref(),
+            &native_params,
+            &function.return_type,
+            function.throws.as_ref(),
+            &converts,
+            &control,
+            &gctx,
+        );
+        return Ok(quote! {
+            #(#doc_attrs)*
+            #too_many_arguments_attr
+            #schema_method_name_attr
+            pub fn #sync_name #generics_decl (#self_param #(#params),*) -> #result_ty {
+                #sync
+            }
+
+            #(#doc_attrs)*
+            #too_many_arguments_attr
+            #schema_method_name_attr
+            pub async fn #async_name #generics_decl (#self_param #(#params),*) -> #result_ty {
+                #async_
+            }
+
+            #(#doc_attrs)*
+            #[allow(clippy::too_many_arguments)]
+            #schema_method_name_attr
+            pub fn #sync_options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
+                #sync_with
+            }
+
+            #(#doc_attrs)*
+            #[allow(clippy::too_many_arguments)]
+            #schema_method_name_attr
+            pub async fn #async_options_name #generics_decl (#self_param #(#params,)* #control: impl ::std::convert::Into<crate::BamlOptions>) -> #result_ty {
+                #async_with
+            }
+        });
+    }
 
     let controlled_bindings = quote! {
         #(#doc_attrs)*

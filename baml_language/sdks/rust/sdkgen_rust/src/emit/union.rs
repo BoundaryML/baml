@@ -95,7 +95,13 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
                         u.reason
                     ),
                 })?;
-                let arm_ty = wire_ty::wire_ty(ty, ctx, &own_type_var).map_err(|u| SkipWarning {
+                let arm_ty = if ctx.analysis.backend == crate::Backend::Native {
+                    // The native back end writes no bridge type descriptors.
+                    Ok(TokenStream::new())
+                } else {
+                    wire_ty::wire_ty(ty, ctx, &own_type_var)
+                }
+                .map_err(|u| SkipWarning {
                     fqn: union_enum.rust_name.clone(),
                     local: true,
                     reason: format!(
@@ -358,16 +364,10 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
             _ => None,
         }));
 
-    Ok(quote! {
-        #derives
-        pub enum #ident #bounded_generics {
-            #(#variant_defs,)*
-        }
-
-        #(#from_impls)*
-
-        #serde_impls
-
+    let conversions = if ctx.analysis.backend == crate::Backend::Native {
+        crate::native::union_impls(union_enum, ctx)
+    } else {
+        quote! {
         impl #bounded_generics ::baml_bridge::baml_value::internal::__BamlValuePrivate
             for #ident #type_generics
         {
@@ -407,6 +407,20 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
                 ])
             }
         }
+        }
+    };
+
+    Ok(quote! {
+        #derives
+        pub enum #ident #bounded_generics {
+            #(#variant_defs,)*
+        }
+
+        #(#from_impls)*
+
+        #serde_impls
+
+        #conversions
     })
 }
 

@@ -43,6 +43,9 @@ mod emit;
 mod host_types;
 mod idents;
 mod names;
+mod native;
+#[cfg(test)]
+mod native_tests;
 mod translate_ty;
 mod unions;
 mod wire_ty;
@@ -71,6 +74,61 @@ pub struct RustGenOptions {
     pub manifest_extra: Option<String>,
     /// Rust edition stamped into the generated crate's `[package]`.
     pub edition: String,
+}
+
+/// How the generated SDK calls BAML: the `backend` key of a
+/// `[generator.x]` section in `baml.toml`.
+///
+/// - `"bridge"` (the default): today's back end. The SDK embeds the
+///   program's bytecode and calls an embedded engine through `baml_bridge`,
+///   with values encoded as protobuf.
+/// - `"native"`: the SDK calls the program compiled to a shared library by
+///   `baml pack --native --shared`, through the `baml_native` runtime, with
+///   values encoded by generated straight-line code in the library's byte
+///   format. The public surface (names, types, `_sync` twins, errors) is the
+///   bridge's; what the native library cannot run yet is skipped with a
+///   reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Backend {
+    #[default]
+    Bridge,
+    Native,
+}
+
+impl Backend {
+    /// The values the `backend` key accepts.
+    pub const VALUES: &'static str = r#""bridge" or "native""#;
+
+    /// The name of the Cargo package of this back end's runtime crate. The
+    /// generated manifest always names the dependency `baml_bridge`, so
+    /// generated code and user code reach the runtime by the same path.
+    pub fn runtime_package(self) -> &'static str {
+        match self {
+            Backend::Bridge => "baml_bridge",
+            Backend::Native => "baml_native",
+        }
+    }
+}
+
+impl std::str::FromStr for Backend {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "bridge" => Ok(Backend::Bridge),
+            "native" => Ok(Backend::Native),
+            _ => Err(()),
+        }
+    }
+}
+
+impl std::fmt::Display for Backend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Backend::Bridge => "bridge",
+            Backend::Native => "native",
+        })
+    }
 }
 
 /// Library name of a generated SDK whose generator sets no `package_name`.
@@ -200,13 +258,38 @@ fn to_source_code_with_optional_metadata(
     embedded_baml_toml: Option<&str>,
     options: &RustGenOptions,
 ) -> Generated {
+    to_source_code_for_backend(
+        pool,
+        baml_bytecode,
+        embedded_baml_toml,
+        options,
+        Backend::Bridge,
+    )
+}
+
+/// Generate the SDK crate for `pool` with the given back end. The bytecode
+/// and embedded manifest are used by the bridge back end only: a native SDK
+/// calls a library packed from the same sources instead.
+pub fn to_source_code_for_backend(
+    pool: &SymbolPool,
+    baml_bytecode: &[u8],
+    embedded_baml_toml: Option<&str>,
+    options: &RustGenOptions,
+    backend: Backend,
+) -> Generated {
+    let native_backend = backend == Backend::Native;
     // Give each callback's synthetic effect param a readable Rust name before
     // anything else looks at the pool, so the generic, its error union, and
     // that union's variant all read `CbError` rather than `__effect_param_0`.
     let pool = effect_rename::rename_effect_params(pool);
     let pool = &host_types::lower_unrepresentable_literals(&pool);
 
-    let (analysis, mut warnings) = analyze::analyze(pool, options.naming_convention);
+    let (mut analysis, mut warnings) =
+        analyze::analyze_for(pool, options.naming_convention, backend);
+    if native_backend {
+        analysis.native = native::Tables::new(&analysis, pool);
+    }
+    let analysis = analysis;
     let union_registry = unions::collect(pool, &analysis);
 
     // Items per module path, keyed for a deterministic tree. Iterate the
@@ -287,6 +370,11 @@ fn to_source_code_with_optional_metadata(
                     // Skip warning already recorded by the analysis.
                     continue;
                 }
+                let tokens = if native_backend {
+                    emit::enum_::emit_native(name, enum_, &analysis)
+                } else {
+                    emit::enum_::emit(name, enum_, &analysis.names)
+                };
                 leaves
                     .entry(placement(&analysis))
                     .or_default()
@@ -294,7 +382,7 @@ fn to_source_code_with_optional_metadata(
                         rank: 0,
                         source_file_path: enum_.origin.source_file_path.clone(),
                         span_start: enum_.origin.span_start,
-                        tokens: emit::enum_::emit(name, enum_, &analysis.names),
+                        tokens,
                     });
             }
             Symbol::TypeAlias(alias) => {
@@ -369,10 +457,11 @@ fn to_source_code_with_optional_metadata(
         }
     }
 
-    let has_invocation_types = analysis
-        .emitted
-        .iter()
-        .any(|name| name.to_string() == "baml.spawn.CancelToken")
+    let has_invocation_types = !native_backend
+        && analysis
+            .emitted
+            .iter()
+            .any(|name| name.to_string() == "baml.spawn.CancelToken")
         && analysis
             .emitted
             .iter()
@@ -447,20 +536,22 @@ fn to_source_code_with_optional_metadata(
 
     files.insert(
         PathBuf::from("Cargo.toml"),
-        FileContent::Text(render_manifest(options)),
+        FileContent::Text(render_manifest_for(options, backend)),
     );
-    files.insert(
-        PathBuf::from("src/_inlinedbaml.bin"),
-        FileContent::Binary(baml_bytecode.to_vec()),
-    );
-    files.insert(
-        PathBuf::from("src/_inlinedbaml.rs"),
-        FileContent::Text(render_inlinedbaml_module(embedded_baml_toml)),
-    );
-    files.insert(
-        PathBuf::from("src/_runtime.rs"),
-        FileContent::Text(render_runtime_module()),
-    );
+    if !native_backend {
+        files.insert(
+            PathBuf::from("src/_inlinedbaml.bin"),
+            FileContent::Binary(baml_bytecode.to_vec()),
+        );
+        files.insert(
+            PathBuf::from("src/_inlinedbaml.rs"),
+            FileContent::Text(render_inlinedbaml_module(embedded_baml_toml)),
+        );
+        files.insert(
+            PathBuf::from("src/_runtime.rs"),
+            FileContent::Text(render_runtime_module()),
+        );
+    }
 
     for (path, mut items) in leaves {
         items.sort_by(|a, b| {
@@ -481,7 +572,25 @@ fn to_source_code_with_optional_metadata(
             .collect();
         let item_tokens: Vec<TokenStream> = items.into_iter().map(|i| i.tokens).collect();
 
-        let (file_path, tokens) = if path.is_empty() {
+        let (file_path, tokens) = if path.is_empty() && native_backend {
+            let native_root = native::root_items();
+            (
+                PathBuf::from("src/lib.rs"),
+                quote! {
+                    #![allow(
+                        non_camel_case_types,
+                        non_snake_case,
+                        clippy::doc_lazy_continuation,
+                        clippy::type_complexity
+                    )]
+
+                    #native_root
+
+                    #(#mod_decls)*
+                    #(#item_tokens)*
+                },
+            )
+        } else if path.is_empty() {
             (
                 PathBuf::from("src/lib.rs"),
                 // BAML names keep their spelling, and docstrings are copied
@@ -530,6 +639,13 @@ fn to_source_code_with_optional_metadata(
         files.insert(
             file_path,
             FileContent::Text(render_rust_file(RUST_BANNER, tokens)),
+        );
+    }
+
+    if native_backend {
+        files.insert(
+            PathBuf::from("src/_native.rs"),
+            FileContent::Text(native::render_native_module(&analysis, &options.lib_name)),
         );
     }
 
@@ -600,7 +716,12 @@ fn render_runtime_module() -> String {
     )
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn render_manifest(options: &RustGenOptions) -> String {
+    render_manifest_for(options, Backend::Bridge)
+}
+
+fn render_manifest_for(options: &RustGenOptions, backend: Backend) -> String {
     let RustGenOptions {
         naming_convention: _,
         package_name,
@@ -609,6 +730,19 @@ fn render_manifest(options: &RustGenOptions) -> String {
         manifest_extra,
         edition,
     } = options;
+    // The native runtime is a different package under the same dependency
+    // name, so `::baml_bridge::…` paths in generated and user code resolve
+    // to whichever runtime the back end uses.
+    let runtime_dep = match backend {
+        Backend::Bridge => runtime_dep.clone(),
+        Backend::Native => {
+            let package = backend.runtime_package();
+            match runtime_dep.trim().strip_prefix('{') {
+                Some(rest) => format!("{{ package = \"{package}\", {}", rest.trim_start()),
+                None => format!("{{ package = \"{package}\", version = {runtime_dep} }}"),
+            }
+        }
+    };
     let mut manifest = format!(
         r#"# This file was generated by BAML: please do not edit it. Instead, edit the
 # BAML files and re-generate this code using: baml-cli generate
