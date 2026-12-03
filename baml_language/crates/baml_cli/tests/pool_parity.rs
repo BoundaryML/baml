@@ -1,9 +1,10 @@
 //! The symbol pool built from the BCU files (`baml_cli::sdk_pool`) equals the
 //! one built from the compiler database (`baml_ide::build_symbol_pool`, kept
-//! as the oracle): for every `sdk_tests` fixture, with its tests and without
-//! them (as `baml generate` builds it), for the C# generator's own fixtures,
-//! for the standard library alone, and for a program with dependency
-//! packages.
+//! as the oracle): for every `sdk_tests` fixture and every C# fixture, each
+//! with its tests and without them (as `baml generate` builds it); for the
+//! standard library alone; for shapes that once made the two differ, and
+//! shapes a review tried without finding a difference; and for dependency
+//! programs (named, unnamed, transitive, empty, a diamond).
 
 use std::{
     collections::BTreeMap,
@@ -165,53 +166,86 @@ fn fail_on(differences: &str) {
     );
 }
 
-/// Each fixture as `sdk_tests` builds it: tests included.
-#[test]
-fn every_fixture_with_tests() {
-    let mut differences = String::new();
-    for fixture in fixture_names() {
-        let (db, root) = load_workspace(&fixtures_root().join(&fixture).join("baml_src"));
-        differences.push_str(&pool_differences(&fixture, &db, root));
-    }
+/// One project, compared with its tests and again without them (as `baml
+/// generate` builds it).
+fn compare_with_and_without_tests(label: &str, mut db: ProjectDatabase, root: SourceRoot) {
+    let mut differences = pool_differences(label, &db, root);
+    db.exclude_tests(root);
+    differences.push_str(&pool_differences(&format!("{label} (no tests)"), &db, root));
     fail_on(&differences);
 }
 
-/// Each fixture as `baml generate` builds it: tests excluded.
-#[test]
-fn every_fixture_without_tests() {
-    let mut differences = String::new();
-    for fixture in fixture_names() {
-        let (mut db, root) = load_workspace(&fixtures_root().join(&fixture).join("baml_src"));
-        db.exclude_tests(root);
-        differences.push_str(&pool_differences(
-            &format!("{fixture} (no tests)"),
-            &db,
-            root,
-        ));
-    }
-    fail_on(&differences);
+fn fixture(name: &str) {
+    let (db, root) = load_workspace(&fixtures_root().join(name).join("baml_src"));
+    compare_with_and_without_tests(name, db, root);
 }
 
-/// The C# generator's own fixtures (`sdk_tests/crates/csharp/<fixture>/`),
-/// which the `sdk_tests` driver generates from too.
+fn csharp_fixture(name: &str) {
+    let baml_src = csharp_root().join(name).join("baml_src");
+    let (db, root) = load_workspace(&baml_src);
+    compare_with_and_without_tests(&format!("csharp/{name}"), db, root);
+}
+
+fn csharp_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk_tests/crates/csharp")
+}
+
+/// One test per fixture, so the runner spreads them across threads.
+macro_rules! fixture_tests {
+    ($run:ident, $list:ident: $($name:ident),* $(,)?) => {
+        const $list: &[&str] = &[$(stringify!($name)),*];
+        $(
+            #[test]
+            fn $name() {
+                $run(stringify!($name));
+            }
+        )*
+    };
+}
+
+mod shared_fixture {
+    use super::fixture;
+    fixture_tests!(fixture, NAMES:
+        docstrings_etc,
+        function_calls,
+        llm_functions,
+        type_shapes,
+        unsupported_only,
+    );
+    pub(super) const LISTED: &[&str] = NAMES;
+}
+
+mod csharp {
+    use super::csharp_fixture;
+    fixture_tests!(csharp_fixture, NAMES:
+        basic_calls,
+        dynamic_values,
+        failures_and_cancellation,
+        generics,
+        host_callables,
+        media,
+        primitive_edges,
+        stdlib_resources,
+        stdlib_structurals,
+        streaming,
+        tuples,
+        type_roundtrips,
+    );
+    pub(super) const LISTED: &[&str] = NAMES;
+}
+
+/// The two lists above name exactly the fixtures on disk.
 #[test]
-fn every_csharp_fixture() {
-    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk_tests/crates/csharp");
-    let mut fixtures: Vec<PathBuf> = std::fs::read_dir(&crate_dir)
+fn fixture_lists_match_the_directories() {
+    assert_eq!(fixture_names(), shared_fixture::LISTED);
+    let mut on_disk: Vec<String> = std::fs::read_dir(csharp_root())
         .expect("sdk_tests/crates/csharp exists")
         .filter_map(Result::ok)
-        .map(|entry| entry.path().join("baml_src"))
-        .filter(|baml_src| baml_src.is_dir())
+        .filter(|entry| entry.path().join("baml_src").is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
-    fixtures.sort();
-    assert!(!fixtures.is_empty(), "no C# fixtures found");
-    let mut differences = String::new();
-    for baml_src in fixtures {
-        let label = format!("csharp/{}", baml_src.parent().unwrap().display());
-        let (db, root) = load_workspace(&baml_src);
-        differences.push_str(&pool_differences(&label, &db, root));
-    }
-    fail_on(&differences);
+    on_disk.sort();
+    assert_eq!(on_disk, csharp::LISTED);
 }
 
 /// An empty project: the pool is the standard library's alone.
@@ -222,66 +256,440 @@ fn standard_library_alone() {
     fail_on(&pool_differences("stdlib", &db, root));
 }
 
+/// A package of a program built in memory: its directory, kind, declared
+/// name, edges (to packages listed before it) and files.
+struct Package<'a> {
+    dir: &'a str,
+    kind: SourceRootKind,
+    name: Option<&'a str>,
+    edges: &'a [(&'a str, &'a str)],
+    files: &'a [(&'a str, &'a str)],
+}
+
+/// A database holding the standard library and `packages`, checked to
+/// compile; the root is the last package.
+fn program(
+    label: &str,
+    packages: &[Package<'_>],
+) -> (tempfile::TempDir, ProjectDatabase, SourceRoot) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let mut roots: Vec<(&str, SourceRoot)> = Vec::new();
+    for package in packages {
+        let path = dir.path().join(package.dir);
+        std::fs::create_dir_all(&path).expect("a package directory");
+        let path = std::fs::canonicalize(path).expect("a canonical path");
+        let mut spec = SourceRootSpec::new(path.clone(), package.kind).depending_on(
+            package
+                .edges
+                .iter()
+                .map(|(edge, target)| Dependency {
+                    name: Name::new(edge),
+                    root: roots
+                        .iter()
+                        .find(|(dir, _)| dir == target)
+                        .map(|(_, root)| *root)
+                        .expect("an edge names an earlier package"),
+                })
+                .collect(),
+        );
+        if let Some(name) = package.name {
+            spec = spec.named(Name::new(name));
+        }
+        let root = db.add_source_root(spec).expect("a source root");
+        for (file, text) in package.files {
+            db.add_or_update_file_in(root, &path.join(file), text);
+        }
+        roots.push((package.dir, root));
+    }
+    assert_no_errors(&db, label);
+    let root = roots.last().expect("a root package").1;
+    (dir, db, root)
+}
+
+/// A one-file workspace project.
+fn shape(label: &str, source: &str) {
+    let (_dir, db, root) = program(
+        label,
+        &[Package {
+            dir: "app",
+            kind: SourceRootKind::Workspace,
+            name: None,
+            edges: &[],
+            files: &[("main.baml", source)],
+        }],
+    );
+    compare_with_and_without_tests(label, db, root);
+}
+
+// ── Shapes that made the two pools differ ───────────────────────────────────
+
+/// `@@json.omit_nulls` on a class whose optional field is spelled through an
+/// alias of `null`, or as a nested union: the class keeps its own flag.
+#[test]
+fn omit_nulls_through_an_alias_or_a_nested_union() {
+    shape(
+        "omit_nulls_alias_and_nested",
+        r#"
+type Nothing = null
+
+class OmitViaAliasArm {
+  a int | Nothing
+  b string
+  @@json.omit_nulls
+}
+
+class OmitViaNestedUnion {
+  a (int | null) | string
+  @@json.omit_nulls
+}
+
+class OmitWithoutOptional {
+  a int
+  @@json.omit_nulls
+}
+
+class OmitGeneric<T> {
+  a T
+  b int?
+  @@json.omit_nulls
+}
+
+function round_trip(value: OmitViaAliasArm, other: OmitViaNestedUnion, plain: OmitWithoutOptional, generic: OmitGeneric<string>) -> OmitViaAliasArm {
+  value
+}
+"#,
+    );
+}
+
+/// A projection through a pinned bound (`T.Item` with `T extends
+/// Src<Item = string>`) is `string` in both pools: in a free function, a
+/// static and an instance method, and a method of a generic class.
+#[test]
+fn projection_through_a_pinned_bound() {
+    shape(
+        "pinned_projection",
+        r#"
+interface Src {
+  type Item
+  function get(self) -> Self.Item throws never
+}
+
+class Text {
+  text string
+
+  implements Src {
+    type Item = string
+
+    function get(self) -> Self.Item {
+      return self.text
+    }
+  }
+}
+
+function take<T extends Src<Item = string>>(source: T) -> T.Item {
+  source.get()
+}
+
+function take_all<T extends Src<Item = string>>(sources: T[], first: T.Item) -> T.Item[] {
+  [first]
+}
+
+class Holder {
+  label string
+
+  function sm<T extends Src<Item = string>>(source: T) -> T.Item {
+    source.get()
+  }
+
+  function m<T extends Src<Item = string>>(self, source: T) -> T.Item {
+    source.get()
+  }
+}
+
+class Wrapped<T extends Src<Item = string>> {
+  inner T
+
+  function get(self) -> T.Item {
+    self.inner.get()
+  }
+}
+"#,
+    );
+}
+
+// ── Shapes a review tried without finding a difference ──────────────────────
+
+/// Aliases that denote the unit type, and unions that collapse to it.
+#[test]
+fn aliases_to_null() {
+    shape(
+        "aliases_to_null",
+        r#"
+type Unit1 = null
+type Unit2 = Unit1
+type NullOrNull = null | null
+type NeverOrNull = never | null
+type Void = void
+type MaybeInt = int | Unit2
+
+class Units {
+  a Unit1
+  b NullOrNull
+  c NeverOrNull
+  d MaybeInt
+  e int | Void
+}
+
+function units(a: Unit2, b: MaybeInt = null) -> Void {
+  null
+}
+"#,
+    );
+}
+
+/// Unions nested in unions, optionals of unions, unions in containers.
+#[test]
+fn nested_unions() {
+    shape(
+        "nested_unions",
+        r#"
+type Inner = int | string
+type Outer = Inner | bool | null
+
+class Nested {
+  a (int | null) | string
+  b (Inner | float)?
+  c map<string, (int | string)[]>
+  d Outer
+  e int | Nothing | string
+}
+
+type Nothing = null
+
+function pick(value: (int | (string | bool))?, fallback: Outer = 1) -> Inner | Outer {
+  1
+}
+"#,
+    );
+}
+
+/// Interfaces with associated types: in-body and out-of-body `implements`,
+/// default methods, an unpinned bound (still unknown to both pools) and an
+/// existential interface type.
+#[test]
+fn associated_types() {
+    shape(
+        "associated_types",
+        r#"
+interface Shape {
+  type Unit
+  function area(self) -> Self.Unit throws never
+  function describe(self) -> string throws never {
+    "shape"
+  }
+}
+
+class Square {
+  side int
+
+  implements Shape {
+    type Unit = int
+
+    function area(self) -> Self.Unit {
+      self.side * self.side
+    }
+  }
+}
+
+class Circle {
+  radius float
+}
+
+implements Shape for Circle {
+  type Unit = float
+
+  function area(self) -> Self.Unit {
+    self.radius * self.radius * 3.0
+  }
+}
+
+function area_of<T extends Shape>(shape: T) -> T.Unit {
+  shape.area()
+}
+
+function int_area(shape: Shape<Unit = int>) -> int {
+  shape.area()
+}
+"#,
+    );
+}
+
+/// Parameter defaults of every form, on free functions and methods.
+#[test]
+fn parameter_defaults() {
+    shape(
+        "parameter_defaults",
+        r#"
+enum Mode {
+  Fast
+  Slow
+}
+
+const LIMIT: int = 10
+
+class Config {
+  name string
+
+  function make(name: string = "a \"quoted\"\nname", retries: int = -3) -> Config {
+    Config { name: name }
+  }
+
+  function with(self, mode: Mode = Mode.Fast, tags: string[] = ["x"], extra: map<string, int> = {}) -> Config {
+    self
+  }
+}
+
+function defaults(a: int = 1, b: float = -0.5, c: string? = null, d: int[] = [], e: map<string, int> = {}, f: int = LIMIT + 2, g: bool = !false, h: bigint = 10n, i: Mode = Mode.Slow) -> int {
+  a
+}
+"#,
+    );
+}
+
+// ── Dependency programs ─────────────────────────────────────────────────────
+
 /// Dependencies are keyed under their labels: a named package under its own
 /// name (not the edge name it is reached by), an unnamed one under the edge
 /// name, and a transitive one through its dependent.
 #[test]
 fn dependency_packages() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let path = |name: &str| {
-        let path = dir.path().join(name);
-        std::fs::create_dir_all(&path).expect("a package directory");
-        std::fs::canonicalize(path).expect("a canonical path")
-    };
-    let mut db = ProjectDatabase::new();
-    db.ensure_stdlib_sources();
-
-    let core_dir = path("core");
-    let core = db
-        .add_source_root(SourceRootSpec::new(
-            core_dir.clone(),
-            SourceRootKind::Dependency,
-        ))
-        .expect("the core root");
-    db.add_or_update_file_in(
-        core,
-        &core_dir.join("core.baml"),
-        "/// A tag.\nclass Tag {\n  label string @json.rename(\"Label\")\n}\n\nenum Level {\n  Low\n  High\n}\n\ntype Tags = Tag[]\n",
+    let (_dir, db, root) = program(
+        "dependency program",
+        &[
+            Package {
+                dir: "core",
+                kind: SourceRootKind::Dependency,
+                name: None,
+                edges: &[],
+                files: &[(
+                    "core.baml",
+                    "/// A tag.\nclass Tag {\n  label string @json.rename(\"Label\")\n}\n\nenum Level {\n  Low\n  High\n}\n\ntype Tags = Tag[]\n",
+                )],
+            },
+            Package {
+                dir: "lib",
+                kind: SourceRootKind::Dependency,
+                name: Some("library"),
+                edges: &[("core", "core")],
+                files: &[(
+                    "ns_shapes/lib.baml",
+                    "class Holder {\n  tags core.Tags\n  level core.Level?\n  function make(label: string = \"x\") -> Holder {\n    Holder { tags: [core.Tag { label: label }], level: null }\n  }\n}\n\nfunction wrap(tag: core.Tag, level: core.Level = core.Level.Low) -> Holder {\n  Holder { tags: [tag], level: level }\n}\n",
+                )],
+            },
+            Package {
+                dir: "app",
+                kind: SourceRootKind::Workspace,
+                name: None,
+                edges: &[("mylib", "lib")],
+                files: &[(
+                    "main.baml",
+                    "function run(holder: mylib.shapes.Holder) -> mylib.shapes.Holder {\n  holder\n}\n",
+                )],
+            },
+        ],
     );
+    fail_on(&pool_differences("dependencies", &db, root));
+}
 
-    let lib_dir = path("lib");
-    let lib = db
-        .add_source_root(
-            SourceRootSpec::new(lib_dir.clone(), SourceRootKind::Dependency)
-                .named(Name::new("library"))
-                .depending_on(vec![Dependency {
-                    name: Name::new("core"),
-                    root: core,
-                }]),
-        )
-        .expect("the lib root");
-    db.add_or_update_file_in(
-        lib,
-        &lib_dir.join("ns_shapes/lib.baml"),
-        "class Holder {\n  tags core.Tags\n  level core.Level?\n  function make(label: string = \"x\") -> Holder {\n    Holder { tags: [core.Tag { label: label }], level: null }\n  }\n}\n\nfunction wrap(tag: core.Tag, level: core.Level = core.Level.Low) -> Holder {\n  Holder { tags: [tag], level: level }\n}\n",
+/// An edge to a package with no files: its `.bmeta` slot binds to nothing,
+/// which is fine because nothing names it, directly or through it.
+#[test]
+fn empty_dependency_packages() {
+    let (_dir, db, root) = program(
+        "empty dependencies",
+        &[
+            Package {
+                dir: "core",
+                kind: SourceRootKind::Dependency,
+                name: Some("core"),
+                edges: &[],
+                files: &[("core.baml", "class Tag {\n  label string\n}\n")],
+            },
+            Package {
+                dir: "through",
+                kind: SourceRootKind::Dependency,
+                name: None,
+                edges: &[("inner", "core")],
+                files: &[],
+            },
+            Package {
+                dir: "empty",
+                kind: SourceRootKind::Dependency,
+                name: None,
+                edges: &[],
+                files: &[],
+            },
+            Package {
+                dir: "app",
+                kind: SourceRootKind::Workspace,
+                name: None,
+                edges: &[("meta", "empty"), ("via", "through"), ("core", "core")],
+                files: &[(
+                    "main.baml",
+                    "function run(tag: core.Tag) -> core.Tag {\n  tag\n}\n",
+                )],
+            },
+        ],
     );
+    fail_on(&pool_differences("empty dependencies", &db, root));
+}
 
-    let app_dir = path("app");
-    let app = db
-        .add_source_root(
-            SourceRootSpec::new(app_dir.clone(), SourceRootKind::Workspace).depending_on(vec![
-                Dependency {
-                    name: Name::new("mylib"),
-                    root: lib,
-                },
-            ]),
-        )
-        .expect("the app root");
-    db.add_or_update_file_in(
-        app,
-        &app_dir.join("main.baml"),
-        "function run(holder: mylib.shapes.Holder) -> mylib.shapes.Holder {\n  holder\n}\n",
+/// A diamond: two dependencies reach one package under different edge names.
+#[test]
+fn dependency_diamond() {
+    let (_dir, db, root) = program(
+        "dependency diamond",
+        &[
+            Package {
+                dir: "core",
+                kind: SourceRootKind::Dependency,
+                name: None,
+                edges: &[],
+                files: &[(
+                    "core.baml",
+                    "class Point {\n  x int\n  y int\n}\n\ntype Points = Point[]\n",
+                )],
+            },
+            Package {
+                dir: "left",
+                kind: SourceRootKind::Dependency,
+                name: Some("left"),
+                edges: &[("geometry", "core")],
+                files: &[(
+                    "left.baml",
+                    "function origin() -> geometry.Point {\n  geometry.Point { x: 0, y: 0 }\n}\n",
+                )],
+            },
+            Package {
+                dir: "right",
+                kind: SourceRootKind::Dependency,
+                name: None,
+                edges: &[("shapes", "core")],
+                files: &[("right.baml", "class Path {\n  points shapes.Points\n}\n")],
+            },
+            Package {
+                dir: "app",
+                kind: SourceRootKind::Workspace,
+                name: None,
+                edges: &[("left", "left"), ("right", "right")],
+                files: &[(
+                    "main.baml",
+                    "function walk(path: right.Path) -> right.Path {\n  path\n}\n",
+                )],
+            },
+        ],
     );
-    assert_no_errors(&db, "dependency program");
-    fail_on(&pool_differences("dependencies", &db, app));
+    fail_on(&pool_differences("dependency diamond", &db, root));
 }
