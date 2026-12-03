@@ -1627,7 +1627,7 @@ fn predecessors_cover_block(
     //   complete for it if the entry block is also a loop header.
     // - a handler block, when the VM unwinds into it. A call's
     //   `unwind` target is a `successors` edge, but a same-frame panic — an
-    //   overflowing `add_int`, a division by zero — reaches the handler from
+    //   division by zero or an out-of-bounds index — reaches the handler from
     //   the middle of a block, with no edge at all. `compute_rpo` has to seed
     //   those handlers separately for exactly this reason, and `collect_def_use`
     //   records the VM's write of the error local there as an implicit use.
@@ -2207,6 +2207,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -2232,6 +2233,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
             ],
             entry: BlockId(0),
@@ -2283,6 +2285,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -2292,6 +2295,7 @@ mod tests {
                             value: Rvalue::Aggregate {
                                 kind: baml_compiler2_mir::AggregateKind::Class {
                                     class: crate::tests::class_ref(&db, file, "GuideHooks"),
+                                    finalizable: false,
                                     type_arg_templates: vec![],
                                 },
                                 fields: vec![
@@ -2312,6 +2316,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
             ],
             entry: BlockId(0),
@@ -2381,6 +2386,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -2398,6 +2404,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(2),
@@ -2409,6 +2416,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(3),
@@ -2420,6 +2428,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 return_local_block(BlockId(4), destination),
             ],
@@ -2465,6 +2474,7 @@ mod tests {
             handling: None,
             landing: None,
             shielded: false,
+            inline: None,
         }
     }
 
@@ -2502,6 +2512,7 @@ mod tests {
             handling: None,
             landing: None,
             shielded: false,
+            inline: None,
         }
     }
 
@@ -2535,7 +2546,10 @@ mod tests {
         Statement {
             kind: StatementKind::Assign {
                 destination: Place::Local(destination),
-                value: Rvalue::LoadType(baml_compiler2_mir::TyTemplate::TypeArgRef(slot)),
+                value: Rvalue::LoadType {
+                    template: baml_compiler2_mir::TyTemplate::TypeArgRef(slot),
+                    scoped_ty: None,
+                },
             },
             span: None,
         }
@@ -3070,6 +3084,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -3087,6 +3102,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(2),
@@ -3098,6 +3114,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 return_local_block(BlockId(3), destination),
             ],
@@ -3133,6 +3150,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -3150,6 +3168,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(2),
@@ -3161,6 +3180,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(3),
@@ -3172,6 +3192,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 return_local_block(BlockId(4), destination),
             ],
@@ -3207,6 +3228,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -3218,6 +3240,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 return_local_block(BlockId(2), destination),
             ],
@@ -3386,6 +3409,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -3397,6 +3421,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(2),
@@ -3408,6 +3433,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
             ],
             Some("x"),
@@ -3454,6 +3480,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -3465,6 +3492,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(2),
@@ -3476,6 +3504,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 return_local_block(BlockId(3), destination),
             ],
@@ -3526,6 +3555,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -3546,6 +3576,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(2),
@@ -3557,6 +3588,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
             ],
             entry: BlockId(0),
@@ -3602,6 +3634,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -3619,6 +3652,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
             ],
             entry: BlockId(0),

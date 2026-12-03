@@ -275,13 +275,12 @@ pub(crate) fn load_package(
     };
     let LoadedTail {
         init,
-        test_init,
         commits,
         functions: tail_functions,
     } = tail;
     functions.extend(tail_functions);
     verify_operand_stacks(vm, &image, &functions)?;
-    publish(vm, package_ptr, image, init, test_init);
+    publish(vm, package_ptr, image, init);
     Ok(Loaded { init, commits })
 }
 
@@ -289,14 +288,13 @@ pub(crate) fn load_package(
 #[derive(Default)]
 struct LoadedTail {
     init: Option<HeapPtr>,
-    test_init: Option<HeapPtr>,
     commits: Vec<(HeapPtr, usize)>,
     /// The tail's functions, for [`verify_operand_stacks`].
     functions: Vec<HeapPtr>,
 }
 
 /// Graft a package's tail after its unit: the `let` helpers, `$init`, and
-/// `$init_test` chainer, each in a slot of its own, and each recorded commit
+/// each in a slot of its own, and each recorded commit
 /// bound to the cell it writes.
 fn load_tail(
     vm: &mut BexVm,
@@ -343,7 +341,6 @@ fn load_tail(
             .ok_or_else(|| link_error(format!("tail object {index} is outside the tail")))
     };
     let init = tail.init.map(tail_object).transpose()?;
-    let test_init = tail.init_test.map(tail_object).transpose()?;
     let mut bound = Vec::with_capacity(commits.len());
     for commit in commits {
         let helper = tail
@@ -370,21 +367,14 @@ fn load_tail(
     }
     Ok(LoadedTail {
         init,
-        test_init,
         commits: bound,
         functions,
     })
 }
 
 /// The one write of a load into its package: every table, the cells and
-/// objects, the rules, and the tail's `$init`s.
-fn publish(
-    vm: &mut BexVm,
-    package_ptr: HeapPtr,
-    image: Image,
-    init: Option<HeapPtr>,
-    test_init: Option<HeapPtr>,
-) {
+/// objects, the rules, and the tail's `$init`.
+fn publish(vm: &mut BexVm, package_ptr: HeapPtr, image: Image, init: Option<HeapPtr>) {
     // SAFETY: a package being loaded is reachable through its pointer, but no
     // reader consults its tables until this write makes the load visible. A
     // session package is the exception: see the `BUG:` on
@@ -413,7 +403,6 @@ fn publish(
     };
     package.objects = Objects::Own(image.objects.into_boxed_slice());
     package.init = init;
-    package.test_init = test_init;
     // The package's rule tables changed in place, under the same pointer
     // every cached resolver answer keys this world by.
     vm.dynamic_dispatch.bump_generation();
@@ -895,21 +884,15 @@ fn verify_operand_stacks(
         let Object::Function(function) = vm.get_object(ptr) else {
             unreachable!("only functions were collected")
         };
-        let compiled = function.compiled_body.is_some();
-        let mut compact = function
+        let compact = function
             .bytecode
-            .lower_verified(&ctx, function.real_local_count, compiled)
+            .lower_verified(&ctx, function.real_local_count)
             .map_err(|error| {
                 link_error(format!(
                     "function `{}` fails the operand-stack check: {error}",
                     function.name()
                 ))
             })?;
-        if compiled {
-            compact
-                .code
-                .extend(crate::compiled_rt::stub::CODE.map(|op| op as u8));
-        }
         // SAFETY: as in `publish`: nothing reaches the package's objects
         // until its load is published, so no reader observes this write.
         #[expect(unsafe_code, reason = "complete an object before its load is visible")]
@@ -1372,6 +1355,7 @@ fn adopt(object: &mut Object, package_ptr: HeapPtr) {
         | Object::Tuple(_)
         | Object::Map(_)
         | Object::Float(_)
+        | Object::Int(_)
         | Object::Future(_)
         | Object::RustInstance(_)
         | Object::Tombstone => {}
@@ -1492,6 +1476,14 @@ fn relocate(
                         }
                         float
                     }
+                    ConstValue::Int(value) => {
+                        let int = vm.int_value(*value);
+                        // Likewise a boxed int (outside the inline range).
+                        if let Some(boxed) = int.as_object_ptr() {
+                            floats.push(boxed);
+                        }
+                        int
+                    }
                     other => other.to_value(|index| image.objects[index.raw()]),
                 });
             }
@@ -1535,6 +1527,7 @@ fn relocate(
         | Object::Tuple(_)
         | Object::Map(_)
         | Object::Float(_)
+        | Object::Int(_)
         | Object::Future(_)
         | Object::RustInstance(_)
         | Object::Tombstone => {}

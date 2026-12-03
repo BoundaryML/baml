@@ -267,17 +267,8 @@ fn emit_view_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
         match &field.field_type {
             BamlType::Int => {
                 writeln!(out, "{inner}pub fn {field_name}(&self) -> i64 {{").unwrap();
-                writeln!(
-                    out,
-                    "{inner2}self.instance.load_value({}).as_int()",
-                    field.index
-                )
-                .unwrap();
-                writeln!(
-                    out,
-                    "{inner2}    .unwrap_or_else(|| panic!(\"{class_name}.{raw_name}: expected Int\"))"
-                )
-                .unwrap();
+                // An `int` field is a raw slot, which holds all 64 bits.
+                writeln!(out, "{inner2}self.instance.load_int({})", field.index).unwrap();
                 writeln!(out, "{inner}}}\n").unwrap();
             }
             BamlType::Float => {
@@ -729,6 +720,7 @@ fn copy_field_type(ty: &BamlType) -> String {
         | BamlType::Map(_, _)
         | BamlType::Optional(_)
         | BamlType::Generic(_)
+        | BamlType::Tuple(_)
         | BamlType::Named(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
@@ -740,16 +732,8 @@ fn copy_field_type(ty: &BamlType) -> String {
 /// Generate the expression to convert a copy struct field to a Value.
 fn copy_field_to_value(field_name: &str, ty: &BamlType) -> String {
     match ty {
-        // `to_value` has no error channel (`fn to_value(self, vm) -> Value`),
-        // so an out-of-i63 native i64 reaches this path only when caller-side
-        // Rust constructed a struct field that violates the i63 BAML
-        // contract. Fail loudly in *both* debug and release rather than
-        // truncating silently via `Value::int`'s `debug_assert`.
-        BamlType::Int => format!(
-            "bex_vm_types::Value::try_int(self.{field_name}).unwrap_or_else(|| panic!(\
-                \"`{field_name}: int` is outside BAML int range [{{}}, {{}}], got {{}}\", \
-                bex_vm_types::Value::INT_MIN, bex_vm_types::Value::INT_MAX, self.{field_name}))"
-        ),
+        // Inline when it fits, boxed otherwise.
+        BamlType::Int => format!("vm.int_value(self.{field_name})"),
         // Bigints are always heap-allocated, and allocation is fallible (the
         // value may exceed `MAX_BIGINT_BITS`). `to_value` has no error channel,
         // so — like the `int` range case above — fail loudly rather than
@@ -1628,8 +1612,13 @@ fn glue_work(trait_name: &str, method_name: &str, b: &NativeBuiltin) -> String {
     // deadlocks the moment two operands alias the same heap container
     // (`a.eq(a)`), and recursion that re-locks a held container would too.
     // Snapshotting to owned values releases each lock before the next acquire.
-    let arraymap_needs_owned =
-        needs_owned || return_type_needs_alloc(&b.return_type) || reads_multiple_containers(b);
+    // A native tuple result owns just its slots. The glue can release the
+    // receiver guard before allocating that tuple, without snapshotting the
+    // receiver. Other allocating results retain their existing extraction.
+    let tuple_return = is_tuple_return(&b.return_type);
+    let arraymap_needs_owned = needs_owned
+        || (return_type_needs_alloc(&b.return_type) && !tuple_return)
+        || reads_multiple_containers(b);
 
     if b.may_yield {
         // Yielding method — returns NativeCallResult directly.
@@ -1648,17 +1637,31 @@ fn glue_work(trait_name: &str, method_name: &str, b: &NativeBuiltin) -> String {
 
     let fallible = is_fallible(b);
 
+    // Boxing an int or allocating a tuple borrows the VM mutably. Run the
+    // call in its own block so argument guards drop before allocation.
+    let int_return = int_return_kind(&b.return_type);
+    let scoped_result = int_return.is_some() || tuple_return;
+    if scoped_result {
+        out.push_str("            let result = {\n");
+    }
+
     emit_arg_extractions_indented(out, b, "            ", needs_owned, arraymap_needs_owned);
 
     let call_args = call_arg_list(b, needs_owned, arraymap_needs_owned);
     let returns_null = matches!(b.return_type, BamlType::Null);
 
-    let binding = if returns_null {
+    // In the allocation block the call is the block's own value.
+    let binding = if returns_null || scoped_result {
         "            "
     } else {
         "            let result = "
     };
-    let suffix = if fallible { "?;\n" } else { ";\n" };
+    let suffix = match (fallible, scoped_result) {
+        (true, true) => "?\n",
+        (true, false) => "?;\n",
+        (false, true) => "\n",
+        (false, false) => ";\n",
+    };
 
     match b.vm_usage {
         VmUsage::MutRef | VmUsage::Ref => {
@@ -1677,7 +1680,24 @@ fn glue_work(trait_name: &str, method_name: &str, b: &NativeBuiltin) -> String {
         }
     }
 
-    emit_result_conversion_ok(out, b, "            ");
+    match int_return {
+        Some(IntReturn::Int) => {
+            out.push_str("            };\n");
+            out.push_str("            Ok(vm.int_value(result))\n");
+        }
+        Some(IntReturn::Optional) => {
+            out.push_str("            };\n");
+            out.push_str(
+                "            Ok(match result { Some(v) => vm.int_value(v), None => Value::NULL })\n",
+            );
+        }
+        None => {
+            if scoped_result {
+                out.push_str("            };\n");
+            }
+            emit_result_conversion_ok(out, b, "            ");
+        }
+    }
 
     work
 }
@@ -2166,7 +2186,8 @@ fn extraction_expr(
                 format!("vm.as_media({val}, {kind})?")
             }
         }
-        BamlType::Named(_)
+        BamlType::Tuple(_)
+        | BamlType::Named(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
         | BamlType::StringLiteral(_)
@@ -2282,7 +2303,8 @@ fn call_arg_for_type(name: &str, ty: &BamlType, is_ref: bool) -> String {
         BamlType::Named(class_name) if is_media_class(class_name.as_str()) => {
             format!("&{name}")
         }
-        BamlType::Generic(_)
+        BamlType::Tuple(_)
+        | BamlType::Generic(_)
         | BamlType::Named(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
@@ -2304,6 +2326,33 @@ fn call_arg_needs_ref(ty: &BamlType) -> bool {
 // ============================================================================
 // Result conversion
 // ============================================================================
+
+/// How a native returns an `int`, when it does.
+#[derive(Clone, Copy)]
+enum IntReturn {
+    Int,
+    Optional,
+}
+
+fn int_return_kind(ty: &BamlType) -> Option<IntReturn> {
+    match ty {
+        BamlType::Int => Some(IntReturn::Int),
+        BamlType::Optional(inner) if matches!(inner.as_ref(), BamlType::Int) => {
+            Some(IntReturn::Optional)
+        }
+        _ => None,
+    }
+}
+
+/// Native tuples own their declared slot types and values before the VM
+/// allocates them. An optional tuple uses the same deferred allocation.
+fn is_tuple_return(ty: &BamlType) -> bool {
+    match ty {
+        BamlType::Tuple(_) => true,
+        BamlType::Optional(inner) => is_tuple_return(inner),
+        _ => false,
+    }
+}
 
 /// Emit `Ok(...)` return for the inner closure body with the given indentation.
 fn emit_result_conversion_ok(out: &mut String, b: &NativeBuiltin, indent: &str) {
@@ -2344,9 +2393,8 @@ fn emit_result_conversion_ok(out: &mut String, b: &NativeBuiltin, indent: &str) 
 
 /// Returns `true` if `result_conversion_expr` for this return type emits
 /// a `vm.alloc_*` call (which requires `&mut vm`). Used by the glue
-/// emitter to decide whether Array/Map parameter extractions must be
-/// cloned to release the read-guard's borrow before the result
-/// conversion runs.
+/// emitter to decide whether Array/Map reads need owned snapshots or can
+/// release their guards in a scope before the result conversion runs.
 fn return_type_needs_alloc(ty: &BamlType) -> bool {
     match ty {
         BamlType::String
@@ -2354,7 +2402,8 @@ fn return_type_needs_alloc(ty: &BamlType) -> bool {
         | BamlType::Bigint
         | BamlType::Float
         | BamlType::List(_)
-        | BamlType::Map(_, _) => true,
+        | BamlType::Map(_, _)
+        | BamlType::Tuple(_) => true,
         BamlType::Optional(inner) => return_type_needs_alloc(inner),
         BamlType::Int
         | BamlType::Bool
@@ -2472,6 +2521,14 @@ fn runtime_ty_expr(ty: &BamlType, generics: &[String]) -> String {
             None => format!("compile_error!(\"unknown type arg `{name}`\")"),
         },
         BamlType::Media(kind) => format!("baml_type::RealizedTy::Media({})", media_kind_path(kind)),
+        BamlType::Tuple(slots) => format!(
+            "baml_type::RealizedTy::Tuple(vec![{}].into_boxed_slice())",
+            slots
+                .iter()
+                .map(|ty| runtime_ty_expr(ty, generics))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         // `Named` is lossy: the type parser discards a class's generic
         // arguments (`Box<int>` → `Named("Box")`) and also funnels the types it
         // has no form for through placeholder names (`Named("unknown")`,
@@ -2512,15 +2569,8 @@ fn result_conversion_expr(name: &str, ty: &BamlType, generics: &[String]) -> Str
     match ty {
         BamlType::String => format!("Value::object(vm.alloc_string({name}))"),
         BamlType::Uint8Array => format!("Value::object(vm.alloc_uint8array({name}))"),
-        // Surface out-of-i63 native returns as a normal VM error instead
-        // of silently truncating via the bare `Value::int` constructor's
-        // `debug_assert` (which is a no-op in release).
-        BamlType::Int => format!(
-            "Value::try_int({name}).ok_or_else(|| VmBamlError::InvalidArgument {{ \
-                message: format!(\"native int return value {{}} is outside the BAML int range [{{}}, {{}}]\", \
-                    {name}, Value::INT_MIN, Value::INT_MAX) \
-            }})?"
-        ),
+        // Inline when it fits, boxed otherwise.
+        BamlType::Int => format!("vm.int_value({name})"),
         BamlType::Bigint => format!("vm.try_alloc_bigint({name})?"),
         BamlType::Float => format!("vm.float_value({name})"),
         BamlType::Bool => format!("Value::bool({name})"),
@@ -2538,6 +2588,7 @@ fn result_conversion_expr(name: &str, ty: &BamlType, generics: &[String]) -> Str
             let inner_conversion = result_conversion_expr("v", inner, generics);
             format!("match {name} {{ Some(v) => {inner_conversion}, None => Value::NULL }}")
         }
+        BamlType::Tuple(_) => format!("Value::object(vm.tlab.alloc_tuple({name}))"),
         BamlType::Generic(_)
         | BamlType::Named(_)
         | BamlType::Enum(_)
@@ -2587,7 +2638,8 @@ fn baml_type_to_input(ty: &BamlType, is_mut: bool) -> String {
             format!("Option<{inner_str}>")
         }
         BamlType::Uint8Array => "&[u8]".to_string(),
-        BamlType::Generic(_)
+        BamlType::Tuple(_)
+        | BamlType::Generic(_)
         | BamlType::Named(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
@@ -2620,6 +2672,7 @@ fn baml_type_to_output(ty: &BamlType) -> String {
             format!("Option<{inner_str}>")
         }
         BamlType::Uint8Array => "Vec<u8>".to_string(),
+        BamlType::Tuple(_) => "bex_vm_types::Tuple".to_string(),
         BamlType::Generic(_)
         | BamlType::Named(_)
         | BamlType::Enum(_)
@@ -2757,6 +2810,29 @@ fn media_kind_expr(class_name: &str) -> String {
 mod tests {
     use super::*;
     use crate::extract::{extract_native_builtins, extract_native_builtins_for};
+
+    #[test]
+    fn map_entry_at_keeps_generic_tuple_slots_in_native_return_metadata() {
+        let (builtins, _, _) = extract_native_builtins().unwrap();
+        let entries = builtins
+            .iter()
+            .find(|b| b.path == "baml.Map._entry_at")
+            .unwrap();
+        assert_eq!(
+            entries.return_type,
+            BamlType::Optional(Box::new(BamlType::Tuple(vec![
+                BamlType::Generic("K".into()),
+                BamlType::Generic("V".into()),
+            ])))
+        );
+        let BamlType::Optional(element) = &entries.return_type else {
+            unreachable!();
+        };
+        let metadata = runtime_ty_expr(element, &["K".into(), "V".into()]);
+        assert!(metadata.starts_with("baml_type::RealizedTy::Tuple("));
+        assert!(metadata.contains("current_call_type_args().get(0)"));
+        assert!(metadata.contains("current_call_type_args().get(1)"));
+    }
 
     #[test]
     fn trace_free_functions_and_class_methods_use_qualified_dispatch() {

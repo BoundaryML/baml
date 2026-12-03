@@ -25,13 +25,6 @@ pub enum VmPanic {
     #[error("division by zero: {left:?} / {right:?}")]
     DivisionByZero { left: Value, right: Value },
 
-    /// An `int` (i63) arithmetic operation overflowed the representable
-    /// range `[INT_MIN, INT_MAX]`. Carries a human-readable description of
-    /// the operation (e.g. `"4611686018427387903 + 1"`); built only on the
-    /// cold overflow path, so the `String` alloc never touches hot code.
-    #[error("integer overflow: {message}")]
-    IntegerOverflow { message: String },
-
     // Raised by array and byte-array subscripting, so the message stays generic
     // ("index", not "array index").
     #[error("index out of bounds: {index} of {length}")]
@@ -312,10 +305,6 @@ pub enum VmInternalError {
     /// catchable `InvalidArgument` for the program to handle.
     #[error("malformed argument: {message}")]
     MalformedArgument { message: String },
-    /// A compiled function body (`Function::compiled_body`) violated
-    /// the contract the call path relies on, e.g. by yielding.
-    #[error("compiled body: {message}")]
-    CompiledBody { message: String },
 
     /// A `VirtualCall` found no `implements` rule for the receiver's runtime
     /// concrete type and the call's interface. The type checker only emits a

@@ -603,20 +603,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "baml_compiler2_rust"
-version = "0.0.0-beta"
-dependencies = [
- "baml_base",
- "baml_builtins2_codegen",
- "baml_compiler2_emit",
- "baml_compiler2_hir",
- "baml_compiler2_hir_ty",
- "baml_compiler2_mir",
- "baml_type",
- "bex_vm_types",
-]
-
-[[package]]
 name = "baml_compiler2_visualization"
 version = "0.0.0-beta"
 dependencies = [
@@ -652,7 +638,6 @@ dependencies = [
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
  "baml_compiler2_mir",
- "baml_compiler2_rust",
  "baml_compiler_diagnostics",
  "baml_linker",
  "baml_linker_types",
@@ -861,7 +846,6 @@ name = "baml_pack_host"
 version = "0.0.0-beta"
 dependencies = [
  "baml_artifact",
- "baml_env",
  "baml_exec",
  "bex_engine",
  "bex_events",
@@ -1114,9 +1098,9 @@ dependencies = [
 
 [[package]]
 name = "bcs-sdk"
-version = "0.1.2"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54ecb4746e7150538016608a81cac8c6283db1cb207f194030d4ba322a27e734"
+checksum = "f5d3470f1595f7d475ef7dabdde18670931277ef7f5d86b9ad7d37633ebcef5f"
 dependencies = [
  "btel-core",
  "bytes",
@@ -1404,7 +1388,6 @@ dependencies = [
  "btel_types",
  "chacha20poly1305",
  "console",
- "corosensei",
  "forked_google_cloud_auth",
  "getrandom 0.2.17",
  "indexmap",
@@ -1773,9 +1756,9 @@ dependencies = [
 
 [[package]]
 name = "btel-core"
-version = "0.1.2"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2421a8cbbcdf7dd05b367bf6a0e4dff0aa93dd8ae2fcd4a045a956ad701db88a"
+checksum = "1223b7cfb2ca29016c42bf2e8edc0c730e485f6105c133fcb7da5eef564be5d7"
 dependencies = [
  "base64",
  "num-bigint",
@@ -2324,19 +2307,6 @@ name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
-
-[[package]]
-name = "corosensei"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6886a0c0f263965933c438626e7179139a62b978a33aa18281cbf0cd5a975f34"
-dependencies = [
- "autocfg",
- "cfg-if",
- "libc",
- "scopeguard",
- "windows-sys 0.59.0",
-]
 
 [[package]]
 name = "countme"
@@ -8981,15 +8951,6 @@ name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
-dependencies = [
- "windows-targets 0.52.6",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.59.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets 0.52.6",
 ]

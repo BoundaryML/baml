@@ -210,8 +210,8 @@ impl ConversionBuffer {
             self.link_unwound(thread, record);
         }
         match record {
-            SpanRecord::HostFunctionDefined(metadata) => {
-                self.functions.register_host(metadata);
+            SpanRecord::FunctionDefined(metadata) => {
+                self.functions.register_late(metadata);
             }
             SpanRecord::ThreadSelected { .. } => panic!("processor must consume selectors"),
             SpanRecord::Log {

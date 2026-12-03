@@ -10,7 +10,9 @@ use crate::proto::{self, function_definition::Resolution};
 #[derive(Default)]
 pub(crate) struct FunctionDefinitions {
     table: Option<Arc<FunctionMetadataTable>>,
-    host: FxHashMap<FunctionId, FunctionMetadata>,
+    // Definitions registered after startup: a host's, and those of packages
+    // compiled at run time.
+    late: FxHashMap<FunctionId, FunctionMetadata>,
     // Functions whose metadata this recording already published.
     published: FxHashSet<FunctionId>,
 }
@@ -20,8 +22,8 @@ impl FunctionDefinitions {
         self.table = Some(table);
     }
 
-    pub(crate) fn register_host(&mut self, metadata: &FunctionMetadata) {
-        self.host
+    pub(crate) fn register_late(&mut self, metadata: &FunctionMetadata) {
+        self.late
             .entry(metadata.function_id)
             .or_insert_with(|| metadata.clone());
     }
@@ -33,7 +35,7 @@ impl FunctionDefinitions {
     /// another file, whose line is not a line of this function's file.
     pub(crate) fn line(&self, function: FunctionId, pc: u32) -> Option<u32> {
         let metadata = self
-            .host
+            .late
             .get(&function)
             .or_else(|| self.table.as_ref().and_then(|table| table.get(function)))?;
         let map = metadata.source_map.as_ref()?;
@@ -55,7 +57,7 @@ impl FunctionDefinitions {
             return None;
         }
         match self
-            .host
+            .late
             .get(&function)
             .or_else(|| self.table.as_ref().and_then(|table| table.get(function)))
         {
@@ -100,6 +102,7 @@ fn convert(m: &FunctionMetadata) -> proto::FunctionMetadata {
         definition_key: m.definition_key.as_ref().map(|key| key.0.clone()),
         package_name: m.package_name.clone(),
         compilation_unit_hash: m.compilation_unit_hash.map(|hash| hash.to_vec()),
+        build_id: m.build_id.map(|build| build.to_vec()),
         namespace: m.namespace.clone(),
         argument_layout: m
             .argument_layout
@@ -177,6 +180,7 @@ mod tests {
             definition_key: None,
             package_name: Some("user".into()),
             compilation_unit_hash: None,
+            build_id: None,
             namespace: Vec::new(),
             argument_layout: None,
             source_map,
@@ -222,7 +226,7 @@ mod tests {
                 metadata(no_span, None, Some(map())),
             ],
         }));
-        definitions.register_host(&metadata(host, Some(own_span()), Some(map())));
+        definitions.register_late(&metadata(host, Some(own_span()), Some(map())));
 
         for (pc, line) in [
             // Before the first entry: no instruction there is mapped.
@@ -253,7 +257,7 @@ mod tests {
 
         // An empty table covers no PC.
         let empty = allocator.allocate().unwrap();
-        definitions.register_host(&metadata(
+        definitions.register_late(&metadata(
             empty,
             Some(own_span()),
             Some(SourceMap {

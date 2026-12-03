@@ -167,7 +167,8 @@ impl ClassShape {
     /// The value raw word `bits` of a slot of kind `code` holds, decoded
     /// without a branch on the kind: an int slot's value is `bits * 2 + 1`,
     /// a bool's `bits * 2 + 2`, a value slot's `bits` itself. `None` for a
-    /// raw float with no inline encoding, which only boxing makes a value.
+    /// raw float or a raw int with no inline encoding, which only boxing
+    /// makes a value.
     #[must_use]
     #[inline(always)]
     pub fn decode(code: u64, bits: u64) -> Option<Value> {
@@ -176,7 +177,12 @@ impl ClassShape {
         }
         let shift = (0b0101 >> code) & 1;
         let add = (0x0002_0001 >> (code * 8)) & 0xff;
-        Some(unsafe { Value::from_bits((bits << shift).wrapping_add(add)) })
+        let value = (bits << shift).wrapping_add(add);
+        // An int slot holds all 64 bits, and only some have an inline form.
+        if code == 0 && !Value::fits_inline(bits.cast_signed()) {
+            return None;
+        }
+        Some(unsafe { Value::from_bits(value) })
     }
 
     /// The value raw word `bits` of `field` holds; see [`Self::decode`].
@@ -198,21 +204,25 @@ impl ClassShape {
     }
 }
 
-/// A field as an instance holds it: a value, or a raw float, which becomes
-/// a [`Value`] only by boxing.
+/// A field as an instance holds it: a value, or a raw float or a raw int
+/// with no inline encoding, which become a [`Value`] only by boxing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Field {
     Value(Value),
     Float(f64),
+    /// An `int` outside the inline range of [`Value`]. One inside it is a
+    /// [`Field::Value`].
+    Int(i64),
 }
 
 impl Field {
-    /// The value this field holds, unless it is a raw float.
+    /// The value this field holds, unless it is a raw float or a raw int
+    /// with no inline encoding.
     #[must_use]
     pub fn as_value(self) -> Option<Value> {
         match self {
             Self::Value(value) => Some(value),
-            Self::Float(_) => None,
+            Self::Float(_) | Self::Int(_) => None,
         }
     }
 }
@@ -328,13 +338,6 @@ impl InstanceRef {
     #[inline(always)]
     pub fn class(self) -> HeapPtr {
         Self::class_of_header(self.header_word().load(Ordering::Relaxed))
-    }
-
-    /// Whether this is an instance of exactly `class`, from its header alone.
-    #[must_use]
-    #[inline(always)]
-    pub fn is_of(self, class: HeapPtr) -> bool {
-        self.header_word().load(Ordering::Relaxed) & !HEADER_FLAGS == Self::header(class)
     }
 
     /// Point the instance at `class`, keeping its flags: how an allocator
@@ -461,16 +464,35 @@ impl InstanceRef {
         self.expect_field(field).load(Ordering::Acquire)
     }
 
-    /// `field`, which the class declares as anything but a `float`.
+    /// `field`, which the class declares as anything but a `float` or an
+    /// `int`.
     ///
     /// # Panics
     ///
-    /// When `field` is a raw float, which only boxing makes a value.
+    /// When `field` is a raw float or a raw int with no inline encoding,
+    /// which only boxing makes a value.
     #[must_use]
     pub fn load_value(self, field: usize) -> Value {
         match self.load(field) {
             Field::Value(value) => value,
             Field::Float(_) => panic!("field {field} is a raw float"),
+            Field::Int(_) => panic!("field {field} is a raw int with no inline encoding"),
+        }
+    }
+
+    /// `field`, which the class declares as an `int`.
+    ///
+    /// # Panics
+    ///
+    /// When `field` is not an int.
+    #[must_use]
+    pub fn load_int(self, field: usize) -> i64 {
+        match self.load(field) {
+            Field::Int(int) => int,
+            Field::Value(value) => value
+                .as_inline_int()
+                .unwrap_or_else(|| panic!("field {field} holds {value:?}, not an int")),
+            Field::Float(float) => panic!("field {field} holds {float}, not an int"),
         }
     }
 
@@ -484,6 +506,7 @@ impl InstanceRef {
         match self.load(field) {
             Field::Float(float) => float,
             Field::Value(value) => panic!("field {field} holds {value:?}, not a raw float"),
+            Field::Int(int) => panic!("field {field} holds {int}, not a raw float"),
         }
     }
 
@@ -522,7 +545,10 @@ impl FieldRef {
     pub fn load(self, order: Ordering) -> Field {
         let bits = self.word.load(order);
         match self.kind {
-            SlotKind::Int => Field::Value(Value::int(bits.cast_signed())),
+            SlotKind::Int => {
+                let int = bits.cast_signed();
+                Value::try_inline_int(int).map_or(Field::Int(int), Field::Value)
+            }
             SlotKind::Float => Field::Float(f64::from_bits(bits)),
             SlotKind::Bool => Field::Value(Value::bool(bits != 0)),
             // SAFETY: a `Value` slot holds a live value's bits.

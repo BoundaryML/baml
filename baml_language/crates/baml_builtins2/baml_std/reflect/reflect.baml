@@ -181,10 +181,11 @@ function _as_field_rows(
 ) -> map<string, root.Type | root.WithMeta<root.Type>> throws never {
     let rows: map<string, root.Type | root.WithMeta<root.Type>> = {};
     // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
-    let names = fields.keys();
-    for (let i = 0; i < names.length(); i += 1) {
-        let name = names[i];
-        rows[name] = match (fields[name]) {
+    for (let i = 0; i < fields.length(); i += 1) {
+        let pair: (string, root.TypeView | root.WithMeta<root.Type>) = fields._entry_at(i) else {
+            continue;
+        };
+        rows[pair.0] = match (pair.1) {
             let view: root.TypeView => view.as_type(),
             let row => row,
         };
@@ -423,6 +424,14 @@ class CompileArtifact {
     @@rust_type
 }
 
+/// (internal) A value through which a package's tests are reached. The
+/// testing package depends on this one, not the other way round, so
+/// `Package.tests` asks the first entry of the package's test list.
+interface _TestSource {
+    function package_tests(self, package: Package) -> map<string, () -> null throws unknown>
+        throws unknown;
+}
+
 /// An isolated runtime-compiled package.
 class Package {
     _inner: unknown,
@@ -430,6 +439,13 @@ class Package {
     /// The package lexically enclosing this call site.
     function current() -> Package throws never {
         $compiler_intrinsic
+    }
+
+    /// The program's root package: the one the host loaded, whichever
+    /// package the call is written in.
+    //baml:mut_vm
+    function root() -> Package throws never {
+        $rust_function
     }
 
     /// Compiles `files` into an isolated package, resolving its dependencies
@@ -538,9 +554,11 @@ class Package {
     {
         let mounted: map<string, root.Type> = {};
         // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
-        let names = types.keys();
-        for (let i = 0; i < names.length(); i += 1) {
-            mounted[names[i]] = types[names[i]].as_type();
+        for (let i = 0; i < types.length(); i += 1) {
+            let pair: (string, root.TypeView) = types._entry_at(i) else {
+                continue;
+            };
+            mounted[pair.0] = pair.1.as_type();
         }
         self._with_types(mounted)
     }
@@ -644,10 +662,27 @@ class Package {
     }
 
     /// Bundled tests as directly invocable zero-argument callables.
-    //baml:mut_vm
-    //baml:may_yield
     function tests(self) -> map<string, () -> null throws unknown> throws unknown {
-        $rust_function
+        // The package's test list is the one global named `$tests`, in
+        // whichever namespace its first test file is. The loop calls `next`
+        // itself: `reflect` cannot depend on `baml`, which declares the
+        // `Iterable` implementations a `for` loop goes through.
+        let globals = self.globals();
+        let names = globals.keys();
+        while (true) {
+            if let name: string = names.next() {
+                if (name.ends_with(".$tests")) {
+                    if let sources: _TestSource[] = globals[name] {
+                        if (sources.length() > 0) {
+                            return sources[0].package_tests(self);
+                        }
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        {}
     }
 
     /// Diagnostics produced while compiling this package.

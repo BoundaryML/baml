@@ -320,6 +320,7 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
         | Object::Map(..)
         | Object::Tuple(..)
         | Object::Float(..)
+        | Object::Int(..)
         | Object::Future(..)
         | Object::RustInstance(..)
         | Object::Tombstone => {}
@@ -393,7 +394,6 @@ pub(crate) mod tests {
             telemetry_registration: crate::FunctionRegistration::default(),
             telemetry_policy_id: crate::TelemetryPolicyId::none(),
             hotswap_redirect: crate::types::HotswapRedirect::default(),
-            compiled_body: None,
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_base::Span::fake(),

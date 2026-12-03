@@ -145,7 +145,7 @@ function validate_artifacts(schema: int, artifacts: map<string, Artifact>) -> nu
         `unsupported manifest schema ${schema}; run baml self update`,
     );
     ensure(
-        artifacts.keys().length() == SUPPORTED_TARGETS.length(),
+        artifacts.length() == SUPPORTED_TARGETS.length(),
         "manifest has an unsupported target set",
     );
     for (let target in SUPPORTED_TARGETS) {

@@ -146,7 +146,8 @@ pub enum DiagnosticId {
     // Type literal errors (E0033)
     UnsupportedFloatLiteral,
 
-    // Integer literal out of `int` (i63) range (E0139)
+    // Integer literal out of `int` range (E0150). No longer emitted: every
+    // `int` literal that parses is in range. The code stays reserved.
     IntegerLiteralOutOfRange,
 
     // Map type errors (E0039)
@@ -475,6 +476,11 @@ pub enum DiagnosticId {
     /// `while let` scrutinee or a C-style `for` update expression - which
     /// the loop evaluates itself; a loop is left from its body.
     LoopControlInLoopHeader,
+    /// The operand of a `...spread` in a list literal is statically no list,
+    /// or in a map literal no map (E0190). A nullable container, a union with
+    /// any other member and `unknown` are all rejected: nothing is spread
+    /// dynamically.
+    InvalidSpreadOperand,
 }
 
 impl DiagnosticId {
@@ -700,6 +706,7 @@ impl DiagnosticId {
             DiagnosticId::LoopControlOutsideLoop => "E0187",
             DiagnosticId::LoopControlInLoopHeader => "E0188",
             DiagnosticId::RustTypeClassHasFields => "E0189",
+            DiagnosticId::InvalidSpreadOperand => "E0190",
         }
     }
 }

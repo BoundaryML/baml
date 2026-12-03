@@ -75,6 +75,8 @@ impl Scratch {
             Field::Value(value) => self.add(leaves, value, depth),
             Field::Float(_) if past_depth(leaves, depth) => SnapshotValue::Truncated(Limit::Depth),
             Field::Float(float) => SnapshotValue::Float(float),
+            Field::Int(_) if past_depth(leaves, depth) => SnapshotValue::Truncated(Limit::Depth),
+            Field::Int(int) => SnapshotValue::Int(int),
         }
     }
 
@@ -102,6 +104,7 @@ impl Scratch {
             // Boxes are an execution detail, not snapshot identity. No work item
             // or memo-table entry for floats, even when every source box differs.
             Object::Float(v) => return SnapshotValue::Float(*v),
+            Object::Int(v) => return SnapshotValue::Int(*v),
             Object::String(s) => leaves.string_value(&rewritten(&self.rewrites, s)),
             Object::Bigint(n) => leaves.bigint(n),
             Object::Type(value) => {
@@ -368,6 +371,7 @@ impl Scratch {
                 #[cfg(feature = "heap_debug")]
                 Object::Sentinel(_) => describe(Description::Sentinel),
                 Object::Float(_)
+                | Object::Int(_)
                 | Object::String(_)
                 | Object::Bigint(_)
                 | Object::Type(_)

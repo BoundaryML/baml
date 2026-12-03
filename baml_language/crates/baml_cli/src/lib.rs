@@ -51,7 +51,6 @@ pub(crate) mod skill_check;
 pub(crate) mod telemetry;
 pub(crate) mod telemetry_command;
 pub(crate) mod test_command;
-pub(crate) mod test_filter;
 pub(crate) mod util;
 
 use anyhow::Result;

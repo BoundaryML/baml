@@ -175,6 +175,43 @@ class Array<T> {
         $rust_function
     }
 
+    /// `filter` as a loop, for the optimizer to copy into a caller that passes
+    /// a closure it can see. It behaves exactly as `filter` does: the same
+    /// elements, the same calls in the same order, the same result.
+    function _inlined_filter<E>(self, predicate: (T) -> bool throws E) -> T[] throws E {
+        // The copy is both the elements `filter` was called with and, from
+        // the front, the elements kept so far.
+        let out = self._copy();
+        let n = out.length();
+        let kept = 0;
+        let i = 0;
+        while (i < n) {
+            let x = out[i];
+            if (predicate(x)) {
+                out[kept] = x;
+                kept += 1;
+            }
+            i += 1;
+        }
+        out._truncate(kept);
+        out
+    }
+
+    /// A new array holding this array's elements, with this array's run-time
+    /// element type.
+    //baml:mut_vm
+    //baml:may_yield
+    function _copy(self) -> T[] throws never {
+        $rust_function
+    }
+
+    /// Drops every element from index `length` on. `length` is between zero
+    /// and the array's length.
+    //baml:mut_self
+    function _truncate(self, length: int) -> null throws never {
+        $rust_function
+    }
+
     /// Returns the non-null results of `fn` — mapping and filtering in one
     /// pass.
     ///
@@ -273,41 +310,19 @@ class Array<T> {
             return self;
         }
         let items = self.slice(0, n);
-        // Compute each key exactly once, left to right.
-        let keys: U[] = [];
-        for (let x in items) {
-            keys.push(key(x));
+        // Keep each computed key with its element, including nullable elements.
+        let decorated: (U, T)[] = [];
+        for (let item in items) {
+            decorated.push((key(item), item));
         }
-        // Stably sort the positions `[0, n)` by their keys. `sort_by` is stable, so
-        // equal keys keep their original relative order with no explicit tie-break.
-        let order: int[] = [];
-        let p = 0;
-        while (p < n) {
-            order.push(p);
-            p += 1;
-        }
-        order.sort_by((i: int, j: int) -> root.ops.Ordering throws never {
-            match (keys.at(i)) {
-                null => root.ops.Ordering.Equal,
-                let ki: U => match (keys.at(j)) {
-                    null => root.ops.Ordering.Equal,
-                    let kj: U => ki.cmp(kj),
-                },
-            }
+        // `sort_by` is stable: equal keys retain their original element order.
+        decorated.sort_by((a: (U, T), b: (U, T)) -> root.ops.Ordering throws never {
+            a.0.cmp(b.0)
         });
-        // Materialize the reordered elements, then write them back in place.
-        let sorted: T[] = [];
-        for (let i in order) {
-            match (items.at(i)) {
-                null => {},
-                let item: T => {
-                    sorted.push(item);
-                },
-            }
-        }
+        // Write back only after every key and comparison succeeds.
         self.clear();
-        for (let s in sorted) {
-            self.push(s);
+        for (let pair in decorated) {
+            self.push(pair.1);
         }
         return self;
     }
@@ -371,6 +386,30 @@ class Array<T> {
         $rust_function
     }
 
+    /// `map` as a loop, for the optimizer to copy into a caller that passes
+    /// a closure it can see. It behaves exactly as `map` does: the same
+    /// elements, the same calls in the same order, the same result.
+    function _inlined_map<U, E>(self, f: (T) -> U throws E) -> U[] throws E {
+        let items = self._copy();
+        let out = items._results<U>();
+        let n = items.length();
+        let i = 0;
+        while (i < n) {
+            out[i] = f(items[i]);
+            i += 1;
+        }
+        out
+    }
+
+    /// The array a `map` to `U` returns, before any slot is written: as long
+    /// as this array, with element type `U`. The caller writes every slot
+    /// before anything else can read the array.
+    //baml:mut_vm
+    //baml:may_yield
+    function _results<U>(self) -> U[] throws never {
+        $rust_function
+    }
+
     // ─── Predicate scans (callback-driven) ────────────────────────────────────
 
     /// Returns `true` if `predicate` returns true for any element.
@@ -392,6 +431,22 @@ class Array<T> {
         $rust_function
     }
 
+    /// `some` as a loop, for the optimizer to copy into a caller that passes
+    /// a closure it can see. It behaves exactly as `some` does: the same
+    /// elements, the same calls in the same order, the same result.
+    function _inlined_some<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
+        let items = self._copy();
+        let n = items.length();
+        let i = 0;
+        while (i < n) {
+            if (predicate(items[i])) {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
     /// Returns `true` if `predicate` returns true for *every* element.
     ///
     /// Scans left to right and short-circuits on the first false. An empty
@@ -408,6 +463,22 @@ class Array<T> {
     //baml:may_yield
     function every<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
         $rust_function
+    }
+
+    /// `every` as a loop, for the optimizer to copy into a caller that passes
+    /// a closure it can see. It behaves exactly as `every` does: the same
+    /// elements, the same calls in the same order, the same result.
+    function _inlined_every<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
+        let items = self._copy();
+        let n = items.length();
+        let i = 0;
+        while (i < n) {
+            if (!predicate(items[i])) {
+                return false;
+            }
+            i += 1;
+        }
+        true
     }
 
     /// Returns the first element matching `predicate`, or `null` if none does.
@@ -427,6 +498,23 @@ class Array<T> {
         $rust_function
     }
 
+    /// `find` as a loop, for the optimizer to copy into a caller that passes
+    /// a closure it can see. It behaves exactly as `find` does: the same
+    /// elements, the same calls in the same order, the same result.
+    function _inlined_find<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
+        let items = self._copy();
+        let n = items.length();
+        let i = 0;
+        while (i < n) {
+            let x = items[i];
+            if (predicate(x)) {
+                return x;
+            }
+            i += 1;
+        }
+        null
+    }
+
     /// Returns the index of the first element matching `predicate`, or `null`
     /// if none does.
     ///
@@ -442,6 +530,22 @@ class Array<T> {
     //baml:may_yield
     function find_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
         $rust_function
+    }
+
+    /// `find_index` as a loop, for the optimizer to copy into a caller that passes
+    /// a closure it can see. It behaves exactly as `find_index` does: the same
+    /// elements, the same calls in the same order, the same result.
+    function _inlined_find_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
+        let items = self._copy();
+        let n = items.length();
+        let i = 0;
+        while (i < n) {
+            if (predicate(items[i])) {
+                return i;
+            }
+            i += 1;
+        }
+        null
     }
 
     /// Returns the *last* element matching `predicate`, or `null` if none does.
@@ -502,12 +606,10 @@ class Array<T> {
     /// [10, 20].index_of(99)       // null
     /// ```
     function index_of(self, item: T) -> int? throws never {
-        let index = 0;
-        for (let element in self) {
+        for (let (let index, let element) in self.enumerate()) {
             if (element == item) {
                 return index;
             }
-            index += 1;
         }
         null
     }
@@ -552,6 +654,21 @@ class Array<T> {
     //baml:may_yield
     function reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E {
         $rust_function
+    }
+
+    /// `reduce` as a loop, for the optimizer to copy into a caller that passes
+    /// a closure it can see. It behaves exactly as `reduce` does: the same
+    /// elements, the same calls in the same order, the same result.
+    function _inlined_reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E {
+        let items = self._copy();
+        let n = items.length();
+        let acc = initial;
+        let i = 0;
+        while (i < n) {
+            acc = reducer(acc, items[i]);
+            i += 1;
+        }
+        acc
     }
 
     /// Maps each element to an array via `f`, then concatenates the results —
@@ -726,26 +843,71 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
         $rust_function
     }
 
-    /// Returns the keys, in insertion order.
+    /// Lazily yields keys in insertion order. The map is read as the iterator
+    /// advances; call `collect()` to capture an array. The caller must prevent
+    /// writes to the map during iteration, including writes from other tasks.
+    function keys(self) -> root.iter.Iterator<Item = K, Error = never> throws never {
+        self.entries().map((pair: (K, V)) -> K throws never {
+            pair.0
+        })
+    }
+
+    /// Lazily yields values in insertion order, sharing reference values with
+    /// the map. Call `collect()` to capture an array. The caller must prevent
+    /// writes to the map during iteration, including writes from other tasks.
+    function values(self) -> root.iter.Iterator<Item = V, Error = never> throws never {
+        self.entries().map((pair: (K, V)) -> V throws never {
+            pair.1
+        })
+    }
+
+    /// (internal) Returns every entry in one step, as the flat array
+    /// `[key0, value0, key1, value1, ...]` in insertion order.
     ///
-    /// The array is a snapshot, not a live view: later `set` and `delete` calls
-    /// do not change it, and mutating it does not change the map. Iterating it
-    /// while mutating the map is therefore safe.
-    //baml:mut_vm
+    /// The compiler copies the operand of a map spread (`{ ...m }`) from this
+    /// snapshot. One read under the map's lock means the copied entries are
+    /// one state of the map: reading `keys()` and then `values()` would let
+    /// another task change the map between the two reads, and pair a key with
+    /// a value it never had. The values are not copied: a reference type is
+    /// shared with the map.
     //baml:local_twin
-    function keys(self) -> K[] throws never {
+    function _entries(self) -> unknown[] throws never {
         $rust_function
     }
 
-    /// Returns the values, in the same order as `keys()` — so `keys()[i]` maps
-    /// to `values()[i]`.
-    ///
-    /// The array is a snapshot, but the values are not copied: a reference type
-    /// is shared with the map, so mutating a value obtained here also mutates
-    /// the one the map holds.
+    /// Lazily yields `(key, value)` pairs in insertion order. Each pair is read
+    /// when the iterator advances; creating the iterator does not copy entries.
+    /// Call `collect()` to capture an array. The caller must prevent writes to
+    /// the map during iteration, including writes from other tasks.
+    function entries(self) -> root.iter.Iterator<Item = (K, V), Error = never> throws never {
+        self.iter()
+    }
+
+    /// (internal) Reads one insertion-ordered pair, or `null` past the end.
+    /// The pair's declared slot types and reference sharing are preserved.
     //baml:local_twin
-    function values(self) -> V[] throws never {
+    function _entry_at(self, index: int) -> (K, V)? throws never {
         $rust_function
+    }
+
+    /// Builds a map from pairs in source order. A repeated key replaces its
+    /// value while keeping its first insertion position. Source errors propagate.
+    function from_entries<E>(entries: root.iter.Iterable<Item = (K, V), Error = E>) -> map<K, V>
+        throws E
+    {
+        let result: map<K, V> = {};
+        let iterator = entries.iter();
+        while (true) {
+            match (iterator.next()) {
+                root.iter.Done => {
+                    break;
+                },
+                let pair: (K, V) => {
+                    result.set(pair.0, pair.1);
+                },
+            }
+        }
+        result
     }
 
     /// Inserts or replaces the entry for `key` and returns the previous value,
@@ -869,10 +1031,9 @@ interface Summable {
     /// Adds every element left to right, starting from the additive identity,
     /// so an empty collection sums to that identity.
     ///
-    /// `throws never` does not make summation total: an implementation over a
-    /// bounded integer type overflows the same way repeated `+` does, and
-    /// overflow is a panic rather than an error. See each implementation for
-    /// its range behaviour.
+    /// An implementation over a bounded integer type overflows the same way
+    /// repeated `+` does (`int` wraps). See each implementation for its range
+    /// behaviour.
     function sum(self) -> Self.Sum throws never;
 }
 
@@ -882,15 +1043,8 @@ implement Summable for int[] {
     /// Adds every element left to right starting from `0`, so an empty array
     /// sums to `0`.
     ///
-    /// The running total is range-checked at every step, exactly as repeated `+`
-    /// is, so a partial sum that leaves the `int` range panics even when the
-    /// final total would have landed back inside it. Fold with a `bigint`
-    /// accumulator, or map to `float`, when the intermediate values can grow past
-    /// `int`.
-    ///
-    /// # Panics
-    /// - `baml.panics.IntegerOverflow` when a running total leaves the `int`
-    ///   range.
+    /// The total wraps exactly as repeated `+` does. Fold with a `bigint`
+    /// accumulator, or map to `float`, when the values can grow past `int`.
     ///
     /// # Examples
     /// ```baml
@@ -1003,12 +1157,8 @@ implement FloatStats for float[] {
 // only public surface; these are the thin native shims they delegate to.
 
 /// (internal) Native backing for `int[].sum()`; call that instead. Adds every
-/// element left to right starting from `0`, range-checking the running total at
-/// each step. The empty array sums to `0`.
-///
-/// # Panics
-/// - `baml.panics.IntegerOverflow` when a running total leaves the `int` range.
-//baml:fallible
+/// element left to right starting from `0`, wrapping like `+`. The empty array
+/// sums to `0`.
 function _sum_int(values: int[]) -> int throws never {
     $rust_function
 }

@@ -187,10 +187,12 @@ function run_tests(package: reflect.Package, names: string[]) -> Outcome throws 
             if (missing.length() > 0) {
                 return MissingTests {
                     names: missing,
-                    defined: table.keys(),
+                    defined: table.keys().collect(),
                 };
             }
-            let failures = table.keys().filter_map((n) -> { failure_of(table, n) });
+            let failures = table.keys().collect().filter_map((n) -> {
+                failure_of(table, n)
+            });
             if (failures.length() > 0) {
                 FailedTests { failures }
             } else {

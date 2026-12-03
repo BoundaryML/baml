@@ -415,7 +415,7 @@ function elem_type<T>(xs: T[]) -> string {
 }
 
 function values_of<T>(m: map<string, T>) -> T[] {
-  m.values()
+  m.values().collect()
 }
 
 // ---------------------------------------------------------------------------

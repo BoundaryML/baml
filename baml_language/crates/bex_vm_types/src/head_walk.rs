@@ -233,7 +233,8 @@ macro_rules! walk_object_heads {
                 | Object::Uint8Array(_)
                 | Object::Tombstone
                 | Object::Instance
-                | Object::Float(_) => {}
+                | Object::Float(_)
+                | Object::Int(_) => {}
                 #[cfg(feature = "heap_debug")]
                 Object::Sentinel(_) => {}
             }

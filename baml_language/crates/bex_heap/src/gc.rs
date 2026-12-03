@@ -749,6 +749,7 @@ pub(crate) fn visit_refs(obj: &mut Object, visit: &mut impl FnMut(&mut HeapPtr))
         | Object::Bigint(_)
         | Object::Uint8Array(_)
         | Object::Float(_)
+        | Object::Int(_)
         | Object::Tombstone => {}
         #[cfg(feature = "heap_debug")]
         Object::Sentinel(_) => {}
@@ -883,7 +884,6 @@ fn visit_package_refs(
         .chain(package.type_aliases.values_mut())
         .chain(package.edges.values_mut().map(|edge| &mut edge.target))
         .chain(package.init.iter_mut())
-        .chain(package.test_init.iter_mut())
         .for_each(&mut *visit);
     if let Slots::Own { cells, .. } = &package.slots {
         for slot in cells.iter() {

@@ -309,7 +309,7 @@ fn resolve_enums(ty: &mut BamlType, package: &str, scope: &str, enums: &PackageE
             resolve_enums(key, package, scope, enums);
             resolve_enums(value, package, scope, enums);
         }
-        BamlType::Union(members) => {
+        BamlType::Union(members) | BamlType::Tuple(members) => {
             for member in members {
                 resolve_enums(member, package, scope, enums);
             }
@@ -985,6 +985,9 @@ fn type_expr_to_baml_type_with_self(
         }
         TypeExprKind::Optional { inner, .. } => BamlType::Optional(Box::new(recurse(inner))),
         TypeExprKind::List { inner, .. } => BamlType::List(Box::new(recurse(inner))),
+        TypeExprKind::Tuple { elements, .. } => {
+            BamlType::Tuple(elements.iter().map(recurse).collect())
+        }
         TypeExprKind::Map { key, value, .. } => {
             BamlType::Map(Box::new(recurse(key)), Box::new(recurse(value)))
         }
@@ -1115,7 +1118,7 @@ fn is_empty_map_default(func: &FunctionDef, param: &baml_compiler2_ast::Param) -
     param.default.is_some_and(|default| {
         matches!(
             &func.defaults.exprs.exprs[default.expr()],
-            baml_compiler2_ast::Expr::Map { entries } if entries.is_empty()
+            baml_compiler2_ast::Expr::Map { members } if members.is_empty()
         )
     })
 }
@@ -1225,7 +1228,12 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
         }
         TypeExprKind::Literal { .. } => BamlType::Named("literal".to_string()),
         TypeExprKind::Function { .. } => BamlType::Named("function".to_string()),
-        TypeExprKind::Tuple { .. } => BamlType::Named("tuple".to_string()),
+        TypeExprKind::Tuple { elements, .. } => BamlType::Tuple(
+            elements
+                .iter()
+                .map(|ty| type_expr_to_baml_type(ty, generics))
+                .collect(),
+        ),
         TypeExprKind::AssociatedTypeProjection { .. }
         | TypeExprKind::Unknown
         | TypeExprKind::Missing

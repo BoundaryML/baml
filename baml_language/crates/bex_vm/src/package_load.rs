@@ -524,6 +524,7 @@ fn fill_package_slots(
                 })
                 .collect(),
             metadata: pkg.metadata.clone(),
+            build_id: None,
             classes: resolve_members(heap, &pkg.classes),
             enums: resolve_members(heap, &pkg.enums),
             interfaces: resolve_members(heap, &pkg.interfaces),
@@ -537,9 +538,6 @@ fn fill_package_slots(
             surface: bex_vm_types::types::ExportSurface::Compiled(pkg.interface_blob.clone()),
             init: pkg
                 .init
-                .map(|index| heap.compile_time_ptr(index.into_raw())),
-            test_init: pkg
-                .test_init
                 .map(|index| heap.compile_time_ptr(index.into_raw())),
             diagnostics: Vec::new(),
             session: None,

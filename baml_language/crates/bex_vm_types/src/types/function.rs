@@ -63,68 +63,6 @@ unsafe impl Send for FunctionKind {}
 #[allow(unsafe_code)]
 unsafe impl Sync for FunctionKind {}
 
-/// A runtime-only compiled body, type-erased because this crate cannot depend on the VM.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CompiledBody {
-    ptr: *const (),
-    slots: u32,
-    cause_slot: Option<u32>,
-    framed: bool,
-}
-
-impl CompiledBody {
-    /// # Safety
-    ///
-    /// `ptr` must be a `bex_vm::compiled_rt::CompiledFn` function pointer.
-    #[must_use]
-    #[allow(unsafe_code)]
-    pub const unsafe fn new(
-        ptr: *const (),
-        slots: u32,
-        cause_slot: Option<u32>,
-        framed: bool,
-    ) -> Self {
-        Self {
-            ptr,
-            slots,
-            cause_slot,
-            framed,
-        }
-    }
-
-    /// The erased body.
-    #[must_use]
-    pub const fn ptr(self) -> *const () {
-        self.ptr
-    }
-
-    /// The number of frame slots reserved from the locals offset, including the cause slot.
-    #[must_use]
-    pub const fn slots(self) -> u32 {
-        self.slots
-    }
-
-    /// The slot for the handled error's context, null outside a handler, or `None` without `catch`.
-    #[must_use]
-    pub const fn cause_slot(self) -> Option<u32> {
-        self.cause_slot
-    }
-
-    /// Whether the body must run with a VM frame: it binds types into its
-    /// frame, resolves a trace hook, activates a span scope, or returns a
-    /// turn charged as model usage.
-    #[must_use]
-    pub const fn framed(self) -> bool {
-        self.framed
-    }
-}
-
-// SAFETY: `CompiledBody` contains only an immutable function pointer and slot metadata.
-#[allow(unsafe_code)]
-unsafe impl Send for CompiledBody {}
-#[allow(unsafe_code)]
-unsafe impl Sync for CompiledBody {}
-
 // Borsh proxy mirroring the previous serde-side shape — `Native(*const ())`
 // is runtime-only and must collapse to `NativeUnresolved` on the wire.
 #[derive(BorshSerialize, BorshDeserialize)]
@@ -224,8 +162,6 @@ pub enum FunctionIdentity {
     /// calls before storing the result. It is identified by its binding, so a
     /// trace through a failing initializer names the global.
     InitLet(ItemPath),
-    /// A package's `$init_test` chainer.
-    InitTest,
     /// A trampoline the VM synthesizes at run time to enter a callee from the
     /// host; `callee` is the callee's rendered name, display only. Never in
     /// an executable: `Program::validate` refuses one.
@@ -271,11 +207,7 @@ impl FunctionIdentity {
             Self::Declared(FnPath::Method { name, .. }) => Some(name),
             Self::InterfaceBody(BodyKey::Default { method, .. }) => Some(method),
             Self::InterfaceBody(BodyKey::ImplMethod(body)) => Some(&body.method),
-            Self::Synthetic { .. }
-            | Self::Init
-            | Self::InitLet(_)
-            | Self::InitTest
-            | Self::Entry(_) => None,
+            Self::Synthetic { .. } | Self::Init | Self::InitLet(_) | Self::Entry(_) => None,
         }
     }
 
@@ -300,7 +232,6 @@ impl FunctionIdentity {
             | Self::Synthetic { .. }
             | Self::Init
             | Self::InitLet(_)
-            | Self::InitTest
             | Self::Entry(_) => &[],
         }
     }
@@ -345,7 +276,6 @@ impl FunctionIdentity {
             }
             Self::Init => "$init".to_string(),
             Self::InitLet(path) => crate::init_let_helper_name(&path.render_under(label)),
-            Self::InitTest => "$init_test".to_string(),
             Self::Entry(callee) => format!("$entry::{callee}"),
         }
     }
@@ -369,7 +299,7 @@ impl FunctionIdentity {
                 segments.join(".")
             }
             Self::Synthetic { .. } => format!(".{}", self.tail(label)),
-            Self::Init | Self::InitLet(_) | Self::InitTest | Self::Entry(_) => self.tail(label),
+            Self::Init | Self::InitLet(_) | Self::Entry(_) => self.tail(label),
         }
     }
 }
@@ -518,10 +448,6 @@ pub struct Function {
     /// Type of function.
     pub kind: FunctionKind,
 
-    /// A load-time replacement for bytecode execution, omitted from serialization.
-    #[borsh(skip)]
-    pub compiled_body: Option<CompiledBody>,
-
     /// Current immutable/resolved telemetry policy. This runtime-only atomic
     /// is not serialized; loaded programs begin at policy zero and the engine
     /// may publish a newer policy while calls are in flight.
@@ -659,6 +585,18 @@ impl Function {
     pub fn name(&self) -> String {
         self.identity
             .render(super::owner::package_label(self.owner).as_ref())
+    }
+
+    /// The name a function inlined into this one displays as: what its own
+    /// [`Self::name`] renders.
+    #[must_use]
+    pub fn inlined_name(&self, inlined: &crate::bytecode::InlineFrame) -> String {
+        match &inlined.package {
+            Some(label) => inlined.function.render(Some(label)),
+            None => inlined
+                .function
+                .render(super::owner::package_label(self.owner).as_ref()),
+        }
     }
 
     /// The name the function was declared with; see
@@ -915,7 +853,6 @@ impl Function {
             | FunctionIdentity::Synthetic { .. }
             | FunctionIdentity::Init
             | FunctionIdentity::InitLet(_)
-            | FunctionIdentity::InitTest
             | FunctionIdentity::Entry(_) => None,
         };
         let (parent_function, lambda_path) = match &self.identity {
@@ -952,6 +889,7 @@ impl Function {
             package_name,
             compilation_unit_hash: super::owner::package_compilation_unit_hash(self.owner)
                 .map(|hash| hash.0),
+            build_id: super::owner::package_build_id(self.owner),
             namespace,
             argument_layout: self.telemetry_argument_layout(),
             source_map: self.telemetry_source_map(),

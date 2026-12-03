@@ -1368,7 +1368,9 @@ fn type_info_for_source_definition(
             let data = baml_compiler2_hir::item_data::let_data(db, loc);
             let kind = match data.origin {
                 baml_compiler2_ast::ast::LetOrigin::Client => "client",
-                baml_compiler2_ast::ast::LetOrigin::Source => "const",
+                baml_compiler2_ast::ast::LetOrigin::Source
+                | baml_compiler2_ast::ast::LetOrigin::TestFile
+                | baml_compiler2_ast::ast::LetOrigin::TestList => "const",
             };
             // A global reads as the binding it is: its keyword, name, and the
             // one type every reader sees (the annotation, or the widened
@@ -2341,7 +2343,7 @@ mod tests {
         let TypeInfo::Documentation { detail, .. } = info_at(&test) else {
             panic!("builtin type hovers as documentation");
         };
-        assert!(detail.contains("A 63-bit signed integer"));
+        assert!(detail.contains("A 64-bit signed integer"));
         assert!(!detail.contains("with checked arithmetic"));
     }
 
@@ -2627,7 +2629,10 @@ class Foo<[CURSOR] {
 }"#,
         );
         let (declaration, owner, _) = symbol_parts(info_at(&test));
-        assert_eq!(declaration, "function keys(self) -> K[] throws never");
+        assert_eq!(
+            declaration,
+            "function keys(self) -> root.iter.Iterator<Item = K, Error = never> throws never"
+        );
         assert_eq!(owner.as_deref(), Some("map<K, V>"));
     }
 

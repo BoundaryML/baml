@@ -326,6 +326,7 @@ function leaning_of(cases: Surfaced[], support: int, bar: int, carried: bool) ->
     }
     let leaning = counts
         .values()
+        .collect()
         .filter((t) -> { t.n >= support && lean(t, total, compiling) > bar })
         .sort_by_key((t) -> {
             // Furthest lean first, then the better supported.

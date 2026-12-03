@@ -336,6 +336,7 @@ impl TraceSnapshotBuilder {
             }
             Object::Bigint(value) => self.alloc(TraceValue::Bigint(value.to_string())),
             Object::Float(value) => self.alloc(TraceValue::Float(*value)),
+            Object::Int(value) => self.alloc(TraceValue::Int(*value)),
             Object::Uint8Array(bytes) => {
                 let bytes = bytes.lock();
                 let mut copied = Vec::new();
@@ -401,6 +402,7 @@ impl TraceSnapshotBuilder {
                     let value = match value {
                         Field::Value(value) => self.copy_value(heap, permit, value)?,
                         Field::Float(float) => self.alloc(TraceValue::Float(float))?,
+                        Field::Int(int) => self.alloc(TraceValue::Int(int))?,
                     };
                     fields.push((name, value));
                 }
@@ -598,7 +600,8 @@ fn unsupported_object_message(object: &Object) -> &'static str {
         | Object::Instance
         | Object::RustInstance(_)
         | Object::Variant(_)
-        | Object::Float(_) => "unsupported value",
+        | Object::Float(_)
+        | Object::Int(_) => "unsupported value",
     }
 }
 

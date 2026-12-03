@@ -308,9 +308,9 @@ test "float_itrunc_negative" {
     assert.equal((-3.7).itrunc(), -3)
 }
 
-// -2^62 (BAML int.min_value()) is exactly representable as f64.
-test "float_iround_at_i63_min_is_ok" {
-    assert.equal((-4611686018427387904.0).iround(), -4611686018427387904)
+// -2^63 (BAML int.min_value()) is exactly representable as f64.
+test "float_iround_at_int_min_is_ok" {
+    assert.equal((-9223372036854775808.0).iround(), int.min_value())
 }
 
 test "float_iround_too_large_throws" {
@@ -804,6 +804,7 @@ class FixedFloatRng {
 
 test "float_random_uses_rng" {
     assert.equal(float.random(rng = FixedFloatRng { draw: 0 }), 0.0);
+    // The smallest draw sets only the top bit of the 53 bits used.
     assert.equal(float.random(rng = FixedFloatRng { draw: int.min_value() }), 0.5);
     let high = float.random(rng = FixedFloatRng { draw: -1 });
     assert.is_true(high > 0.99 && high < 1.0)
@@ -1435,4 +1436,13 @@ test "float_signed_zero_literals_stay_distinct" {
     let negative = -0.0;
     assert.equal(negative.signum(), -1.0);
     assert.equal((0.0).atan2(-0.0), float.pi())
+}
+
+// ─── remainder ────────────────────────────────────────────────────────────────
+// The operands are read from an array, so the remainder is computed when the
+// test runs and not by the compiler.
+test "float_remainder_of_values_read_at_run_time" {
+    let values = [7.5, 2.0, -7.5];
+    assert.equal(values[0] % values[1], 1.5);
+    assert.equal(values[2] % values[1], -1.5)
 }

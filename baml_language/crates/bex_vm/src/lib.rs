@@ -34,7 +34,6 @@ pub mod package_ai;
 pub mod package_baml;
 pub mod package_load;
 pub mod package_reflect;
-pub mod package_testing;
 pub mod package_trace;
 pub mod reachable;
 pub mod telemetry;
@@ -53,10 +52,7 @@ pub use indexable::EvalStack;
 pub use package_baml::NativeFunction;
 pub use type_match::{Primitive, value_is_member, value_primitive};
 #[doc(hidden)]
-pub use vm::compiled_rt;
 pub use vm::{
     BexVm, BoundCheck, BoundParts, BytecodeFrame, BytecodeProgram, Frame, FrameTypeArgs,
-    VmEventSourceLocation, VmExecState,
-    compiled_rt::{CompiledBodies, CompiledBodyTable},
-    convert_program, prepare_compact_code,
+    VmEventSourceLocation, VmExecState, convert_program, prepare_compact_code,
 };

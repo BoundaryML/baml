@@ -169,8 +169,14 @@ fn optional_param_metadata_and_omitted_sentinel_emit() {
         "expected default prologue to compare against OmittedArg"
     );
 
-    let main_idx = callable(&program, "user.main");
-    let bex_vm_types::Object::Function(main) = &(*program.objects)[main_idx] else {
+    // The call site's sentinel, where the call is still a call: at `Two` it
+    // is inlined and the omission folds away with it.
+    let unoptimized = CheckedWorld::collect(&db, db.workspace_root().expect("workspace root"))
+        .expect("the world checks")
+        .compile_with(OptLevel::One, prefix(OptLevel::One))
+        .expect("compilation should succeed");
+    let main_idx = callable(&unoptimized, "user.main");
+    let bex_vm_types::Object::Function(main) = &(*unoptimized.objects)[main_idx] else {
         panic!("expected user.main to be a function");
     };
     assert!(
@@ -231,12 +237,25 @@ fn let_binding_global_slot_and_init_function() {
     );
 }
 
-// ─── Phase 4.6 $init_test chainer tests ───────────────────────────────────────
+// ─── Test file globals ──────────────────────────────────────────────────────
 
-/// Verify that when a file contains `test` blocks, a root `$init_test` chainer
-/// is the user package's `test_init`, with `arity: 1`.
+/// A file with `test` blocks declares one `$tests_<file>` global, written by
+/// the package's `$init`: the declaration the testing package finds a
+/// package's tests through. A file without tests declares none.
 #[test]
-fn init_test_chainer_synthesized_when_tests_present() {
+fn test_blocks_declare_one_test_file_global() {
+    let test_globals = |program: &bex_vm_types::Program| -> usize {
+        user_package(program)
+            .1
+            .globals
+            .keys()
+            .filter(|path| {
+                matches!(path, bex_vm_types::DeclPath::Let(name)
+                    if name.name.as_str().starts_with("$tests_"))
+            })
+            .count()
+    };
+
     let mut db = make_db();
     db.file(
         "test.baml",
@@ -250,54 +269,19 @@ fn init_test_chainer_synthesized_when_tests_present() {
         }
         "#,
     );
-
     let program = compile(&db);
-
-    // The root $init_test chainer is the user package's test init, and it
-    // owns a global slot.
-    let (_, user) = user_package(&program);
-    let test_init = user
-        .test_init
-        .expect("expected the user package to own an `$init_test` after test block synthesis");
+    assert_eq!(test_globals(&program), 1);
     assert!(
-        program
-            .globals
-            .contains(&bex_vm_types::ConstValue::Object(test_init)),
-        "expected `$init_test` to own a global slot"
+        user_package(&program).1.init.is_some(),
+        "the package's `$init` writes the test file global"
     );
 
-    // Verify the chainer function has arity 1 (takes the registry parameter)
-    let fn_obj_idx = test_init.raw();
-    // program.objects derefs to Vec<Object> via Deref, so a plain usize index works.
-    let fn_obj = &(*program.objects)[fn_obj_idx];
-    let bex_vm_types::Object::Function(chainer) = fn_obj else {
-        panic!("expected $init_test to be a Function object, got: {fn_obj:?}");
-    };
-    assert_eq!(
-        chainer.arity, 1,
-        "expected $init_test chainer to have arity 1, got: {}",
-        chainer.arity
-    );
-    assert_eq!(chainer.param_names, vec!["registry"]);
-    assert_eq!(chainer.param_types.len(), 1);
-    assert_eq!(chainer.param_has_default, vec![false]);
-}
-
-/// Verify that when a file has NO test blocks, no `$init_test` chainer is synthesized.
-#[test]
-fn no_init_test_chainer_when_no_tests() {
     let mut db = make_db();
     db.file(
         "test.baml",
         "function greet(name: string) -> string { return name; }",
     );
-
-    let program = compile(&db);
-
-    assert!(
-        user_package(&program).1.test_init.is_none(),
-        "expected no `$init_test` when no test blocks are present"
-    );
+    assert_eq!(test_globals(&compile(&db)), 0);
 }
 
 /// Verify that multiple client declarations:
@@ -576,14 +560,21 @@ function main(n: int) -> int {{
                     code.exception_handlers_for_pc(outer).next().is_none(),
                     "the last handler must not catch its own failures"
                 );
-                let throw_pc = code
-                    .instructions
-                    .iter()
-                    .position(|op| matches!(op, Instruction::Throw))
-                    .expect("first arm throws a new value");
+                // `fail`'s own throw may be inlined ahead of the first arm's,
+                // where both handlers cover it. The first arm's throw is
+                // covered by the second handler alone.
                 assert!(
-                    code.exception_handlers_for_pc(throw_pc)
-                        .any(|entry| entry.handler_pc == outer),
+                    code.instructions
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, op)| matches!(op, Instruction::Throw))
+                        .any(|(throw_pc, _)| {
+                            let covering: Vec<_> = code
+                                .exception_handlers_for_pc(throw_pc)
+                                .map(|entry| entry.handler_pc)
+                                .collect();
+                            covering.contains(&outer) && !covering.contains(&inner)
+                        }),
                     "throws in the first arm must enter the second handler"
                 );
                 let compact = code.lower_to_compact();

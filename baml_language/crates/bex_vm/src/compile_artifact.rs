@@ -321,6 +321,7 @@ mod memory_tests {
                         git: None,
                         source_hash: [2; 32],
                         compilation_unit_hash: [3; 32],
+                        parent_build_id: None,
                     },
                     package: btel_types::PackageRecord {
                         compilation_unit_hash: [3; 32],

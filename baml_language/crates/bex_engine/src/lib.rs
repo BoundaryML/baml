@@ -97,8 +97,6 @@ mod telemetry;
 #[cfg(not(target_arch = "wasm32"))]
 pub use bcs_api::diagnostics::Diagnostic as CloudAuthorizationFailure;
 mod thread;
-/// Compiled bodies supplied through [`EngineConfig::compiled_bodies`].
-pub use bex_vm::{CompiledBodies, CompiledBodyTable, compiled_rt::STACKFUL_FIBERS_SUPPORTED};
 #[cfg(not(target_arch = "wasm32"))]
 pub use btel_types::ProcessStatus;
 #[cfg(all(not(target_arch = "wasm32"), feature = "telemetry_diagnostics"))]
@@ -164,6 +162,10 @@ pub use tokio_util::sync::CancellationToken;
 struct PendingRuntimeCompile {
     request: bex_vm_types::RuntimeCompileRequest,
     pins: IndexMap<String, bex_external_types::Handle>,
+    /// The build of the code that asked for the compile, when its package
+    /// carries one: a package itself compiled at run time. `None` for the
+    /// program's own code.
+    caller_build: Option<[u8; 16]>,
 }
 
 /// Compiler implementation injected by an assembly crate above the runtime.
@@ -1135,8 +1137,6 @@ pub struct EngineConfig {
     pub artifact_telemetry: Option<btel_settings::artifact::ArtifactTelemetry>,
     #[cfg(not(target_arch = "wasm32"))]
     pub recording: Option<TelemetryRecording>,
-    /// Compiled bodies and the verified digest of the artifact containing `program`.
-    pub compiled_bodies: Option<bex_vm::CompiledBodies>,
     /// The heap's collection policy before the environment: baked values and
     /// the variable names that override them (`BAML_GC_*` by default).
     pub gc: GcConfig,
@@ -1152,7 +1152,6 @@ impl Default for EngineConfig {
             artifact_telemetry: None,
             #[cfg(not(target_arch = "wasm32"))]
             recording: None,
-            compiled_bodies: None,
             gc: GcConfig::default(),
         }
     }
@@ -1285,9 +1284,6 @@ pub struct BexEngine {
     _globals_permit: bex_heap::InactiveHeapPermit<SharedGlobals>,
     /// Resolved function/class/enum names for lookup
     resolved_function_names: HashMap<String, (HeapPtr, bex_vm_types::FunctionKind)>,
-    /// The world's root package — the one the program was compiled for:
-    /// whose tests a run collects.
-    root_package: HeapPtr,
     /// The class that owns each method, from the classes' own method
     /// tables: what tells a callee's class-generic prefix from its own.
     method_owners: HashMap<HeapPtr, HeapPtr>,
@@ -2025,7 +2021,6 @@ impl BexEngine {
             artifact_telemetry,
             #[cfg(not(target_arch = "wasm32"))]
             recording,
-            compiled_bodies,
             gc,
         } = config;
         // Before any other work: a bad GC variable stops startup here.
@@ -2096,22 +2091,19 @@ impl BexEngine {
         // Convert the pure bytecode to a VM-ready program with native functions
         // attached. It is lowered below, once float boxing has settled the
         // constants.
-        let bytecode = bex_vm::vm::convert_program_for_load(
-            bytecode_program,
-            auto_telemetry_level.is_some(),
-            compiled_bodies,
-        )
-        .map_err(EngineError::VmInternalError)?;
+        let bytecode =
+            bex_vm::vm::convert_program_for_load(bytecode_program, auto_telemetry_level.is_some())
+                .map_err(EngineError::VmInternalError)?;
 
         // Extract compile-time objects for the heap
         let mut compile_time_objects: Vec<Object> = bytecode.objects.into_iter().collect();
 
-        // Box every reachable `ConstValue::Float` that has no inline `Value`
-        // encoding (NaN, ±inf, extreme magnitudes) into a compile-time
-        // `Object::Float`. `bytecode.globals` are rewritten further down,
-        // during the `ConstValue` → `Value` conversion, using the returned
-        // index map.
-        let float_indices = bex_vm_types::types::box_compile_time_floats(
+        // Box every reachable numeric constant that has no inline `Value`
+        // encoding (floats: NaN, ±inf, extreme magnitudes; ints outside the
+        // inline range) into a compile-time `Object::Float` / `Object::Int`.
+        // `bytecode.globals` are rewritten further down, during the
+        // `ConstValue` → `Value` conversion, using the returned index map.
+        let boxed_constants = bex_vm_types::types::box_compile_time_constants(
             &mut compile_time_objects,
             &bytecode.globals,
         );
@@ -2156,7 +2148,6 @@ impl BexEngine {
         // Shared with every VM so spawned workers see the same package index
         // without re-resolving it.
         let packages = Arc::new(package_index);
-        let root_package = packages.root();
         // Calls consult redirects only in a program that can be swapped.
         let hotswap_baseline = hotswap_baseline.filter(|_| baml_env::hotswap_enabled());
         if hotswap_baseline.is_some() {
@@ -2240,18 +2231,15 @@ impl BexEngine {
             pending_globals[slot] = true;
         }
 
-        // Float globals with no inline encoding were redirected to
-        // compile-time Object::Float entries by the boxing pre-pass above; the
-        // rest resolve inline in `to_value`.
+        // Numeric globals with no inline encoding were redirected to
+        // compile-time boxes by the boxing pre-pass above; the rest resolve
+        // inline in `to_value`.
         let globals_vec: Vec<Value> = bytecode
             .globals
             .into_iter()
-            .map(|cv| match cv {
-                bex_vm_types::ConstValue::Float(f) if float_indices.contains_key(&f) => {
-                    let idx = float_indices[&f];
-                    Value::object(heap.compile_time_ptr(idx))
-                }
-                other => other.to_value(|idx| heap.compile_time_ptr(idx.into_raw())),
+            .map(|cv| match boxed_constants.index_of(&cv) {
+                Some(idx) => Value::object(heap.compile_time_ptr(idx)),
+                None => cv.to_value(|idx| heap.compile_time_ptr(idx.into_raw())),
             })
             .collect();
         // Mutable during `$init` so `StoreGlobal` can populate top-level let
@@ -2574,7 +2562,6 @@ impl BexEngine {
             globals,
             _globals_permit: globals_permit,
             resolved_function_names,
-            root_package,
             method_owners,
             resolved_class_names,
             #[cfg(not(target_arch = "wasm32"))]
@@ -3874,7 +3861,7 @@ impl BexEngine {
     }
 
     /// Call a function resolved by identity — the name boundary is
-    /// [`Self::lookup_function`]; a package's `$init_test`, which no host
+    /// [`Self::lookup_function`]; a package's `$init`, which no host
     /// names, arrives here straight from its package table. `function_name`
     /// labels diagnostics only.
     async fn call_resolved_with_trace(
@@ -4772,6 +4759,9 @@ impl BexEngine {
                                 }
                                 bex_vm_types::Field::Float(float) => {
                                     Ok(sys_types::OpValue::External(BexExternalValue::Float(float)))
+                                }
+                                bex_vm_types::Field::Int(int) => {
+                                    Ok(sys_types::OpValue::External(BexExternalValue::Int(int)))
                                 }
                             })
                             .collect::<Result<_, _>>()?;
@@ -5682,85 +5672,6 @@ impl BexEngine {
             .collect()
     }
 
-    // ========================================================================
-    // Test Collection API
-    // ========================================================================
-
-    /// The root package's `$init_test` chainer: `None` when the root declares
-    /// no test blocks.
-    fn root_test_init(&self) -> Option<HeapPtr> {
-        // SAFETY: the package index holds compile-time package objects.
-        match unsafe { self.root_package.get() } {
-            Object::Package(package) => package.test_init,
-            _ => None,
-        }
-    }
-
-    /// Collect the root package's tests by invoking its `$init_test(collector)`.
-    ///
-    /// Returns a `BexExternalValue::Handle` pointing to a live `testing.TestRegistry`
-    /// heap object (GC-rooted), or `BexExternalValue::Null` if the package has no tests.
-    ///
-    /// If the root has no test blocks, `$init_test` will not exist in the program
-    /// and `Null` is returned immediately.
-    ///
-    /// # Arguments
-    ///
-    /// - `cancel`: A [`CancellationToken`] for caller-controlled cancellation.
-    pub async fn collect_tests(
-        self: &Arc<Self>,
-        call_id: CallId,
-        cancel: CancellationToken,
-    ) -> Result<BexExternalValue, EngineError> {
-        // A root with no test blocks has no `$init_test`.
-        let Some(test_init) = self.root_test_init() else {
-            return Ok(BexExternalValue::Null);
-        };
-
-        let ctx = || {
-            FunctionCallContextBuilder::new(call_id)
-                .with_cancel_token(cancel.clone())
-                .build()
-        };
-
-        // Step 1: Create a live TestCollector on the heap
-        let collector = self
-            .call_function(
-                "testing.TestCollector.new",
-                vec![BexExternalValue::String("".into())],
-                ctx(),
-                false, // return Handle, not deep copy
-            )
-            .await?;
-
-        // Step 2: Populate the collector in-place via $init_test. The call's
-        // outer error is the entry failing to start; its `value` is the run
-        // itself, where a registration throw (a reserved `::` in a test name)
-        // surfaces and must fail discovery rather than yield an empty registry.
-        self.call_resolved_with_trace(
-            test_init,
-            bex_vm_types::FunctionKind::Bytecode,
-            "$init_test",
-            SentArgs::Host(vec![BexCallArg::Provided(Box::new(collector.clone()))]),
-            ctx(),
-            true, // return value is null, doesn't matter
-        )
-        .await?
-        .value?;
-
-        // Step 3: Wrap in a TestRegistry
-        let registry = self
-            .call_function(
-                "testing.TestRegistry.new",
-                vec![collector],
-                ctx(),
-                false, // return Handle to live registry
-            )
-            .await?;
-
-        Ok(registry)
-    }
-
     /// Run GC if conditions are met (called at safepoints),
     /// or yield if another thread is running GC.
     ///
@@ -5777,7 +5688,7 @@ impl BexEngine {
         if i_am_checking {
             let checking = GcCheckGuard(&self.checking_gc);
             // We won the CAS, so we own the GC check.
-            if bex_vm::compiled_rt::collection_due(&self.heap) {
+            if self.heap.should_gc() {
                 let inactive = permit.release();
                 self.collect_garbage_with_reason("automatic").await;
                 permit = inactive.acquire().await;
@@ -5804,7 +5715,7 @@ impl BexEngine {
             .is_ok();
         if i_am_checking {
             let _checking = GcCheckGuard(&self.checking_gc);
-            if bex_vm::compiled_rt::collection_due(&self.heap) {
+            if self.heap.should_gc() {
                 self.collect_garbage_with_reason("automatic").await;
             }
         }
@@ -5979,6 +5890,7 @@ impl BexEngine {
                 Object::String(value) => value.to_string(),
                 Object::Bigint(value) => value.to_string(),
                 Object::Float(value) => value.to_string(),
+                Object::Int(value) => value.to_string(),
                 _ => return None,
             },
         };
@@ -6862,7 +6774,10 @@ impl BexEngine {
                         let return_value = match value.as_object_ptr() {
                             Some(ptr)
                                 if !copy_objects
-                                    && !matches!(unsafe { ptr.get() }, Object::Float(_)) =>
+                                    && !matches!(
+                                        unsafe { ptr.get() },
+                                        Object::Float(_) | Object::Int(_)
+                                    ) =>
                             {
                                 BexExternalValue::Handle(self.heap.create_handle(ptr))
                             }
@@ -8152,6 +8067,7 @@ impl BexEngine {
                 record_build: None,
             },
             pins,
+            caller_build: vm.running_package_build(),
         })
     }
 
@@ -8297,6 +8213,8 @@ impl BexEngine {
                 record_build: None,
             },
             pins: IndexMap::new(),
+            // A session's submission is no build, so it names no parent.
+            caller_build: None,
         })
     }
 
@@ -8472,8 +8390,14 @@ impl BexEngine {
             }
         }
 
-        #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
-        let PendingRuntimeCompile { mut request, pins } = pending;
+        // Wasm registers no builds, so it neither describes one nor names
+        // its parent.
+        #[cfg_attr(target_arch = "wasm32", expect(unused_mut, unused_variables))]
+        let PendingRuntimeCompile {
+            mut request,
+            pins,
+            caller_build,
+        } = pending;
         let compiler = self.runtime_compiler.clone();
         // A whole package compiled while builds register with BCS is a build
         // of its own (BEP-088): the compile describes it, and it registers
@@ -8488,7 +8412,7 @@ impl BexEngine {
         {
             request.record_build = delivery
                 .as_ref()
-                .and_then(telemetry::RecordingDelivery::record_build);
+                .and_then(|delivery| delivery.record_build(caller_build));
         }
         let compile = async move {
             let Some(compiler) = compiler else {

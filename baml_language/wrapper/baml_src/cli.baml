@@ -1,4 +1,4 @@
-// The wrapper's command line. The wrapper owns `toolchain` and `self`;
+// The wrapper's command line. The wrapper owns `toolchain`, `self` and `self-update`;
 // every other command belongs to the selected toolchain's CLI and is
 // forwarded with its tokens untouched.
 
@@ -42,6 +42,7 @@ const ROOT_HELP = `
 
     Wrapper commands:
       toolchain     Manage language toolchains
+      self-update   Update the wrapper executable
       self update   Update the wrapper executable
 
     CLI commands (provided by the selected toolchain):
@@ -63,7 +64,7 @@ enum OutputFormat {
 }
 
 // The commands the wrapper runs itself.
-const WRAPPER_COMMANDS = ["toolchain", "self"];
+const WRAPPER_COMMANDS = ["toolchain", "self", "self-update"];
 
 class WrapperCli {
     function command() -> root.clap.Command {
@@ -85,6 +86,7 @@ class WrapperCli {
                 ),
             )
             .subcommand(WrapperCli.toolchain())
+            .subcommand(WrapperCli.self_update_command("self-update"))
             .subcommand(WrapperCli.self_command());
         CLI_VALUE_OPTIONS.reduce(
             (spec: root.clap.Command, name: string) -> root.clap.Command {
@@ -171,10 +173,14 @@ class WrapperCli {
 
     function self_command() -> root.clap.Command {
         root.clap.Command.new("self").about("Manage the wrapper executable").subcommand(
-            root.clap.Command.new("update")
-                .about("Update the wrapper executable independently of language toolchains")
-                .after_help("Use baml toolchain status to check language updates."),
+            WrapperCli.self_update_command("update"),
         )
+    }
+
+    function self_update_command(name: string) -> root.clap.Command {
+        root.clap.Command.new(name)
+            .about("Update the wrapper executable independently of language toolchains")
+            .after_help("Use baml toolchain status to check language updates.")
     }
 
     // The CLI's `--output-format` also takes values only it understands,
@@ -254,7 +260,7 @@ class WrapperCli {
                     } else {
                         "baml"
                     }
-                } else if (command == "self") {
+                } else if (command == "self" || command == "self-update") {
                     "baml self update"
                 } else {
                     ["baml"].concat(path.slice(0, 2)).join(" ")

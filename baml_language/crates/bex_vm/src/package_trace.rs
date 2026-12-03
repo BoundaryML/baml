@@ -171,7 +171,7 @@ fn alloc_metadata<'a>(
             let value = match value {
                 None => Value::NULL,
                 Some(ContextValue::String(value)) => Value::object(vm.alloc_string(value.as_str())),
-                Some(ContextValue::Int(value)) => Value::int(*value),
+                Some(ContextValue::Int(value)) => vm.int_value(*value),
                 Some(ContextValue::Float(value)) => vm.float_value(*value),
                 Some(ContextValue::Bool(value)) => Value::bool(*value),
             };
@@ -531,6 +531,7 @@ fn start_span_impl(
                 lambda_path: None,
                 package_name: None,
                 compilation_unit_hash: None,
+                build_id: None,
                 namespace: vec![],
                 argument_layout: None,
                 source_map: None,

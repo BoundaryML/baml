@@ -59,7 +59,7 @@ function estimate_difficulty(issue: Issue) -> DifficultyEstimate {
 function format_repros(repros: Repro[]) -> string {
     repros
         .map((r: Repro) -> string {
-            "$ " + r.command + " — files: " + r.files.keys().join(", ")
+            "$ " + r.command + " — files: " + r.files.keys().collect().join(", ")
         })
         .join("\n")
 }

@@ -260,7 +260,7 @@ function check_on_canary(r: Repro, n: int) -> Verdict {
         .filter((k: string) -> bool {
             k.starts_with("baml_src/")
         })
-        .length()
+        .count()
         > 0;
     for (let name in r.files.keys()) {
         let path = dir + "/" + repro_file_path(name, prefixed);

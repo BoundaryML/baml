@@ -35,6 +35,7 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
             kind: PackageKind::Ordinary,
             edges: IndexMap::new(),
             metadata: None,
+            build_id: None,
             classes: IndexMap::new(),
             enums: IndexMap::new(),
             interfaces: IndexMap::new(),
@@ -48,7 +49,6 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
             objects: Objects::Own(Box::new([])),
             surface: ExportSurface::Projected,
             init: None,
-            test_init: None,
             diagnostics: Vec::new(),
             session: None,
         };
@@ -366,6 +366,7 @@ fn empty_package() -> Package {
         kind: PackageKind::Ordinary,
         edges: IndexMap::new(),
         metadata: None,
+        build_id: None,
         classes: IndexMap::new(),
         enums: IndexMap::new(),
         interfaces: IndexMap::new(),
@@ -379,7 +380,6 @@ fn empty_package() -> Package {
         objects: Objects::Own(Box::new([])),
         surface: ExportSurface::Projected,
         init: None,
-        test_init: None,
         diagnostics: Vec::new(),
         session: None,
     }

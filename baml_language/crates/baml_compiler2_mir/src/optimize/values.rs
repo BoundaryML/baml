@@ -131,14 +131,14 @@ fn fold_concat_parts(value: &mut Rvalue<'_>) {
 }
 
 fn fold<'db>(value: &Rvalue<'db>) -> Option<Constant<'db>> {
-    let int = |value| baml_type::Int63::new(value).map(|n| Constant::Int(n.get()));
+    let int = |value| Some(Constant::Int(value));
     match value {
         Rvalue::UnaryOp {
             op,
             operand: Operand::Constant(arg),
         } => match (op, arg) {
             (UnaryOp::Not, Constant::Bool(value)) => Some(Constant::Bool(!value)),
-            (UnaryOp::Neg, Constant::Int(value)) => int(value.checked_neg()?),
+            (UnaryOp::Neg, Constant::Int(value)) => int(value.wrapping_neg()),
             (UnaryOp::Neg, Constant::Float(value)) if value.is_finite() => {
                 Some(Constant::Float(-value))
             }
@@ -158,16 +158,19 @@ fn fold<'db>(value: &Rvalue<'db>) -> Option<Constant<'db>> {
             right: Operand::Constant(right),
         } => match (left, right) {
             (Constant::Int(a), Constant::Int(b)) => match op {
-                BinOp::Add => int(a.checked_add(*b)?),
-                BinOp::Sub => int(a.checked_sub(*b)?),
-                BinOp::Mul => int(a.checked_mul(*b)?),
-                BinOp::Div => int(a.checked_div(*b)?),
-                BinOp::Mod => int(a.checked_rem(*b)?),
+                // Int arithmetic wraps; only a zero divisor stays unfolded, so
+                // the runtime raises `DivisionByZero`.
+                BinOp::Add => int(a.wrapping_add(*b)),
+                BinOp::Sub => int(a.wrapping_sub(*b)),
+                BinOp::Mul => int(a.wrapping_mul(*b)),
+                BinOp::Div if *b != 0 => int(a.wrapping_div(*b)),
+                BinOp::Mod if *b != 0 => int(a.wrapping_rem(*b)),
+                BinOp::Div | BinOp::Mod => None,
                 BinOp::BitAnd => int(a & b),
                 BinOp::BitOr => int(a | b),
                 BinOp::BitXor => int(a ^ b),
-                BinOp::Shl => int(baml_type::Int63::new(*a)?.shift_left(*b).ok()?.get()),
-                BinOp::Shr => int(baml_type::Int63::new(*a)?.shift_right(*b).ok()?.get()),
+                BinOp::Shl => int(baml_type::int::shl(*a, *b).ok()?),
+                BinOp::Shr => int(baml_type::int::shr(*a, *b).ok()?),
                 _ => compare(*op, a, b).map(Constant::Bool),
             },
             (Constant::Float(a), Constant::Float(b)) if a.is_finite() && b.is_finite() => {
@@ -196,6 +199,19 @@ fn fold<'db>(value: &Rvalue<'db>) -> Option<Constant<'db>> {
                 BinOp::Ne => Some(Constant::Bool(false)),
                 _ => None,
             },
+            // A defaulted parameter's entry test, once inlining has put a
+            // call's argument in the parameter's place: only the omission
+            // sentinel equals itself.
+            (Constant::OmittedArg, other) | (other, Constant::OmittedArg)
+                if scalar(other) || matches!(other, Constant::OmittedArg) =>
+            {
+                let omitted = matches!(other, Constant::OmittedArg);
+                match op {
+                    BinOp::Eq => Some(Constant::Bool(omitted)),
+                    BinOp::Ne => Some(Constant::Bool(!omitted)),
+                    _ => None,
+                }
+            }
             _ => None,
         },
         _ => None,
@@ -288,10 +304,12 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody<'_>, arity: usize
     let effects = super::effects::Analysis::new(body);
     let n = body.locals.len();
     let mut live_in = vec![vec![false; n]; body.blocks.len()];
+    let order = backward_order(body);
     loop {
         let mut changed = false;
-        for block in body.blocks.iter().rev() {
-            let (mut live, exceptional) = live_out::<false>(body, block, &live_in);
+        for &index in &order {
+            let block = &body.blocks[index];
+            let (mut live, exceptional) = live_out(body, block, &live_in);
             for statement in block.statements.iter().rev() {
                 transfer(statement, &mut live, &exceptional);
             }
@@ -305,7 +323,7 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody<'_>, arity: usize
         }
     }
     for index in 0..body.blocks.len() {
-        let (mut live, exceptional) = live_out::<false>(body, &body.blocks[index], &live_in);
+        let (mut live, exceptional) = live_out(body, &body.blocks[index], &live_in);
         let statements = &mut body.blocks[index].statements;
         for (statement_index, statement) in statements.iter_mut().enumerate().rev() {
             if let StatementKind::Assign {
@@ -330,32 +348,8 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody<'_>, arity: usize
     }
 }
 
-/// Liveness for spilling locals across suspensions: terminator destinations
-/// are definitions only on normal edges, where they were assigned.
-pub fn live_in_precise(body: &MirFunctionBody<'_>) -> Vec<Vec<bool>> {
-    let n = body.locals.len();
-    let mut live_in = vec![vec![false; n]; body.blocks.len()];
-    loop {
-        let mut changed = false;
-        for block in body.blocks.iter().rev() {
-            let (mut live, exceptional) = live_out::<true>(body, block, &live_in);
-            for statement in block.statements.iter().rev() {
-                transfer(statement, &mut live, &exceptional);
-            }
-            if live != live_in[block.id.0] {
-                live_in[block.id.0] = live;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    live_in
-}
-
-/// In precise mode, kill terminator destinations only on normal edges.
-fn live_out<const PRECISE: bool>(
+/// What is live out of `block`, and what is live into its handler.
+fn live_out(
     body: &MirFunctionBody<'_>,
     block: &crate::BasicBlock<'_>,
     live_in: &[Vec<bool>],
@@ -366,50 +360,8 @@ fn live_out<const PRECISE: bool>(
         union(&mut exceptional, &live_in[handler.0]);
     }
     if let Some(term) = &block.terminator {
-        let (destination, unwind) = match term {
-            Terminator::Call {
-                destination,
-                unwind,
-                ..
-            }
-            | Terminator::VirtualCall {
-                destination,
-                unwind,
-                ..
-            }
-            | Terminator::SysOp {
-                destination,
-                unwind,
-                ..
-            }
-            | Terminator::Await {
-                destination,
-                unwind,
-                ..
-            }
-            | Terminator::AwaitAny {
-                destination,
-                unwind,
-                ..
-            } => (Some(destination), *unwind),
-            Terminator::Spawn { future, .. } => (Some(future), None),
-            _ => (None, None),
-        };
-        let (destination, unwind) = if PRECISE {
-            (destination, unwind)
-        } else {
-            (None, None)
-        };
         for successor in term.successors() {
-            if Some(successor) != unwind {
-                union(&mut live, &live_in[successor.0]);
-            }
-        }
-        if let Some(Place::Local(local)) = destination {
-            live[local.0] = false;
-        }
-        if let Some(unwind) = unwind {
-            union(&mut live, &live_in[unwind.0]);
+            union(&mut live, &live_in[successor.0]);
         }
         let mut uses = vec![0; live.len()];
         super::count_in_terminator(term, &mut uses);
@@ -425,8 +377,8 @@ fn live_out<const PRECISE: bool>(
 }
 
 /// Liveness across one statement, backwards; `exceptional` is live into its
-/// handler.
-pub fn transfer(statement: &Statement<'_>, live: &mut [bool], exceptional: &[bool]) {
+/// handler, and empty for a block without one.
+fn transfer(statement: &Statement<'_>, live: &mut [bool], exceptional: &[bool]) {
     if let StatementKind::Assign {
         destination: Place::Local(local),
         ..
@@ -439,8 +391,41 @@ pub fn transfer(statement: &Statement<'_>, live: &mut [bool], exceptional: &[boo
     for (live, uses) in live.iter_mut().zip(uses) {
         *live |= uses != 0;
     }
-    // A panic can enter the handler before this statement stores its result.
+    // A panic can enter the handler before this statement stores its
+    // result, so a local the handler reads stays live across the store.
     union(live, exceptional);
+}
+
+/// Blocks in postorder, successors before predecessors, so a backward
+/// analysis settles in a sweep or two whatever order the blocks are stored in.
+/// Unreachable blocks follow in stored order.
+fn backward_order(body: &MirFunctionBody<'_>) -> Vec<usize> {
+    let mut visited = vec![false; body.blocks.len()];
+    let mut order = Vec::with_capacity(body.blocks.len());
+    let mut stack = vec![(body.entry.0, false)];
+    while let Some((index, done)) = stack.pop() {
+        if done {
+            order.push(index);
+            continue;
+        }
+        if std::mem::replace(&mut visited[index], true) {
+            continue;
+        }
+        stack.push((index, true));
+        let block = &body.blocks[index];
+        let successors = block
+            .terminator
+            .iter()
+            .flat_map(Terminator::successors)
+            .chain(block.unwind);
+        for successor in successors {
+            if !visited[successor.0] {
+                stack.push((successor.0, false));
+            }
+        }
+    }
+    order.extend((0..body.blocks.len()).filter(|index| !visited[*index]));
+    order
 }
 
 fn union(into: &mut [bool], from: &[bool]) {
@@ -592,30 +577,37 @@ mod tests {
     }
 
     #[test]
-    fn integer_folding_preserves_overflow_and_zero_divisor_panics() {
-        let min = baml_type::Int63::MIN.get();
-        let max = baml_type::Int63::MAX.get();
-        for (op, left, right) in [
-            (BinOp::Div, 1, 0),
-            (BinOp::Mod, 1, 0),
-            (BinOp::Add, max, 1),
-            (BinOp::Add, i64::MAX, 1),
-            (BinOp::Sub, min, 1),
-            (BinOp::Mul, max, 2),
-            (BinOp::Div, min, -1),
+    fn integer_folding_wraps_and_preserves_zero_divisor_panics() {
+        let min = baml_type::int::MIN;
+        let max = baml_type::int::MAX;
+        for (op, left) in [(BinOp::Div, 1), (BinOp::Mod, 1)] {
+            assert!(
+                fold(&binary(op, Constant::Int(left), Constant::Int(0))).is_none(),
+                "{left} {op:?} 0"
+            );
+        }
+        for (op, left, right, expected) in [
+            (BinOp::Add, max, 1, min),
+            (BinOp::Sub, min, 1, max),
+            (BinOp::Mul, max, 2, -2),
+            (BinOp::Div, min, -1, min),
+            (BinOp::Mod, min, -1, 0),
         ] {
             assert!(
-                fold(&binary(op, Constant::Int(left), Constant::Int(right))).is_none(),
+                matches!(
+                    fold(&binary(op, Constant::Int(left), Constant::Int(right))),
+                    Some(Constant::Int(value)) if value == expected
+                ),
                 "{left} {op:?} {right}"
             );
         }
-        assert!(
+        assert!(matches!(
             fold(&Rvalue::UnaryOp {
                 op: UnaryOp::Neg,
                 operand: Operand::Constant(Constant::Int(min)),
-            })
-            .is_none()
-        );
+            }),
+            Some(Constant::Int(value)) if value == min
+        ));
         for (op, expected) in [
             (BinOp::Add, 8),
             (BinOp::Sub, 4),
@@ -728,7 +720,7 @@ mod tests {
             );
             assert_eq!(defs[2], 1, "unnamed temporary at {opt:?}");
             if opt == OptLevel::Zero {
-                super::super::optimize_body(&mut body, 0, opt);
+                super::super::optimize_body(&mut body, 0, opt, None);
                 let named = body
                     .locals
                     .iter()

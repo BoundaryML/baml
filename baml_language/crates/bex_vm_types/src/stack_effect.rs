@@ -518,8 +518,7 @@ impl Bytecode {
         })
     }
 
-    /// [`Self::lower_to_compact`] (or, with `keep_offsets`,
-    /// [`Self::lower_to_compact_with_offsets`]) for code that passes
+    /// [`Self::lower_to_compact`] for code that passes
     /// [`Self::verify_stack`], with its proven bound as `max_stack` and, with
     /// the function's `locals`, its `frame_slots`. The only way to get code a
     /// frame can run.
@@ -527,10 +526,9 @@ impl Bytecode {
         &self,
         ctx: &StackContext<'_>,
         locals: usize,
-        keep_offsets: bool,
     ) -> Result<CompactCode, StackError> {
         let layout = self.verify_stack(ctx)?;
-        let (mut compact, offsets) = self.lower_with_layout(keep_offsets);
+        let (mut compact, offsets) = self.lower_with_layout();
         compact.max_stack = layout.max;
         compact.frame_slots = locals.saturating_add(layout.max);
         #[cfg(debug_assertions)]
@@ -599,9 +597,7 @@ mod tests {
             layout.depths,
             [0, 1, 2, 3, 2, 1, 0, 2, 0, 1].map(Some).to_vec()
         );
-        let compact = bc
-            .lower_verified(&StackContext::new(&no_arity), 0, false)
-            .unwrap();
+        let compact = bc.lower_verified(&StackContext::new(&no_arity), 0).unwrap();
         assert_eq!(compact.max_stack, 3);
         // Plain lowering never yields a runnable bound.
         assert_eq!(bc.lower_to_compact().max_stack, UNVERIFIED_MAX_STACK);

@@ -137,6 +137,12 @@ pub struct Package {
     /// runtime never keys or compares packages by it; `None` for a package
     /// no compile produced.
     pub metadata: Option<crate::identity::PackageMetadata>,
+    /// The build that produced the package, when it was compiled at run
+    /// time and described as a build (BEP-088). Its functions name it in
+    /// their telemetry definitions, since a recording's header names only
+    /// the build of the program's own package. `None` for every package of
+    /// the program, which the header speaks for.
+    pub build_id: Option<[u8; 16]>,
     /// Classes defined in the package.
     pub classes: IndexMap<LocalName, HeapPtr>,
     /// Enums defined in the package.
@@ -169,8 +175,6 @@ pub struct Package {
     pub surface: ExportSurface,
     /// The package's `$init`, when it has `let`s to run.
     pub init: Option<HeapPtr>,
-    /// Compiler-synthesized test registrar for this package, when it has tests.
-    pub test_init: Option<HeapPtr>,
     /// Compiler warnings retained on the package. A static package's were
     /// reported at compile time; it retains none.
     pub diagnostics: Vec<RuntimeCompileDiagnostic>,
@@ -305,6 +309,7 @@ impl Package {
             kind: PackageKind::Ordinary,
             edges: IndexMap::new(),
             metadata: None,
+            build_id: None,
             classes: IndexMap::new(),
             enums: IndexMap::new(),
             interfaces: IndexMap::new(),
@@ -318,7 +323,6 @@ impl Package {
             objects: Objects::Own(Box::new([])),
             surface: ExportSurface::Projected,
             init: None,
-            test_init: None,
             diagnostics: Vec::new(),
             session: None,
         }
@@ -431,8 +435,6 @@ pub struct ProgramPackage {
     /// artifact written from the program carries it to its runtime, whose
     /// recordings name it.
     pub build: Option<btel_types::BuildRecord>,
-    /// The package's synthesized `$init_test`, if present.
-    pub test_init: Option<ObjectIndex>,
     /// The package's synthesized `$init`, if it has `let`s.
     pub init: Option<ObjectIndex>,
     /// The package's own cells by declaration — every named function (free
