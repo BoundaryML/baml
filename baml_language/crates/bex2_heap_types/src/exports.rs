@@ -9,7 +9,10 @@ use core::{
     mem::{offset_of, size_of},
 };
 
-use crate::{object::TypeObject, value::Value};
+use crate::{
+    object::{ClassObject, TypeObject},
+    value::Value,
+};
 
 /// Exported symbol name for the [`ExportTable`] descriptor.
 pub const EXPORT_TABLE_SYMBOL: &str = "baml_export_table";
@@ -28,6 +31,20 @@ pub const PROGRAM_INIT_SYMBOL: &str = "baml_program_init";
 
 /// Exported symbol name for the program's global slot count (`usize`).
 pub const GLOBAL_COUNT_SYMBOL: &str = "baml_global_count";
+
+/// Exported symbol name for the [`ExportExt`] descriptor (library hosts only;
+/// executables ignore it).
+pub const EXPORT_EXT_SYMBOL: &str = "baml_export_ext";
+
+/// Current version written into [`ExportExt::version`].
+pub const EXPORT_EXT_VERSION: u32 = 1;
+
+/// [`ExportedFuncExt::flags`]: the function may park its task (sleep, await,
+/// spawn, I/O, or an indirect call). It cannot run where tasks cannot switch.
+pub const EXPORT_FLAG_MAY_WAIT: u32 = 1;
+
+/// [`ExportedFuncExt::flags`]: the function is a method; `self` is its first parameter.
+pub const EXPORT_FLAG_METHOD: u32 = 2;
 
 /// Current ABI version written into [`ExportTable::version`].
 pub const EXPORT_TABLE_VERSION: u32 = 1;
@@ -111,6 +128,74 @@ pub struct ExportTable {
 }
 
 unsafe impl Sync for ExportTable {}
+
+/// Extra facts about one exported function, parallel to [`ExportTable::funcs_ptr`].
+#[repr(C)]
+pub struct ExportedFuncExt {
+    /// Name with its namespace (`ns.func`, `Class.method`).
+    pub qualified_name_ptr: *const u8,
+    pub qualified_name_len: usize,
+    /// Declared throws type (null when it has no type object).
+    pub throws_ty: *const TypeObject,
+    /// Class of a method (`EXPORT_FLAG_METHOD`), else null.
+    pub self_class: *const ClassObject,
+    /// Number of type parameters of a generic function.
+    pub type_param_count: u32,
+    /// `EXPORT_FLAG_*` bits.
+    pub flags: u32,
+}
+
+unsafe impl Sync for ExportedFuncExt {}
+
+/// The qualified name (`package.namespace.Name`) of an emitted class or enum.
+#[repr(C)]
+pub struct ExportedClassName {
+    pub class: *const ClassObject,
+    pub name_ptr: *const u8,
+    pub name_len: usize,
+}
+
+unsafe impl Sync for ExportedClassName {}
+
+/// Library-host extension of the export table, emitted under [`EXPORT_EXT_SYMBOL`].
+#[repr(C)]
+pub struct ExportExt {
+    pub version: u32,
+    pub _pad: u32,
+    /// One entry per exported function, in [`ExportTable::funcs_ptr`] order.
+    pub funcs_ptr: *const ExportedFuncExt,
+    pub func_count: usize,
+    /// Every emitted class and enum with its qualified name.
+    pub classes_ptr: *const ExportedClassName,
+    pub class_count: usize,
+}
+
+unsafe impl Sync for ExportExt {}
+
+pub const EXPORTED_FUNC_EXT_NAME_PTR_OFFSET: usize =
+    offset_of!(ExportedFuncExt, qualified_name_ptr);
+pub const EXPORTED_FUNC_EXT_NAME_LEN_OFFSET: usize =
+    offset_of!(ExportedFuncExt, qualified_name_len);
+pub const EXPORTED_FUNC_EXT_THROWS_OFFSET: usize = offset_of!(ExportedFuncExt, throws_ty);
+pub const EXPORTED_FUNC_EXT_SELF_CLASS_OFFSET: usize = offset_of!(ExportedFuncExt, self_class);
+pub const EXPORTED_FUNC_EXT_TYPE_PARAMS_OFFSET: usize =
+    offset_of!(ExportedFuncExt, type_param_count);
+pub const EXPORTED_FUNC_EXT_FLAGS_OFFSET: usize = offset_of!(ExportedFuncExt, flags);
+pub const EXPORTED_FUNC_EXT_SIZE: usize = size_of::<ExportedFuncExt>();
+pub const EXPORTED_CLASS_NAME_CLASS_OFFSET: usize = offset_of!(ExportedClassName, class);
+pub const EXPORTED_CLASS_NAME_PTR_OFFSET: usize = offset_of!(ExportedClassName, name_ptr);
+pub const EXPORTED_CLASS_NAME_LEN_OFFSET: usize = offset_of!(ExportedClassName, name_len);
+pub const EXPORTED_CLASS_NAME_SIZE: usize = size_of::<ExportedClassName>();
+pub const EXPORT_EXT_VERSION_OFFSET: usize = offset_of!(ExportExt, version);
+pub const EXPORT_EXT_FUNCS_PTR_OFFSET: usize = offset_of!(ExportExt, funcs_ptr);
+pub const EXPORT_EXT_FUNC_COUNT_OFFSET: usize = offset_of!(ExportExt, func_count);
+pub const EXPORT_EXT_CLASSES_PTR_OFFSET: usize = offset_of!(ExportExt, classes_ptr);
+pub const EXPORT_EXT_CLASS_COUNT_OFFSET: usize = offset_of!(ExportExt, class_count);
+pub const EXPORT_EXT_SIZE: usize = size_of::<ExportExt>();
+
+const _: () = assert!(EXPORTED_FUNC_EXT_SIZE == 40);
+const _: () = assert!(EXPORTED_CLASS_NAME_SIZE == 24);
+const _: () = assert!(EXPORT_EXT_SIZE == 40);
 
 /// Mapping from a CLI subcommand name to an index in [`ExportTable::funcs_ptr`].
 #[repr(C)]

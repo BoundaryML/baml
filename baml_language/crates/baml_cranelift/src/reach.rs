@@ -2485,6 +2485,92 @@ fn analyze_func_local_can_throw(
     throws
 }
 
+/// `true` for a builtin whose native implementation can park the calling task
+/// (sleep, synchronization waits, futures, and every `bex2_io` operation).
+fn builtin_may_park(native_key: &str) -> bool {
+    is_bex2_io_builtin(native_key)
+        || native_key == "baml.sys._sleep"
+        || native_key.starts_with("baml.sync.")
+        || native_key.starts_with("baml.future.")
+}
+
+/// Whether `spec`'s own body can park its task, collecting its direct callees.
+/// Conservative: indirect and virtual calls count as parking.
+fn analyze_func_local_may_park(
+    program: &LinkedMirProgram,
+    top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
+    spec: &CompiledFuncSpec,
+    direct_callees: &mut Vec<CompiledFuncId>,
+) -> bool {
+    let body = spec.mir_body(program);
+    let mut parks = false;
+    for bb in &body.blocks {
+        let Some(term) = &bb.terminator else { continue };
+        match term {
+            Terminator::Spawn { .. }
+            | Terminator::Await { .. }
+            | Terminator::AwaitAny { .. }
+            | Terminator::CallValue { .. }
+            | Terminator::VirtualCall { .. } => parks = true,
+            Terminator::Call { callee, .. } => match callee {
+                Operand::Constant(
+                    Constant::Function(fid)
+                    | Constant::GenericFunction { func: fid, .. }
+                    | Constant::GlobalInitializer(fid),
+                ) => {
+                    if let Some(callee_cfid) =
+                        resolve_direct_bytecode_callee(program, top_level_funcs, *fid)
+                    {
+                        direct_callees.push(callee_cfid);
+                    } else {
+                        let (_, lf) = program.func(*fid);
+                        match &lf.body.kind {
+                            MirFunctionKind::Builtin { native_key, .. } => {
+                                if builtin_may_park(native_key.as_deref().unwrap_or("")) {
+                                    parks = true;
+                                }
+                            }
+                            MirFunctionKind::Bytecode(_) => parks = true,
+                        }
+                    }
+                }
+                _ => parks = true,
+            },
+            _ => {}
+        }
+    }
+    parks
+}
+
+/// Conservative fixed point: which reachable functions can park their task
+/// (directly or through a callee). Indexed like `funcs`. Used to mark exported
+/// functions that cannot run on targets without task switching.
+pub(crate) fn compute_may_park(
+    program: &LinkedMirProgram,
+    top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
+    funcs: &[CompiledFuncSpec],
+) -> Vec<bool> {
+    let mut may_park = vec![false; funcs.len()];
+    let mut edges: Vec<Vec<CompiledFuncId>> = vec![Vec::new(); funcs.len()];
+    for (idx, spec) in funcs.iter().enumerate() {
+        may_park[idx] =
+            analyze_func_local_may_park(program, top_level_funcs, spec, &mut edges[idx]);
+    }
+    loop {
+        let mut changed = false;
+        for (caller, callees) in edges.iter().enumerate() {
+            if !may_park[caller] && callees.iter().any(|c| may_park[c.as_usize()]) {
+                may_park[caller] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    may_park
+}
+
 /// Conservative monotone fixed-point pass computing `spec.can_throw` across all
 /// reachable compiled functions.
 fn compute_can_throw(
