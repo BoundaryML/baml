@@ -4,7 +4,10 @@
 //! `fixtures/native_sdk/{py,ts}` import the generated package and call the
 //! library (sync and async calls, many at once, cancellation, timeouts, a
 //! thrown class, panics, refused arguments, unknown values, unions, and a
-//! script that exits by itself).
+//! script that exits by itself), and the stress project in
+//! `fixtures/native_sdk_stress` (names that collide with the generated code,
+//! every nesting of alias, optional and union), whose packages must also
+//! type-check.
 //!
 //! The host toolchains are not part of the workspace, so each test runs only
 //! when told where they are, and says so when it skips:
@@ -37,9 +40,9 @@ const COMPLEX_TYPES: &str = concat!(
 struct Project {
     dir: PathBuf,
     lib: PathBuf,
-    /// Packed from the program with `Address.zip` a float and `echo_lit`'s
-    /// members reordered: the SDK must refuse it at load (the reorder alone
-    /// is harmless).
+    /// Packed from the program with `Address.zip` a float, `with_default`'s
+    /// parameters swapped and `echo_lit`'s members reordered: functions that
+    /// reach what changed must refuse to run (the reorder alone is harmless).
     lib_v2: PathBuf,
 }
 
@@ -134,7 +137,11 @@ fn project() -> &'static Project {
         let main = fs::read_to_string(dir.join("baml_src/main.baml")).unwrap();
         let changed = main
             .replace("  zip int", "  zip float")
-            .replace("\"red\" | \"green\"", "\"green\" | \"red\"");
+            .replace("\"red\" | \"green\"", "\"green\" | \"red\"")
+            .replace(
+                "function with_default(a: int, b: int = 10)",
+                "function with_default(b: int, a: int = 10)",
+            );
         assert_ne!(changed, main);
         fs::write(v2.join("baml_src/main.baml"), changed).unwrap();
         let lib_v2 = v2.join(lib.file_name().unwrap());
@@ -246,5 +253,173 @@ fn native_typescript_sdk_calls_the_library() {
             .current_dir(&ts)
             .env("BAML_NATIVE_LIBRARY", &p.lib),
         "node exits.mjs (must exit by itself)",
+    );
+}
+
+// ============================================================================
+// The stress project: names that collide with the generated code and host
+// built-ins, primitive-only functions, standard-library and private-field
+// classes, every nesting of alias, optional and union. The generated
+// packages must type-check (pyright with the SDK tests' settings, tsc
+// strict) and pass their host tests.
+// ============================================================================
+
+const STRESS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/native_sdk_stress"
+);
+
+struct Stress {
+    dir: PathBuf,
+    lib: PathBuf,
+}
+
+static STRESS_PROJECT: OnceLock<Stress> = OnceLock::new();
+
+fn stress() -> &'static Stress {
+    STRESS_PROJECT.get_or_init(|| {
+        ensure_libs();
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("native_sdk_stress")
+            .join(std::process::id().to_string());
+        let _ = fs::remove_dir_all(&dir);
+        copy_dir(Path::new(STRESS), &dir);
+        fs::write(
+            dir.join("baml.toml"),
+            "[package]\nname = \"native_sdk_stress\"\n\n\
+             [generator.py]\noutput_type = \"python/pydantic\"\nnaming_convention = \"preserve-case\"\noutput_dir = \"py\"\nbackend = \"native\"\n\n\
+             [generator.ts]\noutput_type = \"typescript/node\"\nnaming_convention = \"preserve-case\"\noutput_dir = \"ts\"\nbackend = \"native\"\n\n\
+             [generator.py_bridge]\noutput_type = \"python/pydantic\"\nnaming_convention = \"preserve-case\"\noutput_dir = \"py_bridge\"\n",
+        )
+        .unwrap();
+        let out = cli(&["generate", "--project-dir", dir.to_str().unwrap()]);
+        assert!(
+            out.status.success(),
+            "generate failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let lib = dir.join(if cfg!(target_os = "macos") {
+            "libnative_sdk_stress.dylib"
+        } else {
+            "libnative_sdk_stress.so"
+        });
+        pack(&dir, &lib);
+        Stress { dir, lib }
+    })
+}
+
+#[test]
+fn native_python_stress_project() {
+    let Ok(python) = std::env::var("BAML_NATIVE_E2E_PYTHON") else {
+        eprintln!(
+            "skipped: set BAML_NATIVE_E2E_PYTHON to a Python with pydantic, pytest, pytest-asyncio and pyright"
+        );
+        return;
+    };
+    let p = stress();
+    let tests = p.dir.join("py");
+    fs::write(
+        tests.join("pytest.ini"),
+        "[pytest]\npythonpath = .\nasyncio_mode = auto\nasyncio_default_fixture_loop_scope = function\n",
+    )
+    .unwrap();
+    // The SDK tests' pyright settings (`sdk_tests/codegen/src/templates/pyproject.toml`),
+    // on the native package and on today's (bridge) package of the same
+    // project: the native one may not have more errors.
+    let pyright_errors = |dir: &Path| -> u64 {
+        fs::write(
+            dir.join("pyproject.toml"),
+            "[tool.pyright]\ninclude = [\"baml_sdk\"]\nexclude = [\".venv\", \"test_*.py\"]\nreportUnnecessaryTypeIgnoreComment = true\n",
+        )
+        .unwrap();
+        let out = Command::new(&python)
+            .args(["-m", "pyright", "--outputjson", "--pythonpath", &python])
+            .current_dir(dir)
+            .output()
+            .expect("run pyright");
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "pyright output: {e}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+        json["summary"]["errorCount"].as_u64().expect("errorCount")
+    };
+    let native = pyright_errors(&tests);
+    let bridge = pyright_errors(&p.dir.join("py_bridge"));
+    println!("pyright errors: native {native}, bridge {bridge}");
+    assert!(
+        native <= bridge,
+        "pyright: native package has {native} errors, bridge package {bridge}"
+    );
+    run(
+        Command::new(&python)
+            .args(["-m", "pytest", "-q", "-p", "no:cacheprovider"])
+            .current_dir(&tests)
+            .env("BAML_NATIVE_LIBRARY", &p.lib)
+            .env("PYTHONPATH", &tests),
+        "pytest",
+    );
+}
+
+#[test]
+fn native_typescript_stress_project() {
+    let Ok(modules) = std::env::var("BAML_NATIVE_E2E_NODE_MODULES") else {
+        eprintln!(
+            "skipped: set BAML_NATIVE_E2E_NODE_MODULES to a node_modules with koffi, vitest and typescript"
+        );
+        return;
+    };
+    let p = stress();
+    let ts = p.dir.join("ts");
+    let link = ts.join("node_modules");
+    if !link.exists() {
+        std::os::unix::fs::symlink(&modules, &link).unwrap();
+    }
+    fs::write(
+        ts.join("package.json"),
+        "{\"type\":\"module\",\"private\":true}",
+    )
+    .unwrap();
+    fs::write(
+        ts.join("vitest.config.ts"),
+        "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { environment: \"node\", include: [\"*.test.ts\"], testTimeout: 20000 } });\n",
+    )
+    .unwrap();
+    // The SDK tests' tsconfig (strict, nodenext), and a CommonJS build.
+    for (module, resolution, pkg) in [
+        ("nodenext", "nodenext", "module"),
+        ("commonjs", "node10", "commonjs"),
+    ] {
+        fs::write(
+            ts.join("package.json"),
+            format!("{{\"type\":\"{pkg}\",\"private\":true}}"),
+        )
+        .unwrap();
+        fs::write(
+            ts.join("tsconfig.json"),
+            format!(
+                "{{\"compilerOptions\":{{\"target\":\"ES2022\",\"module\":\"{module}\",\"moduleResolution\":\"{resolution}\",\"strict\":true,\"esModuleInterop\":true,\"skipLibCheck\":true,\"noEmit\":true,\"types\":[\"node\"]}},\"include\":[\"baml_sdk/**/*.ts\"]}}"
+            ),
+        )
+        .unwrap();
+        run(
+            Command::new("node")
+                .args(["node_modules/typescript/bin/tsc", "-p", "tsconfig.json"])
+                .current_dir(&ts),
+            &format!("tsc --noEmit ({module})"),
+        );
+    }
+    fs::write(
+        ts.join("package.json"),
+        "{\"type\":\"module\",\"private\":true}",
+    )
+    .unwrap();
+    run(
+        Command::new("node")
+            .args(["node_modules/vitest/vitest.mjs", "run"])
+            .current_dir(&ts)
+            .env("BAML_NATIVE_LIBRARY", &p.lib),
+        "vitest",
     );
 }

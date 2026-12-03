@@ -86,3 +86,13 @@ function echo_alias_union(x: AB | bool) -> AB | bool {
 function echo_lit(x: "red" | "green") -> "red" | "green" {
   x
 }
+
+// Only computes (never waits): async calls of it must still run off the
+// event loop, and a timeout cannot stop it (it ends the wait, not the work).
+function spin(n: int) -> int {
+  let total = 0;
+  for (let i = 0; i < n; i += 1) {
+    total += 1;
+  }
+  total
+}

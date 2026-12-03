@@ -1,0 +1,143 @@
+"""The stress project through the Python native SDK: every nesting of alias,
+optional and union round-trips; names that collide with the generated code
+or Python built-ins work; functions the library cannot run say why."""
+
+import asyncio
+
+import pytest
+
+import baml_sdk as s
+from baml_sdk import Color, Holder, Named
+from baml_sdk.baml import NativeUnavailableError
+
+
+@pytest.mark.parametrize(
+    "fn, values",
+    [
+        (s.u_alias_sync, [1, "a", True]),
+        (s.u_alias_null_sync, [1, "a", True, None]),
+        (s.u_opt_union_sync, [1, "a", True, None]),
+        (s.u_opt_alias_sync, [1, "a", None]),
+        (s.u_alias_of_opt_sync, [1, "a", 1.5, None]),
+        (s.u_opt_outer_sync, [1, "a", False, None]),
+        (s.u_two_aliases_sync, [1, "a", None]),
+        (s.u_two_opts_sync, [1, "a", None]),
+        (s.u_list_sync, [[], [1, "a", True]]),
+        (s.u_map_sync, [{}, {"k": 1, "l": "a", "m": None}]),
+        (s.u_list_or_scalar_sync, [1, "a", [1, "b"]]),
+        (s.u_lit_sync, ["red", "green"]),
+        (s.u_one_lit_sync, ["only"]),
+        (s.u_enum_or_null_sync, [Color.Red, None]),
+        (s.p_int_sync, [0, -(2**63), 2**63 - 1]),
+        (s.p_float_sync, [0.0, -1.5]),
+        (s.p_bool_sync, [True, False]),
+        (s.p_string_sync, ["", "héllo", "\0"]),
+        (s.p_bytes_sync, [b"", b"\x00\xff"]),
+        (s.p_bigint_sync, [0, -(2**100), 2**100]),
+        (s.p_null_sync, [None]),
+        (s.p_unknown_sync, [None, 1, "a", [1, {"k": 2.5}], 2**70]),
+    ],
+)
+def test_values_round_trip(fn, values):
+    for v in values:
+        assert fn(v) == v
+
+
+def test_tuples_and_classes():
+    assert s.u_tuples_sync((1, "a")) == (1, "a")
+    assert s.u_tuples_sync((1, "a", True)) == (1, "a", True)
+    h = Holder(a=1, b=None, c="x", d=[1, None, "s"], e={"k": None, "l": 2})
+    assert s.u_holder_sync(h) == h
+    n = Named(toString=None, hasOwnProperty=3, valueOf="v")
+    assert s.named_sync(n) == n
+    assert s.proto_keys_sync({"__proto__": "x", "constructor": "y"}) == {"__proto__": "x", "constructor": "y"}
+
+
+def test_async_union_calls_at_once():
+    async def main():
+        return await asyncio.gather(*(s.u_alias_null(v) for v in [1, "a", True, None] * 50))
+
+    assert asyncio.run(main()) == [1, "a", True, None] * 50
+
+
+def test_refused_values():
+    with pytest.raises(TypeError):
+        s.u_one_lit_sync("other")
+    with pytest.raises(TypeError):
+        s.p_null_sync(1)
+    with pytest.raises(TypeError):
+        s.u_alias_sync(1.5)
+
+
+def test_names_that_collide():
+    assert s.under_sync(1, 2, 3, 4, 5) == 15
+    assert s.letters_sync(1, 1, 1, 1, 1, 1, 1, 1, 1) == 9
+    assert s.defaults_sync(1) == 1123
+    assert s.defaults_sync(1, toString=4) == 1423
+    assert s.builtins_sync(1, "s", True, 1.0) == "s"
+    # The user's `init_native` is renamed; the loader keeps its name.
+    assert s.init_native__sync(7) == 7 if hasattr(s, "init_native__sync") else s.init_native_sync(7) == 7
+    assert callable(s.init_native)
+    assert s.ensure_sync(3) == 3 and s.prepare_sync(4) == 4
+    with pytest.raises(s.baml.BamlError) as e:
+        s.p_int_sync(1, nope=2)
+    assert e.value.class_name == "baml.errors.InvalidArgument"
+
+
+@pytest.mark.parametrize(
+    "fn, why",
+    [
+        (s.refused_lists_sync, "two list members"),
+        (s.refused_maps_sync, "two map members"),
+        (s.refused_tuples_sync, "two tuple members"),
+        (s.generic_ident_sync, "type parameter"),
+        (s.recursive_sync, "recursive alias"),
+        (s.with_duration_sync, "private field"),
+        (s.with_secret_sync, "private field"),
+    ],
+)
+def test_unavailable_functions_say_why(fn, why):
+    with pytest.raises(NativeUnavailableError, match=why):
+        fn(None)
+
+
+def test_unavailable_async_binding_raises_when_awaited():
+    coro = s.refused_lists([])
+    with pytest.raises(NativeUnavailableError):
+        asyncio.run(coro)
+
+
+def test_bigint_literals_are_checked_on_the_host():
+    # The library reads any bigint for a bigint literal; today's back end
+    # refuses another value, and so does this one.
+    assert s.lit_big_sync(5) == 5
+    assert s.lit_bigs_sync(2) == 2
+    assert s.lit_bigs_or_string_sync("x") == "ok"
+    assert s.lit_bigs_or_string_sync(1) == "ok"
+    with pytest.raises(TypeError, match="expected 5"):
+        s.lit_big_sync(6)
+    with pytest.raises(TypeError, match="expected 1 or 2"):
+        s.lit_bigs_sync(3)
+    with pytest.raises(TypeError, match="1n [|] 2n [|] string"):
+        s.lit_bigs_or_string_sync(3)
+
+
+def test_runtime_panics_are_panics():
+    from baml_sdk.baml import BamlError, BamlPanic
+
+    with pytest.raises(BamlPanic) as e:
+        s.panic_explicit_sync("boom")
+    assert e.value.class_name == "baml.panics.UserPanic"
+    assert e.value.value.message == "boom"
+    with pytest.raises(BamlPanic, match="DivisionByZero"):
+        s.panic_divide_sync(0)
+    with pytest.raises(BamlPanic, match="StackOverflow"):
+        s.panic_recurse_sync(0)
+    # The library reports these two as thrown strings, not panics (reported
+    # to the library's owner); today's back end raises `BamlPanic`.
+    with pytest.raises((BamlError, BamlPanic), match="IndexOutOfBounds"):
+        s.panic_index_sync(7)
+    with pytest.raises((BamlError, BamlPanic), match="MapKeyNotFound"):
+        s.panic_map_key_sync("zz")
+    with pytest.raises(BamlPanic, match="UserPanic"):
+        asyncio.run(s.panic_explicit("boom"))

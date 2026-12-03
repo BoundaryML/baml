@@ -13,7 +13,7 @@ from baml_sdk import (
     Address, Mood, MyError, Person, birthday, birthday_sync, counts_sync, divide_sync,
     do_panic_sync, echo_int, echo_int_sync, echo_unknown_sync, maybe_mood_sync, nap, nap_sync,
     pick, pick_sync, round_trip_complex_profile_sync, throw_my_error, throw_my_error_sync,
-    with_default_sync, echo_alias_union_sync, echo_lit_sync,
+    with_default_sync, echo_alias_union_sync, echo_lit_sync, spin, spin_sync,
 )
 from baml_sdk._baml_native import (
     UNSET, BamlCancelledError, BamlError, BamlPanic, BamlRefusedError, BamlTimeoutError,
@@ -99,13 +99,71 @@ def test_asyncio_timeout_cancels_the_call():
 
 
 def test_timeout_ms_sync_and_async():
+    # As today's SDK: a sync call raises BamlCancelledError (here its
+    # BamlTimeoutError subclass) carrying baml.panics.Cancelled; an async one
+    # raises asyncio.CancelledError whose `reason` is that error.
     t = time.perf_counter()
-    with pytest.raises(BamlTimeoutError):
+    with pytest.raises(BamlTimeoutError) as e:
         nap_sync(5000, _baml={"timeout_ms": 50})
-    with pytest.raises(BamlTimeoutError):
+    assert isinstance(e.value, BamlCancelledError)
+    assert e.value.class_name == "baml.panics.Cancelled"
+    with pytest.raises(asyncio.CancelledError) as ce:
         asyncio.run(nap(5000, _baml={"timeout_ms": 50}))
+    assert isinstance(ce.value.reason, BamlCancelledError)
     assert time.perf_counter() - t < 1.0
     assert nap_sync(1, _baml={"timeout_ms": 5000}) == 1
+
+
+def test_a_timeout_ends_the_wait_and_frees_the_late_result():
+    from baml_sdk import _baml_native as rt
+
+    st = rt.ensure()
+    for _ in range(5):
+        with pytest.raises(BamlTimeoutError):
+            spin_sync(20_000_000, _baml={"timeout_ms": 1})
+    # The computing calls end on their own; their late results are dropped.
+    deadline = time.monotonic() + 20
+    while (st.abandoned or st.early) and time.monotonic() < deadline:
+        nap_sync(5, _baml={"timeout_ms": 30_000})
+    assert not st.early and not st.abandoned
+
+
+def test_async_calls_of_a_computing_function_run_off_the_loop():
+    async def main():
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.005)
+                ticks += 1
+
+        tick = asyncio.create_task(ticker())
+        results = await asyncio.gather(*(spin(3_000_000) for _ in range(4)), *(echo_int(i) for i in range(100)))
+        tick.cancel()
+        return results, ticks
+
+    results, ticks = asyncio.run(main())
+    assert results == [3_000_000] * 4 + list(range(100))
+    assert ticks > 0, "the event loop was blocked"
+
+
+def test_a_forked_child_gets_a_clear_error():
+    import os
+
+    if not hasattr(os, "fork"):
+        pytest.skip("no fork")
+    assert echo_int_sync(1) == 1
+    pid = os.fork()
+    if pid == 0:
+        code = 3
+        try:
+            echo_int_sync(1)
+        except RuntimeError as e:
+            code = 0 if "forked" in str(e) else 4
+        os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
 
 
 def test_thrown_class_is_the_generated_class():
@@ -187,23 +245,37 @@ def _run(code, lib):
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, env=env)
 
 
-def test_a_library_from_another_version_of_the_program_fails_at_load():
+def test_a_library_from_another_version_of_the_program_disables_what_changed():
     import os
     v2 = os.environ.get("BAML_NATIVE_LIBRARY_V2")
     if not v2:
         pytest.skip("BAML_NATIVE_LIBRARY_V2 (the library packed from the changed program) not set")
-    # Against v2 (Address.zip is a float there, echo_lit's members are
-    # reordered) the first call fails with a clear message.
-    r = _run("import baml_sdk; baml_sdk.echo_int_sync(1)", v2)
-    assert r.returncode != 0
-    assert "another version of the program" in r.stderr and "Address" in r.stderr, r.stderr
+    # In v2, Address.zip is a float, with_default's parameters are swapped,
+    # and echo_lit's members are reordered. Functions that reach Address, or
+    # whose parameters differ, raise with what differs; the others work (the
+    # reordered union decodes by value).
+    code = (
+        "import baml_sdk as s\n"
+        "from baml_sdk.baml import NativeUnavailableError as N\n"
+        "assert s.echo_int_sync(1) == 1\n"
+        "assert s.echo_lit_sync('green') == 'green' and s.echo_lit_sync('red') == 'red'\n"
+        "for f, a in [(s.birthday_sync, None), (s.with_default_sync, 1)]:\n"
+        "    try:\n"
+        "        f(a)\n"
+        "        raise SystemExit('no error')\n"
+        "    except N as e:\n"
+        "        assert 'another version of the program' in str(e), e\n"
+        "print('ok')\n"
+    )
+    r = _run(code, v2)
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr
 
 
 def test_two_sdks_on_one_library_file_refuse_instead_of_losing_results():
     import os
     r = _run("import baml_sdk, twin_sdk\nassert baml_sdk.echo_int_sync(1) == 1\ntwin_sdk.echo_int_sync(2)", os.environ["BAML_NATIVE_LIBRARY"])
     assert r.returncode != 0
-    assert "already loaded in this process by another SDK" in r.stderr, r.stderr
+    assert "already initialized in this process" in r.stderr, r.stderr
 
 
 def test_a_stopped_event_pump_fails_waiting_and_later_calls():

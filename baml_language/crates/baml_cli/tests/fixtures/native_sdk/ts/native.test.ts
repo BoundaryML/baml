@@ -22,6 +22,7 @@ import {
   throw_my_error,
   throw_my_error_sync,
   with_default_sync,
+  spin,
   echo_alias_union_sync,
   echo_lit_sync,
 } from "./baml_sdk/index.js";
@@ -85,8 +86,11 @@ describe("native back end", () => {
 
   it("timeoutMs, sync and async", async () => {
     const t = performance.now();
-    await expect(nap(5000, { $baml: { timeoutMs: 50 } })).rejects.toBeInstanceOf(BamlTimeoutError);
-    expect(() => nap_sync(5000, { $baml: { timeoutMs: 50 } })).toThrow(BamlTimeoutError);
+    // As today's SDK: BamlAbortError whose reason is the cancellation.
+    const err = await nap(5000, { $baml: { timeoutMs: 50 } }).catch((e) => e);
+    expect(err).toBeInstanceOf(BamlAbortError);
+    expect(err.reason).toBeInstanceOf(BamlTimeoutError);
+    expect(() => nap_sync(5000, { $baml: { timeoutMs: 50 } })).toThrow(BamlAbortError);
     expect(performance.now() - t).toBeLessThan(1000);
     expect(nap_sync(1, { $baml: { timeoutMs: 5000 } })).toBe(1);
   });
@@ -150,18 +154,29 @@ describe("native back end", () => {
     expect(echo_lit_sync("green")).toBe("green");
   });
 
-  it("a library from another version of the program fails at load", () => {
+  it("a library from another version of the program disables what changed", () => {
     const v2 = process.env.BAML_NATIVE_LIBRARY_V2;
     if (!v2) return;
-    const r = spawnSync("node", ["--input-type=module", "-e", "const s = await import('./ts_js/baml_sdk/index.js'); s.echo_int_sync(1);"], { env: { ...process.env, BAML_NATIVE_LIBRARY: v2 }, encoding: "utf8" });
-    expect(r.status).not.toBe(0);
-    expect(r.stderr).toMatch(/another version of the program/);
+    // In v2, Address.zip is a float, with_default's parameters are swapped,
+    // and echo_lit's members are reordered.
+    const code = [
+      "const s = await import('./ts_js/baml_sdk/index.js');",
+      "if (s.echo_int_sync(1) !== 1) throw new Error('echo');",
+      "if (s.echo_lit_sync('green') !== 'green' || s.echo_lit_sync('red') !== 'red') throw new Error('lit');",
+      "for (const [f, a] of [[s.birthday_sync, null], [s.with_default_sync, 1]]) {",
+      "  try { f(a); throw new Error('no error'); } catch (e) { if (!/another version of the program/.test(String(e))) throw e; }",
+      "}",
+      "console.log('ok');",
+    ].join("\n");
+    const r = spawnSync("node", ["--input-type=module", "-e", code], { env: { ...process.env, BAML_NATIVE_LIBRARY: v2 }, encoding: "utf8" });
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("ok");
   });
 
   it("two SDKs on one library file refuse instead of losing results", () => {
     const r = spawnSync("node", ["--input-type=module", "-e", "const a = await import('./ts_js/baml_sdk/index.js'); const b = await import('./ts_js/twin_sdk/index.js'); a.echo_int_sync(1); b.echo_int_sync(2);"], { env: process.env, encoding: "utf8" });
     expect(r.status).not.toBe(0);
-    expect(r.stderr).toMatch(/already loaded in this process by another SDK/);
+    expect(r.stderr).toMatch(/already initialized in this process/);
   });
 
   it("a stopped event pump fails waiting and later calls", async () => {
@@ -174,6 +189,34 @@ describe("native back end", () => {
       st.lib.nextEvent = real;
     }
     await expect(nap(1)).rejects.toThrow(/event pump stopped/);
-    st.broken = null; // let the other tests of this process go on
+    // Let the other tests of this process go on: the event that `nap(20)`
+    // left queued is drained, or the library (which wakes only when its
+    // queue becomes non-empty) would never wake the pump again.
+    st.broken = null;
+    st.drain();
+  });
+
+  it("async calls of functions that never wait run off the loop, each with its own result", async () => {
+    expect(await Promise.all([echo_int(1), echo_int(2), echo_int(3)])).toEqual([1, 2, 3]);
+    const p = echo_int(4);
+    expect(echo_int_sync(5)).toBe(5);
+    expect(await p).toBe(4);
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 2);
+    const results = await Promise.all([spin(3_000_000), spin(3_000_000), ...Array.from({ length: 100 }, (_, i) => echo_int(i))]);
+    clearInterval(timer);
+    expect(results).toEqual([3_000_000, 3_000_000, ...Array.from({ length: 100 }, (_, i) => i)]);
+    expect(ticks).toBeGreaterThan(0);
+  });
+
+  it("integers that do not fit are refused, and bigints stay exact through unknown", () => {
+    expect(() => echo_int_sync(2 ** 64)).toThrow(TypeError);
+    expect(() => echo_int_sync(2 ** 63)).toThrow(TypeError);
+    expect(echo_unknown_sync(2n ** 63n - 1n)).toBe(2n ** 63n - 1n);
+    expect(echo_unknown_sync(2n ** 62n + 1n)).toBe(2n ** 62n + 1n);
+  });
+
+  it("undefined for an optional parameter is null", () => {
+    expect(maybe_mood_sync(undefined as any)).toBe(null);
   });
 });
