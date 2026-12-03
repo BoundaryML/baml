@@ -336,6 +336,9 @@ type callOptions struct {
 	controls    InvocationControls
 	controlsSet bool
 	err         error
+	// native holds the optional arguments of a package generated with the
+	// native back end (NativeArgument); the default back end never sets it.
+	native map[string]any
 }
 
 // CallOption is shared by every generated callable option type. WithTypeArg

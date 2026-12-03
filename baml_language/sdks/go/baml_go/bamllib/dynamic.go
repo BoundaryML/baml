@@ -1,0 +1,543 @@
+package bamllib
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"math/big"
+	"os"
+	"reflect"
+	"sort"
+	"strconv"
+)
+
+// RefusedError is a call the library did not run (bad arguments, too many
+// calls in flight, ...) or whose result it could not copy.
+type RefusedError struct{ Message string }
+
+func (e *RefusedError) Error() string { return "BAML library refused the call: " + e.Message }
+
+// statusError turns a finished call that did not return into a Go error.
+func (p *Program) statusError(ctx context.Context, status uint32, data []byte) error {
+	switch status {
+	case StatusThrew, StatusPanicked:
+		kind := "error"
+		if status == StatusPanicked {
+			kind = "panic"
+		}
+		r := Reader{B: data, prog: p}
+		className, message, value := r.thrown()
+		if err := r.Done(); err != nil {
+			return fmt.Errorf("BAML %s: cannot decode the thrown value: %w", kind, err)
+		}
+		if p.m.NewError != nil {
+			return p.m.NewError(kind, className, message, value)
+		}
+		return fmt.Errorf("BAML %s: %s: %s", kind, className, message)
+	case StatusExited:
+		r := Reader{B: data}
+		code := r.I64()
+		// Like the bridge: the process exits with the code BAML passed to
+		// baml.sys.exit (an out-of-range code becomes 1).
+		if code < math.MinInt32 || code > math.MaxInt32 {
+			code = 1
+		}
+		os.Exit(int(code))
+		return nil
+	case StatusCancelled:
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return context.Canceled
+	case StatusTimedOut:
+		return context.DeadlineExceeded
+	case StatusRefused:
+		return &RefusedError{Message: string(data)}
+	default:
+		return fmt.Errorf("BAML library returned unknown status %d", status)
+	}
+}
+
+// thrown reads a thrown or panic value: its class name (qualified like the
+// other back end: the program's own types carry the `user.` package), its
+// message field when it has one, and the value.
+func (r *Reader) thrown() (string, string, any) {
+	if r.P >= len(r.B) {
+		r.short()
+		return "", "", nil
+	}
+	tag := r.B[r.P]
+	className := ""
+	switch tag {
+	case TagInstance, TagEnum:
+		if len(r.B)-r.P >= 5 {
+			id := uint32(r.B[r.P+1]) | uint32(r.B[r.P+2])<<8 | uint32(r.B[r.P+3])<<16 | uint32(r.B[r.P+4])<<24
+			if r.prog != nil && int(id) < len(r.prog.lib.desc.Types) {
+				className = r.prog.qualify(r.prog.lib.desc.Types[id].QualifiedName)
+			}
+		}
+	case TagForeignClass, TagForeignEnum:
+		save := r.P
+		r.P++
+		className = r.prog.qualify(r.String())
+		r.P = save
+	case TagString:
+		// A runtime panic (division by zero, index out of bounds) is a string.
+		className = "baml.panics.Panic"
+	}
+	value := r.Any(0)
+	message := ""
+	switch v := value.(type) {
+	case string:
+		message = v
+	case map[string]any:
+		if m, ok := v["message"].(string); ok {
+			message = m
+		}
+	default:
+		if rv := reflect.ValueOf(value); rv.Kind() == reflect.Struct {
+			if f := rv.FieldByName("Message"); f.IsValid() && f.Kind() == reflect.String {
+				message = f.String()
+			}
+		}
+	}
+	return className, message, value
+}
+
+// qualify adds the `user.` package to a name of the program's own types,
+// which `describe` lists without it.
+func (p *Program) qualify(name string) string {
+	if p == nil || name == "" {
+		return name
+	}
+	for _, prefix := range []string{"baml.", "sys.", "ai.", "trace.", "reflect.", "user."} {
+		if len(name) > len(prefix) && name[:len(prefix)] == prefix {
+			return name
+		}
+	}
+	if t, ok := p.lib.desc.typeByName(name); ok && t != nil {
+		return "user." + name
+	}
+	return name
+}
+
+// Any reads a value in the self-describing form. Instances of classes the
+// package generated come back as their Go structs; other classes as
+// map[string]any (keyed by field name), enums as their variant name, lists
+// as []any, maps as map[string]any (or map[any]any for other keys).
+func (r *Reader) Any(depth int) any {
+	if !r.Enter(depth) {
+		return nil
+	}
+	switch tag := r.U8(); tag {
+	case TagNull:
+		return nil
+	case TagBool:
+		return r.Bool()
+	case TagInt:
+		return r.I64()
+	case TagFloat:
+		return r.F64()
+	case TagString:
+		return r.String()
+	case TagBytes:
+		return r.Bytes()
+	case TagBigint:
+		return r.Bigint()
+	case TagList, TagTuple:
+		n := r.Len()
+		out := make([]any, n)
+		for i := range out {
+			out[i] = r.Any(depth + 1)
+		}
+		return out
+	case TagMap:
+		n := r.Len()
+		strs := make(map[string]any, n)
+		var others map[any]any
+		for i := 0; i < n; i++ {
+			k := r.Any(depth + 1)
+			v := r.Any(depth + 1)
+			if s, ok := k.(string); ok && others == nil {
+				strs[s] = v
+				continue
+			}
+			if others == nil {
+				others = make(map[any]any, n)
+				for ks, vs := range strs {
+					others[ks] = vs
+				}
+			}
+			if isHashable(k) {
+				others[k] = v
+			} else {
+				r.Failf("map key %T cannot be a Go map key", k)
+			}
+		}
+		if others != nil {
+			return others
+		}
+		return strs
+	case TagInstance:
+		id := r.U32()
+		return r.instance(id, depth)
+	case TagEnum:
+		id := r.U32()
+		idx := r.U32()
+		if r.prog == nil || int(id) >= len(r.prog.lib.desc.Types) {
+			r.Failf("enum type id %d out of range", id)
+			return nil
+		}
+		t := &r.prog.lib.desc.Types[id]
+		if int(idx) >= len(t.Variants) {
+			r.Failf("enum variant %d out of range", idx)
+			return nil
+		}
+		if decode, ok := r.prog.decoders[id]; ok {
+			// Re-read through the generated decoder, which expects the index.
+			save := r.P
+			r.P -= 4
+			v := decode(r, depth)
+			if r.err == nil && r.P != save {
+				r.Failf("enum decoder misread")
+			}
+			return v
+		}
+		return t.Variants[idx]
+	case TagForeignClass:
+		_ = r.String() // class name; the value carries only the fields
+		n := r.Len()
+		out := make(map[string]any, n)
+		for i := 0; i < n; i++ {
+			name := r.String()
+			out[name] = r.Any(depth + 1)
+		}
+		return out
+	case TagForeignEnum:
+		_ = r.String()
+		return r.String()
+	case TagHandle:
+		r.Failf("handles are not supported yet")
+		return nil
+	default:
+		r.Failf("unknown self-describing tag %d", tag)
+		return nil
+	}
+}
+
+func isHashable(v any) bool {
+	if v == nil {
+		return true
+	}
+	return reflect.TypeOf(v).Comparable()
+}
+
+// instance reads the typed fields of an instance of library type id.
+func (r *Reader) instance(id uint32, depth int) any {
+	if r.prog == nil || int(id) >= len(r.prog.lib.desc.Types) {
+		r.Failf("class type id %d out of range", id)
+		return nil
+	}
+	if decode, ok := r.prog.decoders[id]; ok {
+		return decode(r, depth+1)
+	}
+	t := &r.prog.lib.desc.Types[id]
+	out := make(map[string]any, len(t.Fields))
+	for _, f := range t.Fields {
+		out[f.Name] = r.Node(f.Type, depth+1)
+	}
+	return out
+}
+
+// Dynamic reads the value at a description-driven site (a `json` value):
+// the typed form of the type the library describes there.
+func (r *Reader) Dynamic(siteIndex int, depth int) any {
+	return r.Node(r.prog.sites[siteIndex].node, depth)
+}
+
+// Node reads a value in the typed form of type n.
+func (r *Reader) Node(n *TypeNode, depth int) any {
+	if !r.Enter(depth) || n == nil {
+		return nil
+	}
+	switch n.Kind {
+	case "int":
+		return r.I64()
+	case "float":
+		return r.F64()
+	case "bool":
+		return r.Bool()
+	case "string":
+		return r.String()
+	case "bytes":
+		return r.Bytes()
+	case "bigint":
+		return r.Bigint()
+	case "null":
+		return nil
+	case "literal":
+		var v any
+		dec := json.NewDecoder(bytesReader(n.Value))
+		dec.UseNumber()
+		_ = dec.Decode(&v)
+		if num, ok := v.(json.Number); ok {
+			if i, err := strconv.ParseInt(string(num), 10, 64); err == nil {
+				return i
+			}
+			f, _ := strconv.ParseFloat(string(num), 64)
+			return f
+		}
+		return v
+	case "class":
+		if n.ID == nil {
+			r.Failf("class without id")
+			return nil
+		}
+		return r.instance(*n.ID, depth-1)
+	case "enum":
+		if n.ID == nil || r.prog == nil || int(*n.ID) >= len(r.prog.lib.desc.Types) {
+			r.Failf("enum without id")
+			return nil
+		}
+		t := &r.prog.lib.desc.Types[*n.ID]
+		if decode, ok := r.prog.decoders[*n.ID]; ok {
+			return decode(r, depth)
+		}
+		return t.Variants[r.Variant(len(t.Variants))]
+	case "optional":
+		if !r.Present() {
+			return nil
+		}
+		return r.Node(n.Of, depth+1)
+	case "list":
+		count := r.Len()
+		out := make([]any, count)
+		for i := range out {
+			out[i] = r.Node(n.Of, depth+1)
+		}
+		return out
+	case "map":
+		count := r.Len()
+		strs := make(map[string]any, count)
+		var others map[any]any
+		vt := n.MapValue()
+		for i := 0; i < count; i++ {
+			k := r.Node(n.Key, depth+1)
+			v := r.Node(vt, depth+1)
+			if s, ok := k.(string); ok && others == nil {
+				strs[s] = v
+				continue
+			}
+			if others == nil {
+				others = make(map[any]any, count)
+				for ks, vs := range strs {
+					others[ks] = vs
+				}
+			}
+			if isHashable(k) {
+				others[k] = v
+			}
+		}
+		if others != nil {
+			return others
+		}
+		return strs
+	case "tuple":
+		out := make([]any, len(n.Items))
+		for i, item := range n.Items {
+			out[i] = r.Node(item, depth+1)
+		}
+		return out
+	case "union":
+		i := r.U32()
+		if int(i) >= len(n.Members) {
+			r.Failf("union member %d out of range", i)
+			return nil
+		}
+		return r.Node(n.Members[i], depth+1)
+	case "unknown", "interface":
+		return r.Any(depth)
+	default:
+		r.Failf("values of type %s cannot cross yet", n.Kind)
+		return nil
+	}
+}
+
+// Any writes v in the self-describing form. It knows Go's own values (nil,
+// bool, integers, floats, string, []byte, *big.Int, slices, maps, pointers)
+// and the generated types the program registered with RegisterEncoder.
+func (w *Writer) Any(p *Program, v any, depth int) {
+	if depth >= MaxDepth {
+		w.Failf("value is nested deeper than %d levels", MaxDepth)
+		return
+	}
+	switch x := v.(type) {
+	case nil:
+		w.U8(TagNull)
+	case bool:
+		w.U8(TagBool)
+		w.Bool(x)
+	case int:
+		w.U8(TagInt)
+		w.I64(int64(x))
+	case int8:
+		w.U8(TagInt)
+		w.I64(int64(x))
+	case int16:
+		w.U8(TagInt)
+		w.I64(int64(x))
+	case int32:
+		w.U8(TagInt)
+		w.I64(int64(x))
+	case int64:
+		w.U8(TagInt)
+		w.I64(x)
+	case uint8:
+		w.U8(TagInt)
+		w.I64(int64(x))
+	case uint16:
+		w.U8(TagInt)
+		w.I64(int64(x))
+	case uint32:
+		w.U8(TagInt)
+		w.I64(int64(x))
+	case uint:
+		w.anyUint(uint64(x))
+	case uint64:
+		w.anyUint(x)
+	case float32:
+		w.U8(TagFloat)
+		w.F64(float64(x))
+	case float64:
+		w.U8(TagFloat)
+		w.F64(x)
+	case string:
+		w.U8(TagString)
+		w.String(x)
+	case []byte:
+		w.U8(TagBytes)
+		w.Bytes(x)
+	case *big.Int:
+		w.U8(TagBigint)
+		w.Bigint(x)
+	case big.Int:
+		w.U8(TagBigint)
+		w.Bigint(&x)
+	case []any:
+		w.U8(TagList)
+		w.Len(len(x))
+		for _, e := range x {
+			w.Any(p, e, depth+1)
+		}
+	case map[string]any:
+		w.U8(TagMap)
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys) // a stable order: Go maps iterate randomly
+		w.Len(len(keys))
+		for _, k := range keys {
+			w.U8(TagString)
+			w.String(k)
+			w.Any(p, x[k], depth+1)
+		}
+	default:
+		if p != nil {
+			if enc, ok := p.encoderFor(v); ok {
+				enc(w, v, depth)
+				return
+			}
+		}
+		w.anyReflect(p, reflect.ValueOf(v), depth)
+	}
+}
+
+func (w *Writer) anyUint(x uint64) {
+	if x > math.MaxInt64 {
+		w.U8(TagBigint)
+		w.Bigint(new(big.Int).SetUint64(x))
+		return
+	}
+	w.U8(TagInt)
+	w.I64(int64(x))
+}
+
+func (w *Writer) anyReflect(p *Program, v reflect.Value, depth int) {
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			w.U8(TagNull)
+			return
+		}
+		w.Any(p, v.Elem().Interface(), depth+1)
+	case reflect.Slice, reflect.Array:
+		w.U8(TagList)
+		w.Len(v.Len())
+		for i := 0; i < v.Len(); i++ {
+			w.Any(p, v.Index(i).Interface(), depth+1)
+		}
+	case reflect.Map:
+		w.U8(TagMap)
+		keys := v.MapKeys()
+		sort.Slice(keys, func(i, j int) bool { return fmt.Sprint(keys[i].Interface()) < fmt.Sprint(keys[j].Interface()) })
+		w.Len(len(keys))
+		for _, k := range keys {
+			w.Any(p, k.Interface(), depth+1)
+			w.Any(p, v.MapIndex(k).Interface(), depth+1)
+		}
+	case reflect.String:
+		w.U8(TagString)
+		w.String(v.String())
+	case reflect.Bool:
+		w.U8(TagBool)
+		w.Bool(v.Bool())
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		w.U8(TagInt)
+		w.I64(v.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		w.anyUint(v.Uint())
+	case reflect.Float32, reflect.Float64:
+		w.U8(TagFloat)
+		w.F64(v.Float())
+	default:
+		w.Failf("unsupported Go value of type %s for a BAML value of unknown type", v.Type())
+	}
+}
+
+// RegisterEncoder tells the program how to write a generated Go type in the
+// self-describing form (for a value of that type inside `unknown` or a
+// union). Called from generated init code.
+func (p *Program) RegisterEncoder(sample any, encode func(*Writer, any, int)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.anyEncoders == nil {
+		p.anyEncoders = map[reflect.Type]func(*Writer, any, int){}
+	}
+	p.anyEncoders[reflect.TypeOf(sample)] = encode
+}
+
+func (p *Program) encoderFor(v any) (func(*Writer, any, int), bool) {
+	enc, ok := p.anyEncoders[reflect.TypeOf(v)]
+	return enc, ok
+}
+
+var errShortInput = errors.New("short input")
+
+type byteReader struct {
+	b []byte
+	i int
+}
+
+func (b *byteReader) Read(p []byte) (int, error) {
+	if b.i >= len(b.b) {
+		return 0, errShortInput
+	}
+	n := copy(p, b.b[b.i:])
+	b.i += n
+	return n, nil
+}
+
+func bytesReader(b []byte) *byteReader { return &byteReader{b: b} }

@@ -1,0 +1,172 @@
+package bamllib
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+)
+
+// Description is the JSON baml_lib_describe returns.
+type Description struct {
+	Format    int        `json:"format"`
+	Functions []FuncDesc `json:"functions"`
+	Types     []TypeDesc `json:"types"`
+}
+
+type FuncDesc struct {
+	ID            uint32      `json:"id"`
+	Name          string      `json:"name"`
+	QualifiedName string      `json:"qualified_name"`
+	Params        []ParamDesc `json:"params"`
+	Returns       *TypeNode   `json:"returns"`
+	Throws        *TypeNode   `json:"throws"`
+	MayWait       bool        `json:"may_wait"`
+	TypeParams    int         `json:"type_params"`
+}
+
+type ParamDesc struct {
+	Name       string    `json:"name"`
+	Type       *TypeNode `json:"type"`
+	HasDefault bool      `json:"has_default"`
+}
+
+type TypeDesc struct {
+	ID            uint32      `json:"id"`
+	Name          string      `json:"name"`
+	QualifiedName string      `json:"qualified_name"`
+	Kind          string      `json:"kind"`
+	Fields        []FieldDesc `json:"fields"`
+	Variants      []string    `json:"variants"`
+}
+
+type FieldDesc struct {
+	Name string    `json:"name"`
+	Type *TypeNode `json:"type"`
+}
+
+// TypeNode is one type of the description, as a tree.
+type TypeNode struct {
+	Kind    string          `json:"kind"`
+	Of      *TypeNode       `json:"of"`
+	Key     *TypeNode       `json:"key"`
+	Value   json.RawMessage `json:"value"` // map value type, or a literal's value
+	Items   []*TypeNode     `json:"items"`
+	Members []*TypeNode     `json:"members"`
+	ID      *uint32         `json:"id"`
+	Name    string          `json:"name"`
+
+	mapValue *TypeNode // parsed Value of a map
+}
+
+// MapValue is the value type of a map node.
+func (n *TypeNode) MapValue() *TypeNode {
+	if n.mapValue == nil && n.Kind == "map" && len(n.Value) > 0 {
+		v := new(TypeNode)
+		if err := json.Unmarshal(n.Value, v); err == nil {
+			n.mapValue = v
+		}
+	}
+	return n.mapValue
+}
+
+// key is the identity of a type used to match union members between the
+// generated package and the library: the library lists the members of one
+// union in an order of its own, which can differ between two places the same
+// union appears, so the generated code names its members by key and learns
+// the library's order when the library loads. The generator computes the same
+// keys (sdkgen_go native.rs, `member_key`).
+func (n *TypeNode) key(p *Program) string {
+	if n == nil {
+		return "unknown"
+	}
+	switch n.Kind {
+	case "int", "float", "bool", "string", "null", "bigint", "unknown":
+		return n.Kind
+	case "bytes":
+		return "bytes"
+	case "interface":
+		return "unknown"
+	case "class", "enum":
+		if n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) {
+			return n.Kind + ":" + p.lib.desc.Types[*n.ID].QualifiedName
+		}
+		return n.Kind + ":" + n.Name
+	case "list":
+		return "list(" + n.Of.key(p) + ")"
+	case "optional":
+		return "opt(" + n.Of.key(p) + ")"
+	case "map":
+		return "map(" + n.Key.key(p) + "," + n.MapValue().key(p) + ")"
+	case "tuple":
+		parts := make([]string, len(n.Items))
+		for i, item := range n.Items {
+			parts[i] = item.key(p)
+		}
+		return "tuple(" + strings.Join(parts, ",") + ")"
+	case "union":
+		parts := make([]string, len(n.Members))
+		for i, m := range n.Members {
+			parts[i] = m.key(p)
+		}
+		return "union(" + strings.Join(parts, ",") + ")"
+	case "literal":
+		return literalKey(n.Value)
+	default:
+		return n.Kind
+	}
+}
+
+// literalKey renders a literal's JSON value: `lit:s:<string>`, `lit:i:<int>`,
+// `lit:b:<bool>`, `lit:f:<IEEE bits in hex>`.
+func literalKey(raw json.RawMessage) string {
+	text := strings.TrimSpace(string(raw))
+	switch {
+	case text == "true" || text == "false":
+		return "lit:b:" + text
+	case strings.HasPrefix(text, "\""):
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			return "lit:s:" + s
+		}
+	case strings.ContainsAny(text, ".eE"):
+		if f, err := strconv.ParseFloat(text, 64); err == nil {
+			return "lit:f:" + strconv.FormatUint(math.Float64bits(f), 16)
+		}
+	default:
+		if i, err := strconv.ParseInt(text, 10, 64); err == nil {
+			return "lit:i:" + strconv.FormatInt(i, 10)
+		}
+	}
+	return "lit:?" + text
+}
+
+func (n *TypeNode) String() string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
+func (d *Description) funcByName(name string) (*FuncDesc, bool) {
+	for i := range d.Functions {
+		f := &d.Functions[i]
+		if f.QualifiedName == name || (f.QualifiedName == "" && f.Name == name) {
+			return f, true
+		}
+	}
+	return nil, false
+}
+
+func (d *Description) typeByName(name string) (*TypeDesc, bool) {
+	for i := range d.Types {
+		t := &d.Types[i]
+		if t.QualifiedName == name {
+			return t, true
+		}
+	}
+	return nil, false
+}
+
+func mismatch(format string, args ...any) error {
+	return fmt.Errorf("the BAML library does not match the generated package (regenerate it or repack the library): "+format, args...)
+}
