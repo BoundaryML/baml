@@ -1,0 +1,400 @@
+//! The `baml_lib_*` C functions. The C declarations are in `baml_lib.h` at
+//! the crate root; keep the two in sync.
+//!
+//! Every function may be called from any host thread. None of them hands out
+//! a pointer into BAML memory: results are copied into buffers the host passes.
+//! A Rust panic never crosses the boundary; it becomes `BAML_LIB_ERR_INTERNAL`.
+
+use std::{
+    ffi::c_void,
+    panic::{AssertUnwindSafe, catch_unwind},
+    ptr,
+    sync::{
+        Mutex,
+        atomic::{AtomicPtr, Ordering},
+    },
+};
+
+use bex2_heap_types::exports::{ExportTable, UnwindTable};
+
+use crate::library::{Library, ProgramTables, Status};
+
+pub const BAML_LIB_OK: i32 = 0;
+pub const BAML_LIB_TOO_SMALL: i32 = 1;
+pub const BAML_LIB_EMPTY: i32 = 2;
+pub const BAML_LIB_ALREADY: i32 = 3;
+pub const BAML_LIB_UNKNOWN_CALL: i32 = 4;
+pub const BAML_LIB_ERR_NOT_INITIALIZED: i32 = -1;
+pub const BAML_LIB_ERR_INVALID_ARGUMENT: i32 = -2;
+pub const BAML_LIB_ERR_INIT_FAILED: i32 = -3;
+pub const BAML_LIB_ERR_INTERNAL: i32 = -4;
+
+/// Event kind: a call finished.
+pub const BAML_LIB_EVENT_FINISHED: u32 = 1;
+
+/// `baml_lib_config`.
+#[repr(C)]
+pub struct BamlLibConfig {
+    /// `sizeof(baml_lib_config)`, for future extension.
+    pub size: u32,
+    /// Worker threads; 0 = one per core (at most 64), or `BAML_WORKERS`.
+    pub workers: u32,
+}
+
+/// `baml_lib_result`.
+#[repr(C)]
+pub struct BamlLibResult {
+    pub call: u64,
+    pub status: u32,
+    pub reserved: u32,
+    pub len: u64,
+}
+
+/// `baml_lib_event`.
+#[repr(C)]
+pub struct BamlLibEvent {
+    pub call: u64,
+    pub kind: u32,
+    pub status: u32,
+    pub len: u64,
+}
+
+unsafe extern "C" {
+    static baml_export_table: ExportTable;
+    static baml_stack_maps: usize;
+    static baml_unwind_table: UnwindTable;
+    static baml_global_count: usize;
+    fn baml_program_init(worker: *mut c_void);
+}
+
+/// The running library, leaked until `baml_lib_shutdown`.
+static LIB: AtomicPtr<Library> = AtomicPtr::new(ptr::null_mut());
+/// Serializes `init` and `shutdown`.
+static LIFECYCLE: Mutex<()> = Mutex::new(());
+
+fn lib() -> Option<&'static Library> {
+    let p = LIB.load(Ordering::Acquire);
+    // SAFETY: a non-null pointer is a leaked `Box<Library>` that lives until
+    // `baml_lib_shutdown`, which the host must not call concurrently with others.
+    (!p.is_null()).then(|| unsafe { &*p })
+}
+
+/// Bytes the host passed in. `None` for a null pointer with a non-zero length.
+///
+/// # Safety
+/// A non-null `p` must point to `len` readable bytes for the call's duration.
+unsafe fn input<'a>(p: *const u8, len: usize) -> Option<&'a [u8]> {
+    if len == 0 {
+        Some(&[])
+    } else if p.is_null() {
+        None
+    } else {
+        // SAFETY: caller contract.
+        Some(unsafe { std::slice::from_raw_parts(p, len) })
+    }
+}
+
+/// A buffer the host passed for output. `None` for a null pointer with a non-zero capacity.
+///
+/// # Safety
+/// A non-null `p` must point to `cap` writable bytes for the call's duration.
+unsafe fn output<'a>(p: *mut u8, cap: usize) -> Option<&'a mut [u8]> {
+    if cap == 0 {
+        Some(&mut [])
+    } else if p.is_null() {
+        None
+    } else {
+        // SAFETY: caller contract.
+        Some(unsafe { std::slice::from_raw_parts_mut(p, cap) })
+    }
+}
+
+fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+/// Starts the library: creates the runtime, runs program init on the calling
+/// thread, and starts the workers.
+///
+/// # Safety
+/// `config` is null or a valid `baml_lib_config`; `err` is null or `err_cap`
+/// writable bytes; `err_len` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_init(
+    config: *const BamlLibConfig,
+    err: *mut u8,
+    err_cap: usize,
+    err_len: *mut usize,
+) -> i32 {
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let _lock = LIFECYCLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !LIB.load(Ordering::Acquire).is_null() {
+            return BAML_LIB_ALREADY;
+        }
+        let workers = if config.is_null() {
+            0
+        } else {
+            // SAFETY: caller contract; only `workers` is read when `size` covers it.
+            unsafe {
+                if (*config).size as usize >= std::mem::size_of::<BamlLibConfig>() {
+                    (*config).workers
+                } else {
+                    0
+                }
+            }
+        };
+        let tables = ProgramTables {
+            // SAFETY: these symbols are defined by the program object linked into this library.
+            export_table: unsafe { &baml_export_table },
+            stack_maps: &raw const baml_stack_maps,
+            unwind_table: &raw const baml_unwind_table,
+            // SAFETY: as above.
+            global_count: unsafe { baml_global_count },
+            init: Some(baml_program_init),
+        };
+        // SAFETY: the tables come from the program linked into this library.
+        match unsafe { Library::start(&tables, workers) } {
+            Ok(lib) => {
+                LIB.store(Box::into_raw(Box::new(lib)), Ordering::Release);
+                BAML_LIB_OK
+            }
+            Err(msg) => {
+                // SAFETY: caller contract for `err` / `err_len`.
+                unsafe { write_message(&msg, err, err_cap, err_len) };
+                BAML_LIB_ERR_INIT_FAILED
+            }
+        }
+    })
+}
+
+/// # Safety
+/// See [`baml_lib_init`].
+unsafe fn write_message(msg: &str, out: *mut u8, cap: usize, len: *mut usize) {
+    let bytes = msg.as_bytes();
+    if !len.is_null() {
+        // SAFETY: caller contract.
+        unsafe { *len = bytes.len() };
+    }
+    // SAFETY: caller contract.
+    if let Some(buf) = unsafe { output(out, cap) } {
+        let n = bytes.len().min(buf.len());
+        buf[..n].copy_from_slice(&bytes[..n]);
+    }
+}
+
+/// Stops the workers and frees the runtime. No other thread may be inside a
+/// `baml_lib_*` call. Waits for calls that compute without ever waiting.
+#[unsafe(no_mangle)]
+pub extern "C" fn baml_lib_shutdown() {
+    guard((), || {
+        let _lock = LIFECYCLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let p = LIB.swap(ptr::null_mut(), Ordering::AcqRel);
+        if !p.is_null() {
+            // SAFETY: `p` came from `Box::into_raw` in `baml_lib_init` and is taken once.
+            let lib = unsafe { Box::from_raw(p) };
+            lib.stop();
+        }
+    });
+}
+
+/// Copies the `describe` JSON into `out` when it fits; returns its length
+/// (0 when the library is not initialized).
+///
+/// # Safety
+/// `out` is null or `cap` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_describe(out: *mut u8, cap: usize) -> usize {
+    guard(0, || {
+        let Some(lib) = lib() else { return 0 };
+        let doc = lib.describe();
+        // SAFETY: caller contract.
+        if let Some(buf) = unsafe { output(out, cap) }
+            && doc.len() <= buf.len()
+        {
+            buf[..doc.len()].copy_from_slice(doc);
+        }
+        doc.len()
+    })
+}
+
+/// Starts an async call; its result arrives as an event. Returns the call id,
+/// or 0 when the library is not initialized or `args` is invalid.
+///
+/// # Safety
+/// `args` is null (with `args_len == 0`) or `args_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_call(
+    target_kind: u32,
+    target: u64,
+    args: *const u8,
+    args_len: usize,
+    timeout_ms: u64,
+) -> u64 {
+    guard(0, || {
+        let Some(lib) = lib() else { return 0 };
+        // SAFETY: caller contract.
+        let Some(bytes) = (unsafe { input(args, args_len) }) else {
+            return 0;
+        };
+        lib.call(target_kind, target, bytes, timeout_ms)
+    })
+}
+
+/// Runs a call on the calling thread until it finishes or first waits, then
+/// waits for it. Fills `result`; copies the bytes into `out` when they fit
+/// (`BAML_LIB_OK`), else keeps them for `baml_lib_take` (`BAML_LIB_TOO_SMALL`).
+///
+/// # Safety
+/// `args` / `out` as in [`baml_lib_call`] / [`baml_lib_describe`]; `result` is writable.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn baml_lib_call_sync(
+    target_kind: u32,
+    target: u64,
+    args: *const u8,
+    args_len: usize,
+    timeout_ms: u64,
+    out: *mut u8,
+    out_cap: usize,
+    result: *mut BamlLibResult,
+) -> i32 {
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if result.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        // SAFETY: caller contract.
+        let (Some(bytes), Some(buf)) = (unsafe { input(args, args_len) }, unsafe {
+            output(out, out_cap)
+        }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        let (call, status, data) = lib.call_sync(target_kind, target, bytes, timeout_ms);
+        // SAFETY: caller contract.
+        unsafe {
+            *result = BamlLibResult {
+                call,
+                status: status as u32,
+                reserved: 0,
+                len: data.len() as u64,
+            };
+        }
+        if data.len() <= buf.len() {
+            buf[..data.len()].copy_from_slice(&data);
+            BAML_LIB_OK
+        } else {
+            lib.keep(call, status, data);
+            BAML_LIB_TOO_SMALL
+        }
+    })
+}
+
+/// Copies a result kept by `baml_lib_call_sync` into `out` and forgets it.
+/// `BAML_LIB_TOO_SMALL` keeps it and sets `*len` to the needed length.
+///
+/// # Safety
+/// `out` is null or `cap` writable bytes; `len` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_take(
+    call: u64,
+    out: *mut u8,
+    cap: usize,
+    len: *mut usize,
+) -> i32 {
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        // SAFETY: caller contract.
+        let Some(buf) = (unsafe { output(out, cap) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        let (code, n) = match lib.take(call, buf) {
+            None => (BAML_LIB_UNKNOWN_CALL, 0),
+            Some(Ok(n)) => (BAML_LIB_OK, n),
+            Some(Err(n)) => (BAML_LIB_TOO_SMALL, n),
+        };
+        if !len.is_null() {
+            // SAFETY: caller contract.
+            unsafe { *len = n };
+        }
+        code
+    })
+}
+
+/// Requests cancellation of an async call. The call ends with `Cancelled`
+/// where it next waits. `BAML_LIB_UNKNOWN_CALL` when it already finished.
+#[unsafe(no_mangle)]
+pub extern "C" fn baml_lib_cancel(call: u64) -> i32 {
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if lib.cancel(call) {
+            BAML_LIB_OK
+        } else {
+            BAML_LIB_UNKNOWN_CALL
+        }
+    })
+}
+
+/// A file descriptor that is readable exactly while an event is queued.
+/// Never read it yourself; `baml_lib_next_event` drains it. -1 when not initialized.
+#[unsafe(no_mangle)]
+pub extern "C" fn baml_lib_wake_fd() -> i32 {
+    guard(-1, || lib().map_or(-1, Library::wake_fd))
+}
+
+/// Pops the next event into `ev` and copies its bytes into `out`.
+/// `BAML_LIB_EMPTY`: no event. `BAML_LIB_TOO_SMALL`: `ev` is filled (with the
+/// needed `len`) and the event stays queued.
+///
+/// # Safety
+/// `ev` is writable; `out` is null or `cap` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_next_event(
+    ev: *mut BamlLibEvent,
+    out: *mut u8,
+    cap: usize,
+) -> i32 {
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if ev.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        // SAFETY: caller contract.
+        let Some(buf) = (unsafe { output(out, cap) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        let fill = |(call, status, len): (u64, Status, usize)| {
+            // SAFETY: caller contract.
+            unsafe {
+                *ev = BamlLibEvent {
+                    call,
+                    kind: BAML_LIB_EVENT_FINISHED,
+                    status: status as u32,
+                    len: len as u64,
+                };
+            }
+        };
+        match lib.next_event(buf) {
+            Ok(None) => BAML_LIB_EMPTY,
+            Ok(Some(h)) => {
+                fill(h);
+                BAML_LIB_OK
+            }
+            Err(h) => {
+                fill(h);
+                BAML_LIB_TOO_SMALL
+            }
+        }
+    })
+}
