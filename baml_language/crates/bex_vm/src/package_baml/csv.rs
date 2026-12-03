@@ -2,12 +2,12 @@
 //!
 //! Architecture: the streaming reader is the only parser. All tokenization,
 //! typed decoding, and encoding happens here, synchronously, against an
-//! in-memory byte buffer held in the reader's `@@rust_type` state. File IO is
+//! in-memory byte buffer held in the reader's rust class state. File IO is
 //! *not* done here: the BAML-level method bodies in `ns_csv/csv.baml` pump
 //! chunks from a `baml.fs.File` into `_feed` / `_feed_eof` whenever a native
 //! poll returns the `_NeedData` marker. That keeps every heap `Value` (the
 //! `File` handle, the `on_skip` closure) in regular GC-traced instance
-//! fields — the `@@rust_type` state holds plain Rust data only.
+//! fields — the rust class state holds plain Rust data only.
 //!
 //! Error values are `baml.csv.Error` instances built from plain-Rust
 //! [`ErrInfo`] records; skip diagnostics are retained as `ErrInfo` and
@@ -34,8 +34,8 @@ use std::{fmt::Write as _, sync::Arc};
 
 use bex_heap::TlabHolder;
 use bex_vm_types::{
-    CsvCell, CsvHeader, CsvRecord, Field, InstanceRef, MeteredGuard, MeteredMutex,
-    RetainedFootprint, RustPayload, ValueKind,
+    CsvCell, CsvHeader, CsvRecord, Field, InstanceRef, MeteredGuard, MeteredMutex, PayloadState,
+    RetainedFootprint, ValueKind,
     csv::{ErrInfo, Kind, QuoteStyle, Ragged, ReaderOpts, ReaderState, WriterOpts, WriterState},
     payload,
     types::{Object, Value},
@@ -120,34 +120,48 @@ fn done_value(vm: &mut BexVm) -> Value {
 // =============================================================================
 
 /// The state a reader's `_state` instance holds.
-fn reader_state_in(vm: &BexVm, state: Value) -> payload::CsvReader {
+fn reader_state_in(vm: &BexVm, state: Value) -> payload::baml::csv::_ReaderState {
     match vm
         .as_rust_instance(&state)
         .map(|instance| &instance.payload)
     {
-        Ok(RustPayload::CsvReader(state)) => Arc::clone(state),
+        Ok(payload)
+            if let Some(state) = payload::baml::csv::_ReaderState::from_payload(payload) =>
+        {
+            state
+        }
         _ => unreachable!("a `baml.csv.Reader`'s `_state` is a `_ReaderState`"),
     }
 }
 
 /// The state of the reader `reader`.
-fn reader_state_of(vm: &BexVm, reader: Value) -> Result<payload::CsvReader, VmInternalError> {
+fn reader_state_of(
+    vm: &BexVm,
+    reader: Value,
+) -> Result<payload::baml::csv::_ReaderState, VmInternalError> {
     Ok(reader_state_in(vm, vm.as_instance(&reader)?.load_value(0)))
 }
 
 /// The state a writer's `_state` instance holds.
-fn writer_state_in(vm: &BexVm, state: Value) -> payload::CsvWriter {
+fn writer_state_in(vm: &BexVm, state: Value) -> payload::baml::csv::_WriterState {
     match vm
         .as_rust_instance(&state)
         .map(|instance| &instance.payload)
     {
-        Ok(RustPayload::CsvWriter(state)) => Arc::clone(state),
+        Ok(payload)
+            if let Some(state) = payload::baml::csv::_WriterState::from_payload(payload) =>
+        {
+            state
+        }
         _ => unreachable!("a `baml.csv.Writer`'s `_state` is a `_WriterState`"),
     }
 }
 
 /// The state of the writer `writer`.
-fn writer_state_of(vm: &BexVm, writer: Value) -> Result<payload::CsvWriter, VmInternalError> {
+fn writer_state_of(
+    vm: &BexVm,
+    writer: Value,
+) -> Result<payload::baml::csv::_WriterState, VmInternalError> {
     Ok(writer_state_in(vm, vm.as_instance(&writer)?.load_value(0)))
 }
 
@@ -1235,7 +1249,7 @@ impl From<VmRustFnError> for DecodeFail {
 
 fn record_arc(vm: &BexVm, rec: Value) -> Result<Arc<CsvRecord>, VmRustFnError> {
     let instance = vm.as_rust_instance(&rec)?;
-    Ok(Arc::clone(view::csv::Record { instance }.payload()))
+    Ok(view::csv::Record { instance }.share())
 }
 
 /// The error for a decode target only the runtime builds.
@@ -1679,7 +1693,7 @@ fn cell_text_err_info(e: CellTextErr, context: &str) -> ErrInfo {
 
 /// Field names and per-row field values for a typed row instance.
 fn row_fields(vm: &BexVm, row: Value) -> Result<(Vec<String>, Vec<Field>), ErrInfo> {
-    // A `@@rust_type` class instance holds native state, not fields.
+    // A rust class instance holds native state, not fields.
     if let Some(ptr) = row.as_object_ptr()
         && let Object::RustInstance(inst) = vm.get_object(ptr)
     {
@@ -2101,7 +2115,7 @@ impl BamlNamespaceCsv for PackageBamlImpl {
             (initial, true, Value::NULL)
         } else if vm
             .as_rust_instance(source)
-            .is_ok_and(|instance| matches!(instance.payload, bex_vm_types::RustPayload::File(_)))
+            .is_ok_and(|instance| payload::baml::fs::File::state(&instance.payload).is_some())
         {
             (Vec::new(), false, *source)
         } else {
@@ -2439,6 +2453,16 @@ impl BamlNamespaceCsv for PackageBamlImpl {
             return bex_str::BexStr::from("");
         }
         bex_str::BexStr::from(render_markdown(&header_names, &rows, records.len()).as_str())
+    }
+}
+
+impl super::BamlNamespaceCsvBaml for PackageBamlImpl {}
+impl super::BamlNamespaceCsvBamlOps for PackageBamlImpl {}
+
+impl super::BamlClassCsvBamlOpsEquals_for_Record for PackageBamlImpl {
+    /// The same cells, read at the same place.
+    fn eq(vm: &BexVm, record: &view::csv::Record<'_>, other: &Value) -> bool {
+        *record.payload() == *vm.equals_other::<bex_vm_types::CsvRecord>(*other)
     }
 }
 

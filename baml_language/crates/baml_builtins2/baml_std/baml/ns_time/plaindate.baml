@@ -33,11 +33,8 @@ class PlainDate {
     /// - `baml.errors.InvalidArgument` if a component is out of range
     ///   (e.g. month 13, Feb 30) or the year is outside ±9999.
     //baml:mut_vm
-    function from_components(year: int, month: int, day: int) -> PlainDate
+    rust function from_components(year: int, month: int, day: int) -> PlainDate
         throws root.errors.InvalidArgument
-    {
-        $rust_function
-    }
     /// Parses an extended-format ISO 8601 calendar date: `1979-05-27`.
     ///
     /// The `-`-separated form only: the basic (separator-less) `19790527` is
@@ -49,9 +46,7 @@ class PlainDate {
     /// - `baml.errors.ParseError` if `s` is not an ISO 8601 calendar date, or
     ///   names a day that does not exist.
     //baml:mut_vm
-    function parse(s: string) -> PlainDate throws root.errors.ParseError {
-        $rust_function
-    }
+    rust function parse(s: string) -> PlainDate throws root.errors.ParseError
     implements root.ToString {
         /// Serializes to an ISO 8601 calendar date: `1979-05-27`. A negative
         /// year carries a leading `-`.
@@ -79,9 +74,7 @@ class PlainDate {
     ///   the ±9999 year range. `baml.ToString.to_string` turns that into a
     ///   panic, while `to_json` surfaces it as a
     ///   `baml.json.SerializationError`.
-    function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function _to_string_impl(self) -> string throws root.errors.InvalidArgument
 
     /// Combines with a time-of-day into a `PlainDateTime`. Still a wall-clock
     /// value — pass it to `PlainDateTime.to_zoned` to place it on the global
@@ -105,9 +98,7 @@ class PlainDate {
     ///
     /// - `time`: nanoseconds since midnight, i.e. `PlainTime._nanoseconds`.
     //baml:mut_vm
-    function _to_plain_datetime(self, time: int) -> PlainDateTime throws never {
-        $rust_function
-    }
+    rust function _to_plain_datetime(self, time: int) -> PlainDateTime throws never
 
     /// The calendar year. Negative years follow ISO 8601's astronomical
     /// numbering, where year 0 is 1 BCE.
@@ -116,27 +107,21 @@ class PlainDate {
     ///
     /// - `baml.errors.InvalidArgument` if the date is outside the ±9999 year
     ///   range.
-    function year(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function year(self) -> int throws root.errors.InvalidArgument
     /// The calendar month, in `[1, 12]`. January is 1, not 0.
     ///
     /// # Throws
     ///
     /// - `baml.errors.InvalidArgument` if the date is outside the ±9999 year
     ///   range.
-    function month(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function month(self) -> int throws root.errors.InvalidArgument
     /// The day of the month, in `[1, 31]`.
     ///
     /// # Throws
     ///
     /// - `baml.errors.InvalidArgument` if the date is outside the ±9999 year
     ///   range.
-    function day(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function day(self) -> int throws root.errors.InvalidArgument
 
     implements root.FromJson {
         /// Decodes a `PlainDate` from a JSON string, accepting exactly what

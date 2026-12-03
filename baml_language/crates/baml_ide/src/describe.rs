@@ -2543,14 +2543,16 @@ fn builtin_signature_range(
         return None;
     }
 
-    // Find the body node and cut the range just before it.
+    // Find the body node and cut the range just before it. A rust function
+    // has none: its item is its signature.
     let (tree, index, owner) = node_at_name(db, file, sym.name_span)?;
     let func = index
         .ancestors(owner)
         .find_map(AnyNodeId::cast::<FunctionDef>)?;
-    let body = tree
-        .get(func)
-        .body
+    let Some(body) = tree.get(func).body else {
+        return Some(item_range);
+    };
+    let body = body
         .ok()?
         .any_node_id()
         .unwrap_or_else(|| unreachable!("every alternative of `AnyFunctionBody` is a node"));

@@ -16,7 +16,7 @@ use bex_heap::BexHeap;
 use sys_ops::io::{self, owned};
 use sys_types::{
     CallId, OpOutput, SysOpContext, SysOpOutput, VmPanic, network::NetworkContext,
-    resource::HttpBodyResource,
+    resource::ResponseBodyResource,
 };
 use tokio::sync::broadcast;
 
@@ -80,7 +80,7 @@ impl PlaygroundBody {
     }
 }
 
-impl HttpBodyResource for PlaygroundBody {
+impl ResponseBodyResource for PlaygroundBody {
     fn text(self: Arc<Self>) -> OpOutput<String> {
         OpOutput::async_op(async move {
             let text = Arc::clone(&self.inner).text().resolve().await?;

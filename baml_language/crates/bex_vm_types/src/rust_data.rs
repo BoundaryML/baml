@@ -1,12 +1,12 @@
 //! Rust values held on the BAML heap.
 //!
-//! A `@@rust_type` class whose kind has no payload variant of its own holds a
-//! [`RustPayload::Foreign`](crate::RustPayload::Foreign): an `Arc` to a Rust
-//! value the VM cannot look inside. The collector treats it
-//! as a leaf, so the only thing it needs from the value is how much memory it
-//! keeps alive, and every payload type says so by implementing
-//! [`BexRustData`]. There is no default: a type that cannot be sized cannot be
-//! stored.
+//! A rust class's instance holds a
+//! [`RustPayload::Data`](crate::RustPayload::Data): an `Arc` to a Rust value
+//! the VM cannot look inside. The collector treats it as a leaf, so what it
+//! needs from the value is how much memory it keeps alive, and every payload
+//! type says so by implementing [`BexRustData`]. There is no default: a type
+//! that cannot be sized cannot be stored. A deep copy and the traced request
+//! are the value's to decide too, and default to sharing and to none.
 
 use std::{
     any::{Any, TypeId},
@@ -47,6 +47,45 @@ pub trait BexRustData: Any + Send + Sync {
     /// The name of the concrete type, for diagnostics.
     fn type_name(&self) -> &'static str {
         std::any::type_name::<Self>()
+    }
+
+    /// The state a `baml.deep_copy` of the instance holds: a copy for state
+    /// the instance owns outright, which then changes independently of the
+    /// original. `None`, the default, shares this state with the copy, as
+    /// for state that is immutable or shared with something outside the VM
+    /// (a detached task, a host).
+    fn deep_copy(&self) -> Option<Arc<dyn BexRustData>> {
+        None
+    }
+
+    /// The traced request the state belongs to, if it belongs to one: a
+    /// resource reports its own, and plain state belongs to none.
+    fn network(&self) -> Option<&crate::network::NetworkContext> {
+        None
+    }
+}
+
+/// State the VM owns outright: a copy of the instance copies it.
+impl<T: Clone + Send + 'static> BexRustData for crate::OwnedState<T> {
+    fn measure(&self, _: &mut Meter) {}
+
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+
+    fn deep_copy(&self) -> Option<Arc<dyn BexRustData>> {
+        Some(Arc::new(self.clone()))
+    }
+}
+
+/// State that grows behind a [`MeteredMutex`], shared by every copy.
+impl<T: RetainedFootprint + Send + 'static> BexRustData for MeteredMutex<T> {
+    fn measure(&self, meter: &mut Meter) {
+        meter.bytes(self.retained_bytes());
+    }
+
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<T>()
     }
 }
 
@@ -287,3 +326,72 @@ mod tests {
         );
     }
 }
+
+// The state of the standard library's rust classes whose types the runtime
+// does not define a `BexRustData` for where they are declared.
+
+/// A `baml.regex.Regex`'s compiled program, which never changes.
+impl BexRustData for sys_regex::Program {
+    fn measure(&self, meter: &mut Meter) {
+        meter.bytes(self.retained_bytes());
+    }
+}
+
+/// A `baml.csv.Record`'s parsed cells, which never change.
+impl BexRustData for crate::CsvRecord {
+    fn measure(&self, meter: &mut Meter) {
+        crate::CsvRecord::measure(self, meter);
+    }
+}
+
+/// A `baml.spawn.CancelToken`'s sources, which every holder shares with the
+/// tasks it cancels.
+impl BexRustData for crate::cancellation::CancelTokenState {
+    fn measure(&self, meter: &mut Meter) {
+        crate::cancellation::CancelTokenState::measure(self, meter);
+    }
+}
+
+/// A `trace.SpanId`'s recording key, a value compared by what it names.
+impl BexRustData for crate::trace::SpanId {
+    fn measure(&self, _: &mut Meter) {}
+}
+
+/// A `baml.http.Server`'s bound listener. The listener's buffers are the
+/// operating system's.
+impl BexRustData for crate::http::ServerState {
+    fn measure(&self, meter: &mut Meter) {
+        meter.bytes(size_of_val(self));
+    }
+}
+
+/// A `baml.http.TlsConfig`'s parsed keys, immutable and shared.
+impl BexRustData for crate::http::TlsKeys {
+    fn measure(&self, meter: &mut Meter) {
+        meter.bytes(self.retained_bytes());
+    }
+}
+
+/// A `baml.host.Value`: the host's reference to its own value. The value
+/// itself lives in the host.
+impl BexRustData for bex_resource_types::HostValueArc {
+    fn measure(&self, _: &mut Meter) {}
+}
+
+/// The ciphers of `baml.crypto`: a key schedule, which never changes.
+macro_rules! cipher_data {
+    ($($cipher:ty),* $(,)?) => {
+        $(
+            impl BexRustData for $cipher {
+                fn measure(&self, _: &mut Meter) {}
+            }
+        )*
+    };
+}
+
+cipher_data!(
+    aes_gcm_siv::Aes256GcmSiv,
+    aes_gcm_siv::Aes128GcmSiv,
+    chacha20poly1305::ChaCha20Poly1305,
+    chacha20poly1305::XChaCha20Poly1305,
+);

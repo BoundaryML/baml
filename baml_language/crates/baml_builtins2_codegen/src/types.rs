@@ -119,13 +119,13 @@ pub struct Receiver {
     pub namespace: String,
     /// Whether the class has a generated `view::` struct: it is backed by
     /// `Object::Instance` with declared fields (`time.Instant`, the media
-    /// classes) or by `Object::RustInstance` (a `@@rust_type` class). False for
+    /// classes) or by `Object::RustInstance` (a rust class). False for
     /// dedicated-variant types (`Array`/`Map`/`String`/`Uint8Array`), opaque
     /// classes (`Future`), and primitives — those keep a type-erased `&Value`
     /// receiver.
     pub instance_backed: bool,
-    /// `@@rust_type`: the receiver is an `Object::RustInstance` of this kind.
-    pub rust_type: Option<baml_base::RustPayloadKind>,
+    /// A rust class: the receiver is an `Object::RustInstance`.
+    pub rust_class: bool,
     /// Generic type parameters of the class (e.g. `["T"]` for `Array<T>`).
     pub class_generics: Vec<String>,
     pub receiver_type: ReceiverType,
@@ -241,17 +241,33 @@ pub struct NativeClassDef {
 pub enum NativeClassBody {
     /// Fields in declaration order.
     Fields(Vec<NativeClassField>),
-    /// `@@rust_type`: an `Object::RustInstance` whose payload is of this kind.
-    RustType(baml_base::RustPayloadKind),
+    /// A rust class: an `Object::RustInstance`, whose state's type is at the
+    /// class's path in `bex_vm_types::payload` ([`NativeClassDef::payload_type`]).
+    Rust,
 }
 
 impl NativeClassDef {
-    /// The fields, of which a `@@rust_type` class has none.
+    /// The fields, of which a rust class has none.
     pub fn fields(&self) -> &[NativeClassField] {
         match &self.body {
             NativeClassBody::Fields(fields) => fields,
-            NativeClassBody::RustType(_) => &[],
+            NativeClassBody::Rust => &[],
         }
+    }
+
+    /// The Rust path of a rust class's state type, which is the class's
+    /// BAML path under `bex_vm_types::payload`:
+    /// `bex_vm_types::payload::baml::regex::Regex` for `baml.regex.Regex`.
+    pub fn payload_type(&self) -> String {
+        let mut path = String::from("bex_vm_types::payload");
+        for segment in self.namespace_prefix.split('.').chain([self.name.as_str()]) {
+            path.push_str("::");
+            if syn::parse_str::<syn::Ident>(segment).is_err() {
+                path.push_str("r#");
+            }
+            path.push_str(segment);
+        }
+        path
     }
 }
 

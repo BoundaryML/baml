@@ -134,151 +134,111 @@ interface ShiftRight<Rhs extends root.Concrete> requires root.Concrete {
 // ==== int ====
 implement BitAnd<int> for int {
     type Output = int;
-    function bit_and(self, rhs: int) -> int throws never {
-        $rust_function
-    }
+    rust function bit_and(self, rhs: int) -> int throws never
 }
 
 implement BitOr<int> for int {
     type Output = int;
-    function bit_or(self, rhs: int) -> int throws never {
-        $rust_function
-    }
+    rust function bit_or(self, rhs: int) -> int throws never
 }
 
 implement BitXor<int> for int {
     type Output = int;
-    function bit_xor(self, rhs: int) -> int throws never {
-        $rust_function
-    }
+    rust function bit_xor(self, rhs: int) -> int throws never
 }
 
 implement ShiftLeft<int> for int {
     type Output = int;
     //baml:fallible
-    function shl(self, rhs: int) -> int throws never {
-        $rust_function
-    }
+    rust function shl(self, rhs: int) -> int throws never
 }
 
 implement ShiftRight<int> for int {
     type Output = int;
     //baml:fallible
-    function shr(self, rhs: int) -> int throws never {
-        $rust_function
-    }
+    rust function shr(self, rhs: int) -> int throws never
 }
 
 implement BitAnd<bigint> for int {
     type Output = bigint;
-    function bit_and(self, rhs: bigint) -> bigint throws never {
-        $rust_function
-    }
+    rust function bit_and(self, rhs: bigint) -> bigint throws never
 }
 
 implement BitOr<bigint> for int {
     type Output = bigint;
-    function bit_or(self, rhs: bigint) -> bigint throws never {
-        $rust_function
-    }
+    rust function bit_or(self, rhs: bigint) -> bigint throws never
 }
 
 implement BitXor<bigint> for int {
     type Output = bigint;
-    function bit_xor(self, rhs: bigint) -> bigint throws never {
-        $rust_function
-    }
+    rust function bit_xor(self, rhs: bigint) -> bigint throws never
 }
 
 implement ShiftLeft<bigint> for int {
     type Output = bigint;
     //baml:fallible
-    function shl(self, rhs: bigint) -> bigint throws never {
-        $rust_function
-    }
+    rust function shl(self, rhs: bigint) -> bigint throws never
 }
 
 implement ShiftRight<bigint> for int {
     type Output = bigint;
     //baml:fallible
-    function shr(self, rhs: bigint) -> bigint throws never {
-        $rust_function
-    }
+    rust function shr(self, rhs: bigint) -> bigint throws never
 }
 
 // ==== bigint ====
 implement BitAnd<int> for bigint {
     type Output = bigint;
-    function bit_and(self, rhs: int) -> bigint throws never {
-        $rust_function
-    }
+    rust function bit_and(self, rhs: int) -> bigint throws never
 }
 
 implement BitOr<int> for bigint {
     type Output = bigint;
-    function bit_or(self, rhs: int) -> bigint throws never {
-        $rust_function
-    }
+    rust function bit_or(self, rhs: int) -> bigint throws never
 }
 
 implement BitXor<int> for bigint {
     type Output = bigint;
-    function bit_xor(self, rhs: int) -> bigint throws never {
-        $rust_function
-    }
+    rust function bit_xor(self, rhs: int) -> bigint throws never
 }
 
 implement ShiftLeft<int> for bigint {
     type Output = bigint;
     //baml:fallible
-    function shl(self, rhs: int) -> bigint throws never {
-        $rust_function
-    }
+    rust function shl(self, rhs: int) -> bigint throws never
 }
 
 implement ShiftRight<int> for bigint {
     type Output = bigint;
     //baml:fallible
-    function shr(self, rhs: int) -> bigint throws never {
-        $rust_function
-    }
+    rust function shr(self, rhs: int) -> bigint throws never
 }
 
 implement BitAnd<bigint> for bigint {
     type Output = bigint;
-    function bit_and(self, rhs: bigint) -> bigint throws never {
-        $rust_function
-    }
+    rust function bit_and(self, rhs: bigint) -> bigint throws never
 }
 
 implement BitOr<bigint> for bigint {
     type Output = bigint;
-    function bit_or(self, rhs: bigint) -> bigint throws never {
-        $rust_function
-    }
+    rust function bit_or(self, rhs: bigint) -> bigint throws never
 }
 
 implement BitXor<bigint> for bigint {
     type Output = bigint;
-    function bit_xor(self, rhs: bigint) -> bigint throws never {
-        $rust_function
-    }
+    rust function bit_xor(self, rhs: bigint) -> bigint throws never
 }
 
 implement ShiftLeft<bigint> for bigint {
     type Output = bigint;
     //baml:fallible
-    function shl(self, rhs: bigint) -> bigint throws never {
-        $rust_function
-    }
+    rust function shl(self, rhs: bigint) -> bigint throws never
 }
 
 implement ShiftRight<bigint> for bigint {
     type Output = bigint;
     //baml:fallible
-    function shr(self, rhs: bigint) -> bigint throws never {
-        $rust_function
-    }
+    rust function shr(self, rhs: bigint) -> bigint throws never
 }
 
 // ==== operator dispatch drivers ====
@@ -290,38 +250,28 @@ implement ShiftRight<bigint> for bigint {
 /// parameters and result mean.
 //baml:mut_vm
 //baml:may_yield
-function __union_bit_and(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+rust function __union_bit_and(a: unknown, b: unknown) -> unknown throws never
 
 /// (internal) Runtime double dispatch for `a | b` through `baml.ops.BitOr`.
 /// See `baml.ops.__union_bit_and`.
 //baml:mut_vm
 //baml:may_yield
-function __union_bit_or(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+rust function __union_bit_or(a: unknown, b: unknown) -> unknown throws never
 
 /// (internal) Runtime double dispatch for `a ^ b` through `baml.ops.BitXor`.
 /// See `baml.ops.__union_bit_and`.
 //baml:mut_vm
 //baml:may_yield
-function __union_bit_xor(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+rust function __union_bit_xor(a: unknown, b: unknown) -> unknown throws never
 
 /// (internal) Runtime double dispatch for `a << b` through
 /// `baml.ops.ShiftLeft`. See `baml.ops.__union_bit_and`.
 //baml:mut_vm
 //baml:may_yield
-function __union_shl(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+rust function __union_shl(a: unknown, b: unknown) -> unknown throws never
 
 /// (internal) Runtime double dispatch for `a >> b` through
 /// `baml.ops.ShiftRight`. See `baml.ops.__union_bit_and`.
 //baml:mut_vm
 //baml:may_yield
-function __union_shr(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+rust function __union_shr(a: unknown, b: unknown) -> unknown throws never

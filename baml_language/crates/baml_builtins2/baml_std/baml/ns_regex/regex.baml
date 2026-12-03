@@ -94,7 +94,7 @@ class Error {
 /// search budget on a hostile input, which raises `baml.panics.UserPanic`
 /// rather than quietly reporting "no match" — a missed match would be a wrong
 /// answer, and only a `backtracking = true` pattern can reach it.
-class Regex {
+rust class Regex {
     /// Returns `true` if the pattern matches anywhere in `haystack`.
     ///
     /// Cheaper than `match_once` when the match itself is not needed: no
@@ -107,9 +107,7 @@ class Regex {
     /// ```
     //baml:mut_vm
     //baml:fallible
-    function has_match(self, haystack: string) -> bool throws never {
-        $rust_function
-    }
+    rust function has_match(self, haystack: string) -> bool throws never
 
     /// Returns the leftmost match, or `null` if the pattern does not match.
     ///
@@ -123,9 +121,7 @@ class Regex {
     /// ```
     //baml:mut_vm
     //baml:fallible
-    function match_once(self, haystack: string) -> Match? throws never {
-        $rust_function
-    }
+    rust function match_once(self, haystack: string) -> Match? throws never
 
     /// Returns every non-overlapping match, leftmost-first.
     ///
@@ -140,9 +136,7 @@ class Regex {
     /// ```
     //baml:mut_vm
     //baml:fallible
-    function match_all(self, haystack: string) -> Match[] throws never {
-        $rust_function
-    }
+    rust function match_all(self, haystack: string) -> Match[] throws never
 
     /// Returns the match only if the pattern covers the entire haystack,
     /// `null` otherwise.
@@ -158,9 +152,7 @@ class Regex {
     /// ```
     //baml:mut_vm
     //baml:fallible
-    function match_full(self, haystack: string) -> Match? throws never {
-        $rust_function
-    }
+    rust function match_full(self, haystack: string) -> Match? throws never
 
     /// Splits `haystack` around each match and returns the segments between
     /// them.
@@ -183,29 +175,25 @@ class Regex {
     /// ```
     //baml:mut_vm
     //baml:fallible
-    function split(self, haystack: string) -> string[] throws never {
-        $rust_function
-    }
+    rust function split(self, haystack: string) -> string[] throws never
 
     /// (internal) Replaces the first match with `template`, expanding `$0` / `$1` /
     /// `$name` / `${name}` / `$$`. Backs `string.replace`.
     //baml:mut_vm
     //baml:fallible
-    function _replace_template(self, haystack: string, template: string) -> string throws never {
-        $rust_function
-    }
+    rust function _replace_template(self, haystack: string, template: string) -> string throws never
 
     /// (internal) Replaces every match with `template`, expanding `$0` / `$1` / `$name` /
     /// `${name}` / `$$`. Backs `string.replace_all`.
     //baml:mut_vm
     //baml:fallible
-    function _replace_all_template(self, haystack: string, template: string) -> string
+    rust function _replace_all_template(self, haystack: string, template: string) -> string
         throws never
-    {
-        $rust_function
-    }
 
-    @@rust_type("Regex")
+    implements root.ops.Equals {
+        //baml:vm
+        rust function eq(self, other: Self) -> bool throws never
+    }
 }
 
 /// Compiles `pattern` into a reusable regex.
@@ -247,9 +235,7 @@ function new(pattern: string, backtracking: bool = false) -> Regex throws Error 
 
 /// (internal) `new` with the default already resolved.
 //baml:mut_vm
-function _compile(pattern: string, backtracking: bool) -> Regex throws Error {
-    $rust_function
-}
+rust function _compile(pattern: string, backtracking: bool) -> Regex throws Error
 
 /// Escapes every metacharacter in `literal` so the result matches `literal`
 /// itself when embedded in a pattern.
@@ -262,9 +248,7 @@ function _compile(pattern: string, backtracking: bool) -> Regex throws Error {
 /// baml.regex.escape("a.b")            // "a\\.b"
 /// baml.regex.new(`(?s)<${baml.regex.escape(tag)}>(.*?)</${baml.regex.escape(tag)}>`)
 /// ```
-function escape(literal: string) -> string throws never {
-    $rust_function
-}
+rust function escape(literal: string) -> string throws never
 
 // ─── Replacement plumbing ────────────────────────────────────────────────────
 //
@@ -385,6 +369,4 @@ function _literal_match(text: string, start: int) -> Match throws never {
 /// (internal) Offset search for callback replacement; returns an absolute
 /// codepoint index without constructing the remaining suffix. An offset
 /// outside `[0, length]` returns null, including for an empty search.
-function _index_of_from(haystack: string, search: string, start: int) -> int? throws never {
-    $rust_function
-}
+rust function _index_of_from(haystack: string, search: string, start: int) -> int? throws never

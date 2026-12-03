@@ -119,11 +119,9 @@ class Response {
     ///
     /// `body` is sent verbatim as the response body. `headers` should include a
     /// `Content-Type` if the client needs one; `Content-Length` is set for you.
-    function new(status_code: int, headers: map<string, string>, body: uint8array) -> Response
+    //rust:io
+    rust function new(status_code: int, headers: map<string, string>, body: uint8array) -> Response
         throws never
-    {
-        $rust_io_function
-    }
 
     /// Builds a *streaming* response to return from an `http.Server` handler: the
     /// status line and `headers` are sent immediately, then the body is written
@@ -145,11 +143,9 @@ class Response {
     /// };
     /// resp
     /// ```
-    function new_streaming(status_code: int, headers: map<string, string>) -> Response
+    //rust:io
+    rust function new_streaming(status_code: int, headers: map<string, string>) -> Response
         throws never
-    {
-        $rust_io_function
-    }
 
     /// Writes one chunk to a streaming response body (see `new_streaming`),
     /// flushing it to the client. Applies backpressure: `write` suspends until the
@@ -170,24 +166,18 @@ class Response {
 
 /// (internal) The body of a `Response`: a client response's, read at most
 /// once, or a server response's, buffered or written incrementally.
-class _ResponseBody {
-    function text(self) -> string throws root.errors.Io | root.errors.Timeout {
-        $rust_io_function
-    }
+rust class _ResponseBody {
+    //rust:io
+    rust function text(self) -> string throws root.errors.Io | root.errors.Timeout
 
-    function bytes(self) -> uint8array throws root.errors.Io | root.errors.Timeout {
-        $rust_io_function
-    }
+    //rust:io
+    rust function bytes(self) -> uint8array throws root.errors.Io | root.errors.Timeout
 
-    function write(self, data: uint8array) -> null throws root.errors.Io {
-        $rust_io_function
-    }
+    //rust:io
+    rust function write(self, data: uint8array) -> null throws root.errors.Io
 
-    function end(self) -> null throws root.errors.Io {
-        $rust_io_function
-    }
-
-    @@rust_type("HttpBody")
+    //rust:io
+    rust function end(self) -> null throws root.errors.Io
 }
 
 /// A Server-Sent Events (SSE) stream. Created by `baml.http.send_sse`.
@@ -214,16 +204,12 @@ class SseStream {
 }
 
 /// (internal) The open event stream behind an `SseStream`.
-class _SseState {
-    function next(self) -> string? throws root.errors.Io | root.errors.Timeout {
-        $rust_io_function
-    }
+rust class _SseState {
+    //rust:io
+    rust function next(self) -> string? throws root.errors.Io | root.errors.Timeout
 
-    function close(self) -> null throws never {
-        $rust_io_function
-    }
-
-    @@rust_type("SseStream")
+    //rust:io
+    rust function close(self) -> null throws never
 }
 
 /// (internal) The limit a request runs under, as the nanosecond count carried
@@ -266,11 +252,9 @@ function fetch(url: string, timeout: root.time.Duration? = null) -> Response
     )
 }
 
-function _fetch(url: string, timeout_nanos: bigint, connect_timeout_nanos: bigint) -> Response
+//rust:io
+rust function _fetch(url: string, timeout_nanos: bigint, connect_timeout_nanos: bigint) -> Response
     throws root.errors.Io | root.errors.Timeout
-{
-    $rust_io_function
-}
 
 /// Sends an HTTP request and returns the response.
 ///
@@ -295,11 +279,9 @@ function send(request: Request, timeout: root.time.Duration? = null) -> Response
     )
 }
 
-function _send(request: Request, timeout_nanos: bigint, connect_timeout_nanos: bigint) -> Response
+//rust:io
+rust function _send(request: Request, timeout_nanos: bigint, connect_timeout_nanos: bigint) -> Response
     throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
-{
-    $rust_io_function
-}
 
 /// Sends an HTTP request and returns a Server-Sent Events stream for streaming responses.
 ///
@@ -324,10 +306,9 @@ function send_sse(request: Request, timeout: root.time.Duration? = null) -> SseS
     )
 }
 
-function _send_sse(
+//rust:io
+rust function _send_sse(
     request: Request,
     timeout_nanos: bigint,
     connect_timeout_nanos: bigint,
-) -> SseStream throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
-    $rust_io_function
-}
+) -> SseStream throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument

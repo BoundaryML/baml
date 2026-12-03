@@ -19,7 +19,7 @@ use indexmap::IndexMap;
 use sys_types::{
     OpOutput,
     generated::owned::http::Response,
-    resource::HttpBodyResource,
+    resource::ResponseBodyResource,
     runtime_io::{RuntimeIo, RuntimeIoError},
 };
 
@@ -134,7 +134,7 @@ fn read_only_body() -> sys_types::VmBamlError {
 /// A response body that reads as the stub's configured text.
 struct StubBody(String);
 
-impl HttpBodyResource for StubBody {
+impl ResponseBodyResource for StubBody {
     fn text(self: Arc<Self>) -> OpOutput<String> {
         OpOutput::ok(self.0.clone())
     }

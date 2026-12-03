@@ -813,8 +813,8 @@ mod contract_rules {
         db.dependency("natives");
         let file = db.file(
             "<builtin>/natives/lib.baml",
-            "function f(a: int, b: int = 1) -> int {\n  $rust_function\n}\n\
-             function g(a: int, b: int) -> int {\n  $rust_function\n}\n",
+            "rust function f(a: int, b: int = 1) -> int\n\
+             rust function g(a: int, b: int) -> int\n",
         );
         let codes: Vec<String> = db
             .check_file(file)

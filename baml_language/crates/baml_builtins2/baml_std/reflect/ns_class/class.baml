@@ -34,9 +34,7 @@ class Field {
 }
 
 /// (internal) A `Builder`'s state: the class it is defining, field by field.
-class _BuilderState {
-    @@rust_type("ClassBuilder")
-}
+rust class _BuilderState {}
 
 /// (internal) How a `PendingType` is built from its roots.
 enum _PendingOp {
@@ -74,13 +72,11 @@ class Builder {
     /// (internal) Internal native backing `field`; a field type that is not
     /// pending is a `type` value.
     //baml:mut_vm
-    function _field(
+    rust function _field(
         self,
         name: string,
         ty: root.Type | root.WithMeta<root.Type> | PendingType | root.WithMeta<PendingType>,
-    ) -> Builder throws root.errors.CompilationError {
-        $rust_function
-    }
+    ) -> Builder throws root.errors.CompilationError
 
     /// Append every field of `some_class`, in declaration order, with all of
     /// its metadata: alias, description, docstring, other and skip.
@@ -88,17 +84,12 @@ class Builder {
     /// Only the fields are copied. The new class gets neither `some_class`'s
     /// own metadata nor its interfaces; it implements what `build` is given.
     //baml:mut_vm
-    function fields_from(self, some_class: root.Class) -> Builder
+    rust function fields_from(self, some_class: root.Class) -> Builder
         throws root.errors.CompilationError
-    {
-        $rust_function
-    }
 
     /// A statically-distinct reference to this builder's eventual class type.
     //baml:mut_vm
-    function type(self) -> PendingType throws never {
-        $rust_function
-    }
+    rust function type(self) -> PendingType throws never
 
     /// Validate and freeze this builder's complete connected recursive group.
     function build(self, implementations: root.interface.Implementation[] = []) -> root.Class
@@ -109,11 +100,8 @@ class Builder {
 
     /// (internal) Internal native backing `build`; all arguments have been materialized.
     //baml:mut_vm
-    function _build(self, implementations: root.interface.Implementation[]) -> root.Class
+    rust function _build(self, implementations: root.interface.Implementation[]) -> root.Class
         throws root.errors.CompilationError
-    {
-        $rust_function
-    }
 }
 
 /// A reference to a not-yet-frozen builder type. It is deliberately not a
@@ -125,15 +113,11 @@ class PendingType {
 
     /// Construct an array over this pending type.
     //baml:mut_vm
-    function array(self) -> PendingType throws never {
-        $rust_function
-    }
+    rust function array(self) -> PendingType throws never
 
     /// Construct the canonical union of this pending type and null.
     //baml:mut_vm
-    function optional(self) -> PendingType throws never {
-        $rust_function
-    }
+    rust function optional(self) -> PendingType throws never
 
     /// Construct a union containing this pending type and `others`.
     function union(self, others: (root.TypeView | PendingType)[]) -> PendingType throws never {
@@ -151,15 +135,11 @@ class PendingType {
     /// (internal) Internal native backing `union`; a member that is not
     /// pending is a `type` value.
     //baml:mut_vm
-    function _union(self, others: (root.Type | PendingType)[]) -> PendingType throws never {
-        $rust_function
-    }
+    rust function _union(self, others: (root.Type | PendingType)[]) -> PendingType throws never
 
     /// Return the frozen type, or null while any referenced builder is pending.
     //baml:mut_vm
-    function resolved(self) -> root.Type? throws never {
-        $rust_function
-    }
+    rust function resolved(self) -> root.Type? throws never
 
     /// Pair this pending reference with schema metadata, mirroring `reflect.Type.meta`.
     /// Only `Builder.field` accepts the result.
@@ -175,13 +155,11 @@ class PendingType {
 
     /// (internal) The native backing `meta`; every argument is materialized.
     //baml:mut_vm
-    function _meta(
+    rust function _meta(
         self,
         alias: string?,
         description: string?,
         docstring: string?,
         other: map<string, string>?,
-    ) -> root.WithMeta<PendingType> throws never {
-        $rust_function
-    }
+    ) -> root.WithMeta<PendingType> throws never
 }

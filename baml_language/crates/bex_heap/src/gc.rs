@@ -357,7 +357,7 @@ impl BexHeap {
                 // SAFETY: nothing has moved, so every cell and class is intact.
                 let needs_finalizer = match unsafe { CellBody::at(cell) } {
                     CellBody::Instance(instance) => Self::needs_finalizer(instance),
-                    // SAFETY: as above; a `@@rust_type` instance is an object cell.
+                    // SAFETY: as above; a rust class instance is an object cell.
                     CellBody::Object(object) => unsafe {
                         Self::needs_finalizer_registration(&*object)
                     },
@@ -698,44 +698,7 @@ pub(crate) fn visit_refs(obj: &mut Object, visit: &mut impl FnMut(&mut HeapPtr))
                 RustPayload::InterfaceWitness(witness) => visit(&mut witness.interface_ptr),
                 // None of these kinds holds a heap edge. A kind whose state
                 // does (an `OrderedSet`'s members) walks it here.
-                RustPayload::Foreign(_)
-                | RustPayload::DefaultHasher(_)
-                | RustPayload::Sha256(_)
-                | RustPayload::Aes256GcmSiv(_)
-                | RustPayload::Aes128GcmSiv(_)
-                | RustPayload::ChaCha20Poly1305(_)
-                | RustPayload::XChaCha20Poly1305(_)
-                | RustPayload::Regex(_)
-                | RustPayload::CsvRecord(_)
-                | RustPayload::Semaphore(_)
-                | RustPayload::Permit(_)
-                | RustPayload::Ticket(_)
-                | RustPayload::CancelToken(_)
-                | RustPayload::SpanId(_)
-                | RustPayload::TraceOptions(_)
-                | RustPayload::ReservedSpan(_)
-                | RustPayload::File(_)
-                | RustPayload::Glob(_)
-                | RustPayload::OutputFormat(_)
-                | RustPayload::Lock(_)
-                | RustPayload::TcpStream(_)
-                | RustPayload::TcpListener(_)
-                | RustPayload::UdpSocket(_)
-                | RustPayload::Xoshiro256PlusPlus(_)
-                | RustPayload::ChaCha20(_)
-                | RustPayload::CsvReader(_)
-                | RustPayload::CsvWriter(_)
-                | RustPayload::ClassBuilder(_)
-                | RustPayload::ChildProcess(_)
-                | RustPayload::ReadPipe(_)
-                | RustPayload::WritePipe(_)
-                | RustPayload::WebSocket(_)
-                | RustPayload::HttpBody(_)
-                | RustPayload::SseStream(_)
-                | RustPayload::HttpServer(_)
-                | RustPayload::TlsKeys(_)
-                | RustPayload::HostValue(_)
-                | RustPayload::Prompt(_) => {}
+                RustPayload::Data(_) => {}
             }
         }
         Object::Instance
@@ -2994,19 +2957,19 @@ mod tests {
         assert!(finalizable_entries(&heap).is_empty());
     }
 
-    /// A `@@rust_type` instance's state, which this test never reads.
+    /// A rust class instance's state, which this test never reads.
     struct NoState;
 
     impl bex_vm_types::BexRustData for NoState {
         fn measure(&self, _: &mut bex_vm_types::Meter) {}
     }
 
-    /// `class_object(finalizer)`, tagged `@@rust_type` with a foreign kind.
+    /// `class_object(finalizer)`, a rust class.
     fn tagged_class_object(finalizer: Option<HeapPtr>) -> Object {
         let Object::Class(mut class) = class_object(finalizer) else {
             unreachable!("class_object builds a class")
         };
-        class.body = bex_vm_types::ClassBody::RustType(baml_base::RustPayloadKind::Foreign);
+        class.body = bex_vm_types::ClassBody::Rust;
         class.declared_crossing = baml_type::ClassCrossing::Opaque;
         Object::Class(class)
     }
@@ -3015,11 +2978,11 @@ mod tests {
         Object::RustInstance(bex_vm_types::RustInstance::new(
             class,
             bex_vm_types::ThinVec::new(),
-            bex_vm_types::RustPayload::Foreign(Arc::new(NoState)),
+            bex_vm_types::RustPayload::Data(Arc::new(NoState)),
         ))
     }
 
-    /// A `@@rust_type` instance of a class with a finalizer is registered,
+    /// A rust class instance of a class with a finalizer is registered,
     /// finalized when it dies, and, once its own latch is set, neither
     /// finalized again nor kept on the list: exactly as a plain instance.
     #[test]
@@ -3043,7 +3006,7 @@ mod tests {
         );
         // The engine runs `cleanup`, whose guard latches the instance.
         let Object::RustInstance(finalized) = (unsafe { pending[0].0.get() }) else {
-            panic!("the finalizer seed is the `@@rust_type` instance");
+            panic!("the finalizer seed is the rust class instance");
         };
         assert!(finalized.cleaned.begin());
         assert!(!finalized.cleaned.begin(), "the latch runs `cleanup` once");
@@ -3053,8 +3016,8 @@ mod tests {
         assert!(finalizable_entries(&heap).is_empty());
     }
 
-    /// The walk that rebuilds an invalidated list finds `@@rust_type`
-    /// instances too.
+    /// The walk that rebuilds an invalidated list finds rust class instances
+    /// too.
     #[test]
     fn rebuilt_list_includes_rust_instances() {
         let heap = BexHeap::new(vec![]);

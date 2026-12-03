@@ -20,35 +20,30 @@
 /// }
 /// token.cancel();
 /// ```
-class CancelToken {
+rust class CancelToken {
     /// Create a fresh, un-cancelled token.
     //baml:mut_vm
-    function new() -> CancelToken throws never {
-        $rust_function
-    }
+    rust function new() -> CancelToken throws never
 
     /// A new token that fires when ANY of `tokens` fires. Cancelling the
     /// returned token does not propagate back to the inputs (one-directional),
     /// so token composition cannot form cycles.
     //baml:mut_vm
-    function any(tokens: CancelToken[]) -> CancelToken throws never {
-        $rust_function
-    }
+    rust function any(tokens: CancelToken[]) -> CancelToken throws never
 
     /// Request cancellation. Returns `1` if this call transitioned the token
     /// from un-cancelled to cancelled, `0` if it was already cancelled.
     //baml:vm
-    function cancel(self) -> int throws never {
-        $rust_function
-    }
+    rust function cancel(self) -> int throws never
 
     /// `true` if this token has been cancelled.
     //baml:vm
-    function is_cancelled(self) -> bool throws never {
-        $rust_function
-    }
+    rust function is_cancelled(self) -> bool throws never
 
-    @@rust_type("CancelToken")
+    implements root.ops.Equals {
+        //baml:vm
+        rust function eq(self, other: Self) -> bool throws never
+    }
 }
 
 /// A value written after `with` in a `spawn`: it transforms the spawn's

@@ -38,9 +38,8 @@ class Instant {
     /// - `baml.panics.HostUnavailable` if the host provides no clock. A missing
     ///   clock is a property of the platform, not of the call, so there is
     ///   nothing for a caller to handle — hence a panic rather than an error.
-    function now() -> Instant throws never {
-        $rust_io_function
-    }
+    //rust:io
+    rust function now() -> Instant throws never
 
     /// The time elapsed since `self`, i.e. `Instant.now() - self`. Negative if
     /// `self` is in the future.
@@ -90,9 +89,7 @@ class Instant {
     /// let t = baml.time.Instant.parse("2026-05-27T12:00:00Z");
     /// ```
     //baml:mut_vm
-    function parse(s: string) -> Instant throws root.errors.ParseError {
-        $rust_function
-    }
+    rust function parse(s: string) -> Instant throws root.errors.ParseError
 
     implements root.ToString {
         /// Serializes `self` to a [RFC 3339](https://datatracker.ietf.org/doc/html/rfc3339)
@@ -136,9 +133,7 @@ class Instant {
     ///   RFC 3339 range, or the nanosecond count is too large to convert.
     ///   `baml.ToString.to_string` turns that into a panic, while `to_json`
     ///   surfaces it as a `baml.json.SerializationError`.
-    function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function _to_string_impl(self) -> string throws root.errors.InvalidArgument
     implements root.FromJson {
         /// Decodes an `Instant` from a JSON string, accepting exactly what
         /// `Instant.parse` accepts.

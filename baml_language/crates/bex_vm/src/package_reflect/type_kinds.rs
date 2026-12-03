@@ -709,7 +709,7 @@ impl BamlClassClass for PackageReflectImpl {
             return Err(fail_non_instance(vm));
         };
         let (field_value, class_name) = {
-            // A `@@rust_type` class instance holds native state, not fields.
+            // A rust class instance holds native state, not fields.
             if let Object::RustInstance(instance) = vm.get_object(instance_ptr) {
                 let Object::Class(class) = vm.get_object(instance.class) else {
                     unreachable!("RustInstance.class must point to Object::Class")
@@ -811,7 +811,7 @@ impl BamlClassClass for PackageReflectImpl {
                 ),
             ));
         }
-        // A `@@rust_type` class, whose instance is its payload, or a
+        // A rust class, whose instance is its payload, or a
         // capability whose fields are the runtime's own.
         let Ok(class_fields) = class.buildable_fields() else {
             return Err(invalid_argument(
@@ -2191,7 +2191,7 @@ pub(super) fn reflected_class_fields(
     let (class, args) = reflected_class(vm, view)?;
     let fields = match class.body {
         bex_vm_types::ClassBody::Fields(fields) => fields,
-        bex_vm_types::ClassBody::RustType(_) => Vec::new(),
+        bex_vm_types::ClassBody::Rust => Vec::new(),
     };
     Ok(fields
         .into_iter()

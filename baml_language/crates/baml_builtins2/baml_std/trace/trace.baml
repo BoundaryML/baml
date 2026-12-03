@@ -45,12 +45,15 @@ class ContextOptions {
 /// An opaque, immutable, globally scoped span identity.
 /// Equality includes the recording scope, not just its local span number.
 /// There is no public constructor, component access, or serialization API.
-class SpanId {
-    @@rust_type("SpanId")
+rust class SpanId {
+    implements baml.ops.Equals {
+        //baml:vm
+        rust function eq(self, other: Self) -> bool throws never
+    }
 }
 
 /// Immutable, reusable tracing options. Builders leave their receiver unchanged.
-class Options {
+rust class Options {
     /// Compose a shallow patch without reading ambient context.
     //baml:trace_passthrough
     function context(
@@ -63,19 +66,15 @@ class Options {
 
     /// (internal) The native backing `context`; every argument is materialized.
     //baml:mut_vm
-    function _context(
+    rust function _context(
         self,
         metadata: map<string, string | int | float | bool | null>,
         distinct_id: string?,
-    ) -> Options throws never {
-        $rust_function
-    }
+    ) -> Options throws never
 
     /// Change only mode. Null restores the function's default mode.
     //baml:mut_vm
-    function mode(self, mode: Mode?) -> Options throws never {
-        $rust_function
-    }
+    rust function mode(self, mode: Mode?) -> Options throws never
 
     /// Select Span mode and replace all three capture requests, by default
     /// with requests for inputs, output and error, as `trace.span` does.
@@ -93,41 +92,27 @@ class Options {
     }
 
     //baml:mut_vm
-    function _span(self, inputs: bool?, output: bool?, error: bool?) -> Options throws never {
-        $rust_function
-    }
+    rust function _span(self, inputs: bool?, output: bool?, error: bool?) -> Options throws never
 
     /// Return a detached snapshot. Mutating it does not change these options.
     //baml:mut_vm
-    function inspect(self) -> Settings throws never {
-        $rust_function
-    }
+    rust function inspect(self) -> Settings throws never
 
     /// Snapshot these options, select Span mode, and reserve one invocation's ID.
     /// The reservation can cross threads within this runtime, not into another runtime.
     /// Reattaching the same reservation, including through an alias, is an error.
     //baml:mut_vm
-    function reserve(self) -> ReservedSpan throws never {
-        $rust_function
-    }
-
-    @@rust_type("TraceOptions")
+    rust function reserve(self) -> ReservedSpan throws never
 }
 
 /// A single-use reservation. Inspection remains available after attachment.
-class ReservedSpan {
+rust class ReservedSpan {
     //baml:mut_vm
-    function id(self) -> SpanId throws never {
-        $rust_function
-    }
+    rust function id(self) -> SpanId throws never
 
     /// Return a detached snapshot of the reserved configuration.
     //baml:mut_vm
-    function inspect(self) -> Settings throws never {
-        $rust_function
-    }
-
-    @@rust_type("ReservedSpan")
+    rust function inspect(self) -> Settings throws never
 }
 
 function options(mode: Mode? = null) -> Options throws never {
@@ -135,21 +120,15 @@ function options(mode: Mode? = null) -> Options throws never {
 }
 
 //baml:mut_vm
-function _options(mode: Mode?) -> Options throws never {
-    $rust_function
-}
+rust function _options(mode: Mode?) -> Options throws never
 
 /// Omit this invocation. Descendants can still be traced.
 //baml:mut_vm
-function hidden() -> Options throws never {
-    $rust_function
-}
+rust function hidden() -> Options throws never
 
 /// Collect timing and outcome statistics without forcing an individual span.
 //baml:mut_vm
-function timing() -> Options throws never {
-    $rust_function
-}
+rust function timing() -> Options throws never
 
 /// Record this invocation individually, capturing its inputs, output and error
 /// by default: a span asked for by name shows what went in and what came out.
@@ -170,17 +149,13 @@ function empty_span() -> Options throws never {
 }
 
 //baml:mut_vm
-function _span(inputs: bool?, output: bool?, error: bool?) -> Options throws never {
-    $rust_function
-}
+rust function _span(inputs: bool?, output: bool?, error: bool?) -> Options throws never
 
 /// Return this invocation's own span ID, never an ancestor's.
 /// Hidden, timing-only, and tracing-disabled invocations return null.
 /// Reading the ID does not create or promote a span.
 //baml:mut_vm
-function current_span_id() -> SpanId? throws never {
-    $rust_function
-}
+rust function current_span_id() -> SpanId? throws never
 
 /// Apply a context patch to a call. Use an IIFE for a smaller scope:
 ///
@@ -199,18 +174,14 @@ function context(
 
 /// (internal) The native backing `context`; every argument is materialized.
 //baml:mut_vm
-function _context(
+rust function _context(
     metadata: map<string, string | int | float | bool | null>,
     distinct_id: string?,
-) -> Options throws never {
-    $rust_function
-}
+) -> Options throws never
 
 /// Read a detached snapshot of the current invocation, even with tracing off.
 //baml:mut_vm
-function current_context() -> Context throws never {
-    $rust_function
-}
+rust function current_context() -> Context throws never
 
 /// An invalid span target, parent, or activation of a closed span.
 class SpanError {
@@ -227,43 +198,30 @@ class SpanError {
 /// `run`, and end it once with `finish`, `fail`, `fail_with_context` or
 /// `close`. Inputs are captured at creation. The first ending wins; `close`
 /// makes no claim about the outcome.
-class Span {
+rust class Span {
     //baml:mut_vm
-    function id(self) -> SpanId? throws never {
-        $rust_function
-    }
+    rust function id(self) -> SpanId? throws never
 
     //baml:mut_vm
-    function is_closed(self) -> bool throws never {
-        $rust_function
-    }
+    rust function is_closed(self) -> bool throws never
 
     /// Record a successful output and end the operation.
     //baml:mut_vm
-    function finish<T>(self, value: T) -> void throws never {
-        $rust_function
-    }
+    rust function finish<T>(self, value: T) -> void throws never
 
     /// Record an error value and end the operation. Does not throw that value.
     //baml:mut_vm
-    function fail<E>(self, error: E) -> void throws never {
-        $rust_function
-    }
+    rust function fail<E>(self, error: E) -> void throws never
 
     /// Record an error with its existing baml.errors.Context and end the operation.
     //baml:mut_vm
     //baml:fallible
-    function fail_with_context<E>(self, error: E, context: baml.errors.Context) -> void
+    rust function fail_with_context<E>(self, error: E, context: baml.errors.Context) -> void
         throws never
-    {
-        $rust_function
-    }
 
     /// End without asserting success, failure, or cancellation.
     //baml:mut_vm
-    function close(self) -> void throws never {
-        $rust_function
-    }
+    rust function close(self) -> void throws never
 
     /// Execute with this operation as the parent, using its context without completing it.
     //baml:trace_passthrough
@@ -275,11 +233,7 @@ class Span {
     /// (internal) Make this operation the active span for the rest of the
     /// calling frame, which `run` scopes to its body.
     //baml:mut_vm
-    function _activate(self) -> void throws SpanError {
-        $rust_function
-    }
-
-    @@rust_type
+    rust function _activate(self) -> void throws SpanError
 }
 
 /// Start an operation associated with a name or an existing function value.
@@ -299,29 +253,23 @@ function start_span(
 /// materialized. The pass-through wrapper adds no span of its own, so the
 /// operation nests under the caller's active span, in the caller's context.
 //baml:mut_vm
-function _start_span(
+rust function _start_span(
     target: string | reflect.AnyFunction,
     inputs: map<string, unknown>?,
     parent: Span?,
     metadata: map<string, string | int | float | bool | null>,
     distinct_id: string?,
-) -> Span throws SpanError {
-    $rust_function
-}
+) -> Span throws SpanError
 
 /// Internal: read this pass-through invocation's effective tracing controls.
 //baml:mut_vm
 //baml:fallible
-function _passthrough() -> Options | ReservedSpan throws never {
-    $rust_function
-}
+rust function _passthrough() -> Options | ReservedSpan throws never
 
 /// Internal: create the operation using an already-claimed reservation, if any.
 //baml:mut_vm
-function _create_span(
+rust function _create_span(
     target: string | reflect.AnyFunction,
     inputs: map<string, unknown>,
     config: Options | ReservedSpan,
-) -> Span throws SpanError {
-    $rust_function
-}
+) -> Span throws SpanError

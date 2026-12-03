@@ -78,7 +78,7 @@ macro_rules! walk_object_heads {
                         }
                     }
                     // A kind names no type.
-                    crate::ClassBody::RustType(_) => {}
+                    crate::ClassBody::Rust => {}
                 },
                 Object::Interface(iface) => {
                     for (_, bounds) in &$($mut)? iface.args {
@@ -145,44 +145,7 @@ macro_rules! walk_object_heads {
                         crate::RustPayload::InterfaceWitness(witness) => {
                             witness.interface_ty.$visit(f);
                         }
-                        crate::RustPayload::Foreign(_)
-                        | crate::RustPayload::DefaultHasher(_)
-                        | crate::RustPayload::Sha256(_)
-                        | crate::RustPayload::Aes256GcmSiv(_)
-                        | crate::RustPayload::Aes128GcmSiv(_)
-                        | crate::RustPayload::ChaCha20Poly1305(_)
-                        | crate::RustPayload::XChaCha20Poly1305(_)
-                        | crate::RustPayload::Regex(_)
-                        | crate::RustPayload::CsvRecord(_)
-                        | crate::RustPayload::Semaphore(_)
-                        | crate::RustPayload::Permit(_)
-                        | crate::RustPayload::Ticket(_)
-                        | crate::RustPayload::CancelToken(_)
-                        | crate::RustPayload::SpanId(_)
-                        | crate::RustPayload::TraceOptions(_)
-                        | crate::RustPayload::ReservedSpan(_)
-                        | crate::RustPayload::File(_)
-                        | crate::RustPayload::Glob(_)
-                        | crate::RustPayload::OutputFormat(_)
-                        | crate::RustPayload::Lock(_)
-                        | crate::RustPayload::TcpStream(_)
-                        | crate::RustPayload::TcpListener(_)
-                        | crate::RustPayload::UdpSocket(_)
-                        | crate::RustPayload::Xoshiro256PlusPlus(_)
-                        | crate::RustPayload::ChaCha20(_)
-                        | crate::RustPayload::CsvReader(_)
-                        | crate::RustPayload::CsvWriter(_)
-                        | crate::RustPayload::ClassBuilder(_)
-                        | crate::RustPayload::ChildProcess(_)
-                        | crate::RustPayload::ReadPipe(_)
-                        | crate::RustPayload::WritePipe(_)
-                        | crate::RustPayload::WebSocket(_)
-                        | crate::RustPayload::HttpBody(_)
-                        | crate::RustPayload::SseStream(_)
-                        | crate::RustPayload::HttpServer(_)
-                        | crate::RustPayload::TlsKeys(_)
-                        | crate::RustPayload::HostValue(_)
-                        | crate::RustPayload::Prompt(_) => {}
+                        crate::RustPayload::Data(_) => {}
                     }
                 }
                 Object::Closure(closure) => {

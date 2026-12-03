@@ -212,7 +212,7 @@ fn regex_value(vm: &mut BexVm, prog: Program) -> Value {
 /// `&mut BexVm` is borrowed for allocation.
 fn program_of(vm: &BexVm, regex: Value) -> Result<Arc<Program>, VmRustFnError> {
     let instance = vm.as_rust_instance(&regex)?;
-    Ok(Arc::clone(view::regex::Regex { instance }.payload()))
+    Ok(view::regex::Regex { instance }.share())
 }
 
 /// A search that ran out of budget is a panic, not a "no match".
@@ -368,5 +368,15 @@ impl BamlNamespaceRegex for PackageBamlImpl {
     /// Quote literal text for insertion into either regex dialect.
     fn escape(literal: &BexStr) -> BexStr {
         BexStr::from(sys_regex::escape(literal.as_str()))
+    }
+}
+
+impl super::BamlNamespaceRegexBaml for PackageBamlImpl {}
+impl super::BamlNamespaceRegexBamlOps for PackageBamlImpl {}
+
+impl super::BamlClassRegexBamlOpsEquals_for_Regex for PackageBamlImpl {
+    /// The same pattern in the same dialect.
+    fn eq(vm: &BexVm, regex: &view::regex::Regex<'_>, other: &Value) -> bool {
+        *regex.payload() == *vm.equals_other::<Program>(*other)
     }
 }

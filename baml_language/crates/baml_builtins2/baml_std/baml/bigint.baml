@@ -34,9 +34,7 @@ class Bigint {
     /// (-7n).abs()         // 7n
     /// (3n).abs()          // 3n
     /// ```
-    function abs(self) -> bigint throws never {
-        $rust_function
-    }
+    rust function abs(self) -> bigint throws never
 
     // `min` / `max` / `clamp` are NOT declared here. They come from
     // `baml.ops.Compare`, which `bigint` implements — one definition of
@@ -70,9 +68,7 @@ class Bigint {
     /// (16n).isqrt()   // 4n
     /// (-1n).isqrt()   // throws
     /// ```
-    function isqrt(self) -> bigint throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function isqrt(self) -> bigint throws root.errors.InvalidArgument
 
     /// Returns `self ** exp`.
     ///
@@ -97,9 +93,7 @@ class Bigint {
     /// (10n).pow(100n)    // a very large number
     /// ```
     //baml:fallible
-    function pow(self, exp: bigint) -> bigint throws never {
-        $rust_function
-    }
+    rust function pow(self, exp: bigint) -> bigint throws never
 
     /// Returns the largest `n` such that `base ** n <= self`: the logarithm of
     /// `self` in `base`, rounded down.
@@ -117,9 +111,7 @@ class Bigint {
     /// (0n).ilog(10n)      // throws
     /// (10n).ilog(1n)      // throws
     /// ```
-    function ilog(self, base: bigint) -> bigint throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function ilog(self, base: bigint) -> bigint throws root.errors.InvalidArgument
 
     // ─── Conversions ──────────────────────────────────────────────────────────
 
@@ -140,9 +132,7 @@ class Bigint {
     /// (9223372036854775808n).to_int()         // throws — one past int.max_value()
     /// (10n).pow(30n).to_int()                 // throws
     /// ```
-    function to_int(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function to_int(self) -> int throws root.errors.InvalidArgument
 
     // ─── Parsing ──────────────────────────────────────────────────────────────
 
@@ -171,9 +161,7 @@ class Bigint {
     /// bigint.parse(" 5 ")      // throws — whitespace; trim first
     /// bigint.parse("99999999999999999999")  // 99999999999999999999n
     /// ```
-    function parse(text: string) -> bigint throws root.errors.ParseError {
-        $rust_function
-    }
+    rust function parse(text: string) -> bigint throws root.errors.ParseError
 
     /// Returns a uniformly distributed random integer in the half-open range
     /// `[lower, upper)`, drawn from `rng`.
@@ -224,15 +212,10 @@ class Bigint {
     }
 
     /// (internal) Number of bytes needed for one draw over `[lower, upper)`.
-    function _random_byte_count(lower: bigint, upper: bigint) -> int throws never {
-        $rust_function
-    }
+    rust function _random_byte_count(lower: bigint, upper: bigint) -> int throws never
 
     /// (internal) Maps one draw onto `[lower, upper)`, returning `upper` when
     /// the draw must be rejected.
-    function _random_in_range(draw: uint8array, lower: bigint, upper: bigint) -> bigint
+    rust function _random_in_range(draw: uint8array, lower: bigint, upper: bigint) -> bigint
         throws never
-    {
-        $rust_function
-    }
 }

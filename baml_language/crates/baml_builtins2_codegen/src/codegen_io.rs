@@ -1,14 +1,14 @@
-//! Code generation for IO (`$rust_io_function`) builtins.
+//! Code generation for IO (`//rust:io`) builtins.
 //!
 //! Generates:
 //! - `SysOp` enum with `path()`, `allowed_error_categories()`,
 //!   `allowed_panic_categories()`, `Display`, and `sys_op_for_path()`
-//! - Resource traits (`{Kind}Resource`, in `bex_vm_types`): the operations of
-//!   a `@@rust_type("Kind")` class, which each platform implements on its own
-//!   handle, and the choice enums their signatures state
+//! - Resource traits (`{Class}Resource`, in `bex_vm_types`): the operations
+//!   of a rust class, which each platform implements on its own handle, and
+//!   the choice enums their signatures state
 //! - View structs (`view::{ns}::{ClassName}<'a>`) wrapping `BexClass<'a>`
 //! - Owned structs (`owned::{ns}::{ClassName}`) with `AsBexExternalValue`; a
-//!   tagged class's owned form is its payload
+//!   rust class's owned form is its payload
 //! - Class traits (`IoClass{Ns}{Class}`) with clean methods, glue, dispatch;
 //!   a resource operation's glue is a free function that calls its payload
 //! - Namespace traits (`IoNamespace{Ns}`) composing class traits + free functions
@@ -941,23 +941,56 @@ pub fn generate_sys_op_enum(io_builtins: &[NativeBuiltin]) -> String {
 // Resource traits (bex_vm_types)
 // ============================================================================
 
-/// The kind of resource `builtin` operates on: `Some` for a method of a
-/// `@@rust_type` class called on an instance. Such an operation is a method
-/// of its kind's resource trait, which each platform implements on its own
-/// handle, rather than an entry in the platform's sys-op table.
-fn resource_kind(builtin: &NativeBuiltin) -> Option<baml_base::RustPayloadKind> {
+/// A rust class with resource operations: an operation of one is a method of
+/// its resource trait, which each platform implements on its own handle,
+/// rather than an entry in the platform's sys-op table.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ResourceClass {
+    /// The class's dotted path: `baml.fs.File`.
+    path: String,
+    /// The class's Rust name, which prefixes its generated items: `File`.
+    ident: String,
+}
+
+impl ResourceClass {
+    fn trait_ident(&self) -> syn::Ident {
+        format_ident!("{}Resource", self.ident)
+    }
+
+    /// The payload type wrapping the platform's handle.
+    fn handle_ident(&self) -> syn::Ident {
+        format_ident!("{}Handle", self.ident)
+    }
+
+    /// The class's state type ([`NativeClassDef::payload_type`]), from inside
+    /// `bex_vm_types` (`crate`) or from outside it.
+    fn payload_type(&self, root: &str) -> TokenStream {
+        payload_type_tokens(root, &self.path)
+    }
+}
+
+/// The Rust path of the state type of the rust class at the dotted `path`,
+/// under `root`'s `payload` module.
+fn payload_type_tokens(root: &str, path: &str) -> TokenStream {
+    let root = format_ident!("{root}");
+    let segments = path.split('.').map(|segment| {
+        syn::parse_str::<syn::Ident>(segment)
+            .unwrap_or_else(|_| syn::Ident::new_raw(segment, proc_macro2::Span::call_site()))
+    });
+    quote! { #root::payload #(::#segments)* }
+}
+
+/// The resource class `builtin` operates on: `Some` for a method of a rust
+/// class called on an instance.
+fn resource_class(builtin: &NativeBuiltin) -> Option<ResourceClass> {
     let receiver = builtin.receiver.as_ref()?;
-    if receiver.receiver_type.is_static() {
+    if receiver.receiver_type.is_static() || !receiver.rust_class {
         return None;
     }
-    let kind = receiver.rust_type?;
-    assert!(
-        kind != baml_base::RustPayloadKind::Foreign,
-        "`{}` is a sys-op on a `@@rust_type` class with no kind; a resource names its \
-         kind, and its kind names the trait its operations belong to",
-        builtin.path
-    );
-    Some(kind)
+    Some(ResourceClass {
+        path: receiver_class_path(builtin),
+        ident: rust_class_type_ident(&receiver.class_name).to_string(),
+    })
 }
 
 /// The dotted name of a method's receiver class: `baml.fs.File`.
@@ -974,26 +1007,12 @@ fn receiver_class_path(builtin: &NativeBuiltin) -> String {
     }
 }
 
-/// How a resource kind is spelled, which names its trait and payload type.
-fn resource_spelling(kind: baml_base::RustPayloadKind) -> &'static str {
-    kind.spelling()
-        .unwrap_or_else(|| unreachable!("`resource_kind` refuses a kind with no spelling"))
-}
-
-fn resource_trait_ident(kind: baml_base::RustPayloadKind) -> syn::Ident {
-    format_ident!("{}Resource", resource_spelling(kind))
-}
-
 /// The typed enum standing for the union `param` of `builtin`:
 /// `FileSeekFromWhence` for `whence` of `baml.fs.File.seek_from`.
-fn resource_union_ident(
-    kind: baml_base::RustPayloadKind,
-    builtin: &NativeBuiltin,
-    param: &str,
-) -> syn::Ident {
+fn resource_union_ident(class: &ResourceClass, builtin: &NativeBuiltin, param: &str) -> syn::Ident {
     format_ident!(
         "{}{}{}",
-        resource_spelling(kind),
+        class.ident,
         pascal_case_key(io_method_name(builtin)),
         pascal_case_key(param)
     )
@@ -1010,9 +1029,8 @@ fn resource_choice_variant(choice: &str) -> syn::Ident {
 }
 
 /// Every IO class whose instance only the runtime builds whole, by its bare
-/// name (the key the rest of the IO codegen looks classes up by): a class
-/// tagged `@@rust_type`, and a class with fields one of which holds such a
-/// class. Neither has an external form; a sys-op hands
+/// name (the key the rest of the IO codegen looks classes up by): a rust
+/// class, and a class with fields one of which holds such a class. Neither has an external form; a sys-op hands
 /// one back as an [`OpValue`](sys_types::OpValue) tree.
 fn runtime_built_io_classes<'a>(
     io_class_defs: &[&'a NativeClassDef],
@@ -1041,27 +1059,12 @@ fn runtime_built_io_classes<'a>(
     }
 }
 
-/// Whether `cd` is tagged `@@rust_type`, with a kind of its own or bare: an
-/// instance is its state, which only the runtime builds an instance around.
+/// Whether `cd` is a rust class: an instance is its state, which only the
+/// runtime builds an instance around.
 fn is_tagged(cd: &NativeClassDef) -> bool {
     match cd.body {
-        crate::types::NativeClassBody::RustType(_) => true,
+        crate::types::NativeClassBody::Rust => true,
         crate::types::NativeClassBody::Fields(_) => false,
-    }
-}
-
-/// The kind of a class tagged `@@rust_type("Kind")`; `None` for a plain
-/// class, or one tagged bare (whose payload has no variant of its own).
-fn tagged_kind(cd: &NativeClassDef) -> Option<baml_base::RustPayloadKind> {
-    match cd.body {
-        crate::types::NativeClassBody::RustType(kind)
-            if kind != baml_base::RustPayloadKind::Foreign =>
-        {
-            Some(kind)
-        }
-        crate::types::NativeClassBody::RustType(_) | crate::types::NativeClassBody::Fields(_) => {
-            None
-        }
     }
 }
 
@@ -1100,8 +1103,8 @@ fn mentions_runtime_built_ty(
 /// types emitted beside the traits for the rest — an enum for a union and a
 /// struct for a plain data class.
 struct ResourceVocab<'a> {
-    /// Every tagged class with a kind of its own, by dotted path.
-    tagged: BTreeMap<String, baml_base::RustPayloadKind>,
+    /// Every rust class, by dotted path.
+    tagged: BTreeSet<String>,
     /// Every class with fields, by dotted path: what a plain struct mirrors.
     plain: BTreeMap<String, &'a NativeClassDef>,
 }
@@ -1150,7 +1153,8 @@ impl<'a> ResourceVocab<'a> {
     fn new(class_defs: &'a [NativeClassDef]) -> Self {
         let tagged = class_defs
             .iter()
-            .filter_map(|cd| Some((class_path(cd), tagged_kind(cd)?)))
+            .filter(|cd| is_tagged(cd))
+            .map(class_path)
             .collect();
         let plain = class_defs
             .iter()
@@ -1206,9 +1210,8 @@ impl<'a> ResourceVocab<'a> {
             }
             BamlType::Named(written) => {
                 let class = resolve_written(written, scope);
-                if let Some(&kind) = self.tagged.get(&class) {
-                    let spelling = format_ident!("{}", resource_spelling(kind));
-                    return quote! { crate::payload::#spelling };
+                if self.tagged.contains(&class) {
+                    return payload_type_tokens("crate", &class);
                 }
                 let Some(&cd) = self.plain.get(&class) else {
                     panic!(
@@ -1380,7 +1383,7 @@ fn resource_plain_classes(
     vocab: &ResourceVocab,
 ) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for op in io_builtins.iter().filter(|op| resource_kind(op).is_some()) {
+    for op in io_builtins.iter().filter(|op| resource_class(op).is_some()) {
         let scope = io_scope(op);
         for param in &op.params {
             vocab.plain_classes_of(&param.ty, &scope, &mut out);
@@ -1492,30 +1495,29 @@ fn enum_item(ident: &syn::Ident, enm: &crate::types::NativeEnum) -> TokenStream 
 /// Clippy's default `too_many_arguments` threshold, past which it lints.
 const CLIPPY_TOO_MANY_ARGUMENTS: usize = 7;
 
-/// The resource trait of every kind whose class has operations, and the
-/// types their signatures state. Emitted into `bex_vm_types`, beside the
-/// payload variant that holds each trait object.
+/// The resource trait of every rust class with operations, and the types
+/// their signatures state. Emitted into `bex_vm_types`, beside the payload
+/// type that holds each trait object.
 pub fn generate_resource_traits(
     io_builtins: &[NativeBuiltin],
     class_defs: &[NativeClassDef],
 ) -> String {
     let vocab = ResourceVocab::new(class_defs);
-    let mut by_kind: BTreeMap<baml_base::RustPayloadKind, Vec<&NativeBuiltin>> = BTreeMap::new();
+    let mut by_class: BTreeMap<ResourceClass, Vec<&NativeBuiltin>> = BTreeMap::new();
     for builtin in io_builtins {
-        if let Some(kind) = resource_kind(builtin) {
-            by_kind.entry(kind).or_default().push(builtin);
+        if let Some(class) = resource_class(builtin) {
+            by_class.entry(class).or_default().push(builtin);
         }
     }
 
     let mut items = ResourceItems::default();
     let mut traits = Vec::new();
-    for (&kind, ops) in &by_kind {
-        let trait_ident = resource_trait_ident(kind);
-        let class = receiver_class_path(ops[0]);
+    for (resource, ops) in &by_class {
+        let trait_ident = resource.trait_ident();
+        let class = &resource.path;
         let trait_doc = format!(
-            " The operations of a `{class}` (`@@rust_type(\"{}\")`), which each platform \
-             implements on its own handle.",
-            resource_spelling(kind)
+            " The operations of a `{class}`, which each platform implements on its own \
+             handle."
         );
         let mut methods = Vec::new();
         for op in ops {
@@ -1540,7 +1542,7 @@ pub fn generate_resource_traits(
                     let param_ty = vocab.ty(
                         &param.ty,
                         &scope,
-                        &|| resource_union_ident(kind, op, &param.name),
+                        &|| resource_union_ident(resource, op, &param.name),
                         &|| format!("`{}` of `{class}.{method}`", param.name),
                         &op.path,
                         &mut items,
@@ -1551,7 +1553,7 @@ pub fn generate_resource_traits(
             let ret = vocab.ty(
                 &op.return_type,
                 &scope,
-                &|| resource_union_ident(kind, op, "output"),
+                &|| resource_union_ident(resource, op, "output"),
                 &|| format!("The result of `{class}.{method}`"),
                 &op.path,
                 &mut items,
@@ -1566,8 +1568,48 @@ pub fn generate_resource_traits(
                 fn #method_ident(self: std::sync::Arc<Self> #(, #params)*) -> crate::OpOutput<#ret>;
             });
         }
-        let embedding = embedding_methods(kind);
+        let embedding = embedding_methods(resource);
+        let state_ident = resource.handle_ident();
+        let state_doc = format!(
+            " A `{class}`'s state: the platform's handle, held in the instance's payload."
+        );
+        let type_name = class.as_str();
         traits.push(quote! {
+            #[doc = #state_doc]
+            pub struct #state_ident(pub std::sync::Arc<dyn #trait_ident>);
+
+            impl crate::BexRustData for #state_ident {
+                fn measure(&self, meter: &mut crate::Meter) {
+                    meter.shared(&self.0, |meter| self.0.measure(meter));
+                }
+
+                fn type_name(&self) -> &'static str {
+                    #type_name
+                }
+
+                fn network(&self) -> Option<&crate::network::NetworkContext> {
+                    self.0.network()
+                }
+            }
+
+            impl crate::PayloadState for std::sync::Arc<dyn #trait_ident> {
+                type Target = dyn #trait_ident;
+
+                fn into_payload(self) -> crate::RustPayload {
+                    crate::RustPayload::Data(std::sync::Arc::new(#state_ident(self)))
+                }
+
+                fn from_payload(payload: &crate::RustPayload) -> Option<Self> {
+                    payload
+                        .downcast_ref::<#state_ident>()
+                        .map(|state| std::sync::Arc::clone(&state.0))
+                }
+
+                fn state(payload: &crate::RustPayload) -> Option<&(dyn #trait_ident + 'static)> {
+                    payload.downcast_ref::<#state_ident>().map(|state| &*state.0)
+                }
+            }
+
             #[doc = #trait_doc]
             pub trait #trait_ident: Send + Sync + 'static {
                 #(#methods)*
@@ -1590,11 +1632,11 @@ pub fn generate_resource_traits(
     crate::format_tokens(&quote! { #(#items)* #(#traits)* })
 }
 
-/// A resource kind's operations that only the embedding calls, never BAML:
-/// what the runtime itself does with the resource beyond its BAML methods.
-fn embedding_methods(kind: baml_base::RustPayloadKind) -> TokenStream {
-    match kind {
-        baml_base::RustPayloadKind::HttpBody => quote! {
+/// A resource's operations that only the embedding calls, never BAML: what
+/// the runtime itself does with the resource beyond its BAML methods.
+fn embedding_methods(class: &ResourceClass) -> TokenStream {
+    match class.path.as_str() {
+        "baml.http._ResponseBody" => quote! {
             /// The body as a server sends it: whole, or the chunks a handler
             /// writes, which one server takes. A body that is not written
             /// incrementally is read whole.
@@ -1832,8 +1874,9 @@ fn emit_view_struct(
     ns: &str,
     paths: &CodegenPaths,
 ) -> TokenStream {
-    // A tagged instance has no fields to view: its sys-ops read the payload.
-    if let crate::types::NativeClassBody::RustType(_) = cd.body {
+    // A rust class's instance has no fields to view: its sys-ops read the
+    // payload.
+    if let crate::types::NativeClassBody::Rust = cd.body {
         return quote! {};
     }
     let name_ident = rust_class_type_ident(&cd.name);
@@ -1925,7 +1968,7 @@ fn emit_view_struct(
 
 /// Compute the set of class names that cannot derive `Default`.
 ///
-/// A class is non-defaultable if it is tagged `@@rust_type`, directly holds a
+/// A class is non-defaultable if it is a rust class, directly holds a
 /// `type` field, or has a field that transitively references a
 /// non-defaultable class.
 ///
@@ -1968,7 +2011,7 @@ fn compute_non_defaultable_classes(
     // defaultable — `Vec`/`Option` are `Default` — so only direct fields seed.)
     let mut non_defaultable: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (cd, full_name) in &all_classes {
-        if matches!(cd.body, crate::types::NativeClassBody::RustType(_))
+        if matches!(cd.body, crate::types::NativeClassBody::Rust)
             || cd
                 .fields()
                 .iter()
@@ -2049,7 +2092,7 @@ fn emit_owned_module(
             #(#ns_modules)*
         }
 
-        /// Every class the runtime builds: a `@@rust_type` class, and a
+        /// Every class the runtime builds: a rust class, and a
         /// class holding one. A value of one of these comes back to the
         /// runtime in its own form (an `OpValue`), never as a handle.
         pub const RUNTIME_BUILT_CLASSES: &[baml_base::LangItem] = &[#(#runtime_built_items),*];
@@ -2256,58 +2299,24 @@ fn emit_owned_struct(
     // A tagged instance is its payload: an operation that builds one returns
     // the state, and the glue builds the instance around it.
     match cd.body {
-        crate::types::NativeClassBody::RustType(kind) => {
+        crate::types::NativeClassBody::Rust => {
             let class = crate::lang_item::lang_item_tokens(&cd.namespace_prefix, &cd.name);
             let doc = format!(
                 " The state of a `{full_path}`, which only the runtime builds an instance around."
             );
-            // A bare tag's payload is foreign, which every bare-tagged class
-            // shares, so each class wraps it to convert as itself.
-            let Some(spelling) = kind.spelling() else {
-                return quote! {
-                    #[doc = #doc]
-                    pub struct #name_ident(pub std::sync::Arc<dyn bex_vm_types::BexRustData>);
-
-                    /// A new instance around this state, as the engine lands it.
-                    impl From<#name_ident> for OpValue {
-                        fn from(state: #name_ident) -> Self {
-                            OpValue::RustInstance {
-                                class: #class,
-                                payload: bex_vm_types::RustPayload::Foreign(state.0),
-                            }
-                        }
-                    }
-
-                    /// The state of an instance the runtime got back.
-                    impl FromOpValue for #name_ident {
-                        fn from_op_value(value: OpValue) -> Result<Self, AccessError> {
-                            match value {
-                                OpValue::RustInstance {
-                                    class,
-                                    payload: bex_vm_types::RustPayload::Foreign(state),
-                                } if class == #class => Ok(Self(state)),
-                                other => Err(AccessError::TypeMismatch {
-                                    expected: #full_path,
-                                    actual: other.describe(),
-                                }),
-                            }
-                        }
-                    }
-                };
-            };
-            let spelling = format_ident!("{spelling}");
-            // One impl per kind: two classes sharing a payload type would
-            // collide here rather than land as each other.
+            let state = payload_type_tokens("bex_vm_types", &full_path);
+            // One impl per state type: two classes sharing one would collide
+            // here rather than land as each other.
             return quote! {
                 #[doc = #doc]
-                pub type #name_ident = bex_vm_types::payload::#spelling;
+                pub type #name_ident = #state;
 
                 /// A new instance around this state, as the engine lands it.
                 impl From<#name_ident> for OpValue {
                     fn from(state: #name_ident) -> Self {
                         OpValue::RustInstance {
                             class: #class,
-                            payload: bex_vm_types::RustPayload::#spelling(state),
+                            payload: bex_vm_types::PayloadState::into_payload(state),
                         }
                     }
                 }
@@ -2315,16 +2324,17 @@ fn emit_owned_struct(
                 /// The state of an instance the runtime got back.
                 impl FromOpValue for #name_ident {
                     fn from_op_value(value: OpValue) -> Result<Self, AccessError> {
-                        match value {
-                            OpValue::RustInstance {
-                                class,
-                                payload: bex_vm_types::RustPayload::#spelling(state),
-                            } if class == #class => Ok(state),
-                            other => Err(AccessError::TypeMismatch {
-                                expected: #full_path,
-                                actual: other.describe(),
-                            }),
+                        if let OpValue::RustInstance { class, payload } = &value
+                            && *class == #class
+                            && let Some(state) =
+                                <#name_ident as bex_vm_types::PayloadState>::from_payload(payload)
+                        {
+                            return Ok(state);
                         }
+                        Err(AccessError::TypeMismatch {
+                            expected: #full_path,
+                            actual: value.describe(),
+                        })
                     }
                 }
             };
@@ -2489,7 +2499,7 @@ fn fn_only_generic_count(builtin: &NativeBuiltin) -> usize {
 /// rather than an operation of its resource: only then does the class have a
 /// trait for platforms to implement.
 fn has_table_ops(methods: &[&NativeBuiltin]) -> bool {
-    methods.iter().any(|m| resource_kind(m).is_none())
+    methods.iter().any(|m| resource_class(m).is_none())
 }
 
 fn emit_one_class_trait(
@@ -2509,10 +2519,10 @@ fn emit_one_class_trait(
         .map(|m| format!("Generated from `{}`", m.source_file))
         .unwrap_or_default();
 
-    // An operation on a resource is a method of its kind's trait, which the
+    // An operation on a resource is a method of its class's trait, which the
     // payload carries; the rest are the platform's to implement here.
     let (resource_methods, table_methods): (Vec<&NativeBuiltin>, Vec<&NativeBuiltin>) =
-        methods.iter().partition(|m| resource_kind(m).is_some());
+        methods.iter().partition(|m| resource_class(m).is_some());
     let resource_glues: Vec<TokenStream> = resource_methods
         .iter()
         .map(|m| emit_resource_glue(m, class_ns_map, runtime_built, paths))
@@ -2607,7 +2617,7 @@ fn emit_one_class_trait(
         .map(|m| {
             let method_name_str = io_class_dispatch_key(m);
             let glue_ident = format_ident!("__glue_{}", m.fn_name);
-            if resource_kind(m).is_some() {
+            if resource_class(m).is_some() {
                 quote! { #method_name_str => Some(#glue_ident(heap, permit, args)) }
             } else {
                 quote! {
@@ -2844,24 +2854,27 @@ fn tagged_arg_expr(
     path: &str,
 ) -> Option<TokenStream> {
     let state = |name: &str| {
-        let kind = tagged_kind(runtime_built[name]).unwrap_or_else(|| {
-            panic!(
-                "`{path}`: an operation cannot take `{name}`, a bare `@@rust_type` class or a \
-                 class holding a `@@rust_type` instance, yet"
-            )
-        });
-        let spelling = format_ident!("{}", resource_spelling(kind));
+        let cd = runtime_built[name];
+        assert!(
+            is_tagged(cd),
+            "`{path}`: an operation cannot take `{name}`, a class holding a rust class's \
+             instance, yet"
+        );
+        let state = payload_type_tokens("bex_vm_types", &class_path(cd));
         quote! {
-            match #arg.as_rust_payload(heap.as_ref(), permit)? {
-                bex_vm_types::RustPayload::#spelling(state) => state,
-                __other => {
-                    return Err(__GlueError::Internal(
-                        bex_vm_types::errors::VmInternalError::RustPayloadMismatch {
-                            class: #name,
-                            expected: baml_base::RustPayloadKind::#spelling,
-                            got: __other.kind(),
-                        },
-                    ));
+            {
+                let __payload = #arg.as_rust_payload(heap.as_ref(), permit)?;
+                match <#state as bex_vm_types::PayloadState>::from_payload(&__payload) {
+                    Some(state) => state,
+                    None => {
+                        return Err(__GlueError::Internal(
+                            bex_vm_types::errors::VmInternalError::RustPayloadMismatch {
+                                class: #name,
+                                expected: ::core::any::type_name::<#state>(),
+                                got: __payload.type_name(),
+                            },
+                        ));
+                    }
                 }
             }
         }
@@ -3045,7 +3058,7 @@ fn resource_extract_expr(
 }
 
 /// The glue of an operation on a resource: read the receiver's payload, call
-/// its kind's trait, and settle as the sys-op. A free function, since the
+/// its class's trait, and settle as the sys-op. A free function, since the
 /// platform's sys-op table has no part in it.
 fn emit_resource_glue(
     builtin: &NativeBuiltin,
@@ -3053,14 +3066,14 @@ fn emit_resource_glue(
     runtime_built: &BTreeMap<String, &NativeClassDef>,
     paths: &CodegenPaths,
 ) -> TokenStream {
-    let kind = resource_kind(builtin)
+    let resource = resource_class(builtin)
         .unwrap_or_else(|| unreachable!("`{}` is a resource operation", builtin.path));
     let glue_ident = format_ident!("__glue_{}", builtin.fn_name);
     let variant_ident = format_ident!("{}", builtin.sys_op_variant_name());
     let method_ident = format_ident!("{}", io_method_name(builtin));
-    let trait_ident = resource_trait_ident(kind);
-    let spelling = format_ident!("{}", resource_spelling(kind));
-    let class = receiver_class_path(builtin);
+    let trait_ident = resource.trait_ident();
+    let state = resource.payload_type("bex_vm_types");
+    let class = resource.path.clone();
 
     let arg_idents: Vec<syn::Ident> = (0..builtin.params.len())
         .map(|i| format_ident!("__arg{}", i))
@@ -3079,7 +3092,7 @@ fn emit_resource_glue(
             let extract = resource_extract_expr(
                 arg,
                 &param.ty,
-                &|| resource_union_ident(kind, builtin, &param.name),
+                &|| resource_union_ident(&resource, builtin, &param.name),
                 class_ns_map,
                 runtime_built,
                 paths,
@@ -3105,7 +3118,7 @@ fn emit_resource_glue(
     // as its enum, whose member is the value.
     let into_result = match &builtin.return_type {
         BamlType::Union(members) if string_choices(members).is_none() => {
-            let ident = resource_union_ident(kind, builtin, "output");
+            let ident = resource_union_ident(&resource, builtin, "output");
             let arms: Vec<TokenStream> = members
                 .iter()
                 .map(|member| {
@@ -3168,17 +3181,17 @@ fn emit_resource_glue(
             #(let #arg_idents = __args.next().unwrap();)*
 
             let __extraction = (|| {
-                let __receiver = match __arg_self.as_rust_payload(heap.as_ref(), permit)? {
-                    bex_vm_types::RustPayload::#spelling(resource) => resource,
-                    __other => {
-                        return Err(__GlueError::Internal(
-                            bex_vm_types::errors::VmInternalError::RustPayloadMismatch {
-                                class: #class,
-                                expected: baml_base::RustPayloadKind::#spelling,
-                                got: __other.kind(),
-                            },
-                        ));
-                    }
+                let __payload = __arg_self.as_rust_payload(heap.as_ref(), permit)?;
+                let Some(__receiver) =
+                    <#state as bex_vm_types::PayloadState>::from_payload(&__payload)
+                else {
+                    return Err(__GlueError::Internal(
+                        bex_vm_types::errors::VmInternalError::RustPayloadMismatch {
+                            class: #class,
+                            expected: ::core::any::type_name::<#state>(),
+                            got: __payload.type_name(),
+                        },
+                    ));
                 };
                 #(#param_extractions)*
                 Ok::<_, __GlueError>((__receiver #(, #param_idents)*))
@@ -3417,7 +3430,7 @@ fn emit_into_result_call(
     }
     assert!(
         !mentions_runtime_built_ty(return_type, runtime_built),
-        "a sys-op result holds a `@@rust_type` instance below its top level: `{return_type:?}`"
+        "a sys-op result holds a rust class's instance below its top level: `{return_type:?}`"
     );
     if let BamlType::List(inner) = return_type {
         if let BamlType::Named(name) = inner.as_ref() {
@@ -3741,7 +3754,7 @@ fn emit_sys_ops_struct(io_builtins: &[NativeBuiltin]) -> TokenStream {
         .map(|b| {
             let field_ident = format_ident!("{}", b.fn_name);
             let variant_ident = format_ident!("{}", b.sys_op_variant_name());
-            if resource_kind(b).is_some() {
+            if resource_class(b).is_some() {
                 let field = resource_field(b);
                 quote! { #field_ident: #field }
             } else {
@@ -3755,7 +3768,7 @@ fn emit_sys_ops_struct(io_builtins: &[NativeBuiltin]) -> TokenStream {
             let field_ident = format_ident!("{}", b.fn_name);
             let variant_ident = format_ident!("{}", b.sys_op_variant_name());
             let path_str = &b.path;
-            if resource_kind(b).is_some() {
+            if resource_class(b).is_some() {
                 let field = resource_field(b);
                 return quote! { #field_ident: #field };
             }
@@ -3921,11 +3934,11 @@ fn emit_runtime_io_error() -> TokenStream {
 enum HostReach {
     /// A method of `RuntimeIo`.
     RuntimeIo,
-    /// A method of its kind's resource trait, called on the payload a
+    /// A method of its class's resource trait, called on the payload a
     /// `RuntimeIo` result holds.
-    Resource(baml_base::RustPayloadKind),
+    Resource(ResourceClass),
     /// Only the running engine calls it (`//baml:runtime_only`): it takes the
-    /// state of a `@@rust_type` class as an argument, and `RuntimeIo`
+    /// state of a rust class as an argument, and `RuntimeIo`
     /// arguments are external values, which runtime-owned state has none of.
     RuntimeOnly,
 }
@@ -3942,17 +3955,17 @@ fn host_reach(
     let callers = match builtin.pipeline {
         BuiltinPipeline::Io(callers) => callers,
         BuiltinPipeline::Vm => panic!(
-            "`{}` is a `$rust_function`, which runs inside the VM and no host reaches",
+            "`{}` is a rust function without `//rust:io`, which runs inside the VM and no host reaches",
             builtin.path
         ),
     };
-    if let Some(kind) = resource_kind(builtin) {
+    if let Some(class) = resource_class(builtin) {
         assert!(
             callers == IoCallers::Hosts,
             "`{}` is marked `//baml:runtime_only`, but is an operation of a resource trait",
             builtin.path
         );
-        return HostReach::Resource(kind);
+        return HostReach::Resource(class);
     }
     if let Some(receiver) = &builtin.receiver
         && consumes_self_slot(receiver)
@@ -4010,8 +4023,8 @@ fn host_reach(
 struct HostSurface<'a> {
     /// The methods of `RuntimeIo`.
     runtime_io: Vec<&'a NativeBuiltin>,
-    /// The resource kinds whose traits hold the rest of the operations.
-    resource_kinds: BTreeSet<baml_base::RustPayloadKind>,
+    /// The resource classes whose traits hold the rest of the operations.
+    resource_classes: BTreeSet<ResourceClass>,
     /// The `//baml:runtime_only` builtins, which no host reaches.
     runtime_only: Vec<&'a NativeBuiltin>,
 }
@@ -4022,14 +4035,14 @@ fn host_surface<'a>(
 ) -> HostSurface<'a> {
     let mut surface = HostSurface {
         runtime_io: Vec::new(),
-        resource_kinds: BTreeSet::new(),
+        resource_classes: BTreeSet::new(),
         runtime_only: Vec::new(),
     };
     for builtin in io_builtins {
         match host_reach(builtin, runtime_built) {
             HostReach::RuntimeIo => surface.runtime_io.push(builtin),
-            HostReach::Resource(kind) => {
-                surface.resource_kinds.insert(kind);
+            HostReach::Resource(class) => {
+                surface.resource_classes.insert(class);
             }
             HostReach::RuntimeOnly => surface.runtime_only.push(builtin),
         }
@@ -4041,15 +4054,15 @@ fn host_surface<'a>(
 /// builtins it does not cover.
 fn runtime_io_docs(surface: &HostSurface<'_>) -> TokenStream {
     let resource_traits: Vec<String> = surface
-        .resource_kinds
+        .resource_classes
         .iter()
-        .map(|&kind| format!("`{}`", resource_trait_ident(kind)))
+        .map(|class| format!("`{}`", class.trait_ident()))
         .collect();
     let mut docs = vec![
         " The IO builtins, typed and without the VM's plumbing.".to_owned(),
         String::new(),
         format!(
-            " The operations of a `@@rust_type` class's instance are methods of its resource \
+            " The operations of a rust class's instance are methods of its resource \
              trait ({}), called on the payload a result holds.",
             resource_traits.join(", ")
         ),

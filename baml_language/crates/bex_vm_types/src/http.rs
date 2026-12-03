@@ -128,7 +128,7 @@ impl TlsKeys {
 }
 
 /// How a server takes a response body to send
-/// ([`HttpBodyResource::take_stream`](crate::resource::HttpBodyResource::take_stream)).
+/// ([`ResponseBodyResource::take_stream`](crate::resource::ResponseBodyResource::take_stream)).
 #[derive(Debug)]
 pub enum StreamTake {
     /// Not written incrementally: the server reads it whole.

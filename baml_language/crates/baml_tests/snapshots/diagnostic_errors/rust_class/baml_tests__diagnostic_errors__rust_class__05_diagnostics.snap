@@ -1,0 +1,48 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [hir] E0016
+
+  × builtin-only syntax `rust class` is only allowed in builtin stdlib files
+   ╭─[rust_class.baml:6:1]
+ 6 │ rust class Bare {}
+   · ─────────┬────────
+   ·          ╰── builtin-only syntax
+   ╰────
+
+  [hir] E0016
+
+  × builtin-only syntax `rust class` is only allowed in builtin stdlib files
+    ╭─[rust_class.baml:8:1]
+  8 │ ╭─▶ rust class WithFields {
+  9 │ │       n: int,
+ 10 │ ├─▶ }
+    · ╰──── builtin-only syntax
+    ╰────
+
+  [hir] E0189
+
+  × `WithFields` is a rust class and cannot declare fields: its state lives in Rust
+   ╭─[rust_class.baml:9:5]
+ 9 │     n: int,
+   ·     ┬
+   ·     ╰── field on a rust class
+   ╰────
+
+  [hir] E0015
+
+  × unknown attribute `@@rust_type`; valid on a class: `@@description`, `@@alias`, `@@stream.done`, `@@json.omit_nulls`, `@@trace.redact`
+    ╭─[rust_class.baml:13:5]
+ 13 │     @@rust_type
+    ·     ─────┬─────
+    ·          ╰── unknown attribute
+    ╰────
+
+  [type] E0173
+
+  × class `Bare` cannot be built with a class literal: it is a rust class, whose state only its own functions create
+    ╭─[rust_class.baml:17:5]
+ 17 │     Bare {}
+    ·     ───────
+    ╰────

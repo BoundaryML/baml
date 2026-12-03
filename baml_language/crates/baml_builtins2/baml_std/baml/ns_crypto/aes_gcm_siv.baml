@@ -26,16 +26,14 @@
 /// key cannot be constructed, and key material stays unreachable from BAML. It
 /// cannot be read back, rendered by `string.from`, or serialized by
 /// `baml.json.from`.
-class Aes256GcmSiv {
+rust class Aes256GcmSiv {
     /// Creates a cipher from a 32-byte (256-bit) key.
     ///
     /// ## Throws
     ///
     /// - `baml.errors.InvalidArgument` if `key` is not exactly 32 bytes.
     //baml:mut_vm
-    function new(key: uint8array) -> Aes256GcmSiv throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function new(key: uint8array) -> Aes256GcmSiv throws root.errors.InvalidArgument
 
     implements Aead {
         /// Encrypts `plaintext` under `nonce`, authenticating `aad` alongside
@@ -47,14 +45,12 @@ class Aes256GcmSiv {
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 12 bytes,
         ///   or `plaintext` / `aad` exceed the RFC 8452 limit of 2^36 bytes.
         //baml:vm
-        function encrypt(
+        rust function encrypt(
             self,
             nonce: uint8array,
             plaintext: uint8array,
             aad: uint8array,
-        ) -> uint8array throws root.errors.InvalidArgument {
-            $rust_function
-        }
+        ) -> uint8array throws root.errors.InvalidArgument
 
         /// Authenticates and decrypts `ciphertext`, which must have been
         /// produced by `encrypt` under the same key, `nonce`, and `aad`.
@@ -65,14 +61,12 @@ class Aes256GcmSiv {
         ///   or `ciphertext` / `aad` exceed the RFC 8452 limits.
         /// - `DecryptionFailure` if the ciphertext does not authenticate.
         //baml:mut_vm
-        function decrypt(
+        rust function decrypt(
             self,
             nonce: uint8array,
             ciphertext: uint8array,
             aad: uint8array,
-        ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure {
-            $rust_function
-        }
+        ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure
     }
 
     implements GenerateKey {
@@ -87,8 +81,6 @@ class Aes256GcmSiv {
             rng.random(32)
         }
     }
-
-    @@rust_type("Aes256GcmSiv")
 }
 
 /// AES-128-GCM-SIV: nonce-misuse-resistant authenticated encryption (RFC 8452)
@@ -98,16 +90,14 @@ class Aes256GcmSiv {
 /// key. Prefer `Aes256GcmSiv` unless a 128-bit key is dictated by an existing
 /// format or peer. The key is runtime-owned and unreachable from BAML, as for
 /// `Aes256GcmSiv`.
-class Aes128GcmSiv {
+rust class Aes128GcmSiv {
     /// Creates a cipher from a 16-byte (128-bit) key.
     ///
     /// ## Throws
     ///
     /// - `baml.errors.InvalidArgument` if `key` is not exactly 16 bytes.
     //baml:mut_vm
-    function new(key: uint8array) -> Aes128GcmSiv throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function new(key: uint8array) -> Aes128GcmSiv throws root.errors.InvalidArgument
 
     implements Aead {
         /// Encrypts `plaintext` under `nonce`, authenticating `aad` alongside
@@ -119,14 +109,12 @@ class Aes128GcmSiv {
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 12 bytes,
         ///   or `plaintext` / `aad` exceed the RFC 8452 limit of 2^36 bytes.
         //baml:vm
-        function encrypt(
+        rust function encrypt(
             self,
             nonce: uint8array,
             plaintext: uint8array,
             aad: uint8array,
-        ) -> uint8array throws root.errors.InvalidArgument {
-            $rust_function
-        }
+        ) -> uint8array throws root.errors.InvalidArgument
 
         /// Authenticates and decrypts `ciphertext`, which must have been
         /// produced by `encrypt` under the same key, `nonce`, and `aad`.
@@ -137,14 +125,12 @@ class Aes128GcmSiv {
         ///   or `ciphertext` / `aad` exceed the RFC 8452 limits.
         /// - `DecryptionFailure` if the ciphertext does not authenticate.
         //baml:mut_vm
-        function decrypt(
+        rust function decrypt(
             self,
             nonce: uint8array,
             ciphertext: uint8array,
             aad: uint8array,
-        ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure {
-            $rust_function
-        }
+        ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure
     }
 
     implements GenerateKey {
@@ -156,6 +142,4 @@ class Aes128GcmSiv {
             rng.random(16)
         }
     }
-
-    @@rust_type("Aes128GcmSiv")
 }

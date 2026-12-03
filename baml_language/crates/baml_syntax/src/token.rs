@@ -59,10 +59,10 @@ pub enum TokenKind {
     #[group(doc)]
     #[describe = "`///` doc comment"]
     DocComment,
-    /// `//baml:…`: a directive on the declaration it precedes — syntax, not
+    /// `//baml:…` or `//rust:…`: a directive on the declaration it precedes — syntax, not
     /// trivia.
     #[group(doc)]
-    #[describe = "`//baml:` directive"]
+    #[describe = "`//baml:` or `//rust:` directive"]
     DirectiveComment,
     /// `//#…`: a section heading — a statement in a block, or the title
     /// directly above a function. Syntax, not trivia; anywhere else it is an
@@ -263,6 +263,9 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("dynamic")]
     Dynamic,
+    #[group(contextual)]
+    #[token("rust")]
+    Rust,
 
     // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
     // ----- `crate::ops`); `${` is only produced inside template text.

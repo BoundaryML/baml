@@ -62,6 +62,19 @@ pub enum LoweringDiagnostic {
     /// The `instanceof` operator was used; it has been removed. Use `match` instead.
     InstanceofRemoved { span: TextRange },
 
+    /// A `rust function` with a body: a rust function is implemented outside
+    /// BAML.
+    RustFunctionWithBody { span: TextRange },
+    /// `//rust:io` or `//baml:intrinsic` on a function that is not a
+    /// `rust function`.
+    RustDirectiveWithoutRustFunction {
+        directive: &'static str,
+        span: TextRange,
+    },
+    /// A `rust function` with both `//rust:io` and `//baml:intrinsic`: it is
+    /// implemented in Rust or by the compiler, not both.
+    RustFunctionIoIntrinsic { span: TextRange },
+
     /// A `${}` interpolation with no expression inside.
     EmptyInterpolation { span: TextRange },
 
@@ -249,6 +262,27 @@ impl LoweringDiagnostic {
                 )
                 .with_phase(DiagnosticPhase::Hir);
             }
+            LoweringDiagnostic::RustFunctionWithBody { span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                "a `rust function` has no body: it is implemented outside BAML".to_string(),
+                *span,
+                "remove this body",
+            ),
+            LoweringDiagnostic::RustDirectiveWithoutRustFunction { directive, span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                format!("`{directive}` applies only to a `rust function`"),
+                *span,
+                "this function has a BAML body",
+            ),
+            LoweringDiagnostic::RustFunctionIoIntrinsic { span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                "a `rust function` cannot be both `//rust:io` and `//baml:intrinsic`".to_string(),
+                *span,
+                "keep one of the two directives",
+            ),
             LoweringDiagnostic::InstanceofRemoved { span } => (
                 DiagnosticId::RemovedFeature,
                 Severity::Error,

@@ -648,17 +648,16 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
     );
 }
 
-/// A class with no fields, as a `@@rust_type` class is, allocated at run time.
+/// A class with no fields, as a rust class is, allocated at run time.
 fn alloc_tagged_class(
     tlab: &mut Tlab,
     name: &str,
-    kind: baml_base::RustPayloadKind,
     generic_param_count: usize,
 ) -> HeapPtr {
     tlab.alloc(Object::Class(Box::new(Class {
         media: None,
         path: LocalName::new(Vec::new(), Name::new(name)),
-        body: bex_vm_types::ClassBody::RustType(kind),
+        body: bex_vm_types::ClassBody::Rust,
         description: None,
         alias: None,
         docstring: None,
@@ -676,7 +675,7 @@ fn alloc_tagged_class(
     })))
 }
 
-/// A `@@rust_type` instance holds its class by pointer: a collection keeps the
+/// A rust class instance holds its class by pointer: a collection keeps the
 /// class alive through the instance alone and repoints the instance when the
 /// class moves.
 #[test]
@@ -684,14 +683,14 @@ fn rust_instance_keeps_and_follows_its_class() {
     let heap = BexHeap::new(vec![]);
     let mut tlab = Tlab::new(Arc::clone(&heap));
 
-    let class = alloc_tagged_class(&mut tlab, "Tagged", baml_base::RustPayloadKind::Foreign, 1);
+    let class = alloc_tagged_class(&mut tlab, "Tagged", 1);
     // Reached by nothing: the control for "the class survives through the
     // instance", not through anything else.
-    let orphan = alloc_tagged_class(&mut tlab, "Orphan", baml_base::RustPayloadKind::Foreign, 1);
+    let orphan = alloc_tagged_class(&mut tlab, "Orphan", 1);
     let instance = tlab.alloc(Object::RustInstance(RustInstance::new(
         class,
         bex_vm_types::ThinVec::from([RealizedTy::int()]),
-        RustPayload::Foreign(Arc::new(TestRustData(7))),
+        RustPayload::Data(Arc::new(TestRustData(7))),
     )));
 
     let (_, roots, forwarding) = unsafe { heap.collect_garbage(&[instance]) };
@@ -714,7 +713,7 @@ fn rust_instance_keeps_and_follows_its_class() {
     };
     assert_eq!(class_object.name().to_string(), "Tagged");
     assert_eq!(&*moved.class_type_args, &[RealizedTy::int()]);
-    let RustPayload::Foreign(payload) = &moved.payload else {
+    let RustPayload::Data(payload) = &moved.payload else {
         panic!("the payload moved with the instance: {:?}", moved.payload)
     };
     assert_eq!(
@@ -746,7 +745,6 @@ fn an_interface_witness_keeps_and_follows_its_interface() {
     let class = alloc_tagged_class(
         &mut tlab,
         "Implementation",
-        baml_base::RustPayloadKind::InterfaceWitness,
         0,
     );
     let witness = tlab.alloc(Object::RustInstance(RustInstance::new(
@@ -1190,11 +1188,11 @@ fn test_survivor_payload_is_dropped_exactly_once() {
 
     let drops = Arc::new(AtomicUsize::new(0));
     let payload = Arc::new(CountsDrops(Arc::clone(&drops)));
-    let class = alloc_tagged_class(&mut tlab, "Tagged", baml_base::RustPayloadKind::Foreign, 0);
+    let class = alloc_tagged_class(&mut tlab, "Tagged", 0);
     let instance = tlab.alloc(Object::RustInstance(RustInstance::new(
         class,
         bex_vm_types::ThinVec::new(),
-        RustPayload::Foreign(payload.clone()),
+        RustPayload::Data(payload.clone()),
     )));
     let mut roots = vec![instance];
 
@@ -1223,12 +1221,12 @@ fn test_heap_teardown_drops_live_payloads() {
     let heap = BexHeap::new(vec![]);
     let mut tlab = Tlab::new(Arc::clone(&heap));
     let payload = Arc::new(CountsDrops(Arc::default()));
-    let class = alloc_tagged_class(&mut tlab, "Tagged", baml_base::RustPayloadKind::Foreign, 0);
+    let class = alloc_tagged_class(&mut tlab, "Tagged", 0);
     let instance = |tlab: &mut Tlab, class| {
         tlab.alloc(Object::RustInstance(RustInstance::new(
             class,
             bex_vm_types::ThinVec::new(),
-            RustPayload::Foreign(payload.clone()),
+            RustPayload::Data(payload.clone()),
         )))
     };
     let survivor = instance(&mut tlab, class);

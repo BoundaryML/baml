@@ -119,9 +119,7 @@ class SpecCtx {
 /// remains structural until a provider lowers the prompt.
 //baml:mut_vm
 //baml:may_yield
-function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt throws never {
-    $rust_function
-}
+rust function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt throws never
 
 /// Assemble a compiler-generated LLM prompt while preserving the legacy
 /// default for wholly role-less prompts and implicit leading content before a

@@ -1,5 +1,5 @@
 //! The operations of each resource kind: state a platform owns (an open file,
-//! a socket), which a `@@rust_type` class reaches only through the trait its
+//! a socket), which a rust class reaches only through the trait its
 //! kind declares. Every platform implements the trait on its own handle, so
 //! nothing downcasts.
 //!

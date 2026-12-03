@@ -675,7 +675,7 @@ impl EqualsDriver {
                 {
                     return Cmp::NotEqual;
                 }
-                // A custom `Equals.eq` decides; else the payloads compare.
+                // The class's `Equals.eq` decides.
                 match value_concrete_ty(vm, pa)
                     .map(|ty| resolve_equals_eq(vm, Value::object(pa), &ty))
                 {
@@ -689,84 +689,10 @@ impl EqualsDriver {
                     Some(Err(e)) => return Cmp::Error(e),
                     Some(Ok(None)) | None => {}
                 }
-                match (&x.payload, &y.payload) {
-                    // A span ID is the span it names, wherever it was read.
-                    (
-                        bex_vm_types::RustPayload::SpanId(x),
-                        bex_vm_types::RustPayload::SpanId(y),
-                    ) => step(x == y),
-                    // A host's value is the host's value it names: every
-                    // arrival of one registration shares one `Arc`.
-                    (
-                        bex_vm_types::RustPayload::HostValue(x),
-                        bex_vm_types::RustPayload::HostValue(y),
-                    ) => step(std::sync::Arc::ptr_eq(x, y)),
-                    // A token is the cancellation it controls: every instance
-                    // built from one host body's token shares its state.
-                    (
-                        bex_vm_types::RustPayload::CancelToken(x),
-                        bex_vm_types::RustPayload::CancelToken(y),
-                    ) => step(std::sync::Arc::ptr_eq(x, y)),
-                    // Immutable data compares by value: the same rendered
-                    // prompt, the same pattern in the same
-                    // dialect, the same record read at the same place.
-                    (
-                        bex_vm_types::RustPayload::Prompt(x),
-                        bex_vm_types::RustPayload::Prompt(y),
-                    ) => step(x == y),
-                    (bex_vm_types::RustPayload::Regex(x), bex_vm_types::RustPayload::Regex(y)) => {
-                        step(x == y)
-                    }
-                    (
-                        bex_vm_types::RustPayload::CsvRecord(x),
-                        bex_vm_types::RustPayload::CsvRecord(y),
-                    ) => step(x == y),
-                    // Every other kind has no value apart from its identity
-                    // (mutable state, a key, a live resource), and `pa != pb`
-                    // here.
-                    (
-                        bex_vm_types::RustPayload::Foreign(_)
-                        | bex_vm_types::RustPayload::DefaultHasher(_)
-                        | bex_vm_types::RustPayload::Sha256(_)
-                        | bex_vm_types::RustPayload::Aes256GcmSiv(_)
-                        | bex_vm_types::RustPayload::Aes128GcmSiv(_)
-                        | bex_vm_types::RustPayload::ChaCha20Poly1305(_)
-                        | bex_vm_types::RustPayload::XChaCha20Poly1305(_)
-                        | bex_vm_types::RustPayload::Regex(_)
-                        | bex_vm_types::RustPayload::CsvRecord(_)
-                        | bex_vm_types::RustPayload::Semaphore(_)
-                        | bex_vm_types::RustPayload::Permit(_)
-                        | bex_vm_types::RustPayload::Ticket(_)
-                        | bex_vm_types::RustPayload::CancelToken(_)
-                        | bex_vm_types::RustPayload::SpanId(_)
-                        | bex_vm_types::RustPayload::TraceOptions(_)
-                        | bex_vm_types::RustPayload::ReservedSpan(_)
-                        | bex_vm_types::RustPayload::File(_)
-                        | bex_vm_types::RustPayload::Glob(_)
-                        | bex_vm_types::RustPayload::OutputFormat(_)
-                        | bex_vm_types::RustPayload::Lock(_)
-                        | bex_vm_types::RustPayload::TcpStream(_)
-                        | bex_vm_types::RustPayload::TcpListener(_)
-                        | bex_vm_types::RustPayload::UdpSocket(_)
-                        | bex_vm_types::RustPayload::Xoshiro256PlusPlus(_)
-                        | bex_vm_types::RustPayload::ChaCha20(_)
-                        | bex_vm_types::RustPayload::InterfaceWitness(_)
-                        | bex_vm_types::RustPayload::CsvReader(_)
-                        | bex_vm_types::RustPayload::CsvWriter(_)
-                        | bex_vm_types::RustPayload::ClassBuilder(_)
-                        | bex_vm_types::RustPayload::ChildProcess(_)
-                        | bex_vm_types::RustPayload::ReadPipe(_)
-                        | bex_vm_types::RustPayload::WritePipe(_)
-                        | bex_vm_types::RustPayload::WebSocket(_)
-                        | bex_vm_types::RustPayload::HttpBody(_)
-                        | bex_vm_types::RustPayload::SseStream(_)
-                        | bex_vm_types::RustPayload::HttpServer(_)
-                        | bex_vm_types::RustPayload::TlsKeys(_)
-                        | bex_vm_types::RustPayload::HostValue(_)
-                        | bex_vm_types::RustPayload::Prompt(_),
-                        _,
-                    ) => Cmp::NotEqual,
-                }
+                // Without one, a rust class's state has no value apart from
+                // its identity (mutable state, a key, a live resource), and
+                // `pa != pb` here.
+                Cmp::NotEqual
             }
             (Object::RustInstance(_), _) => Cmp::NotEqual,
 

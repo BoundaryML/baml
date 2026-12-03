@@ -170,8 +170,8 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 ///
 /// Version 39: a `Class` carries `media`, whether it implements
 /// `baml.media.Media`, and compiler and runtime types have no media variant
-/// (tag 7 is reserved): media is the `baml.media` classes. `RustPayloadKind`
-/// loses its four media kinds, and the kinds after them move up.
+/// (tag 7 is reserved): media is the `baml.media` classes. The rust payload
+/// kinds lose their four media kinds, and the kinds after them move up.
 ///
 /// Version 40: `reflect.Session` is gone. The generated `SysOp` enum, which a
 /// pooled function's kind stores, loses `ReflectSessionCompile`, so the tags
@@ -190,7 +190,10 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// `baml.Cleanup` finalizer directly as `cleanup: Option<ClassMethodDef>`
 /// rather than an index into inherent `methods`; `InterfaceDef` carries
 /// `in_class_only: bool`.
-pub const FORMAT_VERSION: u32 = 42;
+/// Version 43 (BEP-092): `RustPayloadKind` is gone. A rust class's body is a
+/// unit variant: the state's Rust type is the class's own, so a class names
+/// no kind.
+pub const FORMAT_VERSION: u32 = 43;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

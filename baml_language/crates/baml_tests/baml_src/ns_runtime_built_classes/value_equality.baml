@@ -1,4 +1,4 @@
-// `==` on a `@@rust_type` value compares its value where the kind has one
+// `==` on a rust class's value compares its value where the class has one
 // (media, a regex, a csv record), and its identity where it has none (a
 // hasher's state, a host's value).
 

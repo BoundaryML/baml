@@ -48,9 +48,7 @@ class Array<T> {
     /// let rows = baml.Array.filled(3, shared);   // every slot is `shared` itself
     /// rows[0].push(1);                      // rows is now [[1], [1], [1]]
     /// ```
-    function filled(length: int, value: T) -> T[] throws never {
-        $rust_function
-    }
+    rust function filled(length: int, value: T) -> T[] throws never
 
     /// Returns an array of `length` elements, where element `i` is `f(i)`.
     ///
@@ -85,9 +83,7 @@ class Array<T> {
     /// Returns the number of elements. `O(1)` — the length is stored, not
     /// counted.
     //baml:local_twin
-    function length(self) -> int throws never {
-        $rust_function
-    }
+    rust function length(self) -> int throws never
 
     /// Returns the element at `index`, or `null` if out of bounds.
     ///
@@ -107,17 +103,13 @@ class Array<T> {
     /// [10, 20, 30].at(99)   // null
     /// ```
     //baml:local_twin
-    function at(self, index: int) -> T? throws never {
-        $rust_function
-    }
+    rust function at(self, index: int) -> T? throws never
 
     /// Appends `item` to the end of the array and returns the new length.
     /// Amortized `O(1)`.
     //baml:mut_self
     //baml:local_twin
-    function push(self, item: T) -> int throws never {
-        $rust_function
-    }
+    rust function push(self, item: T) -> int throws never
 
     /// Removes and returns the last element, or `null` if the array is empty.
     /// `O(1)` — the inverse of `push`.
@@ -127,9 +119,7 @@ class Array<T> {
     /// case.
     //baml:mut_self
     //baml:local_twin
-    function pop(self) -> T? throws never {
-        $rust_function
-    }
+    rust function pop(self) -> T? throws never
 
     /// Removes and returns the element at `index`, or `null` if out of bounds.
     ///
@@ -146,16 +136,12 @@ class Array<T> {
     /// ```
     //baml:mut_self
     //baml:local_twin
-    function remove_at(self, index: int) -> T? throws never {
-        $rust_function
-    }
+    rust function remove_at(self, index: int) -> T? throws never
 
     /// Returns the elements of `self` followed by the elements of `other`.
     /// Neither input is mutated.
     //baml:local_twin
-    function concat(self, other: T[]) -> T[] throws never {
-        $rust_function
-    }
+    rust function concat(self, other: T[]) -> T[] throws never
 
     /// Calls `fn` once for each element, left to right.
     function for_each<E>(self, fn: (T) -> void throws E) -> void throws E {
@@ -171,9 +157,7 @@ class Array<T> {
     /// For a lazy version, use `iter().filter(predicate)`.
     //baml:mut_vm
     //baml:may_yield
-    function filter<E>(self, predicate: (T) -> bool throws E) -> T[] throws E {
-        $rust_function
-    }
+    rust function filter<E>(self, predicate: (T) -> bool throws E) -> T[] throws E
 
     /// `filter` as a loop, for the optimizer to copy into a caller that passes
     /// a closure it can see. It behaves exactly as `filter` does: the same
@@ -201,16 +185,12 @@ class Array<T> {
     /// element type.
     //baml:mut_vm
     //baml:may_yield
-    function _copy(self) -> T[] throws never {
-        $rust_function
-    }
+    rust function _copy(self) -> T[] throws never
 
     /// Drops every element from index `length` on. `length` is between zero
     /// and the array's length.
     //baml:mut_self
-    function _truncate(self, length: int) -> null throws never {
-        $rust_function
-    }
+    rust function _truncate(self, length: int) -> null throws never
 
     /// Returns the non-null results of `fn` — mapping and filtering in one
     /// pass.
@@ -245,9 +225,7 @@ class Array<T> {
     /// assert.equal(reversed, [3, 2, 1]);
     /// ```
     //baml:local_twin
-    function reverse(self) -> T[] throws never {
-        $rust_function
-    }
+    rust function reverse(self) -> T[] throws never
 
     // `sort()` is no longer a method of `Array<T>`: it is provided by the
     // `Sortable` interface (`baml/sortable.baml`), blanket-implemented for
@@ -282,9 +260,7 @@ class Array<T> {
     //baml:mut_vm
     //baml:may_yield
     //baml:mut_self
-    function sort_by<E>(self, compare: (T, T) -> root.ops.Ordering throws E) -> T[] throws E {
-        $rust_function
-    }
+    rust function sort_by<E>(self, compare: (T, T) -> root.ops.Ordering throws E) -> T[] throws E
 
     /// Sorts the array in place by a key, then returns `self` — the same array
     /// object, not a copy.
@@ -344,9 +320,7 @@ class Array<T> {
     /// [1, 2, 3].slice(2, 1)      // []
     /// ```
     //baml:local_twin
-    function slice(self, start: int, end: int) -> T[] throws never {
-        $rust_function
-    }
+    rust function slice(self, start: int, end: int) -> T[] throws never
 
     /// Joins the elements into one string, separated by `separator`.
     ///
@@ -364,9 +338,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
-    function join(self, separator: string) -> string throws never {
-        $rust_function
-    }
+    rust function join(self, separator: string) -> string throws never
 
     /// Applies `f` to each element and returns the results, in order.
     ///
@@ -382,9 +354,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
-    function map<U, E>(self, f: (T) -> U throws E) -> U[] throws E {
-        $rust_function
-    }
+    rust function map<U, E>(self, f: (T) -> U throws E) -> U[] throws E
 
     /// `map` as a loop, for the optimizer to copy into a caller that passes
     /// a closure it can see. It behaves exactly as `map` does: the same
@@ -406,9 +376,7 @@ class Array<T> {
     /// before anything else can read the array.
     //baml:mut_vm
     //baml:may_yield
-    function _results<U>(self) -> U[] throws never {
-        $rust_function
-    }
+    rust function _results<U>(self) -> U[] throws never
 
     // ─── Predicate scans (callback-driven) ────────────────────────────────────
 
@@ -427,9 +395,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
-    function some<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
-        $rust_function
-    }
+    rust function some<E>(self, predicate: (T) -> bool throws E) -> bool throws E
 
     /// `some` as a loop, for the optimizer to copy into a caller that passes
     /// a closure it can see. It behaves exactly as `some` does: the same
@@ -461,9 +427,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
-    function every<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
-        $rust_function
-    }
+    rust function every<E>(self, predicate: (T) -> bool throws E) -> bool throws E
 
     /// `every` as a loop, for the optimizer to copy into a caller that passes
     /// a closure it can see. It behaves exactly as `every` does: the same
@@ -494,9 +458,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
-    function find<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
-        $rust_function
-    }
+    rust function find<E>(self, predicate: (T) -> bool throws E) -> T? throws E
 
     /// `find` as a loop, for the optimizer to copy into a caller that passes
     /// a closure it can see. It behaves exactly as `find` does: the same
@@ -528,9 +490,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
-    function find_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
-        $rust_function
-    }
+    rust function find_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E
 
     /// `find_index` as a loop, for the optimizer to copy into a caller that passes
     /// a closure it can see. It behaves exactly as `find_index` does: the same
@@ -560,9 +520,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
-    function find_last<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
-        $rust_function
-    }
+    rust function find_last<E>(self, predicate: (T) -> bool throws E) -> T? throws E
 
     /// Returns the index of the *last* element matching `predicate`, or `null`
     /// if none does.
@@ -576,9 +534,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
-    function find_last_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
-        $rust_function
-    }
+    rust function find_last_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E
 
     /// Returns `true` if the array contains an element equal to `item`. Scans
     /// left to right, stopping at the first match; `O(n)`.
@@ -652,9 +608,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
-    function reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E {
-        $rust_function
-    }
+    rust function reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E
 
     /// `reduce` as a loop, for the optimizer to copy into a caller that passes
     /// a closure it can see. It behaves exactly as `reduce` does: the same
@@ -686,9 +640,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
-    function flat_map<U, E>(self, f: (T) -> U[] throws E) -> U[] throws E {
-        $rust_function
-    }
+    rust function flat_map<U, E>(self, f: (T) -> U[] throws E) -> U[] throws E
 
     /// Removes every element, leaving `length() == 0`.
     ///
@@ -697,9 +649,7 @@ class Array<T> {
     /// original alone.
     //baml:mut_self
     //baml:local_twin
-    function clear(self) -> null throws never {
-        $rust_function
-    }
+    rust function clear(self) -> null throws never
 
     /// Removes and returns the first element, or `null` if the array is empty.
     ///
@@ -716,9 +666,7 @@ class Array<T> {
     /// ```
     //baml:mut_self
     //baml:local_twin
-    function shift(self) -> T? throws never {
-        $rust_function
-    }
+    rust function shift(self) -> T? throws never
 
     /// Inserts `item` at the front of the array and returns the new length.
     ///
@@ -733,9 +681,7 @@ class Array<T> {
     /// ```
     //baml:mut_self
     //baml:local_twin
-    function unshift(self, item: T) -> int throws never {
-        $rust_function
-    }
+    rust function unshift(self, item: T) -> int throws never
 
     /// Inserts `item` at index `idx` and returns the new length. `O(n)`, since
     /// the elements at `[idx, length())` shift one position right.
@@ -759,9 +705,7 @@ class Array<T> {
     /// ```
     //baml:mut_self
     //baml:local_twin
-    function insert(self, item: T, idx: int) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function insert(self, item: T, idx: int) -> int throws root.errors.InvalidArgument
 
     /// Replaces the elements at `[start, start + count)` with the contents of
     /// `replace`.
@@ -793,11 +737,8 @@ class Array<T> {
     /// xs.splice(99, 0, [])         // throws — start out of range
     /// ```
     //baml:mut_self
-    function splice(self, start: int, count: int, replace: T[]) -> null
+    rust function splice(self, start: int, count: int, replace: T[]) -> null
         throws root.errors.InvalidArgument
-    {
-        $rust_function
-    }
 }
 
 /// An insertion-ordered collection of key-value pairs.
@@ -828,9 +769,7 @@ class Array<T> {
 class Map<K extends root.Hash & root.ops.Equals, V> {
     /// Returns the number of entries. `O(1)`.
     //baml:local_twin
-    function length(self) -> int throws never {
-        $rust_function
-    }
+    rust function length(self) -> int throws never
 
     /// Returns `true` if the map contains an entry for `key`. `O(1)`.
     ///
@@ -839,9 +778,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     //baml:mut_vm
     //baml:may_yield
     //baml:local_twin
-    function has(self, key: K) -> bool throws never {
-        $rust_function
-    }
+    rust function has(self, key: K) -> bool throws never
 
     /// Lazily yields keys in insertion order. The map is read as the iterator
     /// advances; call `collect()` to capture an array. The caller must prevent
@@ -871,9 +808,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// a value it never had. The values are not copied: a reference type is
     /// shared with the map.
     //baml:local_twin
-    function _entries(self) -> unknown[] throws never {
-        $rust_function
-    }
+    rust function _entries(self) -> unknown[] throws never
 
     /// Lazily yields `(key, value)` pairs in insertion order. Each pair is read
     /// when the iterator advances; creating the iterator does not copy entries.
@@ -886,9 +821,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// (internal) Reads one insertion-ordered pair, or `null` past the end.
     /// The pair's declared slot types and reference sharing are preserved.
     //baml:local_twin
-    function _entry_at(self, index: int) -> (K, V)? throws never {
-        $rust_function
-    }
+    rust function _entry_at(self, index: int) -> (K, V)? throws never
 
     /// Builds a map from pairs in source order. A repeated key replaces its
     /// value while keeping its first insertion position. Source errors propagate.
@@ -927,9 +860,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     //baml:may_yield
     //baml:mut_self
     //baml:local_twin
-    function set(self, key: K, value: V) -> V? throws never {
-        $rust_function
-    }
+    rust function set(self, key: K, value: V) -> V? throws never
 
     /// Returns the value for `key`, or `null` if the key is absent. `O(1)`.
     ///
@@ -945,17 +876,13 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     //baml:mut_vm
     //baml:may_yield
     //baml:local_twin
-    function get(self, key: K) -> V? throws never {
-        $rust_function
-    }
+    rust function get(self, key: K) -> V? throws never
 
     /// Reads `key`, raising `baml.panics.MapKeyNotFound` if it is absent.
     //baml:mut_vm
     //baml:may_yield
     //baml:local_twin
-    function index(self, key: K) -> V throws never {
-        $rust_function
-    }
+    rust function index(self, key: K) -> V throws never
 
     /// Removes the entry for `key` and returns its value, or `null` if the key
     /// was absent.
@@ -975,9 +902,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     //baml:may_yield
     //baml:mut_self
     //baml:local_twin
-    function delete(self, key: K) -> V? throws never {
-        $rust_function
-    }
+    rust function delete(self, key: K) -> V? throws never
 
     /// Returns the value for `key`, inserting `default` first if the key was
     /// absent. Python's
@@ -1000,9 +925,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     //baml:may_yield
     //baml:mut_self
     //baml:local_twin
-    function get_or_insert(self, key: K, default: V) -> V throws never {
-        $rust_function
-    }
+    rust function get_or_insert(self, key: K, default: V) -> V throws never
 
     /// Removes every entry, leaving `length() == 0`.
     ///
@@ -1011,9 +934,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// alone.
     //baml:mut_self
     //baml:local_twin
-    function clear(self) -> null throws never {
-        $rust_function
-    }
+    rust function clear(self) -> null throws never
 }
 
 /// Summation for numeric arrays.
@@ -1159,18 +1080,14 @@ implement FloatStats for float[] {
 /// (internal) Native backing for `int[].sum()`; call that instead. Adds every
 /// element left to right starting from `0`, wrapping like `+`. The empty array
 /// sums to `0`.
-function _sum_int(values: int[]) -> int throws never {
-    $rust_function
-}
+rust function _sum_int(values: int[]) -> int throws never
 
 /// (internal) Native backing for `float[].sum()`; call that instead. Adds every
 /// element left to right starting from `0.0` with plain sequential IEEE 754
 /// addition; the empty array sums to `0.0`. Never fails — a total too large to
 /// represent becomes an infinity.
 //baml:vm
-function _sum_float(values: float[]) -> float throws never {
-    $rust_function
-}
+rust function _sum_float(values: float[]) -> float throws never
 
 /// (internal) Native backing for `float[].median()`; call that instead. Sorts a
 /// *copy* of `values` by BAML's total float order and returns the middle element,
@@ -1180,6 +1097,4 @@ function _sum_float(values: float[]) -> float throws never {
 /// # Throws
 /// - `baml.errors.InvalidArgument` when `values` is empty.
 //baml:vm
-function _median_float(values: float[]) -> float throws root.errors.InvalidArgument {
-    $rust_function
-}
+rust function _median_float(values: float[]) -> float throws root.errors.InvalidArgument

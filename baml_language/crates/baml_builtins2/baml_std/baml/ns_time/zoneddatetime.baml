@@ -184,9 +184,7 @@ class ZonedDateTime {
     /// - `baml.errors.ParseError` if `s` is not an RFC 3339 timestamp, or its
     ///   bracketed annotation is empty.
     //baml:mut_vm
-    function parse(s: string) -> ZonedDateTime throws root.errors.ParseError {
-        $rust_function
-    }
+    rust function parse(s: string) -> ZonedDateTime throws root.errors.ParseError
 
     implements root.ToString {
         /// Serializes the way Temporal does: RFC 9557 with the bracketed
@@ -485,11 +483,8 @@ class ZonedDateTime {
 ///
 /// - `baml.errors.InvalidArgument` if the local reading is outside the
 ///   supported ±9999 year range.
-function _format_zoned(epoch_ns: bigint, offset_ns: int, iana: string?) -> string
+rust function _format_zoned(epoch_ns: bigint, offset_ns: int, iana: string?) -> string
     throws root.errors.InvalidArgument
-{
-    $rust_function
-}
 
 implement root.ops.Add<Duration> for ZonedDateTime {
     type Output = ZonedDateTime;

@@ -24,9 +24,8 @@ class Server {
     ///
     /// # Parameters
     /// - `addr`: The address to bind. E.g. `"127.0.0.1:8080"` or `"127.0.0.1:0"`.
-    function bind(addr: string) -> Server throws root.errors.Io {
-        $rust_io_function
-    }
+    //rust:io
+    rust function bind(addr: string) -> Server throws root.errors.Io
 
     /// Serves requests with `handler`, blocking the current thread until it is
     /// cancelled. To run it in the background, use `spawn { server.serve(...) }`.
@@ -110,7 +109,8 @@ class Server {
     /// (internal) `tls_keys` is null for a plaintext server; `allow_tls1_2`
     /// and `tls_handshake_timeout_nanos` apply only with it.
     //baml:runtime_only
-    function _serve(
+    //rust:io
+    rust function _serve(
         state: _ServerState,
         handler: (req: ServerRequest) -> Response throws never,
         websocket: (req: ServerRequest) -> Response | WsAccept throws never,
@@ -122,9 +122,7 @@ class Server {
         max_body_size: int,
         max_connections: int,
         header_read_timeout_nanos: bigint,
-    ) -> never throws root.errors.Io {
-        $rust_io_function
-    }
+    ) -> never throws root.errors.Io
 }
 
 /// Takes over an accepted WebSocket connection.
@@ -214,22 +212,17 @@ class TlsConfig {
         )
     }
 
-    function _new(
+    //rust:io
+    rust function _new(
         cert_pem: uint8array,
         key_pem: uint8array,
         allow_tls1_2: bool,
         handshake_timeout_nanos: bigint,
-    ) -> TlsConfig throws root.errors.Io {
-        $rust_io_function
-    }
+    ) -> TlsConfig throws root.errors.Io
 }
 
 /// (internal) A `Server`'s bound listener, held between serves.
-class _ServerState {
-    @@rust_type("HttpServer")
-}
+rust class _ServerState {}
 
 /// (internal) A `TlsConfig`'s parsed certificate chain and private key.
-class _TlsKeys {
-    @@rust_type("TlsKeys")
-}
+rust class _TlsKeys {}

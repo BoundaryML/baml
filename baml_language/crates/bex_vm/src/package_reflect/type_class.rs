@@ -656,11 +656,9 @@ impl RenderDefinitionEquivalence<'_> {
                     return false;
                 }
                 let (left_fields, right_fields) = match (&left.body, &right.body) {
-                    (
-                        bex_vm_types::ClassBody::RustType(left),
-                        bex_vm_types::ClassBody::RustType(right),
-                    ) => return left == right,
-                    (bex_vm_types::ClassBody::RustType(_), _) => return false,
+                    // A rust class renders no fields, so its name decides.
+                    (bex_vm_types::ClassBody::Rust, bex_vm_types::ClassBody::Rust) => return true,
+                    (bex_vm_types::ClassBody::Rust, _) => return false,
                     (
                         bex_vm_types::ClassBody::Fields(left),
                         bex_vm_types::ClassBody::Fields(right),

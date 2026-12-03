@@ -117,18 +117,14 @@ implement root.ToString for reflect.Tuple {
 /// `string.from` does. Never throws.
 //baml:mut_vm
 //baml:may_yield
-function _to_string_default<T>(value: T) -> string throws never {
-    $rust_function
-}
+rust function _to_string_default<T>(value: T) -> string throws never
 
 /// (internal) `string.from` for an `int`, `float`, `bool` or `null`, with the
 /// same text. The compiler calls it for a template hole or a `string.from` of
 /// one of those types: no package can override how a primitive renders
 /// (E0139), so the generic `baml.ToString` dispatch has nothing to find.
 //baml:vm
-function _to_string_primitive(value: int | float | bool | null) -> string throws never {
-    $rust_function
-}
+rust function _to_string_primitive(value: int | float | bool | null) -> string throws never
 
 /// (internal) Run-once guard for a class's `baml.Cleanup.cleanup` finalizer
 /// (BEP-042 / BEP-093), emitted into the method's MIR prologue as
@@ -143,9 +139,7 @@ function _to_string_primitive(value: int | float | bool | null) -> string throws
 /// only emitted for in-body `implements baml.Cleanup` methods, whose `self` is
 /// always a class instance.
 //baml:vm
-function _cleanup_begin(value: unknown) -> bool throws never {
-    $rust_function
-}
+rust function _cleanup_begin(value: unknown) -> bool throws never
 
 /// JSON conversion with an implicit structural default.
 ///
@@ -193,9 +187,7 @@ interface ToJson {
 /// `baml.json.SerializationError` for non-representable values.
 //baml:mut_vm
 //baml:may_yield
-function _to_json_default<T>(value: T) -> root.json.json throws root.json.SerializationError {
-    $rust_function
-}
+rust function _to_json_default<T>(value: T) -> root.json.json throws root.json.SerializationError
 
 /// JSON deserialization with an implicit structural default.
 ///
@@ -309,19 +301,13 @@ interface FromLlmOutput {
 /// Decode the root structurally while honoring nested FromJson implementations.
 //baml:mut_vm
 //baml:may_yield
-function _from_json_structural_default<T>(j: root.json.json) -> T throws root.json.DecodeError {
-    $rust_function
-}
+rust function _from_json_structural_default<T>(j: root.json.json) -> T throws root.json.DecodeError
 
 /// Compare structurally in one cycle-aware walk, honoring nested Equals overrides.
 //baml:mut_vm
 //baml:may_yield
-function _equals_structural_default(a: unknown, b: unknown) -> bool throws never {
-    $rust_function
-}
+rust function _equals_structural_default(a: unknown, b: unknown) -> bool throws never
 
 //baml:mut_vm
 //baml:may_yield
-function _compare_structural_default(a: unknown, b: unknown) -> root.ops.Ordering throws never {
-    $rust_function
-}
+rust function _compare_structural_default(a: unknown, b: unknown) -> root.ops.Ordering throws never

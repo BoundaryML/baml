@@ -176,9 +176,7 @@ enum Ordering {
 ///   spin; every other reachable element is still compared.
 //baml:mut_vm
 //baml:may_yield
-function equals_equals(a: unknown, b: unknown) -> bool throws never {
-    $rust_function
-}
+rust function equals_equals(a: unknown, b: unknown) -> bool throws never
 
 // Implement for primitives, containers, and `null`.
 //
@@ -201,9 +199,7 @@ function equals_equals(a: unknown, b: unknown) -> bool throws never {
 // on every call, which is more expensive than the extra comparison.
 
 implement Equals for int {
-    function eq(self, other: Self) -> bool throws never {
-        $rust_function
-    }
+    rust function eq(self, other: Self) -> bool throws never
 }
 
 implement Compare for int {
@@ -219,9 +215,7 @@ implement Compare for int {
 }
 
 implement Equals for bigint {
-    function eq(self, other: Self) -> bool throws never {
-        $rust_function
-    }
+    rust function eq(self, other: Self) -> bool throws never
 }
 
 implement Compare for bigint {
@@ -239,9 +233,7 @@ implement Compare for bigint {
 /// Reflexive, unlike IEEE 754: every NaN equals every other NaN (and so
 /// itself), and `-0.0` equals `0.0`. Consistent with `Compare for float` below.
 implement Equals for float {
-    function eq(self, other: Self) -> bool throws never {
-        $rust_function
-    }
+    rust function eq(self, other: Self) -> bool throws never
 }
 
 /// A *total* order over every float, unlike IEEE 754, which leaves NaN
@@ -273,9 +265,7 @@ implement Compare for float {
 }
 
 implement Equals for bool {
-    function eq(self, other: Self) -> bool throws never {
-        $rust_function
-    }
+    rust function eq(self, other: Self) -> bool throws never
 }
 
 implement Compare for bool {
@@ -299,9 +289,7 @@ implement Equals for null {
 }
 
 implement Equals for string {
-    function eq(self, other: Self) -> bool throws never {
-        $rust_function
-    }
+    rust function eq(self, other: Self) -> bool throws never
 }
 
 implement Compare for string {
@@ -318,9 +306,7 @@ implement Compare for string {
 }
 
 implement Equals for uint8array {
-    function eq(self, other: Self) -> bool throws never {
-        $rust_function
-    }
+    rust function eq(self, other: Self) -> bool throws never
 }
 
 // Containers implement `Equals` for *all* element types (unbounded), comparing

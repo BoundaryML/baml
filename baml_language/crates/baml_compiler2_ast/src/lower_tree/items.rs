@@ -232,11 +232,31 @@ impl<'t> Items<'t> {
                 DirectiveKind::TaggedString
                 | DirectiveKind::TracePassthrough
                 | DirectiveKind::InClassOnly
+                | DirectiveKind::Intrinsic
+                | DirectiveKind::Io
                 | DirectiveKind::Trace => continue,
             };
             directives = directives.with(directive);
         }
         directives
+    }
+
+    /// How a `rust function` is implemented, from its directives: in Rust on
+    /// the VM, in Rust on the engine's I/O path (`//rust:io`), or by the
+    /// compiler (`//baml:intrinsic`).
+    fn rust_function_kind(&mut self, docs: List<AnyDoc>, span: TextRange) -> BuiltinKind {
+        let io = self.has_directive(docs, DirectiveKind::Io);
+        let intrinsic = self.has_directive(docs, DirectiveKind::Intrinsic);
+        match (io, intrinsic) {
+            (false, false) => BuiltinKind::Vm,
+            (true, false) => BuiltinKind::Io,
+            (false, true) => BuiltinKind::Intrinsic,
+            (true, true) => {
+                self.diags
+                    .push(LoweringDiagnostic::RustFunctionIoIntrinsic { span });
+                BuiltinKind::Vm
+            }
+        }
     }
 
     /// Whether a `//baml:<kind>` directive is among the declaration's docs.
@@ -409,7 +429,8 @@ impl<'t> Items<'t> {
     ) -> Option<ast::FunctionDef> {
         let v = self.v;
         let func = *v.node(id);
-        let span = span_from(v.token_range(func.kw.idx), v.range_of(id));
+        let head = func.rust.map_or(func.kw.idx, |rust| rust.idx);
+        let span = span_from(v.token_range(head), v.range_of(id));
         let Ok(name_id) = func.name else {
             // The parser reported the missing name.
             return None;
@@ -443,7 +464,16 @@ impl<'t> Items<'t> {
             });
 
         let (body, declarative_meta) = match func.body {
-            Ok(AnyFunctionBody::Llm(llm)) => self.llm_function(
+            None => (
+                Some(FunctionBodyDef::Builtin(self.rust_function_kind(func.docs, span))),
+                None,
+            ),
+            Some(_) if func.rust.is_some() => {
+                self.diags
+                    .push(LoweringDiagnostic::RustFunctionWithBody { span });
+                (None, None)
+            }
+            Some(Ok(AnyFunctionBody::Llm(llm))) => self.llm_function(
                 llm,
                 &name,
                 &generic_params,
@@ -452,7 +482,7 @@ impl<'t> Items<'t> {
                 return_type.clone(),
                 class_method,
             ),
-            Ok(AnyFunctionBody::Expr(block)) => match builtin_kind(v, block) {
+            Some(Ok(AnyFunctionBody::Expr(block))) => match builtin_kind(v, block) {
                 Some(kind) => (Some(FunctionBodyDef::Builtin(kind)), None),
                 None => {
                     let (expr_body, source_map, diags, env) = body::lower_body(v.tree, block);
@@ -461,8 +491,22 @@ impl<'t> Items<'t> {
                     (Some(FunctionBodyDef::Expr(expr_body, source_map)), None)
                 }
             },
-            Ok(AnyFunctionBody::Bogus(_)) | Err(_) => (None, None),
+            Some(Ok(AnyFunctionBody::Bogus(_)) | Err(_)) => (None, None),
         };
+        if func.rust.is_none() {
+            for (kind, directive) in [
+                (DirectiveKind::Io, "//rust:io"),
+                (DirectiveKind::Intrinsic, "//baml:intrinsic"),
+            ] {
+                if self.has_directive(func.docs, kind) {
+                    self.diags
+                        .push(LoweringDiagnostic::RustDirectiveWithoutRustFunction {
+                            directive,
+                            span,
+                        });
+                }
+            }
+        }
 
         let attributes = Vec::new();
         let docstring = self.docstring(func.docs);
@@ -792,7 +836,8 @@ impl<'t> Items<'t> {
     fn class(&mut self, id: Id<ClassDef>) -> Option<(ast::ClassDef, Vec<ImplementsForDef>)> {
         let v = self.v;
         let class = *v.node(id);
-        let span = span_from(v.token_range(class.kw.idx), v.range_of(id));
+        let head = class.rust.map_or(class.kw.idx, |rust| rust.idx);
+        let span = span_from(v.token_range(head), v.range_of(id));
         let Ok(name_id) = class.name else {
             // The parser reported the missing name.
             return None;
@@ -840,6 +885,7 @@ impl<'t> Items<'t> {
         }
         let class_def = ast::ClassDef {
             name: class_name.clone(),
+            is_rust: class.rust.is_some(),
             generic_params,
             fields,
             methods,
@@ -1371,8 +1417,8 @@ impl<'t> Items<'t> {
     }
 }
 
-/// A `$rust_function`-style body: a block whose only content is one of the
-/// builtin markers.
+/// A body whose only content is a compiler-lowered marker: `$await_any` or
+/// `$spawn`.
 fn builtin_kind(v: View<'_>, block: Id<Block>) -> Option<BuiltinKind> {
     let node = *v.node(block);
     if !v.tree.list(node.stmts).is_empty() {
@@ -1386,9 +1432,6 @@ fn builtin_kind(v: View<'_>, block: Id<Block>) -> Option<BuiltinKind> {
         return None;
     }
     Some(match v.text(v.node(path.head).token.idx) {
-        "$rust_function" => BuiltinKind::Vm,
-        "$rust_io_function" => BuiltinKind::Io,
-        "$compiler_intrinsic" => BuiltinKind::Intrinsic,
         "$await_any" => BuiltinKind::AwaitAny,
         "$spawn" => BuiltinKind::Spawn,
         _ => return None,

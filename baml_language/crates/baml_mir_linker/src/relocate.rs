@@ -908,7 +908,7 @@ impl Relocator<'_> {
                 is_panic: c.is_panic,
                 declared_crossing: c.declared_crossing,
                 media: c.media,
-                rust_type: c.rust_type,
+                is_rust: c.is_rust,
                 generic_param_count: c.generic_param_count,
                 methods: c
                     .methods

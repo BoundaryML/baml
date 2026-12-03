@@ -54,16 +54,14 @@ class PlainTime {
     ///
     /// - `baml.errors.InvalidArgument` if a component is out of range.
     //baml:mut_vm
-    function _from_components(
+    rust function _from_components(
         hour: int,
         minute: int,
         second: int,
         millisecond: int,
         microsecond: int,
         nanosecond: int,
-    ) -> PlainTime throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    ) -> PlainTime throws root.errors.InvalidArgument
     /// Parses an ISO 8601 time-of-day: `07:32:00`, `07:32:00.5`.
     ///
     /// Hours, minutes and seconds are all required — `07:32` is rejected. The
@@ -75,9 +73,7 @@ class PlainTime {
     /// - `baml.errors.ParseError` if the string is not a valid ISO 8601
     ///   time-of-day, or names a component out of range.
     //baml:mut_vm
-    function parse(s: string) -> PlainTime throws root.errors.ParseError {
-        $rust_function
-    }
+    rust function parse(s: string) -> PlainTime throws root.errors.ParseError
 
     implements root.ToString {
         /// Serializes to an ISO 8601 time-of-day: `07:32:00`.
@@ -97,9 +93,7 @@ class PlainTime {
     /// Infallible: it reduces the nanosecond count into `[0, 24h)` before
     /// formatting, so even a `PlainTime` assembled field-by-field outside the
     /// class invariant renders rather than failing.
-    function _to_string_impl(self) -> string throws never {
-        $rust_function
-    }
+    rust function _to_string_impl(self) -> string throws never
 
     /// Combines with a date into a `PlainDateTime`, the mirror image of
     /// `PlainDate.to_plain_datetime`. Still a wall-clock value — pass it to

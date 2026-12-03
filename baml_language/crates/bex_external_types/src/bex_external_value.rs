@@ -201,59 +201,17 @@ pub enum TaggedHeapHandleKind {
 /// and reading it never waits on the heap.
 #[derive(Clone, Debug)]
 pub enum TraceControl {
-    Options(bex_vm_types::payload::TraceOptions),
-    Reservation(bex_vm_types::payload::ReservedSpan),
+    Options(bex_vm_types::payload::trace::Options),
+    Reservation(bex_vm_types::payload::trace::ReservedSpan),
 }
 
 impl TraceControl {
     /// The control `payload` holds, if it holds one.
     pub fn of(payload: &bex_vm_types::RustPayload) -> Option<Self> {
-        use bex_vm_types::RustPayload;
-        match payload {
-            RustPayload::TraceOptions(options) => {
-                Some(Self::Options(std::sync::Arc::clone(options)))
-            }
-            RustPayload::ReservedSpan(reservation) => {
-                Some(Self::Reservation(std::sync::Arc::clone(reservation)))
-            }
-            RustPayload::Foreign(_)
-            | RustPayload::DefaultHasher(_)
-            | RustPayload::Sha256(_)
-            | RustPayload::Aes256GcmSiv(_)
-            | RustPayload::Aes128GcmSiv(_)
-            | RustPayload::ChaCha20Poly1305(_)
-            | RustPayload::XChaCha20Poly1305(_)
-            | RustPayload::Regex(_)
-            | RustPayload::CsvRecord(_)
-            | RustPayload::Semaphore(_)
-            | RustPayload::Permit(_)
-            | RustPayload::Ticket(_)
-            | RustPayload::CancelToken(_)
-            | RustPayload::SpanId(_)
-            | RustPayload::File(_)
-            | RustPayload::Glob(_)
-            | RustPayload::TcpStream(_)
-            | RustPayload::TcpListener(_)
-            | RustPayload::UdpSocket(_)
-            | RustPayload::Xoshiro256PlusPlus(_)
-            | RustPayload::ChaCha20(_)
-            | RustPayload::InterfaceWitness(_)
-            | RustPayload::CsvReader(_)
-            | RustPayload::CsvWriter(_)
-            | RustPayload::ClassBuilder(_)
-            | RustPayload::ChildProcess(_)
-            | RustPayload::ReadPipe(_)
-            | RustPayload::WritePipe(_)
-            | RustPayload::WebSocket(_)
-            | RustPayload::HttpBody(_)
-            | RustPayload::SseStream(_)
-            | RustPayload::HttpServer(_)
-            | RustPayload::TlsKeys(_)
-            | RustPayload::HostValue(_)
-            | RustPayload::Prompt(_)
-            | RustPayload::OutputFormat(_)
-            | RustPayload::Lock(_) => None,
-        }
+        use bex_vm_types::{PayloadState, payload};
+        payload::trace::Options::from_payload(payload)
+            .map(Self::Options)
+            .or_else(|| payload::trace::ReservedSpan::from_payload(payload).map(Self::Reservation))
     }
 }
 
@@ -978,56 +936,15 @@ impl AsBexExternalValue for Vec<u8> {
     }
 }
 
-/// The value a `@@rust_type` instance's payload stands for on its own,
+/// The value a rust class instance's payload stands for on its own,
 /// copied out of the VM: a media value, a rendered prompt, or a host's value.
 /// `None` for state that has no form outside the VM.
 pub fn payload_value(payload: &bex_vm_types::RustPayload) -> Option<BexExternalValue> {
-    use bex_vm_types::RustPayload;
-    match payload {
-        RustPayload::Prompt(prompt) => Some(BexExternalValue::Adt(BexExternalAdt::PromptAst(
-            std::sync::Arc::clone(prompt),
-        ))),
-        RustPayload::HostValue(host) => {
-            Some(BexExternalValue::HostValue(std::sync::Arc::clone(host)))
-        }
-        RustPayload::Foreign(_)
-        | RustPayload::DefaultHasher(_)
-        | RustPayload::Sha256(_)
-        | RustPayload::Aes256GcmSiv(_)
-        | RustPayload::Aes128GcmSiv(_)
-        | RustPayload::ChaCha20Poly1305(_)
-        | RustPayload::XChaCha20Poly1305(_)
-        | RustPayload::Regex(_)
-        | RustPayload::CsvRecord(_)
-        | RustPayload::Semaphore(_)
-        | RustPayload::Permit(_)
-        | RustPayload::Ticket(_)
-        | RustPayload::CancelToken(_)
-        | RustPayload::SpanId(_)
-        | RustPayload::TraceOptions(_)
-        | RustPayload::ReservedSpan(_)
-        | RustPayload::File(_)
-        | RustPayload::Glob(_)
-        | RustPayload::OutputFormat(_)
-        | RustPayload::Lock(_)
-        | RustPayload::TcpStream(_)
-        | RustPayload::TcpListener(_)
-        | RustPayload::UdpSocket(_)
-        | RustPayload::Xoshiro256PlusPlus(_)
-        | RustPayload::ChaCha20(_)
-        | RustPayload::InterfaceWitness(_)
-        | RustPayload::CsvReader(_)
-        | RustPayload::CsvWriter(_)
-        | RustPayload::ClassBuilder(_)
-        | RustPayload::ChildProcess(_)
-        | RustPayload::ReadPipe(_)
-        | RustPayload::WritePipe(_)
-        | RustPayload::WebSocket(_)
-        | RustPayload::HttpBody(_)
-        | RustPayload::SseStream(_)
-        | RustPayload::HttpServer(_)
-        | RustPayload::TlsKeys(_) => None,
+    use bex_vm_types::{PayloadState, payload};
+    if let Some(prompt) = payload::ai::Prompt::from_payload(payload) {
+        return Some(BexExternalValue::Adt(BexExternalAdt::PromptAst(prompt)));
     }
+    payload::baml::host::Value::from_payload(payload).map(BexExternalValue::HostValue)
 }
 
 #[cfg(test)]

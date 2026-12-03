@@ -47,7 +47,7 @@ use sys_types::{
     OpValue, VmInternalError, VmRustFnError, VmSpawner,
     http::{ListenerUnavailable, ServerState, StreamTake, TlsKeys},
     network::{NetworkCarrier, NetworkContext},
-    resource::HttpBodyResource,
+    resource::ResponseBodyResource,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
@@ -102,7 +102,7 @@ pub(crate) struct StreamingBody {
     receiver: std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<Bytes>>>,
 }
 
-impl HttpBodyResource for HttpBody {
+impl ResponseBodyResource for HttpBody {
     fn text(self: Arc<Self>) -> OpOutput<String> {
         OpOutput::async_op(async move { Ok(self.read_text().await?) })
     }
@@ -986,7 +986,7 @@ async fn wire_response(value: OpValue) -> Result<HyperResponse<WireBody>, VmRust
         }
         // A fetched response proxied back out still records its body.
         StreamTake::Whole => {
-            Full::new(Bytes::from(HttpBodyResource::bytes(body).resolve().await?)).boxed_unsync()
+            Full::new(Bytes::from(ResponseBodyResource::bytes(body).resolve().await?)).boxed_unsync()
         }
     };
 

@@ -273,7 +273,7 @@ rules digest, not the rationale log).
   handle-backed value is encoded inbound, it takes one more ownership of its
   row (`BamlHandle.cloneKeyForWire`) because the engine **drains** the sent
   ownership on decode while the Java object keeps its own.
-  This covers an opaque `@@rust_type` instance (`baml.fs.File`, or the
+  This covers an opaque rust class instance (`baml.fs.File`, or the
   `_ResponseBody` that the plain class `baml.http.Response` holds in its
   `_body` field → `InboundValue.handle{key, ADT_RUNTIME_VALUE}`) and the
   `BamlStream` receiver (`ProtoWriter.encodeInboundValue`). A media value

@@ -635,7 +635,7 @@ impl<H: HeapPermit<BexThread>> Hydrator<'_, H> {
                     .ptr();
                 self.rust_instance(
                     class,
-                    bex_vm_types::RustPayload::CancelToken(std::sync::Arc::clone(&token.state)),
+                    bex_vm_types::PayloadState::into_payload(std::sync::Arc::clone(&token.state)),
                 )
             }
             BexExternalValue::Adt(BexExternalAdt::PromptAst(prompt)) => {
@@ -644,7 +644,7 @@ impl<H: HeapPermit<BexThread>> Hydrator<'_, H> {
                     .lang_head(bex_vm::lang_items::AI_PROMPT)
                     .ok_or_else(|| self.malformed("the program declares no `ai.Prompt`"))?
                     .ptr();
-                self.rust_instance(class, bex_vm_types::RustPayload::Prompt(prompt.clone()))
+                self.rust_instance(class, bex_vm_types::PayloadState::into_payload(prompt.clone()))
             }
             BexExternalValue::Adt(BexExternalAdt::Type(reflected)) => {
                 // A reflected type names its declarations; an anonymous one has
@@ -704,7 +704,7 @@ impl<H: HeapPermit<BexThread>> Hydrator<'_, H> {
                             Object::RustInstance(bex_vm_types::RustInstance::new(
                                 class,
                                 bex_vm_types::ThinVec::new(),
-                                bex_vm_types::RustPayload::HostValue(host.clone()),
+                                bex_vm_types::PayloadState::into_payload(host.clone()),
                             )),
                         ))
                     }
@@ -909,7 +909,7 @@ impl<H: HeapPermit<BexThread>> Hydrator<'_, H> {
         Ok(Value::object(ptr))
     }
 
-    /// An instance of the standard library's `@@rust_type` class `class`
+    /// An instance of the standard library's rust class `class`
     /// around `payload`.
     fn rust_instance(&mut self, class: HeapPtr, payload: bex_vm_types::RustPayload) -> Value {
         Value::object(

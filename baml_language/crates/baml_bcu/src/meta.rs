@@ -8,7 +8,7 @@ use std::{
     fmt,
 };
 
-use baml_base::{ClaimedIdentity, Name, RustPayloadKind};
+use baml_base::{ClaimedIdentity, Name};
 use baml_type::{
     BuiltinKind, DeclName, FunctionParamTy, Head, Interface, ParamTy, Ty, WireName,
     wire::{Digest, Locator},
@@ -306,18 +306,17 @@ fn try_map_functions<N: Head, M: Head, E>(
 pub enum ExportedClassBody<N: Head = DeclName> {
     /// A plain class: its fields, in declaration order.
     Fields(Vec<(Name, Ty<N>, ExportedFieldAttrs)>),
-    /// A `@@rust_type` class: its state lives in Rust, of this kind, and only
-    /// its own functions create an instance, so a dependent may not write a
-    /// literal of it.
-    RustType(RustPayloadKind),
+    /// A rust class: its state lives in Rust, and only its own functions
+    /// create an instance, so a dependent may not write a literal of it.
+    Rust,
 }
 
 impl<N: Head> ExportedClassBody<N> {
-    /// The fields, of which a `@@rust_type` class has none.
+    /// The fields, of which a rust class has none.
     pub fn fields(&self) -> &[(Name, Ty<N>, ExportedFieldAttrs)] {
         match self {
             Self::Fields(fields) => fields,
-            Self::RustType(_) => &[],
+            Self::Rust => &[],
         }
     }
 
@@ -327,7 +326,7 @@ impl<N: Head> ExportedClassBody<N> {
     ) -> Result<ExportedClassBody<M>, E> {
         Ok(match self {
             Self::Fields(fields) => ExportedClassBody::Fields(try_map_fields(fields, f)?),
-            Self::RustType(kind) => ExportedClassBody::RustType(*kind),
+            Self::Rust => ExportedClassBody::Rust,
         })
     }
 }

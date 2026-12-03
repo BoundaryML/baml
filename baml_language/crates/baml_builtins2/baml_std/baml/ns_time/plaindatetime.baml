@@ -70,7 +70,7 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if a component is out of range.
     //baml:mut_vm
-    function _from_components(
+    rust function _from_components(
         year: int,
         month: int,
         day: int,
@@ -80,9 +80,7 @@ class PlainDateTime {
         millisecond: int,
         microsecond: int,
         nanosecond: int,
-    ) -> PlainDateTime throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    ) -> PlainDateTime throws root.errors.InvalidArgument
 
     /// Parses a zoneless ISO 8601 string: `1979-05-27T07:32:00`,
     /// `1979-05-27T07:32:00.5`. These are exactly the strings `Instant.parse`
@@ -98,9 +96,7 @@ class PlainDateTime {
     /// - `baml.errors.ParseError` if `s` is not a zoneless ISO 8601 datetime,
     ///   or names a component out of range.
     //baml:mut_vm
-    function parse(s: string) -> PlainDateTime throws root.errors.ParseError {
-        $rust_function
-    }
+    rust function parse(s: string) -> PlainDateTime throws root.errors.ParseError
 
     implements root.ToString {
         /// Serializes to ISO 8601 with no offset suffix:
@@ -133,9 +129,7 @@ class PlainDateTime {
     /// - `baml.errors.InvalidArgument` if the year is outside ±9999.
     ///   `baml.ToString.to_string` turns that into a panic, while `to_json`
     ///   surfaces it as a `baml.json.SerializationError`.
-    function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function _to_string_impl(self) -> string throws root.errors.InvalidArgument
 
     /// Locates this wall-clock reading in a timezone, producing an absolute
     /// time. The counterpart of `ZonedDateTime.to_plain`.
@@ -272,18 +266,14 @@ class PlainDateTime {
     /// - `baml.errors.InvalidArgument` if the reading is too far from the epoch
     ///   for its day count to be computed.
     //baml:mut_vm
-    function to_plain_date(self) -> PlainDate throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function to_plain_date(self) -> PlainDate throws root.errors.InvalidArgument
     /// Drops the calendar date, keeping the time-of-day. The inverse of
     /// `PlainTime.to_plain_datetime`.
     ///
     /// Total: the time-of-day is the reading modulo one day, which is defined
     /// for every value the type can hold, however far from the epoch.
     //baml:mut_vm
-    function to_plain_time(self) -> PlainTime throws never {
-        $rust_function
-    }
+    rust function to_plain_time(self) -> PlainTime throws never
 
     /// The calendar year. Negative years follow ISO 8601's astronomical
     /// numbering, where year 0 is 1 BCE.
@@ -291,49 +281,37 @@ class PlainDateTime {
     /// # Throws
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
-    function year(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function year(self) -> int throws root.errors.InvalidArgument
     /// The calendar month, in `[1, 12]`. January is 1, not 0.
     ///
     /// # Throws
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
-    function month(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function month(self) -> int throws root.errors.InvalidArgument
     /// The day of the month, in `[1, 31]`.
     ///
     /// # Throws
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
-    function day(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function day(self) -> int throws root.errors.InvalidArgument
     /// The hour of the day, in `[0, 23]`. A 24-hour clock.
     ///
     /// # Throws
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
-    function hour(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function hour(self) -> int throws root.errors.InvalidArgument
     /// The minute of the hour, in `[0, 59]`.
     ///
     /// # Throws
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
-    function minute(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function minute(self) -> int throws root.errors.InvalidArgument
     /// The second of the minute, in `[0, 59]`.
     ///
     /// # Throws
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
-    function second(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function second(self) -> int throws root.errors.InvalidArgument
     /// The millisecond of the second, in `[0, 999]`.
     ///
     /// The finer components `from_components` accepts — microsecond and
@@ -342,9 +320,7 @@ class PlainDateTime {
     /// # Throws
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
-    function millisecond(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function millisecond(self) -> int throws root.errors.InvalidArgument
 
     implements root.FromJson {
         /// Decodes a `PlainDateTime` from a JSON string, accepting exactly what

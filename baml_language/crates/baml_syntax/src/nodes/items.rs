@@ -45,16 +45,21 @@ pub struct LetItem {
 
 /// `function name<G>(params) -> R throws E { body }`. Also a class method,
 /// an interface default method, and an implements-block method.
+///
+/// `rust function name(params) -> R throws E` is a rust function: it has no
+/// body, and `body` is `None`. Every other function has one, so its `body`
+/// is `Some`, missing or not.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionDef {
     pub docs: List<AnyDoc>,
+    pub rust: Option<Token!["rust"]>,
     pub kw: Token!["function"],
     pub name: Result<Id<Name>, Missing>,
     pub generics: Option<Id<GenericParamList>>,
     pub params: Result<Id<ParamList>, Missing>,
     pub ret: Result<Id<ReturnType>, Missing>,
     pub throws: Option<Id<ThrowsClause>>,
-    pub body: Result<AnyFunctionBody, Missing>,
+    pub body: Option<Result<AnyFunctionBody, Missing>>,
 }
 
 /// `-> T` (or `=> T`, accepted in its place).
@@ -126,9 +131,12 @@ pub enum AnyStringLike {
 // Classes, enums, interfaces, implementations
 // ---------------------------------------------------------------------------
 
+/// `class Name<G> { members }`, or `rust class Name<G> { members }`: a
+/// rust class, whose state is a Rust value.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClassDef {
     pub docs: List<AnyDoc>,
+    pub rust: Option<Token!["rust"]>,
     pub kw: Token!["class"],
     pub name: Result<Id<Name>, Missing>,
     pub generics: Option<Id<GenericParamList>>,
@@ -523,6 +531,10 @@ pub enum DirectiveKind {
     RuntimeOnly,
     /// `//baml:in_class_only`
     InClassOnly,
+    /// `//baml:intrinsic`: a rust function the compiler implements.
+    Intrinsic,
+    /// `//rust:io`: a rust function that runs on the engine's I/O path.
+    Io,
     /// `/// baml:$trace=path.to.hook`; the path is
     /// [`DirectiveKind::trace_hook_path`] of the token's text, valid by
     /// construction.
@@ -530,8 +542,20 @@ pub enum DirectiveKind {
 }
 
 impl DirectiveKind {
+    /// The directive a `//baml:<name>` or `//rust:<name>` comment names, if
+    /// any.
+    pub fn of_comment(comment: &str) -> Option<Self> {
+        if let Some(name) = comment.strip_prefix("//rust:") {
+            return match name.trim_end() {
+                "io" => Some(Self::Io),
+                _ => None,
+            };
+        }
+        Self::named(comment.strip_prefix("//baml:")?)
+    }
+
     /// The directive `//baml:<name>` names, if any.
-    pub fn named(name: &str) -> Option<Self> {
+    fn named(name: &str) -> Option<Self> {
         Some(match name.trim_end() {
             "mut_self" => Self::MutSelf,
             "vm" => Self::Vm,
@@ -543,6 +567,7 @@ impl DirectiveKind {
             "local_twin" => Self::LocalTwin,
             "runtime_only" => Self::RuntimeOnly,
             "in_class_only" => Self::InClassOnly,
+            "intrinsic" => Self::Intrinsic,
             _ => return None,
         })
     }
