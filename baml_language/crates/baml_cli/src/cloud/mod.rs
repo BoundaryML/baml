@@ -59,6 +59,30 @@ impl CloudScope {
         }
     }
 
+    /// This scope with `org` in place of `--org`, when a command names one.
+    pub(crate) fn with_org(&self, org: Option<&str>) -> Self {
+        Self {
+            org: org.map(str::to_owned).or_else(|| self.org.clone()),
+            ..self.clone()
+        }
+    }
+
+    /// This scope with `project` in place of `--project`, when a command names one.
+    pub(crate) fn with_project(&self, project: Option<&str>) -> Self {
+        Self {
+            project: project.map(str::to_owned).or_else(|| self.project.clone()),
+            ..self.clone()
+        }
+    }
+
+    /// This scope with `env` in place of `--env`, when a command names one.
+    pub(crate) fn with_env(&self, env: Option<&str>) -> Self {
+        Self {
+            env: env.map(str::to_owned).or_else(|| self.env.clone()),
+            ..self.clone()
+        }
+    }
+
     /// The organization and project this scope names, falling back to
     /// `default_project` (`org_handle/project_name`) for what the flags leave
     /// out.
@@ -166,10 +190,21 @@ impl<'a> Cloud<'a> {
             .transpose()
     }
 
+    /// The environment `--env` names, or the project's only one.
+    pub(crate) fn selected_environment(&self) -> Result<&Environment> {
+        select_environment(self.project()?, self.scope.env.as_deref())
+    }
+
     /// An environment of the selected project, by name or ID.
     pub(crate) fn environment_named(&self, name: &str) -> Result<&Environment> {
-        let project = self.project()?;
-        project
+        select_environment(self.project()?, Some(name))
+    }
+}
+
+fn select_environment<'p>(project: &'p Project, name: Option<&str>) -> Result<&'p Environment> {
+    let available = || names(project.environments.iter().map(|e| e.name.as_str()));
+    match name {
+        Some(name) => project
             .environments
             .iter()
             .find(|environment| environment.id == name || environment.name == name)
@@ -177,9 +212,21 @@ impl<'a> Cloud<'a> {
                 format!(
                     "project `{}` has no environment `{name}`; it has: {}",
                     project.name,
-                    names(project.environments.iter().map(|e| e.name.as_str()))
+                    available()
                 )
-            })
+            }),
+        None => match project.environments.as_slice() {
+            [environment] => Ok(environment),
+            [] => bail!(
+                "project `{}` has no environments; create one with `baml cloud envs create`",
+                project.name
+            ),
+            _ => bail!(
+                "project `{}` has several environments; pick one with --env: {}",
+                project.name,
+                available()
+            ),
+        },
     }
 }
 
@@ -564,6 +611,38 @@ mod tests {
             "organization `Acme` has several projects; pick one with --project: app, web"
         );
         assert_eq!(select_project(beta, None).unwrap().name, "only");
+
+        let app = select_project(acme, Some("app")).unwrap();
+        assert_eq!(
+            select_environment(app, None).unwrap_err().to_string(),
+            "project `app` has no environments; create one with `baml cloud envs create`"
+        );
+        assert_eq!(
+            select_environment(app, Some("staging"))
+                .unwrap_err()
+                .to_string(),
+            "project `app` has no environment `staging`; it has: none"
+        );
+    }
+
+    #[test]
+    fn a_named_target_takes_the_place_of_its_flag() {
+        let flags = CloudScope {
+            org: Some("acme".to_owned()),
+            project: Some("app".to_owned()),
+            env: Some("production".to_owned()),
+        };
+        assert_eq!(flags.with_org(Some("beta")).org.as_deref(), Some("beta"));
+        assert_eq!(flags.with_org(None).org.as_deref(), Some("acme"));
+        assert_eq!(
+            flags.with_project(Some("beta/web")).project.as_deref(),
+            Some("beta/web")
+        );
+        assert_eq!(
+            flags.with_env(Some("staging")).env.as_deref(),
+            Some("staging")
+        );
+        assert_eq!(flags.with_env(None).env.as_deref(), Some("production"));
     }
 
     #[test]

@@ -156,6 +156,16 @@ async fn listings_are_tables_as_text_and_boundarys_json_as_json() {
         "HANDLE  NAME  ROLE   PROJECTS  ID\nacme    Acme  admin         1  org_1\n"
     );
     assert_eq!(
+        stdout(&cloud.baml(&["cloud", "orgs", "get", "acme"])),
+        "Acme\n  Handle    acme\n  Role      admin\n  Projects  app\n  ID        org_1\n"
+    );
+    assert_eq!(
+        stdout(&cloud.baml(&["cloud", "envs", "get", "--project", "acme/app"])),
+        "production\n  Kind       production\n  Readiness  ready\n  ID         env_1\n"
+    );
+    let both = cloud.baml(&["cloud", "orgs", "get", "acme", "--org", "acme"]);
+    assert!(!both.status.success(), "{both:?}");
+    assert_eq!(
         stdout(&cloud.baml(&["cloud", "envs", "list", "--project", "acme/app"])),
         "NAME        KIND        READINESS  ID\nproduction  production  ready      env_1\n"
     );

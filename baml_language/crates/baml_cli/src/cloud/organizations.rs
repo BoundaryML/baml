@@ -1,6 +1,6 @@
 //! `baml cloud org`, `baml cloud project` and `baml cloud env`.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use bcs_api::cloud::{
     hosting::{EnvironmentHosting, PlacementChoice},
     organizations::{
@@ -25,7 +25,7 @@ pub(crate) enum OrgCommands {
     List(OrgListArgs),
     /// Show one organization and its projects.
     #[command(
-        after_long_help = "Examples:\n  Show the selected organization:\n    baml cloud orgs get\n\n  Show another one:\n    baml cloud orgs get --org acme"
+        after_long_help = "Examples:\n  Show an organization:\n    baml cloud orgs get acme\n\n  Show the only one you belong to:\n    baml cloud orgs get"
     )]
     Get(OrgGetArgs),
     /// Create an organization.
@@ -39,7 +39,7 @@ impl OrgCommands {
     pub(crate) fn run(&self, cx: &CommandContext, scope: &CloudScope) -> Result<ExitCode> {
         match self {
             Self::List(args) => super::run(args, cx, scope),
-            Self::Get(args) => super::run(args, cx, scope),
+            Self::Get(args) => super::run(args, cx, &scope.with_org(args.org.as_deref())),
             Self::Create(args) => super::run(args, cx, scope),
         }
     }
@@ -49,7 +49,11 @@ impl OrgCommands {
 pub(crate) struct OrgListArgs {}
 
 #[derive(Args, Debug)]
-pub(crate) struct OrgGetArgs {}
+pub(crate) struct OrgGetArgs {
+    /// The organization, by handle or ID. Defaults to `--org`, then the only one you belong to.
+    #[arg(id = "named_org", value_name = "ORG", conflicts_with = "org")]
+    pub org: Option<String>,
+}
 
 #[derive(Args, Debug)]
 pub(crate) struct OrgCreateArgs {
@@ -142,7 +146,7 @@ pub(crate) enum ProjectCommands {
     List(ProjectListArgs),
     /// Show one project and its environments.
     #[command(
-        after_long_help = "Examples:\n  Show the selected project:\n    baml cloud projects get\n\n  Show another one:\n    baml cloud projects get --project acme/app"
+        after_long_help = "Examples:\n  Show a project:\n    baml cloud projects get acme/app\n\n  Show the selected project:\n    baml cloud projects get"
     )]
     Get(ProjectGetArgs),
     /// Create a project in the organization.
@@ -156,7 +160,7 @@ impl ProjectCommands {
     pub(crate) fn run(&self, cx: &CommandContext, scope: &CloudScope) -> Result<ExitCode> {
         match self {
             Self::List(args) => super::run(args, cx, scope),
-            Self::Get(args) => super::run(args, cx, scope),
+            Self::Get(args) => super::run(args, cx, &scope.with_project(args.project.as_deref())),
             Self::Create(args) => super::run(args, cx, scope),
         }
     }
@@ -166,7 +170,16 @@ impl ProjectCommands {
 pub(crate) struct ProjectListArgs {}
 
 #[derive(Args, Debug)]
-pub(crate) struct ProjectGetArgs {}
+pub(crate) struct ProjectGetArgs {
+    /// The project, by name or ID; `org_handle/project_name` also picks the organization.
+    /// Defaults to `--project`, then `BOUNDARY_PROJECT`, then the only one.
+    #[arg(
+        id = "named_project",
+        value_name = "PROJECT",
+        conflicts_with = "project"
+    )]
+    pub project: Option<String>,
+}
 
 #[derive(Args, Debug)]
 pub(crate) struct ProjectCreateArgs {
@@ -243,7 +256,7 @@ pub(crate) enum EnvCommands {
     List(EnvListArgs),
     /// Show one environment.
     #[command(
-        after_long_help = "Examples:\n  Show an environment:\n    baml cloud envs get --env staging\n\n  Show your personal environment, creating it if you have none:\n    baml cloud envs get --personal"
+        after_long_help = "Examples:\n  Show an environment:\n    baml cloud envs get staging\n\n  Show another project's:\n    baml cloud envs get production --project acme/app"
     )]
     Get(EnvGetArgs),
     /// Create an environment in the project.
@@ -262,9 +275,9 @@ impl EnvCommands {
     pub(crate) fn run(&self, cx: &CommandContext, scope: &CloudScope) -> Result<ExitCode> {
         match self {
             Self::List(args) => super::run(args, cx, scope),
-            Self::Get(args) => super::run(args, cx, scope),
+            Self::Get(args) => super::run(args, cx, &scope.with_env(args.env.as_deref())),
             Self::Create(args) => super::run(args, cx, scope),
-            Self::Hosting(args) => super::run(args, cx, scope),
+            Self::Hosting(args) => super::run(args, cx, &scope.with_env(args.env.as_deref())),
         }
     }
 }
@@ -274,9 +287,9 @@ pub(crate) struct EnvListArgs {}
 
 #[derive(Args, Debug)]
 pub(crate) struct EnvGetArgs {
-    /// Show your personal environment in the project, creating it if you have none.
-    #[arg(long, conflicts_with = "env")]
-    pub personal: bool,
+    /// The environment, by name or ID. Defaults to `--env`, then the project's only one.
+    #[arg(id = "named_env", value_name = "ENV", conflicts_with = "env")]
+    pub env: Option<String>,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, Default)]
@@ -299,9 +312,9 @@ pub(crate) struct EnvCreateArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct EnvHostingArgs {
-    /// The environment, by name or ID.
-    #[arg(value_name = "ENV")]
-    pub environment: String,
+    /// The environment, by name or ID. Defaults to `--env`, then the project's only one.
+    #[arg(id = "named_env", value_name = "ENV", conflicts_with = "env")]
+    pub env: Option<String>,
 }
 
 impl Row for Environment {
@@ -377,14 +390,7 @@ impl CloudCommand for EnvGetArgs {
     type Output = Detail<Environment>;
 
     fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
-        if self.personal {
-            let environment = cloud.client.personal_environment(&cloud.project()?.id)?;
-            return Ok(Outcome::ok(Detail(environment)));
-        }
-        match cloud.environment()? {
-            Some(environment) => Ok(Outcome::ok(Detail(environment.clone()))),
-            None => bail!("pick an environment with --env, or pass --personal for your own"),
-        }
+        Ok(Outcome::ok(Detail(cloud.selected_environment()?.clone())))
     }
 }
 
@@ -412,7 +418,7 @@ impl CloudCommand for EnvHostingArgs {
     type Output = Detail<EnvironmentHosting>;
 
     fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
-        let environment = cloud.environment_named(&self.environment)?;
+        let environment = cloud.selected_environment()?;
         Ok(Outcome::ok(Detail(
             cloud.client.environment_hosting(&environment.id)?,
         )))

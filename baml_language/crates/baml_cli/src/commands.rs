@@ -283,7 +283,7 @@ pub(crate) enum CloudCommands {
     #[command(
         subcommand,
         about = "Manage a project's environments",
-        after_long_help = "Examples:\n  List environments:\n    baml cloud envs list --project acme/app\n\n  Show your personal environment:\n    baml cloud envs get --personal"
+        after_long_help = "Examples:\n  List environments:\n    baml cloud envs list --project acme/app\n\n  Show one:\n    baml cloud envs get staging"
     )]
     Envs(crate::cloud::organizations::EnvCommands),
 

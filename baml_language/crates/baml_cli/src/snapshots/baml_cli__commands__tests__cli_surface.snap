@@ -115,6 +115,7 @@ baml cloud recordings schema
 baml cloud orgs
 baml cloud orgs list
 baml cloud orgs get
+  <named_org>
 baml cloud orgs create
   --allow-email-domain-joining [default: false]
   --handle <HANDLE>
@@ -137,17 +138,18 @@ baml cloud invitations delete
 baml cloud projects
 baml cloud projects list
 baml cloud projects get
+  <named_project>
 baml cloud projects create
   <name>
 baml cloud envs
 baml cloud envs list
 baml cloud envs get
-  --personal [default: false]
+  <named_env>
 baml cloud envs create
   --kind <KIND> [default: custom]
   <name>
 baml cloud envs hosting
-  <environment>
+  <named_env>
 baml cloud dashboards
 baml cloud dashboards list
 baml cloud dashboards get
