@@ -82,9 +82,12 @@ impl CancelTokenInner {
     }
 
     /// Returns `true` if cancellation has been requested on this token.
+    ///
+    /// Uses `Ordering::SeqCst` so post-`TASK_PARKING` Dekker checks on ARM64
+    /// emit `LDAR` rather than `LDAPR` (which can reorder before prior `STLR`).
     #[inline]
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+        self.cancelled.load(Ordering::SeqCst)
     }
 
     /// Links `parent -> child` so firing `parent` automatically fires `child`.
@@ -143,7 +146,7 @@ impl CancelTokenInner {
     pub fn fire(self: &Arc<Self>, to_wake: &mut Vec<(*mut BexTask, u32)>) -> bool {
         if self
             .cancelled
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
             return false;
@@ -166,7 +169,7 @@ impl CancelTokenInner {
         while let Some(node) = stack.pop() {
             if node
                 .cancelled
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_err()
             {
                 continue;
@@ -235,7 +238,7 @@ unsafe impl Sync for PermitHold {}
 impl PermitHold {
     #[inline]
     pub fn is_admitted(&self) -> bool {
-        self.admitted.load(Ordering::Acquire)
+        self.admitted.load(Ordering::SeqCst)
     }
 }
 
@@ -543,7 +546,7 @@ impl SemaphoreCoordinator {
                         if active < hold.semaphore.capacity {
                             hold.semaphore.active.store(active + 1, Ordering::Release);
                             hold.semaphore.queued.fetch_sub(1, Ordering::AcqRel);
-                            hold.admitted.store(true, Ordering::Release);
+                            hold.admitted.store(true, Ordering::SeqCst);
                             if let Some(target) = hold.waiter.lock().unwrap().take() {
                                 to_wake.push(target);
                             }
@@ -582,7 +585,7 @@ impl SemaphoreCoordinator {
                                 s.active.fetch_add(*needed, Ordering::AcqRel);
                                 s.queued.fetch_sub(1, Ordering::AcqRel);
                             }
-                            admitted.store(true, Ordering::Release);
+                            admitted.store(true, Ordering::SeqCst);
                             to_wake.push((*task, *task_gen));
                             Some(true)
                         } else {
@@ -819,7 +822,7 @@ impl AtomicLockTable {
     /// Checks whether `ticket` has already been granted (under table lock).
     pub fn is_granted(&self, ticket: &Arc<AtomicWaitTicket>) -> bool {
         let _guard = self.inner.lock().unwrap();
-        ticket.granted.load(Ordering::Acquire)
+        ticket.granted.load(Ordering::SeqCst)
     }
 
     /// Withdraws a cancelled wait ticket from the queue (if not yet granted),
@@ -908,7 +911,7 @@ impl AtomicLockTable {
                         },
                     );
                 }
-                ticket.granted.store(true, Ordering::Release);
+                ticket.granted.store(true, Ordering::SeqCst);
                 to_wake.push((ticket.task, ticket.task_gen));
                 guard.waiters.remove(idx);
             } else {

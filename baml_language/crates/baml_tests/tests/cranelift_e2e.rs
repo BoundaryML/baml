@@ -2665,3 +2665,128 @@ function main_test(path: string) -> string throws baml.errors.Io | baml.errors.P
         "true|18|hello-from-bex2-io|true|shell-ok"
     );
 }
+
+#[test]
+fn cranelift_e2e_uint8array_index_to_string_and_typed_json_errors() {
+    let src = r#"
+class User {
+    name: string,
+    age: int,
+}
+
+function test_uint8array_ops() -> string throws baml.errors.InvalidArgument {
+    let b = "hello".to_utf8();
+    let first = b[0];
+    let last = b[-1];
+    b[0] = 72; // 'H'
+    b[1] = 256 + 105; // masked to 105 ('i')
+    let mutated = b.to_string();
+    let empty_str = uint8array.zeroes(0).to_string();
+
+    let bad = uint8array.zeroes(3);
+    bad[0] = 97; // 'a'
+    bad[1] = 0x80; // invalid UTF-8 lead byte -> U+FFFD
+    bad[2] = 98; // 'b'
+    let lossy = bad.to_string();
+
+    let oob_caught = {
+        let _ = b[99];
+        "no"
+    } catch (e) {
+        _ => "oob",
+    };
+
+    `${first}|${last}|${mutated}|${empty_str.length()}|${lossy}|${oob_caught}`
+}
+
+function test_json_typed_errors() -> string throws never {
+    let parse_res = {
+        let _ = baml.json.decode<User>("{not valid json");
+        "ok"
+    } catch (e) {
+        let err: baml.json.ParseError => `parse:${err.message.length() > 0}`,
+        let err: baml.json.DecodeError => `wrong_decode:${err.path}`,
+    };
+
+    let decode_root_res = {
+        let _ = baml.json.decode<User>("[1, 2, 3]");
+        "ok"
+    } catch (e) {
+        let p: baml.json.ParseError => `wrong_parse:${p.message}`,
+        let err: baml.json.DecodeError => `decode_root:${err.path == ""}:${err.message.length() > 0}`,
+    };
+
+    let decode_field_res = {
+        let _ = baml.json.decode<User>("{\"name\":\"ada\",\"age\":\"bad\"}");
+        "ok"
+    } catch (e) {
+        let p: baml.json.ParseError => `wrong_parse:${p.message}`,
+        let err: baml.json.DecodeError => `decode_field:${err.path}:${err.message.length() > 0}`,
+    };
+
+    let parse_only_res = {
+        let _ = baml.json.parse("[1,");
+        "ok"
+    } catch (e) {
+        let err: baml.json.ParseError => `parse_only:${err.message.length() > 0}`,
+    };
+
+    let to_res = {
+        let j = baml.json.parse("{\"name\":\"ada\",\"age\":\"bad\"}");
+        let _ = baml.json.to<User>(j);
+        "ok"
+    } catch (e) {
+        let p: baml.json.ParseError => `wrong_parse:${p.message}`,
+        let err: baml.json.DecodeError => `to_err:${err.path}`,
+    };
+
+    let ser_res = {
+        let _ = baml.json.stringify("hi".to_utf8());
+        "ok"
+    } catch (e) {
+        let err: baml.json.SerializationError => `ser:${err.reason}:${err.path == ""}`,
+    };
+
+    `${parse_res}|${decode_root_res}|${decode_field_res}|${parse_only_res}|${to_res}|${ser_res}`
+}
+
+function main_test() -> string throws baml.errors.InvalidArgument {
+    `${test_uint8array_ops()}##${test_json_typed_errors()}`
+}
+"#;
+    let prog = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&prog);
+    let target_fid = find_root_func(&prog, "main_test");
+    let func_index = roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("main_test in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).unwrap(),
+        display_name: "main_test".to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &prog,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile correctness regression fixture");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "correctness_fixes_test", &obj);
+
+    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        out.status.success(),
+        "correctness_fixes_test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "104|111|Hillo|0|a\u{FFFD}b|oob##parse:true|decode_root:true:true|decode_field:.age:true|parse_only:true|to_err:.age|ser:uint8array:true"
+    );
+}

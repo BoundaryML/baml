@@ -4113,12 +4113,17 @@ impl<'a> FuncLowerer<'a, '_> {
             }
 
             // ── Structural formatting & equality ──────────────────────────
-            "baml._to_string_primitive"
-            | "reflect.Type._to_string_impl"
-            | "baml.Uint8Array._to_string_impl" => {
+            "baml._to_string_primitive" | "reflect.Type._to_string_impl" => {
                 let (vh, vp) = self.unpack_val(arg(0)?);
                 let m = self.mutator();
                 let res = self.call_rt_out(rt.value_to_string.call_target(), &[m, vh, vp]);
+                self.emit_exception_check(unwind);
+                Ok(res)
+            }
+            "baml.Uint8Array._to_string_impl" => {
+                let (vh, vp) = self.unpack_val(arg(0)?);
+                let m = self.mutator();
+                let res = self.call_rt_out(rt.bytes_to_string_lossy.call_target(), &[m, vh, vp]);
                 self.emit_exception_check(unwind);
                 Ok(res)
             }
@@ -4420,8 +4425,9 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             "baml.sync.Semaphore._admit" => {
                 let (sh, sp) = self.unpack_val(arg(0)?);
+                let permit_cls = self.optional_class_ptr(self.reach.concurrency_types.permit_class);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.semaphore_admit.call_target(), &[m, sh, sp]))
+                Ok(self.call_rt_out(rt.semaphore_admit.call_target(), &[m, permit_cls, sh, sp]))
             }
             "baml.sync._admitted" => {
                 let (hh, hp) = self.unpack_val(arg(0)?);

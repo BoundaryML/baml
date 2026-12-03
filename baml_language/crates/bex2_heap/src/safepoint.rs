@@ -476,6 +476,12 @@ pub struct Runtime {
     pub scheduler: AtomicPtr<c_void>,
     /// Static `.rodata` `ClassObject` for `baml.panics.Cancelled` (registered during `$init`).
     pub cancelled_class: AtomicPtr<ClassObject>,
+    /// Static `.rodata` `ClassObject` for `baml.json.ParseError` (registered during `$init`).
+    pub json_parse_error_class: AtomicPtr<ClassObject>,
+    /// Static `.rodata` `ClassObject` for `baml.json.DecodeError` (registered during `$init`).
+    pub json_decode_error_class: AtomicPtr<ClassObject>,
+    /// Static `.rodata` `ClassObject` for `baml.json.SerializationError` (registered during `$init`).
+    pub json_serialization_error_class: AtomicPtr<ClassObject>,
 }
 
 unsafe impl Send for Runtime {}
@@ -515,6 +521,9 @@ impl Runtime {
             argv: Mutex::new(Vec::new()),
             scheduler: AtomicPtr::new(ptr::null_mut()),
             cancelled_class: AtomicPtr::new(ptr::null_mut()),
+            json_parse_error_class: AtomicPtr::new(ptr::null_mut()),
+            json_decode_error_class: AtomicPtr::new(ptr::null_mut()),
+            json_serialization_error_class: AtomicPtr::new(ptr::null_mut()),
         })
     }
 
@@ -529,6 +538,52 @@ impl Runtime {
     #[inline]
     pub fn cancelled_class(&self) -> *const ClassObject {
         self.cancelled_class.load(Ordering::Acquire).cast_const()
+    }
+
+    /// Registers the static `.rodata` [`ClassObject`]s for `baml.json.{ParseError, DecodeError, SerializationError}`.
+    #[inline]
+    pub fn set_json_error_classes(
+        &self,
+        parse_cls: *const ClassObject,
+        decode_cls: *const ClassObject,
+        ser_cls: *const ClassObject,
+    ) {
+        if !parse_cls.is_null() {
+            self.json_parse_error_class
+                .store(parse_cls.cast_mut(), Ordering::Release);
+        }
+        if !decode_cls.is_null() {
+            self.json_decode_error_class
+                .store(decode_cls.cast_mut(), Ordering::Release);
+        }
+        if !ser_cls.is_null() {
+            self.json_serialization_error_class
+                .store(ser_cls.cast_mut(), Ordering::Release);
+        }
+    }
+
+    /// Returns the registered [`ClassObject`] for `baml.json.ParseError`, if any.
+    #[inline]
+    pub fn json_parse_error_class(&self) -> *const ClassObject {
+        self.json_parse_error_class
+            .load(Ordering::Acquire)
+            .cast_const()
+    }
+
+    /// Returns the registered [`ClassObject`] for `baml.json.DecodeError`, if any.
+    #[inline]
+    pub fn json_decode_error_class(&self) -> *const ClassObject {
+        self.json_decode_error_class
+            .load(Ordering::Acquire)
+            .cast_const()
+    }
+
+    /// Returns the registered [`ClassObject`] for `baml.json.SerializationError`, if any.
+    #[inline]
+    pub fn json_serialization_error_class(&self) -> *const ClassObject {
+        self.json_serialization_error_class
+            .load(Ordering::Acquire)
+            .cast_const()
     }
 
     /// Sets the process command-line arguments exposed via `baml_rt_argv`.

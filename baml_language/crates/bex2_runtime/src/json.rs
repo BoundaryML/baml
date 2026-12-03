@@ -28,15 +28,121 @@ use crate::ops::{
     MAX_RECURSION_DEPTH, array_push, format_value_to_string, map_set, raw_str, read_str,
 };
 
+/// Structured JSON decode error carrying a message and jq-style path
+/// (`.field`, `[0]`, `["key"]`; `""` for root).
+struct DecodeErr {
+    message: String,
+    path: String,
+}
+
+impl DecodeErr {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            path: String::new(),
+        }
+    }
+
+    fn prepend_field(mut self, name: &str) -> Self {
+        self.path = format!(".{name}{}", self.path);
+        self
+    }
+
+    fn prepend_index(mut self, idx: usize) -> Self {
+        self.path = format!("[{idx}]{}", self.path);
+        self
+    }
+
+    fn prepend_key(mut self, key: &str) -> Self {
+        let escaped = serde_json::to_string(key).unwrap_or_else(|_| format!("\"{key}\""));
+        self.path = format!("[{escaped}]{}", self.path);
+        self
+    }
+
+    fn into_display_string(self) -> String {
+        if self.path.is_empty() {
+            self.message
+        } else {
+            format!("{}: {}", self.path, self.message)
+        }
+    }
+}
+
+enum ParseOrDecodeErr {
+    Parse(String),
+    Decode(DecodeErr),
+}
+
+impl ParseOrDecodeErr {
+    fn into_display_string(self) -> String {
+        match self {
+            Self::Parse(msg) => msg,
+            Self::Decode(err) => err.into_display_string(),
+        }
+    }
+}
+
+/// Structured JSON serialization error matching `baml.json.SerializationError`.
+struct SerializeErr {
+    message: String,
+    path: String,
+    reason: &'static str,
+}
+
+impl SerializeErr {
+    fn new(reason: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            path: String::new(),
+            reason,
+        }
+    }
+
+    fn prepend_field(mut self, name: &str) -> Self {
+        self.path = format!(".{name}{}", self.path);
+        self
+    }
+
+    fn prepend_index(mut self, idx: usize) -> Self {
+        self.path = format!("[{idx}]{}", self.path);
+        self
+    }
+
+    fn prepend_key(mut self, key: &str) -> Self {
+        let escaped = serde_json::to_string(key).unwrap_or_else(|_| format!("\"{key}\""));
+        self.path = format!("[{escaped}]{}", self.path);
+        self
+    }
+
+    fn into_display_string(self) -> String {
+        if self.path.is_empty() {
+            self.message
+        } else {
+            format!("{}: {}", self.path, self.message)
+        }
+    }
+}
+
+unsafe fn parse_json_value_typed(
+    worker: &mut OSWorker,
+    raw: &str,
+    ty: *const TypeObject,
+    skip_top_custom_hook: bool,
+) -> Result<Value, ParseOrDecodeErr> {
+    let node: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|e| ParseOrDecodeErr::Parse(format!("invalid JSON: {e}")))?;
+    unsafe { parse_serde_json_depth(worker, &node, ty, 0, skip_top_custom_hook) }
+        .map_err(ParseOrDecodeErr::Decode)
+}
+
 /// Parses a JSON text string into a BAML [`Value`] conforming to `ty`.
 pub unsafe fn parse_json_value(
     worker: &mut OSWorker,
     raw: &str,
     ty: *const TypeObject,
 ) -> Result<Value, String> {
-    let node: serde_json::Value =
-        serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
-    unsafe { parse_serde_json_value(worker, &node, ty) }
+    unsafe { parse_json_value_typed(worker, raw, ty, false) }
+        .map_err(ParseOrDecodeErr::into_display_string)
 }
 
 /// Parses a JSON text string structurally into `ty`, bypassing only the top-level
@@ -46,9 +152,8 @@ pub unsafe fn parse_json_value_structural(
     raw: &str,
     ty: *const TypeObject,
 ) -> Result<Value, String> {
-    let node: serde_json::Value =
-        serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
-    unsafe { parse_serde_json_depth(worker, &node, ty, 0, true) }
+    unsafe { parse_json_value_typed(worker, raw, ty, true) }
+        .map_err(ParseOrDecodeErr::into_display_string)
 }
 
 /// Converts a parsed [`serde_json::Value`] into a BAML [`Value`] conforming to `ty`.
@@ -58,6 +163,7 @@ pub unsafe fn parse_serde_json_value(
     ty: *const TypeObject,
 ) -> Result<Value, String> {
     unsafe { parse_serde_json_depth(worker, node, ty, 0, false) }
+        .map_err(DecodeErr::into_display_string)
 }
 
 unsafe fn parse_serde_json_depth(
@@ -66,9 +172,9 @@ unsafe fn parse_serde_json_depth(
     ty: *const TypeObject,
     depth: usize,
     skip_top_custom_hook: bool,
-) -> Result<Value, String> {
+) -> Result<Value, DecodeErr> {
     if depth >= MAX_RECURSION_DEPTH {
-        return Err("maximum JSON nesting depth exceeded".to_string());
+        return Err(DecodeErr::new("maximum JSON nesting depth exceeded"));
     }
     if ty.is_null() {
         return Ok(json_node_to_dynamic_value(worker, node));
@@ -77,38 +183,40 @@ unsafe fn parse_serde_json_depth(
     let kind = unsafe { (*ty).kind };
     match kind {
         TypeKind::Unknown => Ok(json_node_to_dynamic_value(worker, node)),
-        TypeKind::Never => Err("cannot parse value of type `never`".to_string()),
+        TypeKind::Never => Err(DecodeErr::new("cannot parse value of type `never`")),
         TypeKind::Null => match node {
             serde_json::Value::Null => Ok(Value::NULL),
-            _ => Err(format!("expected `null`, got {node}")),
+            _ => Err(DecodeErr::new(format!("expected `null`, got {node}"))),
         },
         TypeKind::Bool => match node {
             serde_json::Value::Bool(b) => Ok(Value::bool(*b)),
-            _ => Err(format!("expected `bool`, got {node}")),
+            _ => Err(DecodeErr::new(format!("expected `bool`, got {node}"))),
         },
         TypeKind::Int => match node {
             serde_json::Value::Number(n) => {
                 if let Some(i) = n.as_i64() {
                     Ok(Value::int(i))
                 } else {
-                    Err(format!("expected 64-bit integer, got {node}"))
+                    Err(DecodeErr::new(format!(
+                        "expected 64-bit integer, got {node}"
+                    )))
                 }
             }
-            _ => Err(format!("expected `int`, got {node}")),
+            _ => Err(DecodeErr::new(format!("expected `int`, got {node}"))),
         },
         TypeKind::Float => match node {
             serde_json::Value::Number(n) => {
                 if let Some(f) = n.as_f64() {
                     Ok(Value::float(f))
                 } else {
-                    Err(format!("expected float, got {node}"))
+                    Err(DecodeErr::new(format!("expected float, got {node}")))
                 }
             }
-            _ => Err(format!("expected `float`, got {node}")),
+            _ => Err(DecodeErr::new(format!("expected `float`, got {node}"))),
         },
         TypeKind::String => match node {
             serde_json::Value::String(s) => Ok(worker.alloc_string(s)),
-            _ => Err(format!("expected `string`, got {node}")),
+            _ => Err(DecodeErr::new(format!("expected `string`, got {node}"))),
         },
         TypeKind::LiteralInt => {
             let expected = unsafe { (*ty).literal_payload };
@@ -116,21 +224,27 @@ unsafe fn parse_serde_json_depth(
             let expected_i64 = expected as i64;
             match node.as_i64() {
                 Some(i) if i == expected_i64 => Ok(Value::int(i)),
-                _ => Err(format!("expected literal int `{expected_i64}`, got {node}")),
+                _ => Err(DecodeErr::new(format!(
+                    "expected literal int `{expected_i64}`, got {node}"
+                ))),
             }
         }
         TypeKind::LiteralBool => {
             let expected = unsafe { (*ty).literal_payload } != 0;
             match node.as_bool() {
                 Some(b) if b == expected => Ok(Value::bool(b)),
-                _ => Err(format!("expected literal bool `{expected}`, got {node}")),
+                _ => Err(DecodeErr::new(format!(
+                    "expected literal bool `{expected}`, got {node}"
+                ))),
             }
         }
         TypeKind::LiteralFloat => {
             let expected = f64::from_bits(unsafe { (*ty).literal_payload } as u64);
             match node.as_f64() {
                 Some(f) if f == expected => Ok(Value::float(f)),
-                _ => Err(format!("expected literal float `{expected}`, got {node}")),
+                _ => Err(DecodeErr::new(format!(
+                    "expected literal float `{expected}`, got {node}"
+                ))),
             }
         }
         TypeKind::LiteralString => {
@@ -139,9 +253,9 @@ unsafe fn parse_serde_json_depth(
             let expected = unsafe { raw_str(lit_ptr, lit_len) };
             match node.as_str() {
                 Some(s) if s == expected => Ok(worker.alloc_string(s)),
-                _ => Err(format!(
+                _ => Err(DecodeErr::new(format!(
                     "expected literal string \"{expected}\", got {node}"
-                )),
+                ))),
             }
         }
         TypeKind::Optional => {
@@ -159,7 +273,7 @@ unsafe fn parse_serde_json_depth(
             let args_len = unsafe { (*ty).args_len };
             let args_ptr = unsafe { (*ty).args_ptr };
             if args_len == 0 || args_ptr.is_null() {
-                return Err("empty union type".to_string());
+                return Err(DecodeErr::new("empty union type"));
             }
             let mut last_err = String::new();
             for i in 0..args_len {
@@ -168,17 +282,17 @@ unsafe fn parse_serde_json_depth(
                     Ok(v) => return Ok(v),
                     Err(e) => {
                         let _ = worker.take_exception();
-                        last_err = e;
+                        last_err = e.into_display_string();
                     }
                 }
             }
-            Err(format!(
+            Err(DecodeErr::new(format!(
                 "value did not match any union variant ({last_err})"
-            ))
+            )))
         }
         TypeKind::Array => {
             let serde_json::Value::Array(items) = node else {
-                return Err(format!("expected JSON array, got {node}"));
+                return Err(DecodeErr::new(format!("expected JSON array, got {node}")));
             };
             let elem_ty = if unsafe { (*ty).args_len > 0 && !(*ty).args_ptr.is_null() } {
                 unsafe { *(*ty).args_ptr }
@@ -197,7 +311,7 @@ unsafe fn parse_serde_json_depth(
                     Ok(v) => v,
                     Err(e) => {
                         worker.pop_roots_to(mark);
-                        return Err(format!("array element [{i}]: {e}"));
+                        return Err(e.prepend_index(i));
                     }
                 };
                 let cur_arr = worker.get_root(r_arr);
@@ -210,7 +324,9 @@ unsafe fn parse_serde_json_depth(
         }
         TypeKind::Map => {
             let serde_json::Value::Object(entries) = node else {
-                return Err(format!("expected JSON object for map, got {node}"));
+                return Err(DecodeErr::new(format!(
+                    "expected JSON object for map, got {node}"
+                )));
             };
             let (key_ty, val_ty) = if unsafe { (*ty).args_len >= 2 && !(*ty).args_ptr.is_null() } {
                 unsafe { (*(*ty).args_ptr, *(*ty).args_ptr.add(1)) }
@@ -227,7 +343,7 @@ unsafe fn parse_serde_json_depth(
                     Ok(kv) => kv,
                     Err(e) => {
                         worker.pop_roots_to(mark);
-                        return Err(format!("map key `{k}`: {e}"));
+                        return Err(DecodeErr::new(e).prepend_key(k));
                     }
                 };
                 let r_key = worker.push_root(key_val);
@@ -237,7 +353,7 @@ unsafe fn parse_serde_json_depth(
                         Ok(vv) => vv,
                         Err(e) => {
                             worker.pop_roots_to(mark);
-                            return Err(format!("map key `{k}`: {e}"));
+                            return Err(e.prepend_key(k));
                         }
                     };
                 let cur_map = worker.get_root(r_map);
@@ -246,7 +362,7 @@ unsafe fn parse_serde_json_depth(
                 if let Some((exc, _)) = worker.take_exception() {
                     let msg = format_exception_clearing(worker, exc, "map key insertion failed");
                     worker.pop_roots_to(mark);
-                    return Err(msg);
+                    return Err(DecodeErr::new(msg).prepend_key(k));
                 }
                 worker.pop_roots_to(r_map + 1);
             }
@@ -257,15 +373,17 @@ unsafe fn parse_serde_json_depth(
         }
         TypeKind::Tuple => {
             let serde_json::Value::Array(items) = node else {
-                return Err(format!("expected JSON array for tuple, got {node}"));
+                return Err(DecodeErr::new(format!(
+                    "expected JSON array for tuple, got {node}"
+                )));
             };
             let args_len = unsafe { (*ty).args_len };
             let args_ptr = unsafe { (*ty).args_ptr };
             if items.len() != args_len || (args_len > 0 && args_ptr.is_null()) {
-                return Err(format!(
+                return Err(DecodeErr::new(format!(
                     "tuple length mismatch: expected {args_len}, got {}",
                     items.len()
-                ));
+                )));
             }
             let mark = worker.root_mark();
             for (i, item) in items.iter().enumerate() {
@@ -276,7 +394,7 @@ unsafe fn parse_serde_json_depth(
                     Ok(v) => v,
                     Err(e) => {
                         worker.pop_roots_to(mark);
-                        return Err(format!("tuple element [{i}]: {e}"));
+                        return Err(e.prepend_index(i));
                     }
                 };
                 worker.push_root(v);
@@ -288,18 +406,20 @@ unsafe fn parse_serde_json_depth(
         }
         TypeKind::Enum => {
             let serde_json::Value::String(s) = node else {
-                return Err(format!("expected JSON string for enum, got {node}"));
+                return Err(DecodeErr::new(format!(
+                    "expected JSON string for enum, got {node}"
+                )));
             };
             let class = unsafe { (*ty).class };
             if class.is_null() {
-                return Err("enum type has null ClassObject".to_string());
+                return Err(DecodeErr::new("enum type has null ClassObject"));
             }
-            unsafe { parse_enum_variant_str(class, s) }
+            unsafe { parse_enum_variant_str(class, s) }.map_err(DecodeErr::new)
         }
         TypeKind::Class => {
             let class = unsafe { (*ty).class };
             if class.is_null() {
-                return Err("class type has null ClassObject".to_string());
+                return Err(DecodeErr::new("class type has null ClassObject"));
             }
 
             if !skip_top_custom_hook && let Some(from_json_fn) = unsafe { (*class).from_json_fn } {
@@ -313,23 +433,32 @@ unsafe fn parse_serde_json_depth(
                 worker.pop_roots_to(mark);
 
                 if let Some((exc, _ctx)) = worker.take_exception() {
+                    if let Some(decoded) = unsafe { extract_decode_error_instance(worker, exc) } {
+                        return Err(decoded);
+                    }
                     let msg =
                         format_exception_clearing(worker, exc, "from_json threw an exception");
-                    return Err(msg);
+                    return Err(DecodeErr::new(msg));
                 }
                 return Ok(out);
             }
 
             let serde_json::Value::Object(obj_map) = node else {
                 let cname = unsafe { raw_str((*class).name_ptr, (*class).name_len) };
-                return Err(format!(
+                return Err(DecodeErr::new(format!(
                     "expected JSON object for class `{cname}`, got {node}"
-                ));
+                )));
             };
 
             let field_count = unsafe { (*class).field_count as usize };
             let generic_count = unsafe { (*class).generic_count as usize };
             let fields_ptr = unsafe { (*class).fields_ptr };
+            if field_count > 0 && fields_ptr.is_null() {
+                let cname = unsafe { raw_str((*class).name_ptr, (*class).name_len) };
+                return Err(DecodeErr::new(format!(
+                    "cannot decode JSON into native class `{cname}`"
+                )));
+            }
 
             let mark = worker.root_mark();
             let inst = unsafe { worker.alloc_instance(class) };
@@ -363,7 +492,7 @@ unsafe fn parse_serde_json_depth(
                         Ok(v) => v,
                         Err(e) => {
                             worker.pop_roots_to(mark);
-                            return Err(format!("field `{lookup_name}`: {e}"));
+                            return Err(e.prepend_field(lookup_name));
                         }
                     }
                 } else if flags & FIELD_FLAG_OPTIONAL != 0 || unsafe { type_accepts_null(field_ty) }
@@ -372,9 +501,10 @@ unsafe fn parse_serde_json_depth(
                 } else {
                     let cname = unsafe { raw_str((*class).name_ptr, (*class).name_len) };
                     worker.pop_roots_to(mark);
-                    return Err(format!(
+                    return Err(DecodeErr::new(format!(
                         "missing required field `{lookup_name}` on class `{cname}`"
-                    ));
+                    ))
+                    .prepend_field(lookup_name));
                 };
 
                 let cur_inst = worker
@@ -393,7 +523,9 @@ unsafe fn parse_serde_json_depth(
             worker.pop_roots_to(mark);
             Ok(out)
         }
-        other => Err(format!("cannot parse JSON into type kind `{other:?}`")),
+        other => Err(DecodeErr::new(format!(
+            "cannot parse JSON into type kind `{other:?}`"
+        ))),
     }
 }
 
@@ -497,6 +629,29 @@ fn format_exception_clearing(worker: &mut OSWorker, exc: Value, fallback: &str) 
     }
 }
 
+/// If `exc` is already an instance of `baml.json.DecodeError`, extracts its `(message, path)`.
+unsafe fn extract_decode_error_instance(worker: &OSWorker, exc: Value) -> Option<DecodeErr> {
+    if exc.type_id() != tag::INSTANCE || exc.as_ptr_unchecked().is_null() {
+        return None;
+    }
+    let decode_cls = worker.runtime.json_decode_error_class();
+    if decode_cls.is_null() {
+        return None;
+    }
+    let inst = exc.as_ptr_unchecked().cast::<InstanceObject>();
+    let cls = unsafe { (*inst).class };
+    if cls != decode_cls || unsafe { (*cls).field_count } < 2 {
+        return None;
+    }
+    let generic_count = unsafe { (*cls).generic_count as usize };
+    let slots = unsafe { InstanceObject::slots_ptr(inst).add(generic_count) };
+    let msg_val = unsafe { atomic_load_value_relaxed(slots) };
+    let path_val = unsafe { atomic_load_value_relaxed(slots.add(1)) };
+    let message = unsafe { read_str(msg_val) }?.to_string();
+    let path = unsafe { read_str(path_val) }.unwrap_or("").to_string();
+    Some(DecodeErr { message, path })
+}
+
 /// Resolves an enum variant by its JSON name or BAML name.
 pub unsafe fn parse_enum_variant_str(
     class: *const ClassObject,
@@ -592,6 +747,17 @@ pub fn json_node_to_dynamic_value(worker: &mut OSWorker, node: &serde_json::Valu
     }
 }
 
+unsafe fn stringify_json_value_typed(
+    worker: &mut OSWorker,
+    val: Value,
+    ty: *const TypeObject,
+    skip_top_custom_hook: bool,
+) -> Result<String, SerializeErr> {
+    let node = unsafe { value_to_serde_json_depth(worker, val, ty, 0, skip_top_custom_hook)? };
+    serde_json::to_string(&node)
+        .map_err(|e| SerializeErr::new("unserializable", format!("JSON serialization error: {e}")))
+}
+
 /// Serializes a BAML [`Value`] into a JSON string, invoking custom
 /// `ClassObject::to_json_fn` hooks when present.
 pub unsafe fn stringify_json_value(
@@ -599,8 +765,8 @@ pub unsafe fn stringify_json_value(
     val: Value,
     ty: *const TypeObject,
 ) -> Result<String, String> {
-    let node = unsafe { value_to_serde_json(worker, val, ty)? };
-    serde_json::to_string(&node).map_err(|e| format!("JSON serialization error: {e}"))
+    unsafe { stringify_json_value_typed(worker, val, ty, false) }
+        .map_err(SerializeErr::into_display_string)
 }
 
 /// Serializes a BAML [`Value`] structurally into a JSON string, bypassing only
@@ -610,8 +776,8 @@ pub unsafe fn stringify_json_value_structural(
     val: Value,
     ty: *const TypeObject,
 ) -> Result<String, String> {
-    let node = unsafe { value_to_serde_json_depth(worker, val, ty, 0, true)? };
-    serde_json::to_string(&node).map_err(|e| format!("JSON serialization error: {e}"))
+    unsafe { stringify_json_value_typed(worker, val, ty, true) }
+        .map_err(SerializeErr::into_display_string)
 }
 
 /// Converts a BAML [`Value`] into a [`serde_json::Value`], guarded against cycles.
@@ -621,6 +787,7 @@ pub unsafe fn value_to_serde_json(
     ty: *const TypeObject,
 ) -> Result<serde_json::Value, String> {
     unsafe { value_to_serde_json_depth(worker, val, ty, 0, false) }
+        .map_err(SerializeErr::into_display_string)
 }
 
 unsafe fn unwrap_optional_type(mut ty: *const TypeObject) -> *const TypeObject {
@@ -640,9 +807,12 @@ unsafe fn value_to_serde_json_depth(
     ty: *const TypeObject,
     depth: usize,
     skip_top_custom_hook: bool,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, SerializeErr> {
     if depth >= MAX_RECURSION_DEPTH {
-        return Err("cycle or maximum JSON serialization depth exceeded".to_string());
+        return Err(SerializeErr::new(
+            "cycle",
+            "cycle or maximum JSON serialization depth exceeded",
+        ));
     }
     let eff_ty = unsafe { unwrap_optional_type(ty) };
 
@@ -658,7 +828,12 @@ unsafe fn value_to_serde_json_depth(
             let f = f64::from_bits(val.payload.0 as u64);
             serde_json::Number::from_f64(f)
                 .map(serde_json::Value::Number)
-                .ok_or_else(|| format!("cannot serialize non-finite float `{f}` to JSON"))
+                .ok_or_else(|| {
+                    SerializeErr::new(
+                        "non_finite",
+                        format!("cannot serialize non-finite float `{f}` to JSON"),
+                    )
+                })
         }
         tag::STRING | tag::STRING_SLICE | tag::EXTERNAL_STRING => {
             let s = unsafe { read_str(val).unwrap_or("") };
@@ -707,7 +882,7 @@ unsafe fn value_to_serde_json_depth(
                     Ok(v) => out.push(v),
                     Err(e) => {
                         worker.pop_roots_to(mark);
-                        return Err(e);
+                        return Err(e.prepend_index(i));
                     }
                 }
                 i += 1;
@@ -743,7 +918,7 @@ unsafe fn value_to_serde_json_depth(
                     Ok(v) => out.push(v),
                     Err(e) => {
                         worker.pop_roots_to(mark);
-                        return Err(e);
+                        return Err(e.prepend_index(i));
                     }
                 }
             }
@@ -807,7 +982,10 @@ unsafe fn value_to_serde_json_depth(
                         let Some(s) = (unsafe { format_value_to_string(worker, entry_key) }) else {
                             let _ = worker.take_exception();
                             worker.pop_roots_to(mark);
-                            return Err("map key formatting threw an exception".to_string());
+                            return Err(SerializeErr::new(
+                                "map_key",
+                                "map key formatting threw an exception",
+                            ));
                         };
                         s
                     };
@@ -821,7 +999,7 @@ unsafe fn value_to_serde_json_depth(
                         }
                         Err(e) => {
                             worker.pop_roots_to(mark);
-                            return Err(e);
+                            return Err(e.prepend_key(&k_str));
                         }
                     }
                 }
@@ -843,7 +1021,7 @@ unsafe fn value_to_serde_json_depth(
                 if let Some((exc, _ctx)) = worker.take_exception() {
                     let msg = format_exception_clearing(worker, exc, "to_json threw an exception");
                     worker.pop_roots_to(mark);
-                    return Err(msg);
+                    return Err(SerializeErr::new("unserializable", msg));
                 }
                 let res = unsafe {
                     value_to_serde_json_depth(worker, out, ptr::null(), depth + 1, false)
@@ -855,6 +1033,14 @@ unsafe fn value_to_serde_json_depth(
             let generic_count = unsafe { (*class).generic_count as usize };
             let field_count = unsafe { (*class).field_count as usize };
             let fields_ptr = unsafe { (*class).fields_ptr };
+            if field_count > 0 && fields_ptr.is_null() {
+                let cname = unsafe { raw_str((*class).name_ptr, (*class).name_len) };
+                worker.pop_roots_to(mark);
+                return Err(SerializeErr::new(
+                    "unserializable",
+                    format!("cannot serialize native class `{cname}` to JSON"),
+                ));
+            }
             let omit_nulls = unsafe { (*class).json_omit_nulls != 0 };
 
             let mut obj = serde_json::Map::new();
@@ -887,15 +1073,133 @@ unsafe fn value_to_serde_json_depth(
                     }
                     Err(e) => {
                         worker.pop_roots_to(mark);
-                        return Err(format!("field `{key}`: {e}"));
+                        return Err(e.prepend_field(key));
                     }
                 }
             }
             worker.pop_roots_to(mark);
             Ok(serde_json::Value::Object(obj))
         }
-        other => Err(format!("cannot serialize value with tag {other} to JSON")),
+        tag::BYTES => Err(SerializeErr::new(
+            "uint8array",
+            "cannot serialize `uint8array` to JSON",
+        )),
+        tag::CLOSURE
+        | tag::BOUND_METHOD
+        | tag::RAW_FUNCTION
+        | tag::REALIZED_FUNCTION
+        | tag::HOST_CLOSURE => Err(SerializeErr::new(
+            "function",
+            "cannot serialize function to JSON",
+        )),
+        tag::FUTURE => Err(SerializeErr::new(
+            "future",
+            "cannot serialize `future` to JSON",
+        )),
+        other => Err(SerializeErr::new(
+            "unserializable",
+            format!("cannot serialize value with tag {other} to JSON"),
+        )),
     }
+}
+
+// ============================================================================
+// Typed JSON Error Class Registration & Construction
+// ============================================================================
+
+/// Registers the static `.rodata` [`ClassObject`] pointers for
+/// `baml.json.{ParseError, DecodeError, SerializationError}` during `baml_program_init`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_register_json_error_classes(
+    worker: *mut OSWorker,
+    parse_cls: *const ClassObject,
+    decode_cls: *const ClassObject,
+    ser_cls: *const ClassObject,
+) {
+    if !worker.is_null() {
+        unsafe {
+            (*worker)
+                .runtime
+                .set_json_error_classes(parse_cls, decode_cls, ser_cls);
+        }
+    }
+}
+
+unsafe fn throw_json_parse_error(w: &mut OSWorker, message: &str) {
+    let cls = w.runtime.json_parse_error_class();
+    if cls.is_null() || unsafe { (*cls).field_count } < 1 {
+        w.throw_message(&format!("JsonParseError: {message}"));
+        return;
+    }
+    let mark = w.root_mark();
+    let inst = unsafe { w.alloc_instance(cls) };
+    let r_inst = w.push_root(inst);
+    let msg_val = w.alloc_string(message);
+    let live_inst = w.get_root(r_inst);
+    let obj = live_inst.as_ptr_unchecked().cast::<InstanceObject>();
+    let generic_count = unsafe { (*cls).generic_count as usize };
+    unsafe {
+        atomic_store_value_pub(InstanceObject::slots_ptr(obj).add(generic_count), msg_val);
+    }
+    w.set_exception(live_inst);
+    w.pop_roots_to(mark);
+}
+
+unsafe fn throw_json_decode_error(w: &mut OSWorker, err: DecodeErr) {
+    let cls = w.runtime.json_decode_error_class();
+    if cls.is_null() || unsafe { (*cls).field_count } < 2 {
+        w.throw_message(&format!("JsonParseError: {}", err.into_display_string()));
+        return;
+    }
+    let mark = w.root_mark();
+    let inst = unsafe { w.alloc_instance(cls) };
+    let r_inst = w.push_root(inst);
+    let msg_val = w.alloc_string(&err.message);
+    let r_msg = w.push_root(msg_val);
+    let path_val = w.alloc_string(&err.path);
+    let live_inst = w.get_root(r_inst);
+    let live_msg = w.get_root(r_msg);
+    let obj = live_inst.as_ptr_unchecked().cast::<InstanceObject>();
+    let generic_count = unsafe { (*cls).generic_count as usize };
+    unsafe {
+        let slots = InstanceObject::slots_ptr(obj).add(generic_count);
+        atomic_store_value_pub(slots, live_msg);
+        atomic_store_value_pub(slots.add(1), path_val);
+    }
+    w.set_exception(live_inst);
+    w.pop_roots_to(mark);
+}
+
+unsafe fn throw_json_serialization_error(w: &mut OSWorker, err: SerializeErr) {
+    let cls = w.runtime.json_serialization_error_class();
+    if cls.is_null() || unsafe { (*cls).field_count } < 3 {
+        w.throw_message(&format!(
+            "JsonStringifyError: {}",
+            err.into_display_string()
+        ));
+        return;
+    }
+    let mark = w.root_mark();
+    let inst = unsafe { w.alloc_instance(cls) };
+    let r_inst = w.push_root(inst);
+    let msg_val = w.alloc_string(&err.message);
+    let r_msg = w.push_root(msg_val);
+    let path_val = w.alloc_string(&err.path);
+    let r_path = w.push_root(path_val);
+    let reason_val = w.alloc_string(err.reason);
+    let live_inst = w.get_root(r_inst);
+    let live_msg = w.get_root(r_msg);
+    let live_path = w.get_root(r_path);
+    let obj = live_inst.as_ptr_unchecked().cast::<InstanceObject>();
+    let generic_count = unsafe { (*cls).generic_count as usize };
+    unsafe {
+        let slots = InstanceObject::slots_ptr(obj).add(generic_count);
+        atomic_store_value_pub(slots, live_msg);
+        atomic_store_value_pub(slots.add(1), live_path);
+        atomic_store_value_pub(slots.add(2), reason_val);
+    }
+    w.set_exception(live_inst);
+    w.pop_roots_to(mark);
 }
 
 // ============================================================================
@@ -914,17 +1218,21 @@ pub unsafe extern "C" fn baml_rt_json_parse(
     let w = unsafe { &mut *worker };
     let json_str = Value::from_parts(json_hdr, json_pay);
     let Some(raw) = (unsafe { read_str(json_str) }) else {
-        w.throw_message("JsonParseError: expected string input");
+        unsafe { throw_json_parse_error(w, "expected string input") };
         if !out.is_null() {
             unsafe { *out = Value::NULL };
         }
         return;
     };
     let owned = raw.to_string();
-    let res = match unsafe { parse_json_value(w, &owned, ty) } {
+    let res = match unsafe { parse_json_value_typed(w, &owned, ty, false) } {
         Ok(val) => val,
-        Err(err) => {
-            w.throw_message(&format!("JsonParseError: {err}"));
+        Err(ParseOrDecodeErr::Parse(msg)) => {
+            unsafe { throw_json_parse_error(w, &msg) };
+            Value::NULL
+        }
+        Err(ParseOrDecodeErr::Decode(err)) => {
+            unsafe { throw_json_decode_error(w, err) };
             Value::NULL
         }
     };
@@ -946,17 +1254,21 @@ pub unsafe extern "C" fn baml_rt_json_parse_structural(
     let w = unsafe { &mut *worker };
     let json_str = Value::from_parts(json_hdr, json_pay);
     let Some(raw) = (unsafe { read_str(json_str) }) else {
-        w.throw_message("JsonParseError: expected string input");
+        unsafe { throw_json_parse_error(w, "expected string input") };
         if !out.is_null() {
             unsafe { *out = Value::NULL };
         }
         return;
     };
     let owned = raw.to_string();
-    let res = match unsafe { parse_json_value_structural(w, &owned, ty) } {
+    let res = match unsafe { parse_json_value_typed(w, &owned, ty, true) } {
         Ok(val) => val,
-        Err(err) => {
-            w.throw_message(&format!("JsonParseError: {err}"));
+        Err(ParseOrDecodeErr::Parse(msg)) => {
+            unsafe { throw_json_parse_error(w, &msg) };
+            Value::NULL
+        }
+        Err(ParseOrDecodeErr::Decode(err)) => {
+            unsafe { throw_json_decode_error(w, err) };
             Value::NULL
         }
     };
@@ -975,10 +1287,12 @@ pub unsafe extern "C" fn baml_rt_json_stringify(
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
-    let res = match unsafe { stringify_json_value(w, Value::from_parts(val_hdr, val_pay), ty) } {
+    let res = match unsafe {
+        stringify_json_value_typed(w, Value::from_parts(val_hdr, val_pay), ty, false)
+    } {
         Ok(s) => w.alloc_string(&s),
         Err(err) => {
-            w.throw_message(&format!("JsonStringifyError: {err}"));
+            unsafe { throw_json_serialization_error(w, err) };
             Value::NULL
         }
     };
@@ -999,11 +1313,11 @@ pub unsafe extern "C" fn baml_rt_json_stringify_structural(
 ) {
     let w = unsafe { &mut *worker };
     let res = match unsafe {
-        stringify_json_value_structural(w, Value::from_parts(val_hdr, val_pay), ty)
+        stringify_json_value_typed(w, Value::from_parts(val_hdr, val_pay), ty, true)
     } {
         Ok(s) => w.alloc_string(&s),
         Err(err) => {
-            w.throw_message(&format!("JsonStringifyError: {err}"));
+            unsafe { throw_json_serialization_error(w, err) };
             Value::NULL
         }
     };

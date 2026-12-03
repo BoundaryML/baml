@@ -404,7 +404,15 @@ fn emit_classes_and_enums<M: Module>(
                     CLASS_PACKAGE_LEN_OFFSET,
                     pkg_name,
                 )?;
-                let field_count = u32::try_from(cls.fields.len()).expect("field count fits u32");
+                // `@@rust_type` classes declare zero BAML fields (`cls.fields.is_empty()`)
+                // and store their native `OwnedObject` handle in synthetic slot 0 so
+                // `alloc_wrapper_instance` and Cheney GC properly store and trace it.
+                let raw_field_count = if cls.rust_type.is_some() && cls.fields.is_empty() {
+                    1
+                } else {
+                    cls.fields.len()
+                };
+                let field_count = u32::try_from(raw_field_count).expect("field count fits u32");
                 w.write_u32(CLASS_FIELD_COUNT_OFFSET, field_count);
                 w.write_u32(CLASS_GENERIC_COUNT_OFFSET, cls.generic_param_count);
                 w.write_u8(CLASS_IS_ENUM_OFFSET, 0);

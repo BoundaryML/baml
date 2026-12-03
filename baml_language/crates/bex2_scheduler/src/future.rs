@@ -96,14 +96,14 @@ impl AwaitAnyGroup {
     #[inline]
     pub fn try_win(&self, idx: i64) -> bool {
         self.winner
-            .compare_exchange(-1, idx, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(-1, idx, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
     }
 
     /// Loads the winning index (`>= 0`) if any future has settled, or `None`.
     #[inline]
     pub fn winner(&self) -> Option<i64> {
-        let w = self.winner.load(Ordering::Acquire);
+        let w = self.winner.load(Ordering::SeqCst);
         if w >= 0 { Some(w) } else { None }
     }
 
@@ -222,10 +222,11 @@ impl Default for WaiterPool {
 // ============================================================================
 
 /// Returns the 2-bit settlement status (`FUTURE_PENDING`, `FUTURE_READY`,
-/// `FUTURE_ERROR`, or `FUTURE_CANCELLED`) with `Acquire` ordering.
+/// `FUTURE_ERROR`, or `FUTURE_CANCELLED`) with `SeqCst` ordering so post-`TASK_PARKING`
+/// Dekker checks on ARM64 cannot reorder before the `TASK_PARKING` store.
 #[inline]
 pub unsafe fn future_status(future: *const FutureObject) -> u64 {
-    unsafe { (*future).state.load(Ordering::Acquire) & FUTURE_STATE_MASK }
+    unsafe { (*future).state.load(Ordering::SeqCst) & FUTURE_STATE_MASK }
 }
 
 /// Marks a settled [`FutureObject`] as observed (`FUTURE_OBSERVED_BIT`).
@@ -258,18 +259,14 @@ pub unsafe fn future_try_push_waiter(
     node: *mut WaiterNode,
 ) -> Result<(), ()> {
     let waiters = unsafe { &(*future).waiters };
-    let mut head = waiters.load(Ordering::Acquire);
+    let mut head = waiters.load(Ordering::SeqCst);
     loop {
         if head == FUTURE_WAITERS_CLOSED {
             return Err(());
         }
         unsafe { (*node).next.store(head, Ordering::Relaxed) };
-        match waiters.compare_exchange_weak(
-            head,
-            node as usize,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
+        match waiters.compare_exchange_weak(head, node as usize, Ordering::SeqCst, Ordering::SeqCst)
+        {
             Ok(_) => return Ok(()),
             Err(observed) => head = observed,
         }
@@ -309,8 +306,8 @@ pub unsafe fn future_settle(
             .compare_exchange(
                 FUTURE_PENDING,
                 new_status,
-                Ordering::AcqRel,
-                Ordering::Acquire,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
             )
             .is_ok()
     };
@@ -325,7 +322,7 @@ pub unsafe fn future_settle(
     let mut cur = unsafe {
         (*future)
             .waiters
-            .swap(FUTURE_WAITERS_CLOSED, Ordering::AcqRel)
+            .swap(FUTURE_WAITERS_CLOSED, Ordering::SeqCst)
     };
     while cur != 0 && cur != FUTURE_WAITERS_CLOSED {
         let node = cur as *mut WaiterNode;

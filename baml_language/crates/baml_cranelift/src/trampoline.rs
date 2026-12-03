@@ -1067,6 +1067,32 @@ pub(crate) fn build_program_init(
         );
         Some((cls_gv, reg_ref))
     });
+    let json_err_cls_reg = {
+        let parse_gv = reach
+            .json_types
+            .parse_error
+            .and_then(|tid| symbols.class_data.get(&tid).copied())
+            .map(|did| symbols.decls.import_data_in_func(did, &mut func));
+        let decode_gv = reach
+            .json_types
+            .decode_error
+            .and_then(|tid| symbols.class_data.get(&tid).copied())
+            .map(|did| symbols.decls.import_data_in_func(did, &mut func));
+        let ser_gv = reach
+            .json_types
+            .serialization_error
+            .and_then(|tid| symbols.class_data.get(&tid).copied())
+            .map(|did| symbols.decls.import_data_in_func(did, &mut func));
+        if parse_gv.is_some() || decode_gv.is_some() || ser_gv.is_some() {
+            let reg_ref = symbols.decls.import_func_in_func(
+                symbols.runtime.register_json_error_classes.call_target(),
+                &mut func,
+            );
+            Some((parse_gv, decode_gv, ser_gv, reg_ref))
+        } else {
+            None
+        }
+    };
 
     {
         let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
@@ -1079,6 +1105,21 @@ pub(crate) fn build_program_init(
         if let Some((cls_gv, reg_ref)) = cancelled_cls_reg {
             let cls_ptr = builder.ins().symbol_value(types::I64, cls_gv);
             let _ = builder.ins().call(reg_ref, &[mutator, cls_ptr]);
+        }
+        if let Some((parse_gv, decode_gv, ser_gv, reg_ref)) = json_err_cls_reg {
+            let null_ptr = builder.ins().iconst(types::I64, 0);
+            let parse_ptr = parse_gv
+                .map(|gv| builder.ins().symbol_value(types::I64, gv))
+                .unwrap_or(null_ptr);
+            let decode_ptr = decode_gv
+                .map(|gv| builder.ins().symbol_value(types::I64, gv))
+                .unwrap_or(null_ptr);
+            let ser_ptr = ser_gv
+                .map(|gv| builder.ins().symbol_value(types::I64, gv))
+                .unwrap_or(null_ptr);
+            let _ = builder
+                .ins()
+                .call(reg_ref, &[mutator, parse_ptr, decode_ptr, ser_ptr]);
         }
         let saved_pinned = builder.ins().get_pinned_reg(types::I64);
         let (prev_anchor, wrote_prev) = push_anchor_segment(&mut builder, mutator);

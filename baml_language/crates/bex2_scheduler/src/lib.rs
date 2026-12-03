@@ -58,7 +58,7 @@ pub use pkg_init::{
 };
 pub use scheduler::{
     Scheduler, SchedulerWakeGate, TelemetryHooks, extract_delay_nanos, extract_instance_handle_arc,
-    extract_owned_arc, monotonic_now_ns, wake_task_from_io,
+    extract_owned_arc, extract_permit_hold, monotonic_now_ns, wake_task_from_io,
 };
 pub use stack::{
     BexTaskStack, DEFAULT_TASK_STACK_USABLE, MAIN_STACK_USABLE, MAX_POOLED_STACKS,
@@ -467,10 +467,50 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit(
     }
 }
 
-/// `baml.sync._admitted(held: $rust_type) -> bool`.
+/// `Semaphore._admit(self) -> Permit` (admits or queues on `sem`, returning a `Permit`
+/// wrapper `InstanceObject` with a GC-finalized [`PermitDropGuard`] in slot 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
+    worker: *mut OSWorker,
+    permit_cls: *const ClassObject,
+    sem_hdr: usize,
+    sem_pay: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let val = Value::from_parts(sem_hdr, sem_pay);
+    let Some(sem) = extract_instance_handle_arc::<SemaphoreInner>(val) else {
+        if !out.is_null() {
+            unsafe { *out = Value::NULL };
+        }
+        return;
+    };
+    let Some(sched) = Scheduler::from_worker(w) else {
+        if !out.is_null() {
+            unsafe { *out = Value::NULL };
+        }
+        return;
+    };
+    let hold = sched.semaphores.admit_single(&sem);
+    let guard = Box::new(PermitDropGuard {
+        hold,
+        coordinator: Arc::clone(&sched.semaphores),
+        wake_gate: sched.wake_gate(),
+    });
+    let owned = w.alloc_owned(
+        Box::into_raw(guard).cast::<c_void>(),
+        Some(drop_permit_guard),
+    );
+    let inst = alloc_wrapper_instance(w, permit_cls, owned);
+    if !out.is_null() {
+        unsafe { *out = inst };
+    }
+}
+
+/// `baml.sync._admitted(permit: Permit) -> bool`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_semaphore_admitted(held_hdr: usize, held_pay: usize) -> u8 {
-    extract_owned_arc::<PermitHold>(Value::from_parts(held_hdr, held_pay))
+    extract_permit_hold(Value::from_parts(held_hdr, held_pay))
         .map_or(1, |h| u8::from(h.is_admitted()))
 }
 

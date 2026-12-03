@@ -167,6 +167,16 @@ pub(crate) struct ConcurrencyTypes {
     pub permit_class: Option<TypeDefId>,
 }
 
+/// Resolved well-known `baml.json.*` error classes (`ParseError`, `DecodeError`,
+/// `SerializationError`) when present in the linked program and reachable.
+#[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_field_names)]
+pub(crate) struct JsonTypes {
+    pub parse_error: Option<TypeDefId>,
+    pub decode_error: Option<TypeDefId>,
+    pub serialization_error: Option<TypeDefId>,
+}
+
 /// Resolved well-known `baml.*` async I/O nominal types (`baml.errors.*`,
 /// `baml.fs.File`, `baml.http.Response`, `baml.net.*`, `baml.sys.ProcessOutput`).
 #[derive(Debug, Clone, Default)]
@@ -249,6 +259,8 @@ pub(crate) struct ReachableSet {
     pub types: Vec<TypeDefId>,
     /// Well-known `baml.*` concurrency types discovered during reachability.
     pub concurrency_types: ConcurrencyTypes,
+    /// Well-known `baml.json.*` error classes discovered during reachability.
+    pub json_types: JsonTypes,
     /// Well-known `baml.*` async I/O types discovered during reachability.
     pub io_types: IoTypes,
     /// `true` iff any reachable function calls a `bex2_io` builtin.
@@ -844,6 +856,30 @@ fn discover_concurrency_types(program: &LinkedMirProgram) -> ConcurrencyTypes {
     found
 }
 
+fn discover_json_types(program: &LinkedMirProgram) -> JsonTypes {
+    let mut found = JsonTypes::default();
+    for pkg in &program.packages {
+        if !matches!(
+            pkg.kind,
+            PackageKind::Language(baml_base::LangPackage::Baml)
+        ) {
+            continue;
+        }
+        for raw in pkg.type_def_range.clone() {
+            let tid = TypeDefId::new(raw);
+            let (_, td) = program.type_def(tid);
+            let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
+            match (ns.as_slice(), td.name.as_str()) {
+                (["json"], "ParseError") => found.parse_error = Some(tid),
+                (["json"], "DecodeError") => found.decode_error = Some(tid),
+                (["json"], "SerializationError") => found.serialization_error = Some(tid),
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
 fn discover_io_types(program: &LinkedMirProgram) -> IoTypes {
     let mut found = IoTypes::default();
     for pkg in &program.packages {
@@ -877,6 +913,7 @@ fn discover_io_types(program: &LinkedMirProgram) -> IoTypes {
 struct ReachState<'a> {
     program: &'a LinkedMirProgram,
     concurrency_types: ConcurrencyTypes,
+    json_types: JsonTypes,
     io_types: IoTypes,
     needs_io_runtime: bool,
     seen_funcs: BTreeSet<CompiledFuncKey>,
@@ -898,10 +935,12 @@ struct ReachState<'a> {
 impl<'a> ReachState<'a> {
     fn new(program: &'a LinkedMirProgram) -> Self {
         let concurrency_types = discover_concurrency_types(program);
+        let json_types = discover_json_types(program);
         let io_types = discover_io_types(program);
         Self {
             program,
             concurrency_types,
+            json_types,
             io_types,
             needs_io_runtime: false,
             seen_funcs: BTreeSet::new(),
@@ -922,6 +961,18 @@ impl<'a> ReachState<'a> {
 
     fn enqueue_cancelled_class(&mut self) {
         if let Some(tid) = self.concurrency_types.cancelled_class {
+            self.enqueue_type(tid);
+        }
+    }
+
+    fn enqueue_json_error_classes(&mut self) {
+        if let Some(tid) = self.json_types.parse_error {
+            self.enqueue_type(tid);
+        }
+        if let Some(tid) = self.json_types.decode_error {
+            self.enqueue_type(tid);
+        }
+        if let Some(tid) = self.json_types.serialization_error {
             self.enqueue_type(tid);
         }
     }
@@ -958,13 +1009,22 @@ impl<'a> ReachState<'a> {
                                 self.enqueue_type(tid);
                             }
                         }
-                        "baml.sync._permit" => {
+                        "baml.sync._permit" | "baml.sync.Semaphore._admit" => {
                             if let Some(tid) = self.concurrency_types.permit_class {
                                 self.enqueue_type(tid);
                             }
                         }
                         "baml.sys._sleep" | "baml.sync._wait" | "baml.sync._wait_permit" => {
                             self.enqueue_cancelled_class();
+                        }
+                        "baml.json.parse"
+                        | "baml.json._decode"
+                        | "baml.json._stringify"
+                        | "baml.json._from"
+                        | "baml.json._to"
+                        | "baml._to_json_default"
+                        | "baml._from_json_structural_default" => {
+                            self.enqueue_json_error_classes();
                         }
                         other if is_bex2_io_builtin(other) => {
                             self.needs_io_runtime = true;
@@ -1835,6 +1895,21 @@ impl<'a> ReachState<'a> {
                 .filter(|t| self.seen_types.contains(t)),
         };
 
+        let json_types = JsonTypes {
+            parse_error: self
+                .json_types
+                .parse_error
+                .filter(|t| self.seen_types.contains(t)),
+            decode_error: self
+                .json_types
+                .decode_error
+                .filter(|t| self.seen_types.contains(t)),
+            serialization_error: self
+                .json_types
+                .serialization_error
+                .filter(|t| self.seen_types.contains(t)),
+        };
+
         let io_types = IoTypes {
             io_error: self
                 .io_types
@@ -1904,6 +1979,7 @@ impl<'a> ReachState<'a> {
             raw_func_values,
             types,
             concurrency_types,
+            json_types,
             io_types,
             needs_io_runtime: self.needs_io_runtime,
             class_hooks: self.class_hooks,

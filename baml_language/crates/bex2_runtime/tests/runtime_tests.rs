@@ -38,14 +38,17 @@ use bex2_runtime::{
         baml_rt_safepoint_poll,
     },
     cli_entry::run_packed_cli,
-    json::{parse_json_value, stringify_json_value},
+    json::{
+        baml_rt_json_parse, baml_rt_json_stringify, baml_rt_register_json_error_classes,
+        parse_json_value, stringify_json_value,
+    },
     ops::{
         array_concat, array_get, array_join, array_len, array_pop, array_push, array_reverse,
-        array_set, array_slice, baml_rt_bytes_zeroes, baml_rt_string_from_utf8,
-        baml_rt_virtual_call, format_value_to_string, hash_value, is_type, map_get,
-        map_get_or_null, map_has, map_keys, map_len, map_remove, map_set, map_values, read_str,
-        string_concat, string_eq, string_len, string_slice, value_eq, virtual_call,
-        virtual_field_get, virtual_field_set,
+        array_set, array_slice, baml_rt_bytes_to_string_lossy, baml_rt_bytes_zeroes,
+        baml_rt_string_from_utf8, baml_rt_virtual_call, format_value_to_string, hash_value,
+        is_type, map_get, map_get_or_null, map_has, map_keys, map_len, map_remove, map_set,
+        map_values, read_str, string_concat, string_eq, string_len, string_slice, value_eq,
+        virtual_call, virtual_field_get, virtual_field_set,
     },
 };
 
@@ -1986,4 +1989,212 @@ fn array_pop_does_not_keep_popped_element_alive_past_gc() {
     w.collect(0);
     assert_eq!(POPPED_DROPS.load(Ordering::SeqCst), 1);
     w.pop_roots_to(0);
+}
+
+#[test]
+fn bytes_index_get_set_negative_mask_cow_and_oob() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
+
+    // 1. Basic reads, negative indexing, and array_len on BytesObject.
+    let shared_arc: Arc<[u8]> = Arc::from(&[10u8, 20, 30, 40][..]);
+    let b = w.alloc_bytes_from_arc(Arc::clone(&shared_arc));
+    let r_b = w.push_root(b);
+
+    assert_eq!(unsafe { array_len(w.get_root(r_b)) }, 4);
+    let cur = w.get_root(r_b);
+    assert_eq!(unsafe { array_get(&mut w, cur, 0) }, Value::int(10));
+    let cur = w.get_root(r_b);
+    assert_eq!(unsafe { array_get(&mut w, cur, 3) }, Value::int(40));
+    let cur = w.get_root(r_b);
+    assert_eq!(unsafe { array_get(&mut w, cur, -1) }, Value::int(40));
+    let cur = w.get_root(r_b);
+    assert_eq!(unsafe { array_get(&mut w, cur, -4) }, Value::int(10));
+    assert!(!w.has_exception());
+
+    // 2. Write with `& 0xff` masking (both > 255 and negative) and COW safety when Arc is shared.
+    let cur = w.get_root(r_b);
+    unsafe { array_set(&mut w, cur, 1, Value::int(0x1ab)) };
+    assert!(!w.has_exception());
+    let cur = w.get_root(r_b);
+    unsafe { array_set(&mut w, cur, -1, Value::int(-1)) };
+    assert!(!w.has_exception());
+
+    let cur = w.get_root(r_b);
+    assert_eq!(unsafe { array_get(&mut w, cur, 1) }, Value::int(0xab));
+    let cur = w.get_root(r_b);
+    assert_eq!(unsafe { array_get(&mut w, cur, 3) }, Value::int(255));
+    // Original shared Arc must remain untouched thanks to copy-on-write!
+    assert_eq!(&*shared_arc, &[10u8, 20, 30, 40]);
+
+    // 3. Out-of-bounds read & write throw IndexOutOfBounds.
+    let cur = w.get_root(r_b);
+    let _ = unsafe { array_get(&mut w, cur, 4) };
+    assert!(w.take_exception().is_some());
+
+    let cur = w.get_root(r_b);
+    let _ = unsafe { array_get(&mut w, cur, -5) };
+    assert!(w.take_exception().is_some());
+
+    let cur = w.get_root(r_b);
+    unsafe { array_set(&mut w, cur, 99, Value::int(1)) };
+    assert!(w.take_exception().is_some());
+
+    w.pop_roots_to(0);
+}
+
+#[test]
+fn bytes_to_string_lossy_decodes_utf8_and_replaces_invalid() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
+
+    // Valid UTF-8
+    let ok = w.alloc_bytes("hello 世界".as_bytes());
+    let (h, p) = ok.to_parts();
+    let mut out = Value::NULL;
+    unsafe { baml_rt_bytes_to_string_lossy(w.as_mut(), h, p, &raw mut out) };
+    assert!(!w.has_exception());
+    assert_eq!(unsafe { read_str(out) }, Some("hello 世界"));
+
+    // Empty bytes
+    let empty = w.alloc_bytes(&[]);
+    let (eh, ep) = empty.to_parts();
+    let mut out_empty = Value::NULL;
+    unsafe { baml_rt_bytes_to_string_lossy(w.as_mut(), eh, ep, &raw mut out_empty) };
+    assert!(!w.has_exception());
+    assert_eq!(unsafe { read_str(out_empty) }, Some(""));
+
+    // Invalid UTF-8 bytes -> U+FFFD replacement character
+    let bad = w.alloc_bytes(&[b'a', 0x80, b'b']);
+    let (bh, bp) = bad.to_parts();
+    let mut out_bad = Value::NULL;
+    unsafe { baml_rt_bytes_to_string_lossy(w.as_mut(), bh, bp, &raw mut out_bad) };
+    assert!(!w.has_exception());
+    assert_eq!(unsafe { read_str(out_bad) }, Some("a\u{FFFD}b"));
+}
+
+#[test]
+fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
+    static PARSE_CLS: ClassObject = ClassObject {
+        header: ObjectHeader::new(tag::CLASS),
+        name_ptr: b"ParseError".as_ptr(),
+        name_len: 10,
+        package_ptr: b"baml".as_ptr(),
+        package_len: 4,
+        generic_count: 0,
+        field_count: 1,
+        is_enum: 0,
+        has_cleanup: 0,
+        is_panic: 0,
+        fields_ptr: ptr::null(),
+        json_omit_nulls: 0,
+        _pad: 0,
+        cleanup_fn: None,
+        from_json_fn: None,
+        to_json_fn: None,
+        eq_fn: None,
+        to_string_fn: None,
+        variants_ptr: ptr::null(),
+        variant_count: 0,
+    };
+    static DECODE_CLS: ClassObject = ClassObject {
+        header: ObjectHeader::new(tag::CLASS),
+        name_ptr: b"DecodeError".as_ptr(),
+        name_len: 11,
+        package_ptr: b"baml".as_ptr(),
+        package_len: 4,
+        generic_count: 0,
+        field_count: 2,
+        is_enum: 0,
+        has_cleanup: 0,
+        is_panic: 0,
+        fields_ptr: ptr::null(),
+        json_omit_nulls: 0,
+        _pad: 0,
+        cleanup_fn: None,
+        from_json_fn: None,
+        to_json_fn: None,
+        eq_fn: None,
+        to_string_fn: None,
+        variants_ptr: ptr::null(),
+        variant_count: 0,
+    };
+    static SER_CLS: ClassObject = ClassObject {
+        header: ObjectHeader::new(tag::CLASS),
+        name_ptr: b"SerializationError".as_ptr(),
+        name_len: 18,
+        package_ptr: b"baml".as_ptr(),
+        package_len: 4,
+        generic_count: 0,
+        field_count: 3,
+        is_enum: 0,
+        has_cleanup: 0,
+        is_panic: 0,
+        fields_ptr: ptr::null(),
+        json_omit_nulls: 0,
+        _pad: 0,
+        cleanup_fn: None,
+        from_json_fn: None,
+        to_json_fn: None,
+        eq_fn: None,
+        to_string_fn: None,
+        variants_ptr: ptr::null(),
+        variant_count: 0,
+    };
+
+    static INT_TY: TypeObject = prim_type(TypeKind::Int);
+    static ARR_INT_ELEM: SyncPtr<TypeObject> = SyncPtr(&raw const INT_TY);
+    static ARR_INT_TY: TypeObject = TypeObject {
+        header: ObjectHeader::new(tag::TYPE),
+        kind: TypeKind::Array,
+        _pad: 0,
+        class: ptr::null(),
+        interface: ptr::null(),
+        args_ptr: (&raw const ARR_INT_ELEM).cast(),
+        args_len: 1,
+        literal_tag: 0,
+        literal_payload: 0,
+    };
+
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
+    unsafe {
+        baml_rt_register_json_error_classes(
+            w.as_mut(),
+            &raw const PARSE_CLS,
+            &raw const DECODE_CLS,
+            &raw const SER_CLS,
+        );
+    }
+
+    // 1. Syntax error -> ParseError { message }
+    let bad_json = w.alloc_string("{bad");
+    let (h, p) = bad_json.to_parts();
+    let mut out = Value::NULL;
+    unsafe { baml_rt_json_parse(w.as_mut(), h, p, &raw const INT_TY, &raw mut out) };
+    let (exc, _) = w.take_exception().expect("syntax error must throw");
+    assert_eq!(exc.type_id(), tag::INSTANCE);
+    let inst = exc.as_ptr_unchecked().cast::<InstanceObject>();
+    assert_eq!(unsafe { (*inst).class }, &raw const PARSE_CLS);
+    let msg = unsafe { *InstanceObject::slots_ptr(inst) };
+    assert!(unsafe { read_str(msg) }.is_some_and(|s| !s.is_empty()));
+
+    // 2. Shape mismatch in array element -> DecodeError { message, path: "[1]" }
+    let bad_shape = w.alloc_string("[1, \"oops\"]");
+    let (h2, p2) = bad_shape.to_parts();
+    unsafe { baml_rt_json_parse(w.as_mut(), h2, p2, &raw const ARR_INT_TY, &raw mut out) };
+    let (exc2, _) = w.take_exception().expect("shape mismatch must throw");
+    assert_eq!(exc2.type_id(), tag::INSTANCE);
+    let inst2 = exc2.as_ptr_unchecked().cast::<InstanceObject>();
+    assert_eq!(unsafe { (*inst2).class }, &raw const DECODE_CLS);
+    let path2 = unsafe { *InstanceObject::slots_ptr(inst2).add(1) };
+    assert_eq!(unsafe { read_str(path2) }, Some("[1]"));
+
+    // 3. Serialization error on non-finite float -> SerializationError { message, path: "", reason: "non_finite" }
+    let nan_val = Value::float(f64::NAN);
+    let (nh, np) = nan_val.to_parts();
+    unsafe { baml_rt_json_stringify(w.as_mut(), nh, np, ptr::null(), &raw mut out) };
+    let (exc3, _) = w.take_exception().expect("NaN stringify must throw");
+    assert_eq!(exc3.type_id(), tag::INSTANCE);
+    let inst3 = exc3.as_ptr_unchecked().cast::<InstanceObject>();
+    assert_eq!(unsafe { (*inst3).class }, &raw const SER_CLS);
+    let reason3 = unsafe { *InstanceObject::slots_ptr(inst3).add(2) };
+    assert_eq!(unsafe { read_str(reason3) }, Some("non_finite"));
 }

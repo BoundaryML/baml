@@ -74,6 +74,7 @@ pub(crate) struct RuntimeFuncs {
     pub bytes_zeroes: RuntimeCallSpec,
     pub bytes_concat: RuntimeCallSpec,
     pub bytes_slice: RuntimeCallSpec,
+    pub bytes_to_string_lossy: RuntimeCallSpec,
 
     pub array_len: RuntimeCallSpec,
     pub array_get: RuntimeCallSpec,
@@ -117,6 +118,7 @@ pub(crate) struct RuntimeFuncs {
     pub json_parse_structural: RuntimeCallSpec,
     pub json_stringify: RuntimeCallSpec,
     pub json_stringify_structural: RuntimeCallSpec,
+    pub register_json_error_classes: RuntimeCallSpec,
 
     // ── Bigint operations ────────────────────────────────────────────────
     pub bigint_from_i64: RuntimeCallSpec,
@@ -379,6 +381,12 @@ impl RuntimeFuncs {
             bytes_zeroes: decl("baml_rt_bytes_zeroes", &[p, p, p], None, true)?,
             bytes_concat: decl("baml_rt_bytes_concat", &[p, p, p, p, p, p], None, true)?,
             bytes_slice: decl("baml_rt_bytes_slice", &[p, p, p, p, p, p], None, true)?,
+            bytes_to_string_lossy: decl(
+                "baml_rt_bytes_to_string_lossy",
+                &[p, p, p, p],
+                None,
+                true,
+            )?,
 
             array_len: decl("baml_rt_array_len", &[p, p], Some(p), false)?,
             array_get: decl("baml_rt_array_get", &[p, p, p, p, p], None, true)?,
@@ -452,6 +460,12 @@ impl RuntimeFuncs {
                 None,
                 true,
             )?,
+            register_json_error_classes: decl(
+                "baml_rt_register_json_error_classes",
+                &[p, p, p, p],
+                None,
+                false,
+            )?,
 
             bigint_from_i64: decl("baml_rt_bigint_from_i64", &[p, p, p], None, true)?,
             bigint_binop: decl(
@@ -514,7 +528,12 @@ impl RuntimeFuncs {
                 Some(p),
                 false,
             )?,
-            semaphore_admit: decl("baml_rt_semaphore_admit", &[p, p, p, p], None, true)?,
+            semaphore_admit: decl(
+                "baml_rt_semaphore_admit_permit",
+                &[p, p, p, p, p],
+                None,
+                true,
+            )?,
             semaphore_admitted: decl("baml_rt_semaphore_admitted", &[p, p], Some(i8_t), false)?,
             semaphore_permit: decl("baml_rt_semaphore_permit", &[p, p, p, p, p], None, true)?,
             semaphore_release_permit: decl(
@@ -726,6 +745,7 @@ impl RuntimeFuncs {
             &self.bytes_zeroes,
             &self.bytes_concat,
             &self.bytes_slice,
+            &self.bytes_to_string_lossy,
             &self.array_len,
             &self.array_get,
             &self.array_set,

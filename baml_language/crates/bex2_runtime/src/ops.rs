@@ -11,11 +11,13 @@ use std::{
     ptr,
     sync::{
         Arc,
-        atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering, fence},
+        atomic::{AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering, fence},
     },
 };
 
-use bex2_heap::{EXTERNAL_STRING_THRESHOLD, OSWorker};
+use bex2_heap::{
+    EXTERNAL_STRING_THRESHOLD, OSWorker, box_arc_bytes_backing, drop_arc_bytes_backing,
+};
 use bex2_heap_types::{
     exports::TrampolineFn,
     layout::{MAP_BUCKET_EMPTY, MAP_BUCKET_TOMBSTONE},
@@ -756,16 +758,27 @@ pub fn format_float(f: f64) -> String {
 // Array operations (Wait-Free Reads + Lock-Serialized Writes)
 // ============================================================================
 
-/// Wait-free lock-free `Acquire` load of an `ArrayObject`'s length.
+/// Wait-free lock-free `Acquire` load of an `ArrayObject` or `BytesObject`'s length.
 pub unsafe fn array_len(arr: Value) -> i64 {
-    if arr.type_id() != tag::ARRAY {
-        return 0;
-    }
-    let obj = arr.as_ptr_unchecked().cast::<ArrayObject>();
-    let len = unsafe { (&*(&raw const (*obj).len).cast::<AtomicUsize>()).load(Ordering::Acquire) };
-    #[allow(clippy::cast_possible_wrap)]
-    {
-        len as i64
+    match arr.type_id() {
+        tag::ARRAY => {
+            let obj = arr.as_ptr_unchecked().cast::<ArrayObject>();
+            let len = unsafe {
+                (&*(&raw const (*obj).len).cast::<AtomicUsize>()).load(Ordering::Acquire)
+            };
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                len as i64
+            }
+        }
+        tag::BYTES => {
+            let obj = arr.as_ptr_unchecked().cast::<BytesObject>();
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                unsafe { (*obj).len as i64 }
+            }
+        }
+        _ => 0,
     }
 }
 
@@ -782,10 +795,29 @@ fn resolve_array_index(len: usize, index: i64) -> Option<usize> {
     }
 }
 
-/// Wait-free bounds-checked array read: ONE 128-bit `atomic_load_u128_relaxed`
-/// snapshotting `(len, storage)`, bounds check, and ONE `atomic_load_value_relaxed`
-/// on `storage.data[idx]`. Zero locks, zero atomic writes.
+/// Wait-free bounds-checked array (or `uint8array`) read:
+/// - `ArrayObject`: ONE 128-bit `atomic_load_u128_relaxed` snapshotting `(len, storage)`,
+///   bounds check, and ONE `atomic_load_value_relaxed` on `storage.data[idx]`.
+/// - `BytesObject`: bounds check (supporting negative indices) and atomic byte read,
+///   returning `Value::int(byte)`.
 pub unsafe fn array_get(w: &mut OSWorker, arr: Value, index: i64) -> Value {
+    if arr.type_id() == tag::BYTES {
+        let obj = arr.as_ptr_unchecked().cast::<BytesObject>();
+        let len = unsafe { (*obj).len };
+        let Some(idx) = resolve_array_index(len, index) else {
+            w.throw_message(&format!(
+                "IndexOutOfBounds: index {index} out of range for length {len}"
+            ));
+            return Value::NULL;
+        };
+        let data_ptr = unsafe { (*obj).data_ptr };
+        if data_ptr.is_null() {
+            w.throw_message("IndexOutOfBounds: null bytes storage");
+            return Value::NULL;
+        }
+        let byte = unsafe { (&*data_ptr.add(idx).cast::<AtomicU8>()).load(Ordering::Acquire) };
+        return Value::int(i64::from(byte));
+    }
     if arr.type_id() != tag::ARRAY {
         w.throw_message("IndexOutOfBounds: expected array");
         return Value::NULL;
@@ -805,8 +837,71 @@ pub unsafe fn array_get(w: &mut OSWorker, arr: Value, index: i64) -> Value {
     unsafe { atomic_load_value_relaxed(ArrayStorageObject::data_ptr(storage).add(idx)) }
 }
 
-/// Lock-serialized bounds-checked array write (never allocates/throws while holding `LOCK_BIT`).
+/// Lock-serialized bounds-checked array (or `uint8array`) write (never allocates/throws
+/// while holding `LOCK_BIT`). For `uint8array`, masks `val` to the low 8 bits (`& 0xff`).
 pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
+    if arr.type_id() == tag::BYTES {
+        if val.type_id() != tag::INT {
+            w.throw_message("TypeError: uint8array index assignment requires int");
+            return;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let byte = (val.payload.0 & 0xff) as u8;
+        let mark = w.root_mark();
+        let r_arr = w.push_root(arr);
+
+        let obj = unsafe { lock_container_rooted::<BytesObject>(w, r_arr) };
+        let len = unsafe { (*obj).len };
+        let resolved = resolve_array_index(len, index);
+        if let Some(idx) = resolved {
+            let data_ptr = unsafe { (*obj).data_ptr };
+            let backing = unsafe { (*obj).backing };
+            if !data_ptr.is_null() {
+                let mut old_backing: *const c_void = ptr::null();
+                if !backing.is_null() {
+                    let arc_ref = unsafe { &*backing.cast::<Arc<[u8]>>() };
+                    if Arc::strong_count(arc_ref) > 1 {
+                        let mut owned = arc_ref.to_vec();
+                        owned[idx] = byte;
+                        let new_arc: Arc<[u8]> = Arc::from(owned.into_boxed_slice());
+                        let new_data_ptr = new_arc.as_ptr().cast_mut();
+                        let new_backing = box_arc_bytes_backing(new_arc);
+                        old_backing = backing;
+                        unsafe {
+                            (*obj).data_ptr = new_data_ptr;
+                            (*obj).backing = new_backing;
+                        }
+                    } else {
+                        unsafe {
+                            (&*data_ptr.add(idx).cast::<AtomicU8>()).store(byte, Ordering::Release);
+                        }
+                    }
+                } else {
+                    unsafe {
+                        (&*data_ptr.add(idx).cast::<AtomicU8>()).store(byte, Ordering::Release);
+                    }
+                }
+                unsafe { unlock_container(obj) };
+                if !old_backing.is_null() {
+                    unsafe { drop_arc_bytes_backing(old_backing) };
+                }
+                w.pop_roots_to(mark);
+                return;
+            }
+        }
+
+        // Release LOCK_BIT BEFORE allocating exception string!
+        unsafe { unlock_container(obj) };
+        w.pop_roots_to(mark);
+        if resolved.is_none() {
+            w.throw_message(&format!(
+                "IndexOutOfBounds: index {index} out of range for length {len}"
+            ));
+        } else {
+            w.throw_message("IndexOutOfBounds: null bytes storage");
+        }
+        return;
+    }
     if arr.type_id() != tag::ARRAY {
         w.throw_message("IndexOutOfBounds: expected array");
         return;
@@ -3548,6 +3643,25 @@ pub unsafe extern "C" fn baml_rt_string_from_utf8(
         let owned = bytes.to_vec();
         w.alloc_inline_string(&owned)
     };
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
+/// Lossily decodes a [`BytesObject`] into a BAML `string` (`Uint8Array.to_string`),
+/// replacing each invalid UTF-8 sequence with U+FFFD (`\u{FFFD}`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_bytes_to_string_lossy(
+    worker: *mut OSWorker,
+    hdr: usize,
+    pay: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let val = Value::from_parts(hdr, pay);
+    let bytes = unsafe { read_bytes_slice(val).unwrap_or(&[]) };
+    let decoded = String::from_utf8_lossy(bytes).into_owned();
+    let res = w.alloc_string(&decoded);
     if !out.is_null() {
         unsafe { *out = res };
     }

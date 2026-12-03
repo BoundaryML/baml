@@ -45,8 +45,8 @@ use crate::{
     stack::StackPool,
     switch::{bex2_task_boot_trampoline, enter_task},
     sync::{
-        AtomicLockTable, AtomicWaitTicket, CancelTokenInner, PermitHold, SemaphoreCoordinator,
-        SemaphoreInner, snapshot_array_len_and_storage,
+        AtomicLockTable, AtomicWaitTicket, CancelTokenInner, PermitDropGuard, PermitHold,
+        SemaphoreCoordinator, SemaphoreInner, snapshot_array_len_and_storage,
     },
     task::{
         ActiveWait, BexTask, BexTaskSlab, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY,
@@ -881,10 +881,13 @@ impl Scheduler {
         let parking = pack_state_gen(TASK_PARKING, expected_gen);
         let notified = pack_state_gen(TASK_NOTIFIED, expected_gen);
         loop {
-            let cur = t.state_and_gen.load(Ordering::Acquire);
+            // SeqCst load + CAS: pairs with `TASK_PARKING` SeqCst store on the parking worker
+            // to form a full ARM64 Dekker fence (`STLR`/`LDAR`), preventing ARMv8.3+ `LDAPR`
+            // from reordering the state read before the waker's condition store.
+            let cur = t.state_and_gen.load(Ordering::SeqCst);
             if cur == parked {
                 if t.state_and_gen
-                    .compare_exchange_weak(parked, runnable, Ordering::AcqRel, Ordering::Acquire)
+                    .compare_exchange_weak(parked, runnable, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
                 {
                     self.push_global(task);
@@ -892,7 +895,7 @@ impl Scheduler {
                 }
             } else if cur == parking {
                 if t.state_and_gen
-                    .compare_exchange_weak(parking, notified, Ordering::AcqRel, Ordering::Acquire)
+                    .compare_exchange_weak(parking, notified, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
                 {
                     return;
@@ -1191,7 +1194,7 @@ impl Scheduler {
                     }
                     self.cancel_unstarted_task(worker, task);
                     WaitResolution::FinishedCancelled
-                } else if admitted.load(Ordering::Acquire) {
+                } else if admitted.load(Ordering::SeqCst) {
                     // Admitted by SemaphoreCoordinator! Transfer ownership of held slots.
                     t.held_semaphores = semaphores;
                     WaitResolution::Resume
@@ -1202,7 +1205,7 @@ impl Scheduler {
                         semaphores,
                         admitted: Arc::clone(&admitted),
                     };
-                    if admitted.load(Ordering::Acquire) || t.is_cancelled() {
+                    if admitted.load(Ordering::SeqCst) || t.is_cancelled() {
                         t.set_state(TASK_RUNNABLE, Ordering::Release);
                         return self.resolve_active_wait(worker, task);
                     }
@@ -1315,13 +1318,13 @@ impl Scheduler {
                     self.set_task_cancelled_exception(worker, task);
                     return WaitResolution::Resume;
                 }
-                if t.io_notified.load(Ordering::Acquire) {
+                if t.io_notified.load(Ordering::SeqCst) {
                     unsafe { t.set_switch_frame_result(Value::NULL) };
                     return WaitResolution::Resume;
                 }
                 t.set_state(TASK_PARKING, Ordering::SeqCst);
                 t.active_wait = ActiveWait::IoWait { shielded };
-                if t.io_notified.load(Ordering::Acquire) || (!shielded && t.is_cancelled()) {
+                if t.io_notified.load(Ordering::SeqCst) || (!shielded && t.is_cancelled()) {
                     t.set_state(TASK_RUNNABLE, Ordering::Release);
                     return self.resolve_active_wait(worker, task);
                 }
@@ -1647,9 +1650,9 @@ impl Scheduler {
                 Err((waiting, admitted)) => {
                     child_ref.active_wait = ActiveWait::SpawnSemaphores {
                         semaphores: waiting,
-                        admitted,
+                        admitted: Arc::clone(&admitted),
                     };
-                    if child_tok.is_cancelled() {
+                    if admitted.load(Ordering::SeqCst) || child_tok.is_cancelled() {
                         child_ref.set_state(TASK_RUNNABLE, Ordering::Release);
                         self.enqueue_task(slot, child);
                     } else if !self.commit_park(child) {
@@ -1933,7 +1936,7 @@ impl Scheduler {
             self.set_task_cancelled_exception(worker, task);
             return StepNext::ContinueSameTask;
         }
-        if t.io_notified.load(Ordering::Acquire) {
+        if t.io_notified.load(Ordering::SeqCst) {
             t.set_state(TASK_RUNNABLE, Ordering::Release);
             unsafe { t.set_switch_frame_result(Value::NULL) };
             return StepNext::ContinueSameTask;
@@ -2004,7 +2007,7 @@ impl Scheduler {
     fn handle_semaphore_wait(&self, worker: &mut OSWorker, task: *mut BexTask) -> StepNext {
         let t = unsafe { &mut *task };
         let shielded = t.park_arg != 0 || t.shielded_depth > 0;
-        let Some(hold) = extract_owned_arc::<PermitHold>(t.park_val0) else {
+        let Some(hold) = extract_permit_hold(t.park_val0) else {
             t.park_val0 = Value::NULL;
             unsafe { t.set_switch_frame_result(Value::NULL) };
             return StepNext::ContinueSameTask;
@@ -2210,9 +2213,37 @@ pub fn extract_instance_handle_arc<T>(val: Value) -> Option<Arc<T>> {
         return None;
     }
     let inst = val.as_ptr_unchecked().cast::<InstanceObject>();
+    let cls = unsafe { (*inst).class };
+    if cls.is_null() || unsafe { (*cls).slot_count() } < 1 {
+        return None;
+    }
     let slots = unsafe { InstanceObject::slots_ptr(inst) };
     let handle_val = unsafe { atomic_load_value_relaxed(slots.add(0)) };
     extract_owned_arc::<T>(handle_val)
+}
+
+/// Extracts a cloned `Arc<PermitHold>` from either a `Permit` wrapper `InstanceObject`
+/// (slot 0 -> `OwnedObject<PermitDropGuard>`) or a raw `OwnedObject<Arc<PermitHold>>`.
+pub fn extract_permit_hold(val: Value) -> Option<Arc<PermitHold>> {
+    if val.type_id() == tag::INSTANCE && !val.as_ptr_unchecked().is_null() {
+        let inst = val.as_ptr_unchecked().cast::<InstanceObject>();
+        let cls = unsafe { (*inst).class };
+        if cls.is_null() || unsafe { (*cls).slot_count() } < 1 {
+            return None;
+        }
+        let slots = unsafe { InstanceObject::slots_ptr(inst) };
+        let owned_val = unsafe { atomic_load_value_relaxed(slots.add(0)) };
+        if owned_val.type_id() != tag::OWNED || owned_val.as_ptr_unchecked().is_null() {
+            return None;
+        }
+        let owned = owned_val.as_ptr_unchecked().cast::<OwnedObject>();
+        let raw = unsafe { (*owned).data.cast::<PermitDropGuard>() };
+        if raw.is_null() {
+            return None;
+        }
+        return Some(unsafe { Arc::clone(&(*raw).hold) });
+    }
+    extract_owned_arc::<PermitHold>(val)
 }
 
 fn extract_semaphores(arr_val: Value) -> Vec<Arc<SemaphoreInner>> {

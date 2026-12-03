@@ -806,3 +806,72 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
     assert_eq!(res, Value::int(555));
     sched.detach();
 }
+
+#[test]
+fn io_wait_dekker_stress_never_loses_wakeup() {
+    use std::sync::atomic::AtomicUsize;
+
+    const ITERS: usize = 2_000;
+    static COMPLETED: AtomicUsize = AtomicUsize::new(0);
+    static GO: AtomicUsize = AtomicUsize::new(0);
+    static DONE: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn root_body(
+        worker: *mut c_void,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) {
+        let w = unsafe { &mut *worker.cast::<OSWorker>() };
+        let task_ptr = w.header.current_task.cast::<BexTask>();
+        let task_gen = unsafe { (*task_ptr).generation(Ordering::Acquire) };
+        let rt_ptr = Arc::as_ptr(&w.runtime) as usize;
+        let task_addr = task_ptr as usize;
+
+        // Dedicated OS waker thread tightly racing `wake_task_from_io` against `baml_rt_io_wait`
+        // (exercises the ARM64 Dekker store/load race between `TASK_PARKING` and `io_notified`).
+        let waker = thread::spawn(move || {
+            let mut last_seen = 0usize;
+            while !DONE.load(Ordering::Acquire) {
+                let cur = GO.load(Ordering::Acquire);
+                if cur > last_seen {
+                    last_seen = cur;
+                    unsafe {
+                        wake_task_from_io(
+                            rt_ptr as *const Runtime,
+                            task_addr as *mut BexTask,
+                            task_gen,
+                        );
+                    }
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
+        });
+
+        for iter in 1..=ITERS {
+            // Re-read current worker/task pointer in case task migrated across OS workers.
+            unsafe { (*task_ptr).io_notified.store(false, Ordering::SeqCst) };
+            GO.store(iter, Ordering::Release);
+            unsafe { baml_rt_io_wait(0, 0) };
+            COMPLETED.fetch_add(1, Ordering::Relaxed);
+        }
+
+        DONE.store(true, Ordering::Release);
+        waker.join().unwrap();
+        unsafe { *out = Value::int(i64::try_from(ITERS).unwrap()) };
+    }
+
+    COMPLETED.store(0, Ordering::SeqCst);
+    GO.store(0, Ordering::SeqCst);
+    DONE.store(false, Ordering::SeqCst);
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+    let res = unsafe { sched.run_root_task(&mut worker, root_body, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    assert_eq!(res, Value::int(i64::try_from(ITERS).unwrap()));
+    assert_eq!(COMPLETED.load(Ordering::Acquire), ITERS);
+    sched.detach();
+}
