@@ -372,8 +372,8 @@ impl GenerateArgs {
         // Rebuild them in parallel before the symbol pool's aggregate queries.
         baml_db::prime_file_indexes_parallel(&db);
 
-        // Build the codegen SymbolPool from the compiler database.
-        let pool = baml_ide::build_symbol_pool(&db, package);
+        // Build the codegen SymbolPool from the program's BCU files.
+        let pool = crate::sdk_pool::symbol_pool(&db, package)?;
 
         reporter.spin("Compiling", format!("{} file(s)", source_files.len()));
         let mut program = db
