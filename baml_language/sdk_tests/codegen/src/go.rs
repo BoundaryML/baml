@@ -20,6 +20,13 @@ use sdk_test_harness_runner::fixtures;
 use crate::{CodegenCtx, Overlay, load_fixture, write_codegen_output};
 
 const RUNTIME_GO_SUM: &str = include_str!("../../../sdks/go/baml_go/go.sum");
+const NATIVE_RUNTIME_GO_SUM: &str = include_str!("../../../sdks/go/baml_go/bamllib/go.sum");
+
+/// The full fixture is also generated with `backend = "native"` into
+/// `generated/native_sdk/`, inside the same Go module, so the fixture's
+/// `go test ./...` and its `native_vet` test compile it. No library is
+/// needed for that; it proves the native output builds for every fixture.
+const NATIVE_PACKAGE: &str = "native_sdk";
 
 fn ty_string() -> Ty {
     Ty::String
@@ -83,6 +90,7 @@ pub fn run_all(ctx: &CodegenCtx) {
             "baml.local/sdk/baml_sdk",
         );
         stage_output(&ctx.crate_dir, fixture, output);
+        stage_native_sdk(&ctx.crate_dir, fixture, &loaded.pool, &loaded.baml_bytecode);
         if *fixture == RENAMED_FIXTURE {
             stage_renamed_sdk(&ctx.crate_dir, &loaded.pool, &loaded.baml_bytecode);
         }
@@ -119,6 +127,32 @@ fn stage_renamed_sdk(crate_dir: &Path, pool: &SymbolPool, baml_bytecode: &[u8]) 
     );
 }
 
+fn stage_native_sdk(crate_dir: &Path, fixture: &str, pool: &SymbolPool, baml_bytecode: &[u8]) {
+    let sdk_import_path = format!("baml.local/sdk/{NATIVE_PACKAGE}");
+    let output = sdkgen_go::try_to_source_code_with_backend(
+        pool,
+        baml_bytecode,
+        None,
+        &sdkgen_go::GoGenOptions {
+            naming_convention: NamingConvention::Language,
+            sdk_import_path: &sdk_import_path,
+            package_name: NATIVE_PACKAGE,
+            max_typed_union_arity: sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY,
+        },
+        sdkgen_go::Backend::Native,
+        None,
+    )
+    .unwrap_or_else(|error| panic!("fixture `{fixture}` (native): {error}"));
+    write_codegen_output(
+        &crate_dir
+            .join(fixture)
+            .join("generated")
+            .join(NATIVE_PACKAGE),
+        output.files,
+        fixture,
+    );
+}
+
 fn stage_output(crate_dir: &Path, fixture: &str, output: sdkgen_go::Generated) {
     // Skipped symbols are expected while Go's type coverage grows (stdlib
     // pools alone skip hundreds), so summarize like the Rust harness does.
@@ -148,9 +182,9 @@ fn stage_output(crate_dir: &Path, fixture: &str, output: sdkgen_go::Generated) {
     overlay.copy_tree(&customizable, "");
     overlay.file(
         "go.mod",
-        "module baml.local/sdk\n\ngo 1.23\n\nrequire github.com/boundaryml/baml-go v0.0.0\n\nrequire google.golang.org/protobuf v1.36.6 // indirect\n\nreplace github.com/boundaryml/baml-go => ../../../../../sdks/go/baml_go\n",
+        "module baml.local/sdk\n\ngo 1.25.0\n\nrequire (\n\tgithub.com/boundaryml/baml-go v0.0.0\n\tgithub.com/boundaryml/baml-go/bamllib v0.0.0\n)\n\nrequire (\n\tgithub.com/ebitengine/purego v0.11.3 // indirect\n\tgoogle.golang.org/protobuf v1.36.6 // indirect\n)\n\nreplace github.com/boundaryml/baml-go => ../../../../../sdks/go/baml_go\n\nreplace github.com/boundaryml/baml-go/bamllib => ../../../../../sdks/go/baml_go/bamllib\n",
     );
-    overlay.file("go.sum", RUNTIME_GO_SUM);
+    overlay.file("go.sum", format!("{RUNTIME_GO_SUM}{NATIVE_RUNTIME_GO_SUM}"));
     overlay.install();
 }
 
