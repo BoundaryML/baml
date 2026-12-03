@@ -18,6 +18,7 @@ use baml_bcu::{
     mir::{MirFunctionKind, OptLevel},
 };
 use baml_mir_linker::LinkedMirProgram;
+pub use reach::shared_library_refusal;
 
 /// Explicit compilation roots exported from the resulting native object.
 #[derive(Debug, Clone, Default)]

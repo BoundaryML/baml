@@ -64,7 +64,7 @@ const fn prim_type(kind: TypeKind) -> TypeObject {
     TypeObject {
         header: ObjectHeader::new(tag::TYPE),
         kind,
-        _pad: 0,
+        flags: 0,
         class: ptr::null(),
         interface: ptr::null(),
         args_ptr: ptr::null(),
@@ -85,7 +85,7 @@ static TY_INT_ARR_ARGS: [SyncPtr<TypeObject>; 1] = [SyncPtr(&raw const TY_INT)];
 static TY_INT_ARRAY: TypeObject = TypeObject {
     header: ObjectHeader::new(tag::TYPE),
     kind: TypeKind::Array,
-    _pad: 0,
+    flags: 0,
     class: ptr::null(),
     interface: ptr::null(),
     args_ptr: TY_INT_ARR_ARGS.as_ptr().cast(),
@@ -98,7 +98,7 @@ static TY_OPT_STRING_ARGS: [SyncPtr<TypeObject>; 1] = [SyncPtr(&raw const TY_STR
 static TY_OPT_STRING: TypeObject = TypeObject {
     header: ObjectHeader::new(tag::TYPE),
     kind: TypeKind::Optional,
-    _pad: 0,
+    flags: 0,
     class: ptr::null(),
     interface: ptr::null(),
     args_ptr: TY_OPT_STRING_ARGS.as_ptr().cast(),
@@ -111,7 +111,7 @@ static TY_OPT_BOOL_ARGS: [SyncPtr<TypeObject>; 1] = [SyncPtr(&raw const TY_BOOL)
 static TY_OPT_BOOL: TypeObject = TypeObject {
     header: ObjectHeader::new(tag::TYPE),
     kind: TypeKind::Optional,
-    _pad: 0,
+    flags: 0,
     class: ptr::null(),
     interface: ptr::null(),
     args_ptr: TY_OPT_BOOL_ARGS.as_ptr().cast(),
@@ -177,7 +177,7 @@ static NODE_CLASS: ClassObject = ClassObject {
 static TY_NODE: TypeObject = TypeObject {
     header: ObjectHeader::new(tag::TYPE),
     kind: TypeKind::Class,
-    _pad: 0,
+    flags: 0,
     class: &raw const NODE_CLASS,
     interface: ptr::null(),
     args_ptr: ptr::null(),
@@ -777,7 +777,7 @@ static CUSTOM_CLASS: ClassObject = ClassObject {
 static TY_CUSTOM: TypeObject = TypeObject {
     header: ObjectHeader::new(tag::TYPE),
     kind: TypeKind::Class,
-    _pad: 0,
+    flags: 0,
     class: &raw const CUSTOM_CLASS,
     interface: ptr::null(),
     args_ptr: ptr::null(),
@@ -790,7 +790,7 @@ static TY_CUSTOM_ARR_ARGS: [SyncPtr<TypeObject>; 1] = [SyncPtr(&raw const TY_CUS
 static TY_CUSTOM_ARRAY: TypeObject = TypeObject {
     header: ObjectHeader::new(tag::TYPE),
     kind: TypeKind::Array,
-    _pad: 0,
+    flags: 0,
     class: ptr::null(),
     interface: ptr::null(),
     args_ptr: TY_CUSTOM_ARR_ARGS.as_ptr().cast(),
@@ -838,7 +838,7 @@ static ENUM_CLASS: ClassObject = ClassObject {
 static TY_ENUM: TypeObject = TypeObject {
     header: ObjectHeader::new(tag::TYPE),
     kind: TypeKind::Enum,
-    _pad: 0,
+    flags: 0,
     class: &raw const ENUM_CLASS,
     interface: ptr::null(),
     args_ptr: ptr::null(),
@@ -852,7 +852,7 @@ static TY_ENUM_MAP_ARGS: [SyncPtr<TypeObject>; 2] =
 static TY_ENUM_INT_MAP: TypeObject = TypeObject {
     header: ObjectHeader::new(tag::TYPE),
     kind: TypeKind::Map,
-    _pad: 0,
+    flags: 0,
     class: ptr::null(),
     interface: ptr::null(),
     args_ptr: TY_ENUM_MAP_ARGS.as_ptr().cast(),
@@ -911,7 +911,7 @@ static THROWING_ERR_CLASS: ClassObject = ClassObject {
 static TY_THROWING_ERR: TypeObject = TypeObject {
     header: ObjectHeader::new(tag::TYPE),
     kind: TypeKind::Class,
-    _pad: 0,
+    flags: 0,
     class: &raw const THROWING_ERR_CLASS,
     interface: ptr::null(),
     args_ptr: ptr::null(),
@@ -927,7 +927,7 @@ static TY_UNION_FALLBACK_ARGS: [SyncPtr<TypeObject>; 2] = [
 static TY_UNION_FALLBACK: TypeObject = TypeObject {
     header: ObjectHeader::new(tag::TYPE),
     kind: TypeKind::Union,
-    _pad: 0,
+    flags: 0,
     class: ptr::null(),
     interface: ptr::null(),
     args_ptr: TY_UNION_FALLBACK_ARGS.as_ptr().cast(),
@@ -1078,7 +1078,7 @@ fn make_greet_tables() -> GreetTables {
     let ty_lit_fast = Box::new(TypeObject {
         header: ObjectHeader::new(tag::TYPE),
         kind: TypeKind::LiteralString,
-        _pad: 0,
+        flags: 0,
         class: ptr::null(),
         interface: ptr::null(),
         args_ptr: ptr::null(),
@@ -1358,7 +1358,7 @@ static TEST_IFACE: InterfaceObject = InterfaceObject {
 static TY_IFACE: TypeObject = TypeObject {
     header: ObjectHeader::new(tag::TYPE),
     kind: TypeKind::Interface,
-    _pad: 0,
+    flags: 0,
     class: ptr::null(),
     interface: &raw const TEST_IFACE,
     args_ptr: ptr::null(),
@@ -1922,7 +1922,7 @@ fn is_type_guards_cyclic_array_without_stack_overflow() {
     let mut arr_ty = TypeObject {
         header: ObjectHeader::new(tag::TYPE),
         kind: TypeKind::Array,
-        _pad: 0,
+        flags: 0,
         class: ptr::null(),
         interface: ptr::null(),
         args_ptr: &raw const self_ty_ptr,
@@ -2145,7 +2145,7 @@ fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
     static ARR_INT_TY: TypeObject = TypeObject {
         header: ObjectHeader::new(tag::TYPE),
         kind: TypeKind::Array,
-        _pad: 0,
+        flags: 0,
         class: ptr::null(),
         interface: ptr::null(),
         args_ptr: (&raw const ARR_INT_ELEM).cast(),

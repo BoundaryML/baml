@@ -46,10 +46,11 @@ use bex2_heap_types::{
         INTERFACE_SIZE, RAW_FUNCTION_FN_PTR_OFFSET, RAW_FUNCTION_HEADER_OFFSET,
         RAW_FUNCTION_NAME_LEN_OFFSET, RAW_FUNCTION_NAME_PTR_OFFSET, RAW_FUNCTION_SIZE,
         STRING_BYTE_LEN_OFFSET, STRING_DATA_OFFSET, STRING_HEADER_OFFSET, TYPE_ARGS_LEN_OFFSET,
-        TYPE_ARGS_PTR_OFFSET, TYPE_CLASS_OFFSET, TYPE_HEADER_OFFSET, TYPE_INTERFACE_OFFSET,
-        TYPE_KIND_OFFSET, TYPE_LITERAL_PAYLOAD_OFFSET, TYPE_LITERAL_TAG_OFFSET, TYPE_SIZE,
+        TYPE_ARGS_PTR_OFFSET, TYPE_CLASS_OFFSET, TYPE_FLAGS_OFFSET, TYPE_HEADER_OFFSET,
+        TYPE_INTERFACE_OFFSET, TYPE_KIND_OFFSET, TYPE_LITERAL_PAYLOAD_OFFSET,
+        TYPE_LITERAL_TAG_OFFSET, TYPE_SIZE,
     },
-    object::{StringObject, TypeKind},
+    object::{StringObject, TYPE_FLAG_ERASED, TypeKind},
     value::{ObjectHeader, fnv1a_27, tag},
 };
 use cranelift_module::{DataDescription, DataId, FuncId as ClFuncId, Linkage, Module};
@@ -333,6 +334,10 @@ fn emit_static_types<M: Module>(
             TypeKey::Function => TypeKind::Function,
             TypeKey::Future => TypeKind::Future,
             TypeKey::Unknown => TypeKind::Unknown,
+            TypeKey::Erased => {
+                w.write_u32(TYPE_FLAGS_OFFSET, TYPE_FLAG_ERASED);
+                TypeKind::Unknown
+            }
             TypeKey::Never => TypeKind::Never,
             TypeKey::Type => TypeKind::Type,
         };

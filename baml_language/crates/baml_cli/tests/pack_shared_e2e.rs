@@ -166,6 +166,19 @@ fn ensure_built() -> &'static BuiltPaths {
 
 /// Packs `source` as a project into a shared library and returns its path.
 fn pack_shared(name: &str, source: &str) -> PathBuf {
+    let (out, res) = pack_shared_with(name, source, &[]);
+    assert!(
+        res.status.success(),
+        "pack --shared failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&res.stdout),
+        String::from_utf8_lossy(&res.stderr)
+    );
+    out
+}
+
+/// Runs `baml pack --native --shared` with `extra` arguments; returns the
+/// library path and the command's output (success or not).
+fn pack_shared_with(name: &str, source: &str, extra: &[&str]) -> (PathBuf, std::process::Output) {
     let built = ensure_built();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("pack_shared_e2e")
@@ -189,6 +202,7 @@ fn pack_shared(name: &str, source: &str) -> PathBuf {
             "-o",
             out.to_str().unwrap(),
         ])
+        .args(extra)
         .env("BAML_HOME", common::shared_baml_home())
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
@@ -198,13 +212,7 @@ fn pack_shared(name: &str, source: &str) -> PathBuf {
         .env_remove("BAML_IO_LIB")
         .output()
         .expect("run baml pack --native --shared");
-    assert!(
-        res.status.success(),
-        "pack --shared failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&res.stdout),
-        String::from_utf8_lossy(&res.stderr)
-    );
-    out
+    (out, res)
 }
 
 // ============================================================================
@@ -910,6 +918,146 @@ fn main_host() -> Arc<Host> {
 // ============================================================================
 // Data: every kind of value, as argument and as result
 // ============================================================================
+
+/// Types the compiled code erases (type parameters, recursive aliases): the
+/// functions and inputs of the adversarial review that crashed the host.
+const ERASED_SRC: &str = r#"
+class Box<T> {
+    value: T,
+}
+
+class Person {
+    name: string,
+    age: int,
+}
+
+enum Color {
+    Red
+    Green
+}
+
+type IntTree = int | IntTree[];
+type PT = Person | PT[];
+
+function box_name(b: Box<Person>) -> string throws never { b.value.name }
+function box_get(b: Box<int>) -> int throws never { b.value }
+function box_color(b: Box<Color>) -> int throws never {
+    match (b.value) {
+        Color.Red => 1,
+        Color.Green => 2,
+    }
+}
+function tree_sum(t: IntTree) -> int throws never {
+    match (t) {
+        let n: int => n,
+        let xs: IntTree[] => {
+            let s = 0;
+            for (let x in xs) { s += tree_sum(x); }
+            s
+        },
+    }
+}
+function pt_name(t: PT) -> string throws never {
+    match (t) {
+        let xs: PT[] => {
+            let s = "";
+            for (let x in xs) { s = s + pt_name(x); }
+            s
+        },
+        let p: Person => p.name,
+    }
+}
+function gfirst<T>(xs: T[]) -> T throws never { xs[0] }
+function unk_box(x: unknown) -> int throws never {
+    match (x) {
+        let b: Box<int> => b.value + 1,
+        _ => 0,
+    }
+}
+function make_box() -> unknown throws never {
+    let b: unknown = Box<int> { value: 41 };
+    b
+}
+function echo_int(x: int) -> int throws never { x }
+"#;
+
+#[test]
+fn shared_erased_types_are_refused() {
+    // Named on the command line: the pack fails and names the function and type.
+    let (_, res) = pack_shared_with("erased_named", ERASED_SRC, &["-f", "box_name"]);
+    let err =
+        String::from_utf8_lossy(&res.stderr).to_string() + &String::from_utf8_lossy(&res.stdout);
+    assert!(!res.status.success(), "box_name must be refused: {err}");
+    assert!(
+        err.contains("box_name") && err.contains("Box.value"),
+        "{err}"
+    );
+
+    // By default such functions are left out, with a warning.
+    let (path, res) = pack_shared_with("erased", ERASED_SRC, &[]);
+    let out =
+        String::from_utf8_lossy(&res.stderr).to_string() + &String::from_utf8_lossy(&res.stdout);
+    assert!(res.status.success(), "{out}");
+    for f in [
+        "box_name",
+        "box_get",
+        "box_color",
+        "tree_sum",
+        "pt_name",
+        "gfirst",
+    ] {
+        assert!(out.contains(&format!("`{f}`")), "no warning for {f}: {out}");
+    }
+    let h = Host::load(&path, false);
+    let names: Vec<&str> = h.describe["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    for f in [
+        "box_name",
+        "box_get",
+        "box_color",
+        "tree_sum",
+        "pt_name",
+        "gfirst",
+    ] {
+        assert!(!names.contains(&f), "{f} must not be exported: {names:?}");
+    }
+    assert!(names.contains(&"unk_box") && names.contains(&"echo_int"));
+
+    // Through `unknown`: an instance of a generic class (tag 10) is refused
+    // whatever its field holds: a string here, which `unk_box` would have
+    // added 1 to as an int (the review leaked a heap address that way).
+    let boxes: Vec<u32> = h.describe["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["name"] == "Box")
+        .map(|t| t["id"].as_u64().unwrap() as u32)
+        .collect();
+    for id in boxes {
+        let fields = &h.type_def(u64::from(id))["fields"];
+        assert_eq!(fields[0]["type"]["kind"], "erased", "{fields}");
+        let args = W::new().arg().u8(10).u32(id).u8(4).str("AAAA").bytes();
+        let r = h.sync("unk_box", &args);
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        assert!(text(&r).contains("does not know"), "{}", text(&r));
+        let args = W::new().arg().u8(10).u32(id).u8(2).i64(5).bytes();
+        let r = h.sync("unk_box", &args);
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+    }
+    // Results are encoded by the value's own type, which is safe to read: a
+    // generic instance returned through `unknown` still reaches the host.
+    let r = h.sync("make_box", &W::new().bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let v = h.returned(
+        "echo_int",
+        h.sync("echo_int", &W::new().arg().i64(3).bytes()),
+    );
+    assert_eq!(v, json!(3));
+}
 
 #[test]
 fn shared_describe_lists_functions_and_types() {

@@ -109,13 +109,18 @@ void baml_lib_shutdown(void);
  * A type is a JSON tree: {"kind": "int"}, {"kind": "list", "of": T},
  * {"kind": "map", "key": K, "value": V}, {"kind": "optional", "of": T},
  * {"kind": "tuple", "items": [...]}, {"kind": "union", "members": [...]},
- * {"kind": "class"|"enum", "id": N, "name": "..."}, {"kind": "literal", "value": v}, ...
+ * {"kind": "class"|"enum", "id": N, "name": "..."}, {"kind": "literal", "value": v},
+ * {"kind": "unknown"} (any value, self-describing), {"kind": "erased"} (a type
+ * parameter or recursive alias the compiled code does not know at run time:
+ * no value is accepted there), ...
  * Functions also carry "qualified_name", "throws" (a type), "type_params" (a
  * count), "method_of" (a type id or null) and "may_wait" (true when the
  * function can sleep, await, spawn, do I/O or call a function value: such a
  * function is refused on targets that cannot switch tasks, today every target
  * but aarch64). Types also carry "qualified_name"; the list holds every class
  * and enum an exported signature can carry. "opaque" types cross as handles.
+ * A function whose signature reaches an erased type (a generic function, a
+ * generic class, a recursive alias) is left out of the library at pack time.
  * Copies the JSON into `out` when `out` is non-NULL and it fits, and returns
  * its length (0 when not initialized). Call with out = NULL to ask the length.
  */

@@ -24,7 +24,8 @@ use bex2_runtime::ops::{array_push, is_type, map_set};
 use crate::{
     format::{ARG_OMITTED, ARG_PRESENT, MAX_DEPTH, Reader, dyn_tag},
     program::{
-        Program, class_fields, class_name, enum_variants, is_opaque_class, static_str, type_args,
+        Program, class_fields, class_name, enum_variants, is_erased, is_opaque_class, static_str,
+        type_args,
     },
 };
 
@@ -124,6 +125,22 @@ struct Decoder<'p, 'w, 'a> {
 
 fn arg(t: &TypeObject, i: usize) -> *const TypeObject {
     type_args(t).get(i).copied().unwrap_or(ptr::null())
+}
+
+/// Refuses a position whose declared type the compiled code erased (see
+/// [`is_erased`]): compiled code still assumes the declared type there, and
+/// the library cannot know it.
+fn refuse_erased(ty: *const TypeObject) -> Result<(), String> {
+    // SAFETY: a non-null type pointer is a static type object.
+    if !ty.is_null() && is_erased(unsafe { &*ty }) {
+        return Err(
+            "this position has a type the compiled code does not know at run time \
+                    (a type parameter, a recursive type alias, or a resource, prompt or \
+                    associated type), so the library cannot check a value for it"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 fn handle_needed(what: &str) -> String {
@@ -422,6 +439,7 @@ impl<'a> Decoder<'_, '_, 'a> {
         if ty.is_null() {
             return self.read_dyn(depth);
         }
+        refuse_erased(ty)?;
         // SAFETY: static type object.
         let t = unsafe { &*ty };
         match t.kind {
@@ -523,6 +541,7 @@ impl<'a> Decoder<'_, '_, 'a> {
         if depth >= MAX_DEPTH {
             return Err(format!("value is nested deeper than {MAX_DEPTH} levels"));
         }
+        refuse_erased(ty)?;
         let kind = if ty.is_null() {
             TypeKind::Unknown
         } else {

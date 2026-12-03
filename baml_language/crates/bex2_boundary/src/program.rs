@@ -14,7 +14,7 @@ use bex2_heap_types::{
         EXPORT_EXT_VERSION, EXPORT_FLAG_MAY_WAIT, EXPORT_FLAG_METHOD, ExportExt, ExportTable,
         ExportedFunc, ExportedParam,
     },
-    object::{ClassObject, EnumVariantObject, FieldDesc, TypeKind, TypeObject},
+    object::{ClassObject, EnumVariantObject, FieldDesc, TYPE_FLAG_ERASED, TypeKind, TypeObject},
 };
 use serde_json::{Value as Json, json};
 
@@ -399,6 +399,7 @@ impl Program {
             }
             TypeKind::Function => json!({ "kind": "function" }),
             TypeKind::Future => json!({ "kind": "future" }),
+            TypeKind::Unknown if is_erased(t) => json!({ "kind": "erased" }),
             TypeKind::Unknown => json!({ "kind": "unknown" }),
             TypeKind::Never => json!({ "kind": "never" }),
             TypeKind::Type => json!({ "kind": "type" }),
@@ -423,6 +424,13 @@ pub fn class_fields(class: &ClassObject) -> &'static [FieldDesc] {
 pub fn enum_variants(class: &ClassObject) -> &'static [*const EnumVariantObject] {
     // SAFETY: the variant array is static `.rodata` with `variant_count` entries.
     unsafe { static_slice(class.variants_ptr, class.variant_count) }
+}
+
+/// Whether the compiler emitted `unknown` in place of a declared type it
+/// erases (a type parameter, a recursive alias, ...). No host value is
+/// accepted there: compiled code still assumes the declared type.
+pub fn is_erased(t: &TypeObject) -> bool {
+    t.flags & TYPE_FLAG_ERASED != 0
 }
 
 /// A class whose values cannot be copied field by field, so they cross as

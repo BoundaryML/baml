@@ -385,11 +385,30 @@ impl PackArgs {
     /// the `baml_lib_*` C functions.
     fn run_native_shared(&self, reporter: &Reporter, linked: &LinkedMirProgram) -> Result<()> {
         let all = baml_cranelift::CompileRoots::root_package(linked);
-        let funcs = if self.target.is_some() || !self.functions.is_empty() {
+        // A function whose signature reaches a type the compiled code erases
+        // (a type parameter, a recursive alias, ...) cannot be checked at the
+        // boundary: refuse it when named, leave it out (with a warning) otherwise.
+        let funcs: Vec<_> = if self.target.is_some() || !self.functions.is_empty() {
             let (_, targets) = self.resolve_native_targets(linked)?;
+            for t in &targets {
+                if let Some(why) = baml_cranelift::shared_library_refusal(linked, t.func_id) {
+                    anyhow::bail!("cannot export {why}");
+                }
+            }
             targets.iter().map(|t| t.func_id).collect()
         } else {
             all.funcs
+                .into_iter()
+                .filter(
+                    |&f| match baml_cranelift::shared_library_refusal(linked, f) {
+                        Some(why) => {
+                            reporter.warning(format!("left out of the library: {why}"));
+                            false
+                        }
+                        None => true,
+                    },
+                )
+                .collect()
         };
         let label = format!("{} functions", funcs.len());
         reporter.spin("Packaging", &label);
