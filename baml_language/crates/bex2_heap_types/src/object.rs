@@ -596,12 +596,20 @@ pub enum TypeKind {
     Type = 23,
 }
 
+/// [`TypeObject::flags`]: the declared type is not known at run time (a type
+/// parameter, the self-reference of a recursive alias, a resource, a prompt or
+/// an associated type), so the compiler emitted `unknown` in its place. The
+/// runtime treats it as `unknown`; code outside the program (a library
+/// boundary) must not, because compiled code still assumes the declared type.
+pub const TYPE_FLAG_ERASED: u32 = 1;
+
 /// Tag `TYPE`: runtime type descriptor used for `is`, JSON encode/decode, and CLI parsing.
 #[repr(C, align(16))]
 pub struct TypeObject {
     pub header: ObjectHeader,
     pub kind: TypeKind,
-    pub _pad: u32,
+    /// `TYPE_FLAG_*` bits. The runtime ignores them.
+    pub flags: u32,
     pub class: *const ClassObject,
     pub interface: *const InterfaceObject,
     pub args_ptr: *const *const TypeObject,

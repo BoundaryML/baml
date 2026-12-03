@@ -7,6 +7,7 @@
 //! the scheduler), which runs on a stack the guest owns.
 
 use std::{
+    cell::UnsafeCell,
     collections::{HashMap, VecDeque},
     mem::ManuallyDrop,
     sync::{
@@ -14,6 +15,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread::{self, Thread},
+    time::Duration,
 };
 
 use bex2_heap::{OSWorker, StackMaps};
@@ -108,6 +110,7 @@ impl SyncSlot {
 const GUEST_STACK: usize = 4 * 1024 * 1024;
 
 /// A registered worker that is IDLE while it sits in the pool, with its stack.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 struct Guest {
     worker: Box<OSWorker>,
     stack: Option<BexTaskStack>,
@@ -119,6 +122,7 @@ unsafe impl Send for Guest {}
 
 /// Most guest workers the pool creates. Each registered worker shrinks every
 /// worker's allocation buffer and adds a check to every collection.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const MAX_GUESTS: usize = 16;
 
 /// Settings from `baml_lib_config`.
@@ -130,13 +134,20 @@ pub struct Config {
     pub max_calls: u32,
 }
 
-/// Library-wide state. One per loaded library.
+/// Library-wide state. One per loaded library, shared through an `Arc` by
+/// the C functions and by every request in flight, so a thread still
+/// finishing a call after shutdown never touches freed memory.
 pub struct Library {
     pub program: Program,
     /// Dropped explicitly by [`Library::stop`], before the rest of the library,
-    /// so that requests still held by tasks see `stopped` while they drop.
-    sched: ManuallyDrop<Arc<Scheduler>>,
-    next_call: AtomicU64,
+    /// so that requests still held by tasks see `stopped` while they drop (and
+    /// the reference cycle library → scheduler → request → library breaks).
+    /// Read through [`Library::sched`] only while `active` counts the reader,
+    /// or by threads `stop` waits for (the workers).
+    sched: UnsafeCell<ManuallyDrop<Arc<Scheduler>>>,
+    /// Threads between admitting a call and handing it over (to the
+    /// scheduler, or through a guest step). `stop` waits for zero.
+    active: AtomicUsize,
     /// Async calls in flight: call id → host cancel token.
     calls: Mutex<HashMap<u64, Arc<CancelTokenInner>>>,
     events: Mutex<VecDeque<Event>>,
@@ -198,7 +209,7 @@ impl Library {
         };
         if let Some(init) = tables.init {
             // SAFETY: `boot` is this thread's registered worker; `init` is the program's `$init`.
-            unsafe { sched.run_program_init_once(&mut boot, init) };
+            unsafe { run_program_init(&sched, &mut boot, init) };
             if let Some((exc, _ctx)) = boot.take_exception() {
                 // SAFETY: `exc` was just taken from the worker and nothing allocated since.
                 let msg = unsafe { format_value_to_string(&mut boot, exc) }
@@ -207,7 +218,10 @@ impl Library {
                 return Err(format!("program initialization failed: {msg}"));
             }
         }
-        sched.start_service();
+        if let Err(e) = sched.start_service() {
+            sched.detach();
+            return Err(e);
+        }
         boot.enter_idle();
         let max_calls = if config.max_calls == 0 {
             DEFAULT_MAX_CALLS
@@ -220,8 +234,8 @@ impl Library {
         };
         Ok(Self {
             program,
-            sched: ManuallyDrop::new(sched),
-            next_call: AtomicU64::new(1),
+            sched: UnsafeCell::new(ManuallyDrop::new(sched)),
+            active: AtomicUsize::new(0),
             calls: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::new()),
             wake,
@@ -238,26 +252,47 @@ impl Library {
         })
     }
 
-    /// Stops the workers and releases the runtime, in place. Calls that are
-    /// still waiting end: a blocked `call_sync` returns `Cancelled`; async calls
-    /// end without an event.
+    /// The scheduler (see the field for who may call this).
+    fn sched(&self) -> &Arc<Scheduler> {
+        // SAFETY: `stop` drops it only after `stopped` is set and `active` is
+        // zero, and after joining the workers; callers are counted in `active`
+        // (or are workers), so none runs after that.
+        unsafe { &*self.sched.get() }
+    }
+
+    /// Counts the caller in `active` unless the library is stopping.
+    fn enter(&self) -> Option<Active<'_>> {
+        // SeqCst on both sides: either this sees `stopped`, or `stop` sees the count.
+        self.active.fetch_add(1, Ordering::SeqCst);
+        if self.stopped.load(Ordering::SeqCst) {
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Active(self))
+    }
+
+    /// Stops the library: refuses new calls, waits until no thread is
+    /// admitting a call or running one through a guest (a `call_sync` that
+    /// computes without waiting finishes first), stops the workers and
+    /// releases the runtime. Calls that are still waiting end: a blocked
+    /// `call_sync` returns `Cancelled`; async calls end without an event.
+    /// The memory itself is freed when the last `Arc` goes.
     ///
-    /// # Safety
-    /// `this` must be the live library, with no other thread inside a library
-    /// call (blocked `call_sync` threads excepted), and is freed by the caller
-    /// right after.
-    pub unsafe fn stop(this: *mut Self) {
-        // SAFETY: caller contract: exclusive access except for blocked waiters,
-        // which only touch their own `SyncSlot`.
-        let lib = unsafe { &mut *this };
-        lib.stopped.store(true, Ordering::SeqCst);
-        lib.sched.stop_service();
-        lib.sched.detach();
-        let guests = std::mem::take(&mut *lib.guests.lock().unwrap());
+    /// Call once, with no other library call running except `call_sync`.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        while self.active.load(Ordering::SeqCst) != 0 {
+            thread::sleep(Duration::from_micros(200));
+        }
+        self.sched().stop_service();
+        self.sched().detach();
+        let guests = std::mem::take(&mut *self.guests.lock().unwrap());
         // Dropping the scheduler drops the requests still held by tasks; each one
         // sees `stopped` and wakes its `call_sync` waiter with `Cancelled`.
-        // SAFETY: dropped exactly once, here; nothing uses `sched` afterwards.
-        unsafe { ManuallyDrop::drop(&mut lib.sched) };
+        // SAFETY: dropped exactly once, here: no thread is counted in `active`,
+        // new ones see `stopped`, and the workers are joined, so nothing reads
+        // `sched` afterwards (requests that drop below only read `stopped`).
+        unsafe { ManuallyDrop::drop(&mut *self.sched.get()) };
         drop(guests);
     }
 
@@ -284,8 +319,12 @@ impl Library {
         serde_json::to_vec(&doc).unwrap_or_default()
     }
 
+    #[allow(clippy::unused_self)]
     fn new_call_id(&self) -> u64 {
-        self.next_call.fetch_add(1, Ordering::Relaxed)
+        // Process-wide: ids never repeat across shutdown and init, so a stale
+        // id from an earlier library never names a new call.
+        static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
+        NEXT_CALL.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Checks the target and the deadline; returns the function to run.
@@ -335,8 +374,22 @@ impl Library {
     }
 
     /// Starts an async call. The result arrives as an event.
-    pub fn call(&'static self, target_kind: u32, target: u64, args: &[u8], timeout_ms: u64) -> u64 {
+    pub fn call(
+        self: &Arc<Self>,
+        target_kind: u32,
+        target: u64,
+        args: &[u8],
+        timeout_ms: u64,
+    ) -> u64 {
         let call = self.new_call_id();
+        let Some(_active) = self.enter() else {
+            self.push_event(Event {
+                call,
+                status: Status::Refused,
+                bytes: b"the library is shutting down".to_vec(),
+            });
+            return call;
+        };
         let func = match self
             .resolve(target_kind, target, timeout_ms)
             .and_then(|(_, f)| self.admit().map(|()| f))
@@ -354,27 +407,36 @@ impl Library {
         let token = CancelTokenInner::new();
         self.calls.lock().unwrap().insert(call, Arc::clone(&token));
         let req = Box::new(Request {
-            lib: self,
+            lib: Arc::clone(self),
             call,
             func,
             args: args.to_vec(),
             delivery: Some(Delivery::Queue),
             token: Arc::clone(&token),
         });
-        self.sched.submit_service_call(req, token);
+        self.sched().submit_service_call(req, token);
         call
     }
 
     /// Runs a call on the calling thread until it finishes or first waits,
     /// then waits for its result. Returns `(call id, status, bytes)`.
     pub fn call_sync(
-        &'static self,
+        self: &Arc<Self>,
         target_kind: u32,
         target: u64,
         args: &[u8],
         timeout_ms: u64,
     ) -> (u64, Status, Vec<u8>) {
         let call = self.new_call_id();
+        // Counted until the call is handed over (or its guest step returns):
+        // `stop` waits for that, so it never stops a step that is running.
+        let Some(active) = self.enter() else {
+            return (
+                call,
+                Status::Refused,
+                b"the library is shutting down".to_vec(),
+            );
+        };
         let func = match self
             .resolve(target_kind, target, timeout_ms)
             .and_then(|(_, f)| self.admit().map(|()| f))
@@ -388,7 +450,7 @@ impl Library {
         });
         let token = CancelTokenInner::new();
         let req = Box::new(Request {
-            lib: self,
+            lib: Arc::clone(self),
             call,
             func,
             args: args.to_vec(),
@@ -396,6 +458,7 @@ impl Library {
             token: Arc::clone(&token),
         });
         self.start_sync(req, token);
+        drop(active);
         loop {
             if let Some((status, bytes)) = slot
                 .result
@@ -417,7 +480,7 @@ impl Library {
             let top = guest.stack.as_ref().map(BexTaskStack::stack_hi);
             if let Some(top) = top {
                 self.stat_sync_inline.fetch_add(1, Ordering::Relaxed);
-                let sched = &*self.sched;
+                let sched = self.sched();
                 let worker = &mut guest.worker;
                 let mut job = Some((req, token));
                 let mut run = || {
@@ -439,10 +502,13 @@ impl Library {
                 }
                 return;
             }
-            self.give_back_guest(guest);
+            // Its stack could not be mapped: unregister it rather than pool a
+            // guest that every later call would skip.
+            self.guest_count.fetch_sub(1, Ordering::Relaxed);
+            drop(guest);
         }
         self.stat_sync_submitted.fetch_add(1, Ordering::Relaxed);
-        self.sched.submit_service_call(req, token);
+        self.sched().submit_service_call(req, token);
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -454,7 +520,7 @@ impl Library {
             self.guest_count.fetch_sub(1, Ordering::Relaxed);
             return None;
         }
-        let mut worker = OSWorker::new(Arc::clone(&self.sched.runtime));
+        let mut worker = OSWorker::new(Arc::clone(&self.sched().runtime));
         // A new worker starts RUNNING_BAML; a pooled guest must be IDLE.
         worker.enter_idle();
         Some(Guest {
@@ -470,11 +536,16 @@ impl Library {
 
     /// Fires the cancel token of an async call in flight. Returns `false` when
     /// the call is unknown or already finished.
+    ///
+    /// The token fires under the `calls` lock, and `finish` removes the call
+    /// under the same lock before it reads the token: either the cancel comes
+    /// first and the call reports `Cancelled`, or the call has already
+    /// finished and the cancel returns `false`. Never `true` with `Returned`.
     pub fn cancel(&self, call: u64) -> bool {
-        let token = self.calls.lock().unwrap().get(&call).cloned();
-        match token {
+        let calls = self.calls.lock().unwrap();
+        match calls.get(&call) {
             Some(t) => {
-                self.sched.fire_cancel_token(&t);
+                self.sched().fire_cancel_token(t);
                 true
             }
             None => false,
@@ -643,9 +714,74 @@ fn is_panic(e: Value) -> bool {
     }
 }
 
+/// Runs the program's static init with `boot`. On aarch64 the scheduler runs
+/// it as a task on a stack of its own. Elsewhere it runs on the calling
+/// thread, so it runs here on a library thread with a known stack and a
+/// stack limit: a deep initializer then fails `init` with `StackOverflow`
+/// instead of overflowing the host thread's stack.
+///
+/// # Safety
+/// As [`Scheduler::run_program_init_once`].
+unsafe fn run_program_init(sched: &Arc<Scheduler>, boot: &mut OSWorker, init: ProgramInitFn) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: forwarded contract.
+        unsafe { sched.run_program_init_once(boot, init) };
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        /// Stack of the init thread.
+        const INIT_STACK: usize = 16 * 1024 * 1024;
+        /// Below the first frame of the thread: the part of its stack above
+        /// that frame, and the guard page, are well within this.
+        const SLACK: usize = 256 * 1024;
+        struct SendPtr(*mut OSWorker);
+        // SAFETY: the worker is used by one thread at a time: the init thread
+        // while the caller waits for it in `scope`.
+        unsafe impl Send for SendPtr {}
+        let w = SendPtr(boot);
+        let ran = thread::scope(|s| {
+            thread::Builder::new()
+                .name("baml-lib-init".into())
+                .stack_size(INIT_STACK)
+                .spawn_scoped(s, move || {
+                    let w = w;
+                    let here = 0u8;
+                    let top = std::ptr::addr_of!(here) as usize;
+                    let limit = top - INIT_STACK + SLACK + bex2_scheduler::RUNTIME_STACK_RESERVE;
+                    // SAFETY: see `SendPtr`; the worker is registered and RUNNING_BAML.
+                    let boot = unsafe { &mut *w.0 };
+                    boot.set_task_stack_limit(limit as *mut u8);
+                    // SAFETY: forwarded contract.
+                    unsafe { sched.run_program_init_once(boot, init) };
+                    boot.set_task_stack_limit(std::ptr::null_mut());
+                })
+                .map(|h| h.join().is_ok())
+                .unwrap_or(false)
+        });
+        if !ran {
+            boot.throw_message("program initialization could not run (no init thread)");
+        }
+    }
+}
+
+/// Counts a thread in [`Library::active`] while it lives.
+struct Active<'a>(&'a Library);
+
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+// SAFETY: every field is `Sync` except `sched`, whose access rules are on the field.
+unsafe impl Sync for Library {}
+// SAFETY: as above; the library is shared, never moved between threads by value.
+unsafe impl Send for Library {}
+
 /// One host call, as handed to the scheduler. Plain data: no BAML values.
 struct Request {
-    lib: &'static Library,
+    lib: Arc<Library>,
     call: u64,
     func: &'static ExportedFunc,
     args: Vec<u8>,
@@ -688,7 +824,7 @@ impl ServiceCall for Request {
         _argc: usize,
     ) -> Result<(), String> {
         let (mark, ext_mark) = (worker.root_mark(), worker.external_root_mark());
-        let (lib, func, bytes) = (self.lib, self.func, &self.args);
+        let (lib, func, bytes) = (&*self.lib, self.func, &self.args);
         // SAFETY: the scheduler passes `param_count` GC-scanned slots and calls this
         // on a RUNNING_BAML worker outside any task.
         let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
@@ -716,6 +852,10 @@ impl ServiceCall for Request {
         let (status, bytes) = match outcome {
             ServiceOutcome::Refused(why) => (Status::Refused, why.into_bytes()),
             ServiceOutcome::Completed => {
+                // Completion against `cancel`: see `Library::cancel`.
+                if matches!(self.delivery, Some(Delivery::Queue)) {
+                    self.lib.calls.lock().unwrap().remove(&self.call);
+                }
                 let cancelled = self.token.is_cancelled();
                 // SAFETY: forwarded scheduler contract (live slot, no parking).
                 unsafe { self.lib.outcome(worker, task, self.func, cancelled) }
