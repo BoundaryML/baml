@@ -4,13 +4,14 @@
 //!
 //! Host threads never touch BAML memory here, except inside the guest window
 //! of [`Library::call_sync`] (between `exit_idle` and `enter_idle`, managed by
-//! the scheduler).
+//! the scheduler), which runs on a stack the guest owns.
 
 use std::{
     collections::{HashMap, VecDeque},
+    mem::ManuallyDrop,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread::{self, Thread},
 };
@@ -18,13 +19,17 @@ use std::{
 use bex2_heap::{OSWorker, StackMaps};
 use bex2_heap_types::{
     exports::{
-        EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ProgramInitFn, TrampolineFn, UnwindTable,
+        EXPORT_TABLE_VERSION, ExportExt, ExportTable, ExportedFunc, ProgramInitFn, TrampolineFn,
+        UnwindTable,
     },
     object::InstanceObject,
     value::{ObjectHeader, Value, atomic_load_value_relaxed, tag},
 };
 use bex2_runtime::ops::format_value_to_string;
-use bex2_scheduler::{BexTask, CancelTokenInner, Scheduler, ServiceCall, ServiceOutcome};
+use bex2_scheduler::{
+    BexTask, BexTaskStack, CancelTokenInner, Scheduler, ServiceCall, ServiceOutcome,
+};
+use serde_json::json;
 
 use crate::{
     decode::decode_arguments,
@@ -44,20 +49,25 @@ pub enum Status {
     Panicked = 2,
     /// `baml.sys.exit(code)`; bytes = the code as 8-byte little-endian `i64`.
     Exited = 3,
-    /// The host cancelled the call; no bytes.
+    /// The host cancelled the call (or shut the library down while it ran); no bytes.
     Cancelled = 4,
     /// The call's deadline passed; no bytes. Reserved: deadlines are refused until step 2.
     #[allow(dead_code)]
     TimedOut = 5,
-    /// The library refused to carry a value (arguments or result); bytes = a
-    /// UTF-8 message.
+    /// The library refused to carry a value (arguments or result), or could not
+    /// run the call; bytes = a UTF-8 message.
     Refused = 6,
 }
 
 /// Target kinds of `baml_lib_call`. Part of the C ABI.
 pub const TARGET_EXPORT: u32 = 0;
-/// A function value the host holds a handle to (step 2).
+/// A function value the host holds a handle to.
 pub const TARGET_CALLABLE: u32 = 1;
+
+/// Default cap on calls in flight (`baml_lib_config.max_calls = 0`). Each
+/// started call holds an 8 MiB stack mapping (two kernel mappings), so the cap
+/// keeps a library far from Linux's default limit of 65,530 mappings.
+pub const DEFAULT_MAX_CALLS: usize = 16_384;
 
 /// `(call id, status, byte length)` of an event.
 pub type EventHeader = (u64, Status, usize);
@@ -83,8 +93,25 @@ struct SyncSlot {
     thread: Thread,
 }
 
-/// A registered worker that is IDLE while it sits in the pool.
-struct Guest(Box<OSWorker>);
+impl SyncSlot {
+    fn fill(&self, status: Status, bytes: Vec<u8>) {
+        *self
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((status, bytes));
+        self.thread.unpark();
+    }
+}
+
+/// Stack a guest worker runs `call_sync` steps on (decode, the scheduler step,
+/// and encode), so the host thread's own stack only needs a few KiB.
+const GUEST_STACK: usize = 4 * 1024 * 1024;
+
+/// A registered worker that is IDLE while it sits in the pool, with its stack.
+struct Guest {
+    worker: Box<OSWorker>,
+    stack: Option<BexTaskStack>,
+}
 
 // SAFETY: a guest is used by one thread at a time (taken out of the pool under
 // its mutex) and never shares its heap-facing state while idle.
@@ -94,10 +121,21 @@ unsafe impl Send for Guest {}
 /// worker's allocation buffer and adds a check to every collection.
 const MAX_GUESTS: usize = 16;
 
+/// Settings from `baml_lib_config`.
+#[derive(Default, Clone, Copy)]
+pub struct Config {
+    /// Worker threads; 0 = bex2's default.
+    pub workers: u32,
+    /// Cap on calls in flight; 0 = [`DEFAULT_MAX_CALLS`].
+    pub max_calls: u32,
+}
+
 /// Library-wide state. One per loaded library.
 pub struct Library {
     pub program: Program,
-    sched: Arc<Scheduler>,
+    /// Dropped explicitly by [`Library::stop`], before the rest of the library,
+    /// so that requests still held by tasks see `stopped` while they drop.
+    sched: ManuallyDrop<Arc<Scheduler>>,
     next_call: AtomicU64,
     /// Async calls in flight: call id → host cancel token.
     calls: Mutex<HashMap<u64, Arc<CancelTokenInner>>>,
@@ -109,11 +147,17 @@ pub struct Library {
     guest_count: AtomicU64,
     describe: Vec<u8>,
     stopped: AtomicBool,
+    in_flight: AtomicUsize,
+    max_calls: usize,
+    stat_sync_inline: AtomicU64,
+    stat_sync_submitted: AtomicU64,
+    stat_refused_full: AtomicU64,
 }
 
 /// The program's static entry points, as linked into the library.
 pub struct ProgramTables {
     pub export_table: &'static ExportTable,
+    pub export_ext: Option<&'static ExportExt>,
     pub stack_maps: *const usize,
     pub unwind_table: *const UnwindTable,
     pub global_count: usize,
@@ -122,27 +166,35 @@ pub struct ProgramTables {
 
 impl Library {
     /// Creates the runtime, runs static program init on the calling thread,
-    /// and starts the service workers (`workers = 0`: bex2's default).
+    /// and starts the service workers.
     ///
     /// # Safety
     /// `tables` must come from the program linked into this library.
-    pub unsafe fn start(tables: &ProgramTables, workers: u32) -> Result<Self, String> {
+    pub unsafe fn start(tables: &ProgramTables, config: Config) -> Result<Self, String> {
         if tables.export_table.version != EXPORT_TABLE_VERSION {
             return Err(format!(
                 "unsupported export table version {} (expected {EXPORT_TABLE_VERSION})",
                 tables.export_table.version
             ));
         }
-        // SAFETY: the export table is static data emitted by the compiler.
-        let program = unsafe { Program::new(tables.export_table) };
+        // Everything that can fail without side effects comes first.
+        let wake = WakePipe::new()?;
+        // SAFETY: the export tables are static data emitted by the compiler.
+        let program = unsafe { Program::new(tables.export_table, tables.export_ext) };
+        let describe = serde_json::to_vec(&program.describe()).unwrap_or_default();
         // SAFETY: `stack_maps` is the program's static stack-map table.
         let maps = unsafe { StackMaps::decode(tables.stack_maps) };
         let mut boot = OSWorker::new_standalone(tables.global_count, maps, tables.unwind_table);
-        boot.runtime.set_argv(std::env::args().collect());
-        let sched = if workers == 0 {
+        // `args_os`: a non-UTF-8 argument of the host process must not fail `init`.
+        boot.runtime.set_argv(
+            std::env::args_os()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect(),
+        );
+        let sched = if config.workers == 0 {
             Scheduler::new(Arc::clone(&boot.runtime))
         } else {
-            Scheduler::with_worker_count(Arc::clone(&boot.runtime), workers as usize)
+            Scheduler::with_worker_count(Arc::clone(&boot.runtime), config.workers as usize)
         };
         if let Some(init) = tables.init {
             // SAFETY: `boot` is this thread's registered worker; `init` is the program's `$init`.
@@ -157,30 +209,55 @@ impl Library {
         }
         sched.start_service();
         boot.enter_idle();
-        let describe = program.describe();
+        let max_calls = if config.max_calls == 0 {
+            DEFAULT_MAX_CALLS
+        } else {
+            config.max_calls as usize
+        };
+        let boot_guest = Guest {
+            worker: boot,
+            stack: BexTaskStack::try_allocate(GUEST_STACK),
+        };
         Ok(Self {
             program,
-            sched,
+            sched: ManuallyDrop::new(sched),
             next_call: AtomicU64::new(1),
             calls: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::new()),
-            wake: WakePipe::new()?,
+            wake,
             kept: Mutex::new(HashMap::new()),
-            guests: Mutex::new(vec![Guest(boot)]),
+            guests: Mutex::new(vec![boot_guest]),
             guest_count: AtomicU64::new(1),
             describe,
             stopped: AtomicBool::new(false),
+            in_flight: AtomicUsize::new(0),
+            max_calls,
+            stat_sync_inline: AtomicU64::new(0),
+            stat_sync_submitted: AtomicU64::new(0),
+            stat_refused_full: AtomicU64::new(0),
         })
     }
 
-    /// Stops the workers and releases the runtime. No other thread may be
-    /// inside a library call. Waits for any call that computes without waiting.
-    pub fn stop(self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        self.sched.stop_service();
-        self.sched.detach();
-        let guests = std::mem::take(&mut *self.guests.lock().unwrap());
-        drop(self.sched);
+    /// Stops the workers and releases the runtime, in place. Calls that are
+    /// still waiting end: a blocked `call_sync` returns `Cancelled`; async calls
+    /// end without an event.
+    ///
+    /// # Safety
+    /// `this` must be the live library, with no other thread inside a library
+    /// call (blocked `call_sync` threads excepted), and is freed by the caller
+    /// right after.
+    pub unsafe fn stop(this: *mut Self) {
+        // SAFETY: caller contract: exclusive access except for blocked waiters,
+        // which only touch their own `SyncSlot`.
+        let lib = unsafe { &mut *this };
+        lib.stopped.store(true, Ordering::SeqCst);
+        lib.sched.stop_service();
+        lib.sched.detach();
+        let guests = std::mem::take(&mut *lib.guests.lock().unwrap());
+        // Dropping the scheduler drops the requests still held by tasks; each one
+        // sees `stopped` and wakes its `call_sync` waiter with `Cancelled`.
+        // SAFETY: dropped exactly once, here; nothing uses `sched` afterwards.
+        unsafe { ManuallyDrop::drop(&mut lib.sched) };
         drop(guests);
     }
 
@@ -190,6 +267,21 @@ impl Library {
 
     pub fn wake_fd(&self) -> i32 {
         self.wake.read_fd()
+    }
+
+    /// Counters for monitoring and tests, as JSON.
+    pub fn stats(&self) -> Vec<u8> {
+        let doc = json!({
+            "calls_in_flight": self.in_flight.load(Ordering::Relaxed),
+            "max_calls": self.max_calls,
+            "sync_inline": self.stat_sync_inline.load(Ordering::Relaxed),
+            "sync_submitted": self.stat_sync_submitted.load(Ordering::Relaxed),
+            "refused_full": self.stat_refused_full.load(Ordering::Relaxed),
+            "guests": self.guest_count.load(Ordering::Relaxed),
+            "events_queued": self.events.lock().unwrap().len(),
+            "results_kept": self.kept.lock().unwrap().len(),
+        });
+        serde_json::to_vec(&doc).unwrap_or_default()
     }
 
     fn new_call_id(&self) -> u64 {
@@ -214,6 +306,13 @@ impl Library {
                     .program
                     .func(id)
                     .ok_or_else(|| format!("no function with id {target}"))?;
+                if !cfg!(target_arch = "aarch64") && self.program.info(id).may_wait {
+                    return Err(format!(
+                        "function `{}` can wait (sleep, await, spawn, I/O, or a call through a \
+                         function value), and this platform cannot switch tasks yet",
+                        self.program.info(id).qualified
+                    ));
+                }
                 Ok((id, f))
             }
             TARGET_CALLABLE => Err("calling a function handle is not supported yet".to_string()),
@@ -221,11 +320,28 @@ impl Library {
         }
     }
 
+    /// Admits one more call, or refuses it when `max_calls` are in flight.
+    fn admit(&self) -> Result<(), String> {
+        let n = self.in_flight.fetch_add(1, Ordering::AcqRel);
+        if n >= self.max_calls {
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            self.stat_refused_full.fetch_add(1, Ordering::Relaxed);
+            return Err(format!(
+                "too many calls in flight ({} allowed); retry when some finish",
+                self.max_calls
+            ));
+        }
+        Ok(())
+    }
+
     /// Starts an async call. The result arrives as an event.
     pub fn call(&'static self, target_kind: u32, target: u64, args: &[u8], timeout_ms: u64) -> u64 {
         let call = self.new_call_id();
-        let func = match self.resolve(target_kind, target, timeout_ms) {
-            Ok((_, f)) => f,
+        let func = match self
+            .resolve(target_kind, target, timeout_ms)
+            .and_then(|(_, f)| self.admit().map(|()| f))
+        {
+            Ok(f) => f,
             Err(why) => {
                 self.push_event(Event {
                     call,
@@ -242,7 +358,7 @@ impl Library {
             call,
             func,
             args: args.to_vec(),
-            delivery: Delivery::Queue,
+            delivery: Some(Delivery::Queue),
             token: Arc::clone(&token),
         });
         self.sched.submit_service_call(req, token);
@@ -259,8 +375,11 @@ impl Library {
         timeout_ms: u64,
     ) -> (u64, Status, Vec<u8>) {
         let call = self.new_call_id();
-        let func = match self.resolve(target_kind, target, timeout_ms) {
-            Ok((_, f)) => f,
+        let func = match self
+            .resolve(target_kind, target, timeout_ms)
+            .and_then(|(_, f)| self.admit().map(|()| f))
+        {
+            Ok(f) => f,
             Err(why) => return (call, Status::Refused, why.into_bytes()),
         };
         let slot = Arc::new(SyncSlot {
@@ -273,26 +392,60 @@ impl Library {
             call,
             func,
             args: args.to_vec(),
-            delivery: Delivery::Waiter(Arc::clone(&slot)),
+            delivery: Some(Delivery::Waiter(Arc::clone(&slot))),
             token: Arc::clone(&token),
         });
-        match self.take_guest() {
-            Some(mut guest) => {
-                // SAFETY: the guest is IDLE (pool invariant) and owned by this thread
-                // until it is given back.
-                unsafe { self.sched.run_service_inline(&mut guest.0, req, token) };
-                self.give_back_guest(guest);
-            }
-            None => self.sched.submit_service_call(req, token),
-        }
+        self.start_sync(req, token);
         loop {
-            if let Some((status, bytes)) = slot.result.lock().unwrap().take() {
+            if let Some((status, bytes)) = slot
+                .result
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
                 return (call, status, bytes);
             }
             thread::park();
         }
     }
 
+    /// Runs the first step of a sync call through a guest worker on the
+    /// guest's own stack, or hands it to the service workers.
+    fn start_sync(&self, req: Box<Request>, token: Arc<CancelTokenInner>) {
+        #[cfg(target_arch = "aarch64")]
+        if let Some(mut guest) = self.take_guest() {
+            let top = guest.stack.as_ref().map(BexTaskStack::stack_hi);
+            if let Some(top) = top {
+                self.stat_sync_inline.fetch_add(1, Ordering::Relaxed);
+                let sched = &*self.sched;
+                let worker = &mut guest.worker;
+                let mut job = Some((req, token));
+                let mut run = || {
+                    if let Some((req, token)) = job.take() {
+                        // SAFETY: the guest is IDLE (pool invariant) and owned by this
+                        // thread until it is given back.
+                        unsafe { sched.run_service_inline(worker, req, token) };
+                    }
+                };
+                // SAFETY: the guest's stack is used only by this thread while it
+                // holds the guest; `stack_hi` is its 16-byte-aligned top.
+                let ok = unsafe { crate::stack_switch::run_on_stack(top, &mut run) };
+                if ok {
+                    self.give_back_guest(guest);
+                } else {
+                    // Unknown state: unregister the guest instead of reusing it.
+                    self.guest_count.fetch_sub(1, Ordering::Relaxed);
+                    drop(guest);
+                }
+                return;
+            }
+            self.give_back_guest(guest);
+        }
+        self.stat_sync_submitted.fetch_add(1, Ordering::Relaxed);
+        self.sched.submit_service_call(req, token);
+    }
+
+    #[cfg(target_arch = "aarch64")]
     fn take_guest(&self) -> Option<Guest> {
         if let Some(g) = self.guests.lock().unwrap().pop() {
             return Some(g);
@@ -301,12 +454,16 @@ impl Library {
             self.guest_count.fetch_sub(1, Ordering::Relaxed);
             return None;
         }
-        let mut w = OSWorker::new(Arc::clone(&self.sched.runtime));
+        let mut worker = OSWorker::new(Arc::clone(&self.sched.runtime));
         // A new worker starts RUNNING_BAML; a pooled guest must be IDLE.
-        w.enter_idle();
-        Some(Guest(w))
+        worker.enter_idle();
+        Some(Guest {
+            worker,
+            stack: BexTaskStack::try_allocate(GUEST_STACK),
+        })
     }
 
+    #[cfg(target_arch = "aarch64")]
     fn give_back_guest(&self, g: Guest) {
         self.guests.lock().unwrap().push(g);
     }
@@ -375,11 +532,9 @@ impl Library {
 
     /// Routes a finished call's result to its waiter or the event queue.
     fn deliver(&self, call: u64, delivery: Delivery, status: Status, bytes: Vec<u8>) {
+        self.in_flight.fetch_sub(1, Ordering::AcqRel);
         match delivery {
-            Delivery::Waiter(slot) => {
-                *slot.result.lock().unwrap() = Some((status, bytes));
-                slot.thread.unpark();
-            }
+            Delivery::Waiter(slot) => slot.fill(status, bytes),
             Delivery::Queue => {
                 self.calls.lock().unwrap().remove(&call);
                 self.push_event(Event {
@@ -458,10 +613,15 @@ unsafe fn exit_code(e: Value) -> Option<i64> {
     }
     // SAFETY: static class object.
     let cls = unsafe { &*class };
-    // Only `baml.panics.Exit` is both a panic class and named `Exit`.
-    // SAFETY: static class name.
-    let name = unsafe { static_str(cls.name_ptr, cls.name_len) };
-    if cls.is_panic == 0 || name != "Exit" || cls.field_count < 1 {
+    // `baml.panics.Exit`: a panic class named `Exit` in the `baml` package.
+    // SAFETY: static class name and package.
+    let (name, pkg) = unsafe {
+        (
+            static_str(cls.name_ptr, cls.name_len),
+            static_str(cls.package_ptr, cls.package_len),
+        )
+    };
+    if cls.is_panic == 0 || name != "Exit" || pkg != "baml" || cls.field_count < 1 {
         return None;
     }
     // SAFETY: field 0 (`code`) lies after the generic slots.
@@ -489,8 +649,31 @@ struct Request {
     call: u64,
     func: &'static ExportedFunc,
     args: Vec<u8>,
-    delivery: Delivery,
+    /// Taken when the result is delivered; still set in `Drop` means the call
+    /// never finished normally (a panic, or shutdown).
+    delivery: Option<Delivery>,
     token: Arc<CancelTokenInner>,
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        let Some(delivery) = self.delivery.take() else {
+            return;
+        };
+        if self.lib.stopped.load(Ordering::SeqCst) {
+            // Shutdown: only a blocked `call_sync` thread hears about it.
+            if let Delivery::Waiter(slot) = delivery {
+                slot.fill(Status::Cancelled, Vec::new());
+            }
+            return;
+        }
+        self.lib.deliver(
+            self.call,
+            delivery,
+            Status::Refused,
+            b"the library failed while running this call".to_vec(),
+        );
+    }
 }
 
 impl ServiceCall for Request {
@@ -525,7 +708,7 @@ impl ServiceCall for Request {
     }
 
     unsafe fn finish(
-        self: Box<Self>,
+        mut self: Box<Self>,
         worker: &mut OSWorker,
         task: *mut BexTask,
         outcome: ServiceOutcome,
@@ -538,13 +721,9 @@ impl ServiceCall for Request {
                 unsafe { self.lib.outcome(worker, task, self.func, cancelled) }
             }
         };
-        let Request {
-            lib,
-            call,
-            delivery,
-            ..
-        } = *self;
-        lib.deliver(call, delivery, status, bytes);
+        if let Some(delivery) = self.delivery.take() {
+            self.lib.deliver(self.call, delivery, status, bytes);
+        }
     }
 }
 

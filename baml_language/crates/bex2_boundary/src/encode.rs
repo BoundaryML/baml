@@ -309,7 +309,8 @@ impl<'a> Encoder<'a> {
                     self.out.put_u32(idx);
                 } else {
                     self.out.put_u8(dyn_tag::UNLISTED_ENUM);
-                    self.out.put_blob(class_name(class).as_bytes())?;
+                    self.out
+                        .put_blob(self.program.qualified_name(class).as_bytes())?;
                     // SAFETY: static variant name.
                     let name =
                         unsafe { crate::program::static_str((*ev).name_ptr, (*ev).name_len) };
@@ -391,7 +392,8 @@ impl<'a> Encoder<'a> {
             ));
         }
         self.out.put_u8(dyn_tag::UNLISTED_INSTANCE);
-        self.out.put_blob(class_name(class).as_bytes())?;
+        self.out
+            .put_blob(self.program.qualified_name(class).as_bytes())?;
         let fields = class_fields(cls);
         self.out.put_count(fields.len())?;
         self.enter(v, depth)?;
@@ -465,7 +467,7 @@ impl<'a> Encoder<'a> {
         // SAFETY: live map; the fields are word-sized and read atomically.
         let (entries, used, live) = unsafe {
             (
-                (*map).entries,
+                load_word((&raw const (*map).entries).cast::<usize>()) as *mut MapEntriesObject,
                 load_word(&raw const (*map).used),
                 load_word(&raw const (*map).len),
             )

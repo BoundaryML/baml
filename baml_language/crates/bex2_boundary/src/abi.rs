@@ -15,9 +15,9 @@ use std::{
     },
 };
 
-use bex2_heap_types::exports::{ExportTable, UnwindTable};
+use bex2_heap_types::exports::{ExportExt, ExportTable, UnwindTable};
 
-use crate::library::{Library, ProgramTables, Status};
+use crate::library::{Config, Library, ProgramTables, Status};
 
 pub const BAML_LIB_OK: i32 = 0;
 pub const BAML_LIB_TOO_SMALL: i32 = 1;
@@ -39,6 +39,8 @@ pub struct BamlLibConfig {
     pub size: u32,
     /// Worker threads; 0 = one per core (at most 64), or `BAML_WORKERS`.
     pub workers: u32,
+    /// Cap on calls in flight; 0 = 16,384. Read only when `size` covers it.
+    pub max_calls: u32,
 }
 
 /// `baml_lib_result`.
@@ -61,6 +63,7 @@ pub struct BamlLibEvent {
 
 unsafe extern "C" {
     static baml_export_table: ExportTable;
+    static baml_export_ext: ExportExt;
     static baml_stack_maps: usize;
     static baml_unwind_table: UnwindTable;
     static baml_global_count: usize;
@@ -126,6 +129,10 @@ pub unsafe extern "C" fn baml_lib_init(
     err_cap: usize,
     err_len: *mut usize,
 ) -> i32 {
+    if !err_len.is_null() {
+        // SAFETY: caller contract.
+        unsafe { *err_len = 0 };
+    }
     guard(BAML_LIB_ERR_INTERNAL, || {
         let _lock = LIFECYCLE
             .lock()
@@ -133,21 +140,24 @@ pub unsafe extern "C" fn baml_lib_init(
         if !LIB.load(Ordering::Acquire).is_null() {
             return BAML_LIB_ALREADY;
         }
-        let workers = if config.is_null() {
-            0
-        } else {
-            // SAFETY: caller contract; only `workers` is read when `size` covers it.
+        let mut cfg = Config::default();
+        if !config.is_null() {
+            // SAFETY: caller contract; a field is read only when `size` covers it.
             unsafe {
-                if (*config).size as usize >= std::mem::size_of::<BamlLibConfig>() {
-                    (*config).workers
-                } else {
-                    0
+                let size = (*config).size as usize;
+                if size >= std::mem::offset_of!(BamlLibConfig, workers) + 4 {
+                    cfg.workers = (*config).workers;
+                }
+                if size >= std::mem::offset_of!(BamlLibConfig, max_calls) + 4 {
+                    cfg.max_calls = (*config).max_calls;
                 }
             }
-        };
+        }
         let tables = ProgramTables {
             // SAFETY: these symbols are defined by the program object linked into this library.
             export_table: unsafe { &baml_export_table },
+            // SAFETY: as above (`baml_cranelift` always emits it).
+            export_ext: Some(unsafe { &baml_export_ext }),
             stack_maps: &raw const baml_stack_maps,
             unwind_table: &raw const baml_unwind_table,
             // SAFETY: as above.
@@ -155,7 +165,7 @@ pub unsafe extern "C" fn baml_lib_init(
             init: Some(baml_program_init),
         };
         // SAFETY: the tables come from the program linked into this library.
-        match unsafe { Library::start(&tables, workers) } {
+        match unsafe { Library::start(&tables, cfg) } {
             Ok(lib) => {
                 LIB.store(Box::into_raw(Box::new(lib)), Ordering::Release);
                 BAML_LIB_OK
@@ -194,11 +204,30 @@ pub extern "C" fn baml_lib_shutdown() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let p = LIB.swap(ptr::null_mut(), Ordering::AcqRel);
         if !p.is_null() {
-            // SAFETY: `p` came from `Box::into_raw` in `baml_lib_init` and is taken once.
-            let lib = unsafe { Box::from_raw(p) };
-            lib.stop();
+            // SAFETY: `p` came from `Box::into_raw` in `baml_lib_init` and is taken once;
+            // it is stopped in place (requests held by tasks still read it while they
+            // drop), then freed.
+            unsafe {
+                Library::stop(p);
+                drop(Box::from_raw(p));
+            }
         }
     });
+}
+
+/// Copies `doc` into `out` when `out` is non-null and it fits; returns its length.
+///
+/// # Safety
+/// `out` is null or `cap` writable bytes.
+unsafe fn copy_doc(doc: &[u8], out: *mut u8, cap: usize) -> usize {
+    // SAFETY: caller contract.
+    if let Some(buf) = unsafe { output(out, cap) }
+        && !out.is_null()
+        && doc.len() <= buf.len()
+    {
+        buf[..doc.len()].copy_from_slice(doc);
+    }
+    doc.len()
 }
 
 /// Copies the `describe` JSON into `out` when it fits; returns its length
@@ -210,14 +239,22 @@ pub extern "C" fn baml_lib_shutdown() {
 pub unsafe extern "C" fn baml_lib_describe(out: *mut u8, cap: usize) -> usize {
     guard(0, || {
         let Some(lib) = lib() else { return 0 };
-        let doc = lib.describe();
         // SAFETY: caller contract.
-        if let Some(buf) = unsafe { output(out, cap) }
-            && doc.len() <= buf.len()
-        {
-            buf[..doc.len()].copy_from_slice(doc);
-        }
-        doc.len()
+        unsafe { copy_doc(lib.describe(), out, cap) }
+    })
+}
+
+/// Copies counters (calls in flight, sync calls run inline or handed to a
+/// worker, refusals, ...) as JSON into `out` when it fits; returns its length.
+///
+/// # Safety
+/// `out` is null or `cap` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_stats(out: *mut u8, cap: usize) -> usize {
+    guard(0, || {
+        let Some(lib) = lib() else { return 0 };
+        // SAFETY: caller contract.
+        unsafe { copy_doc(&lib.stats(), out, cap) }
     })
 }
 
@@ -262,6 +299,18 @@ pub unsafe extern "C" fn baml_lib_call_sync(
     out_cap: usize,
     result: *mut BamlLibResult,
 ) -> i32 {
+    if !result.is_null() {
+        // Defined contents on every error return.
+        // SAFETY: caller contract.
+        unsafe {
+            *result = BamlLibResult {
+                call: 0,
+                status: 0,
+                reserved: 0,
+                len: 0,
+            };
+        }
+    }
     guard(BAML_LIB_ERR_INTERNAL, || {
         let Some(lib) = lib() else {
             return BAML_LIB_ERR_NOT_INITIALIZED;

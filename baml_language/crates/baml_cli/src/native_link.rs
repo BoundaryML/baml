@@ -669,6 +669,7 @@ const BOUNDARY_EXPORTS: &[&str] = &[
     "baml_lib_cancel",
     "baml_lib_wake_fd",
     "baml_lib_next_event",
+    "baml_lib_stats",
 ];
 
 /// Static library filename for `bex2_boundary` (`--shared` builds, Unix only).

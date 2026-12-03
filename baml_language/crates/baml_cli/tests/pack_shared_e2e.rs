@@ -222,6 +222,7 @@ const REFUSED: u32 = 6;
 struct Config {
     size: u32,
     workers: u32,
+    max_calls: u32,
 }
 
 #[repr(C)]
@@ -260,6 +261,7 @@ struct Host {
     cancel_fn: CancelFn,
     wake_fd_fn: WakeFdFn,
     next_event_fn: NextEventFn,
+    stats_fn: DescribeFn,
     describe: Json,
     ids: HashMap<String, u64>,
     /// Finished async calls, filled by the dispatcher thread.
@@ -271,6 +273,10 @@ impl Host {
     /// Loads and initializes a library. `dispatch`: start a thread that drains
     /// events into `done` (tests that read events by hand pass `false`).
     fn load(path: &Path, dispatch: bool) -> Arc<Self> {
+        Self::load_with(path, dispatch, 4, 0)
+    }
+
+    fn load_with(path: &Path, dispatch: bool, workers: u32, max_calls: u32) -> Arc<Self> {
         // SAFETY: loading a library we just built; its initializers are Rust's.
         let lib = unsafe { libloading::Library::new(path) }.expect("load library");
         // SAFETY: the symbols have the declared C signatures (see baml_lib.h).
@@ -278,8 +284,9 @@ impl Host {
             let init: InitFn = *lib.get(b"baml_lib_init").unwrap();
             let describe: DescribeFn = *lib.get(b"baml_lib_describe").unwrap();
             let cfg = Config {
-                size: 8,
-                workers: 4,
+                size: 12,
+                workers,
+                max_calls,
             };
             let mut err = vec![0u8; 1024];
             let mut err_len = 0usize;
@@ -316,6 +323,7 @@ impl Host {
                 cancel_fn: *lib.get(b"baml_lib_cancel").unwrap(),
                 wake_fd_fn: *lib.get(b"baml_lib_wake_fd").unwrap(),
                 next_event_fn: *lib.get(b"baml_lib_next_event").unwrap(),
+                stats_fn: *lib.get(b"baml_lib_stats").unwrap(),
                 lib,
                 describe,
                 ids,
@@ -332,6 +340,16 @@ impl Host {
                 .unwrap();
         }
         host
+    }
+
+    fn stats(&self) -> Json {
+        // SAFETY: plain C calls with a valid buffer.
+        unsafe {
+            let n = (self.stats_fn)(std::ptr::null_mut(), 0);
+            let mut buf = vec![0u8; n];
+            (self.stats_fn)(buf.as_mut_ptr(), n);
+            serde_json::from_slice(&buf).unwrap()
+        }
     }
 
     fn id(&self, name: &str) -> u64 {
@@ -838,6 +856,18 @@ function chain(n: int) -> Node {
         i += 1;
     }
     head
+}
+function spin(n: int) -> int throws never {
+    let i = 0;
+    let s = 0;
+    while (i < n) {
+        s += i % 7;
+        i += 1;
+    }
+    s
+}
+function dur(ms: int) -> baml.time.Duration throws never {
+    baml.time.Duration.from_milliseconds(ms)
 }
 function fanout(n: int) -> int {
     let fs: baml.future.Future<int, never>[] = [];
@@ -1669,4 +1699,216 @@ fn shared_shutdown_then_init_again() {
         let shutdown: ShutdownFn = *host.lib.get(b"baml_lib_shutdown").unwrap();
         shutdown();
     }
+}
+
+// ============================================================================
+// Review fixes (step 2, part 0)
+// ============================================================================
+
+/// C1: a host thread with a 64 KiB stack (half the musl default) can call,
+/// sync and async, including a deeply nested argument. The test body keeps its
+/// own stack use small: raw bytes, no JSON.
+#[test]
+fn shared_calls_from_a_small_host_stack() {
+    let h = main_host();
+    let h2 = Arc::clone(&h);
+    let deep = {
+        let mut w = W::new().arg();
+        for _ in 0..250 {
+            w = w.u8(7).u32(1);
+        }
+        w.u8(0).bytes()
+    };
+    let int_args = W::new().arg().i64(3).bytes();
+    let (echo_int, echo_unknown) = (h.id("echo_int"), h.id("echo_unknown"));
+    let t = thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let (st, bytes) = h2.sync_raw(0, echo_int, &int_args, 0);
+            assert_eq!((st, bytes.as_slice()), (RETURNED, &3i64.to_le_bytes()[..]));
+            let (st, _) = h2.sync_raw(0, echo_unknown, &deep, 0);
+            assert_eq!(st, RETURNED);
+            // SAFETY: valid argument buffer.
+            let c = unsafe { (h2.call_fn)(0, echo_int, int_args.as_ptr(), int_args.len(), 0) };
+            let (st, bytes) = h2.wait(c, Duration::from_secs(60));
+            assert_eq!((st, bytes.as_slice()), (RETURNED, &3i64.to_le_bytes()[..]));
+        })
+        .unwrap();
+    t.join()
+        .expect("a call from a 64 KiB thread must not crash");
+}
+
+/// The cancel-before-start path, made certain: one worker, kept busy by a call
+/// that only computes, so the cancelled call cannot start before the cancel.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_cancel_before_start_with_a_busy_worker() {
+    let h = Host::load_with(&pack_shared("boundary_one_worker", MAIN_SRC), true, 1, 0);
+    let busy = h.call("spin", &W::new().arg().i64(200_000_000).bytes());
+    let c = h.call("nap", &W::new().arg().i64(60_000).bytes());
+    assert_eq!(h.cancel(c), OK);
+    let t = Instant::now();
+    assert_eq!(h.wait(c, Duration::from_secs(120)).0, CANCELLED);
+    // It ended only after the busy call freed the worker, and without sleeping.
+    assert_eq!(h.wait(busy, Duration::from_secs(120)).0, RETURNED);
+    assert!(t.elapsed() < Duration::from_secs(60));
+}
+
+/// More sync calls running inline at once than there are guest workers: the
+/// rest are handed to the service workers.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_sync_calls_beyond_the_guest_pool() {
+    let h = Host::load_with(&pack_shared("boundary_guests", MAIN_SRC), true, 4, 0);
+    let before = h.stats()["sync_submitted"].as_u64().unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(24));
+    let threads: Vec<_> = (0..24)
+        .map(|_| {
+            let (h, b) = (Arc::clone(&h), Arc::clone(&barrier));
+            thread::spawn(move || {
+                b.wait();
+                // Long enough that all 24 overlap; it never waits, so it holds its guest.
+                let (st, _) = h.sync("spin", &W::new().arg().i64(20_000_000).bytes());
+                assert_eq!(st, RETURNED);
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let stats = h.stats();
+    assert!(stats["guests"].as_u64().unwrap() <= 16, "{stats}");
+    assert!(
+        stats["sync_submitted"].as_u64().unwrap() > before,
+        "{stats}"
+    );
+}
+
+/// M2: a cap on calls in flight; the call over the cap is refused, not crashed.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_calls_in_flight_cap() {
+    let h = Host::load_with(&pack_shared("boundary_cap", MAIN_SRC), true, 2, 8);
+    let calls: Vec<u64> = (0..8)
+        .map(|_| h.call("nap", &W::new().arg().i64(300).bytes()))
+        .collect();
+    let r = h.run("echo_int", &W::new().arg().i64(1).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(
+        text(&r).contains("too many calls in flight"),
+        "{}",
+        text(&r)
+    );
+    let r = h.sync("echo_int", &W::new().arg().i64(1).bytes());
+    assert_eq!(r.0, REFUSED);
+    for c in calls {
+        assert_eq!(h.wait(c, Duration::from_secs(60)).0, RETURNED);
+    }
+    assert_eq!(
+        h.returned(
+            "echo_int",
+            h.sync("echo_int", &W::new().arg().i64(2).bytes())
+        ),
+        json!(2)
+    );
+}
+
+/// M6: `shutdown` wakes a thread blocked in `call_sync` with `Cancelled`.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_shutdown_wakes_a_blocked_sync_call() {
+    type ShutdownFn = unsafe extern "C" fn();
+    let host = Host::load(&pack_shared("boundary_shutdown_wait", OTHER_SRC), false);
+    let h2 = Arc::clone(&host);
+    let t = thread::spawn(move || h2.sync("late", &W::new().arg().i64(60_000).bytes()).0);
+    thread::sleep(Duration::from_millis(200));
+    // SAFETY: the symbol has the declared C signature; the only other thread is blocked.
+    unsafe {
+        let shutdown: ShutdownFn = *host.lib.get(b"baml_lib_shutdown").unwrap();
+        shutdown();
+    }
+    assert_eq!(t.join().unwrap(), CANCELLED);
+}
+
+/// M3: `init` works when the host process has a non-UTF-8 argument.
+#[test]
+fn shared_init_with_non_utf8_argv() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = pack_shared("boundary_argv", OTHER_SRC);
+    let script = r#"
+import ctypes, sys
+lib = ctypes.CDLL(sys.argv[1])
+rc = lib.baml_lib_init(None, None, 0, None)
+print(rc)
+"#;
+    let out = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(&path)
+        .arg(std::ffi::OsStr::from_bytes(b"\xff\xfe"))
+        .output()
+        .expect("python3");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "0",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// M5: a class from outside the root package in a signature is listed with
+/// its qualified name; one with private fields crosses only as a handle.
+#[test]
+fn shared_types_outside_the_root_package() {
+    let h = main_host();
+    let ret = &h.func("dur")["returns"];
+    assert_eq!(ret["kind"], "class");
+    let def = h.type_def(ret["id"].as_u64().expect("Duration is listed"));
+    assert_eq!(def["qualified_name"], "baml.time.Duration");
+    assert_eq!(def["kind"], "opaque", "{def}");
+}
+
+/// M1: `describe` says which functions can wait; on targets without task
+/// switching they are refused instead of aborting the process.
+#[test]
+fn shared_functions_that_wait_are_marked() {
+    let h = main_host();
+    assert_eq!(h.func("nap")["may_wait"], true);
+    assert_eq!(h.func("fanout")["may_wait"], true);
+    assert_eq!(h.func("echo_int")["may_wait"], false);
+    assert_eq!(h.func("birthday")["may_wait"], false);
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let r = h.sync("nap", &W::new().arg().i64(1).bytes());
+        assert_eq!(r.0, REFUSED);
+        assert!(text(&r).contains("cannot switch tasks"), "{}", text(&r));
+    }
+}
+
+/// Minor review findings: `describe(NULL, cap)` copies nothing, the result of
+/// a failed `call_sync` is zeroed.
+#[test]
+fn shared_out_parameters_on_errors() {
+    let h = main_host();
+    let mut res = Res {
+        call: 0xabab,
+        status: 0xabab,
+        reserved: 0,
+        len: 0xabab,
+    };
+    // SAFETY: valid pointers; a null `out` with a non-zero capacity is invalid.
+    let rc = unsafe {
+        (h.call_sync_fn)(
+            0,
+            0,
+            std::ptr::null(),
+            5,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &raw mut res,
+        )
+    };
+    assert_eq!(rc, -2);
+    assert_eq!((res.call, res.status, res.len), (0, 0, 0));
 }

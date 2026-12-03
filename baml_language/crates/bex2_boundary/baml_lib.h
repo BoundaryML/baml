@@ -10,6 +10,18 @@
  * Threads: every function may be called from any thread, at the same time,
  * except `baml_lib_init` and `baml_lib_shutdown`, which must not race with any
  * other call. Function ids and type ids come from `baml_lib_describe`.
+ *
+ * Host stack: a calling thread needs at least 64 KiB of free stack. BAML code,
+ * argument decoding and result encoding never run on the host thread's stack:
+ * `call_sync` switches to a stack the library owns.
+ *
+ * Loading: every library built this way exports the same names, so load each
+ * with dlopen (RTLD_LOCAL); do not link two of them into one executable.
+ * dlclose after baml_lib_shutdown is not supported (a runtime thread for I/O
+ * outlives shutdown).
+ *
+ * Out-parameters: on an error return (a negative code), out-parameters hold
+ * zeros where the function documents it, and are otherwise left untouched.
  */
 #ifndef BAML_LIB_H
 #define BAML_LIB_H
@@ -27,10 +39,10 @@ extern "C" {
 #define BAML_LIB_EMPTY 2                 /* no event queued */
 #define BAML_LIB_ALREADY 3               /* already initialized */
 #define BAML_LIB_UNKNOWN_CALL 4          /* no such call (finished, or never started) */
-#define BAML_LIB_ERR_NOT_INITIALIZED -1
-#define BAML_LIB_ERR_INVALID_ARGUMENT -2 /* null pointer with a non-zero length */
-#define BAML_LIB_ERR_INIT_FAILED -3      /* program init threw; message returned */
-#define BAML_LIB_ERR_INTERNAL -4         /* a bug in the library; it did not crash */
+#define BAML_LIB_ERR_NOT_INITIALIZED (-1)
+#define BAML_LIB_ERR_INVALID_ARGUMENT (-2) /* null pointer with a non-zero length */
+#define BAML_LIB_ERR_INIT_FAILED (-3)      /* program init threw; message returned */
+#define BAML_LIB_ERR_INTERNAL (-4)         /* a bug in the library; it did not crash */
 
 /* Call status (see FORMAT.md, "Results"). */
 #define BAML_LIB_RETURNED 0
@@ -49,8 +61,9 @@ extern "C" {
 #define BAML_LIB_EVENT_FINISHED 1
 
 typedef struct {
-    uint32_t size;    /* sizeof(baml_lib_config) */
-    uint32_t workers; /* worker threads; 0 = one per core, at most 64 (BAML_WORKERS overrides) */
+    uint32_t size;      /* sizeof(baml_lib_config); fields beyond it are not read */
+    uint32_t workers;   /* worker threads; 0 = one per core, at most 64 (BAML_WORKERS overrides) */
+    uint32_t max_calls; /* calls in flight; 0 = 16384. Calls over it end with BAML_LIB_REFUSED */
 } baml_lib_config;
 
 typedef struct {
@@ -72,15 +85,18 @@ typedef struct {
  * initialization on the calling thread, and starts the worker threads.
  * `config` may be NULL. On BAML_LIB_ERR_INIT_FAILED, up to `err_cap` bytes of
  * a UTF-8 message are copied into `err` and its full length is stored in
- * `*err_len` (both may be NULL).
+ * `*err_len` (both may be NULL); on any other return `*err_len` is 0.
  */
 int32_t baml_lib_init(const baml_lib_config *config, uint8_t *err, size_t err_cap,
                       size_t *err_len);
 
 /*
- * Stops the workers and frees the runtime. Calls still in flight are dropped
- * without an event. Waits for any call that computes without ever waiting
- * (cancellation cannot stop it yet). baml_lib_init may be called again after.
+ * Stops the workers and frees the runtime. Async calls still in flight end
+ * without an event; a thread blocked in baml_lib_call_sync returns
+ * BAML_LIB_CANCELLED. Waits for any call that computes without ever waiting
+ * (cancellation cannot stop it yet). Remove the wake fd from your poll set
+ * first: it is closed, and its number may be reused. baml_lib_init may be
+ * called again after.
  */
 void baml_lib_shutdown(void);
 
@@ -94,10 +110,23 @@ void baml_lib_shutdown(void);
  * {"kind": "map", "key": K, "value": V}, {"kind": "optional", "of": T},
  * {"kind": "tuple", "items": [...]}, {"kind": "union", "members": [...]},
  * {"kind": "class"|"enum", "id": N, "name": "..."}, {"kind": "literal", "value": v}, ...
- * Copies the JSON into `out` when it fits and returns its length (0 when not
- * initialized). Call with cap = 0 to ask for the length.
+ * Functions also carry "qualified_name", "throws" (a type), "type_params" (a
+ * count), "method_of" (a type id or null) and "may_wait" (true when the
+ * function can sleep, await, spawn, do I/O or call a function value: such a
+ * function is refused on targets that cannot switch tasks, today every target
+ * but aarch64). Types also carry "qualified_name"; the list holds every class
+ * and enum an exported signature can carry. "opaque" types cross as handles.
+ * Copies the JSON into `out` when `out` is non-NULL and it fits, and returns
+ * its length (0 when not initialized). Call with out = NULL to ask the length.
  */
 size_t baml_lib_describe(uint8_t *out, size_t cap);
+
+/*
+ * Counters as JSON ("calls_in_flight", "max_calls", "sync_inline",
+ * "sync_submitted", "refused_full", "guests", "events_queued",
+ * "results_kept"), copied like baml_lib_describe. For monitoring and tests.
+ */
+size_t baml_lib_stats(uint8_t *out, size_t cap);
 
 /*
  * Starts an async call. Returns its call id at once; the result arrives as a
@@ -115,7 +144,7 @@ uint64_t baml_lib_call(uint32_t target_kind, uint64_t target, const uint8_t *arg
  * thread blocks. Fills `*result`. Returns BAML_LIB_OK when the result bytes
  * were copied into `out`, or BAML_LIB_TOO_SMALL when they did not fit: then
  * `result->len` is the needed length and the bytes are kept for
- * baml_lib_take(result->call, ...).
+ * baml_lib_take(result->call, ...). On a negative return `*result` is zeroed.
  */
 int32_t baml_lib_call_sync(uint32_t target_kind, uint64_t target, const uint8_t *args,
                            size_t args_len, uint64_t timeout_ms, uint8_t *out, size_t out_cap,

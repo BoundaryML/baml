@@ -5,7 +5,7 @@ This is the contract between a compiled BAML library and its hosts. Host code
 library never trusts the bytes it receives: anything malformed ends the call
 with status `Refused` and a message.
 
-Format version: **1** (reported as `"format": 1` by `baml_lib_describe`).
+Format version: **2** (reported as `"format": 2` by `baml_lib_describe`).
 
 ## Conventions
 
@@ -17,7 +17,13 @@ Format version: **1** (reported as `"format": 1` by `baml_lib_describe`).
 - Function ids and type ids are positions in the lists returned by
   `baml_lib_describe`. They are stable for one build of a library.
 - Values nest at most **256** levels deep. Deeper values are refused in both
-  directions.
+  directions. Every value counts one level below the value that holds it: list
+  elements, map keys and values, tuple items, class fields, and also the inner
+  value of an optional or a union in a typed position. A self-describing value
+  counts one level per tag.
+- Every type a signature can carry is listed by `describe`: the program's own
+  classes and enums, and those of other packages (`baml.time.Duration`) that an
+  exported signature names, with their qualified names.
 
 ## Two forms
 
@@ -36,22 +42,28 @@ A value is written in one of two forms.
 |---|---|
 | `int` | `i64` |
 | `float` | `f64` |
-| `bool` | `u8`: `0` or `1` (anything else is refused) |
+| `bool` | `u8`: `0` or `1` (anything else is refused; the same holds for every byte below that is described as 0 or 1) |
 | `null` | nothing |
 | literal (`"a"`, `3`, `true`, `1.5`) | nothing (the type says the value) |
 | `string` | `len`, then `bytes(len)` of UTF-8 (invalid UTF-8 is refused) |
 | `uint8array` | `len`, then `bytes(len)` |
-| `bigint` | `u8` sign (`1` = negative), `len`, then `bytes(len)`: magnitude, little-endian. The library writes the shortest magnitude (no trailing zero bytes; zero has length 0) and accepts any length |
-| class `C` | each declared field, in declaration order, in its typed form (no names, no count) |
+| `bigint` | `u8` sign (`0` or `1` = negative), `len`, then `bytes(len)`: magnitude, little-endian. The library writes the shortest magnitude (no trailing zero bytes; zero has length 0) and accepts any length |
+| class `C` | each declared field, in declaration order, in its typed form (no names, no count). For a generic class, the field types are as `describe` lists them (type parameters are `unknown`); the library leaves the instance's type-argument slots empty |
+| opaque class (`"kind": "opaque"` in `describe`: files, sockets, tokens, and classes with a private field, whose name starts with `_`) | not supported yet; refused (it will cross as a handle) |
 | enum `E` | `u32` variant index (declaration order, as listed by `describe`) |
 | `T?` | `u8` present (`0` or `1`), then `T` when present |
 | `T[]` | `len` elements, then each element as `T` |
-| `map<K, V>` | `len` entries, then for each entry `K` then `V` (insertion order) |
+| `map<K, V>` | `len` entries, then for each entry `K` then `V` (insertion order). Host to library: a repeated key keeps its first position and takes the last value. Keys must be hashable (strings, ints, bools, floats, enums); anything else is refused |
 | `(A, B, ...)` | each item in order (no count) |
-| union `A \| B \| ...`, library → host | `u32` member index (order as listed by `describe`), then the value as that member |
+| union `A \| B \| ...`, library → host | `u32` member index (order as listed by `describe`), then the value as that member. The index is the first member, in that order, that accepts the value (so `string \| "a"` reports `"a"` as the `string` member) |
 | union, host → library | the self-describing form (the library picks the member, see below) |
 | `unknown`, interface | the self-describing form |
 | function, future, type, files, sockets, tokens | not supported yet (they need handles); refused |
+
+The typed form depends on the direction in one place: a union inside it is a
+member index plus the value from library to host, and a self-describing value
+from host to library. This holds at any depth, including the fields of a tag
+10 instance.
 
 Example: `Person { name: "Ada", age: 36 }`
 
@@ -82,8 +94,9 @@ A tag byte, then:
 | 13 | instance of a class that is not listed | class name (`len`, UTF-8), `len` field count, then per field: name (`len`, UTF-8) and the value self-describing. Library → host only (thrown runtime errors, for example) |
 | 14 | value of an enum that is not listed | enum name, variant name (each `len`, UTF-8). Library → host only |
 
-Class names of tags 13 and 14 are `package.Name` for library types
-(`baml.Exit`) and `Name` for the program's own types.
+Class names of tags 13 and 14 are qualified: `package.namespace.Name` for
+library types (`baml.panics.UserPanic`) and `namespace.Name` for the program's
+own types.
 
 ## Arguments
 
@@ -116,17 +129,19 @@ Each finished call has a status and bytes:
 |---|---|---|
 | Returned | 0 | the result in the typed form of the return type |
 | Threw | 1 | the thrown value, self-describing |
-| Panicked | 2 | the panic value, self-describing. Runtime panics (division by zero, index out of bounds) are panic-marked strings |
+| Panicked | 2 | the panic value, self-describing. Runtime panics (division by zero, index out of bounds) are strings (tag 4); their text is a message for people, not a stable format |
 | Exited | 3 | the code passed to `baml.sys.exit`, as `i64` |
 | Cancelled | 4 | nothing. Reported whenever the host cancelled the call, even if BAML code caught the cancellation and returned |
 | TimedOut | 5 | nothing (deadlines are refused until step 2) |
-| Refused | 6 | a UTF-8 message, not length-prefixed. Arguments the library refused, or a result or thrown value it could not copy (a cycle, more than 256 levels, a value that needs a handle). In the second case the function did run |
+| Refused | 6 | a UTF-8 message, not length-prefixed. The library did not run the call (bad arguments, an unknown function id or target kind, a non-zero deadline, too many calls in flight, a function that can wait on a platform that cannot switch tasks, an internal failure), or could not copy its result or thrown value (a cycle, more than 256 levels, a value that needs a handle). In the last case the function did run |
 
 ## Limits and checks
 
-- Every length is checked against the bytes left before anything is
-  allocated. A count of zero-byte values (`null[]`, a list of empty classes) is
-  bounded by the input size plus 65,536.
+- Every length is checked against the bytes left. Room reserved ahead of
+  reading elements comes from one budget for the whole input (one element per
+  input byte); a container that claims more grows as its elements arrive. A
+  count of zero-byte values (`null[]`, a list of empty classes) is bounded by
+  the input size plus 65,536.
 - A value that contains itself (a cycle) cannot be copied and is refused. A
   value shared twice without a cycle is copied twice.
 - Results are snapshots. A result shared with tasks the call left running may

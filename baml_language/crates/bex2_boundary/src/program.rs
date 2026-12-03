@@ -1,25 +1,58 @@
 //! Read-only view of the program tables emitted by `baml_cranelift`
-//! (`baml_export_table`), plus small helpers over `TypeObject`s and the
-//! `describe` JSON.
+//! (`baml_export_table` and `baml_export_ext`), plus small helpers over
+//! `TypeObject`s and the `describe` JSON.
 //!
 //! Function id = position in the export table's function list. Type id =
-//! position in its type list. Both are stable for one build of a library.
+//! position in this program's type list: first the types the export table
+//! lists (the root package), then every other class or enum reachable from an
+//! exported signature, in a fixed walk order. Both are stable for one build.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bex2_heap_types::{
-    exports::{ExportTable, ExportedFunc, ExportedParam, ExportedType},
+    exports::{
+        EXPORT_EXT_VERSION, EXPORT_FLAG_MAY_WAIT, EXPORT_FLAG_METHOD, ExportExt, ExportTable,
+        ExportedFunc, ExportedParam,
+    },
     object::{ClassObject, EnumVariantObject, FieldDesc, TypeKind, TypeObject},
 };
 use serde_json::{Value as Json, json};
 
+/// One entry of the type list.
+pub struct TypeEntry {
+    /// Class or enum object; null for an interface.
+    pub class: *const ClassObject,
+    pub ty: *const TypeObject,
+    pub name: &'static str,
+    pub qualified: String,
+}
+
+/// Facts about one exported function beyond the export table.
+#[derive(Default)]
+pub struct FuncInfo {
+    pub qualified: String,
+    pub throws: *const TypeObject,
+    pub self_class: *const ClassObject,
+    pub type_params: u32,
+    pub may_wait: bool,
+    pub is_method: bool,
+}
+
 /// Static tables of one compiled program.
 pub struct Program {
     pub funcs: &'static [ExportedFunc],
-    pub types: &'static [ExportedType],
+    pub infos: Vec<FuncInfo>,
+    pub types: Vec<TypeEntry>,
     /// `ClassObject` address (class or enum) → type id.
     class_ids: HashMap<usize, u32>,
+    /// `ClassObject` address → qualified name, for every emitted class and enum.
+    qualified: HashMap<usize, &'static str>,
 }
+
+// SAFETY: every pointer here targets immutable static `.rodata` of the program.
+unsafe impl Send for Program {}
+// SAFETY: as above; the program is never mutated after construction.
+unsafe impl Sync for Program {}
 
 /// Returns `&[T]` for a `(ptr, len)` pair from a static table.
 ///
@@ -46,33 +79,129 @@ pub unsafe fn static_str(ptr: *const u8, len: usize) -> &'static str {
 
 impl Program {
     /// # Safety
-    /// `table` must be a valid export table emitted by `baml_cranelift`, living
-    /// for the rest of the process.
-    pub unsafe fn new(table: &'static ExportTable) -> Self {
+    /// `table` (and `ext` when present) must be valid tables emitted by
+    /// `baml_cranelift`, living for the rest of the process.
+    pub unsafe fn new(table: &'static ExportTable, ext: Option<&'static ExportExt>) -> Self {
         // SAFETY: the export table's arrays are static `.rodata` emitted with these lengths.
         let funcs = unsafe { static_slice(table.funcs_ptr, table.func_count) };
         // SAFETY: as above.
-        let types = unsafe { static_slice(table.types_ptr, table.type_count) };
-        let mut class_ids = HashMap::new();
-        for (i, t) in types.iter().enumerate() {
+        let listed = unsafe { static_slice(table.types_ptr, table.type_count) };
+        let ext = ext.filter(|e| e.version == EXPORT_EXT_VERSION);
+
+        let mut qualified = HashMap::new();
+        let mut infos: Vec<FuncInfo> = Vec::with_capacity(funcs.len());
+        if let Some(e) = ext {
+            // SAFETY: static arrays emitted with these lengths.
+            for c in unsafe { static_slice(e.classes_ptr, e.class_count) } {
+                // SAFETY: static name bytes.
+                qualified.insert(c.class as usize, unsafe {
+                    static_str(c.name_ptr, c.name_len)
+                });
+            }
+            // SAFETY: as above.
+            let fext = unsafe { static_slice(e.funcs_ptr, e.func_count) };
+            for fx in fext.iter().take(funcs.len()) {
+                infos.push(FuncInfo {
+                    // SAFETY: static name bytes.
+                    qualified: unsafe { static_str(fx.qualified_name_ptr, fx.qualified_name_len) }
+                        .to_string(),
+                    throws: fx.throws_ty,
+                    self_class: fx.self_class,
+                    type_params: fx.type_param_count,
+                    may_wait: fx.flags & EXPORT_FLAG_MAY_WAIT != 0,
+                    is_method: fx.flags & EXPORT_FLAG_METHOD != 0,
+                });
+            }
+        }
+        while infos.len() < funcs.len() {
+            let f = &funcs[infos.len()];
+            infos.push(FuncInfo {
+                // SAFETY: static name bytes.
+                qualified: unsafe { static_str(f.name_ptr, f.name_len) }.to_string(),
+                // Without the extension table, assume the worst.
+                may_wait: true,
+                ..FuncInfo::default()
+            });
+        }
+
+        let mut prog = Self {
+            funcs,
+            infos,
+            types: Vec::new(),
+            class_ids: HashMap::new(),
+            qualified,
+        };
+        for t in listed {
             if t.ty.is_null() {
                 continue;
             }
-            // SAFETY: `t.ty` is a static `TypeObject`.
-            let class = unsafe { (*t.ty).class };
-            if !class.is_null() {
-                class_ids.insert(class as usize, u32::try_from(i).unwrap_or(u32::MAX));
-            }
+            // SAFETY: static type object and name.
+            let (class, name) = unsafe { ((*t.ty).class, static_str(t.name_ptr, t.name_len)) };
+            prog.push_type(class, t.ty, name);
         }
-        Self {
-            funcs,
-            types,
-            class_ids,
+        // Every other class or enum an exported signature can carry.
+        let mut seen = HashSet::new();
+        let mut roots: Vec<*const TypeObject> = Vec::new();
+        for (f, info) in funcs.iter().zip(&prog.infos) {
+            roots.extend(Self::params(f).iter().map(|p| p.ty));
+            roots.push(f.return_ty);
+            roots.push(info.throws);
+        }
+        for ty in roots {
+            prog.discover(ty, &mut seen);
+        }
+        prog
+    }
+
+    fn push_type(&mut self, class: *const ClassObject, ty: *const TypeObject, name: &'static str) {
+        if !class.is_null() && self.class_ids.contains_key(&(class as usize)) {
+            return;
+        }
+        let id = u32::try_from(self.types.len()).unwrap_or(u32::MAX);
+        if !class.is_null() {
+            self.class_ids.insert(class as usize, id);
+        }
+        let qualified = if class.is_null() {
+            name.to_string()
+        } else {
+            self.qualified_name(class)
+        };
+        self.types.push(TypeEntry {
+            class,
+            ty,
+            name,
+            qualified,
+        });
+    }
+
+    /// Walks a type and lists every class and enum it names.
+    fn discover(&mut self, ty: *const TypeObject, seen: &mut HashSet<usize>) {
+        let mut stack = vec![ty];
+        while let Some(ty) = stack.pop() {
+            if ty.is_null() || !seen.insert(ty as usize) {
+                continue;
+            }
+            // SAFETY: static type object.
+            let t = unsafe { &*ty };
+            stack.extend(type_args(t).iter().copied());
+            if matches!(t.kind, TypeKind::Class | TypeKind::Enum) && !t.class.is_null() {
+                // SAFETY: static class object and name.
+                let cls = unsafe { &*t.class };
+                let name = unsafe { static_str(cls.name_ptr, cls.name_len) };
+                self.push_type(t.class, ty, name);
+                if t.kind == TypeKind::Class && !is_opaque_class(cls) {
+                    stack.extend(class_fields(cls).iter().map(|fd| fd.ty));
+                }
+            }
         }
     }
 
     pub fn func(&self, id: u32) -> Option<&'static ExportedFunc> {
         self.funcs.get(id as usize)
+    }
+
+    pub fn info(&self, id: u32) -> &FuncInfo {
+        &self.infos[id as usize]
     }
 
     pub fn params(f: &'static ExportedFunc) -> &'static [ExportedParam] {
@@ -88,21 +217,25 @@ impl Program {
     /// Class (or enum) object of a listed type id.
     pub fn class_of(&self, id: u32) -> Option<*const ClassObject> {
         let t = self.types.get(id as usize)?;
-        if t.ty.is_null() {
-            return None;
+        (!t.class.is_null()).then_some(t.class)
+    }
+
+    /// `package.namespace.Name` (just `namespace.Name` for the program's own types).
+    pub fn qualified_name(&self, class: *const ClassObject) -> String {
+        match self.qualified.get(&(class as usize)) {
+            Some(q) => (*q).to_string(),
+            None => class_name(class),
         }
-        // SAFETY: `t.ty` is a static `TypeObject`.
-        let class = unsafe { (*t.ty).class };
-        (!class.is_null()).then_some(class)
     }
 
     /// The `describe` document: every exported function and type, as JSON.
-    pub fn describe(&self) -> Vec<u8> {
+    pub fn describe(&self) -> Json {
         let funcs: Vec<Json> = self
             .funcs
             .iter()
+            .zip(&self.infos)
             .enumerate()
-            .map(|(id, f)| {
+            .map(|(id, (f, info))| {
                 let params: Vec<Json> = Self::params(f)
                     .iter()
                     .map(|p| {
@@ -114,13 +247,24 @@ impl Program {
                         })
                     })
                     .collect();
+                let method_of = if info.is_method {
+                    self.type_id_of(info.self_class)
+                        .map_or(Json::Null, Json::from)
+                } else {
+                    Json::Null
+                };
                 json!({
                     "id": id,
                     // SAFETY: function names and docs are static strings.
                     "name": unsafe { static_str(f.name_ptr, f.name_len) },
+                    "qualified_name": info.qualified,
                     "doc": unsafe { static_str(f.doc_ptr, f.doc_len) },
                     "params": params,
                     "returns": self.describe_type(f.return_ty, 0),
+                    "throws": self.describe_type(info.throws, 0),
+                    "type_params": info.type_params,
+                    "method_of": method_of,
+                    "may_wait": info.may_wait,
                 })
             })
             .collect();
@@ -130,19 +274,17 @@ impl Program {
             .enumerate()
             .map(|(id, t)| self.describe_type_def(id, t))
             .collect();
-        let doc = json!({
-            "format": 1,
+        json!({
+            "format": 2,
             "functions": funcs,
             "types": types,
-        });
-        serde_json::to_vec(&doc).unwrap_or_default()
+        })
     }
 
-    fn describe_type_def(&self, id: usize, t: &ExportedType) -> Json {
-        // SAFETY: type names are static strings.
-        let name = unsafe { static_str(t.name_ptr, t.name_len) };
+    fn describe_type_def(&self, id: usize, t: &TypeEntry) -> Json {
+        let (name, qualified) = (t.name, t.qualified.as_str());
         if t.ty.is_null() {
-            return json!({ "id": id, "name": name, "kind": "unknown" });
+            return json!({ "id": id, "name": name, "qualified_name": qualified, "kind": "unknown" });
         }
         // SAFETY: `t.ty` is a static `TypeObject`.
         let ty = unsafe { &*t.ty };
@@ -151,7 +293,7 @@ impl Program {
                 // SAFETY: `ty.class` is a static `ClassObject`.
                 let class = unsafe { &*ty.class };
                 if is_opaque_class(class) {
-                    return json!({ "id": id, "name": name, "kind": "opaque" });
+                    return json!({ "id": id, "name": name, "qualified_name": qualified, "kind": "opaque" });
                 }
                 let fields: Vec<Json> = class_fields(class)
                     .iter()
@@ -163,7 +305,7 @@ impl Program {
                         })
                     })
                     .collect();
-                json!({ "id": id, "name": name, "kind": "class", "fields": fields })
+                json!({ "id": id, "name": name, "qualified_name": qualified, "kind": "class", "fields": fields })
             }
             TypeKind::Enum if !ty.class.is_null() => {
                 // SAFETY: `ty.class` is a static enum `ClassObject`.
@@ -178,10 +320,12 @@ impl Program {
                         }
                     })
                     .collect();
-                json!({ "id": id, "name": name, "kind": "enum", "variants": variants })
+                json!({ "id": id, "name": name, "qualified_name": qualified, "kind": "enum", "variants": variants })
             }
-            TypeKind::Interface => json!({ "id": id, "name": name, "kind": "interface" }),
-            _ => json!({ "id": id, "name": name, "kind": "unknown" }),
+            TypeKind::Interface => {
+                json!({ "id": id, "name": name, "qualified_name": qualified, "kind": "interface" })
+            }
+            _ => json!({ "id": id, "name": name, "qualified_name": qualified, "kind": "unknown" }),
         }
     }
 
@@ -281,13 +425,27 @@ pub fn enum_variants(class: &ClassObject) -> &'static [*const EnumVariantObject]
     unsafe { static_slice(class.variants_ptr, class.variant_count) }
 }
 
-/// A class whose instances hold a Rust object (files, sockets, tokens, ...):
-/// it has a slot but no declared fields. Such values need a handle (step 2).
+/// A class whose values cannot be copied field by field, so they cross as
+/// handles:
+/// - its instances hold a Rust object (files, sockets, cancel tokens): the
+///   class has slots but no declared fields (`@@rust_type`);
+/// - or it has a private field (a name starting with `_`), which the host must
+///   not read or set (`baml.time.Duration` keeps `_nanoseconds`).
 pub fn is_opaque_class(class: &ClassObject) -> bool {
-    class.field_count > 0 && class.fields_ptr.is_null()
+    if class.is_enum != 0 {
+        return false;
+    }
+    if class.field_count > 0 && class.fields_ptr.is_null() {
+        return true;
+    }
+    class_fields(class).iter().any(|fd| {
+        // SAFETY: static field name.
+        unsafe { static_str(fd.name_ptr, fd.name_len) }.starts_with('_')
+    })
 }
 
-/// Display name of a class, `package.Name` when the package is known.
+/// Display name of a class, `package.Name` when the package is known (used
+/// when the extension table has no qualified name for it).
 pub fn class_name(class: *const ClassObject) -> String {
     if class.is_null() {
         return "<unknown class>".to_string();

@@ -46,6 +46,10 @@ pub struct Reader<'a> {
     /// take at least one byte are bounded by the input length anyway; this
     /// bounds the zero-byte ones (`null`, literals, empty classes and tuples).
     budget: usize,
+    /// Elements the decoder may still reserve ahead of reading them, shared by
+    /// every container of the input (one per input byte). A container that
+    /// claims more grows as its elements are actually read.
+    reserve_left: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -57,6 +61,7 @@ impl<'a> Reader<'a> {
             bytes,
             pos: 0,
             budget: bytes.len().saturating_add(Self::EXTRA_BUDGET),
+            reserve_left: bytes.len(),
         }
     }
 
@@ -78,15 +83,17 @@ impl<'a> Reader<'a> {
     }
 
     /// Checks that `count` more values may follow, and returns a capacity that
-    /// is safe to pre-allocate for them.
-    pub fn check_count(&self, count: usize) -> Result<usize, String> {
+    /// is safe to pre-allocate for them (taken from the shared reserve budget).
+    pub fn check_count(&mut self, count: usize) -> Result<usize, String> {
         if count > self.budget {
             return Err(format!(
                 "length {count} is larger than the input can hold (at offset {})",
                 self.pos
             ));
         }
-        Ok(count.min(self.remaining()).min(1 << 20))
+        let cap = count.min(self.remaining()).min(self.reserve_left);
+        self.reserve_left -= cap;
+        Ok(cap)
     }
 
     pub fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
@@ -223,6 +230,11 @@ mod tests {
         assert!(r.blob().is_err());
         let mut r = Reader::new(&[0xff, 0xff, 0xff, 0x7f]);
         assert!(r.count().is_err());
+        // Nested containers share one reserve budget: the total stays below the input size.
+        let input = [0u8; 64];
+        let mut r = Reader::new(&input);
+        let total: usize = (0..20).map(|_| r.check_count(60).unwrap()).sum();
+        assert!(total <= input.len(), "reserved {total}");
         let mut r = Reader::new(&[2, 0, 0, 0, 0xc3, 0x28]);
         assert!(r.str().is_err());
     }

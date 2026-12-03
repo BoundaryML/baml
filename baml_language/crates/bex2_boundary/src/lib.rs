@@ -42,3 +42,5 @@ mod encode;
 mod format;
 mod library;
 mod program;
+#[cfg(target_arch = "aarch64")]
+mod stack_switch;
