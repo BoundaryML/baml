@@ -1,6 +1,7 @@
 //! `baml cloud usage` and `baml cloud billing`.
 
 use std::{
+    borrow::Cow,
     io::{self, Write},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -12,10 +13,15 @@ use bcs_api::cloud::billing::{
 use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use super::{Cloud, CloudCommand, CloudScope, Detail, Fields, optional, time, word};
+use super::{
+    Cloud, CloudCommand, CloudScope, Detail, Item, bytes, optional, time, time_ms, word, yes_no,
+};
 use crate::{
     ExitCode,
-    output::{CommandContext, Outcome, Report, Style, table},
+    output::{
+        CommandContext, Outcome, Report, Style,
+        layout::{Column, Fields, Table},
+    },
     reporter::Reporter,
 };
 
@@ -25,21 +31,21 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 pub(crate) enum UsageCommands {
     /// Show how much the organization recorded, day by day.
     #[command(
-        after_long_help = "Examples:\n  Show the last 30 days:\n    baml cloud usage show\n\n  Show the last week:\n    baml cloud usage show --days 7"
+        after_long_help = "Examples:\n  Show the last 30 days:\n    baml cloud usage get\n\n  Show the last week:\n    baml cloud usage get --days 7"
     )]
-    Show(UsageShowArgs),
+    Get(UsageGetArgs),
 }
 
 impl UsageCommands {
     pub(crate) fn run(&self, cx: &CommandContext, scope: &CloudScope) -> Result<ExitCode> {
         match self {
-            Self::Show(args) => super::run(args, cx, scope),
+            Self::Get(args) => super::run(args, cx, scope),
         }
     }
 }
 
 #[derive(Args, Debug)]
-pub(crate) struct UsageShowArgs {
+pub(crate) struct UsageGetArgs {
     /// How many days back from now to report.
     #[arg(long, value_name = "N", default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..))]
     pub days: u32,
@@ -50,61 +56,82 @@ pub(crate) struct UsageShowArgs {
 #[serde(transparent)]
 pub(crate) struct UsageReport(Usage);
 
-/// A time in milliseconds since the Unix epoch, as RFC 3339.
-fn time_ms(unix_ms: i64) -> String {
-    jiff::Timestamp::from_millisecond(unix_ms)
-        .map_or_else(|_| unix_ms.to_string(), |time| time.to_string())
+/// A data volume Boundary may not have measured yet.
+fn volume(style: &Style, volume: Option<i64>) -> String {
+    volume.map_or_else(|| style.dim("-"), count_bytes)
 }
 
-fn bytes(volume: Option<i64>) -> String {
-    volume.map_or_else(|| "-".to_owned(), |bytes| bytes.to_string())
+fn count_bytes(volume: i64) -> String {
+    bytes(u64::try_from(volume).unwrap_or(0))
 }
 
 impl Report for UsageReport {
-    fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
+    fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
         let usage = &self.0;
-        writeln!(
-            out,
-            "Period: {} to {}",
-            time_ms(usage.start_unix_ms),
-            time_ms(usage.end_unix_ms)
-        )?;
-        writeln!(out, "Spans: {}", usage.span_count)?;
-        writeln!(out, "Payloads: {}", usage.payload_count)?;
-        writeln!(out, "Data volume: {} bytes", bytes(usage.data_volume))?;
+        let mut fields: Vec<(Cow<'static, str>, String)> = vec![
+            (
+                "Period".into(),
+                format!(
+                    "{} {} {}",
+                    time_ms(usage.start_unix_ms),
+                    style.dim("to"),
+                    time_ms(usage.end_unix_ms)
+                ),
+            ),
+            ("Spans".into(), usage.span_count.to_string()),
+            ("Payloads".into(), usage.payload_count.to_string()),
+            ("Data volume".into(), volume(style, usage.data_volume)),
+        ];
         if usage.unmeasured_payload_count > 0 {
-            writeln!(
-                out,
-                "Measured so far: {} bytes; {} payload(s) not yet measured",
-                usage.measured_data_volume, usage.unmeasured_payload_count
-            )?;
+            fields.push((
+                "Measured so far".into(),
+                format!(
+                    "{} {}",
+                    count_bytes(usage.measured_data_volume),
+                    style.dim(format!(
+                        "({} payload(s) not yet measured)",
+                        usage.unmeasured_payload_count
+                    ))
+                ),
+            ));
         }
+        Fields::new(fields)
+            .heading(style.accent("Usage"))
+            .write(out, style)?;
         if usage.daily.is_empty() {
             return Ok(());
         }
         writeln!(out)?;
-        let rows: Vec<Vec<String>> = usage
+        let rows = usage
             .daily
             .iter()
             .map(|day| {
                 vec![
-                    // The day, without its midnight.
-                    time_ms(day.day_unix_ms)
-                        .split('T')
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned(),
+                    jiff::Timestamp::from_millisecond(day.day_unix_ms).map_or_else(
+                        |_| day.day_unix_ms.to_string(),
+                        |time| time.to_zoned(jiff::tz::TimeZone::UTC).date().to_string(),
+                    ),
                     day.span_count.to_string(),
                     day.payload_count.to_string(),
-                    bytes(day.data_volume),
+                    volume(style, day.data_volume),
                 ]
             })
             .collect();
-        table::write(out, &["DAY", "SPANS", "PAYLOADS", "BYTES"], &rows)
+        Table::new(
+            vec![
+                Column::text("DAY"),
+                Column::number("SPANS"),
+                Column::number("PAYLOADS"),
+                Column::number("DATA"),
+            ],
+            rows,
+        )
+        .heading(style.accent("By day"))
+        .write(out, style)
     }
 }
 
-impl CloudCommand for UsageShowArgs {
+impl CloudCommand for UsageGetArgs {
     type Output = UsageReport;
 
     fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
@@ -128,9 +155,9 @@ impl CloudCommand for UsageShowArgs {
 pub(crate) enum BillingCommands {
     /// Show the organization's plan and billing status.
     #[command(
-        after_long_help = "Examples:\n  Show the selected organization's plan:\n    baml cloud billing show"
+        after_long_help = "Examples:\n  Show the selected organization's plan:\n    baml cloud billing get"
     )]
-    Show(BillingShowArgs),
+    Get(BillingGetArgs),
     /// Show what each plan charges.
     #[command(
         after_long_help = "Examples:\n  Show the price tiers:\n    baml cloud billing pricing"
@@ -156,7 +183,7 @@ pub(crate) enum BillingCommands {
 impl BillingCommands {
     pub(crate) fn run(&self, cx: &CommandContext, scope: &CloudScope) -> Result<ExitCode> {
         match self {
-            Self::Show(args) => super::run(args, cx, scope),
+            Self::Get(args) => super::run(args, cx, scope),
             Self::Pricing(args) => super::run(args, cx, scope),
             Self::Upgrade(args) => super::run(args, cx, scope),
             Self::Checkout(args) => super::run(args, cx, scope),
@@ -166,7 +193,7 @@ impl BillingCommands {
 }
 
 #[derive(Args, Debug)]
-pub(crate) struct BillingShowArgs {}
+pub(crate) struct BillingGetArgs {}
 
 #[derive(Args, Debug)]
 pub(crate) struct BillingPricingArgs {}
@@ -210,11 +237,15 @@ pub(crate) struct BillingPortalArgs {
     pub no_open: bool,
 }
 
-impl Fields for Billing {
-    fn fields(&self) -> Vec<(&'static str, String)> {
+impl Item for Billing {
+    fn heading(&self) -> String {
+        "Billing".to_owned()
+    }
+
+    fn fields(&self, style: &Style) -> Vec<(&'static str, String)> {
         let mut fields = vec![
             ("Plan", word(&self.plan)),
-            ("Status", optional(self.status.as_deref())),
+            ("Status", optional(style, self.status.as_deref())),
         ];
         if let Some(end) = self.current_period_end {
             let label = if self.cancel_at_period_end {
@@ -230,27 +261,28 @@ impl Fields for Billing {
         ));
         if let Some(usage) = &self.rolling_usage {
             fields.push(("Spans this period", usage.span_count.to_string()));
+            let measuring = if usage.data_volume_complete {
+                String::new()
+            } else {
+                format!(" {}", style.dim("(still being measured)"))
+            };
             fields.push((
-                "Data volume this period",
+                "Data this period",
                 format!(
-                    "{} of {} free bytes{}",
-                    usage.data_volume_bytes,
-                    usage.free_data_volume_bytes,
-                    if usage.data_volume_complete {
-                        ""
-                    } else {
-                        " (still being measured)"
-                    }
+                    "{} of {} free{measuring}",
+                    count_bytes(usage.data_volume_bytes),
+                    count_bytes(usage.free_data_volume_bytes),
                 ),
             ));
-            fields.push(("Over the free tier", yes_no(usage.over_free_tier)));
+            let over = if usage.over_free_tier {
+                style.bad("yes")
+            } else {
+                style.good("no")
+            };
+            fields.push(("Over the free tier", over));
         }
         fields
     }
-}
-
-fn yes_no(value: bool) -> String {
-    if value { "yes" } else { "no" }.to_owned()
 }
 
 /// What each plan charges.
@@ -259,13 +291,8 @@ fn yes_no(value: bool) -> String {
 pub(crate) struct PricingReport(Pricing);
 
 impl Report for PricingReport {
-    fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
+    fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
         let pricing = &self.0;
-        writeln!(
-            out,
-            "Amounts are in the minor unit of {}.",
-            pricing.currency
-        )?;
         let mut rows = Vec::new();
         for (plan, charge, price) in [
             ("starter", "base", &pricing.starter.base),
@@ -273,20 +300,37 @@ impl Report for PricingReport {
             ("pro", "base", &pricing.base),
             ("pro", "data volume", &pricing.data_volume),
         ] {
-            tiers(plan, charge, price, &mut rows);
+            tiers(style, plan, charge, price, &mut rows);
         }
-        writeln!(out)?;
-        table::write(out, &["PLAN", "CHARGE", "UP TO", "PER UNIT", "FLAT"], &rows)
+        Table::new(
+            vec![
+                Column::text("PLAN"),
+                Column::text("CHARGE"),
+                Column::number("UP TO"),
+                Column::number("PER UNIT"),
+                Column::number("FLAT"),
+            ],
+            rows,
+        )
+        .heading(format!(
+            "{} {}",
+            style.accent("Pricing"),
+            style.dim(format!(
+                "(amounts in the minor unit of {})",
+                pricing.currency
+            ))
+        ))
+        .write(out, style)
     }
 }
 
-fn tiers(plan: &str, charge: &str, price: &UsagePrice, rows: &mut Vec<Vec<String>>) {
+fn tiers(style: &Style, plan: &str, charge: &str, price: &UsagePrice, rows: &mut Vec<Vec<String>>) {
     rows.extend(price.tiers.iter().map(|tier| {
         vec![
             plan.to_owned(),
             charge.to_owned(),
             tier.up_to
-                .map_or_else(|| "no limit".to_owned(), |limit| limit.to_string()),
+                .map_or_else(|| style.dim("no limit"), |limit| limit.to_string()),
             tier.unit_amount_minor.clone(),
             tier.flat_amount_minor.clone(),
         ]
@@ -302,24 +346,29 @@ pub(crate) enum UpgradeReport {
 }
 
 impl Report for UpgradeReport {
-    fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
+    fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
         match self {
-            Self::Quote(quote) => {
-                writeln!(
-                    out,
-                    "Due now: {} (minor unit of {})",
-                    quote.amount_due, quote.currency
-                )?;
-                writeln!(out, "Next renewal: {}", time(quote.next_renewal_at))?;
-                writeln!(out, "Quote: {}", quote.quote_id)?;
-                writeln!(out, "Quote expires: {}", time(quote.expires_at))
-            }
+            Self::Quote(quote) => Fields::new(vec![
+                (
+                    "Due now".into(),
+                    format!(
+                        "{} {}",
+                        quote.amount_due,
+                        style.dim(format!("(minor unit of {})", quote.currency))
+                    ),
+                ),
+                ("Next renewal".into(), time(quote.next_renewal_at)),
+                ("Quote".into(), quote.quote_id.clone()),
+                ("Quote expires".into(), time(quote.expires_at)),
+            ])
+            .heading(style.accent("Upgrade to pro"))
+            .write(out, style),
             Self::Confirmed(result) => {
                 match &result.payment_url {
                     Some(url) if result.payment_required => {
-                        writeln!(out, "Payment required: {url}")?;
+                        writeln!(out, "Payment required: {}", style.url(url))?;
                     }
-                    _ => writeln!(out, "Upgraded to pro.")?,
+                    _ => writeln!(out, "{}", style.good("Upgraded to pro."))?,
                 }
                 if result.review_required {
                     writeln!(out, "Boundary is reviewing the upgrade.")?;
@@ -337,8 +386,8 @@ pub(crate) struct Link {
 }
 
 impl Report for Link {
-    fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
-        writeln!(out, "{}", self.url)
+    fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
+        writeln!(out, "{}", style.url(&self.url))
     }
 }
 
@@ -352,7 +401,7 @@ impl Link {
     }
 }
 
-impl CloudCommand for BillingShowArgs {
+impl CloudCommand for BillingGetArgs {
     type Output = Detail<Billing>;
 
     fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
@@ -444,15 +493,17 @@ mod tests {
         assert_eq!(
             text_of(&UsageReport(usage)),
             "\
-Period: 2027-01-14T00:00:00Z to 2027-01-16T00:00:00Z
-Spans: 40
-Payloads: 7
-Data volume: - bytes
-Measured so far: 900 bytes; 2 payload(s) not yet measured
+Usage
+  Period           2027-01-14T00:00:00Z to 2027-01-16T00:00:00Z
+  Spans            40
+  Payloads         7
+  Data volume      -
+  Measured so far  900 B (2 payload(s) not yet measured)
 
-DAY         SPANS  PAYLOADS  BYTES
-2027-01-14  30     5         900
-2027-01-15  10     2         -
+By day
+  DAY         SPANS  PAYLOADS   DATA
+  2027-01-14     30         5  900 B
+  2027-01-15     10         2      -
 "
         );
     }
@@ -464,16 +515,15 @@ DAY         SPANS  PAYLOADS  BYTES
         assert!(
             text.starts_with(
                 "\
-Amounts are in the minor unit of usd.
-
-PLAN     CHARGE       UP TO     PER UNIT  FLAT
-starter  base         1000      0         0
-starter  base         no limit  0.5       0
+Pricing (amounts in the minor unit of usd)
+  PLAN     CHARGE          UP TO  PER UNIT  FLAT
+  starter  base             1000         0     0
+  starter  base         no limit       0.5     0
 "
             ),
             "{text}"
         );
-        assert_eq!(text.lines().count(), 11, "{text}");
+        assert_eq!(text.lines().count(), 10, "{text}");
     }
 
     #[test]
@@ -486,10 +536,11 @@ starter  base         no limit  0.5       0
         assert_eq!(
             text_of(&UpgradeReport::Quote(quote)),
             "\
-Due now: 2000 (minor unit of usd)
-Next renewal: 2027-02-14T00:00:00Z
-Quote: quote_1
-Quote expires: 2027-01-15T08:10:00Z
+Upgrade to pro
+  Due now        2000 (minor unit of usd)
+  Next renewal   2027-02-14T00:00:00Z
+  Quote          quote_1
+  Quote expires  2027-01-15T08:10:00Z
 "
         );
         let paid: UpgradeResult = serde_json::from_value(

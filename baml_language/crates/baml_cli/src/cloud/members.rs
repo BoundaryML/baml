@@ -2,15 +2,17 @@
 
 use anyhow::{Context as _, Result};
 use bcs_api::cloud::{
-    members::{Invitation, Member},
+    members::{Invitation, Member, MemberStatus},
     organizations::Role,
 };
 use clap::{Args, Subcommand, ValueEnum};
 
-use super::{Cloud, CloudCommand, CloudScope, Detail, Fields, Listing, Row, optional, time, word};
+use super::{
+    Cloud, CloudCommand, CloudScope, Detail, Item, Listing, Row, id, optional, time, word,
+};
 use crate::{
     ExitCode,
-    output::{CommandContext, Outcome},
+    output::{CommandContext, Outcome, Style, layout::Column},
     reporter::Reporter,
 };
 
@@ -83,29 +85,47 @@ pub(crate) struct MembersDeleteArgs {
 }
 
 impl Row for Member {
-    const COLUMNS: &'static [&'static str] = &["EMAIL", "NAME", "ROLE", "STATUS", "ID"];
+    const COLUMNS: &'static [Column] = &[
+        Column::text("EMAIL"),
+        Column::text("NAME"),
+        Column::text("ROLE"),
+        Column::text("STATUS"),
+        Column::text("ID"),
+    ];
+    const PLURAL: &'static str = "members";
 
-    fn cells(&self) -> Vec<String> {
+    fn cells(&self, style: &Style) -> Vec<String> {
         vec![
             self.email.clone(),
-            optional(self.name.as_deref()),
+            optional(style, self.name.as_deref()),
             word(&self.role),
-            word(&self.status),
-            self.id.clone(),
+            status(style, self.status),
+            id(style, &self.id),
         ]
     }
 }
 
-impl Fields for Member {
-    fn fields(&self) -> Vec<(&'static str, String)> {
+impl Item for Member {
+    fn heading(&self) -> String {
+        self.email.clone()
+    }
+
+    fn fields(&self, style: &Style) -> Vec<(&'static str, String)> {
         vec![
-            ("Email", self.email.clone()),
-            ("Name", optional(self.name.as_deref())),
+            ("Name", optional(style, self.name.as_deref())),
             ("Role", word(&self.role)),
-            ("Status", word(&self.status)),
-            ("ID", self.id.clone()),
-            ("User ID", self.user_id.clone()),
+            ("Status", status(style, self.status)),
+            ("ID", id(style, &self.id)),
+            ("User ID", id(style, &self.user_id)),
         ]
+    }
+}
+
+fn status(style: &Style, status: MemberStatus) -> String {
+    match status {
+        MemberStatus::Active => style.good(word(&status)),
+        MemberStatus::Inactive => style.dim(word(&status)),
+        MemberStatus::Pending => word(&status),
     }
 }
 
@@ -211,25 +231,34 @@ pub(crate) struct InvitationsDeleteArgs {
 }
 
 impl Row for Invitation {
-    const COLUMNS: &'static [&'static str] = &["EMAIL", "ROLE", "EXPIRES", "ID"];
+    const COLUMNS: &'static [Column] = &[
+        Column::text("EMAIL"),
+        Column::text("ROLE"),
+        Column::text("EXPIRES"),
+        Column::text("ID"),
+    ];
+    const PLURAL: &'static str = "pending invitations";
 
-    fn cells(&self) -> Vec<String> {
+    fn cells(&self, style: &Style) -> Vec<String> {
         vec![
             self.email.clone(),
             word(&self.role),
             time(self.expires_at),
-            self.id.clone(),
+            id(style, &self.id),
         ]
     }
 }
 
-impl Fields for Invitation {
-    fn fields(&self) -> Vec<(&'static str, String)> {
+impl Item for Invitation {
+    fn heading(&self) -> String {
+        self.email.clone()
+    }
+
+    fn fields(&self, style: &Style) -> Vec<(&'static str, String)> {
         vec![
-            ("Email", self.email.clone()),
             ("Role", word(&self.role)),
             ("Expires", time(self.expires_at)),
-            ("ID", self.id.clone()),
+            ("ID", id(style, &self.id)),
         ]
     }
 }

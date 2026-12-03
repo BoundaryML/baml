@@ -10,10 +10,10 @@ use bcs_api::cloud::{
 };
 use clap::{Args, Subcommand};
 
-use super::{Cloud, CloudCommand, CloudScope, Detail, Fields, Listing, Row, time};
+use super::{Cloud, CloudCommand, CloudScope, Detail, Item, Listing, Row, bytes, id, time_ms};
 use crate::{
     ExitCode,
-    output::{CommandContext, Outcome},
+    output::{CommandContext, Outcome, Style, layout::Column},
     reporter::Reporter,
 };
 
@@ -26,9 +26,9 @@ pub(crate) enum DashboardsCommands {
     List(DashboardsListArgs),
     /// Show one dashboard.
     #[command(
-        after_long_help = "Examples:\n  Show a dashboard by the ID `baml cloud dashboards list` shows:\n    baml cloud dashboards show dsh_123"
+        after_long_help = "Examples:\n  Show a dashboard by the ID `baml cloud dashboards list` shows:\n    baml cloud dashboards get dsh_123"
     )]
-    Show(DashboardsShowArgs),
+    Get(DashboardsGetArgs),
     /// Create a dashboard from an HTML file.
     #[command(
         after_long_help = "Examples:\n  Create a dashboard that queries your personal environment:\n    baml cloud dashboards create latency.html --key latency --name \"Latency\"\n\n  Create one that queries production:\n    baml cloud dashboards create latency.html --key latency --env production"
@@ -55,7 +55,7 @@ impl DashboardsCommands {
     pub(crate) fn run(&self, cx: &CommandContext, scope: &CloudScope) -> Result<ExitCode> {
         match self {
             Self::List(args) => super::run(args, cx, scope),
-            Self::Show(args) => super::run(args, cx, scope),
+            Self::Get(args) => super::run(args, cx, scope),
             Self::Create(args) => super::run(args, cx, scope),
             Self::Update(args) => super::run(args, cx, scope),
             Self::Delete(args) => super::run(args, cx, scope),
@@ -68,7 +68,7 @@ impl DashboardsCommands {
 pub(crate) struct DashboardsListArgs {}
 
 #[derive(Args, Debug)]
-pub(crate) struct DashboardsShowArgs {
+pub(crate) struct DashboardsGetArgs {
     /// The dashboard's ID.
     pub id: String,
 }
@@ -114,48 +114,71 @@ pub(crate) struct DashboardsHistoryArgs {
 }
 
 impl Row for Dashboard {
-    const COLUMNS: &'static [&'static str] = &["KEY", "NAME", "VERSION", "SAVED", "ID"];
+    const COLUMNS: &'static [Column] = &[
+        Column::text("KEY"),
+        Column::text("NAME"),
+        Column::number("VERSION"),
+        Column::text("SAVED"),
+        Column::text("ID"),
+    ];
+    const PLURAL: &'static str = "dashboards";
 
-    fn cells(&self) -> Vec<String> {
+    fn cells(&self, style: &Style) -> Vec<String> {
         vec![
             self.key.clone(),
             self.latest.name.clone(),
             self.latest.version.to_string(),
-            time(self.latest.created_at),
-            self.id.clone(),
+            saved(self.latest.created_at),
+            id(style, &self.id),
         ]
     }
 }
 
-impl Fields for Dashboard {
-    fn fields(&self) -> Vec<(&'static str, String)> {
+impl Item for Dashboard {
+    fn heading(&self) -> String {
+        self.latest.name.clone()
+    }
+
+    fn fields(&self, style: &Style) -> Vec<(&'static str, String)> {
         vec![
-            ("Name", self.latest.name.clone()),
             ("Key", self.key.clone()),
-            ("ID", self.id.clone()),
             ("Version", self.latest.version.to_string()),
-            ("Size", format!("{} bytes", self.latest.size)),
-            ("Saved", time(self.latest.created_at)),
-            ("Saved by", self.latest.created_by.clone()),
-            ("SHA-256", self.latest.sha256.clone()),
+            ("Size", bytes(self.latest.size)),
+            ("Saved", saved(self.latest.created_at)),
+            ("Saved by", id(style, &self.latest.created_by)),
+            ("SHA-256", style.dim(&self.latest.sha256)),
+            ("ID", id(style, &self.id)),
         ]
     }
 }
 
 impl Row for DashboardVersion {
-    const COLUMNS: &'static [&'static str] =
-        &["VERSION", "NAME", "BYTES", "SAVED", "SAVED BY", "ID"];
+    const COLUMNS: &'static [Column] = &[
+        Column::number("VERSION"),
+        Column::text("NAME"),
+        Column::number("SIZE"),
+        Column::text("SAVED"),
+        Column::text("SAVED BY"),
+        Column::text("ID"),
+    ];
+    const PLURAL: &'static str = "versions";
 
-    fn cells(&self) -> Vec<String> {
+    fn cells(&self, style: &Style) -> Vec<String> {
         vec![
             self.version.to_string(),
             self.name.clone(),
-            self.size.to_string(),
-            time(self.created_at),
-            self.created_by.clone(),
-            self.id.clone(),
+            bytes(self.size),
+            saved(self.created_at),
+            id(style, &self.created_by),
+            id(style, &self.id),
         ]
     }
+}
+
+/// When a version was saved. The SDK documents `created_at` as Unix seconds,
+/// but Boundary sends Unix milliseconds.
+fn saved(created_at: u64) -> String {
+    time_ms(i64::try_from(created_at).unwrap_or(i64::MAX))
 }
 
 fn read_html(path: &std::path::Path) -> Result<Vec<u8>> {
@@ -189,7 +212,7 @@ impl CloudCommand for DashboardsListArgs {
     }
 }
 
-impl CloudCommand for DashboardsShowArgs {
+impl CloudCommand for DashboardsGetArgs {
     type Output = Detail<Dashboard>;
 
     fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {

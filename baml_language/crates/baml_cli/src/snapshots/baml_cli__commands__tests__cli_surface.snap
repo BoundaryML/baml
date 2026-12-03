@@ -112,10 +112,10 @@ baml cloud recordings query
   <sql>
 baml cloud recordings schema
   <table>
-baml cloud org
-baml cloud org list
-baml cloud org show
-baml cloud org create
+baml cloud orgs
+baml cloud orgs list
+baml cloud orgs get
+baml cloud orgs create
   --allow-email-domain-joining [default: false]
   --handle <HANDLE>
   <name>
@@ -134,23 +134,23 @@ baml cloud invitations create
   <email>
 baml cloud invitations delete
   <id>
-baml cloud project
-baml cloud project list
-baml cloud project show
-baml cloud project create
+baml cloud projects
+baml cloud projects list
+baml cloud projects get
+baml cloud projects create
   <name>
-baml cloud env
-baml cloud env list
-baml cloud env show
+baml cloud envs
+baml cloud envs list
+baml cloud envs get
   --personal [default: false]
-baml cloud env create
+baml cloud envs create
   --kind <KIND> [default: custom]
   <name>
-baml cloud env hosting
+baml cloud envs hosting
   <environment>
 baml cloud dashboards
 baml cloud dashboards list
-baml cloud dashboards show
+baml cloud dashboards get
   <id>
 baml cloud dashboards create
   --key <KEY>
@@ -165,10 +165,10 @@ baml cloud dashboards delete
 baml cloud dashboards history
   <id>
 baml cloud usage
-baml cloud usage show
+baml cloud usage get
   --days <N> [default: 30]
 baml cloud billing
-baml cloud billing show
+baml cloud billing get
 baml cloud billing pricing
 baml cloud billing upgrade
   --preview [default: false]

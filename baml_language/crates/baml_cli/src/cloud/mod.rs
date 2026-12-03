@@ -12,13 +12,17 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use bcs_api::cloud::organizations::{Environment, Organization, Project, Session};
+use bcs_api::cloud::organizations::{Environment, Organization, Project, Readiness, Session};
 use clap::Args;
 use serde::Serialize;
 
 use crate::{
     ExitCode,
-    output::{Command, CommandContext, Outcome, Report, Style, run_command, table},
+    output::{
+        Command, CommandContext, Outcome, Report, Style,
+        layout::{self, Column, Fields, Table},
+        run_command,
+    },
 };
 
 pub(crate) mod billing;
@@ -201,7 +205,7 @@ fn select_organization<'s>(session: &'s Session, name: Option<&str>) -> Result<&
         None => match organizations.as_slice() {
             [organization] => Ok(organization),
             [] => bail!(
-                "you do not belong to an organization; create one with `baml cloud org create`"
+                "you do not belong to an organization; create one with `baml cloud orgs create`"
             ),
             _ => bail!(
                 "you belong to several organizations; pick one with --org: {}",
@@ -228,7 +232,7 @@ fn select_project<'s>(organization: &'s Organization, name: Option<&str>) -> Res
         None => match organization.projects.as_slice() {
             [project] => Ok(project),
             [] => bail!(
-                "organization `{}` has no projects; create one with `baml cloud project create`",
+                "organization `{}` has no projects; create one with `baml cloud projects create`",
                 organization.name
             ),
             _ => bail!(
@@ -291,8 +295,10 @@ pub(crate) fn run<C: CloudCommand>(
 
 /// One row of a [`Listing`].
 pub(crate) trait Row: Serialize {
-    const COLUMNS: &'static [&'static str];
-    fn cells(&self) -> Vec<String>;
+    const COLUMNS: &'static [Column];
+    /// What the rows are, for an empty listing: `organizations`.
+    const PLURAL: &'static str;
+    fn cells(&self, style: &Style) -> Vec<String>;
 }
 
 /// Resources of one kind: a table as text, Boundary's own JSON otherwise.
@@ -301,28 +307,39 @@ pub(crate) trait Row: Serialize {
 pub(crate) struct Listing<T>(pub Vec<T>);
 
 impl<T: Row> Report for Listing<T> {
-    fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
-        let rows: Vec<Vec<String>> = self.0.iter().map(Row::cells).collect();
-        table::write(out, T::COLUMNS, &rows)
+    fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
+        if self.0.is_empty() {
+            return layout::hint(out, style, &format!("No {}.", T::PLURAL));
+        }
+        let rows = self.0.iter().map(|row| row.cells(style)).collect();
+        Table::new(T::COLUMNS, rows).write(out, style)
     }
 }
 
-/// The labeled values a [`Detail`] prints.
-pub(crate) trait Fields: Serialize {
-    fn fields(&self) -> Vec<(&'static str, String)>;
+/// A resource a [`Detail`] shows.
+pub(crate) trait Item: Serialize {
+    /// What the resource is called, shown above its fields.
+    fn heading(&self) -> String;
+    fn fields(&self, style: &Style) -> Vec<(&'static str, String)>;
 }
 
-/// One resource: `Label: value` lines as text, Boundary's own JSON otherwise.
+/// One resource: its name, then its labeled values, as text; Boundary's own
+/// JSON otherwise.
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
 pub(crate) struct Detail<T>(pub T);
 
-impl<T: Fields> Report for Detail<T> {
-    fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
-        for (label, value) in self.0.fields() {
-            writeln!(out, "{label}: {value}")?;
-        }
-        Ok(())
+impl<T: Item> Report for Detail<T> {
+    fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
+        let fields = self
+            .0
+            .fields(style)
+            .into_iter()
+            .map(|(label, value)| (label.into(), value))
+            .collect();
+        Fields::new(fields)
+            .heading(style.accent(self.0.heading()))
+            .write(out, style)
     }
 }
 
@@ -335,6 +352,28 @@ pub(crate) fn word(value: &impl Serialize) -> String {
     }
 }
 
+/// An ID: secondary to the name beside it.
+pub(crate) fn id(style: &Style, id: &str) -> String {
+    style.dim(id)
+}
+
+/// A value Boundary may leave out, dim `-` when it does.
+pub(crate) fn optional(style: &Style, value: Option<&str>) -> String {
+    value.map_or_else(|| style.dim("-"), str::to_owned)
+}
+
+pub(crate) fn readiness(style: &Style, readiness: Readiness) -> String {
+    match readiness {
+        Readiness::Ready => style.good(word(&readiness)),
+        Readiness::Unavailable => style.bad(word(&readiness)),
+        Readiness::Unplaced | Readiness::Provisioning => word(&readiness),
+    }
+}
+
+pub(crate) fn yes_no(value: bool) -> String {
+    if value { "yes" } else { "no" }.to_owned()
+}
+
 /// A time in seconds since the Unix epoch, as RFC 3339.
 pub(crate) fn time(unix_seconds: u64) -> String {
     i64::try_from(unix_seconds)
@@ -343,8 +382,28 @@ pub(crate) fn time(unix_seconds: u64) -> String {
         .map_or_else(|| unix_seconds.to_string(), |time| time.to_string())
 }
 
-pub(crate) fn optional(value: Option<&str>) -> String {
-    value.unwrap_or("-").to_owned()
+/// A time in milliseconds since the Unix epoch, as RFC 3339 to the second.
+pub(crate) fn time_ms(unix_ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(unix_ms).map_or_else(
+        |_| unix_ms.to_string(),
+        |time| time.round(jiff::Unit::Second).unwrap_or(time).to_string(),
+    )
+}
+
+/// A byte count in decimal units, as storage and billing count them: `1.0 GB`.
+pub(crate) fn bytes(count: u64) -> String {
+    const UNITS: [&str; 5] = ["kB", "MB", "GB", "TB", "PB"];
+    if count < 1000 {
+        return format!("{count} B");
+    }
+    #[expect(clippy::cast_precision_loss, reason = "one decimal is shown")]
+    let mut value = count as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 999.95 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
 }
 
 #[cfg(test)]
@@ -505,5 +564,26 @@ mod tests {
             "organization `Acme` has several projects; pick one with --project: app, web"
         );
         assert_eq!(select_project(beta, None).unwrap().name, "only");
+    }
+
+    #[test]
+    fn byte_counts_use_decimal_units_to_one_place() {
+        for (count, expected) in [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1000, "1.0 kB"),
+            (37_822, "37.8 kB"),
+            (999_999, "1.0 MB"),
+            (1_000_000_000, "1.0 GB"),
+            (u64::MAX, "18446.7 PB"),
+        ] {
+            assert_eq!(bytes(count), expected, "{count}");
+        }
+    }
+
+    #[test]
+    fn millisecond_times_round_to_the_second() {
+        assert_eq!(time_ms(1_794_359_560_117), "2026-11-11T01:12:40Z");
+        assert_eq!(time_ms(i64::MAX), i64::MAX.to_string());
     }
 }

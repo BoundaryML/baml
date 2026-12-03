@@ -2,6 +2,7 @@
 //! client.
 
 use std::{
+    borrow::Cow,
     io::{self, Write},
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -14,7 +15,7 @@ use serde::Serialize;
 use crate::{
     ExitCode,
     cloud::CloudScope,
-    output::{Command, CommandContext, Outcome, Report, Style, run_command},
+    output::{Command, CommandContext, Outcome, Report, Style, layout::Fields, run_command},
 };
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -278,24 +279,30 @@ pub(crate) struct AuthenticationStatus {
 }
 
 impl Report for AuthenticationStatus {
-    fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
-        match &self.user {
-            Some(email) => writeln!(out, "User: {email} (verified)")?,
-            None => writeln!(out, "User: Not logged in")?,
-        }
+    fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
+        let mut fields: Vec<(Cow<'static, str>, String)> = vec![(
+            "User".into(),
+            match &self.user {
+                Some(email) => format!("{email} {}", style.dim("(verified)")),
+                None => style.bad("Not logged in"),
+            },
+        )];
         if self.api_key {
             let label = if self.user.is_some() {
                 "Credential overridden by"
             } else {
                 "Credential"
             };
-            writeln!(out, "{label}: BOUNDARY_API_KEY (verified)")?;
+            fields.push((
+                label.into(),
+                format!("BOUNDARY_API_KEY {}", style.dim("(verified)")),
+            ));
         }
-        writeln!(out, "Project: {}", self.project)?;
+        fields.push(("Project".into(), self.project.clone()));
         if self.endpoint != bcs_api::auth::DEFAULT_API_URL {
-            writeln!(out, "Endpoint: {}", self.endpoint)?;
+            fields.push(("Endpoint".into(), style.url(&self.endpoint)));
         }
-        Ok(())
+        Fields::new(fields).write(out, style)
     }
 }
 
@@ -381,28 +388,28 @@ mod status_tests {
             (
                 Some("alice@acme.com"),
                 true,
-                r#"User: alice@acme.com (verified)
-Credential overridden by: BOUNDARY_API_KEY (verified)
-Project: acme/app (baml.toml)"#,
+                r#"User                      alice@acme.com (verified)
+Credential overridden by  BOUNDARY_API_KEY (verified)
+Project                   acme/app (baml.toml)"#,
             ),
             (
                 Some("alice@acme.com"),
                 false,
-                r#"User: alice@acme.com (verified)
-Project: acme/app (baml.toml)"#,
+                r#"User     alice@acme.com (verified)
+Project  acme/app (baml.toml)"#,
             ),
             (
                 None,
                 true,
-                r#"User: Not logged in
-Credential: BOUNDARY_API_KEY (verified)
-Project: acme/app (baml.toml)"#,
+                r#"User        Not logged in
+Credential  BOUNDARY_API_KEY (verified)
+Project     acme/app (baml.toml)"#,
             ),
             (
                 None,
                 false,
-                r#"User: Not logged in
-Project: acme/app (baml.toml)"#,
+                r#"User     Not logged in
+Project  acme/app (baml.toml)"#,
             ),
         ] {
             let status = AuthenticationStatus {

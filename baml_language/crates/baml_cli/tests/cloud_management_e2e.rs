@@ -44,7 +44,7 @@ fn cloud_session() -> Value {
 fn dashboard(version: u64, name: &str) -> Value {
     json!({"id": "dsh_1", "projectId": "proj_1", "key": "latency", "latest": {
         "id": "dsv_1", "version": version, "name": name, "sha256": "ab", "size": 12,
-        "createdBy": "user_1", "createdAt": 1_800_000_000,
+        "createdBy": "user_1", "createdAt": 1_800_000_000_000_u64,
     }})
 }
 
@@ -152,11 +152,11 @@ fn stderr(output: &Output) -> String {
 async fn listings_are_tables_as_text_and_boundarys_json_as_json() {
     let cloud = Cloud::logged_in().await;
     assert_eq!(
-        stdout(&cloud.baml(&["cloud", "org", "list"])),
-        "HANDLE  NAME  ROLE   PROJECTS  ID\nacme    Acme  admin  1         org_1\n"
+        stdout(&cloud.baml(&["cloud", "orgs", "list"])),
+        "HANDLE  NAME  ROLE   PROJECTS  ID\nacme    Acme  admin         1  org_1\n"
     );
     assert_eq!(
-        stdout(&cloud.baml(&["cloud", "env", "list", "--project", "acme/app"])),
+        stdout(&cloud.baml(&["cloud", "envs", "list", "--project", "acme/app"])),
         "NAME        KIND        READINESS  ID\nproduction  production  ready      env_1\n"
     );
 
@@ -197,8 +197,8 @@ async fn names_become_ids_and_mutations_report_on_stderr() {
         )
         .await;
     assert_eq!(
-        stdout(&cloud.baml(&["cloud", "project", "create", "web"])),
-        "Name: web\nID: proj_2\nEnvironments: none\n"
+        stdout(&cloud.baml(&["cloud", "projects", "create", "web"])),
+        "web\n  Environments  none\n  ID            proj_2\n"
     );
 
     // An environment is named, and its ID is what the control plane gets.
@@ -214,8 +214,8 @@ async fn names_become_ids_and_mutations_report_on_stderr() {
         )
         .await;
     assert_eq!(
-        stdout(&cloud.baml(&["cloud", "env", "hosting", "production"])),
-        "Name: production\nHosting: hosted\nReadiness: ready\nID: env_1\n"
+        stdout(&cloud.baml(&["cloud", "envs", "hosting", "production"])),
+        "production\n  Hosting    hosted\n  Readiness  ready\n  ID         env_1\n"
     );
 
     // A member is named by email; removing one prints no result.
@@ -276,16 +276,24 @@ async fn names_become_ids_and_mutations_report_on_stderr() {
         "--name",
         "Latency by model",
     ]));
-    assert!(
-        renamed.starts_with("Name: Latency by model\nKey: latency\nID: dsh_1\nVersion: 5\n"),
-        "{renamed}"
+    assert_eq!(
+        renamed,
+        "Latency by model
+  Key       latency
+  Version   5
+  Size      12 B
+  Saved     2027-01-15T08:00:00Z
+  Saved by  user_1
+  SHA-256   ab
+  ID        dsh_1
+"
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unknown_name_fails_before_any_change() {
     let cloud = Cloud::logged_in().await;
-    let output = cloud.baml(&["cloud", "project", "create", "web", "--org", "beta"]);
+    let output = cloud.baml(&["cloud", "projects", "create", "web", "--org", "beta"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(
@@ -313,7 +321,7 @@ async fn a_rejection_is_worded_for_a_saved_login() {
             })),
         )
         .await;
-    let output = cloud.baml(&["cloud", "billing", "show"]);
+    let output = cloud.baml(&["cloud", "billing", "get"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     let stderr = stderr(&output);
@@ -337,7 +345,7 @@ async fn management_needs_a_login_and_a_control_plane_for_its_endpoint() {
 
     // An API key is not a login.
     let output = cloud
-        .command(&["cloud", "org", "list"])
+        .command(&["cloud", "orgs", "list"])
         .env("BOUNDARY_API_KEY", "bdry_secret_not_a_login")
         .output()
         .unwrap();
@@ -355,7 +363,7 @@ async fn management_needs_a_login_and_a_control_plane_for_its_endpoint() {
 
     // Only Boundary's own API endpoint has a default control plane.
     let output = cloud
-        .command(&["cloud", "org", "list"])
+        .command(&["cloud", "orgs", "list"])
         .env_remove("BOUNDARY_CLOUD_SERVICES_URL")
         .output()
         .unwrap();

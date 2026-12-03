@@ -9,25 +9,28 @@ use bcs_api::cloud::{
 };
 use clap::{Args, Subcommand, ValueEnum};
 
-use super::{Cloud, CloudCommand, CloudScope, Detail, Fields, Listing, Row, names, optional, word};
+use super::{
+    Cloud, CloudCommand, CloudScope, Detail, Item, Listing, Row, id, names, optional, readiness,
+    word,
+};
 use crate::{
     ExitCode,
-    output::{CommandContext, Outcome},
+    output::{CommandContext, Outcome, Style, layout::Column},
 };
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum OrgCommands {
     /// List the organizations you belong to.
-    #[command(after_long_help = "Examples:\n  List your organizations:\n    baml cloud org list")]
+    #[command(after_long_help = "Examples:\n  List your organizations:\n    baml cloud orgs list")]
     List(OrgListArgs),
     /// Show one organization and its projects.
     #[command(
-        after_long_help = "Examples:\n  Show the selected organization:\n    baml cloud org show\n\n  Show another one:\n    baml cloud org show --org acme"
+        after_long_help = "Examples:\n  Show the selected organization:\n    baml cloud orgs get\n\n  Show another one:\n    baml cloud orgs get --org acme"
     )]
-    Show(OrgShowArgs),
+    Get(OrgGetArgs),
     /// Create an organization.
     #[command(
-        after_long_help = "Examples:\n  Create an organization:\n    baml cloud org create \"Acme Inc\" --handle acme"
+        after_long_help = "Examples:\n  Create an organization:\n    baml cloud orgs create \"Acme Inc\" --handle acme"
     )]
     Create(OrgCreateArgs),
 }
@@ -36,7 +39,7 @@ impl OrgCommands {
     pub(crate) fn run(&self, cx: &CommandContext, scope: &CloudScope) -> Result<ExitCode> {
         match self {
             Self::List(args) => super::run(args, cx, scope),
-            Self::Show(args) => super::run(args, cx, scope),
+            Self::Get(args) => super::run(args, cx, scope),
             Self::Create(args) => super::run(args, cx, scope),
         }
     }
@@ -46,7 +49,7 @@ impl OrgCommands {
 pub(crate) struct OrgListArgs {}
 
 #[derive(Args, Debug)]
-pub(crate) struct OrgShowArgs {}
+pub(crate) struct OrgGetArgs {}
 
 #[derive(Args, Debug)]
 pub(crate) struct OrgCreateArgs {
@@ -63,30 +66,40 @@ pub(crate) struct OrgCreateArgs {
 }
 
 impl Row for Organization {
-    const COLUMNS: &'static [&'static str] = &["HANDLE", "NAME", "ROLE", "PROJECTS", "ID"];
+    const COLUMNS: &'static [Column] = &[
+        Column::text("HANDLE"),
+        Column::text("NAME"),
+        Column::text("ROLE"),
+        Column::number("PROJECTS"),
+        Column::text("ID"),
+    ];
+    const PLURAL: &'static str = "organizations";
 
-    fn cells(&self) -> Vec<String> {
+    fn cells(&self, style: &Style) -> Vec<String> {
         vec![
-            optional(self.slug.as_deref()),
+            optional(style, self.slug.as_deref()),
             self.name.clone(),
             word(&self.role),
             self.projects.len().to_string(),
-            self.id.clone(),
+            id(style, &self.id),
         ]
     }
 }
 
-impl Fields for Organization {
-    fn fields(&self) -> Vec<(&'static str, String)> {
+impl Item for Organization {
+    fn heading(&self) -> String {
+        self.name.clone()
+    }
+
+    fn fields(&self, style: &Style) -> Vec<(&'static str, String)> {
         vec![
-            ("Name", self.name.clone()),
-            ("Handle", optional(self.slug.as_deref())),
+            ("Handle", optional(style, self.slug.as_deref())),
             ("Role", word(&self.role)),
-            ("ID", self.id.clone()),
             (
                 "Projects",
                 names(self.projects.iter().map(|project| project.name.as_str())),
             ),
+            ("ID", id(style, &self.id)),
         ]
     }
 }
@@ -99,7 +112,7 @@ impl CloudCommand for OrgListArgs {
     }
 }
 
-impl CloudCommand for OrgShowArgs {
+impl CloudCommand for OrgGetArgs {
     type Output = Detail<Organization>;
 
     fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
@@ -124,17 +137,17 @@ impl CloudCommand for OrgCreateArgs {
 pub(crate) enum ProjectCommands {
     /// List the organization's projects.
     #[command(
-        after_long_help = "Examples:\n  List the projects of the selected organization:\n    baml cloud project list\n\n  List another organization's:\n    baml cloud project list --org acme"
+        after_long_help = "Examples:\n  List the projects of the selected organization:\n    baml cloud projects list\n\n  List another organization's:\n    baml cloud projects list --org acme"
     )]
     List(ProjectListArgs),
     /// Show one project and its environments.
     #[command(
-        after_long_help = "Examples:\n  Show the selected project:\n    baml cloud project show\n\n  Show another one:\n    baml cloud project show --project acme/app"
+        after_long_help = "Examples:\n  Show the selected project:\n    baml cloud projects get\n\n  Show another one:\n    baml cloud projects get --project acme/app"
     )]
-    Show(ProjectShowArgs),
+    Get(ProjectGetArgs),
     /// Create a project in the organization.
     #[command(
-        after_long_help = "Examples:\n  Create a project:\n    baml cloud project create app --org acme"
+        after_long_help = "Examples:\n  Create a project:\n    baml cloud projects create app --org acme"
     )]
     Create(ProjectCreateArgs),
 }
@@ -143,7 +156,7 @@ impl ProjectCommands {
     pub(crate) fn run(&self, cx: &CommandContext, scope: &CloudScope) -> Result<ExitCode> {
         match self {
             Self::List(args) => super::run(args, cx, scope),
-            Self::Show(args) => super::run(args, cx, scope),
+            Self::Get(args) => super::run(args, cx, scope),
             Self::Create(args) => super::run(args, cx, scope),
         }
     }
@@ -153,7 +166,7 @@ impl ProjectCommands {
 pub(crate) struct ProjectListArgs {}
 
 #[derive(Args, Debug)]
-pub(crate) struct ProjectShowArgs {}
+pub(crate) struct ProjectGetArgs {}
 
 #[derive(Args, Debug)]
 pub(crate) struct ProjectCreateArgs {
@@ -162,26 +175,34 @@ pub(crate) struct ProjectCreateArgs {
 }
 
 impl Row for Project {
-    const COLUMNS: &'static [&'static str] = &["NAME", "ENVIRONMENTS", "ID"];
+    const COLUMNS: &'static [Column] = &[
+        Column::text("NAME"),
+        Column::text("ENVIRONMENTS"),
+        Column::text("ID"),
+    ];
+    const PLURAL: &'static str = "projects";
 
-    fn cells(&self) -> Vec<String> {
+    fn cells(&self, style: &Style) -> Vec<String> {
         vec![
             self.name.clone(),
             names(self.environments.iter().map(|e| e.name.as_str())),
-            self.id.clone(),
+            id(style, &self.id),
         ]
     }
 }
 
-impl Fields for Project {
-    fn fields(&self) -> Vec<(&'static str, String)> {
+impl Item for Project {
+    fn heading(&self) -> String {
+        self.name.clone()
+    }
+
+    fn fields(&self, style: &Style) -> Vec<(&'static str, String)> {
         vec![
-            ("Name", self.name.clone()),
-            ("ID", self.id.clone()),
             (
                 "Environments",
                 names(self.environments.iter().map(|e| e.name.as_str())),
             ),
+            ("ID", id(style, &self.id)),
         ]
     }
 }
@@ -194,7 +215,7 @@ impl CloudCommand for ProjectListArgs {
     }
 }
 
-impl CloudCommand for ProjectShowArgs {
+impl CloudCommand for ProjectGetArgs {
     type Output = Detail<Project>;
 
     fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
@@ -217,22 +238,22 @@ impl CloudCommand for ProjectCreateArgs {
 pub(crate) enum EnvCommands {
     /// List the project's environments.
     #[command(
-        after_long_help = "Examples:\n  List the environments of the selected project:\n    baml cloud env list\n\n  List another project's:\n    baml cloud env list --project acme/app"
+        after_long_help = "Examples:\n  List the environments of the selected project:\n    baml cloud envs list\n\n  List another project's:\n    baml cloud envs list --project acme/app"
     )]
     List(EnvListArgs),
     /// Show one environment.
     #[command(
-        after_long_help = "Examples:\n  Show an environment:\n    baml cloud env show --env staging\n\n  Show your personal environment, creating it if you have none:\n    baml cloud env show --personal"
+        after_long_help = "Examples:\n  Show an environment:\n    baml cloud envs get --env staging\n\n  Show your personal environment, creating it if you have none:\n    baml cloud envs get --personal"
     )]
-    Show(EnvShowArgs),
+    Get(EnvGetArgs),
     /// Create an environment in the project.
     #[command(
-        after_long_help = "Examples:\n  Create a custom environment:\n    baml cloud env create preview\n\n  Create the staging environment:\n    baml cloud env create staging --kind staging"
+        after_long_help = "Examples:\n  Create a custom environment:\n    baml cloud envs create preview\n\n  Create the staging environment:\n    baml cloud envs create staging --kind staging"
     )]
     Create(EnvCreateArgs),
     /// Show where an environment's data is hosted.
     #[command(
-        after_long_help = "Examples:\n  Show where production is hosted:\n    baml cloud env hosting production"
+        after_long_help = "Examples:\n  Show where production is hosted:\n    baml cloud envs hosting production"
     )]
     Hosting(EnvHostingArgs),
 }
@@ -241,7 +262,7 @@ impl EnvCommands {
     pub(crate) fn run(&self, cx: &CommandContext, scope: &CloudScope) -> Result<ExitCode> {
         match self {
             Self::List(args) => super::run(args, cx, scope),
-            Self::Show(args) => super::run(args, cx, scope),
+            Self::Get(args) => super::run(args, cx, scope),
             Self::Create(args) => super::run(args, cx, scope),
             Self::Hosting(args) => super::run(args, cx, scope),
         }
@@ -252,7 +273,7 @@ impl EnvCommands {
 pub(crate) struct EnvListArgs {}
 
 #[derive(Args, Debug)]
-pub(crate) struct EnvShowArgs {
+pub(crate) struct EnvGetArgs {
     /// Show your personal environment in the project, creating it if you have none.
     #[arg(long, conflicts_with = "env")]
     pub personal: bool,
@@ -284,47 +305,62 @@ pub(crate) struct EnvHostingArgs {
 }
 
 impl Row for Environment {
-    const COLUMNS: &'static [&'static str] = &["NAME", "KIND", "READINESS", "ID"];
+    const COLUMNS: &'static [Column] = &[
+        Column::text("NAME"),
+        Column::text("KIND"),
+        Column::text("READINESS"),
+        Column::text("ID"),
+    ];
+    const PLURAL: &'static str = "environments";
 
-    fn cells(&self) -> Vec<String> {
+    fn cells(&self, style: &Style) -> Vec<String> {
         vec![
             self.name.clone(),
             word(&self.kind),
-            word(&self.readiness),
-            self.id.clone(),
+            readiness(style, self.readiness),
+            id(style, &self.id),
         ]
     }
 }
 
-impl Fields for Environment {
-    fn fields(&self) -> Vec<(&'static str, String)> {
+impl Item for Environment {
+    fn heading(&self) -> String {
+        self.name.clone()
+    }
+
+    fn fields(&self, style: &Style) -> Vec<(&'static str, String)> {
         let mut fields = vec![
-            ("Name", self.name.clone()),
             ("Kind", word(&self.kind)),
-            ("Readiness", word(&self.readiness)),
-            ("ID", self.id.clone()),
+            ("Readiness", readiness(style, self.readiness)),
         ];
         if let Some(owner) = &self.personal_owner {
             fields.push(("Owner", owner.name.clone().unwrap_or(owner.id.clone())));
         }
+        fields.push(("ID", id(style, &self.id)));
         fields
     }
 }
 
-impl Fields for EnvironmentHosting {
-    fn fields(&self) -> Vec<(&'static str, String)> {
+impl Item for EnvironmentHosting {
+    fn heading(&self) -> String {
+        self.name.clone()
+    }
+
+    fn fields(&self, style: &Style) -> Vec<(&'static str, String)> {
         let mut fields = vec![
-            ("Name", self.name.clone()),
             ("Hosting", word(&self.hosting)),
-            ("Readiness", word(&self.readiness)),
-            ("ID", self.environment_id.clone()),
+            ("Readiness", readiness(style, self.readiness)),
         ];
         if let Some(plane) = &self.data_plane {
-            fields.push(("Data plane", format!("{} ({})", plane.name, plane.id)));
+            fields.push((
+                "Data plane",
+                format!("{} {}", plane.name, id(style, &plane.id)),
+            ));
             if let Some(url) = &plane.url {
-                fields.push(("Data plane URL", url.clone()));
+                fields.push(("Data plane URL", style.url(url)));
             }
         }
+        fields.push(("ID", id(style, &self.environment_id)));
         fields
     }
 }
@@ -337,7 +373,7 @@ impl CloudCommand for EnvListArgs {
     }
 }
 
-impl CloudCommand for EnvShowArgs {
+impl CloudCommand for EnvGetArgs {
     type Output = Detail<Environment>;
 
     fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {

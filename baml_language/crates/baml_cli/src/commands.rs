@@ -255,9 +255,9 @@ pub(crate) enum CloudCommands {
     #[command(
         subcommand,
         about = "Manage organizations",
-        after_long_help = "Examples:\n  List your organizations:\n    baml cloud org list\n\n  Create one:\n    baml cloud org create \"Acme Inc\" --handle acme"
+        after_long_help = "Examples:\n  List your organizations:\n    baml cloud orgs list\n\n  Create one:\n    baml cloud orgs create \"Acme Inc\" --handle acme"
     )]
-    Org(crate::cloud::organizations::OrgCommands),
+    Orgs(crate::cloud::organizations::OrgCommands),
 
     #[command(
         subcommand,
@@ -276,16 +276,16 @@ pub(crate) enum CloudCommands {
     #[command(
         subcommand,
         about = "Manage an organization's projects",
-        after_long_help = "Examples:\n  List projects:\n    baml cloud project list\n\n  Create one:\n    baml cloud project create app --org acme"
+        after_long_help = "Examples:\n  List projects:\n    baml cloud projects list\n\n  Create one:\n    baml cloud projects create app --org acme"
     )]
-    Project(crate::cloud::organizations::ProjectCommands),
+    Projects(crate::cloud::organizations::ProjectCommands),
 
     #[command(
         subcommand,
         about = "Manage a project's environments",
-        after_long_help = "Examples:\n  List environments:\n    baml cloud env list --project acme/app\n\n  Show your personal environment:\n    baml cloud env show --personal"
+        after_long_help = "Examples:\n  List environments:\n    baml cloud envs list --project acme/app\n\n  Show your personal environment:\n    baml cloud envs get --personal"
     )]
-    Env(crate::cloud::organizations::EnvCommands),
+    Envs(crate::cloud::organizations::EnvCommands),
 
     #[command(
         subcommand,
@@ -297,14 +297,14 @@ pub(crate) enum CloudCommands {
     #[command(
         subcommand,
         about = "Show how much an organization recorded",
-        after_long_help = "Examples:\n  Show the last 30 days:\n    baml cloud usage show"
+        after_long_help = "Examples:\n  Show the last 30 days:\n    baml cloud usage get"
     )]
     Usage(crate::cloud::billing::UsageCommands),
 
     #[command(
         subcommand,
         about = "Manage an organization's plan and billing",
-        after_long_help = "Examples:\n  Show the plan:\n    baml cloud billing show\n\n  See what an upgrade costs:\n    baml cloud billing upgrade --preview"
+        after_long_help = "Examples:\n  Show the plan:\n    baml cloud billing get\n\n  See what an upgrade costs:\n    baml cloud billing upgrade --preview"
     )]
     Billing(crate::cloud::billing::BillingCommands),
 }
@@ -403,11 +403,11 @@ impl RuntimeCli {
             Commands::Cloud(cloud) => match &cloud.command {
                 CloudCommands::Auth(command) => command.run(cx, &cloud.scope),
                 CloudCommands::Recordings(command) => command.run(cx, Backend::Cloud(&cloud.scope)),
-                CloudCommands::Org(command) => command.run(cx, &cloud.scope),
+                CloudCommands::Orgs(command) => command.run(cx, &cloud.scope),
                 CloudCommands::Members(command) => command.run(cx, &cloud.scope),
                 CloudCommands::Invitations(command) => command.run(cx, &cloud.scope),
-                CloudCommands::Project(command) => command.run(cx, &cloud.scope),
-                CloudCommands::Env(command) => command.run(cx, &cloud.scope),
+                CloudCommands::Projects(command) => command.run(cx, &cloud.scope),
+                CloudCommands::Envs(command) => command.run(cx, &cloud.scope),
                 CloudCommands::Dashboards(command) => command.run(cx, &cloud.scope),
                 CloudCommands::Usage(command) => command.run(cx, &cloud.scope),
                 CloudCommands::Billing(command) => command.run(cx, &cloud.scope),
