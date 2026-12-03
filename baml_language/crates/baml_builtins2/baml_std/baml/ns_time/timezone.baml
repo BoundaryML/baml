@@ -157,11 +157,25 @@ class TimeZoneOffset {
     /// # Throws
     ///
     /// - `baml.errors.InvalidArgument` if the duration exceeds ±24 hours.
-    //baml:mut_vm
     function from_duration(duration: Duration) -> TimeZoneOffset
         throws root.errors.InvalidArgument
     {
-        $rust_function
+        let ns = duration._nanoseconds;
+        if (ns < -86400000000000n || ns > 86400000000000n) {
+            throw root.errors.InvalidArgument {
+                message: "TimeZoneOffset out of range: must be within ±24 hours",
+            };
+        }
+        let offset_ns = ns.to_int() catch (_) {
+            root.errors.InvalidArgument => {
+                throw root.errors.InvalidArgument {
+                    message: "TimeZoneOffset out of range: must be within ±24 hours",
+                };
+            },
+        };
+        TimeZoneOffset {
+            _nanoseconds: offset_ns,
+        }
     }
 
     /// The offset as a `Duration` east of UTC; negative west of it. Exact, and

@@ -11,15 +11,7 @@ use super::{BamlClassBigint, PackageBamlImpl};
 use crate::errors::{VmBamlError, VmPanic, VmRustFnError};
 
 impl BamlClassBigint for PackageBamlImpl {
-    fn abs(bigint: Arc<BigInt>) -> Arc<BigInt> {
-        if bigint.sign() == Sign::Minus {
-            // Negate to get the absolute value.
-            Arc::new(-bigint.as_ref().clone())
-        } else {
-            bigint
-        }
-    }
-
+    // Note: `abs` is implemented directly in `bigint.baml`.
     // No `min` / `max` / `clamp` here: `bigint` gets them from
     // `baml.ops.Compare`. See the note in `bigint.baml`.
 
