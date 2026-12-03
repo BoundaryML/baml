@@ -220,6 +220,8 @@ pub struct Scheduler {
     shutdown: AtomicBool,
     /// Set by `start_service`: task steps then run under `catch_unwind`.
     service_mode: AtomicBool,
+    /// Embedders' root visitors with their contexts (as addresses).
+    extra_roots: Mutex<Vec<(ExtraRootsFn, usize)>>,
     telemetry_hooks: Mutex<TelemetryHooks>,
     has_telemetry_hooks: AtomicBool,
 }
@@ -257,7 +259,18 @@ unsafe fn visit_scheduler_roots(context: *const c_void, visitor: &mut dyn RootVi
             .visit_gc_roots(&scheduler.runtime.stack_maps, visitor);
         scheduler.pkg_init.visit_gc_roots(visitor);
     }
+    // Roots added by embedders (the library boundary's handle table). Nobody
+    // holds this lock across an allocation, so it is free during a collection.
+    let extra = scheduler.extra_roots.lock().unwrap();
+    for &(f, ctx) in extra.iter() {
+        // SAFETY: each visitor's context stays valid until it is removed.
+        unsafe { f(ctx as *const c_void, visitor) };
+    }
 }
+
+/// An embedder's root visitor, called during every collection after the
+/// scheduler's own roots (see [`Scheduler::add_extra_roots`]).
+pub type ExtraRootsFn = unsafe fn(context: *const c_void, visitor: &mut dyn RootVisitor);
 
 impl Scheduler {
     /// Creates a [`Scheduler`] attached to `runtime` with worker count determined
@@ -297,6 +310,7 @@ impl Scheduler {
             root_done: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             service_mode: AtomicBool::new(false),
+            extra_roots: Mutex::new(Vec::new()),
             telemetry_hooks: Mutex::new(TelemetryHooks::default()),
             has_telemetry_hooks: AtomicBool::new(false),
         });
@@ -2252,6 +2266,26 @@ impl Scheduler {
         for handle in handles {
             let _ = handle.join();
         }
+    }
+
+    /// Adds a root visitor that every collection calls after the scheduler's
+    /// own roots. Returns an id for [`Self::remove_extra_roots`].
+    ///
+    /// # Safety
+    /// `context` must stay valid until the visitor is removed, and `f` must not
+    /// allocate on the heap.
+    pub unsafe fn add_extra_roots(&self, f: ExtraRootsFn, context: *const c_void) -> usize {
+        let mut v = self.extra_roots.lock().unwrap();
+        v.push((f, context as usize));
+        v.len() - 1
+    }
+
+    /// Removes the visitor added with this context.
+    pub fn remove_extra_roots(&self, context: *const c_void) {
+        self.extra_roots
+            .lock()
+            .unwrap()
+            .retain(|&(_, ctx)| ctx != context as usize);
     }
 
     /// Takes a task slot for `call` and links it to `token`. Touches no heap
