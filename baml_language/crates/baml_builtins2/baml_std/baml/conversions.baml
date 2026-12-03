@@ -131,20 +131,20 @@ function _to_string_primitive(value: int | float | bool | null) -> string throws
     $rust_function
 }
 
-/// (internal) Run-once guard for a user class's magic `cleanup(self) -> void`
-/// method (BEP-042), compiled into the method's prologue as
+/// (internal) Run-once guard for a class's `baml.Cleanup.cleanup` finalizer
+/// (BEP-042 / BEP-093), emitted into the method's MIR prologue as
 /// `if (!baml._cleanup_begin(self)) { return; }`.
 ///
 /// Atomically test-and-sets the receiver instance's per-instance "cleaned"
 /// latch and returns `true` only on the *first* invocation, so the body runs
 /// once. A second `cleanup` on the same instance — from an explicit call, a
-/// `defer`, or (later) the GC finalizer — returns `false` and the body is
-/// skipped. The latch is set on entry, so a `cleanup` that throws still counts
-/// as cleaned (BEP-042). A non-instance receiver returns `true` defensively;
-/// the guard is only emitted for class `cleanup` methods, whose `self` is
-/// always an instance.
+/// `defer`, or the GC finalizer — returns `false` and the body is skipped. The
+/// latch is set on entry, so a `cleanup` that panics still counts as cleaned
+/// (BEP-042). A non-instance receiver returns `true` defensively; the guard is
+/// only emitted for in-body `implements baml.Cleanup` methods, whose `self` is
+/// always a class instance.
 //baml:vm
-function _cleanup_begin<T>(value: T) -> bool throws never {
+function _cleanup_begin(value: unknown) -> bool throws never {
     $rust_function
 }
 

@@ -861,6 +861,9 @@ fn visit_type_refs(obj: &mut Object, visit: &mut impl FnMut(&mut HeapPtr)) {
                 .methods
                 .values_mut()
                 .for_each(|method| visit(&mut method.function_ptr));
+            if let Some(cleanup) = &mut class.cleanup {
+                visit(&mut cleanup.function_ptr);
+            }
         }
         Object::Enum(enm) => enm.owner.edges_mut().iter_mut().for_each(&mut *visit),
         Object::TypeAlias(alias) => visit(&mut alias.owner),
@@ -2855,23 +2858,15 @@ mod tests {
             const { std::cell::Cell::new(0) };
     }
 
-    /// A class whose `cleanup` method is `finalizer`, or with no finalizer.
+    /// A class whose `cleanup` finalizer is `finalizer`, or with no finalizer.
     fn class_object(finalizer: Option<HeapPtr>) -> Object {
         use baml_type::Name;
         use bex_vm_types::{Class, ClassMethodDef, ObjectIndex};
 
-        let methods: indexmap::IndexMap<Name, ClassMethodDef> = finalizer
-            .into_iter()
-            .map(|function_ptr| {
-                (
-                    Name::new("cleanup"),
-                    ClassMethodDef {
-                        function: ObjectIndex::from_raw(0),
-                        function_ptr,
-                    },
-                )
-            })
-            .collect();
+        let cleanup = finalizer.map(|function_ptr| ClassMethodDef {
+            function: ObjectIndex::from_raw(0),
+            function_ptr,
+        });
         Object::Class(Box::new(Class {
             is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
@@ -2884,8 +2879,8 @@ mod tests {
             other: Default::default(),
             stream_done: false,
             type_tag: baml_type::typetag::TypeTag::from_i64(0),
-            cleanup: finalizer.map(|_| 0),
-            methods,
+            cleanup,
+            methods: Default::default(),
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),

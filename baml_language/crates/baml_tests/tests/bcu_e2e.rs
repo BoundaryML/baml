@@ -75,8 +75,10 @@ class Rect {
 class TrackedResource {
     log: string[],
 
-    function cleanup(self) -> void {
-        self.log.push("cleaned");
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never {
+            self.log.push("cleaned");
+        }
     }
 }
 

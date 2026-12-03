@@ -145,9 +145,11 @@ class Subprocess {
         self._state.close()
     }
 
-    /// Release the process handle; also invoked by GC. Termination stays explicit.
-    function cleanup(self) -> void throws never {
-        self.close();
+    implements root.Cleanup {
+        /// Release the process handle; also invoked by GC. Termination stays explicit.
+        function cleanup(self) -> void throws never {
+            self.close();
+        }
     }
 }
 

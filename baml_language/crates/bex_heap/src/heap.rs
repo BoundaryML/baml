@@ -577,10 +577,13 @@ impl BexHeap {
                     }
                 }
             } else if let Object::Class(class) = obj {
-                // Likewise the one place a static class's inherent methods
-                // become pointers.
+                // Likewise the one place a static class's inherent methods and
+                // optional `baml.Cleanup` finalizer become pointers.
                 for method in class.methods.values_mut() {
                     method.function_ptr = resolve_idx(method.function);
+                }
+                if let Some(cleanup) = &mut class.cleanup {
+                    cleanup.function_ptr = resolve_idx(cleanup.function);
                 }
             }
         }

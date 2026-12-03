@@ -1,6 +1,6 @@
 //! Items: a `SourceFile` → the `Item`s the rowan lowering (`lower_cst`)
-//! produces, read off typed fields. The desugarings — LLM companions, the
-//! `cleanup` guard, the `implements … for` fold, the `$init_test` registrar —
+//! produces, read off typed fields. The desugarings — LLM companions,
+//! the `implements … for` fold, the `$init_test` registrar —
 //! are shared with the rowan path and run on the lowered declarations; only
 //! what reads a tree lives here.
 //!
@@ -37,7 +37,6 @@ use crate::{
         LlmPromptSpans, MethodSigDef, Param, Pattern, RawAttribute, RawAttributeArg,
         TemplateSegment, TraceHookDirective, TypeExpr, TypeExprKind, VariantDef,
     },
-    cleanup_guard::maybe_inject_cleanup_guard,
     companions::expand_companions,
     lower_cst::{
         ClassMethodContext, TestRegistration, append_spec_client_param, append_spec_on_event_param,
@@ -949,7 +948,7 @@ impl<'t> Items<'t> {
                 AnyClassMember::Bogus(_) => {}
             }
         }
-        let mut class_def = ast::ClassDef {
+        let class_def = ast::ClassDef {
             name: class_name.clone(),
             generic_params,
             fields,
@@ -959,8 +958,6 @@ impl<'t> Items<'t> {
             span,
             name_span: v.name_range(name_id),
         };
-        // BEP-042: wrap a magic `cleanup(self) -> void` method in its run-once guard.
-        maybe_inject_cleanup_guard(&mut class_def);
         Some((class_def, implements))
     }
 

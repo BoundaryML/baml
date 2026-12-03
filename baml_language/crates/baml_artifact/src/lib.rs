@@ -192,7 +192,12 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 ///
 /// Version 43: the build record a `ProgramPackage` carries no longer names
 /// the build that compiled it at run time.
-pub const FORMAT_VERSION: u32 = 43;
+///
+/// Version 44 (BEP-093): `Class` carries `is_panic: bool` and stores its
+/// `baml.Cleanup` finalizer directly as `cleanup: Option<ClassMethodDef>`
+/// rather than an index into inherent `methods`; `InterfaceDef` carries
+/// `in_class_only: bool`.
+pub const FORMAT_VERSION: u32 = 44;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.
