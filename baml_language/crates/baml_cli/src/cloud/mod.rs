@@ -49,13 +49,17 @@ pub(crate) struct CloudScope {
 
 impl CloudScope {
     /// `--project` as `org_handle/project_name` when `--org` supplies the
-    /// organization, for the routes that take the pair as one string.
-    pub(crate) fn qualified_project(&self) -> Option<String> {
-        match (&self.org, &self.project) {
-            (Some(org), Some(project)) if !project.contains('/') => {
-                Some(format!("{org}/{project}"))
-            }
-            (_, project) => project.clone(),
+    /// organization, for the routes that take the pair as one string. Without
+    /// a session, `--org` and the project's organization must be spelled the
+    /// same.
+    pub(crate) fn qualified_project(&self) -> Result<Option<String>> {
+        let (Some(org), Some(project)) = (&self.org, &self.project) else {
+            return Ok(self.project.clone());
+        };
+        match ProjectName::parse(project).org {
+            None => Ok(Some(format!("{org}/{project}"))),
+            Some(project_org) if project_org == *org => Ok(Some(project.clone())),
+            Some(_) => bail!("--org {org} and --project {project} name different organizations"),
         }
     }
 
@@ -98,7 +102,7 @@ impl CloudScope {
     /// The project a query runs against, as one string: `--project`, else
     /// `default` when it applies. `--org` alone does not pick a project.
     pub(crate) fn query_project(&self, default: Option<String>) -> Result<Option<String>> {
-        if let Some(project) = self.qualified_project() {
+        if let Some(project) = self.qualified_project()? {
             return Ok(Some(project));
         }
         match (&self.org, default) {
@@ -213,7 +217,7 @@ impl<'a> Cloud<'a> {
             None => crate::cloud_config::Boundary::default(),
         };
         let api = settings.endpoint()?;
-        let services = settings.services_endpoint(&api)?;
+        let services = bcs_api::services_endpoint(&api)?;
         let login = bcs_api::store(&api)
             .read()?
             .ok_or(bcs_api::Error::MissingCredentials)?;
@@ -242,6 +246,35 @@ impl<'a> Cloud<'a> {
     pub(crate) fn project(&self) -> Result<&Project> {
         let (organization, project) = resolve(self.session()?, &self.selection)?;
         select_project(organization, project)
+    }
+
+    /// Fails unless the project `project_id` is the selected project, or in
+    /// the selected organization when no project is selected. With nothing
+    /// selected by flags or default, any project passes.
+    pub(crate) fn require_selected(&self, project_id: &str, what: &str) -> Result<()> {
+        let selection = &self.selection;
+        if selection.org.is_none() && selection.project.is_none() && selection.default.is_none() {
+            return Ok(());
+        }
+        let (organization, project) = resolve(self.session()?, selection)?;
+        match project {
+            Some(project) => {
+                let project = select_project(organization, Some(project))?;
+                if project.id != project_id {
+                    bail!("{what} is not in project `{}`", project.name);
+                }
+            }
+            None => {
+                if !organization
+                    .projects
+                    .iter()
+                    .any(|project| project.id == project_id)
+                {
+                    bail!("{what} is not in organization `{}`", organization.name);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The environment `--env` names, if it was passed.
@@ -633,27 +666,40 @@ mod tests {
             "pick a project in --org beta with --project"
         );
         assert_eq!(scope(None, None).query_project(None).unwrap(), None);
+        assert_eq!(
+            scope(Some("beta"), Some("acme/web"))
+                .query_project(default())
+                .unwrap_err()
+                .to_string(),
+            "--org beta and --project acme/web name different organizations"
+        );
+        assert_eq!(
+            scope(Some("acme"), Some("acme/web"))
+                .query_project(None)
+                .unwrap()
+                .as_deref(),
+            Some("acme/web")
+        );
     }
 
     #[test]
     fn qualified_project_joins_the_org_flag() {
+        let qualified = |org, project| scope(org, project).qualified_project();
         assert_eq!(
-            scope(Some("acme"), Some("app"))
-                .qualified_project()
+            qualified(Some("acme"), Some("app")).unwrap().as_deref(),
+            Some("acme/app")
+        );
+        assert_eq!(
+            qualified(Some("acme"), Some("acme/app"))
+                .unwrap()
                 .as_deref(),
             Some("acme/app")
         );
         assert_eq!(
-            scope(Some("acme"), Some("beta/app"))
-                .qualified_project()
-                .as_deref(),
-            Some("beta/app")
-        );
-        assert_eq!(
-            scope(None, Some("app")).qualified_project().as_deref(),
+            qualified(None, Some("app")).unwrap().as_deref(),
             Some("app")
         );
-        assert_eq!(scope(Some("acme"), None).qualified_project(), None);
+        assert_eq!(qualified(Some("acme"), None).unwrap(), None);
     }
 
     fn session() -> Session {

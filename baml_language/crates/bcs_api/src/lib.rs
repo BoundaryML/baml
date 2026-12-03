@@ -41,14 +41,14 @@ pub fn store(endpoint: &Endpoint) -> Store {
 }
 
 /// The control plane BAML manages cloud resources through: `BOUNDARY_CLOUD_SERVICES_URL` when it
-/// is set, else `configured`, else Boundary's own when `api` is Boundary's own. Another API
-/// endpoint has no default: its login's access token must not reach a control plane it does not
-/// belong to.
+/// is set, else Boundary's own when `api` is Boundary's own. Another API endpoint has no default:
+/// its login's access token must not reach a control plane it does not belong to. A project's
+/// configuration cannot name one, since the control plane receives that token.
 #[cfg(feature = "cloud")]
-pub fn services_endpoint(configured: Option<&str>, api: &Endpoint) -> error::Result<Endpoint> {
+pub fn services_endpoint(api: &Endpoint) -> error::Result<Endpoint> {
     let override_url = baml_env::string_var("BOUNDARY_CLOUD_SERVICES_URL")
         .map_err(|_| Error::Endpoint("Boundary services URL is not valid Unicode"))?;
-    match override_url.as_deref().or(configured) {
+    match override_url.as_deref() {
         Some(url) => Endpoint::parse(url).map_err(|_| {
             Error::Endpoint(
                 "Boundary services URL must be an HTTPS base URL, or HTTP on loopback, without credentials, query or fragment",

@@ -186,9 +186,9 @@ fn read_html(path: &std::path::Path) -> Result<Vec<u8>> {
 }
 
 /// The dashboard as it is now. An update names the version it replaces.
-/// The dashboard with this ID, as last saved. An explicit `--org` or
-/// `--project` must contain it; `--env` does not apply, as a dashboard
-/// records its project but not its environment.
+/// The dashboard with this ID, as last saved, which must be in what the flags
+/// or the default project select. `--env` does not apply: a dashboard records
+/// its project but not its environment.
 fn current(cloud: &Cloud<'_>, id: &str) -> Result<Dashboard> {
     if cloud.scope.env.is_some() {
         bail!("--env does not apply to a dashboard named by ID");
@@ -198,24 +198,7 @@ fn current(cloud: &Cloud<'_>, id: &str) -> Result<Dashboard> {
         limit: Some(1),
     };
     let dashboard = cloud.client.dashboard_history(id, &page)?.dashboard;
-    if cloud.scope.project.is_some() {
-        let project = cloud.project()?;
-        if project.id != dashboard.project_id {
-            bail!("dashboard {id} is not in project `{}`", project.name);
-        }
-    } else if cloud.scope.org.is_some() {
-        let organization = cloud.organization()?;
-        if !organization
-            .projects
-            .iter()
-            .any(|project| project.id == dashboard.project_id)
-        {
-            bail!(
-                "dashboard {id} is not in organization `{}`",
-                organization.name
-            );
-        }
-    }
+    cloud.require_selected(&dashboard.project_id, &format!("dashboard {id}"))?;
     Ok(dashboard)
 }
 

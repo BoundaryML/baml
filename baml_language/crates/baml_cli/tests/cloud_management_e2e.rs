@@ -385,7 +385,7 @@ async fn management_needs_a_login_and_a_control_plane_for_its_endpoint() {
         "{message}"
     );
     assert!(
-        message.contains("Set BOUNDARY_CLOUD_SERVICES_URL or boundary.services_url in baml.toml."),
+        message.contains("Set BOUNDARY_CLOUD_SERVICES_URL."),
         "{message}"
     );
 
@@ -424,51 +424,22 @@ async fn an_explicit_scope_must_contain_a_dashboard_named_by_id() {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(stderr(&output).contains(expected), "{output:?}");
     }
+
+    // So must the default project.
+    let output = cloud
+        .command(&["cloud", "dashboards", "delete", "dsh_1"])
+        .env("BOUNDARY_PROJECT", "acme/app")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        stderr(&output).contains("dashboard dsh_1 is not in project `app`"),
+        "{output:?}"
+    );
+
     let requests = cloud.control.received_requests().await.unwrap();
     assert!(
         requests.iter().all(|request| request.method == "GET"),
         "{requests:?}"
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_project_names_a_control_plane_only_for_its_own_api() {
-    let cloud = Cloud::logged_in().await;
-    let manifest = |boundary: &str| {
-        std::fs::write(
-            cloud.home.path().join("baml.toml"),
-            format!("[package]\nname = \"services-url-test\"\n[boundary]\n{boundary}"),
-        )
-        .unwrap();
-    };
-
-    // Without its own API URL, the login belongs to another API.
-    manifest(&format!("services_url = \"{}\"\n", cloud.control.uri()));
-    let output = cloud
-        .command(&["cloud", "orgs", "list"])
-        .env_remove("BOUNDARY_CLOUD_SERVICES_URL")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(
-        stderr(&output).contains(
-            "boundary.services_url in baml.toml applies only with the boundary.api_url there"
-        ),
-        "{output:?}"
-    );
-    assert!(cloud.control.received_requests().await.unwrap().is_empty());
-
-    // Beside the API URL in use, it is the control plane.
-    manifest(&format!(
-        "api_url = \"{}\"\nservices_url = \"{}\"\n",
-        cloud.api.uri(),
-        cloud.control.uri()
-    ));
-    let output = cloud
-        .command(&["cloud", "orgs", "list"])
-        .env_remove("BOUNDARY_CLOUD_SERVICES_URL")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert!(stdout(&output).contains("acme"), "{output:?}");
 }

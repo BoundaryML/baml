@@ -215,18 +215,19 @@ impl Command for Status<'_> {
             None => boundary.project.map(|project| (project, "baml.toml")),
         };
         let project = match (self.scope.qualified_project(), default, &self.scope.org) {
-            (Some(project), _, _) => format!("{project} (--project)"),
-            (None, Some((project, source)), _) if self.scope.default_applies(&project) => {
+            (Err(conflict), _, _) => format!("Not selected ({conflict})"),
+            (Ok(Some(project)), _, _) => format!("{project} (--project)"),
+            (Ok(None), Some((project, source)), _) if self.scope.default_applies(&project) => {
                 format!("{project} ({source})")
             }
-            (None, Some((project, source)), Some(org)) => {
+            (Ok(None), Some((project, source)), Some(org)) => {
                 format!("Not selected ({project} from {source} is not in --org {org})")
             }
-            (None, _, Some(org)) => {
+            (Ok(None), _, Some(org)) => {
                 format!("Not selected (pick one in --org {org} with --project)")
             }
-            (None, _, None) if root.is_some() => "Not configured (baml.toml)".into(),
-            (None, _, None) => "Not selected (outside a BAML project)".into(),
+            (Ok(None), _, None) if root.is_some() => "Not configured (baml.toml)".into(),
+            (Ok(None), _, None) => "Not selected (outside a BAML project)".into(),
         };
         let client = bcs_api::Client::new(endpoint.clone()).map_err(report_login)?;
         if let Some(key) = &api_key {

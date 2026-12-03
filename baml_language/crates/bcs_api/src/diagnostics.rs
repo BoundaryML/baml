@@ -480,10 +480,7 @@ impl fmt::Display for Diagnostic {
             FailureKind::InvalidConfiguration(reason)
                 if reason.starts_with("Boundary services URL") =>
             {
-                writeln!(
-                    f,
-                    "    • Set BOUNDARY_CLOUD_SERVICES_URL or boundary.services_url in baml.toml."
-                )?;
+                writeln!(f, "    • Set BOUNDARY_CLOUD_SERVICES_URL.")?;
             }
             FailureKind::InvalidConfiguration(_) => writeln!(
                 f,
