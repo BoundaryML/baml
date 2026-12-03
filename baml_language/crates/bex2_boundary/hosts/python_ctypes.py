@@ -150,6 +150,11 @@ class Library:
     async def call(self, name: str, args: bytes) -> bytes:
         fut = asyncio.get_running_loop().create_future()
         call = self.lib.baml_lib_call(0, self.ids[name], args, len(args), 0)
+        if call == 0:
+            # Not initialized (or shut down), or invalid arguments: no event will come.
+            raise RuntimeError("baml_lib_call refused the call")
+        # The event may already be queued; it is read on this same event-loop
+        # thread, so it cannot be handled before the future is registered.
         self.pending[call] = fut
         status, data = await fut
         if status != RETURNED:

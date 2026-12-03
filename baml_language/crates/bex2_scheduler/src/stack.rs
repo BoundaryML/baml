@@ -245,6 +245,11 @@ pub struct StackPool {
     pooled: Mutex<Vec<BexTaskStack>>,
     /// 8 MiB root stacks reused by service-mode root calls (cap [`MAX_POOLED_ROOT_STACKS`]).
     pooled_roots: Mutex<Vec<BexTaskStack>>,
+    /// Test hook (`checks` builds only): `BAML_TEST_FAIL_STACK_MAPS=spawn` or
+    /// `root` makes every fallible acquisition of that kind fail, as when the
+    /// kernel refuses a mapping.
+    #[cfg(feature = "checks")]
+    fail_maps: Option<String>,
 }
 
 impl StackPool {
@@ -254,6 +259,22 @@ impl StackPool {
             standard_usable,
             pooled: Mutex::new(Vec::with_capacity(64)),
             pooled_roots: Mutex::new(Vec::new()),
+            #[cfg(feature = "checks")]
+            fail_maps: std::env::var("BAML_TEST_FAIL_STACK_MAPS").ok(),
+        }
+    }
+
+    /// Whether the test hook fails acquisitions of `kind`.
+    #[allow(clippy::unused_self)]
+    fn failing(&self, kind: &str) -> bool {
+        #[cfg(feature = "checks")]
+        {
+            self.fail_maps.as_deref() == Some(kind)
+        }
+        #[cfg(not(feature = "checks"))]
+        {
+            let _ = kind;
+            false
         }
     }
 
@@ -265,6 +286,18 @@ impl StackPool {
         BexTaskStack::allocate(self.standard_usable)
     }
 
+    /// As [`Self::acquire_task_stack`], but returns `None` when a new mapping
+    /// fails (out of memory, or out of kernel mappings).
+    pub fn try_acquire_task_stack(&self) -> Option<BexTaskStack> {
+        if self.failing("spawn") {
+            return None;
+        }
+        if let Some(stack) = self.pooled.lock().unwrap().pop() {
+            return Some(stack);
+        }
+        BexTaskStack::try_allocate(self.standard_usable)
+    }
+
     /// Allocates an 8 MiB root entry task stack (never pooled).
     pub fn allocate_main_stack(&self) -> BexTaskStack {
         BexTaskStack::allocate(MAIN_STACK_USABLE)
@@ -273,6 +306,9 @@ impl StackPool {
     /// Acquires an 8 MiB root stack for a service-mode root call, reusing a pooled
     /// one. Returns `None` when a new mapping fails.
     pub fn try_acquire_root_stack(&self) -> Option<BexTaskStack> {
+        if self.failing("root") {
+            return None;
+        }
         if let Some(stack) = self.pooled_roots.lock().unwrap().pop() {
             return Some(stack);
         }

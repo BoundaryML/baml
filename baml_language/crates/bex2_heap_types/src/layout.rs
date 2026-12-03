@@ -500,6 +500,7 @@ const _: () = assert!(align_of::<InterfaceObject>() == 16);
 
 pub const TYPE_HEADER_OFFSET: usize = offset_of!(TypeObject, header);
 pub const TYPE_KIND_OFFSET: usize = offset_of!(TypeObject, kind);
+pub const TYPE_FLAGS_OFFSET: usize = offset_of!(TypeObject, flags);
 pub const TYPE_CLASS_OFFSET: usize = offset_of!(TypeObject, class);
 pub const TYPE_INTERFACE_OFFSET: usize = offset_of!(TypeObject, interface);
 pub const TYPE_ARGS_PTR_OFFSET: usize = offset_of!(TypeObject, args_ptr);

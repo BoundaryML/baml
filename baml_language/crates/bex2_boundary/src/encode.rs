@@ -355,7 +355,7 @@ impl<'a> Encoder<'a> {
         if is_opaque_class(class) {
             return Err(format!(
                 "a `{}` needs a handle, which this library does not support yet",
-                class_name(class)
+                self.program.qualified_name(class)
             ));
         }
         self.enter(v, depth)?;
@@ -388,7 +388,7 @@ impl<'a> Encoder<'a> {
         if is_opaque_class(cls) {
             return Err(format!(
                 "a `{}` needs a handle, which this library does not support yet",
-                class_name(class)
+                self.program.qualified_name(class)
             ));
         }
         self.out.put_u8(dyn_tag::UNLISTED_INSTANCE);
