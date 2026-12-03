@@ -693,3 +693,51 @@ fn dependency_diamond() {
     );
     fail_on(&pool_differences("dependency diamond", &db, root));
 }
+
+/// A package reached only through a package with no files, with no declared
+/// name of its own: it is labelled by the edge that reaches it (`inner`), not
+/// by the stand-in `user`, which would key its `VxDeep` as the root's own.
+#[test]
+fn package_reached_only_through_an_empty_package() {
+    let (_dir, db, root) = program(
+        "reached through empty",
+        &[
+            Package {
+                dir: "core",
+                kind: SourceRootKind::Dependency,
+                name: None,
+                edges: &[],
+                files: &[("core.baml", "class VxDeep {\n  v int\n}\n")],
+            },
+            Package {
+                dir: "empty",
+                kind: SourceRootKind::Dependency,
+                name: None,
+                edges: &[("inner", "core")],
+                files: &[],
+            },
+            Package {
+                dir: "app",
+                kind: SourceRootKind::Workspace,
+                name: None,
+                edges: &[("meta", "empty")],
+                files: &[(
+                    "main.baml",
+                    "class VxDeep {\n  root_v int\n}\n\nfunction vx_root(d: VxDeep) -> VxDeep {\n  d\n}\n",
+                )],
+            },
+        ],
+    );
+    let pool = baml_cli::sdk_pool::symbol_pool(&db, root).expect("a pool");
+    let deep: Vec<String> = pool
+        .keys()
+        .filter(|key| key.name().as_str() == "VxDeep")
+        .map(|key| format!("{key:?}"))
+        .collect();
+    assert_eq!(deep.len(), 2, "both classes are in the pool: {deep:?}");
+    assert!(
+        deep.iter().any(|key| key.contains("Dep(\"inner\")")),
+        "the dependency's class is keyed under `inner`: {deep:?}"
+    );
+    fail_on(&pool_differences("reached through empty", &db, root));
+}

@@ -39,6 +39,7 @@ pub fn symbol_pool(db: &ProjectDatabase, root: SourceRoot) -> Result<SymbolPool>
             // every other package's are relative to its root directory.
             source_dir: (package.root.kind(db) != SourceRootKind::Stdlib)
                 .then(|| package.root.path(db).clone()),
+            label: package.display_name.clone(),
         })
         .collect();
     let root_index =

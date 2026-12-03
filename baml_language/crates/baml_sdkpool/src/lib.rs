@@ -16,7 +16,7 @@
 //! (`baml_cli/tests/pool_parity.rs`) checks that the two pools are equal.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     path::PathBuf,
 };
 
@@ -51,6 +51,11 @@ pub struct PoolPackage<'a> {
     /// (a standard-library package's are `<builtin>/...`). A symbol's origin
     /// path is this joined with its file. Generators only sort by it.
     pub source_dir: Option<PathBuf>,
+    /// The package's label as the compiler displays it from the root's
+    /// viewpoint (`Viewpoint::display_label`, the linker's `display_name`):
+    /// its declared name, else the edge name its nearest dependent reaches it
+    /// by. A dependency's symbols are keyed under it; the root's are `Local`.
+    pub label: Name,
 }
 
 /// Why [`pool_from_bcu`] could not read a program.
@@ -58,20 +63,27 @@ pub struct PoolPackage<'a> {
 pub enum PoolError {
     #[error("the root package {root} is not one of the {count} packages")]
     MissingRoot { root: usize, count: usize },
-    #[error("package {package}: `{head}` names .bmeta slot {slot}, which binds to no package")]
+    #[error("package `{package}`: `{head}` names .bmeta slot {slot}, which binds to no package")]
     UnboundSlot {
-        package: usize,
+        package: String,
         head: String,
         slot: usize,
     },
-    #[error("package {package}: an edge targets package {target}, which is not in the program")]
-    EdgeOutOfRange { package: usize, target: usize },
-    #[error("package {package}: `{item}` has no {missing}")]
+    #[error(
+        "package `{package}`: an edge targets package index {target}, which is not in the program"
+    )]
+    EdgeOutOfRange { package: String, target: usize },
+    #[error("package `{package}`: `{item}` has no {missing}")]
     MissingDeclaration {
-        package: usize,
+        package: String,
         item: String,
         missing: &'static str,
     },
+    /// A dependency the compiler could not label (no declared name and no
+    /// edge from the root reaches it) would be keyed under the stand-in
+    /// `user`, which is the root's own runtime name and a reserved edge name.
+    #[error("package index {package} is a dependency with no label")]
+    UnlabelledDependency { package: usize },
 }
 
 /// The symbol pool of the program `packages`, seen from `root`: the root's
@@ -114,20 +126,24 @@ impl<'p, 'a> Program<'p, 'a> {
                 count: packages.len(),
             });
         }
-        for (package, input) in packages.iter().enumerate() {
+        for input in packages {
             if let Some(&(_, target)) = input.edges.iter().find(|(_, t)| *t >= packages.len()) {
-                return Err(PoolError::EdgeOutOfRange { package, target });
+                return Err(PoolError::EdgeOutOfRange {
+                    package: input.label.to_string(),
+                    target,
+                });
             }
         }
+        let labels = labels(packages, root)?;
         let meta_slots: Vec<Vec<Option<usize>>> = (0..packages.len())
             .map(|package| bind_slots(packages, package, &packages[package].meta.dependencies))
             .collect();
         for (package, input) in packages.iter().enumerate() {
-            check_heads(package, input.meta, &meta_slots[package])?;
+            check_heads(&input.label, input.meta, &meta_slots[package])?;
         }
         Ok(Self {
             packages,
-            labels: labels(packages, root),
+            labels,
             meta_slots,
         })
     }
@@ -197,22 +213,14 @@ fn bind_slots(
 /// Check that every head in the `.bmeta` rows the pool reads (classes with
 /// their methods, enums, aliases and free functions; not interfaces) names a
 /// slot that binds to a package, so reading a row never meets an unbound one.
-fn check_heads(package: usize, meta: &BcuMeta, slots: &[Option<usize>]) -> Result<(), PoolError> {
+fn check_heads(package: &Name, meta: &BcuMeta, slots: &[Option<usize>]) -> Result<(), PoolError> {
     let mut check = |head: &WireName| -> Result<WireName, PoolError> {
         let slot = head.slot().0 as usize;
         match slots.get(slot) {
             Some(Some(_)) => Ok(head.clone()),
             _ => Err(PoolError::UnboundSlot {
-                package,
-                head: format!(
-                    "{}.{}",
-                    head.namespace()
-                        .iter()
-                        .map(Name::as_str)
-                        .collect::<Vec<_>>()
-                        .join("."),
-                    head.name()
-                ),
+                package: package.to_string(),
+                head: dotted(head),
                 slot,
             }),
         }
@@ -233,43 +241,33 @@ fn check_heads(package: usize, meta: &BcuMeta, slots: &[Option<usize>]) -> Resul
 }
 
 /// Each package's pool package, seen from `root`: `Local` for the root
-/// itself, else a dependency under its label — its declared name, else the
-/// edge name its nearest dependent reaches it by (breadth-first from the
-/// root, a package's edges in name order), else the stand-in `user`. The
-/// rule of the compiler's `Viewpoint::display_package`.
-fn labels(packages: &[PoolPackage<'_>], root: usize) -> Vec<Package> {
-    let mut reached_by: Vec<Option<&Name>> = vec![None; packages.len()];
-    let mut seen = vec![false; packages.len()];
-    seen[root] = true;
-    let mut queue = VecDeque::from([root]);
-    while let Some(current) = queue.pop_front() {
-        let mut edges: Vec<&(Name, usize)> = packages[current].edges.iter().collect();
-        edges.sort_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
-        for (edge, target) in edges {
-            if seen[*target] {
-                continue;
-            }
-            seen[*target] = true;
-            reached_by[*target] = Some(edge);
-            queue.push_back(*target);
-        }
-    }
+/// itself, else a dependency under the label the compiler gave it. A
+/// dependency labelled `user` is one the compiler could not label: `user` is
+/// a reserved edge name and a package's stand-in, never a dependency's own.
+fn labels(packages: &[PoolPackage<'_>], root: usize) -> Result<Vec<Package>, PoolError> {
     packages
         .iter()
         .enumerate()
         .map(|(index, package)| {
             if index == root {
-                return Package::Local;
+                Ok(Package::Local)
+            } else if package.label.as_str().is_empty()
+                || package.label.as_str() == RESERVED_USER_PACKAGE
+            {
+                Err(PoolError::UnlabelledDependency { package: index })
+            } else {
+                Ok(Package::Dep(package.label.clone()))
             }
-            let label = package
-                .module
-                .package_name
-                .clone()
-                .or_else(|| reached_by[index].cloned())
-                .unwrap_or_else(|| Name::new(RESERVED_USER_PACKAGE));
-            Package::Dep(label)
         })
         .collect()
+}
+
+/// A head's namespace path and name, dotted: `Name` at the top level,
+/// `ns.Name` in a namespace.
+fn dotted(head: &WireName) -> String {
+    let mut path: Vec<&str> = head.namespace().iter().map(Name::as_str).collect();
+    path.push(head.name().as_str());
+    path.join(".")
 }
 
 /// The head a package's `.bmeta` names the well-known declaration `head` by,
@@ -489,11 +487,9 @@ impl Scope<'_, '_, '_> {
     }
 
     fn missing(&self, qtn: &WireName, missing: &'static str) -> PoolError {
-        let mut item: Vec<&str> = qtn.namespace().iter().map(Name::as_str).collect();
-        item.push(qtn.name().as_str());
         PoolError::MissingDeclaration {
-            package: self.index,
-            item: item.join("."),
+            package: self.package.label.to_string(),
+            item: dotted(qtn),
             missing,
         }
     }

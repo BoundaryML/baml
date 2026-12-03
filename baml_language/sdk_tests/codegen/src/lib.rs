@@ -164,6 +164,7 @@ pub fn symbol_pool(db: &ProjectDatabase, root: baml_db::SourceRoot) -> SymbolPoo
                 .collect(),
             source_dir: (package.root.kind(db) != baml_db::SourceRootKind::Stdlib)
                 .then(|| package.root.path(db).clone()),
+            label: package.display_name.clone(),
         })
         .collect();
     let root_index = index_of(root).expect("the root package is in its own program");
