@@ -2303,7 +2303,6 @@ mod tests {
                 name: Name::new("User"),
                 span: BcuSpan::new(BcuFileId::new(0), 0, 30),
             }],
-            package_name: Some(Name::new("app")),
         }
     }
 

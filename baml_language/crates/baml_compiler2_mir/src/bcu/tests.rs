@@ -1416,8 +1416,8 @@ function local_helper(x: int) -> int {
 }
 
 /// The `.bcu` carries what SDK generation reads: type declaration spans (the
-/// expanded non-recursive aliases too), parameter defaults as written, and
-/// the package's declared name. And no separate language-internal flag is
+/// expanded non-recursive aliases too), parameter defaults as written, and a
+/// class's own `@@json.omit_nulls`. And no separate language-internal flag is
 /// needed: the only language-internal functions are test registrars, which
 /// lower to origin `Internal` — a free function a host SDK never exposes.
 #[test]
@@ -1451,7 +1451,6 @@ test "registrar" {
         .as_ref()
         .unwrap_or_else(|e| panic!("lowering failed: {e}"));
 
-    assert_eq!(module.package_name.as_ref().map(Name::as_str), Some("app"));
     // The class keeps its own `@@json.omit_nulls`, though no field is optional.
     let point = module
         .type_defs

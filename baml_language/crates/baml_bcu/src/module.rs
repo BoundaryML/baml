@@ -73,11 +73,6 @@ pub struct BcuModule {
     /// included. SDK generators order their output by it. Like every span it
     /// is left out of [`Self::semantic_digest`].
     pub type_spans: Vec<LocalTypeSpan>,
-    /// The package's own declared name (`[package].name`, or a language
-    /// package's fixed name); `None` for an unnamed package. Display only:
-    /// the label a generated SDK spells the package by is this name, else the
-    /// edge name its nearest dependent reaches it by.
-    pub package_name: Option<Name>,
 }
 
 /// Where a local type is declared ([`BcuModule::type_spans`]).

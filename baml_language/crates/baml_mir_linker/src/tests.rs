@@ -57,7 +57,6 @@ fn empty_module(meta: &BcuMeta) -> BcuModule {
         init_func: None,
         test_init: None,
         type_spans: Vec::new(),
-        package_name: None,
     }
 }
 

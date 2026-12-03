@@ -297,7 +297,6 @@ fn build_package_local_inner(
         init_func: interner.init_func,
         test_init: None,
         type_spans,
-        package_name: root.self_name(db),
     })
 }
 
@@ -867,6 +866,5 @@ fn finalize_inlined_module(
         init_func: local_module.init_func,
         test_init: local_module.test_init,
         type_spans: local_module.type_spans.clone(),
-        package_name: local_module.package_name.clone(),
     })
 }
