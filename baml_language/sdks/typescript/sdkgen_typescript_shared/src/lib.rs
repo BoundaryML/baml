@@ -21,6 +21,7 @@ pub mod sdkgen_typescript_web;
 
 mod emit;
 mod leaf;
+mod native;
 mod routing;
 mod translate_ty;
 
@@ -30,12 +31,12 @@ use std::{
     path::PathBuf,
 };
 
+pub use baml_sdkgen_types::{Backend, NamingConvention, OutputType, SkipWarning};
 use baml_sdkgen_types::{Name, SymbolPool, public_interface_tokens};
-pub use baml_sdkgen_types::{NamingConvention, OutputType};
 
 use crate::{
     emit::{build_emitted, typemap_file::render_typemap_module},
-    leaf::{LeafBody, group_and_sort, render_index_ts},
+    leaf::{LeafBody, group_and_sort, render_index_ts_with},
     routing::{LeafPath, route},
 };
 
@@ -57,11 +58,22 @@ fn render_interface_tokens(tokens: impl Iterator<Item = Name>) -> String {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GeneratorConfig {
     runtime_package: &'static str,
+    backend: Backend,
 }
 
 impl GeneratorConfig {
     pub const fn new(runtime_package: &'static str) -> Self {
-        Self { runtime_package }
+        Self {
+            runtime_package,
+            backend: Backend::Bridge,
+        }
+    }
+
+    /// The same target with another back end (`native`: the program as a
+    /// shared library, see `native.rs`).
+    #[must_use]
+    pub const fn with_backend(self, backend: Backend) -> Self {
+        Self { backend, ..self }
     }
 }
 
@@ -109,6 +121,31 @@ pub fn to_source_code_with_metadata(
     naming_convention: NamingConvention,
     config: GeneratorConfig,
 ) -> HashMap<PathBuf, String> {
+    generate(
+        pool,
+        baml_bytecode,
+        embedded_baml_toml,
+        naming_convention,
+        config,
+    )
+    .files
+}
+
+/// Generated TypeScript file tree, plus the functions the native back end
+/// left to a throwing binding.
+pub struct GeneratedTypeScriptSdk {
+    pub files: HashMap<PathBuf, String>,
+    pub skipped: Vec<SkipWarning>,
+}
+
+/// Build the TypeScript SDK with any back end (`config.with_backend`).
+pub fn generate(
+    pool: &SymbolPool,
+    baml_bytecode: &[u8],
+    embedded_baml_toml: Option<&str>,
+    naming_convention: NamingConvention,
+    config: GeneratorConfig,
+) -> GeneratedTypeScriptSdk {
     // Only `PreserveCase` is wired up so far.
     assert!(
         matches!(naming_convention, NamingConvention::PreserveCase),
@@ -161,6 +198,7 @@ pub fn to_source_code_with_metadata(
     // Build the populated-leaf bodies.
     let triples = build_emitted(pool);
     let bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort(triples);
+    let native = (config.backend == Backend::Native).then(|| native::NativeCtx::build(pool));
 
     // Emit every directory's `index.ts`. No sibling `index.d.ts`: the
     // generated `.ts` is fully typed, so a declaration file is redundant.
@@ -176,7 +214,14 @@ pub fn to_source_code_with_metadata(
         let body = bodies.get(&leaf_path).unwrap_or(&empty_body);
         let is_root = dir.is_empty();
 
-        let mut content = render_index_ts(body, &kids, is_root, config.runtime_package, pool);
+        let mut content = render_index_ts_with(
+            body,
+            &kids,
+            is_root,
+            config.runtime_package,
+            pool,
+            native.as_ref(),
+        );
         if dir == &["vendor", "trace"] {
             let _ = write!(
                 content,
@@ -210,22 +255,51 @@ pub fn to_source_code_with_metadata(
     root.push_str("\nexport * as experimental from \"./experimental.js\";\nexport type { BamlOptions } from \"./_invocation.js\";\nexport * as trace from \"./vendor/trace/index.js\";\n");
 
     // Root-only data modules.
-    out.insert(
-        PathBuf::from("_inlinedbaml.ts"),
-        render_inlinedbaml(baml_bytecode, embedded_baml_toml),
-    );
-    out.insert(
-        PathBuf::from("_typemap.ts"),
-        render_typemap_module(
-            &bodies,
-            "baml_sdk",
-            config.runtime_package,
-            &baml_sdkgen_types::ProgramDescriptor::describe(pool).encode_embedded(),
-        ),
-    );
+    if let Some(ctx) = &native {
+        out.insert(
+            PathBuf::from("_baml_rt.ts"),
+            include_str!("native_rt.ts").into(),
+        );
+        out.insert(
+            PathBuf::from("_baml_ffi.ts"),
+            include_str!("native_ffi.ts").into(),
+        );
+        out.insert(
+            PathBuf::from("_baml_native.ts"),
+            include_str!("native_runtime.ts").into(),
+        );
+        out.insert(
+            PathBuf::from("_baml_codecs.ts"),
+            native::render_codecs(ctx, &bodies),
+        );
+        // The tree imports the bridge runtime's names in many places; the
+        // native runtime exports them all.
+        for (path, content) in &mut out {
+            let depth = path.components().count().saturating_sub(1);
+            *content = native::relocate_runtime_imports(content, config.runtime_package, depth);
+        }
+    } else {
+        out.insert(
+            PathBuf::from("_inlinedbaml.ts"),
+            render_inlinedbaml(baml_bytecode, embedded_baml_toml),
+        );
+        out.insert(
+            PathBuf::from("_typemap.ts"),
+            render_typemap_module(
+                &bodies,
+                "baml_sdk",
+                config.runtime_package,
+                &baml_sdkgen_types::ProgramDescriptor::describe(pool).encode_embedded(),
+            ),
+        );
+    }
 
     // Prepend the do-not-edit banner to every `.ts` file.
-    let banner = banner(config.runtime_package);
+    let banner = if native.is_some() {
+        native::BANNER.to_string()
+    } else {
+        banner(config.runtime_package)
+    };
     for (path, content) in &mut out {
         let is_ts = path
             .extension()
@@ -236,7 +310,19 @@ pub fn to_source_code_with_metadata(
         }
     }
 
-    out
+    let skipped = native
+        .as_ref()
+        .map(|ctx| {
+            ctx.unsupported()
+                .into_iter()
+                .map(|(fqn, local, reason)| SkipWarning { fqn, local, reason })
+                .collect()
+        })
+        .unwrap_or_default();
+    GeneratedTypeScriptSdk {
+        files: out,
+        skipped,
+    }
 }
 
 fn init_ts_path(dir: &[String]) -> PathBuf {

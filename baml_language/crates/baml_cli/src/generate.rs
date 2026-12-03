@@ -508,6 +508,23 @@ impl GenerateArgs {
                     .map(|(path, content)| (path, content.into_bytes()))
                     .collect()
                 }
+                OutputType::TypescriptNode if generator.backend == Backend::Native => {
+                    let generated = sdkgen_typescript_shared::sdkgen_typescript::generate_native(
+                        &pool,
+                        generator.naming_convention,
+                    );
+                    report_skipped(
+                        &reporter,
+                        "TypeScript (native)",
+                        &generated.skipped,
+                        self.show_all_skips,
+                    );
+                    generated
+                        .files
+                        .into_iter()
+                        .map(|(path, content)| (path, content.into_bytes()))
+                        .collect()
+                }
                 OutputType::TypescriptNode => {
                     sdkgen_typescript_shared::sdkgen_typescript::to_source_code_with_bytecode_and_metadata(
                         &pool,
