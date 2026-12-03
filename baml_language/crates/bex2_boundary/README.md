@@ -181,8 +181,8 @@ Each finished call has a status and bytes:
 | Panicked | 2 | the panic value, self-describing. Runtime panics (division by zero, index out of bounds) are strings (tag 4); their text is a message for people, not a stable format |
 | Exited | 3 | the code passed to `baml.sys.exit`, as `i64` |
 | Cancelled | 4 | nothing. Reported whenever the host cancelled the call, even if BAML code caught the cancellation and returned |
-| TimedOut | 5 | nothing (deadlines are refused until step 2) |
-| Refused | 6 | a UTF-8 message, not length-prefixed. The library did not run the call (bad arguments, an unknown function id or target kind, a non-zero deadline, too many calls in flight, a function that can wait on a platform that cannot switch tasks, an internal failure), or could not copy its result or thrown value (a cycle, more than 256 levels, a value that needs a handle). In the last case the function did run |
+| TimedOut | 5 | nothing. The call's deadline (`timeout_ms`) passed. Like cancellation, it acts where the code waits (sleep, I/O, await); code that only computes runs on. If the host also cancelled the call, the first of the two decides the status |
+| Refused | 6 | a UTF-8 message, not length-prefixed. The library did not run the call (bad arguments, an unknown function id, handle or target kind, too many calls in flight, a function that can wait on a platform that cannot switch tasks, an internal failure), or could not copy its result or thrown value (a cycle, more than 256 levels, a value that needs a handle). In the last case the function did run |
 
 ## Limits and checks
 

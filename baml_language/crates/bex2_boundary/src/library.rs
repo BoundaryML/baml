@@ -38,6 +38,7 @@ use bex2_scheduler::{
 use serde_json::json;
 
 use crate::{
+    deadline::{CAUSE_CANCELLED, CAUSE_TIMED_OUT, CallControl, DeadlineTimer},
     decode::{decode_arguments, decode_callable_arguments},
     encode::Encoder,
     handles::{HandleTable, visit_handles},
@@ -58,8 +59,7 @@ pub enum Status {
     Exited = 3,
     /// The host cancelled the call (or shut the library down while it ran); no bytes.
     Cancelled = 4,
-    /// The call's deadline passed; no bytes. Reserved: deadlines are refused until step 2.
-    #[allow(dead_code)]
+    /// The call's deadline passed; no bytes.
     TimedOut = 5,
     /// The library refused to carry a value (arguments or result), or could not
     /// run the call; bytes = a UTF-8 message.
@@ -155,7 +155,8 @@ pub struct Library {
     /// scheduler, or through a guest step). `stop` waits for zero.
     active: AtomicUsize,
     /// Async calls in flight: call id → host cancel token.
-    calls: Mutex<HashMap<u64, Arc<CancelTokenInner>>>,
+    calls: Mutex<HashMap<u64, Arc<CallControl>>>,
+    deadlines: Arc<DeadlineTimer>,
     events: Mutex<VecDeque<Event>>,
     wake: WakePipe,
     /// Results of `call_sync` that did not fit the caller's buffer.
@@ -241,6 +242,7 @@ impl Library {
             return Err(e);
         }
         boot.enter_idle();
+        let deadlines = DeadlineTimer::new(&sched);
         let max_calls = if config.max_calls == 0 {
             DEFAULT_MAX_CALLS
         } else {
@@ -255,6 +257,7 @@ impl Library {
             sched: UnsafeCell::new(ManuallyDrop::new(sched)),
             active: AtomicUsize::new(0),
             calls: Mutex::new(HashMap::new()),
+            deadlines,
             events: Mutex::new(VecDeque::new()),
             wake,
             kept: Mutex::new(HashMap::new()),
@@ -303,6 +306,7 @@ impl Library {
         while self.active.load(Ordering::SeqCst) != 0 {
             thread::sleep(Duration::from_micros(200));
         }
+        self.deadlines.shutdown();
         self.sched().stop_service();
         self.sched()
             .remove_extra_roots(std::ptr::from_ref(&*self.handles).cast::<c_void>());
@@ -351,9 +355,7 @@ impl Library {
 
     /// Checks the target and the deadline; returns the function to run.
     fn resolve(&self, target_kind: u32, target: u64, timeout_ms: u64) -> Result<Target, String> {
-        if timeout_ms != 0 {
-            return Err("deadlines are not supported yet; pass 0".to_string());
-        }
+        let _ = timeout_ms;
         match target_kind {
             TARGET_EXPORT => {
                 let id =
@@ -436,8 +438,11 @@ impl Library {
                 return call;
             }
         };
-        let token = CancelTokenInner::new();
-        self.calls.lock().unwrap().insert(call, Arc::clone(&token));
+        let (ctl, token) = CallControl::new(timeout_ms != 0);
+        if timeout_ms != 0 {
+            self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms));
+        }
+        self.calls.lock().unwrap().insert(call, Arc::clone(&ctl));
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
@@ -445,7 +450,7 @@ impl Library {
             callable: None,
             args: args.to_vec(),
             delivery: Some(Delivery::Queue),
-            token: Arc::clone(&token),
+            ctl,
         });
         self.sched().submit_service_call(req, token);
         call
@@ -481,7 +486,10 @@ impl Library {
             result: Mutex::new(None),
             thread: thread::current(),
         });
-        let token = CancelTokenInner::new();
+        let (ctl, token) = CallControl::new(timeout_ms != 0);
+        if timeout_ms != 0 {
+            self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms));
+        }
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
@@ -489,7 +497,7 @@ impl Library {
             callable: None,
             args: args.to_vec(),
             delivery: Some(Delivery::Waiter(Arc::clone(&slot))),
-            token: Arc::clone(&token),
+            ctl,
         });
         self.start_sync(req, token);
         drop(active);
@@ -578,8 +586,8 @@ impl Library {
     pub fn cancel(&self, call: u64) -> bool {
         let calls = self.calls.lock().unwrap();
         match calls.get(&call) {
-            Some(t) => {
-                self.sched().fire_cancel_token(t);
+            Some(c) => {
+                c.cancel(self.sched());
                 true
             }
             None => false,
@@ -666,12 +674,15 @@ impl Library {
         worker: &mut OSWorker,
         task: *mut BexTask,
         return_ty: *const TypeObject,
-        host_cancelled: bool,
+        cause: u8,
     ) -> (Status, Vec<u8>) {
-        // A cancelled call reports `Cancelled` even if BAML code caught the
+        // A cancelled or timed-out call reports so even if BAML code caught the
         // cancellation and returned normally: the host asked for it to stop.
-        if host_cancelled {
-            return (Status::Cancelled, Vec::new());
+        // When both fired, the first one decides.
+        match cause {
+            CAUSE_CANCELLED => return (Status::Cancelled, Vec::new()),
+            CAUSE_TIMED_OUT => return (Status::TimedOut, Vec::new()),
+            _ => {}
         }
         // SAFETY: live task slot.
         let t = unsafe { &*task };
@@ -855,7 +866,7 @@ struct Request {
     /// Taken when the result is delivered; still set in `Drop` means the call
     /// never finished normally (a panic, or shutdown).
     delivery: Option<Delivery>,
-    token: Arc<CancelTokenInner>,
+    ctl: Arc<CallControl>,
 }
 
 impl Drop for Request {
@@ -1013,9 +1024,10 @@ impl ServiceCall for Request {
         if matches!(self.delivery, Some(Delivery::Queue)) {
             self.lib.calls.lock().unwrap().remove(&self.call);
         }
-        let cancelled = self.token.is_cancelled();
+        let cause = self.ctl.cause();
         let (status, bytes) = match outcome {
-            ServiceOutcome::Refused(_) if cancelled => (Status::Cancelled, Vec::new()),
+            ServiceOutcome::Refused(_) if cause == CAUSE_CANCELLED => (Status::Cancelled, Vec::new()),
+            ServiceOutcome::Refused(_) if cause == CAUSE_TIMED_OUT => (Status::TimedOut, Vec::new()),
             ServiceOutcome::Refused(why) => (Status::Refused, why.into_bytes()),
             ServiceOutcome::Completed => {
                 let return_ty = match self.target {
@@ -1023,7 +1035,7 @@ impl ServiceCall for Request {
                     Target::Callable(_) => std::ptr::null(),
                 };
                 // SAFETY: forwarded scheduler contract (live slot, no parking).
-                unsafe { self.lib.outcome(worker, task, return_ty, cancelled) }
+                unsafe { self.lib.outcome(worker, task, return_ty, cause) }
             }
         };
         if let Some(delivery) = self.delivery.take() {

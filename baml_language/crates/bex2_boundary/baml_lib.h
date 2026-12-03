@@ -171,7 +171,9 @@ int32_t baml_lib_release(uint64_t handle);
  * Starts an async call. Returns its call id at once; the result arrives as a
  * BAML_LIB_EVENT_FINISHED event (see baml_lib_next_event). A bad target or bad
  * arguments also arrive as an event, with status BAML_LIB_REFUSED.
- * `timeout_ms` must be 0 for now (deadlines come later).
+ * `timeout_ms` > 0 sets a deadline that many milliseconds from now: the call
+ * is cancelled then and ends with BAML_LIB_TIMED_OUT. Like baml_lib_cancel it
+ * acts where the code waits. 0 = no deadline. baml_lib_call_sync takes it too.
  * Returns 0 when the library is not initialized or `args` is invalid (no
  * event follows). The event can be queued, and read by another thread,
  * before this returns the id: a host that reads events on several threads

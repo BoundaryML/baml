@@ -229,6 +229,7 @@ const THREW: u32 = 1;
 const PANICKED: u32 = 2;
 const EXITED: u32 = 3;
 const CANCELLED: u32 = 4;
+const TIMED_OUT: u32 = 5;
 const REFUSED: u32 = 6;
 
 #[repr(C)]
@@ -471,6 +472,13 @@ impl Host {
         // SAFETY: valid argument buffer.
         let c = unsafe { (self.call_fn)(kind, target, args.as_ptr(), args.len(), 0) };
         self.wait(c, Duration::from_secs(120))
+    }
+
+    fn call_t(&self, name: &str, args: &[u8], timeout_ms: u64) -> u64 {
+        // SAFETY: valid argument buffer.
+        let id = unsafe { (self.call_fn)(0, self.id(name), args.as_ptr(), args.len(), timeout_ms) };
+        assert_ne!(id, 0);
+        id
     }
 
     fn sync(&self, name: &str, args: &[u8]) -> (u32, Vec<u8>) {
@@ -1580,9 +1588,9 @@ fn shared_defaults_and_refused_arguments() {
     // A bad target, an unsupported target kind and a deadline are refused too.
     assert_eq!(h.sync_raw(0, 9999, &[], 0).0, REFUSED);
     assert_eq!(h.sync_raw(1, 0, &[], 0).0, REFUSED);
-    let r = h.sync_raw(0, h.id("echo_int"), &W::new().arg().i64(1).bytes(), 5);
-    assert_eq!(r.0, REFUSED);
-    assert!(text(&r).contains("deadline"));
+    // A deadline is accepted (part 2); this call finishes well before it.
+    let r = h.sync_raw(0, h.id("echo_int"), &W::new().arg().i64(1).bytes(), 5000);
+    assert_eq!(r.0, RETURNED);
     // The same through the async path.
     let r = h.run("echo_bool", &W::new().arg().u8(9).bytes());
     assert_eq!(r.0, REFUSED);
@@ -2715,4 +2723,71 @@ fn shared_file_and_future_handles() {
     );
     assert_eq!(v, json!(20));
     assert_eq!(h.release(fut), OK);
+}
+
+// ============================================================================
+// Part 2: deadlines
+// ============================================================================
+
+#[test]
+fn shared_fast_call_with_a_deadline_returns() {
+    let h = main_host();
+    let c = h.call_t("echo_int", &W::new().arg().i64(4).bytes(), 10_000);
+    assert_eq!(
+        h.returned("echo_int", h.wait(c, Duration::from_secs(60))),
+        json!(4)
+    );
+    let r = h.sync_raw(
+        0,
+        h.id("birthday"),
+        &person(W::new().arg(), "A", 1, &[], "s", 1, None).bytes(),
+        10_000,
+    );
+    assert_eq!(r.0, RETURNED);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_sleeping_call_times_out() {
+    let h = main_host();
+    let t = Instant::now();
+    let c = h.call_t("nap", &W::new().arg().i64(60_000).bytes(), 100);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, TIMED_OUT);
+    assert!(t.elapsed() >= Duration::from_millis(100));
+    assert!(t.elapsed() < Duration::from_secs(20));
+    // The same through call_sync.
+    let t = Instant::now();
+    let r = h.sync_raw(0, h.id("nap"), &W::new().arg().i64(60_000).bytes(), 100);
+    assert_eq!(r.0, TIMED_OUT);
+    assert!(t.elapsed() < Duration::from_secs(20));
+    // BAML code that catches the cancellation still reports `TimedOut`.
+    let c = h.call_t("nap_catch", &W::new().arg().i64(60_000).bytes(), 100);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, TIMED_OUT);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_cancel_and_deadline_on_one_call() {
+    let h = main_host();
+    // Cancel first: Cancelled.
+    let c = h.call_t("nap", &W::new().arg().i64(60_000).bytes(), 3_000);
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(h.cancel(c), OK);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    // Deadline first: TimedOut, and a later cancel finds nothing to cancel.
+    let c = h.call_t("nap", &W::new().arg().i64(60_000).bytes(), 50);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, TIMED_OUT);
+    assert_eq!(h.cancel(c), UNKNOWN_CALL);
+    // A deadline and an early cancel on many calls at once: each reports one cause.
+    let calls: Vec<u64> = (0..50)
+        .map(|_| h.call_t("nap", &W::new().arg().i64(60_000).bytes(), 200))
+        .collect();
+    for c in calls.iter().step_by(2) {
+        h.cancel(*c);
+    }
+    for (i, c) in calls.into_iter().enumerate() {
+        let st = h.wait(c, Duration::from_secs(30)).0;
+        let want = if i % 2 == 0 { CANCELLED } else { TIMED_OUT };
+        assert_eq!(st, want, "call {i}");
+    }
 }

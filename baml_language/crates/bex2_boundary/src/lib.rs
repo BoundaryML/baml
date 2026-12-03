@@ -37,6 +37,7 @@
 
 #[cfg(feature = "library")]
 pub mod abi;
+mod deadline;
 mod decode;
 mod encode;
 mod format;
