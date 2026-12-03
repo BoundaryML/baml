@@ -582,3 +582,30 @@ fn a_union_behind_an_alias_is_flattened_like_the_library() {
         "{lib}"
     );
 }
+
+#[test]
+fn a_union_the_library_cannot_receive_is_skipped() {
+    let f = name("user", &[], "lists");
+    let mut pool = SymbolPool::new();
+    let union = Ty::Union(vec![Ty::List(Box::new(Ty::String)), Ty::List(Box::new(Ty::Int))].into());
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(&f, vec![("x", union.clone())], Ty::Int)),
+    );
+    // As a result it is fine: the library sends the member index.
+    let g = name("user", &[], "make_lists");
+    pool.insert(g.clone(), Symbol::Function(function(&g, vec![], union)));
+    let generated = generate(&pool);
+    let skip = generated
+        .warnings
+        .iter()
+        .find(|w| w.fqn.ends_with("lists") && !w.fqn.ends_with("make_lists"));
+    assert!(
+        skip.is_some_and(|w| w.reason.contains("refuses every such value")),
+        "{:?}",
+        generated.warnings
+    );
+    let lib = text(&generated, "src/lib.rs");
+    assert!(!lib.contains("pub fn lists_sync"));
+    assert!(lib.contains("pub fn make_lists_sync"));
+}

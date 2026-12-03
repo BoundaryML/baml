@@ -49,6 +49,7 @@ use crate::{
 // Return codes and statuses of `baml_lib.h`.
 const OK: i32 = 0;
 const TOO_SMALL: i32 = 1;
+#[cfg_attr(not(unix), allow(dead_code))]
 const EMPTY: i32 = 2;
 const ALREADY: i32 = 3;
 
@@ -61,6 +62,7 @@ const TIMED_OUT: u32 = 5;
 const REFUSED: u32 = 6;
 
 const TARGET_EXPORT: u32 = 0;
+#[cfg_attr(not(unix), allow(dead_code))]
 const EVENT_FINISHED: u32 = 1;
 
 /// The byte format this crate reads and writes (`bex2_boundary/README.md`).
@@ -433,6 +435,8 @@ mod shape {
     }
 }
 
+// Without the Unix event thread, the event functions are bound but unused.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone, Copy)]
 struct Api {
     call: CallFn,
@@ -444,6 +448,7 @@ struct Api {
     stats: DescribeFn,
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 enum Slot {
     Pending(Option<Waker>),
     Done(u32, Vec<u8>),
@@ -671,6 +676,7 @@ impl Shared {
         }
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn deliver(&self, call: u64, status: u32, bytes: Vec<u8>) {
         let waker = {
             let mut calls = self.calls();
@@ -737,13 +743,19 @@ impl Library {
     /// The library's counters as JSON (`calls_in_flight`, ...).
     pub fn stats(&self) -> String {
         let api = &self.shared.api;
-        // SAFETY: a null buffer asks for the length; then `out` has room.
-        let n = unsafe { (api.stats)(std::ptr::null_mut(), 0) };
-        let mut out = vec![0u8; n];
-        // SAFETY: as above.
-        let written = unsafe { (api.stats)(out.as_mut_ptr(), n) };
-        out.truncate(written.min(n));
-        String::from_utf8_lossy(&out).into_owned()
+        // SAFETY: a null buffer asks for the length.
+        let mut n = unsafe { (api.stats)(std::ptr::null_mut(), 0) };
+        loop {
+            let mut out = vec![0u8; n];
+            // SAFETY: `out` holds `n` writable bytes.
+            let written = unsafe { (api.stats)(out.as_mut_ptr(), n) };
+            // The counters can grow between the two calls: copy again.
+            if written <= n {
+                out.truncate(written);
+                return String::from_utf8_lossy(&out).into_owned();
+            }
+            n = written;
+        }
     }
 
     /// Why the SDK's function number `index` cannot be called, if it cannot.

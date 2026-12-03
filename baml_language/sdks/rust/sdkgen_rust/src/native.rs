@@ -1348,6 +1348,49 @@ pub(crate) fn root_items() -> TokenStream {
     }
 }
 
+/// A union reachable from an argument (through lists, maps, tuples and the
+/// fields of classes) that the library cannot receive: from host to library a
+/// union is self-describing, and the library refuses a list, map or tuple
+/// when the union has more than one member of that kind (`int[] | string[]`),
+/// whatever the elements.
+fn ambiguous_union(
+    ty: &Ty,
+    analysis: &Analysis,
+    seen: &mut std::collections::HashSet<Name>,
+) -> Option<String> {
+    match resolve(ty, analysis) {
+        Ty::Union(items) => {
+            let arms = flat_arms(items, analysis);
+            let count = |kind: fn(&Ty) -> bool| {
+                arms.iter()
+                    .filter(|arm| kind(resolve(arm, analysis)))
+                    .count()
+            };
+            if count(|t| matches!(t, Ty::List(_))) > 1
+                || count(|t| matches!(t, Ty::Map { .. })) > 1
+                || count(|t| matches!(t, Ty::Tuple(_))) > 1
+            {
+                return Some(ty.to_string());
+            }
+            arms.iter()
+                .find_map(|arm| ambiguous_union(arm, analysis, seen))
+        }
+        Ty::List(inner) => ambiguous_union(inner, analysis, seen),
+        Ty::Map { value, .. } => ambiguous_union(value, analysis, seen),
+        Ty::Tuple(items) => items
+            .iter()
+            .find_map(|t| ambiguous_union(t, analysis, seen)),
+        Ty::Class(name, _) if seen.insert(name.clone()) => {
+            analysis.native.class_fields.get(name).and_then(|fields| {
+                fields
+                    .iter()
+                    .find_map(|f| ambiguous_union(&f.ty, analysis, seen))
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Every native skip reason a function signature can have, or `None` when
 /// the function can be generated.
 pub(crate) fn function_skip(
@@ -1384,6 +1427,17 @@ pub(crate) fn function_skip(
     for arg in &function.arguments {
         if let Err(u) = check(&arg.ty, analysis) {
             return Some(format!("argument `{}`: {}", arg.name, u.reason));
+        }
+        if let Some(union) =
+            ambiguous_union(&arg.ty, analysis, &mut std::collections::HashSet::new())
+        {
+            return Some(format!(
+                "argument `{}`: native back end: the union `{union}` has several list, map or \
+                 tuple members, and the library refuses every such value sent to it (it picks \
+                 the member from the value and cannot tell them apart; it would need the member \
+                 index from the host)",
+                arg.name
+            ));
         }
     }
     if let Err(u) = check(&function.return_type, analysis) {
