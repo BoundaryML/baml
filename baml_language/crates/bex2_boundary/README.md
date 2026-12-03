@@ -56,7 +56,7 @@ A value is written in one of two forms.
 | `string` | `len`, then `bytes(len)` of UTF-8 (invalid UTF-8 is refused) |
 | `uint8array` | `len`, then `bytes(len)` |
 | `bigint` | `u8` sign (`0` or `1` = negative), `len`, then `bytes(len)`: magnitude, little-endian. The library writes the shortest magnitude (no trailing zero bytes; zero has length 0) and accepts any length |
-| class `C` | each declared field, in declaration order, in its typed form (no names, no count) |
+| class `C` | each declared field, in declaration order, in its typed form (no names, no count). Host → library, a generic class (`"type_params"` > 0 in `describe`) is refused, here and in tag 10: compiled code reads an instance's type arguments from the instance (a generic interface impl, `x is T`), and a host cannot give it any yet. An instance BAML built reaches a host through `unknown` (tag 10) but cannot be sent back |
 | opaque class (`"kind": "opaque"` in `describe`: files, sockets, tokens, and classes with a private field, whose name starts with `_`) | not supported yet; refused (it will cross as a handle) |
 | enum `E` | `u32` variant index (declaration order, as listed by `describe`) |
 | `T?` | `u8` present (`0` or `1`), then `T` when present |
@@ -66,8 +66,21 @@ A value is written in one of two forms.
 | union `A \| B \| ...`, library → host | `u32` member index (order as listed by `describe`), then the value as that member. The index is the first member, in that order, that accepts the value (so `string \| "a"` reports `"a"` as the `string` member) |
 | union, host → library | the self-describing form (the library picks the member, see below) |
 | `unknown`, interface | the self-describing form |
-| erased (`"kind": "erased"`: a type parameter, the self-reference of a recursive alias, a resource or prompt type) | host → library: refused, whatever the value. Compiled code still assumes the declared type there, which the library cannot know (a `Box<T>`'s field `value`, read as a `Person` by `Box<Person>` code). `baml pack --shared` leaves out every function whose signature reaches one (a generic function, a generic class, a recursive alias), with a warning, and fails when one is named with `-f`. Library → host: the value's own type decides (the self-describing form), which is always safe to read; such values reach a host only through `unknown` |
+| erased (`"kind": "erased"`: a type parameter, the self-reference of a recursive alias, a resource or prompt type) | host → library: refused, whatever the value. Compiled code still assumes the declared type there, which the library cannot know (a `Box<T>`'s field `value`, read as a `Person` by `Box<Person>` code). Library → host: the value's own type decides (the self-describing form), which is always safe to read; such values reach a host only through `unknown` |
 | function, future, type, files, sockets, tokens | not supported yet (they need handles); refused |
+
+`baml pack --shared` leaves out of the library (with a warning; it fails when
+such a function is named with `-f`):
+
+- every generic function (a host cannot pass type arguments yet);
+- every function whose parameters or result reach a generic class or an
+  erased type, through type arguments, class fields (of classes that are not
+  opaque), lists, maps, optionals, tuples, unions or interface type
+  arguments. This includes anything that reaches `json`, which is a
+  recursive alias.
+
+An interface-typed or `unknown` parameter stays: the library checks the
+value it gets at run time, and refuses a generic instance there.
 
 The typed form depends on the direction in one place: a union inside it is a
 member index plus the value from library to host, and a self-describing value
