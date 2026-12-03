@@ -219,7 +219,10 @@ impl Library {
                 return Err(format!("program initialization failed: {msg}"));
             }
         }
-        sched.start_service();
+        if let Err(e) = sched.start_service() {
+            sched.detach();
+            return Err(e);
+        }
         boot.enter_idle();
         let max_calls = if config.max_calls == 0 {
             DEFAULT_MAX_CALLS

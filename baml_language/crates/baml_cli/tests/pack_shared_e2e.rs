@@ -910,6 +910,10 @@ function late(ms: int) -> string {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
     `late ${ms}`
 }
+function spawn_one(x: int) -> int {
+    let f = spawn { x + 1 };
+    await f
+}
 function count_up(n: int) -> int throws never {
     let i = 0;
     let s = 0;
@@ -2033,6 +2037,82 @@ fn shared_shutdown_waits_for_sync_calls() {
         host.sync("triple", &W::new().arg().i64(5).bytes()),
     );
     assert_eq!(v, json!(15));
+}
+
+/// Runs `func(arg)` with `call_sync` in a separate Python process whose
+/// environment has `env`; returns its output line: `rc status bytes`.
+fn python_call_sync(path: &Path, env: (&str, &str), func: &str, arg: i64) -> String {
+    let script = r#"
+import ctypes, json, struct, sys
+lib = ctypes.CDLL(sys.argv[1])
+assert lib.baml_lib_init(None, None, 0, None) == 0
+n = lib.baml_lib_describe(None, 0)
+buf = ctypes.create_string_buffer(n)
+lib.baml_lib_describe(buf, n)
+fid = next(f["id"] for f in json.loads(buf.raw)["functions"] if f["name"] == sys.argv[2])
+class R(ctypes.Structure):
+    _fields_ = [("call", ctypes.c_uint64), ("status", ctypes.c_uint32),
+                ("reserved", ctypes.c_uint32), ("len", ctypes.c_uint64)]
+lib.baml_lib_call_sync.argtypes = [ctypes.c_uint32, ctypes.c_uint64, ctypes.c_char_p,
+    ctypes.c_size_t, ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(R)]
+args = b"\x01" + struct.pack("<q", int(sys.argv[3]))
+out = ctypes.create_string_buffer(4096)
+r = R()
+rc = lib.baml_lib_call_sync(0, fid, args, len(args), 0, out, 4096, ctypes.byref(r))
+print(rc, r.status, out.raw[:r.len].decode("utf-8", "replace"))
+lib.baml_lib_shutdown()
+"#;
+    let out = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(path)
+        .arg(func)
+        .arg(arg.to_string())
+        .env(env.0, env.1)
+        .output()
+        .expect("python3");
+    assert!(
+        out.status.success(),
+        "python host failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// M2 and A2: a stack the kernel refuses to map ends the call (or the
+/// spawned task's future) with an error, never a hang or a crash. The test
+/// hook `BAML_TEST_FAIL_STACK_MAPS` (`checks` builds) makes every mapping of
+/// that kind fail.
+#[test]
+fn shared_stack_mapping_failures() {
+    let path = pack_shared("boundary_maps", OTHER_SRC);
+    let line = python_call_sync(&path, ("BAML_TEST_FAIL_STACK_MAPS", "root"), "triple", 2);
+    if cfg!(target_arch = "aarch64") {
+        assert!(line.starts_with("0 6 "), "{line}");
+        assert!(line.contains("cannot map another call stack"), "{line}");
+    } else {
+        // Without task switching a call runs on a worker's own stack: nothing to map.
+        assert!(line.starts_with("0 0 "), "{line}");
+    }
+    let line = python_call_sync(&path, ("BAML_TEST_FAIL_STACK_MAPS", "none"), "triple", 2);
+    assert!(line.starts_with("0 0 "), "{line}");
+    if cfg!(target_arch = "aarch64") {
+        // The call's own stack maps; the spawned task's does not: its future
+        // fails, and the `await` throws.
+        let line = python_call_sync(
+            &path,
+            ("BAML_TEST_FAIL_STACK_MAPS", "spawn"),
+            "spawn_one",
+            2,
+        );
+        assert!(line.starts_with("0 1 "), "{line}");
+        assert!(
+            line.contains("cannot map a stack for the spawned task"),
+            "{line}"
+        );
+        let line = python_call_sync(&path, ("BAML_TEST_FAIL_STACK_MAPS", "none"), "spawn_one", 2);
+        assert!(line.starts_with("0 0 "), "{line}");
+    }
 }
 
 /// M3: `init` works when the host process has a non-UTF-8 argument.

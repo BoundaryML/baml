@@ -64,8 +64,9 @@ extern "C" {
 
 typedef struct {
     uint32_t size;      /* sizeof(baml_lib_config); fields beyond it are not read */
-    uint32_t workers;   /* worker threads; 0 = one per core, at most 64 (BAML_WORKERS overrides) */
-    uint32_t max_calls; /* calls in flight; 0 = 16384. Calls over it end with BAML_LIB_REFUSED */
+    uint32_t workers;   /* worker threads; 0 = $BAML_WORKERS if set, else one per core (at most 64) */
+    uint32_t max_calls; /* calls in flight; 0 = 16384. Calls over it end with BAML_LIB_REFUSED.
+                           Tasks a call spawns are not counted */
 } baml_lib_config;
 
 typedef struct {
