@@ -61,16 +61,17 @@ func NativeArguments(function string, options []CallOption) (map[string]any, tim
 			return nil, 0, ErrOptionNotNative
 		}
 		if collected.controls.Timeout < 0 {
-			return nil, 0, errors.New("BAML invocation timeout must not be negative")
+			return nil, 0, errors.New("negative BAML invocation timeout")
 		}
 	}
 	var arguments map[string]any
 	for key, value := range collected.native {
 		owner, param, _ := strings.Cut(key, "\x00")
 		if owner != function {
+			message := fmt.Sprintf("extra arguments: %s (an option of %s passed to %s)", param, owner, function)
 			return nil, 0, &BamlError{
 				Kind: "error", ClassName: "baml.errors.InvalidArgument",
-				Message: fmt.Sprintf("extra arguments: %s (an option of %s passed to %s)", param, owner, function),
+				Message: message, Value: map[string]any{"message": message},
 			}
 		}
 		if arguments == nil {
@@ -85,9 +86,10 @@ func NativeArguments(function string, options []CallOption) (map[string]any, tim
 // does not have the parameter's Go type (an option built for another
 // function's parameter of the same name).
 func NativeArgumentTypeError(function, param string, value any) error {
+	message := fmt.Sprintf("argument %q of %s: a Go %T does not have the parameter's type", param, function, value)
 	return &BamlError{
 		Kind: "error", ClassName: "baml.errors.TypeMismatch",
-		Message: fmt.Sprintf("argument %q of %s: a Go %T does not have the parameter's type", param, function, value),
+		Message: message, Value: map[string]any{"message": message},
 	}
 }
 

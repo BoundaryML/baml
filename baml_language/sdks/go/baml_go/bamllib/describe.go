@@ -185,6 +185,13 @@ func (n *TypeNode) canonicalKey(p *Program) string {
 				}
 				return
 			}
+			// An optional member is the null member plus its inside, which is
+			// flattened too (`(int | string)? | bool`).
+			if m != nil && m.Kind == "optional" {
+				nullable = true
+				add(m.Of)
+				return
+			}
 			k := m.canonicalKey(p)
 			switch {
 			case k == "null":

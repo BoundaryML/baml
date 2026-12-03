@@ -36,6 +36,11 @@ func (p *Program) statusError(ctx context.Context, status uint32, data []byte) e
 		if err := r.Done(); err != nil {
 			return fmt.Errorf("BAML %s: cannot decode the thrown value: %w", kind, err)
 		}
+		if text, ok := value.(string); ok {
+			if k, c, m, v, ok := runtimePanic(status, text); ok {
+				kind, className, message, value = k, c, m, v
+			}
+		}
 		if p.m.NewError != nil {
 			return p.m.NewError(kind, className, message, value)
 		}
@@ -64,12 +69,49 @@ func (p *Program) statusError(ctx context.Context, status uint32, data []byte) e
 		// many calls in flight, a platform that cannot switch tasks, a result
 		// that cannot be copied) stay a RefusedError.
 		if strings.HasPrefix(message, "argument") && p.m.NewError != nil {
-			return p.m.NewError("error", "baml.errors.InvalidArgument", message, nil)
+			return p.m.NewError("error", "baml.errors.TypeMismatch", message, map[string]any{"message": message})
 		}
 		return &RefusedError{Message: message}
 	default:
 		return fmt.Errorf("BAML library returned unknown status %d", status)
 	}
+}
+
+// runtimePanic recognises the runtime's own failures, which the library
+// reports as a string: `Name` or `Name: detail` (`DivisionByZero`,
+// `IndexOutOfBounds: index 5 out of range for length 1`). The other back end
+// reports them as panics of class baml.panics.<Name>. An index out of bounds
+// arrives with status Threw (the native runtime throws it as a message, while
+// division by zero panics), so it is turned into a panic here.
+func runtimePanic(status uint32, text string) (kind, className, message string, value any, ok bool) {
+	name, detail, _ := strings.Cut(text, ": ")
+	if name == "" || !isRuntimeFailureName(name) {
+		return "", "", "", nil, false
+	}
+	switch {
+	case status == StatusPanicked:
+	case status == StatusThrew && name == "IndexOutOfBounds":
+	default:
+		return "", "", "", nil, false
+	}
+	value = text
+	var index, length int64
+	if _, err := fmt.Sscanf(detail, "index %d out of range for length %d", &index, &length); err == nil {
+		value = map[string]any{"index": index, "length": length}
+	}
+	return "panic", "baml.panics." + name, detail, value, true
+}
+
+func isRuntimeFailureName(name string) bool {
+	if name[0] < 'A' || name[0] > 'Z' {
+		return false
+	}
+	for _, c := range name {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // thrown reads a thrown or panic value: its class name (qualified like the
@@ -103,7 +145,8 @@ func (r *Reader) thrown(kind string) (string, string, any) {
 	case string:
 		// A runtime panic (division by zero, index out of bounds) is a
 		// string; keep its text, which the other back end gets from a class.
-		if tag == TagString {
+		// A thrown string has no message, as with the other back end.
+		if tag == TagString && kind == "panic" {
 			message = v
 		}
 	case map[string]any:

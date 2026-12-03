@@ -90,6 +90,14 @@ func Open(path string, cfg Config) (*Library, error) {
 	if lib, ok := opened[path]; ok {
 		return lib, nil
 	}
+	// The same file under another name (a hard link): the same library.
+	if info, err := os.Stat(path); err == nil {
+		for other, lib := range opened {
+			if otherInfo, err := os.Stat(other); err == nil && os.SameFile(info, otherInfo) {
+				return lib, nil
+			}
+		}
+	}
 	if len(opened) > 0 {
 		// The library's runtime is process-wide; a second, different
 		// library would share its exported names.

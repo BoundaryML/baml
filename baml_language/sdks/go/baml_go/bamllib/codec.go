@@ -96,6 +96,25 @@ func (w *Writer) Bigint(x *big.Int) {
 	}
 }
 
+// UnionNull writes null at an encode site: an absent optional, or the
+// self-describing null when the library's type there is a union.
+func (w *Writer) UnionNull(p *Program, site int) {
+	if p.sites[site].optional {
+		w.U8(0)
+	} else {
+		w.U8(TagNull)
+	}
+}
+
+// UnionPresent starts a non-null value at an encode site: the presence byte
+// when the library's type there is an optional; the self-describing value
+// follows.
+func (w *Writer) UnionPresent(p *Program, site int) {
+	if p.sites[site].optional {
+		w.U8(1)
+	}
+}
+
 // Present writes the presence byte of an argument or an optional.
 func (w *Writer) Present(p bool) { w.Bool(p) }
 
@@ -269,6 +288,16 @@ func (r *Reader) Bigint() *big.Int {
 	return x
 }
 
+// BigintLiteral reads a bigint at a position typed as the bigint literal
+// want (the library carries the literal as a bigint and does not check it).
+func (r *Reader) BigintLiteral(want *big.Int) *big.Int {
+	x := r.Bigint()
+	if r.err == nil && x.Cmp(want) != 0 {
+		r.Failf("bigint %s is not the literal %s", x, want)
+	}
+	return x
+}
+
 // Variant reads an enum's variant index and checks it against the count.
 func (r *Reader) Variant(count int) int {
 	i := r.U32()
@@ -280,16 +309,13 @@ func (r *Reader) Variant(count int) int {
 }
 
 // Arm reads a union's member index at a union site and returns the index of
-// the generated member it maps to (see Program.resolveSites), or -1 for the
-// null member.
+// the generated member it maps to, or -1 for null. The library may nest
+// unions and optional unions inside a union (`(int | string)? | bool` keeps
+// `(int | string)?` as one member): Arm then reads the inner presence bytes
+// and member indices too, so what is left is the value of the member.
 func (r *Reader) Arm(site int) int {
-	i := r.U32()
+	arm := r.prog.sites[site].tree.read(r, 0)
 	if r.err != nil {
-		return 0
-	}
-	arm, ok := r.prog.arm(site, i)
-	if !ok {
-		r.Failf("union member %d out of range", i)
 		return 0
 	}
 	return arm

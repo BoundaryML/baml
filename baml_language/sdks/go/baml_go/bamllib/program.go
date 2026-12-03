@@ -39,6 +39,11 @@ type FuncSpec struct {
 	Params  []string
 	Returns string
 	Types   []int
+	// ParamNames and Defaulted name each parameter and say whether it has a
+	// default: arguments go by position, so a library whose parameters were
+	// reordered (or lost a default) must be refused, not called.
+	ParamNames []string
+	Defaulted  []bool
 }
 
 // TypeSpec names one class (with its field names in declaration order and
@@ -66,6 +71,14 @@ type SiteSpec struct {
 	Type   int // type index whose field holds the site, when Func is -1
 	Field  int
 	Parent int // site the path starts from, or -1
+	// Param: the site is in parameter Param of function Func (an encode
+	// site), or -1.
+	Param int
+	// Encode: a place where a nullable union is written. The runtime learns
+	// whether the library expects a presence byte there (an optional around
+	// the union) or the self-describing value alone (a union that holds the
+	// null member or an optional member).
+	Encode bool
 	Path   []string
 	// Members are the keys of the union's members in the order the
 	// generated code numbers its arms (see TypeNode.key). nil: the site is
@@ -102,10 +115,10 @@ type funcSlot struct {
 
 type site struct {
 	node      *TypeNode
-	arms      []int // library member index → generated arm (-1: null)
-	toLib     []int // generated arm → library member index
-	optional  bool  // the library writes the union inside an optional
-	collapsed bool  // the library writes one member type, not a union
+	tree      *armNode    // how the library's member indices lead to an arm
+	leaves    []*TypeNode // generated arm → the library's type of that member
+	optional  bool        // the library writes the union inside an optional
+	collapsed bool        // the library writes one member type, not a union
 	err       error
 }
 
@@ -279,6 +292,12 @@ func (p *Program) checkFunc(spec FuncSpec) funcSlot {
 		return funcSlot{err: mismatch("function %s takes %d parameters in the library, %d here", spec.Name, len(f.Params), len(spec.Params))}
 	}
 	for i, want := range spec.Params {
+		if i < len(spec.ParamNames) && f.Params[i].Name != spec.ParamNames[i] {
+			return funcSlot{err: mismatch("parameter %d of %s is %s in the library, %s here", i+1, spec.Name, f.Params[i].Name, spec.ParamNames[i])}
+		}
+		if i < len(spec.Defaulted) && f.Params[i].HasDefault != spec.Defaulted[i] {
+			return funcSlot{err: mismatch("parameter %s of %s has a default in one of the library and the package, not the other", f.Params[i].Name, spec.Name)}
+		}
 		if got := f.Params[i].Type.canonicalKey(p); got != want {
 			return funcSlot{err: mismatch("parameter %s of %s is %s in the library, %s here", f.Params[i].Name, spec.Name, got, want)}
 		}
@@ -346,8 +365,17 @@ func (p *Program) resolveSite(i int, typeErr []error) {
 			return
 		}
 		f := &d.Functions[slot.id]
-		node = f.Returns
-		where = "the result of " + f.QualifiedName
+		if spec.Param >= 0 {
+			if spec.Param >= len(f.Params) {
+				s.err = mismatch("%s has no parameter %d", f.QualifiedName, spec.Param+1)
+				return
+			}
+			node = f.Params[spec.Param].Type
+			where = "parameter " + f.Params[spec.Param].Name + " of " + f.QualifiedName
+		} else {
+			node = f.Returns
+			where = "the result of " + f.QualifiedName
+		}
 	default:
 		if spec.Type < 0 || spec.Type >= len(typeErr) {
 			s.err = mismatch("site %d has no root", i)
@@ -386,11 +414,12 @@ func (p *Program) resolveSite(i int, typeErr []error) {
 			} else {
 				node = nil
 			}
-		case strings.HasPrefix(step, "m") && node.Kind == "union" && spec.Parent >= 0:
+		case strings.HasPrefix(step, "m") && spec.Parent >= 0:
+			// Member k of the parent union, wherever the library nests it.
 			k, _ := strconv.Atoi(step[1:])
 			parent := &p.sites[spec.Parent]
-			if k < len(parent.toLib) && parent.toLib[k] >= 0 {
-				node = node.Members[parent.toLib[k]]
+			if k < len(parent.leaves) {
+				node = parent.leaves[k]
 			} else {
 				node = nil
 			}
@@ -403,6 +432,16 @@ func (p *Program) resolveSite(i int, typeErr []error) {
 		return
 	}
 	s.node = node
+	if spec.Encode {
+		switch node.Kind {
+		case "optional":
+			s.optional = true
+		case "union":
+		default:
+			s.err = mismatch("%s is %s in the library, a nullable union here", where, node.String())
+		}
+		return
+	}
 	if spec.Members == nil {
 		return
 	}
@@ -429,30 +468,106 @@ func (p *Program) resolveSite(i int, typeErr []error) {
 		s.err = mismatch("%s is %s in the library, a union here", where, node.String())
 		return
 	}
-	s.arms = make([]int, len(node.Members))
-	s.toLib = make([]int, len(spec.Members))
-	for k := range s.toLib {
-		s.toLib[k] = -1
+	s.leaves = make([]*TypeNode, len(spec.Members))
+	tree, err := p.armTree(node, spec.Members, s.leaves)
+	if err != nil {
+		s.err = mismatch("%s: %v", where, err)
+		return
 	}
-	for j, member := range node.Members {
-		key := member.canonicalKey(p)
-		s.arms[j] = -2
-		if key == "null" {
-			s.arms[j] = -1
-			continue
+	s.tree = tree
+}
+
+// armNode is one step from the bytes the library writes for a union to the
+// generated arm: a member index into union, then (for an optional member) a
+// presence byte, until a leaf names the arm (-1: null).
+type armNode struct {
+	arm      int
+	optional bool       // a presence byte comes first; absent is null
+	union    []*armNode // a member index comes next
+	inner    *armNode   // the optional's value (when it is not a union)
+}
+
+func (n *armNode) read(r *Reader, depth int) int {
+	if depth > MaxDepth {
+		r.Failf("union nested deeper than %d levels", MaxDepth)
+		return 0
+	}
+	if n.optional && !r.Present() {
+		return -1
+	}
+	switch {
+	case n.union != nil:
+		i := r.U32()
+		if r.err != nil {
+			return 0
 		}
-		for k, want := range spec.Members {
-			if want == key && s.toLib[k] < 0 {
-				s.arms[j] = k
-				s.toLib[k] = j
-				break
+		if uint64(i) >= uint64(len(n.union)) {
+			r.Failf("union member %d out of range", i)
+			return 0
+		}
+		return n.union[i].read(r, depth+1)
+	case n.inner != nil:
+		return n.inner.read(r, depth+1)
+	default:
+		return n.arm
+	}
+}
+
+// armTree maps the members of the library's union node to the generated
+// arms (by canonical key), flattening nested unions and optionals the way
+// canonicalKey does. leaves receives each arm's library type, where child
+// sites start.
+func (p *Program) armTree(node *TypeNode, members []string, leaves []*TypeNode) (*armNode, error) {
+	var build func(n *TypeNode, depth int) (*armNode, error)
+	build = func(n *TypeNode, depth int) (*armNode, error) {
+		if depth > MaxDepth || n == nil {
+			return nil, fmt.Errorf("union too deep")
+		}
+		switch n.Kind {
+		case "null":
+			return &armNode{arm: -1}, nil
+		case "union":
+			out := &armNode{union: make([]*armNode, len(n.Members))}
+			for j, m := range n.Members {
+				child, err := build(m, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				out.union[j] = child
+			}
+			return out, nil
+		case "optional":
+			inner, err := build(n.Of, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			if inner.union != nil && !inner.optional {
+				inner.optional = true
+				return inner, nil
+			}
+			return &armNode{optional: true, inner: inner}, nil
+		}
+		key := n.canonicalKey(p)
+		for k, want := range members {
+			if want == key && leaves[k] == nil {
+				leaves[k] = n
+				return &armNode{arm: k}, nil
 			}
 		}
-		if s.arms[j] == -2 {
-			s.err = mismatch("%s: union member %s is not one of %v", where, key, spec.Members)
-			return
+		// A second library member with the key of an arm already taken
+		// (two bigint literals are both `bigint`): the same arm.
+		for k, want := range members {
+			if want == key {
+				return &armNode{arm: k}, nil
+			}
 		}
+		return nil, fmt.Errorf("union member %s is not one of %v", key, members)
 	}
+	tree, err := build(node, 0)
+	if err != nil {
+		return nil, err
+	}
+	return tree, nil
 }
 
 func hasNull(n *TypeNode) bool {
@@ -462,14 +577,6 @@ func hasNull(n *TypeNode) bool {
 		}
 	}
 	return false
-}
-
-func (p *Program) arm(siteIndex int, libIndex uint32) (int, bool) {
-	s := &p.sites[siteIndex]
-	if uint64(libIndex) >= uint64(len(s.arms)) {
-		return 0, false
-	}
-	return s.arms[libIndex], true
 }
 
 // TypeID is the library's id of type index t, for self-describing values.
