@@ -7,7 +7,10 @@
 //!
 //! Run the whole file again with `BAML_GC_STRESS=1` (a collection on every
 //! allocation) and `BAML_MIGRATE_STRESS=1` (tasks bounce between workers).
-#![cfg(unix)]
+//!
+//! Not built for musl: a statically linked musl test binary cannot `dlopen`.
+//! (CI covers glibc x86-64 in the compiler, CLI and snapshot job.)
+#![cfg(all(unix, not(target_env = "musl")))]
 // Some helpers serve only the tests that need task switching (aarch64).
 #![cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 // The tests call the library's C functions through raw FFI.
