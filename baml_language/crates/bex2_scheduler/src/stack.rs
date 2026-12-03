@@ -77,6 +77,48 @@ unsafe impl Send for BexTaskStack {}
 unsafe impl Sync for BexTaskStack {}
 
 impl BexTaskStack {
+    /// Like [`Self::allocate`], but returns `None` instead of panicking when the
+    /// mapping fails (for example when the process hits its mapping limit).
+    pub fn try_allocate(usable_bytes: usize) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            let page = os_page_size();
+            let guard_size = page;
+            let usable_size = round_up_page(usable_bytes.max(RUNTIME_STACK_RESERVE + page), page);
+            let total_size = guard_size.checked_add(usable_size)?;
+            // SAFETY: an anonymous private mapping with no address hint; the result is checked.
+            let mapped = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    total_size,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            if mapped == libc::MAP_FAILED || mapped.is_null() {
+                return None;
+            }
+            // SAFETY: `mapped` is the start of our own `total_size`-byte mapping.
+            if unsafe { libc::mprotect(mapped, guard_size, libc::PROT_NONE) } != 0 {
+                // SAFETY: unmapping the mapping created above, once.
+                unsafe { libc::munmap(mapped, total_size) };
+                return None;
+            }
+            Some(Self {
+                base: mapped.cast::<u8>(),
+                total_size,
+                guard_size,
+                usable_size,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self::allocate(usable_bytes))
+        }
+    }
+
     /// Allocates a fresh guard-paged stack with `usable_bytes` of usable space.
     pub fn allocate(usable_bytes: usize) -> Self {
         let page = os_page_size();
@@ -228,15 +270,16 @@ impl StackPool {
         BexTaskStack::allocate(MAIN_STACK_USABLE)
     }
 
-    /// Acquires an 8 MiB root stack for a service-mode root call, reusing a pooled one.
-    pub fn acquire_root_stack(&self) -> BexTaskStack {
+    /// Acquires an 8 MiB root stack for a service-mode root call, reusing a pooled
+    /// one. Returns `None` when a new mapping fails.
+    pub fn try_acquire_root_stack(&self) -> Option<BexTaskStack> {
         if let Some(stack) = self.pooled_roots.lock().unwrap().pop() {
-            return stack;
+            return Some(stack);
         }
-        self.allocate_main_stack()
+        BexTaskStack::try_allocate(MAIN_STACK_USABLE)
     }
 
-    /// Returns a root stack taken with [`Self::acquire_root_stack`] to its bounded
+    /// Returns a root stack taken with [`Self::try_acquire_root_stack`] to its bounded
     /// pool, or unmaps it when the pool is full or the size does not match.
     pub fn release_root_stack(&self, stack: BexTaskStack) {
         if stack.usable_size() < MAIN_STACK_USABLE {

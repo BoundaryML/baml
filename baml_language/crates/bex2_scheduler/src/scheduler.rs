@@ -218,6 +218,8 @@ pub struct Scheduler {
 
     root_done: AtomicBool,
     shutdown: AtomicBool,
+    /// Set by `start_service`: task steps then run under `catch_unwind`.
+    service_mode: AtomicBool,
     telemetry_hooks: Mutex<TelemetryHooks>,
     has_telemetry_hooks: AtomicBool,
 }
@@ -294,6 +296,7 @@ impl Scheduler {
             parked_workers: AtomicUsize::new(0),
             root_done: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
+            service_mode: AtomicBool::new(false),
             telemetry_hooks: Mutex::new(TelemetryHooks::default()),
             has_telemetry_hooks: AtomicBool::new(false),
         });
@@ -657,7 +660,7 @@ impl Scheduler {
             self.poll_expired_timers();
 
             if let Some(task) = self.next_runnable_task(slot) {
-                self.run_task_step(slot, worker, task);
+                self.run_step_guarded(slot, worker, task);
                 continue;
             }
 
@@ -2189,6 +2192,7 @@ impl Scheduler {
             return;
         }
         self.shutdown.store(false, Ordering::SeqCst);
+        self.service_mode.store(true, Ordering::SeqCst);
         // Stops `ensure_workers_started` from spawning a second owner of slots 1..N.
         self.workers_spawned.store(true, Ordering::Release);
         for slot in 0..self.max_workers {
@@ -2266,7 +2270,13 @@ impl Scheduler {
         {
             let task = self.new_service_task(call, token);
             guest.exit_idle();
-            self.run_task_step(NO_SLOT, guest, task);
+            let sched = Arc::clone(self);
+            let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sched.run_task_step(NO_SLOT, guest, task);
+            }));
+            if stepped.is_err() {
+                Self::recover_from_step_panic(guest, task);
+            }
             guest.enter_idle();
         }
         #[cfg(not(target_arch = "aarch64"))]
@@ -2303,10 +2313,17 @@ impl Scheduler {
             t.boot_fn = trampoline as usize;
             t.boot_args_ptr = t.root_args.as_ptr() as usize;
             t.boot_argc = argc;
-            t.init_stack(
-                self.stacks.acquire_root_stack(),
-                bex2_task_boot_trampoline as *const () as usize,
-            );
+            let Some(stack) = self.stacks.try_acquire_root_stack() else {
+                self.finish_service_task(
+                    worker,
+                    task,
+                    ServiceOutcome::Refused(
+                        "too many calls in flight: cannot map another call stack".to_string(),
+                    ),
+                );
+                return false;
+            };
+            t.init_stack(stack, bex2_task_boot_trampoline as *const () as usize);
             true
         }
         #[cfg(not(target_arch = "aarch64"))]
@@ -2332,6 +2349,37 @@ impl Scheduler {
             self.finish_service_task(worker, task, ServiceOutcome::Completed);
             false
         }
+    }
+
+    /// One task step from a worker loop. In service mode a panic in the step is
+    /// caught, so a bug or a failed allocation cannot kill a library worker.
+    fn run_step_guarded(self: &Arc<Self>, slot: usize, worker: &mut OSWorker, task: *mut BexTask) {
+        if !self.service_mode.load(Ordering::Relaxed) {
+            self.run_task_step(slot, worker, task);
+            return;
+        }
+        let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.run_task_step(slot, worker, task);
+        }));
+        if stepped.is_err() {
+            Self::recover_from_step_panic(worker, task);
+        }
+    }
+
+    /// After a panic in a task step: resets the worker's per-task state and drops
+    /// the call's request (its `Drop` reports a fallback result to the host). The
+    /// slot is leaked on purpose: its state is unknown, and a leaked slot is only
+    /// kept alive, never freed twice.
+    fn recover_from_step_panic(worker: &mut OSWorker, task: *mut BexTask) {
+        worker.header.current_task = ptr::null_mut();
+        worker.header.anchor_head = ptr::null_mut();
+        worker.header.thrown_value = Value::NULL;
+        worker.header.thrown_context = Value::NULL;
+        worker.header.has_exception = 0;
+        worker.set_task_stack_limit(ptr::null_mut());
+        // SAFETY: the panicking step owned the slot; nobody else runs it.
+        let svc = unsafe { (*task).service.take() };
+        drop(svc);
     }
 
     /// Runs the call's `finish` hook exactly once, then frees the task.
