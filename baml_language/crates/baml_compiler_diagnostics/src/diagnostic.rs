@@ -400,10 +400,6 @@ pub enum DiagnosticId {
     RustTypeClassHasFields,
     /// An unparenthesized function/union boundary has two syntactic owners (E0175).
     AmbiguousUnion,
-    /// A builtin the compiler lowers where it is called (`log.info`,
-    /// `baml.spawn.__spawn`, ...) was referenced as a value: it has no
-    /// function value, so it may only be called directly.
-    CallSiteBuiltinValue,
     /// An assignment (`=`, `+=`, ...) targeted a top-level binding: a global
     /// variable or a client. Globals are set once, by
     /// `$init`, and every request shares them, so the binding itself is
@@ -649,7 +645,6 @@ impl DiagnosticId {
             DiagnosticId::CannotConstructOpaqueClass => "E0173",
             DiagnosticId::RootIsReserved => "E0176",
             DiagnosticId::ServedInterfaceExportsFunctionsOnly => "E0178",
-            DiagnosticId::CallSiteBuiltinValue => "E0177",
             DiagnosticId::AssignmentToGlobal => "E0179",
             DiagnosticId::ReturnOutsideFunctionBody => "E0180",
             DiagnosticId::GlobalInitializationCycle => "E0181",

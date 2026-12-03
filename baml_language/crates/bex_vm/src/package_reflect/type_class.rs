@@ -4,6 +4,17 @@ use super::{BamlClassType, PackageReflectImpl, resolve};
 use crate::{BexVm, errors::VmRustFnError, vec_ext::VecExt};
 
 impl BamlClassType for PackageReflectImpl {
+    /// `reflect.Type.of<T>()` — direct calls fold to `LoadType` in MIR; this
+    /// native implementation handles first-class values (`let f = reflect.Type.of<T>; f()`).
+    fn of(vm: &mut BexVm) -> Value {
+        let ty = vm
+            .current_call_type_args()
+            .first()
+            .cloned()
+            .unwrap_or_else(bex_vm_types::RealizedTy::unknown);
+        Value::object(vm.tlab.alloc_type(TypeValue::new(ty)))
+    }
+
     /// BEP-066 K-13: `reflect.Type.of_value(v)` — the runtime `type` value describing
     /// `v`'s concrete type, reconstructed by `BexVm::value_concrete_ty`.
     ///

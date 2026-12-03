@@ -54,7 +54,7 @@ class String {
 
     /// Alias for `length()`.
     function char_count(self) -> int throws never {
-        $rust_function
+        self.length()
     }
 
     /// Returns true if the string has no characters.

@@ -235,12 +235,13 @@ class AllFailed<E> {
 
 /// (internal) BEP-034 internal primitive: suspend until the FIRST of `futures` settles —
 /// whether it succeeds, fails, or is cancelled — and return its index in input
-/// order. Compiles to a dedicated `AwaitAny` suspend point (it is `await` over
-/// many futures), and is the building block for `race` and `any`. The inputs
-/// are already running, so this only decides *which* settled first; it never
-/// re-throws (callers `await futures[i]` to observe the value or error).
+/// order. The inputs are already running, so this only decides *which* settled
+/// first; it never re-throws (callers `await futures[i]` to observe the value
+/// or error).
+//baml:mut_vm
+//baml:may_yield
 function __await_any<T, E>(futures: root.future.Future<T, E>[]) -> int throws never {
-    $await_any
+    $rust_function
 }
 
 /// Settle with the FIRST future to settle, whether it succeeds or fails; the

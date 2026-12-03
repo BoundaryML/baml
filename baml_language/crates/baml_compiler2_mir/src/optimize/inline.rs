@@ -15,12 +15,10 @@
 //! ([`crate::InlineScope`]), which is how an error raised in it still
 //! reports the callee's frame.
 //!
-//! A standard library method written in Rust may have a loop form: a sibling
-//! method written in BAML that does exactly what it does ([`loop_form`]). A
-//! call of the Rust method that passes a closure this pass can inline is
-//! replaced by a copy of the loop form, so the closure's body ends up in the
-//! loop. A stack trace still shows the Rust method's frame, which has no
-//! file and no lines ([`crate::InlineScope::native`]).
+//! A higher-order callee (one that invokes a function value) up to
+//! [`MAX_HIGHER_ORDER_CALLEE_SIZE`] is also eligible when the call site passes
+//! a closure this pass can inline, so the closure's body fuses into the
+//! callee's loop.
 
 use std::borrow::Cow;
 
@@ -46,6 +44,10 @@ pub(crate) type ForeignResolvers<'db> =
 
 /// The largest callee copied into a caller, in statements plus terminators.
 pub(crate) const MAX_CALLEE_SIZE: usize = 24;
+
+/// The largest higher-order callee (one that calls a function value) copied
+/// into a caller when the call site passes an inlineable closure.
+pub(crate) const MAX_HIGHER_ORDER_CALLEE_SIZE: usize = 96;
 
 /// How many calls deep a copy may sit: a callee's callee's callee, and so on.
 pub(crate) const MAX_DEPTH: usize = 4;
@@ -548,9 +550,6 @@ struct Callee<'a, 'db> {
     receiver: Option<Operand>,
     /// Its size in statements plus terminators.
     cost: usize,
-    /// Whether the body is the loop form of `identity`, a function written
-    /// in Rust.
-    native: bool,
 }
 
 /// The callee of the call ending `site`, when that call may be inlined.
@@ -603,14 +602,14 @@ fn callee_of<'a, 'db>(
                 .map(|argument| type_argument(interner, body, arity, argument, generics))
                 .collect();
             let passed = &args[*ntypeargs..];
-            named_callee(
+            declared_callee(
                 interner,
                 local_module,
                 foreign_resolvers,
                 &scope,
                 function,
                 type_arguments,
-                |interner| {
+                || {
                     passes_a_closure_to_inline(
                         interner,
                         current_callee,
@@ -632,14 +631,14 @@ fn callee_of<'a, 'db>(
                 .cloned()
                 .map(|argument| Some(TypeArgument::concrete(interner, argument)))
                 .collect();
-            named_callee(
+            declared_callee(
                 interner,
                 local_module,
                 foreign_resolvers,
                 &scope,
                 function,
                 type_arguments,
-                |interner| {
+                || {
                     passes_a_closure_to_inline(
                         interner,
                         current_callee,
@@ -666,7 +665,17 @@ fn callee_of<'a, 'db>(
                     &scope,
                     function,
                     type_arguments,
-                    false,
+                    || {
+                        passes_a_closure_to_inline(
+                            interner,
+                            current_callee,
+                            body,
+                            arity,
+                            site,
+                            lambdas,
+                            args,
+                        )
+                    },
                 )?,
                 Callable::BoundMethod(function, receiver) => Callee {
                     receiver: Some(receiver),
@@ -677,7 +686,7 @@ fn callee_of<'a, 'db>(
                         &scope,
                         function,
                         Vec::new(),
-                        false,
+                        || false,
                     )?
                 },
             }
@@ -697,8 +706,6 @@ fn callee_of<'a, 'db>(
         || callee.identity.matches_callee(interner, current_callee)
         || chain().any(|scope| callee.identity.matches_callee(interner, &scope.callee))
         || chain().count() >= MAX_DEPTH
-        // A loop form is written to be copied, whatever its size.
-        || (callee.cost > MAX_CALLEE_SIZE && !callee.native)
     {
         return None;
     }
@@ -728,65 +735,21 @@ impl TypeArgument {
     }
 }
 
-/// The callee of a call that names `function`: the function itself, or its
-/// loop form when it has one and the call passes a closure to inline.
-fn named_callee<'a, 'db>(
-    interner: &ModuleInterner<'db>,
-    local_module: &'a BcuModule,
-    foreign_resolvers: &'a mut ForeignResolvers<'db>,
-    scope: &Scope,
-    function: FunctionLoc<'db>,
-    type_arguments: Vec<Option<TypeArgument>>,
-    passes_a_closure: impl FnOnce(&ModuleInterner<'db>) -> bool,
-) -> Option<Callee<'a, 'db>> {
-    match loop_form(interner.db(), function) {
-        Some(form) if passes_a_closure(interner) => Some(Callee {
-            identity: PendingIdentity::Declared(function),
-            native: true,
-            ..declared_callee(
-                interner,
-                local_module,
-                foreign_resolvers,
-                scope,
-                form,
-                type_arguments,
-                true,
-            )?
-        }),
-        Some(_) => None,
-        None => declared_callee(
-            interner,
-            local_module,
-            foreign_resolvers,
-            scope,
-            function,
-            type_arguments,
-            false,
-        ),
-    }
-}
-
-/// The loop form of a standard library method written in Rust: the method
-/// of the same class named `_inlined_` and then its name. It takes the same
-/// parameters and type parameters, and does exactly what the method does.
-#[salsa::tracked(returns(clone))]
-pub(crate) fn loop_form<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> Option<FunctionLoc<'db>> {
-    use baml_compiler2_hir::item_data::{MethodOwner, class_data, method_owner};
-    if function.file(db).source_root(db).kind(db) != baml_base::SourceRootKind::Stdlib {
-        return None;
-    }
-    let MethodOwner::Class(class) = method_owner(db, function)? else {
-        return None;
-    };
-    let name = format!("_inlined_{}", function_data(db, function).name);
-    class_data(db, class)
-        .methods
-        .iter()
-        .copied()
-        .find(|&method| function_data(db, method).name.as_str() == name)
+/// Whether `body` calls any function value (making it a higher-order function
+/// that can fuse with an inlineable closure argument).
+fn calls_a_value(body: &MirFunctionBody) -> bool {
+    body.blocks.iter().any(|block| {
+        matches!(
+            &block.terminator,
+            Some(
+                Terminator::CallValue { .. }
+                    | Terminator::Call {
+                        callee: Operand::Copy(Place::Local(_)) | Operand::Move(Place::Local(_)),
+                        ..
+                    }
+            )
+        )
+    })
 }
 
 /// Whether one of the values the call ending `site` passes is a closure
@@ -809,8 +772,7 @@ fn passes_a_closure_to_inline<'db>(
         else {
             return false;
         };
-        closure_callee(lookup, current_callee, &lambdas[closure.lambda], closure)
-            .is_some_and(|callee| callee.cost <= MAX_CALLEE_SIZE)
+        closure_callee(lookup, current_callee, &lambdas[closure.lambda], closure).is_some()
     })
 }
 
@@ -824,7 +786,7 @@ fn declared_callee<'a, 'db>(
     scope: &Scope,
     function: FunctionLoc<'db>,
     type_arguments: Vec<Option<TypeArgument>>,
-    allow_any_size: bool,
+    passes_a_closure: impl FnOnce() -> bool,
 ) -> Option<Callee<'a, 'db>> {
     let db = interner.db();
     let Scope { package, opt } = *scope;
@@ -851,7 +813,9 @@ fn declared_callee<'a, 'db>(
             return None;
         }
         let (size, reads_frame_types) = body_cost(interner, Some(function), body)?;
-        if size > MAX_CALLEE_SIZE && !allow_any_size {
+        let fits = size <= MAX_CALLEE_SIZE
+            || (size <= MAX_HIGHER_ORDER_CALLEE_SIZE && calls_a_value(body) && passes_a_closure());
+        if !fits {
             return None;
         }
         (
@@ -885,7 +849,11 @@ fn declared_callee<'a, 'db>(
             return None;
         }
         let (size, reads_frame_types) = body_cost(resolver, Some(function), foreign_body)?;
-        if size > MAX_CALLEE_SIZE && !allow_any_size {
+        let fits = size <= MAX_CALLEE_SIZE
+            || (size <= MAX_HIGHER_ORDER_CALLEE_SIZE
+                && calls_a_value(foreign_body)
+                && passes_a_closure());
+        if !fits {
             return None;
         }
         (
@@ -924,7 +892,6 @@ fn declared_callee<'a, 'db>(
         cells: Vec::new(),
         receiver: None,
         cost,
-        native: false,
     })
 }
 
@@ -945,7 +912,7 @@ fn closure_callee<'a, 'db>(
     let (cost, reads_frame_types) = body_cost(lookup, None, body)?;
     // Its frame is the type arguments captured where it was made, which the
     // enclosing frame may have rebound since.
-    if reads_frame_types {
+    if cost > MAX_CALLEE_SIZE || reads_frame_types {
         return None;
     }
     let (kind, ordinal) = lambda.synthetic.unwrap_or((
@@ -968,7 +935,6 @@ fn closure_callee<'a, 'db>(
         cells: closure.cells,
         receiver: None,
         cost,
-        native: false,
     })
 }
 
@@ -1385,10 +1351,9 @@ fn body_cost<'db>(
         match terminator {
             // A suspension is resumed, cancelled and attributed by frame,
             // and a call to an I/O function is one.
-            Terminator::Spawn { .. }
-            | Terminator::Await { .. }
-            | Terminator::AwaitAny { .. }
-            | Terminator::Rethrow { .. } => return None,
+            Terminator::Spawn { .. } | Terminator::Await { .. } | Terminator::Rethrow { .. } => {
+                return None;
+            }
             terminator if super::calls_io_function(lookup, terminator) => return None,
             Terminator::Call {
                 has_trace: true, ..
@@ -1650,7 +1615,6 @@ fn splice<'db>(
         callee: callee_identity,
         call_span,
         parent: parent_inline,
-        native: callee.native,
     });
 
     let mut local_map: Vec<Option<Local>> = Vec::with_capacity(callee_body.locals.len());
@@ -1838,8 +1802,7 @@ fn splice<'db>(
                 if let Terminator::Call { unwind: edge, .. }
                 | Terminator::CallValue { unwind: edge, .. }
                 | Terminator::VirtualCall { unwind: edge, .. }
-                | Terminator::Await { unwind: edge, .. }
-                | Terminator::AwaitAny { unwind: edge, .. } = terminator
+                | Terminator::Await { unwind: edge, .. } = terminator
                 {
                     *edge = unwind;
                 }
@@ -2071,7 +2034,6 @@ pub(super) fn terminator_defines(terminator: &Terminator, local: Local) -> bool 
         | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
         | Terminator::Await { destination, .. }
-        | Terminator::AwaitAny { destination, .. }
         | Terminator::Spawn {
             future: destination,
             ..

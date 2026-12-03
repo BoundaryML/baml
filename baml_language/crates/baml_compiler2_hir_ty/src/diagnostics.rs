@@ -582,11 +582,6 @@ pub enum TirTypeError {
     ConstructedTypeParameter {
         name: Name,
     },
-    /// A builtin that is lowered where it is called (`log.info`,
-    /// `baml.spawn.__spawn`, ...) was referenced as a value.
-    CallSiteBuiltinValue {
-        reference: String,
-    },
     /// Unreachable code after a diverging statement (return/break/continue).
     DeadCode {
         unreachable_count: usize,
@@ -1898,11 +1893,6 @@ impl TirTypeError {
                     "class `{}` cannot be built with a class literal: it is a `@@rust_type` \
                      class, whose state only its own functions create",
                     class_name.spell(vp)
-                ),
-                TirTypeError::CallSiteBuiltinValue { reference } => write!(
-                    f,
-                    "`{reference}` can only be called directly, not used as a value; to pass \
-                 it along, wrap the call in a lambda"
                 ),
                 TirTypeError::CannotConstructAlias { name, denotes } => write!(
                     f,

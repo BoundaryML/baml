@@ -1389,7 +1389,6 @@ fn builtin_kind(v: View<'_>, block: Id<Block>) -> Option<BuiltinKind> {
         "$rust_function" => BuiltinKind::Vm,
         "$rust_io_function" => BuiltinKind::Io,
         "$compiler_intrinsic" => BuiltinKind::Intrinsic,
-        "$await_any" => BuiltinKind::AwaitAny,
         "$spawn" => BuiltinKind::Spawn,
         _ => return None,
     })

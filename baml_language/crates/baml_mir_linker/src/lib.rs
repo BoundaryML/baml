@@ -15,7 +15,7 @@
 //!    deterministic `PackageIdx(0..N)` order into [`LinkedMirProgram`].
 //! 3. **Phase 3 (100% parallel via `rayon`)**: [`optimize`] runs Salsa-free
 //!    open-world coherence devirtualization, cross-package inlining (including
-//!    stdlib `loop_form` substitution and closure inlining), and post-inline
+//!    higher-order closure inlining), and post-inline
 //!    CFG cleanup.
 
 mod bind;

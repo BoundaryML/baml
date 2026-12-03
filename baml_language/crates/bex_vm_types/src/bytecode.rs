@@ -683,19 +683,6 @@ pub enum Instruction {
     /// control flow to the embedder and doesn't care about anything else.
     Await,
 
-    /// BEP-034 `baml.future.__await_any`. Awaits the *first* of an array of
-    /// futures (the single array operand on top of the stack) to settle, and
-    /// pushes the `int` index of the first-settled future in input order.
-    ///
-    /// Like `Await`, the VM yields `VmExecState::AwaitAny(ids)` to the engine
-    /// when none of the inputs have settled yet; the engine parks until the
-    /// first wakes, then re-executes this opcode, which now finds a settled
-    /// future. Before pushing its index the VM yields
-    /// `VmExecState::Checkpoint` once, so the thread's own cancellation is
-    /// delivered here even when an input settled first. The combinators
-    /// (`race`, `any`) are pure BAML built on top of this.
-    AwaitAny,
-
     /// Call a statically-known global function.
     ///
     /// Format: `CALL g ntypeargs` where `g` is the global index of the callee
@@ -1347,10 +1334,6 @@ pub enum OpCode {
     LoadVar2,
     StoreVar2,
 
-    // ── Unit op appended out of group order to preserve discriminants ──
-    // BEP-034 `baml.future.__await_any`: no operands (1 byte), like `Await`.
-    AwaitAny,
-
     // ── Appended out of group order to preserve discriminants ──
     // Virtual interface-method call: u16 nargs + u16 ntypeargs + u16 self_arg
     // (7 bytes). The interface type (`Object::Type`) and method-name string are
@@ -1494,7 +1477,6 @@ impl OpCode {
             | Self::ContainerLen
             | Self::Truthy
             | Self::Spawn
-            | Self::AwaitAny
             | Self::Add
             | Self::Sub
             | Self::Mul
@@ -1656,7 +1638,6 @@ impl TryFrom<u8> for OpCode {
         match byte {
             x if x == Self::Return as u8 => Ok(Self::Return),
             x if x == Self::Await as u8 => Ok(Self::Await),
-            x if x == Self::AwaitAny as u8 => Ok(Self::AwaitAny),
             x if x == Self::Throw as u8 => Ok(Self::Throw),
             x if x == Self::Rethrow as u8 => Ok(Self::Rethrow),
             x if x == Self::MakeVirtualBoundMethod as u8 => Ok(Self::MakeVirtualBoundMethod),
@@ -1846,7 +1827,6 @@ impl std::fmt::Display for OpCode {
 
             Self::Return => "RETURN",
             Self::Await => "AWAIT",
-            Self::AwaitAny => "AWAIT_ANY",
             Self::VirtualLoadField => "VIRTUAL_LOAD_FIELD",
             Self::VirtualStoreField => "VIRTUAL_STORE_FIELD",
             Self::VirtualCall => "VIRTUAL_CALL",
@@ -2187,7 +2167,6 @@ impl std::fmt::Display for Instruction {
 
             Instruction::Spawn => write!(f, "SPAWN"),
             Instruction::Await => f.write_str("AWAIT"),
-            Instruction::AwaitAny => f.write_str("AWAIT_ANY"),
             Instruction::BeginTraceHook(settings) => write!(f, "BEGIN_TRACE_HOOK {settings}"),
             Instruction::EndTraceHook => f.write_str("END_TRACE_HOOK"),
             Instruction::TraceHookHidden => f.write_str("TRACE_HOOK_HIDDEN"),
@@ -2950,8 +2929,7 @@ impl Bytecode {
                 | Instruction::ContainerLenLocal
                 | Instruction::IsNull
                 | Instruction::IntToFloat
-                | Instruction::Spawn
-                | Instruction::AwaitAny => {}
+                | Instruction::Spawn => {}
 
                 // ── Expanded sub-enum ops: no operands ──────────────
                 Instruction::BinOp(_)
@@ -3432,7 +3410,6 @@ impl Bytecode {
         match instr {
             Instruction::Return => OpCode::Return,
             Instruction::Await => OpCode::Await,
-            Instruction::AwaitAny => OpCode::AwaitAny,
             Instruction::Throw => OpCode::Throw,
             Instruction::Rethrow => OpCode::Rethrow,
             Instruction::MakeVirtualBoundMethod { .. } => OpCode::MakeVirtualBoundMethod,

@@ -344,7 +344,7 @@ fn builtin_emit_function(
     arity: usize,
 ) -> Option<Function> {
     let kind = match kind {
-        BuiltinKind::Intrinsic | BuiltinKind::AwaitAny | BuiltinKind::Spawn => return None,
+        BuiltinKind::Intrinsic | BuiltinKind::Spawn => return None,
         BuiltinKind::Io => {
             let sys_op = bex_vm_types::sys_op_for_path(native_path)
                 .unwrap_or_else(|| panic!("unknown sys_op path: {native_path}"));
