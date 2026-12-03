@@ -467,8 +467,27 @@ impl Host {
         }
     }
 
+    fn run_raw_target(&self, kind: u32, target: u64, args: &[u8]) -> (u32, Vec<u8>) {
+        // SAFETY: valid argument buffer.
+        let c = unsafe { (self.call_fn)(kind, target, args.as_ptr(), args.len(), 0) };
+        self.wait(c, Duration::from_secs(120))
+    }
+
     fn sync(&self, name: &str, args: &[u8]) -> (u32, Vec<u8>) {
         self.sync_raw(0, self.id(name), args, 0)
+    }
+
+    fn release(&self, handle: u64) -> i32 {
+        // SAFETY: the symbol has this C signature.
+        unsafe {
+            let f: unsafe extern "C" fn(u64) -> i32 = *self.lib.get(b"baml_lib_release").unwrap();
+            f(handle)
+        }
+    }
+
+    /// Calls a function value by handle (`Target::Callable`).
+    fn call_value_sync(&self, handle: u64, args: &[u8]) -> (u32, Vec<u8>) {
+        self.sync_raw(1, handle, args, 0)
     }
 
     fn cancel(&self, call: u64) -> i32 {
@@ -526,8 +545,13 @@ impl Host {
             }
             "class" => {
                 let def = self.type_def(ty["id"].as_u64().unwrap()).clone();
-                self.dec_fields(r, &def)
+                if def["kind"] == "opaque" {
+                    json!({ "handle": r.u64() })
+                } else {
+                    self.dec_fields(r, &def)
+                }
             }
+            "function" | "future" => json!({ "handle": r.u64() }),
             "enum" => {
                 let def = self.type_def(ty["id"].as_u64().unwrap());
                 def["variants"][r.u32() as usize].clone()
@@ -606,7 +630,11 @@ impl Host {
             }
             10 => {
                 let def = self.type_def(u64::from(r.u32())).clone();
-                json!({ "class": def["name"], "fields": self.dec_fields(r, &def) })
+                if def["kind"] == "opaque" {
+                    json!({ "class": def["name"], "handle": r.u64() })
+                } else {
+                    json!({ "class": def["name"], "fields": self.dec_fields(r, &def) })
+                }
             }
             11 => {
                 let def = self.type_def(u64::from(r.u32())).clone();
@@ -623,6 +651,10 @@ impl Host {
                 json!({ "class": name, "fields": fields })
             }
             14 => json!({ "enum": r.str(), "variant": r.str() }),
+            12 => {
+                let h = r.u64();
+                json!({ "handle": h, "kind": r.u8() })
+            }
             t => panic!("unknown dynamic tag {t}"),
         }
     }
@@ -647,6 +679,10 @@ impl W {
     }
     fn u8(mut self, v: u8) -> Self {
         self.0.push(v);
+        self
+    }
+    fn u64(mut self, v: u64) -> Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
         self
     }
     fn u32(mut self, v: u32) -> Self {
@@ -730,6 +766,9 @@ impl<'a> Rd<'a> {
     }
     fn u32(&mut self) -> u32 {
         u32::from_le_bytes(self.take(4).try_into().unwrap())
+    }
+    fn u64(&mut self) -> u64 {
+        u64::from_le_bytes(self.take(8).try_into().unwrap())
     }
     fn i64(&mut self) -> i64 {
         i64::from_le_bytes(self.take(8).try_into().unwrap())
@@ -884,6 +923,37 @@ function spin(n: int) -> int throws never {
 function dur(ms: int) -> baml.time.Duration throws never {
     baml.time.Duration.from_milliseconds(ms)
 }
+function make_token() -> baml.spawn.CancelToken throws never {
+    baml.spawn.CancelToken.new()
+}
+function cancel_token(t: baml.spawn.CancelToken) -> int throws never { t.cancel() }
+function token_cancelled(t: baml.spawn.CancelToken) -> bool throws never { t.is_cancelled() }
+function many_tokens(n: int) -> baml.spawn.CancelToken[] throws never {
+    let out: baml.spawn.CancelToken[] = [];
+    let i = 0;
+    while (i < n) {
+        out.push(baml.spawn.CancelToken.new());
+        i += 1;
+    }
+    out
+}
+function dur_ns(d: baml.time.Duration) -> bigint throws never { d.to_nanoseconds() }
+function add2(a: int, b: int) -> int throws never { a + b }
+function make_adder(n: int) -> (int) -> int throws never {
+    (x: int) -> int { x + n }
+}
+function get_add2() -> (int, int) -> int throws never { add2 }
+function apply(f: (int) -> int, x: int) -> int { f(x) }
+function collect() -> int {
+    baml.sys.collect_garbage();
+    0
+}
+function open_file(path: string) -> baml.fs.File { baml.fs.open(path, "r") }
+function file_text(f: baml.fs.File) -> string { f.text() }
+function start_nap(ms: int) -> baml.future.Future<int, never> {
+    spawn { nap(ms) }
+}
+function await_nap(f: baml.future.Future<int, never>) -> int { await f }
 function fanout(n: int) -> int {
     let fs: baml.future.Future<int, never>[] = [];
     let i = 0;
@@ -1492,7 +1562,11 @@ fn shared_defaults_and_refused_arguments() {
             W::new().arg().u8(10).u32(999).bytes(),
             "unknown type id",
         ),
-        ("echo_unknown", W::new().arg().u8(12).bytes(), "handle"),
+        (
+            "echo_unknown",
+            W::new().arg().u8(12).u64(999).u8(0).bytes(),
+            "unknown or released handle",
+        ),
     ];
     for (f, args, msg) in cases {
         let r = h.sync(f, &args);
@@ -2425,4 +2499,220 @@ fn shared_out_parameters_on_errors() {
     };
     assert_eq!(rc, -2);
     assert_eq!((res.call, res.status, res.len), (0, 0, 0));
+}
+
+// ============================================================================
+// Part 1: handles
+// ============================================================================
+
+fn handle_of(v: &Json) -> u64 {
+    v["handle"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("not a handle: {v}"))
+}
+
+#[test]
+fn shared_opaque_objects_cross_as_handles() {
+    let h = main_host();
+    let tok = handle_of(&h.returned("make_token", h.sync("make_token", &[])));
+    let arg = W::new().arg().u64(tok).bytes();
+    assert_eq!(
+        h.returned("token_cancelled", h.sync("token_cancelled", &arg)),
+        json!(false)
+    );
+    assert_eq!(h.sync("cancel_token", &arg).0, RETURNED);
+    // The same object: cancelled through one call, seen through another.
+    assert_eq!(
+        h.returned("token_cancelled", h.sync("token_cancelled", &arg)),
+        json!(true)
+    );
+    // Through `unknown`: a new handle for the same object.
+    let v = h.returned(
+        "echo_unknown",
+        h.sync(
+            "echo_unknown",
+            &W::new().arg().u8(12).u64(tok).u8(2).bytes(),
+        ),
+    );
+    // `CancelToken` is listed (a signature names it): tag 10, its type id, a handle.
+    assert_eq!(v["class"], "CancelToken", "{v}");
+    let tok2 = handle_of(&v);
+    assert_ne!(tok2, tok);
+    assert_eq!(
+        h.returned(
+            "token_cancelled",
+            h.sync("token_cancelled", &W::new().arg().u64(tok2).bytes())
+        ),
+        json!(true)
+    );
+    // A class with a private field (`Duration`) is a handle too.
+    let d = handle_of(&h.returned("dur", h.sync("dur", &W::new().arg().i64(1500).bytes())));
+    let ns = h.returned("dur_ns", h.sync("dur_ns", &W::new().arg().u64(d).bytes()));
+    let expect: Vec<u8> = 1_500_000_000u64
+        .to_le_bytes()
+        .iter()
+        .copied()
+        .take(4)
+        .collect();
+    assert_eq!(ns, json!({ "neg": false, "mag": expect }));
+    // A handle of the wrong class is refused.
+    let r = h.sync("dur_ns", &W::new().arg().u64(tok).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    // Release, then use after release.
+    assert_eq!(h.release(tok), OK);
+    assert_eq!(h.release(tok), 5);
+    let r = h.sync("token_cancelled", &arg);
+    assert_eq!(r.0, REFUSED);
+    assert!(
+        text(&r).contains("unknown or released handle"),
+        "{}",
+        text(&r)
+    );
+    assert_eq!(h.release(0), 5);
+    assert_eq!(h.release(u64::MAX), 5);
+    for x in [tok2, d] {
+        assert_eq!(h.release(x), OK);
+    }
+}
+
+#[test]
+fn shared_function_values_by_handle() {
+    let h = main_host();
+    let add10 = handle_of(&h.returned(
+        "make_adder",
+        h.sync("make_adder", &W::new().arg().i64(10).bytes()),
+    ));
+    // `Target::Callable`: self-describing arguments and result.
+    let r = h.call_value_sync(add10, &W::new().u32(1).u8(2).i64(5).bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(h.dyn_dec(&mut Rd::new(&r.1)), json!(15));
+    // The wrong number of arguments is refused, not guessed.
+    let r = h.call_value_sync(add10, &W::new().u32(2).u8(2).i64(5).u8(2).i64(6).bytes());
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("takes 1 arguments"), "{}", text(&r));
+    // Passed back as a typed function argument (kind 0 = handle). `apply`
+    // calls through a function value, so it can wait: aarch64 only.
+    if cfg!(target_arch = "aarch64") {
+        let v = h.returned(
+            "apply",
+            h.sync(
+                "apply",
+                &W::new().arg().u8(0).u64(add10).arg().i64(7).bytes(),
+            ),
+        );
+        assert_eq!(v, json!(17));
+    }
+    // A top-level function as a value.
+    let f = handle_of(&h.returned("get_add2", h.sync("get_add2", &[])));
+    let r = h.call_value_sync(f, &W::new().u32(2).u8(2).i64(40).u8(2).i64(2).bytes());
+    assert_eq!(h.dyn_dec(&mut Rd::new(&r.1)), json!(42));
+    // A non-function handle is refused as a target.
+    let tok = handle_of(&h.returned("make_token", h.sync("make_token", &[])));
+    let r = h.call_value_sync(tok, &W::new().u32(0).bytes());
+    assert_eq!(r.0, REFUSED);
+    // Released: refused, never a crash.
+    for x in [add10, f, tok] {
+        assert_eq!(h.release(x), OK);
+    }
+    let r = h.call_value_sync(add10, &W::new().u32(1).u8(2).i64(5).bytes());
+    assert_eq!(r.0, REFUSED);
+    let r = h.run_raw_target(1, add10, &W::new().u32(1).u8(2).i64(5).bytes());
+    assert_eq!(r.0, REFUSED);
+}
+
+/// A handle kept across collections still names the same object.
+#[test]
+fn shared_handles_survive_collections() {
+    let h = main_host();
+    let tok = handle_of(&h.returned("make_token", h.sync("make_token", &[])));
+    let add = handle_of(&h.returned(
+        "make_adder",
+        h.sync("make_adder", &W::new().arg().i64(1).bytes()),
+    ));
+    for _ in 0..3 {
+        assert_eq!(h.sync("collect", &[]).0, RETURNED);
+        // Allocate plenty in between.
+        let s = "y".repeat(10_000);
+        assert_eq!(
+            h.sync("echo_string", &W::new().arg().str(&s).bytes()).0,
+            RETURNED
+        );
+    }
+    assert_eq!(
+        h.sync("cancel_token", &W::new().arg().u64(tok).bytes()).0,
+        RETURNED
+    );
+    assert_eq!(
+        h.returned(
+            "token_cancelled",
+            h.sync("token_cancelled", &W::new().arg().u64(tok).bytes())
+        ),
+        json!(true)
+    );
+    let r = h.call_value_sync(add, &W::new().u32(1).u8(2).i64(41).bytes());
+    assert_eq!(h.dyn_dec(&mut Rd::new(&r.1)), json!(42));
+    assert_eq!(h.release(tok), OK);
+    assert_eq!(h.release(add), OK);
+}
+
+#[test]
+fn shared_many_handles() {
+    let h = main_host();
+    let v = h.returned(
+        "many_tokens",
+        h.sync("many_tokens", &W::new().arg().i64(10_000).bytes()),
+    );
+    let ids: Vec<u64> = v.as_array().unwrap().iter().map(handle_of).collect();
+    assert_eq!(ids.len(), 10_000);
+    let distinct: std::collections::HashSet<u64> = ids.iter().copied().collect();
+    assert_eq!(distinct.len(), ids.len());
+    // Spot-check that each names its own live token.
+    assert_eq!(
+        h.sync("cancel_token", &W::new().arg().u64(ids[1234]).bytes())
+            .0,
+        RETURNED
+    );
+    let c = |i: usize| {
+        h.returned(
+            "token_cancelled",
+            h.sync("token_cancelled", &W::new().arg().u64(ids[i]).bytes()),
+        )
+    };
+    assert_eq!(c(1234), json!(true));
+    assert_eq!(c(1235), json!(false));
+    for id in ids {
+        assert_eq!(h.release(id), OK);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_file_and_future_handles() {
+    let h = main_host();
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("boundary-file-{}.txt", std::process::id()));
+    fs::write(&path, "hello from a file").unwrap();
+    let f = handle_of(&h.returned(
+        "open_file",
+        h.run(
+            "open_file",
+            &W::new().arg().str(path.to_str().unwrap()).bytes(),
+        ),
+    ));
+    let v = h.returned(
+        "file_text",
+        h.run("file_text", &W::new().arg().u64(f).bytes()),
+    );
+    assert_eq!(v, json!("hello from a file"));
+    assert_eq!(h.release(f), OK);
+    let fut = handle_of(&h.returned(
+        "start_nap",
+        h.run("start_nap", &W::new().arg().i64(20).bytes()),
+    ));
+    let v = h.returned(
+        "await_nap",
+        h.run("await_nap", &W::new().arg().u64(fut).bytes()),
+    );
+    assert_eq!(v, json!(20));
+    assert_eq!(h.release(fut), OK);
 }

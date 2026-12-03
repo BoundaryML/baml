@@ -57,7 +57,7 @@ A value is written in one of two forms.
 | `uint8array` | `len`, then `bytes(len)` |
 | `bigint` | `u8` sign (`0` or `1` = negative), `len`, then `bytes(len)`: magnitude, little-endian. The library writes the shortest magnitude (no trailing zero bytes; zero has length 0) and accepts any length |
 | class `C` | each declared field, in declaration order, in its typed form (no names, no count). Host → library, a generic class (`"type_params"` > 0 in `describe`) is refused, here and in tag 10: compiled code reads an instance's type arguments from the instance (a generic interface impl, `x is T`), and a host cannot give it any yet. An instance BAML built reaches a host through `unknown` (tag 10) but cannot be sent back |
-| opaque class (`"kind": "opaque"` in `describe`: files, sockets, tokens, and classes with a private field, whose name starts with `_`) | not supported yet; refused (it will cross as a handle) |
+| opaque class (`"kind": "opaque"` in `describe`: files, sockets, cancel tokens, and classes with a private field, whose name starts with `_`) | `u64` handle (see Handles). Host to library: the handle must name an instance of that class |
 | enum `E` | `u32` variant index (declaration order, as listed by `describe`) |
 | `T?` | `u8` present (`0` or `1`), then `T` when present |
 | `T[]` | `len` elements, then each element as `T` |
@@ -67,7 +67,10 @@ A value is written in one of two forms.
 | union, host → library | the self-describing form (the library picks the member, see below) |
 | `unknown`, interface | the self-describing form |
 | erased (`"kind": "erased"`: a type parameter, the self-reference of a recursive alias, a resource or prompt type) | host → library: refused, whatever the value. Compiled code still assumes the declared type there, which the library cannot know (a `Box<T>`'s field `value`, read as a `Person` by `Box<Person>` code). Library → host: the value's own type decides (the self-describing form), which is always safe to read; such values reach a host only through `unknown` |
-| function, future, type, files, sockets, tokens | not supported yet (they need handles); refused |
+| function, library → host | `u64` handle |
+| function, host → library | `u8` kind, then `u64`: kind `0` = a handle the host got from the library (it must name a function); kind `1` = a host function id (not supported yet; refused) |
+| future | `u64` handle (both directions; host to library it must name a future) |
+| type | refused |
 
 `baml pack --shared` leaves out of the library (with a warning; it fails when
 such a function is named with `-f`):
@@ -112,13 +115,37 @@ A tag byte, then:
 | 9 | tuple | `len`, then each item self-describing |
 | 10 | instance of a listed class | `u32` type id, then the fields in the **typed** form |
 | 11 | value of a listed enum | `u32` type id, `u32` variant index |
-| 12 | handle | reserved (step 2); refused today |
+| 12 | handle | `u64` handle, then `u8` kind: `0` function, `1` future, `2` object. Same layout both ways; the library ignores the kind it receives. Instances of listed opaque classes use tag 10 instead (type id, then the handle) |
 | 13 | instance of a class that is not listed | class name (`len`, UTF-8), `len` field count, then per field: name (`len`, UTF-8) and the value self-describing. Library → host only (thrown runtime errors, for example) |
 | 14 | value of an enum that is not listed | enum name, variant name (each `len`, UTF-8). Library → host only |
 
 Class names of tags 13 and 14 are qualified: `package.namespace.Name` for
 library types (`baml.panics.UserPanic`) and `namespace.Name` for the program's
 own types.
+
+## Handles
+
+Values that cannot be copied cross as handles: function values, futures, and
+instances of opaque classes. A handle is a number (`u64`, never 0), not a
+pointer. It keeps its object alive and names the same object every time it is
+passed back, including across garbage collections. Every time the library
+returns such a value it creates a new handle, even for an object the host
+already holds.
+
+`baml_lib_release(handle)` forgets a handle. A released or unknown handle is
+refused wherever it is used (status Refused, or `BAML_LIB_UNKNOWN_HANDLE` from
+`release`); ids are never reused for another object. Handles a host never
+releases live until `baml_lib_shutdown`. If the library fails to copy a result
+after creating handles for parts of it, it releases them again.
+
+## Calls through a function value
+
+`baml_lib_call` / `baml_lib_call_sync` with target kind `1` and a handle that
+names a function value. A function value carries no signature at run time,
+so its arguments and result are self-describing: the argument bytes are a
+`u32` count, then that many self-describing values (no presence bytes); the
+count must equal the function's number of parameters. The result (status
+Returned) is one self-describing value.
 
 ## Arguments
 

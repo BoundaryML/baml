@@ -2361,7 +2361,16 @@ impl Scheduler {
         let Some(svc) = t.service.as_mut() else {
             return false;
         };
-        let (trampoline, argc) = svc.entry();
+        let (trampoline, argc) = match svc.entry(worker) {
+            Ok(e) => e,
+            Err(why) => {
+                self.finish_service_task(worker, task, ServiceOutcome::Refused(why));
+                return false;
+            }
+        };
+        let Some(svc) = t.service.as_mut() else {
+            return false;
+        };
         // Sized before any allocation; a collection cannot run while this worker
         // is RUNNING_BAML outside a safepoint, so the resize is not observed.
         t.root_args.clear();

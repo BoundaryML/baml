@@ -48,6 +48,7 @@ extern "C" {
 #define BAML_LIB_EMPTY 2                 /* no event queued */
 #define BAML_LIB_ALREADY 3               /* already initialized */
 #define BAML_LIB_UNKNOWN_CALL 4          /* no such call (finished, or never started) */
+#define BAML_LIB_UNKNOWN_HANDLE 5        /* no such handle (released, or never given out) */
 #define BAML_LIB_ERR_NOT_INITIALIZED (-1)
 #define BAML_LIB_ERR_INVALID_ARGUMENT (-2) /* null pointer with a non-zero length */
 #define BAML_LIB_ERR_INIT_FAILED (-3)      /* init failed: program init threw, or a worker
@@ -65,7 +66,10 @@ extern "C" {
 
 /* Call targets. */
 #define BAML_LIB_TARGET_EXPORT 0   /* target = function id from describe */
-#define BAML_LIB_TARGET_CALLABLE 1 /* target = function handle (not supported yet) */
+#define BAML_LIB_TARGET_CALLABLE 1 /* target = handle of a function value; arguments are a
+                                      u32 count then self-describing values; the result is
+                                      self-describing (see README.md, "Calls through a
+                                      function value") */
 
 /* Event kinds. */
 #define BAML_LIB_EVENT_FINISHED 1
@@ -149,11 +153,19 @@ size_t baml_lib_describe(uint8_t *out, size_t cap);
 /*
  * Counters as JSON ("calls_in_flight", "max_calls", "sync_inline",
  * "sync_submitted", "refused_full", "guests", "events_queued",
- * "results_kept"), copied like baml_lib_describe. For monitoring and tests.
- * The length can change between two calls: copy again while the returned
- * length is larger than `cap`.
+ * "results_kept", "handles"), copied like baml_lib_describe. For monitoring
+ * and tests. The length can change between two calls: copy again while the
+ * returned length is larger than `cap`.
  */
 size_t baml_lib_stats(uint8_t *out, size_t cap);
+
+/*
+ * Forgets a handle (a function value, future or opaque object the library
+ * returned). Using it afterwards is refused. Returns BAML_LIB_OK, or
+ * BAML_LIB_UNKNOWN_HANDLE for an unknown or already released handle. Handles
+ * never released live until baml_lib_shutdown.
+ */
+int32_t baml_lib_release(uint64_t handle);
 
 /*
  * Starts an async call. Returns its call id at once; the result arrives as a

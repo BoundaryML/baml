@@ -9,6 +9,7 @@
 use std::{
     cell::UnsafeCell,
     collections::{HashMap, VecDeque},
+    ffi::c_void,
     mem::ManuallyDrop,
     sync::{
         Arc, Mutex,
@@ -21,10 +22,13 @@ use std::{
 use bex2_heap::{OSWorker, StackMaps};
 use bex2_heap_types::{
     exports::{
-        EXPORT_TABLE_VERSION, ExportExt, ExportTable, ExportedFunc, ProgramInitFn, TrampolineFn,
-        UnwindTable,
+        CALLABLE_FLAG_CLOSURE, CALLABLE_FLAG_MAY_WAIT, EXPORT_TABLE_VERSION, ExportExt,
+        ExportTable, ExportedFunc, ProgramInitFn, TrampolineFn, UnwindTable,
     },
-    object::InstanceObject,
+    object::{
+        BoundMethodObject, ClosureObject, InstanceObject, RawFunctionObject,
+        RealizedFunctionObject, TypeObject,
+    },
     value::{ObjectHeader, Value, atomic_load_value_relaxed, tag},
 };
 use bex2_runtime::ops::format_value_to_string;
@@ -34,8 +38,9 @@ use bex2_scheduler::{
 use serde_json::json;
 
 use crate::{
-    decode::decode_arguments,
+    decode::{decode_arguments, decode_callable_arguments},
     encode::Encoder,
+    handles::{HandleTable, visit_handles},
     program::{Program, static_str},
 };
 
@@ -107,6 +112,7 @@ impl SyncSlot {
 
 /// Stack a guest worker runs `call_sync` steps on (decode, the scheduler step,
 /// and encode), so the host thread's own stack only needs a few KiB.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const GUEST_STACK: usize = 4 * 1024 * 1024;
 
 /// A registered worker that is IDLE while it sits in the pool, with its stack.
@@ -163,6 +169,8 @@ pub struct Library {
     stat_sync_inline: AtomicU64,
     stat_sync_submitted: AtomicU64,
     stat_refused_full: AtomicU64,
+    /// Boxed so its address (the GC visitor's context) never changes.
+    handles: Box<HandleTable>,
 }
 
 /// The program's static entry points, as linked into the library.
@@ -218,7 +226,17 @@ impl Library {
                 return Err(format!("program initialization failed: {msg}"));
             }
         }
+        let handles = Box::<HandleTable>::default();
+        // SAFETY: the table is boxed (a stable address) and removed from the
+        // scheduler in `stop` before it is dropped; the visitor never allocates.
+        unsafe {
+            sched.add_extra_roots(
+                visit_handles,
+                std::ptr::from_ref(&*handles).cast::<c_void>(),
+            );
+        }
         if let Err(e) = sched.start_service() {
+            sched.remove_extra_roots(std::ptr::from_ref(&*handles).cast::<c_void>());
             sched.detach();
             return Err(e);
         }
@@ -249,6 +267,7 @@ impl Library {
             stat_sync_inline: AtomicU64::new(0),
             stat_sync_submitted: AtomicU64::new(0),
             stat_refused_full: AtomicU64::new(0),
+            handles,
         })
     }
 
@@ -285,6 +304,8 @@ impl Library {
             thread::sleep(Duration::from_micros(200));
         }
         self.sched().stop_service();
+        self.sched()
+            .remove_extra_roots(std::ptr::from_ref(&*self.handles).cast::<c_void>());
         self.sched().detach();
         let guests = std::mem::take(&mut *self.guests.lock().unwrap());
         // Dropping the scheduler drops the requests still held by tasks; each one
@@ -315,6 +336,7 @@ impl Library {
             "guests": self.guest_count.load(Ordering::Relaxed),
             "events_queued": self.events.lock().unwrap().len(),
             "results_kept": self.kept.lock().unwrap().len(),
+            "handles": self.handles.live(),
         });
         serde_json::to_vec(&doc).unwrap_or_default()
     }
@@ -328,12 +350,7 @@ impl Library {
     }
 
     /// Checks the target and the deadline; returns the function to run.
-    fn resolve(
-        &self,
-        target_kind: u32,
-        target: u64,
-        timeout_ms: u64,
-    ) -> Result<(u32, &'static ExportedFunc), String> {
+    fn resolve(&self, target_kind: u32, target: u64, timeout_ms: u64) -> Result<Target, String> {
         if timeout_ms != 0 {
             return Err("deadlines are not supported yet; pass 0".to_string());
         }
@@ -361,9 +378,15 @@ impl Library {
                         ),
                     });
                 }
-                Ok((id, f))
+                Ok(Target::Export(f))
             }
-            TARGET_CALLABLE => Err("calling a function handle is not supported yet".to_string()),
+            TARGET_CALLABLE => {
+                if self.handles.contains(target) {
+                    Ok(Target::Callable(target))
+                } else {
+                    Err(format!("unknown or released handle {target:#x}"))
+                }
+            }
             other => Err(format!("unknown target kind {other}")),
         }
     }
@@ -399,11 +422,11 @@ impl Library {
             });
             return call;
         };
-        let func = match self
+        let target = match self
             .resolve(target_kind, target, timeout_ms)
-            .and_then(|(_, f)| self.admit().map(|()| f))
+            .and_then(|t| self.admit().map(|()| t))
         {
-            Ok(f) => f,
+            Ok(t) => t,
             Err(why) => {
                 self.push_event(Event {
                     call,
@@ -418,7 +441,8 @@ impl Library {
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
-            func,
+            target,
+            callable: None,
             args: args.to_vec(),
             delivery: Some(Delivery::Queue),
             token: Arc::clone(&token),
@@ -446,11 +470,11 @@ impl Library {
                 b"the library is shutting down".to_vec(),
             );
         };
-        let func = match self
+        let target = match self
             .resolve(target_kind, target, timeout_ms)
-            .and_then(|(_, f)| self.admit().map(|()| f))
+            .and_then(|t| self.admit().map(|()| t))
         {
-            Ok(f) => f,
+            Ok(t) => t,
             Err(why) => return (call, Status::Refused, why.into_bytes()),
         };
         let slot = Arc::new(SyncSlot {
@@ -461,7 +485,8 @@ impl Library {
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
-            func,
+            target,
+            callable: None,
             args: args.to_vec(),
             delivery: Some(Delivery::Waiter(Arc::clone(&slot))),
             token: Arc::clone(&token),
@@ -561,6 +586,11 @@ impl Library {
         }
     }
 
+    /// Forgets a handle. Returns `false` for an unknown or released handle.
+    pub fn release(&self, handle: u64) -> bool {
+        self.handles.release(handle)
+    }
+
     /// Keeps a `call_sync` result that did not fit the caller's buffer.
     pub fn keep(&self, call: u64, status: Status, bytes: Vec<u8>) {
         self.kept.lock().unwrap().insert(call, (status, bytes));
@@ -635,7 +665,7 @@ impl Library {
         &self,
         worker: &mut OSWorker,
         task: *mut BexTask,
-        func: &'static ExportedFunc,
+        return_ty: *const TypeObject,
         host_cancelled: bool,
     ) -> (Status, Vec<u8>) {
         // A cancelled call reports `Cancelled` even if BAML code caught the
@@ -645,15 +675,19 @@ impl Library {
         }
         // SAFETY: live task slot.
         let t = unsafe { &*task };
-        let mut enc = Encoder::new(&self.program, worker);
+        let mut enc = Encoder::new(&self.program, &self.handles, worker);
         if t.has_exception == 0 {
-            // SAFETY: `boot_out` is the rooted result; encoding does not allocate.
-            return match unsafe { enc.encode(t.boot_out, func.return_ty, 0) } {
+            // SAFETY: `boot_out` is the rooted result; encoding does not allocate
+            // (a null type means the self-describing form).
+            return match unsafe { enc.encode(t.boot_out, return_ty, 0) } {
                 Ok(()) => (Status::Returned, enc.out),
-                Err(e) => (
-                    Status::Refused,
-                    format!("cannot copy the result: {e}").into_bytes(),
-                ),
+                Err(e) => {
+                    enc.roll_back();
+                    (
+                        Status::Refused,
+                        format!("cannot copy the result: {e}").into_bytes(),
+                    )
+                }
             };
         }
         let e = t.thrown_value;
@@ -669,10 +703,13 @@ impl Library {
         // SAFETY: as above.
         match unsafe { enc.encode_dynamic(e, 0) } {
             Ok(()) => (status, enc.out),
-            Err(err) => (
-                Status::Refused,
-                format!("cannot copy the thrown value: {err}").into_bytes(),
-            ),
+            Err(err) => {
+                enc.roll_back();
+                (
+                    Status::Refused,
+                    format!("cannot copy the thrown value: {err}").into_bytes(),
+                )
+            }
         }
     }
 }
@@ -788,11 +825,32 @@ unsafe impl Sync for Library {}
 // SAFETY: as above; the library is shared, never moved between threads by value.
 unsafe impl Send for Library {}
 
+/// What a call runs.
+enum Target {
+    /// An exported function (typed arguments and result).
+    Export(&'static ExportedFunc),
+    /// A function value the host holds by handle (self-describing arguments and result).
+    Callable(u64),
+}
+
+/// How a call through a function value lays out its arguments, found on the
+/// worker in [`ServiceCall::entry`].
+#[derive(Clone, Copy)]
+struct CallableLayout {
+    /// The function value goes in `args[0]` (a closure).
+    closure: bool,
+    /// The bound receiver goes in `args[0]` (a bound method).
+    bound: bool,
+    /// Arguments the host passes.
+    expected: usize,
+}
+
 /// One host call, as handed to the scheduler. Plain data: no BAML values.
 struct Request {
     lib: Arc<Library>,
     call: u64,
-    func: &'static ExportedFunc,
+    target: Target,
+    callable: Option<CallableLayout>,
     args: Vec<u8>,
     /// Taken when the result is delivered; still set in `Drop` means the call
     /// never finished normally (a panic, or shutdown).
@@ -822,8 +880,61 @@ impl Drop for Request {
 }
 
 impl ServiceCall for Request {
-    fn entry(&self) -> (TrampolineFn, usize) {
-        (self.func.trampoline, self.func.param_count)
+    fn entry(&mut self, _worker: &mut OSWorker) -> Result<(TrampolineFn, usize), String> {
+        let handle = match self.target {
+            Target::Export(f) => return Ok((f.trampoline, f.param_count)),
+            Target::Callable(h) => h,
+        };
+        // On the worker: reading the function object is allowed, and nothing
+        // allocates before `decode` stores it into the task's arguments.
+        let v = self
+            .lib
+            .handles
+            .get(handle)
+            .ok_or_else(|| format!("unknown or released handle {handle:#x}"))?;
+        let p = v.as_ptr_unchecked();
+        // SAFETY: the tag says which object `p` is; each has its trampoline at a
+        // fixed field. The objects are live (the worker is running).
+        let (fn_ptr, bound) = unsafe {
+            match v.type_id() {
+                tag::CLOSURE => ((*p.cast::<ClosureObject>()).fn_ptr, false),
+                tag::BOUND_METHOD => ((*p.cast::<BoundMethodObject>()).fn_ptr, true),
+                tag::RAW_FUNCTION => ((*p.cast::<RawFunctionObject>()).fn_ptr, false),
+                tag::REALIZED_FUNCTION => ((*p.cast::<RealizedFunctionObject>()).fn_ptr, false),
+                tag::HOST_CLOSURE => {
+                    return Err("a host function cannot be called through the library".into());
+                }
+                _ => return Err("the handle does not name a function".into()),
+            }
+        };
+        let (arity, flags) = self
+            .lib
+            .program
+            .callable(fn_ptr)
+            .ok_or("the function value has no entry this library knows")?;
+        if !cfg!(target_arch = "aarch64") && flags & CALLABLE_FLAG_MAY_WAIT != 0 {
+            return Err(
+                "this function value can wait, and this platform cannot switch tasks yet".into(),
+            );
+        }
+        let arity = arity as usize;
+        let closure = flags & CALLABLE_FLAG_CLOSURE != 0;
+        let (expected, argc) = if closure {
+            (arity, arity + 1)
+        } else if bound {
+            (arity.saturating_sub(1), arity)
+        } else {
+            (arity, arity)
+        };
+        self.callable = Some(CallableLayout {
+            closure,
+            bound,
+            expected,
+        });
+        // SAFETY: `fn_ptr` is one of the program's trampolines (it is in the
+        // table the compiler emitted), all of which have this signature.
+        let tramp = unsafe { std::mem::transmute::<*const u8, TrampolineFn>(fn_ptr) };
+        Ok((tramp, argc))
     }
 
     unsafe fn decode(
@@ -833,11 +944,50 @@ impl ServiceCall for Request {
         _argc: usize,
     ) -> Result<(), String> {
         let (mark, ext_mark) = (worker.root_mark(), worker.external_root_mark());
-        let (lib, func, bytes) = (&*self.lib, self.func, &self.args);
-        // SAFETY: the scheduler passes `param_count` GC-scanned slots and calls this
-        // on a RUNNING_BAML worker outside any task.
+        let (lib, bytes, layout) = (&*self.lib, &self.args, self.callable);
+        let target = match self.target {
+            Target::Export(f) => Ok(f),
+            Target::Callable(h) => Err(h),
+        };
+        // SAFETY: the scheduler passes `argc` GC-scanned slots and calls this on a
+        // RUNNING_BAML worker outside any task.
         let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            decode_arguments(&lib.program, &mut *worker, func, bytes, args)
+            match (target, layout) {
+                (Ok(func), _) => {
+                    decode_arguments(&lib.program, &lib.handles, &mut *worker, func, bytes, args)
+                }
+                (Err(handle), Some(layout)) => {
+                    let mut skip = 0;
+                    if layout.closure || layout.bound {
+                        let v = lib
+                            .handles
+                            .get(handle)
+                            .ok_or("the handle was released while the call started")?;
+                        let first = if layout.bound {
+                            // The receiver of a live bound method (read before any allocation).
+                            atomic_load_value_relaxed(
+                                &raw const (*v.as_ptr_unchecked().cast::<BoundMethodObject>())
+                                    .receiver,
+                            )
+                        } else {
+                            v
+                        };
+                        // `args` is GC-scanned; the value is stored before anything allocates.
+                        *args = first;
+                        skip = 1;
+                    }
+                    decode_callable_arguments(
+                        &lib.program,
+                        &lib.handles,
+                        &mut *worker,
+                        bytes,
+                        args,
+                        skip,
+                        layout.expected,
+                    )
+                }
+                (Err(_), None) => Err("call layout missing".to_string()),
+            }
         }));
         match decoded {
             Ok(r) => r,
@@ -867,10 +1017,14 @@ impl ServiceCall for Request {
         let (status, bytes) = match outcome {
             ServiceOutcome::Refused(_) if cancelled => (Status::Cancelled, Vec::new()),
             ServiceOutcome::Refused(why) => (Status::Refused, why.into_bytes()),
-            // SAFETY: forwarded scheduler contract (live slot, no parking).
-            ServiceOutcome::Completed => unsafe {
-                self.lib.outcome(worker, task, self.func, cancelled)
-            },
+            ServiceOutcome::Completed => {
+                let return_ty = match self.target {
+                    Target::Export(f) => f.return_ty,
+                    Target::Callable(_) => std::ptr::null(),
+                };
+                // SAFETY: forwarded scheduler contract (live slot, no parking).
+                unsafe { self.lib.outcome(worker, task, return_ty, cancelled) }
+            }
         };
         if let Some(delivery) = self.delivery.take() {
             self.lib.deliver(self.call, delivery, status, bytes);

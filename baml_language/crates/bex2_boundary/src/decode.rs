@@ -22,7 +22,11 @@ use bex2_heap_types::{
 use bex2_runtime::ops::{array_push, is_type, map_set};
 
 use crate::{
-    format::{ARG_OMITTED, ARG_PRESENT, MAX_DEPTH, Reader, dyn_tag},
+    format::{
+        ARG_OMITTED, ARG_PRESENT, FUNCTION_ARG_HANDLE, FUNCTION_ARG_HOST, MAX_DEPTH, Reader,
+        dyn_tag, handle_kind,
+    },
+    handles::HandleTable,
     program::{
         Program, class_fields, class_name, enum_variants, is_erased, is_opaque_class, static_str,
         type_args,
@@ -39,6 +43,7 @@ use crate::{
 /// a registered `RUNNING_BAML` worker outside any task.
 pub unsafe fn decode_arguments(
     program: &Program,
+    handles: &HandleTable,
     worker: &mut OSWorker,
     func: &'static ExportedFunc,
     bytes: &[u8],
@@ -46,6 +51,7 @@ pub unsafe fn decode_arguments(
 ) -> Result<(), String> {
     let mut d = Decoder {
         program,
+        handles,
         worker,
         r: Reader::new(bytes),
     };
@@ -80,6 +86,50 @@ pub unsafe fn decode_arguments(
     Ok(())
 }
 
+/// Decodes the arguments of a call through a function value: `u32 count`,
+/// then `count` self-describing values, into `args[skip..skip + count]`.
+/// `count` must equal `expected`.
+///
+/// # Safety
+/// As [`decode_arguments`]; `args` has `skip + expected` GC-scanned slots.
+pub unsafe fn decode_callable_arguments(
+    program: &Program,
+    handles: &HandleTable,
+    worker: &mut OSWorker,
+    bytes: &[u8],
+    args: *mut Value,
+    skip: usize,
+    expected: usize,
+) -> Result<(), String> {
+    let mut d = Decoder {
+        program,
+        handles,
+        worker,
+        r: Reader::new(bytes),
+    };
+    let count = d.r.u32()? as usize;
+    if count != expected {
+        return Err(format!(
+            "this function value takes {expected} arguments, got {count}"
+        ));
+    }
+    for i in 0..count {
+        let dv = d.read_dyn(0).map_err(|e| format!("argument {i}: {e}"))?;
+        // SAFETY: forwarded contract.
+        let v =
+            unsafe { d.build(&dv, ptr::null(), 0) }.map_err(|e| format!("argument {i}: {e}"))?;
+        // SAFETY: `skip + i < skip + expected`; nothing allocated since `v` was built.
+        unsafe { *args.add(skip + i) = v };
+    }
+    if d.r.remaining() != 0 {
+        return Err(format!(
+            "{} trailing bytes after the last argument",
+            d.r.remaining()
+        ));
+    }
+    Ok(())
+}
+
 /// A value read in the self-describing form, before it is built on the heap.
 /// Strings and bytes borrow the input.
 #[derive(Debug)]
@@ -95,6 +145,8 @@ enum Dyn<'a> {
     Map(Vec<(Dyn<'a>, Dyn<'a>)>),
     Tuple(Vec<Dyn<'a>>),
     Instance(*const ClassObject, Vec<Dyn<'a>>),
+    /// A handle, with the tag and class (for an instance) of its value when read.
+    Handle(u64, u32, *const ClassObject),
     Enum(*const ClassObject, u32),
 }
 
@@ -113,12 +165,14 @@ impl Dyn<'_> {
             Dyn::Tuple(_) => "tuple",
             Dyn::Instance(..) => "class instance",
             Dyn::Enum(..) => "enum value",
+            Dyn::Handle(..) => "handle",
         }
     }
 }
 
 struct Decoder<'p, 'w, 'a> {
     program: &'p Program,
+    handles: &'p HandleTable,
     worker: &'w mut OSWorker,
     r: Reader<'a>,
 }
@@ -141,10 +195,6 @@ fn refuse_erased(ty: *const TypeObject) -> Result<(), String> {
         );
     }
     Ok(())
-}
-
-fn handle_needed(what: &str) -> String {
-    format!("a value of type {what} needs a handle, which this library does not support yet")
 }
 
 impl<'a> Decoder<'_, '_, 'a> {
@@ -308,11 +358,37 @@ impl<'a> Decoder<'_, '_, 'a> {
                 // SAFETY: forwarded contract.
                 unsafe { self.build(&d, ty, depth) }
             }
-            TypeKind::Function => Err(handle_needed("function")),
-            TypeKind::Future => Err(handle_needed("future")),
-            TypeKind::Type => Err(handle_needed("type")),
+            TypeKind::Function | TypeKind::Future => {
+                let d = self.read_typed_dyn(ty, depth)?;
+                // SAFETY: forwarded contract.
+                unsafe { self.build(&d, ty, depth) }
+            }
+            TypeKind::Type => Err("a type cannot cross the boundary".to_string()),
             TypeKind::Never => Err("no value has type `never`".to_string()),
         }
+    }
+
+    /// Reads a `u64` handle and records what its value is (on the worker).
+    fn read_handle(&mut self) -> Result<Dyn<'a>, String> {
+        let id = self.r.u64()?;
+        let v = self
+            .handles
+            .get(id)
+            .ok_or_else(|| format!("unknown or released handle {id:#x}"))?;
+        let class = if v.type_id() == tag::INSTANCE {
+            // SAFETY: a live instance (the worker is running) with a static class.
+            unsafe { (*v.as_ptr_unchecked().cast::<InstanceObject>()).class }
+        } else {
+            ptr::null()
+        };
+        Ok(Dyn::Handle(id, v.type_id(), class))
+    }
+
+    /// The value of a handle read earlier (it may have been released since).
+    fn handle_value(&self, id: u64) -> Result<Value, String> {
+        self.handles
+            .get(id)
+            .ok_or_else(|| format!("handle {id:#x} was released while the call started"))
     }
 
     /// Typed fields of an instance of `class`, in declaration order.
@@ -340,7 +416,18 @@ impl<'a> Decoder<'_, '_, 'a> {
         // SAFETY: static class object.
         let cls = unsafe { &*class };
         if is_opaque_class(cls) {
-            return Err(handle_needed(&format!("`{}`", class_name(class))));
+            // The typed form of an opaque object is its handle.
+            let d = self.read_handle()?;
+            if !matches!(d, Dyn::Handle(_, t, c) if t == tag::INSTANCE && ptr::eq(c, class)) {
+                return Err(format!(
+                    "the handle does not name a `{}`",
+                    class_name(class)
+                ));
+            }
+            let Dyn::Handle(id, ..) = d else {
+                unreachable!()
+            };
+            return self.handle_value(id);
         }
         self.refuse_generic(cls, class)?;
         let mark = self.worker.root_mark();
@@ -422,7 +509,15 @@ impl<'a> Decoder<'_, '_, 'a> {
                     return Err(format!("type id {id} is an enum, not a class"));
                 }
                 if is_opaque_class(cls) {
-                    return Err(handle_needed(&format!("`{}`", class_name(class))));
+                    let d = self.read_handle()?;
+                    if !matches!(d, Dyn::Handle(_, t, c) if t == tag::INSTANCE && ptr::eq(c, class))
+                    {
+                        return Err(format!(
+                            "the handle does not name a `{}`",
+                            class_name(class)
+                        ));
+                    }
+                    return Ok(d);
                 }
                 self.refuse_generic(cls, class)?;
                 let fields = class_fields(cls);
@@ -451,7 +546,14 @@ impl<'a> Decoder<'_, '_, 'a> {
                 enum_value(class, idx)?;
                 Dyn::Enum(class, idx)
             }
-            dyn_tag::HANDLE => return Err(handle_needed("handle")),
+            dyn_tag::HANDLE => {
+                let d = self.read_handle()?;
+                let kind = self.r.u8()?;
+                if kind > handle_kind::OBJECT {
+                    return Err(format!("invalid handle kind {kind}"));
+                }
+                d
+            }
             dyn_tag::UNLISTED_INSTANCE | dyn_tag::UNLISTED_ENUM => {
                 return Err(
                     "a host cannot send a value of a type that is not in the export table"
@@ -502,7 +604,15 @@ impl<'a> Decoder<'_, '_, 'a> {
                 // SAFETY: static class object.
                 let cls = unsafe { &*t.class };
                 if is_opaque_class(cls) {
-                    return Err(handle_needed(&format!("`{}`", class_name(t.class))));
+                    let d = self.read_handle()?;
+                    if !matches!(d, Dyn::Handle(_, tg, c) if tg == tag::INSTANCE && ptr::eq(c, t.class))
+                    {
+                        return Err(format!(
+                            "the handle does not name a `{}`",
+                            class_name(t.class)
+                        ));
+                    }
+                    return Ok(d);
                 }
                 self.refuse_generic(cls, t.class)?;
                 let fields = class_fields(cls);
@@ -557,9 +667,27 @@ impl<'a> Decoder<'_, '_, 'a> {
                 }
                 Dyn::Tuple(values)
             }
-            TypeKind::Function => return Err(handle_needed("function")),
-            TypeKind::Future => return Err(handle_needed("future")),
-            TypeKind::Type => return Err(handle_needed("type")),
+            TypeKind::Function => match self.r.u8()? {
+                FUNCTION_ARG_HANDLE => {
+                    let d = self.read_handle()?;
+                    if !matches!(d, Dyn::Handle(_, tg, _) if tag::is_callable_tag(tg)) {
+                        return Err("the handle does not name a function".to_string());
+                    }
+                    d
+                }
+                FUNCTION_ARG_HOST => {
+                    return Err("host functions are not supported yet".to_string());
+                }
+                other => return Err(format!("invalid function argument kind {other}")),
+            },
+            TypeKind::Future => {
+                let d = self.read_handle()?;
+                if !matches!(d, Dyn::Handle(_, tg, _) if tg == tag::FUTURE) {
+                    return Err("the handle does not name a future".to_string());
+                }
+                d
+            }
+            TypeKind::Type => return Err("a type cannot cross the boundary".to_string()),
             TypeKind::Never => return Err("no value has type `never`".to_string()),
             TypeKind::Union | TypeKind::Unknown | TypeKind::Interface => unreachable!(),
         })
@@ -666,6 +794,7 @@ impl<'a> Decoder<'_, '_, 'a> {
             // SAFETY: forwarded contract.
             Dyn::Instance(class, fields) => unsafe { self.build_instance(*class, fields, depth)? },
             Dyn::Enum(class, idx) => enum_value(*class, *idx)?,
+            Dyn::Handle(id, ..) => self.handle_value(*id)?,
         })
     }
 
@@ -910,6 +1039,9 @@ fn own_type_matches(d: &Dyn<'_>, t: &TypeObject) -> bool {
         (Dyn::Instance(c, _), TypeKind::Class) | (Dyn::Enum(c, _), TypeKind::Enum) => {
             ptr::eq(*c, t.class)
         }
+        (Dyn::Handle(_, tg, c), TypeKind::Class) => *tg == tag::INSTANCE && ptr::eq(*c, t.class),
+        (Dyn::Handle(_, tg, _), TypeKind::Function) => tag::is_callable_tag(*tg),
+        (Dyn::Handle(_, tg, _), TypeKind::Future) => *tg == tag::FUTURE,
         _ => false,
     }
 }

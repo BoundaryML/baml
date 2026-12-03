@@ -24,26 +24,48 @@ use bex2_runtime::ops::{is_type, read_bytes_slice, read_string_bytes};
 use bex2_scheduler::snapshot_array_len_and_storage;
 
 use crate::{
-    format::{MAX_DEPTH, Writer, dyn_tag},
+    format::{MAX_DEPTH, Writer, dyn_tag, handle_kind},
+    handles::HandleTable,
     program::{Program, class_fields, class_name, enum_variants, is_opaque_class, type_args},
 };
 
 /// Encoder state: the output buffer and the containers on the current path.
 pub struct Encoder<'a> {
     program: &'a Program,
+    handles: &'a HandleTable,
     worker: &'a mut OSWorker,
     pub out: Vec<u8>,
     path: Vec<usize>,
+    /// Handles created by this encoding, released again if it fails.
+    added: Vec<u64>,
 }
 
 impl<'a> Encoder<'a> {
-    pub fn new(program: &'a Program, worker: &'a mut OSWorker) -> Self {
+    pub fn new(program: &'a Program, handles: &'a HandleTable, worker: &'a mut OSWorker) -> Self {
         Self {
             program,
+            handles,
             worker,
             out: Vec::with_capacity(64),
             path: Vec::new(),
+            added: Vec::new(),
         }
+    }
+
+    /// Releases the handles this encoding created (after an error: the host
+    /// never learns their ids).
+    pub fn roll_back(&mut self) {
+        for h in self.added.drain(..) {
+            self.handles.release(h);
+        }
+    }
+
+    /// Writes a new handle for `v` (a live value; the worker is running, so it
+    /// cannot move before the table holds it).
+    fn put_handle(&mut self, v: Value) {
+        let h = self.handles.insert(v);
+        self.added.push(h);
+        self.out.put_u64(h);
     }
 
     /// Enters a container: checks the depth and that the container is not
@@ -206,8 +228,22 @@ impl<'a> Encoder<'a> {
             }
             // SAFETY: forwarded contract.
             TypeKind::Unknown | TypeKind::Interface => unsafe { self.encode_dynamic(v, depth) },
-            TypeKind::Function | TypeKind::Future | TypeKind::Type => Err(format!(
-                "a value of type {} needs a handle, which this library does not support yet",
+            TypeKind::Function => {
+                if !tag::is_callable_tag(v.type_id()) {
+                    return Err(mismatch("function", v.type_id()));
+                }
+                self.put_handle(v);
+                Ok(())
+            }
+            TypeKind::Future => {
+                if v.type_id() != tag::FUTURE {
+                    return Err(mismatch("future", v.type_id()));
+                }
+                self.put_handle(v);
+                Ok(())
+            }
+            TypeKind::Type => Err(format!(
+                "a value of type {} cannot cross the boundary",
                 kind_name(t.kind)
             )),
             TypeKind::Never => Err("a value of type `never` cannot exist".to_string()),
@@ -318,8 +354,20 @@ impl<'a> Encoder<'a> {
                 }
                 Ok(())
             }
+            t if tag::is_callable_tag(t) => {
+                self.out.put_u8(dyn_tag::HANDLE);
+                self.put_handle(v);
+                self.out.put_u8(handle_kind::FUNCTION);
+                Ok(())
+            }
+            tag::FUTURE => {
+                self.out.put_u8(dyn_tag::HANDLE);
+                self.put_handle(v);
+                self.out.put_u8(handle_kind::FUTURE);
+                Ok(())
+            }
             other => Err(format!(
-                "a value of kind `{}` needs a handle, which this library does not support yet",
+                "a value of kind `{}` cannot cross the boundary",
                 tag_name(other)
             )),
         }
@@ -353,10 +401,9 @@ impl<'a> Encoder<'a> {
         // SAFETY: `v` is a live instance with a static class.
         let class: &ClassObject = unsafe { &*(*inst).class };
         if is_opaque_class(class) {
-            return Err(format!(
-                "a `{}` needs a handle, which this library does not support yet",
-                self.program.qualified_name(class)
-            ));
+            // The typed form of an opaque object is its handle.
+            self.put_handle(v);
+            return Ok(());
         }
         self.enter(v, depth)?;
         let generic = class.generic_count as usize;
@@ -386,10 +433,10 @@ impl<'a> Encoder<'a> {
         // SAFETY: static class object.
         let cls = unsafe { &*class };
         if is_opaque_class(cls) {
-            return Err(format!(
-                "a `{}` needs a handle, which this library does not support yet",
-                self.program.qualified_name(class)
-            ));
+            self.out.put_u8(dyn_tag::HANDLE);
+            self.put_handle(v);
+            self.out.put_u8(handle_kind::OBJECT);
+            return Ok(());
         }
         self.out.put_u8(dyn_tag::UNLISTED_INSTANCE);
         self.out

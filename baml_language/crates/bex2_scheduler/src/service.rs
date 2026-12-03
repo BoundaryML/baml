@@ -39,7 +39,9 @@ pub enum ServiceOutcome {
 /// touches the heap.
 pub trait ServiceCall: Send {
     /// The C-ABI trampoline of the function to run and its argument count.
-    fn entry(&self) -> (TrampolineFn, usize);
+    /// Called on the task's first run, on the worker (it may read the heap
+    /// without allocating). An error finishes the call as refused.
+    fn entry(&mut self, worker: &mut OSWorker) -> Result<(TrampolineFn, usize), String>;
 
     /// Decodes the argument bytes into `args[0..argc]`, which is pre-filled with
     /// `null` and scanned by the GC (it lives in the task slot).

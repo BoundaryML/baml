@@ -24,6 +24,7 @@ pub const BAML_LIB_TOO_SMALL: i32 = 1;
 pub const BAML_LIB_EMPTY: i32 = 2;
 pub const BAML_LIB_ALREADY: i32 = 3;
 pub const BAML_LIB_UNKNOWN_CALL: i32 = 4;
+pub const BAML_LIB_UNKNOWN_HANDLE: i32 = 5;
 pub const BAML_LIB_ERR_NOT_INITIALIZED: i32 = -1;
 pub const BAML_LIB_ERR_INVALID_ARGUMENT: i32 = -2;
 pub const BAML_LIB_ERR_INIT_FAILED: i32 = -3;
@@ -463,6 +464,22 @@ pub unsafe extern "C" fn baml_lib_next_event(
                 fill(h);
                 BAML_LIB_TOO_SMALL
             }
+        }
+    })
+}
+
+/// Forgets a handle the library gave the host. The object it named may then
+/// be collected. `BAML_LIB_UNKNOWN_HANDLE` for an unknown or released handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn baml_lib_release(handle: u64) -> i32 {
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if lib.release(handle) {
+            BAML_LIB_OK
+        } else {
+            BAML_LIB_UNKNOWN_HANDLE
         }
     })
 }

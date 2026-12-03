@@ -50,6 +50,8 @@ pub struct Program {
     /// The class hook that can wait and so marks every function as able to
     /// wait (named in refusals), if any.
     pub wait_hook: Option<&'static str>,
+    /// Trampoline address → (arity, `CALLABLE_FLAG_*`), for every function value.
+    callables: HashMap<usize, (u32, u32)>,
 }
 
 // SAFETY: every pointer here targets immutable static `.rodata` of the program.
@@ -92,6 +94,7 @@ impl Program {
         let ext = ext.filter(|e| e.version == EXPORT_EXT_VERSION);
 
         let mut qualified = HashMap::new();
+        let mut callables = HashMap::new();
         let mut infos: Vec<FuncInfo> = Vec::with_capacity(funcs.len());
         if let Some(e) = ext {
             // SAFETY: static arrays emitted with these lengths.
@@ -100,6 +103,10 @@ impl Program {
                 qualified.insert(c.class as usize, unsafe {
                     static_str(c.name_ptr, c.name_len)
                 });
+            }
+            // SAFETY: static array emitted with this length.
+            for c in unsafe { static_slice(e.callables_ptr, e.callable_count) } {
+                callables.insert(c.fn_ptr as usize, (c.arity, c.flags));
             }
             // SAFETY: as above.
             let fext = unsafe { static_slice(e.funcs_ptr, e.func_count) };
@@ -138,6 +145,7 @@ impl Program {
             class_ids: HashMap::new(),
             qualified,
             wait_hook,
+            callables,
         };
         for t in listed {
             if t.ty.is_null() {
@@ -215,6 +223,11 @@ impl Program {
     pub fn params(f: &'static ExportedFunc) -> &'static [ExportedParam] {
         // SAFETY: the parameter array is static `.rodata` emitted with `param_count` entries.
         unsafe { static_slice(f.params_ptr, f.param_count) }
+    }
+
+    /// Arity and `CALLABLE_FLAG_*` of the trampoline a function value points at.
+    pub fn callable(&self, fn_ptr: *const u8) -> Option<(u32, u32)> {
+        self.callables.get(&(fn_ptr as usize)).copied()
     }
 
     /// Type id of a listed class or enum.

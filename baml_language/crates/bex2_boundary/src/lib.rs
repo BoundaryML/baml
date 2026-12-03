@@ -40,6 +40,7 @@ pub mod abi;
 mod decode;
 mod encode;
 mod format;
+mod handles;
 mod library;
 mod program;
 #[cfg(target_arch = "aarch64")]
