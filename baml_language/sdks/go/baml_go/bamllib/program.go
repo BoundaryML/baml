@@ -650,7 +650,13 @@ func (c *Call) Writer() *Writer { return &c.args }
 // the result; otherwise the call is over (no End) and the error says why.
 func (c *Call) Run() (*Reader, error) {
 	if err := c.args.err; err != nil {
+		newError := c.p.m.NewError
 		c.release()
+		var mismatch *MismatchError
+		if errors.As(err, &mismatch) && newError != nil {
+			message := err.Error()
+			return nil, newError("error", "baml.errors.TypeMismatch", message, map[string]any{"message": message})
+		}
 		return nil, err
 	}
 	// The context may have ended while the arguments were encoded: do not

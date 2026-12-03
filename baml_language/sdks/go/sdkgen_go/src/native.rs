@@ -871,7 +871,7 @@ impl<'a> NativeRenderer<'a> {
             GoTy::Literal(GoLiteral::Bigint(_)) => {
                 let literal = self.literal_value(ty);
                 format!(
-                    "{tabs}if {value} == nil || {value}.Cmp({literal}) != 0 {{\n{tabs}\t\u{1}w.Failf(\"%v is not the literal %v\", {value}, {literal})\n{tabs}}}\n{tabs}\u{1}w.Bigint({value})\n"
+                    "{tabs}if {value} == nil || {value}.Cmp({literal}) != 0 {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the literal %v\", {value}, {literal})\n{tabs}}}\n{tabs}\u{1}w.Bigint({value})\n"
                 )
             }
             GoTy::Null => String::new(),
@@ -880,7 +880,7 @@ impl<'a> NativeRenderer<'a> {
             GoTy::Literal(_) => {
                 let literal = self.literal_value(ty);
                 format!(
-                    "{tabs}if {value} != {literal} {{\n{tabs}\t\u{1}w.Failf(\"%v is not the literal %v\", {value}, {literal})\n{tabs}}}\n"
+                    "{tabs}if {value} != {literal} {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the literal %v\", {value}, {literal})\n{tabs}}}\n"
                 )
             }
             // `json` and a nullable dynamic union: an optional around a

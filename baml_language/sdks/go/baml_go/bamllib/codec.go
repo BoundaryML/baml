@@ -132,6 +132,18 @@ func (w *Writer) Fail(err error) {
 	}
 }
 
+// MismatchError is an argument whose value does not have the declared type
+// (a literal parameter given another value). The call reports it as a BAML
+// TypeMismatch error, as the other back end does.
+type MismatchError struct{ Message string }
+
+func (e *MismatchError) Error() string { return e.Message }
+
+// FailMismatch records a type mismatch of the argument being written.
+func (w *Writer) FailMismatch(format string, args ...any) {
+	w.Fail(&MismatchError{Message: fmt.Sprintf(format, args...)})
+}
+
 // Failf records a formatted encoding error.
 func (w *Writer) Failf(format string, args ...any) { w.Fail(fmt.Errorf(format, args...)) }
 
