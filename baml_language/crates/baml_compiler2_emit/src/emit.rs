@@ -686,7 +686,7 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
                 .iter()
                 .any(|arg| self.operand_reads_spawn_captured_local(arg, seen)),
             Rvalue::Uint8Array(_)
-            | Rvalue::LoadType(_)
+            | Rvalue::LoadType { .. }
             | Rvalue::TraceHookSettings { .. }
             | Rvalue::CurrentPackage
             | Rvalue::MakeGenericFunction { .. } => false,

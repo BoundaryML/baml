@@ -2028,7 +2028,7 @@ impl<'a, 'db> Graph<'a, 'db> {
             Rvalue::MakeClosure { .. }
             | Rvalue::MakeVirtualFunction { .. }
             | Rvalue::MakeGenericFunction { .. }
-            | Rvalue::LoadType(_)
+            | Rvalue::LoadType { .. }
             | Rvalue::CurrentPackage
             | Rvalue::TraceHookSettings { .. } => Some(self.shared()),
             // Scalars, or a fresh immutable string or bigint, which no access

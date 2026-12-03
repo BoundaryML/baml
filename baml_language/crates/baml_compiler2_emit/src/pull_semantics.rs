@@ -573,7 +573,7 @@ pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
             walk_operand_pull(sink, value)?;
             sink.make_generic_function_from_value(type_arg_templates.len())
         }
-        Rvalue::LoadType(template) => sink.load_type(template),
+        Rvalue::LoadType { template, .. } => sink.load_type(template),
         Rvalue::CurrentPackage => sink.load_current_package(),
     }
 }

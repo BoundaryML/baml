@@ -53,24 +53,23 @@ fn user.fixtures.json_to_from_string_concrete.deserialize_user(s: string) -> use
     // Locals:
     let _0: user.fixtures.json_to_from_string_concrete.User // _0 // return
     let _1: string // s // param
-    let _2: T
-    let _3: baml.json.Naming // naming
-    let _4: bool
-    let _5: reflect.Type
-    let _6: int
+    let _2: baml.json.Naming // naming
+    let _3: bool
+    let _4: reflect.Type
+    let _5: int
 
     bb0: {
         goto -> bb1;
     }
 
     bb1 [inlined baml.json.decode]: {
-        _3 = const baml.json.Naming.Declared;
+        _2 = const baml.json.Naming.Declared;
         goto -> bb2;
     }
 
     bb2 [inlined baml.json.decode > baml.json._aliased]: {
-        _6 = discriminant(_3);
-        switch copy _6 [Naming.Aliased: bb5, Naming.Declared: bb4, otherwise: bb3] (exhaustive);
+        _5 = discriminant(_2);
+        switch copy _5 [Naming.Aliased: bb5, Naming.Declared: bb4, otherwise: bb3] (exhaustive);
     }
 
     bb3 [inlined baml.json.decode > baml.json._aliased]: {
@@ -78,22 +77,21 @@ fn user.fixtures.json_to_from_string_concrete.deserialize_user(s: string) -> use
     }
 
     bb4 [inlined baml.json.decode > baml.json._aliased]: {
-        _4 = const false;
+        _3 = const false;
         goto -> bb6;
     }
 
     bb5 [inlined baml.json.decode > baml.json._aliased]: {
-        _4 = const true;
+        _3 = const true;
         goto -> bb6;
     }
 
     bb6 [inlined baml.json.decode]: {
-        _5 = load_type(user.fixtures.json_to_from_string_concrete.User);
-        _2 = call const fn baml.json._decode<copy _5>(copy _1, copy _4) -> [bb7];
+        _4 = load_type(user.fixtures.json_to_from_string_concrete.User);
+        _0 = call const fn baml.json._decode<copy _4>(copy _1, copy _3) -> [bb7];
     }
 
-    bb7 [inlined baml.json.decode]: {
-        _0 = copy _2;
+    bb7: {
         return;
     }
 }

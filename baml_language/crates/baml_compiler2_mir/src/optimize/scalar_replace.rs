@@ -682,7 +682,7 @@ fn visit_rvalue(value: &mut Rvalue<'_>, f: &mut impl FnMut(&mut Place, Access)) 
         Rvalue::TraceHookSettings { .. }
         | Rvalue::Uint8Array(_)
         | Rvalue::MakeGenericFunction { .. }
-        | Rvalue::LoadType(_)
+        | Rvalue::LoadType { .. }
         | Rvalue::CurrentPackage => {}
     }
 }

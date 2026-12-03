@@ -884,7 +884,6 @@ fn visit_package_refs(
         .chain(package.type_aliases.values_mut())
         .chain(package.edges.values_mut().map(|edge| &mut edge.target))
         .chain(package.init.iter_mut())
-        .chain(package.test_init.iter_mut())
         .for_each(&mut *visit);
     if let Slots::Own { cells, .. } = &package.slots {
         for slot in cells.iter() {

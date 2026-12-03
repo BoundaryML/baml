@@ -27,10 +27,10 @@ interface        reflect.AnyClass                 <builtin>/reflect/reflect.baml
 class            reflect.Signature                <builtin>/reflect/reflect.baml:393
 class            reflect.InvalidArgumentError     <builtin>/reflect/reflect.baml:416
 class            reflect.CompileArtifact          <builtin>/reflect/reflect.baml:423
-class            reflect.Package                  <builtin>/reflect/reflect.baml:428
-class            reflect.Session                  <builtin>/reflect/reflect.baml:666
-function         reflect.signature                <builtin>/reflect/reflect.baml:746
-function         reflect.call_any                 <builtin>/reflect/reflect.baml:763
+class            reflect.Package                  <builtin>/reflect/reflect.baml:436
+class            reflect.Session                  <builtin>/reflect/reflect.baml:698
+function         reflect.signature                <builtin>/reflect/reflect.baml:778
+function         reflect.call_any                 <builtin>/reflect/reflect.baml:795
 class            reflect.Type                     <builtin>/reflect/type.baml:8
 class            reflect.class.Field              <builtin>/reflect/ns_class/class.baml:8
 class            reflect.class.Builder            <builtin>/reflect/ns_class/class.baml:51
