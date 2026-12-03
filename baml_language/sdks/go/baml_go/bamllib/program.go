@@ -179,6 +179,10 @@ func (p *Program) Library() *Library {
 func (p *Program) load(path string) {
 	p.loaded = true
 	p.path = path
+	if os.Getenv("BAML_LIBRARY_ASYNC_ONLY") == "1" {
+		// For measurements: every call through baml_lib_call.
+		p.cfg.AsyncOnly = true
+	}
 	lib, err := Open(path, p.cfg)
 	if err != nil {
 		p.err = err
