@@ -272,9 +272,9 @@ impl Linked {
 /// The signature shapes compared at load time. A shape is a compact type
 /// string; the generator writes the same string from the BAML types the SDK
 /// was generated from. What it covers is what the straight-line codecs rely
-/// on: parameter count and order, each type's structure, union member order,
-/// class and enum names. A class's fields are covered by the class's own
-/// check (`fields_of`).
+/// on: parameter count, order and defaults, each type's structure, union
+/// member order, class names with their fields (names and types, four
+/// levels deep), enum names with their variants in order.
 mod shape {
     use std::fmt::Write as _;
 
@@ -326,16 +326,17 @@ mod shape {
                     match &def.kind {
                         TypeKind::Class(fields) if depth < 4 => {
                             out.push('{');
-                            for (i, (_, fty)) in fields.iter().enumerate() {
+                            for (i, (name, fty)) in fields.iter().enumerate() {
                                 if i > 0 {
                                     out.push(',');
                                 }
+                                let _ = write!(out, "{name}:");
                                 write_ty(out, fty, linked, depth + 1);
                             }
                             out.push('}');
                         }
                         TypeKind::Enum(variants) => {
-                            let _ = write!(out, "#{}", variants.len());
+                            let _ = write!(out, "#({})", variants.join(","));
                         }
                         _ => {}
                     }

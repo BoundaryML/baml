@@ -241,7 +241,7 @@ fn function_bodies_call_the_library_by_number_with_a_checked_shape() {
     )));
     let native = flat(text(&generated, "src/_native.rs"));
     assert!(native.contains(&flat(
-        "::baml_bridge::FunctionDecl { name: \"birthday\", shape: \"(Person{string,int,string?,string[]})->Person{string,int,string?,string[]}\","
+        "::baml_bridge::FunctionDecl { name: \"birthday\", shape: \"(Person{name:string,age:int,nick:string?,tags:string[]})->Person{name:string,age:int,nick:string?,tags:string[]}\","
     )), "{native}");
     assert!(native.contains(&flat("types: &[\"Person\"]")));
     assert!(native.contains(&flat(

@@ -40,10 +40,10 @@ pub(crate) struct Tables {
     type_index: HashMap<Name, usize>,
     /// (qualified library name, shape) per called function, by number.
     functions: RefCell<Vec<(String, String)>>,
-    /// Fields of every class crossing by its fields, and the variant count
-    /// of every enum, for shapes.
+    /// Fields of every class crossing by its fields, and the variants of
+    /// every enum, for shapes.
     class_fields: HashMap<Name, Vec<ClassProperty>>,
-    enum_counts: HashMap<Name, usize>,
+    enum_variants: HashMap<Name, Vec<String>>,
 }
 
 impl Tables {
@@ -73,9 +73,10 @@ impl Tables {
                         .insert(name.clone(), class.properties.clone());
                 }
                 baml_sdkgen_types::Symbol::Enum(enum_) => {
-                    tables
-                        .enum_counts
-                        .insert(name.clone(), enum_.variants.len());
+                    tables.enum_variants.insert(
+                        name.clone(),
+                        enum_.variants.iter().map(|v| v.name.to_string()).collect(),
+                    );
                 }
                 _ => {}
             }
@@ -215,8 +216,13 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis, depth: usize) {
         Ty::Unknown => out.push_str("unknown"),
         Ty::Enum(name) | Ty::EnumVariant(name, _) => {
             let _ = write!(out, "{}", library_name(name));
-            let count = analysis.native.enum_counts.get(name).copied().unwrap_or(0);
-            let _ = write!(out, "#{count}");
+            let variants = analysis
+                .native
+                .enum_variants
+                .get(name)
+                .map(|v| v.join(","))
+                .unwrap_or_default();
+            let _ = write!(out, "#({variants})");
         }
         Ty::Class(name, _) => {
             let _ = write!(out, "{}", library_name(name));
@@ -228,6 +234,7 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis, depth: usize) {
                     if i > 0 {
                         out.push(',');
                     }
+                    let _ = write!(out, "{}:", field.name);
                     write_shape(out, &field.ty, analysis, depth + 1);
                 }
                 out.push('}');
