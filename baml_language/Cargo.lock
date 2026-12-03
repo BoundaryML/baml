@@ -467,6 +467,7 @@ dependencies = [
  "indicatif",
  "insta",
  "libc",
+ "libloading 0.8.9",
  "libsui",
  "mimalloc",
  "num-bigint",
@@ -1206,6 +1207,7 @@ dependencies = [
  "bex2_runtime",
  "bex2_scheduler",
  "libc",
+ "libloading 0.8.9",
  "serde_json",
 ]
 

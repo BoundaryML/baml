@@ -1,0 +1,159 @@
+/*
+ * baml_lib.h: the C API of a BAML program built with
+ * `baml pack --native --shared`.
+ *
+ * A host loads the library, calls `baml_lib_init` once, then calls BAML
+ * functions by id. Arguments and results cross as bytes in the format of
+ * FORMAT.md (next to this file). The host never sees a pointer into BAML
+ * memory: results are copied into buffers the host passes.
+ *
+ * Threads: every function may be called from any thread, at the same time,
+ * except `baml_lib_init` and `baml_lib_shutdown`, which must not race with any
+ * other call. Function ids and type ids come from `baml_lib_describe`.
+ */
+#ifndef BAML_LIB_H
+#define BAML_LIB_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Return codes. */
+#define BAML_LIB_OK 0                    /* done */
+#define BAML_LIB_TOO_SMALL 1             /* buffer too small; length reported, data kept */
+#define BAML_LIB_EMPTY 2                 /* no event queued */
+#define BAML_LIB_ALREADY 3               /* already initialized */
+#define BAML_LIB_UNKNOWN_CALL 4          /* no such call (finished, or never started) */
+#define BAML_LIB_ERR_NOT_INITIALIZED -1
+#define BAML_LIB_ERR_INVALID_ARGUMENT -2 /* null pointer with a non-zero length */
+#define BAML_LIB_ERR_INIT_FAILED -3      /* program init threw; message returned */
+#define BAML_LIB_ERR_INTERNAL -4         /* a bug in the library; it did not crash */
+
+/* Call status (see FORMAT.md, "Results"). */
+#define BAML_LIB_RETURNED 0
+#define BAML_LIB_THREW 1
+#define BAML_LIB_PANICKED 2
+#define BAML_LIB_EXITED 3
+#define BAML_LIB_CANCELLED 4
+#define BAML_LIB_TIMED_OUT 5
+#define BAML_LIB_REFUSED 6
+
+/* Call targets. */
+#define BAML_LIB_TARGET_EXPORT 0   /* target = function id from describe */
+#define BAML_LIB_TARGET_CALLABLE 1 /* target = function handle (not supported yet) */
+
+/* Event kinds. */
+#define BAML_LIB_EVENT_FINISHED 1
+
+typedef struct {
+    uint32_t size;    /* sizeof(baml_lib_config) */
+    uint32_t workers; /* worker threads; 0 = one per core, at most 64 (BAML_WORKERS overrides) */
+} baml_lib_config;
+
+typedef struct {
+    uint64_t call;     /* call id (for baml_lib_take) */
+    uint32_t status;   /* BAML_LIB_RETURNED, ... */
+    uint32_t reserved;
+    uint64_t len;      /* length of the result bytes */
+} baml_lib_result;
+
+typedef struct {
+    uint64_t call;     /* call id returned by baml_lib_call */
+    uint32_t kind;     /* BAML_LIB_EVENT_FINISHED */
+    uint32_t status;   /* BAML_LIB_RETURNED, ... */
+    uint64_t len;      /* length of the event bytes */
+} baml_lib_event;
+
+/*
+ * Starts the library: creates the runtime, runs the program's global
+ * initialization on the calling thread, and starts the worker threads.
+ * `config` may be NULL. On BAML_LIB_ERR_INIT_FAILED, up to `err_cap` bytes of
+ * a UTF-8 message are copied into `err` and its full length is stored in
+ * `*err_len` (both may be NULL).
+ */
+int32_t baml_lib_init(const baml_lib_config *config, uint8_t *err, size_t err_cap,
+                      size_t *err_len);
+
+/*
+ * Stops the workers and frees the runtime. Calls still in flight are dropped
+ * without an event. Waits for any call that computes without ever waiting
+ * (cancellation cannot stop it yet). baml_lib_init may be called again after.
+ */
+void baml_lib_shutdown(void);
+
+/*
+ * The program's functions and types as JSON:
+ *   {"format": 1,
+ *    "functions": [{"id", "name", "doc", "params": [{"name", "type", "has_default"}], "returns"}],
+ *    "types": [{"id", "name", "kind": "class"|"enum"|"interface"|"opaque",
+ *               "fields": [{"name", "type"}] | "variants": ["Name", ...]}]}
+ * A type is a JSON tree: {"kind": "int"}, {"kind": "list", "of": T},
+ * {"kind": "map", "key": K, "value": V}, {"kind": "optional", "of": T},
+ * {"kind": "tuple", "items": [...]}, {"kind": "union", "members": [...]},
+ * {"kind": "class"|"enum", "id": N, "name": "..."}, {"kind": "literal", "value": v}, ...
+ * Copies the JSON into `out` when it fits and returns its length (0 when not
+ * initialized). Call with cap = 0 to ask for the length.
+ */
+size_t baml_lib_describe(uint8_t *out, size_t cap);
+
+/*
+ * Starts an async call. Returns its call id at once; the result arrives as a
+ * BAML_LIB_EVENT_FINISHED event (see baml_lib_next_event). A bad target or bad
+ * arguments also arrive as an event, with status BAML_LIB_REFUSED.
+ * `timeout_ms` must be 0 for now (deadlines come later).
+ * Returns 0 when the library is not initialized or `args` is invalid.
+ */
+uint64_t baml_lib_call(uint32_t target_kind, uint64_t target, const uint8_t *args,
+                       size_t args_len, uint64_t timeout_ms);
+
+/*
+ * Runs a call on the calling thread until it finishes or first waits (sleep,
+ * I/O, await); a call that waits finishes on a library worker while this
+ * thread blocks. Fills `*result`. Returns BAML_LIB_OK when the result bytes
+ * were copied into `out`, or BAML_LIB_TOO_SMALL when they did not fit: then
+ * `result->len` is the needed length and the bytes are kept for
+ * baml_lib_take(result->call, ...).
+ */
+int32_t baml_lib_call_sync(uint32_t target_kind, uint64_t target, const uint8_t *args,
+                           size_t args_len, uint64_t timeout_ms, uint8_t *out, size_t out_cap,
+                           baml_lib_result *result);
+
+/*
+ * Copies a result kept by baml_lib_call_sync into `out` and forgets it.
+ * Returns BAML_LIB_TOO_SMALL (keeping it) when it does not fit, and
+ * BAML_LIB_UNKNOWN_CALL when nothing is kept for `call`. `*len` (may be NULL)
+ * receives the result length.
+ */
+int32_t baml_lib_take(uint64_t call, uint8_t *out, size_t cap, size_t *len);
+
+/*
+ * Requests cancellation of an async call. It ends with BAML_LIB_CANCELLED where
+ * it next waits (sleep, I/O, await); code that only computes is not stopped
+ * yet. Returns BAML_LIB_UNKNOWN_CALL when the call already finished.
+ */
+int32_t baml_lib_cancel(uint64_t call);
+
+/*
+ * A file descriptor that is readable exactly while at least one event is
+ * queued. Wait on it (select, poll, epoll, kqueue, asyncio add_reader), then
+ * call baml_lib_next_event until BAML_LIB_EMPTY. Never read from it yourself:
+ * baml_lib_next_event drains it. Returns -1 when not initialized.
+ */
+int32_t baml_lib_wake_fd(void);
+
+/*
+ * Pops the next event into `*ev` and copies its bytes into `out`.
+ * Returns BAML_LIB_EMPTY when no event is queued, or BAML_LIB_TOO_SMALL when
+ * the bytes do not fit: `*ev` is filled (with the needed `len`) and the event
+ * stays queued, so call again with a bigger buffer.
+ */
+int32_t baml_lib_next_event(baml_lib_event *ev, uint8_t *out, size_t cap);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BAML_LIB_H */

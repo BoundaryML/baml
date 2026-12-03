@@ -504,9 +504,24 @@ impl ServiceCall for Request {
         args: *mut Value,
         _argc: usize,
     ) -> Result<(), String> {
+        let (mark, ext_mark) = (worker.root_mark(), worker.external_root_mark());
+        let (lib, func, bytes) = (self.lib, self.func, &self.args);
         // SAFETY: the scheduler passes `param_count` GC-scanned slots and calls this
         // on a RUNNING_BAML worker outside any task.
-        unsafe { decode_arguments(&self.lib.program, worker, self.func, &self.args, args) }
+        let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            decode_arguments(&lib.program, &mut *worker, func, bytes, args)
+        }));
+        match decoded {
+            Ok(r) => r,
+            Err(_) => {
+                // A Rust panic (an allocation failure, a bug) must not unwind through the
+                // scheduler: undo the decoder's roots and refuse the call.
+                worker.pop_roots_to(mark);
+                worker.pop_external_roots_to(ext_mark);
+                let _ = worker.take_exception();
+                Err("the library failed while decoding the arguments".to_string())
+            }
+        }
     }
 
     unsafe fn finish(
