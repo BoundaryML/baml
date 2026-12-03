@@ -31,6 +31,9 @@ pub const MAIN_STACK_USABLE: usize = 8 * 1024 * 1024;
 /// Maximum number of reusable spawned-task stacks retained in the global pool.
 pub const MAX_POOLED_STACKS: usize = 256;
 
+/// Maximum number of reusable 8 MiB root stacks retained for service-mode root calls.
+pub const MAX_POOLED_ROOT_STACKS: usize = 64;
+
 /// Returns the configured usable stack size for spawned `BexTask`s (page-aligned,
 /// at least `64 KiB`), reading `BAML_TASK_STACK_KB` once on first query.
 #[inline]
@@ -198,6 +201,8 @@ impl Drop for BexTaskStack {
 pub struct StackPool {
     standard_usable: usize,
     pooled: Mutex<Vec<BexTaskStack>>,
+    /// 8 MiB root stacks reused by service-mode root calls (cap [`MAX_POOLED_ROOT_STACKS`]).
+    pooled_roots: Mutex<Vec<BexTaskStack>>,
 }
 
 impl StackPool {
@@ -206,6 +211,7 @@ impl StackPool {
         Self {
             standard_usable,
             pooled: Mutex::new(Vec::with_capacity(64)),
+            pooled_roots: Mutex::new(Vec::new()),
         }
     }
 
@@ -220,6 +226,30 @@ impl StackPool {
     /// Allocates an 8 MiB root entry task stack (never pooled).
     pub fn allocate_main_stack(&self) -> BexTaskStack {
         BexTaskStack::allocate(MAIN_STACK_USABLE)
+    }
+
+    /// Acquires an 8 MiB root stack for a service-mode root call, reusing a pooled one.
+    pub fn acquire_root_stack(&self) -> BexTaskStack {
+        if let Some(stack) = self.pooled_roots.lock().unwrap().pop() {
+            return stack;
+        }
+        self.allocate_main_stack()
+    }
+
+    /// Returns a root stack taken with [`Self::acquire_root_stack`] to its bounded
+    /// pool, or unmaps it when the pool is full or the size does not match.
+    pub fn release_root_stack(&self, stack: BexTaskStack) {
+        if stack.usable_size() < MAIN_STACK_USABLE {
+            self.release(stack);
+            return;
+        }
+        let mut guard = self.pooled_roots.lock().unwrap();
+        if guard.len() < MAX_POOLED_ROOT_STACKS {
+            guard.push(stack);
+        } else {
+            drop(guard);
+            drop(stack);
+        }
     }
 
     /// Returns `stack` to the bounded pool if it matches `standard_usable` and the

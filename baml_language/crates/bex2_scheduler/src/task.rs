@@ -357,6 +357,11 @@ pub struct BexTask {
     pub meta_lock: Mutex<()>,
     /// Intrusive free-list pointer used ONLY when `state == TASK_FREE`.
     pub next_free: *mut BexTask,
+    /// Host request driving a service-mode root call (`None` for every other task).
+    /// Plain Rust data: the GC never reads it.
+    pub service: Option<Box<dyn crate::service::ServiceCall>>,
+    /// Arguments of a service-mode root call, decoded on the task's first run (GC-traced).
+    pub root_args: Vec<Value>,
 }
 
 unsafe impl Send for BexTask {}
@@ -432,6 +437,8 @@ impl BexTask {
             active_wait: ActiveWait::None,
             meta_lock: Mutex::new(()),
             next_free: ptr::null_mut(),
+            service: None,
+            root_args: Vec::new(),
         }
     }
 
@@ -563,6 +570,8 @@ impl BexTask {
         self.held_semaphores.clear();
         self.held_atomic_locks.clear();
         self.active_wait = ActiveWait::None;
+        self.service = None;
+        self.root_args.clear();
     }
 }
 
@@ -711,6 +720,9 @@ unsafe fn visit_single_task_roots(
         visitor.visit_value(&raw mut (*task).boot_receiver, false);
         visitor.visit_value(&raw mut (*task).thrown_value, false);
         visitor.visit_value(&raw mut (*task).thrown_context, false);
+        for arg in &mut (*task).root_args {
+            visitor.visit_value(arg, false);
+        }
 
         // 2. Only walk suspended stack frames when the task is NOT actively executing on
         // an `OSWorker` (`has_switch_frame == true`). (For actively executing tasks,
