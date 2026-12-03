@@ -2036,6 +2036,9 @@ impl DefaultExprId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassDef {
     pub name: Name,
+    /// Declared `rust class`: an instance's state is a Rust value that BAML
+    /// code cannot inspect.
+    pub is_rust: bool,
     /// Generic type parameters (e.g., `["T"]` for `Array<T>`). Empty for non-generic classes.
     pub generic_params: Vec<GenericParam>,
     pub fields: Vec<FieldDef>,

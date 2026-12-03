@@ -253,14 +253,16 @@ fn fmt_exported_type(
             is_panic,
             ..
         } => {
-            write!(f, "  class {item_path}")?;
+            let keyword = match body {
+                ExportedClassBody::Rust => "rust class",
+                ExportedClassBody::Fields(_) => "class",
+            };
+            write!(f, "  {keyword} {item_path}")?;
             fmt_generics(generic_params, generic_param_bounds, renderer, f)?;
             if *is_panic {
                 write!(f, " [panic]")?;
             }
-            if matches!(body, ExportedClassBody::Fields(fields) if fields.is_empty())
-                && methods.is_empty()
-            {
+            if body.fields().is_empty() && methods.is_empty() {
                 writeln!(f, " {{}}")?;
                 return Ok(());
             }
@@ -271,10 +273,7 @@ fn fmt_exported_type(
                         writeln!(f, "    {}: {}", name.as_str(), renderer.render_ty(ty))?;
                     }
                 }
-                ExportedClassBody::RustType(kind) => match kind.spelling() {
-                    Some(spelling) => writeln!(f, "    @@rust_type(\"{spelling}\")")?,
-                    None => writeln!(f, "    @@rust_type")?,
-                },
+                ExportedClassBody::Rust => {}
             }
             for method in methods {
                 write!(f, "    ")?;

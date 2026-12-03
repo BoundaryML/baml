@@ -187,52 +187,9 @@ impl HashDriver {
                                 bytes.extend_from_slice(&(variant.index as u64).to_le_bytes());
                                 bytes
                             }
-                            // A `@@rust_type` class hashes only through an
-                            // explicit implementation (the checker refuses a
-                            // structural hash of one), so no kind hashes here.
-                            Object::RustInstance(instance) => match &instance.payload {
-                                bex_vm_types::RustPayload::Foreign(_)
-                                | bex_vm_types::RustPayload::DefaultHasher(_)
-                                | bex_vm_types::RustPayload::Sha256(_)
-                                | bex_vm_types::RustPayload::Aes256GcmSiv(_)
-                                | bex_vm_types::RustPayload::Aes128GcmSiv(_)
-                                | bex_vm_types::RustPayload::ChaCha20Poly1305(_)
-                                | bex_vm_types::RustPayload::XChaCha20Poly1305(_)
-                                | bex_vm_types::RustPayload::Regex(_)
-                                | bex_vm_types::RustPayload::CsvRecord(_)
-                                | bex_vm_types::RustPayload::Semaphore(_)
-                                | bex_vm_types::RustPayload::Permit(_)
-                                | bex_vm_types::RustPayload::Ticket(_)
-                                | bex_vm_types::RustPayload::CancelToken(_)
-                                | bex_vm_types::RustPayload::SpanId(_)
-                                | bex_vm_types::RustPayload::TraceOptions(_)
-                                | bex_vm_types::RustPayload::ReservedSpan(_)
-                                | bex_vm_types::RustPayload::File(_)
-                                | bex_vm_types::RustPayload::Glob(_)
-                                | bex_vm_types::RustPayload::OutputFormat(_)
-                                | bex_vm_types::RustPayload::Lock(_)
-                                | bex_vm_types::RustPayload::TcpStream(_)
-                                | bex_vm_types::RustPayload::TcpListener(_)
-                                | bex_vm_types::RustPayload::UdpSocket(_)
-                                | bex_vm_types::RustPayload::Xoshiro256PlusPlus(_)
-                                | bex_vm_types::RustPayload::ChaCha20(_)
-                                | bex_vm_types::RustPayload::InterfaceWitness(_)
-                                | bex_vm_types::RustPayload::CsvReader(_)
-                                | bex_vm_types::RustPayload::CsvWriter(_)
-                                | bex_vm_types::RustPayload::ClassBuilder(_)
-                                | bex_vm_types::RustPayload::ChildProcess(_)
-                                | bex_vm_types::RustPayload::ReadPipe(_)
-                                | bex_vm_types::RustPayload::WritePipe(_)
-                                | bex_vm_types::RustPayload::WebSocket(_)
-                                | bex_vm_types::RustPayload::HttpBody(_)
-                                | bex_vm_types::RustPayload::SseStream(_)
-                                | bex_vm_types::RustPayload::HttpServer(_)
-                                | bex_vm_types::RustPayload::TlsKeys(_)
-                                | bex_vm_types::RustPayload::HostValue(_)
-                                | bex_vm_types::RustPayload::Prompt(_) => {
-                                    return panic("Value does not support structural hashing");
-                                }
-                            },
+                            // A rust class hashes only through an explicit
+                            // implementation (the checker refuses a structural
+                            // hash of one), as does anything else left.
                             _ => return panic("Value does not support structural hashing"),
                         },
                     }

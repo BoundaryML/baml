@@ -172,7 +172,7 @@ impl BamlAuthIo {
             )
             .await
             .map_err(|e| e.to_string())?;
-        let text = sys_types::resource::HttpBodyResource::text(Arc::clone(&resp._body))
+        let text = sys_types::resource::ResponseBodyResource::text(Arc::clone(&resp._body))
             .resolve()
             .await
             .map_err(|e| e.to_string())?;

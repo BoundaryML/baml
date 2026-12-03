@@ -702,12 +702,13 @@ fn text_fits_kind(kind: TokenKind, text: &str) -> bool {
             (line_comment("//")
                 && (!text.starts_with("///") || text.starts_with("////"))
                 && !text.starts_with("//#")
-                && !text.starts_with("//baml:"))
+                && !text.starts_with("//baml:")
+                && !text.starts_with("//rust:"))
                 || line_comment("#!")
         }
         K::DocComment => line_comment("///") && !text.starts_with("////"),
         K::HeaderComment => line_comment("//#"),
-        K::DirectiveComment => line_comment("//baml:"),
+        K::DirectiveComment => line_comment("//baml:") || line_comment("//rust:"),
         K::BlockComment => text.len() >= 4 && text.starts_with("/*") && text.ends_with("*/"),
         K::UnclosedBlockComment => {
             text.starts_with("/*") && !(text.len() >= 4 && text.ends_with("*/"))

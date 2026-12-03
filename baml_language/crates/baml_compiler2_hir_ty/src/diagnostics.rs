@@ -474,8 +474,8 @@ pub enum TirTypeError {
         class_name: baml_type::DeclName,
         companion: baml_type::type_kind::BuiltinCompanion,
     },
-    /// A class literal for a `@@rust_type` class. Only the class's own
-    /// native functions create its state.
+    /// A class literal for a rust class. Only the class's own rust
+    /// functions create its state.
     CannotConstructOpaqueClass {
         class_name: baml_type::DeclName,
     },
@@ -1800,8 +1800,8 @@ impl TirTypeError {
                 }
                 TirTypeError::CannotConstructOpaqueClass { class_name } => write!(
                     f,
-                    "class `{}` cannot be built with a class literal: it is a `@@rust_type` \
-                     class, whose state only its own functions create",
+                    "class `{}` cannot be built with a class literal: it is a rust class, \
+                     whose state only its own functions create",
                     class_name.spell(vp)
                 ),
                 TirTypeError::CallSiteBuiltinValue { reference } => write!(
@@ -2865,7 +2865,7 @@ impl TirTypeError {
                 TirTypeError::GenericSysOpMethodInInterfaceImpl { interface, method } => {
                     write!(
                         f,
-                        "`$rust_io_function` method `{method}` implementing interface `{}` may not \
+                        "`//rust:io` method `{method}` implementing interface `{}` may not \
                      declare its own generic parameters: a sys-op reached through interface \
                      dispatch cannot carry method-level type arguments",
                         interface.spell(vp)

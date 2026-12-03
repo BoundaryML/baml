@@ -18,6 +18,9 @@ pub struct ClassData<'db> {
     pub name: Name,
     /// Generic type parameters, each with its conjunction of bounds.
     pub generic_params: Vec<GenericParamData>,
+    /// Declared `rust class`: its state is a Rust value, it declares no
+    /// fields, and only its own functions create an instance.
+    pub is_rust: bool,
     /// Every type reference in this class's *signature* — bounds and field
     /// types. Scoped to the item, so edits to sibling items cannot renumber
     /// these ids.
@@ -90,6 +93,7 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
         ClassData {
             name: data.name.clone(),
             generic_params,
+            is_rust: data.is_rust,
             type_refs: store,
             fields,
             methods: data

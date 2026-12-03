@@ -422,53 +422,22 @@ impl TraceSnapshotBuilder {
             // and type arguments, with no fields: the payload records nothing
             // a reader could use.
             Object::RustInstance(instance) => match &instance.payload {
-                bex_vm_types::RustPayload::Prompt(_) => {
+                payload if payload.is::<bex_vm_types::PromptAst>() => {
                     self.omitted(TraceOmissionReason::UnsupportedValue, "prompt AST")
                 }
-                bex_vm_types::RustPayload::HostValue(host) => self.omitted(
-                    TraceOmissionReason::HostOwnedValue,
-                    match host.kind {
-                        bex_external_types::HostValueKind::Callable => "host-owned callable",
-                        bex_external_types::HostValueKind::Opaque => "host-owned opaque value",
-                    },
-                ),
-                bex_vm_types::RustPayload::Foreign(_)
-                | bex_vm_types::RustPayload::DefaultHasher(_)
-                | bex_vm_types::RustPayload::Sha256(_)
-                | bex_vm_types::RustPayload::Aes256GcmSiv(_)
-                | bex_vm_types::RustPayload::Aes128GcmSiv(_)
-                | bex_vm_types::RustPayload::ChaCha20Poly1305(_)
-                | bex_vm_types::RustPayload::XChaCha20Poly1305(_)
-                | bex_vm_types::RustPayload::Regex(_)
-                | bex_vm_types::RustPayload::CsvRecord(_)
-                | bex_vm_types::RustPayload::Semaphore(_)
-                | bex_vm_types::RustPayload::Permit(_)
-                | bex_vm_types::RustPayload::Ticket(_)
-                | bex_vm_types::RustPayload::CancelToken(_)
-                | bex_vm_types::RustPayload::SpanId(_)
-                | bex_vm_types::RustPayload::TraceOptions(_)
-                | bex_vm_types::RustPayload::ReservedSpan(_)
-                | bex_vm_types::RustPayload::File(_)
-                | bex_vm_types::RustPayload::Glob(_)
-                | bex_vm_types::RustPayload::OutputFormat(_)
-                | bex_vm_types::RustPayload::Lock(_)
-                | bex_vm_types::RustPayload::TcpStream(_)
-                | bex_vm_types::RustPayload::TcpListener(_)
-                | bex_vm_types::RustPayload::UdpSocket(_)
-                | bex_vm_types::RustPayload::Xoshiro256PlusPlus(_)
-                | bex_vm_types::RustPayload::ChaCha20(_)
-                | bex_vm_types::RustPayload::InterfaceWitness(_)
-                | bex_vm_types::RustPayload::CsvReader(_)
-                | bex_vm_types::RustPayload::CsvWriter(_)
-                | bex_vm_types::RustPayload::ClassBuilder(_)
-                | bex_vm_types::RustPayload::ChildProcess(_)
-                | bex_vm_types::RustPayload::ReadPipe(_)
-                | bex_vm_types::RustPayload::WritePipe(_)
-                | bex_vm_types::RustPayload::WebSocket(_)
-                | bex_vm_types::RustPayload::HttpBody(_)
-                | bex_vm_types::RustPayload::SseStream(_)
-                | bex_vm_types::RustPayload::HttpServer(_)
-                | bex_vm_types::RustPayload::TlsKeys(_) => {
+                payload
+                    if let Some(host) =
+                        payload.downcast_ref::<bex_external_types::HostValueArc>() =>
+                {
+                    self.omitted(
+                        TraceOmissionReason::HostOwnedValue,
+                        match host.kind {
+                            bex_external_types::HostValueKind::Callable => "host-owned callable",
+                            bex_external_types::HostValueKind::Opaque => "host-owned opaque value",
+                        },
+                    )
+                }
+                bex_vm_types::RustPayload::Data(_) | bex_vm_types::RustPayload::InterfaceWitness(_) => {
                     let class_object = unsafe { instance.class.get() };
                     if let Object::Class(class) = class_object {
                         let type_args = Self::trace_type_args(&instance.class_type_args)?;
@@ -848,7 +817,7 @@ mod tests {
                     Vec::new(),
                     baml_type::Name::new("Value"),
                 ),
-                body: bex_vm_types::ClassBody::RustType(baml_base::RustPayloadKind::HostValue),
+                body: bex_vm_types::ClassBody::Rust,
                 description: None,
                 alias: None,
                 docstring: None,
@@ -868,7 +837,7 @@ mod tests {
                 .alloc(Object::RustInstance(bex_vm_types::RustInstance::new(
                     class,
                     bex_vm_types::ThinVec::new(),
-                    bex_vm_types::RustPayload::HostValue(bex_resource_types::HostValueArc::new(
+                    bex_vm_types::PayloadState::into_payload(bex_resource_types::HostValueArc::new(
                         bex_resource_types::HostKey::new(1).expect("nonzero"),
                         bex_resource_types::HostValueKind::Opaque,
                     )),

@@ -417,8 +417,8 @@ fn fmt_local_class(
         ClassCrossing::Prompt => flags.push("crossing(prompt)"),
         ClassCrossing::HostValue => flags.push("crossing(host_value)"),
     }
-    if let Some(kind) = class.rust_type {
-        flags.push(kind.spelling().unwrap_or("rust_type"));
+    if class.is_rust {
+        flags.push("rust");
     }
     if !flags.is_empty() {
         write!(f, " [{}]", flags.join(", "))?;
@@ -1591,7 +1591,7 @@ mod tests {
                     is_panic: false,
                     declared_crossing: ClassCrossing::Fields,
                     media: None,
-                    rust_type: None,
+                    is_rust: false,
                     generic_param_count: 1,
                     methods: vec![
                         (Name::new("greet"), user_greet_fn),

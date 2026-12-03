@@ -2834,14 +2834,12 @@ interface Pair<A, B> {
     #[test]
     fn check_file_reports_builtin_function_default_constraints() {
         let (db, file) = single_file(
-            r#"function BadBuiltin(
+            r#"rust function BadBuiltin(
   a: int = b,
   b: int = 1,
   label: string = 2,
   required: int
-) -> int {
-  $rust_function
-}
+) -> int
 "#,
         );
 
@@ -2878,9 +2876,7 @@ interface Pair<A, B> {
             r#"class Counter {
   value int
 
-  function Current(self = null) -> int {
-    $rust_function
-  }
+  rust function Current(self = null) -> int
 }
 "#,
         );

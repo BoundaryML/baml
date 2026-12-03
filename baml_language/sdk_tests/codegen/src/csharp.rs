@@ -481,7 +481,7 @@ fn verify_stdlib_resources_surface(fixture: &std::path::Path) {
         }
     }
 
-    // A `@@rust_type` class is the runtime's own instance, held by reference:
+    // A rust class is the runtime's own instance, held by reference:
     // an opaque wrapper with value equality, never a resource carrier.
     let opaque_surfaces = [
         (

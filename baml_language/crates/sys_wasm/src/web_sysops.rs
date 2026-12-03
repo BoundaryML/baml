@@ -8,7 +8,7 @@ use sys_ops::io::{
 };
 use sys_types::{
     BexHeap, CallId, OpErrorBody, OpOutput, SysOp, SysOpContext, SysOpOutput, VmBamlError,
-    VmInternalError, VmPanic, VmRustFnError, resource::HttpBodyResource,
+    VmInternalError, VmPanic, VmRustFnError, resource::ResponseBodyResource,
 };
 
 use crate::host_value::WasmHost;
@@ -147,7 +147,7 @@ fn not_streaming() -> VmBamlError {
     }
 }
 
-impl HttpBodyResource for BufferedResponseBody {
+impl ResponseBodyResource for BufferedResponseBody {
     fn text(self: Arc<Self>) -> OpOutput<String> {
         match self.take().and_then(|bytes| {
             String::from_utf8(bytes).map_err(|error| {

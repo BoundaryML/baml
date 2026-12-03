@@ -33,6 +33,7 @@ mod float;
 mod future;
 mod hasher;
 mod hashing;
+mod host;
 mod int;
 pub mod json;
 mod map;

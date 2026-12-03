@@ -60,7 +60,7 @@ const EXTRA_IO_PACKAGES: &[&str] = &["ai", "reflect"];
 
 /// Marker whose presence in a file's source selects it for the extra-package
 /// IO scan (see `EXTRA_IO_PACKAGES`).
-const IO_BUILTIN_MARKER: &str = "$rust_io_function";
+const IO_BUILTIN_MARKER: &str = "//rust:io";
 
 /// Parse, lower, and extract all `$rust_function` and `$rust_io_function` builtins
 /// from the `.baml` stdlib.
@@ -467,7 +467,7 @@ fn extract_from_class(
                 .map_or("", |(_, namespaces)| namespaces)
                 .to_string(),
             instance_backed: class_is_instance_backed(class_def, namespace_prefix),
-            rust_type: rust_type_of(class_def),
+            rust_class: class_def.is_rust,
             class_generics: class_generics.clone(),
             receiver_type,
             builtin: package_of(namespace_prefix) == baml_builtins2::PACKAGE_BAML,
@@ -522,7 +522,7 @@ fn extract_from_class(
 
 /// Whether `class_def`'s values are instances with a generated `view::` struct:
 /// an `Object::Instance` of its fields, or the `Object::RustInstance` of a
-/// `@@rust_type` class. The `baml` package's classes that keep dedicated
+/// rust class. The `baml` package's classes that keep dedicated
 /// `Object` variants (Array, Map, String, `Uint8Array`) are not, and neither
 /// are field-less untagged classes (pure namespace markers, method-only
 /// classes). The ONE rule behind [`extract_class_fields`] and every receiver
@@ -534,33 +534,7 @@ fn class_is_instance_backed(class_def: &ClassDef, namespace_prefix: &str) -> boo
             class_def.name.as_str(),
             "Array" | "Map" | "String" | "Uint8Array"
         );
-    !dedicated_variant && (!class_def.fields.is_empty() || rust_type_of(class_def).is_some())
-}
-
-/// The `@@rust_type` kind of `class_def`, if it is tagged. The compiler has
-/// already checked the attribute, so a spelling it does not know is a build
-/// error here, never a guess.
-fn rust_type_of(class_def: &ClassDef) -> Option<baml_base::RustPayloadKind> {
-    let attr = class_def
-        .attributes
-        .iter()
-        .find(|attr| attr.name.as_str() == "rust_type")?;
-    Some(match attr.args.as_slice() {
-        [] => baml_base::RustPayloadKind::Foreign,
-        [arg] => {
-            let spelling =
-                baml_compiler2_ast::parse_string_attr_value(&arg.value).unwrap_or_else(|| {
-                    panic!("`@@rust_type` argument `{}` is not a string", arg.value)
-                });
-            baml_base::RustPayloadKind::from_spelling(&spelling).unwrap_or_else(|| {
-                panic!("`@@rust_type(\"{spelling}\")` names no kind of Rust state")
-            })
-        }
-        _ => panic!(
-            "`@@rust_type` on `{}` takes at most one argument",
-            class_def.name.as_str()
-        ),
-    })
+    !dedicated_variant && (!class_def.fields.is_empty() || class_def.is_rust)
 }
 
 /// Extract field definitions from a class, producing a `NativeClassDef`.
@@ -584,15 +558,14 @@ fn extract_class_fields(
         .map(|param| param.name.as_str().to_string())
         .collect();
 
-    let body = match rust_type_of(class_def) {
-        Some(kind) => {
-            assert!(
-                class_def.fields.is_empty(),
-                "`@@rust_type` class `{class_name}` declares fields"
-            );
-            NativeClassBody::RustType(kind)
-        }
-        None => NativeClassBody::Fields(
+    let body = if class_def.is_rust {
+        assert!(
+            class_def.fields.is_empty(),
+            "rust class `{class_name}` declares fields"
+        );
+        NativeClassBody::Rust
+    } else {
+        NativeClassBody::Fields(
             class_def
                 .fields
                 .iter()
@@ -606,7 +579,7 @@ fn extract_class_fields(
                     }
                 })
                 .collect(),
-        ),
+        )
     };
 
     Some(NativeClassDef {
@@ -707,8 +680,8 @@ fn extract_from_free_function(
     }
 }
 
-/// Extract `$rust_function` methods from a top-level `implement Interface for Type`
-/// block (e.g. `implement Equals for int { function eq(...) { $rust_function } }`).
+/// Extract rust function methods from a top-level `implement Interface for Type`
+/// block (e.g. `implement Equals for int { rust function eq(...) }`).
 ///
 /// These are dispatched at runtime under the synthetic class segment
 /// `<Interface>$for$<for_target>`, which MUST match the native KEY the MIR
@@ -838,7 +811,7 @@ fn extract_from_implements_for(
                 .map_or("", |(_, namespaces)| namespaces)
                 .to_string(),
             instance_backed: impl_receiver.is_instance_backed(namespace_prefix),
-            rust_type: impl_receiver.rust_type(),
+            rust_class: impl_receiver.is_rust(),
             class_generics: impl_generics.clone(),
             receiver_type: ReceiverType::RefSelf,
             builtin: match impl_receiver {
@@ -950,10 +923,10 @@ impl<'a> ImplReceiver<'a> {
         }
     }
 
-    fn rust_type(self) -> Option<baml_base::RustPayloadKind> {
+    fn is_rust(self) -> bool {
         match self {
-            Self::Builtin(_) => None,
-            Self::Class(class_def) => rust_type_of(class_def),
+            Self::Builtin(_) => false,
+            Self::Class(class_def) => class_def.is_rust,
         }
     }
 }
@@ -1013,8 +986,8 @@ fn extract_builtin_pipeline(func: &FunctionDef) -> Option<BuiltinPipeline> {
         Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)) => {
             assert!(
                 !runtime_only,
-                "baml codegen error: `{}` is a `$rust_function` marked `//baml:runtime_only`, \
-                 which only a `$rust_io_function` can be",
+                "baml codegen error: `{}` is a rust function marked `//baml:runtime_only`, \
+                 which only a `//rust:io` rust function can be",
                 func.name
             );
             Some(BuiltinPipeline::Vm)
@@ -1280,7 +1253,7 @@ mod tests {
         assert_eq!(file.namespace_prefix, "baml.fs");
         assert!(matches!(
             file.body,
-            NativeClassBody::RustType(baml_base::RustPayloadKind::File)
+            NativeClassBody::Rust
         ));
 
         let socket = class_defs
@@ -1290,7 +1263,7 @@ mod tests {
         assert_eq!(socket.namespace_prefix, "baml.net");
         assert!(matches!(
             socket.body,
-            NativeClassBody::RustType(baml_base::RustPayloadKind::TcpStream)
+            NativeClassBody::Rust
         ));
 
         // UDP datagram is a plain data class (payload + sender address).
@@ -1347,7 +1320,7 @@ mod tests {
         assert!(prompt.fields().is_empty());
         assert!(matches!(
             prompt.body,
-            crate::types::NativeClassBody::RustType(baml_base::RustPayloadKind::Prompt)
+            crate::types::NativeClassBody::Rust
         ));
     }
 
@@ -1514,15 +1487,11 @@ class Root {}
 implements<T, E> Modifier<T, E> for Limit {
     //baml:mut_vm
     //baml:fallible
-    function apply(self, value: T) -> T throws E {
-        $rust_function
-    }
+    rust function apply(self, value: T) -> T throws E
 }
 
 implements<T, E> Modifier<T, E> for Root {
-    function apply(self, value: T) -> T throws E {
-        $rust_function
-    }
+    rust function apply(self, value: T) -> T throws E
 }
 "#;
         let parsed = baml_parser::parse(source);

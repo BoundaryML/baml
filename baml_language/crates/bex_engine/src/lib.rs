@@ -8251,7 +8251,7 @@ impl BexEngine {
             match compiled {
                 Ok(artifact) => Ok(sys_types::OpValue::RustInstance {
                     class: bex_vm::lang_items::REFLECT_COMPILE_ARTIFACT,
-                    payload: bex_vm_types::RustPayload::Foreign(Arc::new(
+                    payload: bex_vm_types::RustPayload::Data(Arc::new(
                         bex_vm::RuntimeCompileArtifactSlot::new(bex_vm::PinnedArtifact {
                             artifact,
                             pins,
@@ -9007,7 +9007,7 @@ mod trace_control_tests {
             // SAFETY: the permit keeps the collector from moving or freeing
             // the object while it is read.
             let bex_vm_types::Object::RustInstance(instance) = (unsafe { ptr.get() }) else {
-                panic!("a trace control is a `@@rust_type` instance")
+                panic!("a trace control is a rust class instance")
             };
             assert_eq!(
                 TraceControl::of(&instance.payload).as_ref(),

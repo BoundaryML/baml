@@ -1,6 +1,6 @@
 //! How an instance of a class crosses the host boundary.
 
-use baml_base::{ConcreteMediaKind, LangItem, LangRoots, RustPayloadKind, lang_item};
+use baml_base::{ConcreteMediaKind, LangItem, LangRoots, lang_item};
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::DeclName;
@@ -34,9 +34,10 @@ pub enum ClassCrossing {
 impl ClassCrossing {
     /// The crossing of the class `head`: a standard-library class with a
     /// rule of its own ([`BoundaryClass`], a media wrapper) crosses by that
-    /// rule; any other class crosses by its fields. A `@@rust_type` class
-    /// crosses by its kind instead ([`Self::of_kind`]).
-    pub fn of_declaration(lang: LangRoots, head: &DeclName) -> Self {
+    /// rule; any other rust class (`is_rust`) as a reference to the engine's
+    /// instance, since no host can read or build its state; any other class
+    /// by its fields.
+    pub fn of_declaration(lang: LangRoots, head: &DeclName, is_rust: bool) -> Self {
         let is = |item: LangItem| DeclName::of_lang_item(lang, item).as_ref() == Some(head);
         if let Some(kind) = ConcreteMediaKind::ALL
             .into_iter()
@@ -44,61 +45,13 @@ impl ClassCrossing {
         {
             return Self::Media(kind);
         }
-        BoundaryClass::ALL
-            .into_iter()
-            .find(|class| is(class.item()))
-            .map_or(Self::Fields, BoundaryClass::crossing)
-    }
-
-    /// The crossing of a `@@rust_type` class of kind `kind`: a rendered
-    /// prompt by its own value arm, a host's value as the
-    /// host's reference, and any other state as a reference to the engine's
-    /// instance.
-    pub const fn of_kind(kind: RustPayloadKind) -> Self {
-        match kind {
-            RustPayloadKind::Prompt => Self::Prompt,
-            RustPayloadKind::HostValue => Self::HostValue,
-            RustPayloadKind::Foreign
-            | RustPayloadKind::DefaultHasher
-            | RustPayloadKind::Sha256
-            | RustPayloadKind::Aes256GcmSiv
-            | RustPayloadKind::Aes128GcmSiv
-            | RustPayloadKind::ChaCha20Poly1305
-            | RustPayloadKind::XChaCha20Poly1305
-            | RustPayloadKind::Regex
-            | RustPayloadKind::CsvRecord
-            | RustPayloadKind::Semaphore
-            | RustPayloadKind::CancelToken
-            | RustPayloadKind::SpanId
-            | RustPayloadKind::TraceOptions
-            | RustPayloadKind::ReservedSpan
-            | RustPayloadKind::File
-            | RustPayloadKind::Glob
-            | RustPayloadKind::TcpStream
-            | RustPayloadKind::TcpListener
-            | RustPayloadKind::UdpSocket
-            | RustPayloadKind::Xoshiro256PlusPlus
-            | RustPayloadKind::ChaCha20
-            | RustPayloadKind::InterfaceWitness
-            | RustPayloadKind::CsvReader
-            | RustPayloadKind::CsvWriter
-            | RustPayloadKind::ClassBuilder
-            | RustPayloadKind::ChildProcess
-            | RustPayloadKind::ReadPipe
-            | RustPayloadKind::WritePipe
-            | RustPayloadKind::WebSocket
-            | RustPayloadKind::HttpBody
-            | RustPayloadKind::SseStream
-            | RustPayloadKind::HttpServer
-            | RustPayloadKind::TlsKeys
-            | RustPayloadKind::OutputFormat
-            | RustPayloadKind::Lock
-            | RustPayloadKind::Permit
-            | RustPayloadKind::Ticket => Self::Opaque,
+        if let Some(class) = BoundaryClass::ALL.into_iter().find(|class| is(class.item())) {
+            return class.crossing();
         }
+        if is_rust { Self::Opaque } else { Self::Fields }
     }
 
-    /// Whether the class's state is the runtime's own: a `@@rust_type` class
+    /// Whether the class's state is the runtime's own: a rust class
     /// (which crosses by reference or by a form of its own) or a capability
     /// such as `reflect.Package`. Such a class has no JSON form, hashes only
     /// through an explicit implementation, and no structural builder (a
@@ -136,11 +89,21 @@ pub enum BoundaryClass {
     FunctionSpec,
     /// `reflect.Package`.
     Package,
+    /// `ai.Prompt`, a rust class.
+    Prompt,
+    /// `baml.host.Value`, a rust class.
+    HostValue,
 }
 
 impl BoundaryClass {
     /// Every class with a rule of its own.
-    pub const ALL: [Self; 3] = [Self::Stream, Self::FunctionSpec, Self::Package];
+    pub const ALL: [Self; 5] = [
+        Self::Stream,
+        Self::FunctionSpec,
+        Self::Package,
+        Self::Prompt,
+        Self::HostValue,
+    ];
 
     /// The class, by identity.
     pub const fn item(self) -> LangItem {
@@ -148,6 +111,8 @@ impl BoundaryClass {
             Self::Stream => lang_item!(Ai: stream.Stream),
             Self::FunctionSpec => lang_item!(Ai: FunctionSpec),
             Self::Package => lang_item!(Reflect: Package),
+            Self::Prompt => lang_item!(Ai: Prompt),
+            Self::HostValue => lang_item!(Baml: host.Value),
         }
     }
 
@@ -157,6 +122,8 @@ impl BoundaryClass {
             Self::Stream => ClassCrossing::Stream,
             Self::FunctionSpec => ClassCrossing::FunctionSpec,
             Self::Package => ClassCrossing::Opaque,
+            Self::Prompt => ClassCrossing::Prompt,
+            Self::HostValue => ClassCrossing::HostValue,
         }
     }
 }

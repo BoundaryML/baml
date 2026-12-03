@@ -101,7 +101,22 @@ fn at_item_start(cur: Cursor<'_>) -> bool {
         TokenKind::DocComment,
         TokenKind::DirectiveComment,
     ]));
-    cur.at_set(ITEM_START) || cur.at_in::<LetIntroducer>()
+    cur.at_set(ITEM_START) || cur.at_in::<LetIntroducer>() || at_rust_item(cur)
+}
+
+/// At `rust function` or `rust class`: `rust` is a name anywhere else.
+fn at_rust_item(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Rust)
+        && (cur.nth_is(1, TokenKind::Function) || cur.nth_is(1, TokenKind::Class))
+}
+
+/// The `rust` of a rust function or rust class, if the cursor is at one.
+fn eat_rust(p: &mut Parser<'_, '_>) -> Option<Token!["rust"]> {
+    if at_rust_item(p.cur) {
+        p.cur.eat::<ctx::Rust>()
+    } else {
+        None
+    }
 }
 
 /// Where a function signature could resume after a missing name.
@@ -446,8 +461,7 @@ fn directive(p: &Parser<'_, '_>, token: Token![DirectiveComment]) -> DocPart {
     if let Some(value) = DirectiveKind::trace_hook_value(text) {
         return trace_hook(token.widen(), value);
     }
-    let name = text.strip_prefix("//baml:").unwrap_or_default().trim_end();
-    match DirectiveKind::named(name) {
+    match DirectiveKind::of_comment(text) {
         Some(kind) => DocPart::Directive(token.widen(), kind),
         None => DocPart::Invalid(token.widen(), DocProblem::UnknownDirective),
     }
@@ -547,7 +561,9 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                         | DirectiveKind::Fallible
                         | DirectiveKind::TaggedString
                         | DirectiveKind::LocalTwin
-                        | DirectiveKind::RuntimeOnly,
+                        | DirectiveKind::RuntimeOnly
+                        | DirectiveKind::Intrinsic
+                        | DirectiveKind::Io,
                     ) => format!("`{text}` can only be attached to function definitions."),
                     DocPart::Invalid(_, DocProblem::UnknownDirective) => {
                         format!("unknown directive `{text}`")
@@ -579,7 +595,9 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                         | DirectiveKind::Fallible
                         | DirectiveKind::TaggedString
                         | DirectiveKind::LocalTwin
-                        | DirectiveKind::RuntimeOnly,
+                        | DirectiveKind::RuntimeOnly
+                        | DirectiveKind::Intrinsic
+                        | DirectiveKind::Io,
                     ) => format!("`{text}` can only be attached to function definitions."),
                     DocPart::Invalid(_, DocProblem::UnknownDirective) => {
                         format!("unknown directive `{text}`")
@@ -985,23 +1003,28 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
 }
 
 /// `… { body }` after `function` — a function, method or default method,
-/// whose body is required. `mark` is where its docs began.
+/// whose body is required — or the signature after `rust function`, which
+/// has none. `mark` is where its docs began. A body after a rust function's
+/// signature is read, and lowering reports it.
 fn function_def(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     docs: Vec<DocPart>,
+    rust: Option<Token!["rust"]>,
     kw: Token!["function"],
 ) -> Id<FunctionDef> {
     let sig = signature(p, kw);
     let docs = sig.function_docs(p, docs);
-    let body = match p.cur.eat::<punct::LBrace>() {
-        Some(l) => Ok(function_body(p, l, sig.allow_llm_body)),
-        None => Err(p.missing("function body")),
+    let body = match (p.cur.eat::<punct::LBrace>(), rust) {
+        (Some(l), _) => Some(Ok(function_body(p, l, sig.allow_llm_body))),
+        (None, Some(_)) => None,
+        (None, None) => Some(Err(p.missing("function body"))),
     };
     p.alloc(
         mark,
         FunctionDef {
             docs,
+            rust,
             kw: sig.kw,
             name: sig.name,
             generics: sig.generics,
@@ -1025,11 +1048,12 @@ fn interface_method(
     let sig = signature(p, kw);
     if let Some(l) = p.cur.eat::<punct::LBrace>() {
         let docs = sig.function_docs(p, docs);
-        let body = Ok(function_body(p, l, sig.allow_llm_body));
+        let body = Some(Ok(function_body(p, l, sig.allow_llm_body)));
         return AnyInterfaceMember::Method(p.alloc(
             mark,
             FunctionDef {
                 docs,
+                rust: None,
                 kw: sig.kw,
                 name: sig.name,
                 generics: sig.generics,
@@ -1330,6 +1354,7 @@ fn class_def(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     docs: Vec<AnyDoc>,
+    rust: Option<Token!["rust"]>,
     kw: Token!["class"],
 ) -> Id<ClassDef> {
     {
@@ -1347,6 +1372,7 @@ fn class_def(
                     mark,
                     ClassDef {
                         docs,
+                        rust,
                         kw,
                         name,
                         generics,
@@ -1374,11 +1400,13 @@ fn class_def(
                 members.extend(reject_docs(p, &docs).map(AnyClassMember::Bogus));
                 continue;
             }
+            let rust = eat_rust(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
                 members.push(AnyClassMember::Method(function_def(
                     p,
                     member_mark,
                     docs,
+                    rust,
                     kw,
                 )));
                 continue;
@@ -1411,6 +1439,7 @@ fn class_def(
             mark,
             ClassDef {
                 docs,
+                rust,
                 kw,
                 name,
                 generics,
@@ -1717,11 +1746,13 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
                     "field or method definition expected in `implements` block",
                 )));
             }
+            let rust = eat_rust(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
                 return Ok(AnyImplMember::Method(function_def(
                     p,
                     member_mark,
                     docs,
+                    rust,
                     kw,
                 )));
             }
@@ -2274,17 +2305,18 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
             }
             return Ok(AnyItem::Bogus(misplaced_block_attr(p)));
         }
+        let rust = eat_rust(p);
         if let Some(kw) = p.cur.eat::<kw::Enum>() {
             let docs = alloc_docs(p, docs, DocOwner::Other);
             Ok(AnyItem::Enum(enum_def(p, mark, docs, kw)))
         } else if let Some(kw) = p.cur.eat::<kw::Class>() {
             let docs = alloc_docs(p, docs, DocOwner::Other);
-            Ok(AnyItem::Class(class_def(p, mark, docs, kw)))
+            Ok(AnyItem::Class(class_def(p, mark, docs, rust, kw)))
         } else if let Some(kw) = p.cur.eat::<kw::Interface>() {
             let docs = alloc_docs(p, docs, DocOwner::Interface);
             Ok(AnyItem::Interface(interface_def(p, mark, docs, kw)))
         } else if let Some(kw) = p.cur.eat::<kw::Function>() {
-            Ok(AnyItem::Function(function_def(p, mark, docs, kw)))
+            Ok(AnyItem::Function(function_def(p, mark, docs, rust, kw)))
         } else {
             Ok(unattributed_item(p, docs))
         }

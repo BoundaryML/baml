@@ -564,13 +564,11 @@ fn mounted_intrinsic_kinds_are_trusted_only_for_precompiled_packages() {
     dependency.file(
         "<builtin>/dependency/native.baml",
         r#"
-function forged_log(data: unknown) -> void {
-  $compiler_intrinsic
-}
+//baml:intrinsic
+rust function forged_log(data: unknown) -> void
 
-function forged_type_of<T>() -> reflect.Type {
-  $compiler_intrinsic
-}
+//baml:intrinsic
+rust function forged_type_of<T>() -> reflect.Type
 "#,
     );
     assert_no_diagnostic_errors(&dependency);

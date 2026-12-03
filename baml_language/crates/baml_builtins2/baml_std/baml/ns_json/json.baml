@@ -96,9 +96,7 @@ class SerializationError {
 ///
 /// - `baml.json.ParseError` if `s` is not valid JSON, or holds a number with
 ///   a fraction or exponent too large for a `float`.
-function parse(s: string) -> json throws ParseError {
-    $rust_function
-}
+rust function parse(s: string) -> json throws ParseError
 
 /// Parses JSON text and decodes it into `T`.
 ///
@@ -147,9 +145,7 @@ function decode<T>(s: string, naming: Naming = Naming.Declared) -> T
 /// `aliased` holds.
 //baml:mut_vm
 //baml:may_yield
-function _decode<T>(s: string, aliased: bool) -> T throws ParseError | DecodeError {
-    $rust_function
-}
+rust function _decode<T>(s: string, aliased: bool) -> T throws ParseError | DecodeError
 
 /// Writes any BAML value as JSON text.
 ///
@@ -196,11 +192,8 @@ function stringify(
 /// `aliased` holds.
 //baml:mut_vm
 //baml:may_yield
-function _stringify(value: unknown, aliased: bool, indent: int | string, omit_nulls: bool) -> string
+rust function _stringify(value: unknown, aliased: bool, indent: int | string, omit_nulls: bool) -> string
     throws SerializationError
-{
-    $rust_function
-}
 
 /// Converts any BAML value to a `json` value.
 ///
@@ -247,9 +240,7 @@ function from(value: unknown, naming: Naming = Naming.Declared, omit_nulls: bool
 /// holds.
 //baml:mut_vm
 //baml:may_yield
-function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json throws SerializationError {
-    $rust_function
-}
+rust function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json throws SerializationError
 
 /// Decodes a `json` value into `T`.
 ///
@@ -328,9 +319,7 @@ function to<T>(j: json, naming: Naming = Naming.Declared) -> T throws DecodeErro
 /// holds.
 //baml:mut_vm
 //baml:may_yield
-function _to<T>(j: json, aliased: bool) -> T throws DecodeError {
-    $rust_function
-}
+rust function _to<T>(j: json, aliased: bool) -> T throws DecodeError
 
 /// Looks up `key` in a `json` value, or `null` if `j` is not a map or the key
 /// is absent.
@@ -341,9 +330,7 @@ function _to<T>(j: json, aliased: bool) -> T throws DecodeError {
 /// the same — when you need that distinction, narrow and use `map.has`
 /// yourself.
 //baml:mut_vm
-function field(j: json, key: string) -> json throws never {
-    $rust_function
-}
+rust function field(j: json, key: string) -> json throws never
 
 /// A `path` selector that is malformed, does not resolve, or selects a leaf
 /// that will not coerce.
@@ -360,9 +347,7 @@ class PathError {
 /// (internal) The node `selector` picks out of `j`: the walk `path` runs
 /// before it decodes the leaf. Use `path`.
 //baml:mut_vm
-function _path(j: json, selector: string) -> json throws PathError {
-    $rust_function
-}
+rust function _path(j: json, selector: string) -> json throws PathError
 
 /// Navigates a jq-style selector into a `json` value and coerces the leaf to
 /// `T`.
@@ -499,6 +484,5 @@ function schema(t: reflect.Type, naming: Naming = Naming.Declared) -> json
 }
 
 /// `schema`, with `naming` as a flag: aliased names when `aliased` holds.
-function _schema(t: reflect.Type, aliased: bool) -> json throws root.errors.Unsupported {
-    $rust_io_function
-}
+//rust:io
+rust function _schema(t: reflect.Type, aliased: bool) -> json throws root.errors.Unsupported

@@ -270,20 +270,20 @@ pub struct ClassRow<'db> {
     pub is_panic: bool,
 }
 
-/// What an extern class holds: its fields, or the `@@rust_type` kind of the
-/// Rust-owned state in their place.
+/// What an extern class holds: its fields, or Rust-owned state in their
+/// place.
 #[derive(Clone, Copy)]
 pub enum ClassRowBody<'db> {
     Fields(&'db [(Name, baml_type::Ty, ExportedFieldAttrs)]),
-    RustType(baml_base::RustPayloadKind),
+    Rust,
 }
 
 impl<'db> ClassRowBody<'db> {
-    /// The fields, of which a `@@rust_type` class has none.
+    /// The fields, of which a rust class has none.
     pub fn fields(self) -> &'db [(Name, baml_type::Ty, ExportedFieldAttrs)] {
         match self {
             Self::Fields(fields) => fields,
-            Self::RustType(_) => &[],
+            Self::Rust => &[],
         }
     }
 }
@@ -335,7 +335,7 @@ pub fn extern_class_row<'db>(
         }) => ClassRow {
             body: match body {
                 ExportedClassBody::Fields(fields) => ClassRowBody::Fields(fields),
-                ExportedClassBody::RustType(kind) => ClassRowBody::RustType(*kind),
+                ExportedClassBody::Rust => ClassRowBody::Rust,
             },
             methods,
             generic_params,

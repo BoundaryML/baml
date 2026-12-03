@@ -43,12 +43,10 @@ class SystemRandom {
     }
 
     implements Rng {
-        function random(self, bytes: int) -> uint8array throws never {
-            $rust_io_function
-        }
-        function random_int(self) -> int throws never {
-            $rust_io_function
-        }
+        //rust:io
+        rust function random(self, bytes: int) -> uint8array throws never
+        //rust:io
+        rust function random_int(self) -> int throws never
     }
 }
 
@@ -62,7 +60,7 @@ class SystemRandom {
 ///
 /// `baml.deep_copy` forks the generator: the copy starts from the original's
 /// current state, so both go on to draw the same values.
-class Xoshiro256PlusPlus {
+rust class Xoshiro256PlusPlus {
     /// Creates a new `Xoshiro256PlusPlus` pseudo-random number generator.
     ///
     /// # Parameters
@@ -83,23 +81,15 @@ class Xoshiro256PlusPlus {
 
     //baml:mut_vm
     //baml:fallible
-    function _new(seed: uint8array) -> Xoshiro256PlusPlus throws never {
-        $rust_function
-    }
+    rust function _new(seed: uint8array) -> Xoshiro256PlusPlus throws never
 
     implements Rng {
         //baml:vm
         //baml:fallible
-        function random(self, bytes: int) -> uint8array throws never {
-            $rust_function
-        }
+        rust function random(self, bytes: int) -> uint8array throws never
         //baml:vm
-        function random_int(self) -> int throws never {
-            $rust_function
-        }
+        rust function random_int(self) -> int throws never
     }
-
-    @@rust_type("Xoshiro256PlusPlus")
 }
 
 /// A seedable, deterministic CSPRNG (ChaCha20). Given the same seed it always
@@ -111,7 +101,7 @@ class Xoshiro256PlusPlus {
 /// `baml.deep_copy` forks the generator: the copy starts from the original's
 /// current state, so both go on to draw the same values. Anything drawn from
 /// one is known to whoever holds the other; never draw secrets from both.
-class ChaCha20 {
+rust class ChaCha20 {
     /// Creates a new `ChaCha20` pseudo-random number generator.
     ///
     /// # Parameters
@@ -130,21 +120,13 @@ class ChaCha20 {
 
     //baml:mut_vm
     //baml:fallible
-    function _new(seed: uint8array) -> ChaCha20 throws never {
-        $rust_function
-    }
+    rust function _new(seed: uint8array) -> ChaCha20 throws never
 
     implements Rng {
         //baml:vm
         //baml:fallible
-        function random(self, bytes: int) -> uint8array throws never {
-            $rust_function
-        }
+        rust function random(self, bytes: int) -> uint8array throws never
         //baml:vm
-        function random_int(self) -> int throws never {
-            $rust_function
-        }
+        rust function random_int(self) -> int throws never
     }
-
-    @@rust_type("ChaCha20")
 }

@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use baml_base::{Name, RustPayloadKind};
+use baml_base::Name;
 use baml_type::{
     ClassCrossing, MediaKind, StructuralInterface, WireName,
     wire::{DepSlot, Digest, Locator},
@@ -117,6 +117,7 @@ pub enum LocalTypeDecl {
 
 /// Runtime metadata for a locally-declared class.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct LocalClassDecl {
     /// Runtime fields in slot order.
     pub fields: Vec<LocalClassField>,
@@ -129,7 +130,8 @@ pub struct LocalClassDecl {
     pub is_panic: bool,
     pub declared_crossing: ClassCrossing,
     pub media: Option<MediaKind>,
-    pub rust_type: Option<RustPayloadKind>,
+    /// A rust class: an instance is a `RustInstance`, never built from fields.
+    pub is_rust: bool,
     pub generic_param_count: u32,
     /// Inherent methods in declaration order.
     pub methods: Vec<(Name, FuncId)>,

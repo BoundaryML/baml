@@ -1490,14 +1490,14 @@ function foo(user: User) -> string {
         let mut db = make_db();
         let file = db.file(
             "user_rust_fn.baml",
-            "function deep_copy<T>(value: T) -> T {\n  $rust_function\n}",
+            "rust function deep_copy<T>(value: T) -> T",
         );
 
         let index = file_semantic_index(&db, file);
         assert!(index.diagnostics().iter().any(|diag| {
             matches!(
                 diag,
-                Hir2Diagnostic::BuiltinOnlySyntax { feature, .. } if feature == "$rust_function"
+                Hir2Diagnostic::BuiltinOnlySyntax { feature, .. } if feature == "rust function"
             )
         }));
     }

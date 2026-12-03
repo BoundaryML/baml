@@ -138,7 +138,7 @@ impl BamlNamespaceSap_ParseCache for PackageBamlImpl {
 /// Parse `text` with the model in `cache`.
 fn text_read(vm: &mut BexVm, cache: Value, text: &BexStr, mode: Mode) -> NativeCallResult {
     let cache = vm
-        .foreign_payload::<ParseCache>(&cache)
+        .rust_state::<ParseCache>(&cache)
         .map_err(VmRustFnError::from)
         .and_then(|cache| {
             // An unresolvable target is a schema bug, not an incomplete

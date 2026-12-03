@@ -63,18 +63,16 @@ pub enum ClassBody {
     /// with one slot per field, read through
     /// [`InstanceRef`](crate::InstanceRef).
     Fields(Vec<ClassField>),
-    /// `@@rust_type("Kind")`: an instance is a
-    /// [`RustInstance`](super::RustInstance) holding the kind's payload, which
-    /// only the runtime builds.
-    RustType(baml_base::RustPayloadKind),
+    /// A rust class: an instance is a [`RustInstance`](super::RustInstance)
+    /// holding Rust state, which only the runtime builds.
+    Rust,
 }
 
 /// Why an instance of a class cannot be built from field values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unbuildable {
-    /// A `@@rust_type` class: its state is Rust's, which only the runtime
-    /// builds.
-    RustType(baml_base::RustPayloadKind),
+    /// A rust class: its state is Rust's, which only the runtime builds.
+    Rust,
     /// A class with fields whose values are the runtime's own (a
     /// `reflect.Package`): it crosses as `crossing`, never by its fields.
     RuntimeOwned(baml_type::ClassCrossing),
@@ -91,7 +89,7 @@ pub struct Class {
     pub path: super::LocalName,
 
     /// What the class's instances are made of: BAML fields, or the Rust
-    /// state of a `@@rust_type` class.
+    /// state of a rust class.
     pub body: ClassBody,
 
     /// Class-level description for LLM prompt schema rendering.
@@ -205,7 +203,7 @@ impl Class {
     /// buildable whatever its dynamic tag makes [`Self::crossing`] say.
     pub fn buildable_fields(&self) -> Result<&[ClassField], Unbuildable> {
         match &self.body {
-            ClassBody::RustType(kind) => Err(Unbuildable::RustType(*kind)),
+            ClassBody::Rust => Err(Unbuildable::Rust),
             ClassBody::Fields(_) if self.declared_crossing.runtime_owned() => {
                 Err(Unbuildable::RuntimeOwned(self.declared_crossing))
             }
@@ -214,12 +212,12 @@ impl Class {
     }
 
     /// The fields the class declares, for describing it (reflection,
-    /// telemetry, display): none for a `@@rust_type` class. Code that builds
+    /// telemetry, display): none for a rust class. Code that builds
     /// an instance asks [`Self::buildable_fields`] instead, which refuses one.
     pub fn declared_fields(&self) -> &[ClassField] {
         match &self.body {
             ClassBody::Fields(fields) => fields,
-            ClassBody::RustType(_) => &[],
+            ClassBody::Rust => &[],
         }
     }
 
@@ -231,10 +229,9 @@ impl Class {
     pub fn instance_fields(&self) -> &[ClassField] {
         match &self.body {
             ClassBody::Fields(fields) => fields,
-            ClassBody::RustType(kind) => panic!(
-                "`{}` is a `@@rust_type(\"{}\")` class, which has no `Instance`s",
-                self.path,
-                kind.spelling().unwrap_or("Foreign"),
+            ClassBody::Rust => panic!(
+                "`{}` is a rust class, which has no `Instance`s",
+                self.path
             ),
         }
     }

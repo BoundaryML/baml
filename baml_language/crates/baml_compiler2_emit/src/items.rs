@@ -130,14 +130,12 @@ pub(crate) fn build_class_object<'db>(
             }
         })
         .collect::<Vec<_>>();
-    // A tagged class declares no fields (the checker refuses any), so its
-    // body is its kind alone.
-    let body = match class.attrs.rust_type {
-        Some(kind) => {
-            debug_assert!(fields.is_empty(), "a `@@rust_type` class declared fields");
-            bex_vm_types::ClassBody::RustType(kind)
-        }
-        None => bex_vm_types::ClassBody::Fields(fields),
+    // A rust class declares no fields (the checker refuses any).
+    let body = if class.is_rust {
+        debug_assert!(fields.is_empty(), "a rust class declared fields");
+        bex_vm_types::ClassBody::Rust
+    } else {
+        bex_vm_types::ClassBody::Fields(fields)
     };
     Class {
         path: crate::refs::item_path(&head),

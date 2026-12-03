@@ -10,7 +10,7 @@ use sys_ops::io::VmBamlError;
 use sys_types::{
     OpOutput, RetainedBytes, VmInternalError, VmRustFnError,
     network::{NetworkCarrier, NetworkContext},
-    resource::SseStreamResource,
+    resource::SseStateResource,
     sse::SseEvent,
 };
 use tokio::{
@@ -76,7 +76,7 @@ impl Drop for SseStreamState {
     }
 }
 
-impl SseStreamResource for SseStreamState {
+impl SseStateResource for SseStreamState {
     fn next(self: Arc<Self>) -> OpOutput<Option<String>> {
         OpOutput::async_op(async move {
             loop {

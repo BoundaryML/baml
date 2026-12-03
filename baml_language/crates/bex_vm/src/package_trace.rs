@@ -83,7 +83,7 @@ fn alloc_options(vm: &mut BexVm, options: TraceOptionsData) -> Value {
 
 fn alloc_id(vm: &mut BexVm, id: SpanId) -> Value {
     copy::SpanId {
-        payload: Box::new(id),
+        payload: Arc::new(id),
     }
     .to_value(vm)
 }
@@ -423,7 +423,7 @@ impl BamlClassReservedSpan for PackageTraceImpl {
 }
 
 fn span_data(vm: &BexVm, value: Value) -> Arc<crate::telemetry::manual::ManualSpan> {
-    vm.foreign_payload(&value)
+    vm.rust_state(&value)
         .unwrap_or_else(|error| unreachable!("trace.Span holds its operation: {error:?}"))
 }
 
@@ -624,4 +624,14 @@ fn start_span_impl(
         Ok(copy::Span { payload }.to_value(vm))
     })()
     .map_err(|message| span_error(vm, &message))
+}
+
+impl BamlNamespaceBaml for PackageTraceImpl {}
+impl BamlNamespaceBamlOps for PackageTraceImpl {}
+
+impl BamlClassBamlOpsEquals_for_SpanId for PackageTraceImpl {
+    /// The same span in the same recording scope.
+    fn eq(vm: &BexVm, span_id: &view::SpanId<'_>, other: &Value) -> bool {
+        *span_id.payload() == *vm.equals_other::<SpanId>(*other)
+    }
 }

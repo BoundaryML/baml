@@ -1405,11 +1405,11 @@ impl<'db> SemanticIndexBuilder<'db> {
     fn lower_class(&mut self, c: &ast::ClassDef) {
         let attrs: crate::item_tree::ClassAttrs =
             crate::attrs::lower_attributes(&c.attributes, &mut self.diagnostics);
-        if attrs.rust_type.is_some()
+        if c.is_rust
             && let Some(first) = c.fields.first()
         {
             self.diagnostics
-                .push(Hir2Diagnostic::RustTypeClassHasFields {
+                .push(Hir2Diagnostic::RustClassHasFields {
                     class_name: c.name.clone(),
                     span: first.name_span,
                 });
@@ -1825,7 +1825,12 @@ impl<'db> SemanticIndexBuilder<'db> {
                 self.validate_function_phase1(function, is_builtin_file);
             }
             ast::Item::Class(class) => {
-                self.reject_builtin_only_attributes(&class.attributes, is_builtin_file);
+                if class.is_rust && !is_builtin_file {
+                    self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
+                        feature: "rust class".to_owned(),
+                        span: class.span,
+                    });
+                }
                 for method in &class.methods {
                     self.validate_function_phase1(method, is_builtin_file);
                 }
@@ -1836,28 +1841,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                 }
             }
             _ => {}
-        }
-    }
-
-    /// A builtin-only attribute (see `SchemaAttributeSpec::builtin_only`) in a
-    /// file that is not the standard library's.
-    fn reject_builtin_only_attributes(
-        &mut self,
-        attributes: &[ast::RawAttribute],
-        is_builtin_file: bool,
-    ) {
-        if is_builtin_file {
-            return;
-        }
-        for attr in attributes {
-            if let Some(spec) = baml_base::schema_attribute_spec(attr.name.as_str())
-                && spec.builtin_only
-            {
-                self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
-                    feature: format!("@@{}", spec.name),
-                    span: attr.span,
-                });
-            }
         }
     }
 
@@ -1873,9 +1856,9 @@ impl<'db> SemanticIndexBuilder<'db> {
         if let Some(ast::FunctionBodyDef::Builtin(kind)) = function.body {
             if !is_builtin_file {
                 let feature = match kind {
-                    ast::BuiltinKind::Vm => "$rust_function",
-                    ast::BuiltinKind::Io => "$rust_io_function",
-                    ast::BuiltinKind::Intrinsic => "$compiler_intrinsic",
+                    ast::BuiltinKind::Vm => "rust function",
+                    ast::BuiltinKind::Io => "//rust:io",
+                    ast::BuiltinKind::Intrinsic => "//baml:intrinsic",
                     ast::BuiltinKind::AwaitAny => "$await_any",
                     ast::BuiltinKind::Spawn => "$spawn",
                 };

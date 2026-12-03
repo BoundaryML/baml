@@ -9,18 +9,15 @@ class Type {
     /// Return the runtime type value for the type argument `T`.
     ///
     /// Concrete arguments are materialized by one `LoadType` instruction.
-    function of<T>() -> root.Type {
-        $compiler_intrinsic
-    }
+    //baml:intrinsic
+    rust function of<T>() -> root.Type
 
     /// Return the concrete runtime type of `value`, never a literal type.
     ///
     /// Values with no reconstructable BAML type produce the `unknown` type.
     //baml:mut_vm
     //baml:fallible
-    function of_value(value: unknown) -> root.Type throws never {
-        $rust_function
-    }
+    rust function of_value(value: unknown) -> root.Type throws never
 
     implements root.TypeView {
         function as_type(self) -> root.Type throws never {
@@ -30,94 +27,64 @@ class Type {
 
     /// Construct an array type whose element is this type.
     //baml:mut_vm
-    function array(self) -> root.Array throws never {
-        $rust_function
-    }
+    rust function array(self) -> root.Array throws never
 
     /// Construct the canonical union of this type and null.
     //baml:mut_vm
-    function optional(self) -> root.Union throws never {
-        $rust_function
-    }
+    rust function optional(self) -> root.Union throws never
 
     /// Render deterministic canonical BAML source for this definition.
     /// Non-equivalent declarations with the same display name are rejected.
     //baml:mut_vm
-    function to_baml(self) -> string throws root.errors.CompilationError {
-        $rust_function
-    }
+    rust function to_baml(self) -> string throws root.errors.CompilationError
 
     /// Returns the precise kind view of this type value: a freshly
     /// allocated view instance wrapping the receiver in its `_ty` field.
     //baml:mut_vm
-    function kind(self) -> root.TypeKind throws never {
-        $rust_function
-    }
+    rust function kind(self) -> root.TypeKind throws never
 
     /// The class view of this type, or `null` when it does not describe
     /// a class.
     //baml:mut_vm
-    function as_class(self) -> root.Class? throws never {
-        $rust_function
-    }
+    rust function as_class(self) -> root.Class? throws never
     /// The enum view of this type, or `null` when it does not describe
     /// an enum.
     //baml:mut_vm
-    function as_enum(self) -> root.Enum? throws never {
-        $rust_function
-    }
+    rust function as_enum(self) -> root.Enum? throws never
     /// The union view of this type, or `null` when it does not describe
     /// a union.
     //baml:mut_vm
-    function as_union(self) -> root.Union? throws never {
-        $rust_function
-    }
+    rust function as_union(self) -> root.Union? throws never
     /// The literal view of this type, or `null` when it does not describe
     /// a literal.
     //baml:mut_vm
-    function as_literal(self) -> root.Literal? throws never {
-        $rust_function
-    }
+    rust function as_literal(self) -> root.Literal? throws never
     /// The array view of this type, or `null` when it does not describe
     /// an array.
     //baml:mut_vm
-    function as_array(self) -> root.Array? throws never {
-        $rust_function
-    }
+    rust function as_array(self) -> root.Array? throws never
     /// The map view of this type, or `null` when it does not describe
     /// a map.
     //baml:mut_vm
-    function as_map(self) -> root.Map? throws never {
-        $rust_function
-    }
+    rust function as_map(self) -> root.Map? throws never
     /// The interface view of this type, or `null` when it does not describe
     /// an interface.
     //baml:mut_vm
-    function as_interface(self) -> root.Interface? throws never {
-        $rust_function
-    }
+    rust function as_interface(self) -> root.Interface? throws never
     /// The primitive view of this type, or `null` when it does not describe
     /// a primitive.
     //baml:mut_vm
-    function as_primitive(self) -> root.Primitive? throws never {
-        $rust_function
-    }
+    rust function as_primitive(self) -> root.Primitive? throws never
     /// The function view of this type, or `null` when it does not describe
     /// a function.
     //baml:mut_vm
-    function as_function(self) -> root.Function? throws never {
-        $rust_function
-    }
+    rust function as_function(self) -> root.Function? throws never
     //baml:mut_vm
-    function as_tuple(self) -> root.Tuple? throws never {
-        $rust_function
-    }
+    rust function as_tuple(self) -> root.Tuple? throws never
 
     /// (internal) Internal shared-render-boundary guard for BEP-066 R-1 and R-3.
     //baml:mut_vm
-    function _validate_renderable(self) -> void throws root.errors.CompilationError {
-        $rust_function
-    }
+    rust function _validate_renderable(self) -> void throws root.errors.CompilationError
 
     /// Pair this type value with schema metadata without changing its identity.
     function meta(
@@ -132,15 +99,13 @@ class Type {
 
     /// (internal) The native backing `meta`; every argument is materialized.
     //baml:mut_vm
-    function _meta(
+    rust function _meta(
         self,
         alias: string?,
         description: string?,
         docstring: string?,
         other: map<string, string>?,
-    ) -> root.WithMeta<root.Type> throws never {
-        $rust_function
-    }
+    ) -> root.WithMeta<root.Type> throws never
 
     /// (internal) The rendering behind `baml.ToString` for every type value.
     /// `reflect.Type` and each kind view implement `baml.ToString` by
@@ -149,9 +114,7 @@ class Type {
     /// Code inside `reflect` cannot see those implementations, so it calls this
     /// method directly.
     //baml:vm
-    function _to_string_impl(self) -> string throws never {
-        $rust_function
-    }
+    rust function _to_string_impl(self) -> string throws never
 
     /// True iff the receiver type nominally implements the interface `other`
     /// (BEP-044): an `implements other { ... }` block in the receiver's body,
@@ -183,7 +146,5 @@ class Type {
     /// (internal) Internal native backing `implements` and `implemented_by`;
     /// both sides are `type` values.
     //baml:vm
-    function _implements(self, other: root.Type) -> bool throws never {
-        $rust_function
-    }
+    rust function _implements(self, other: root.Type) -> bool throws never
 }

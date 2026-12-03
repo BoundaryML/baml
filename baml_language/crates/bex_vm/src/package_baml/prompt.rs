@@ -510,3 +510,13 @@ impl BamlNamespaceInternal for PackageAiImpl {
 }
 
 impl BamlPackageAi for PackageAiImpl {}
+
+impl crate::package_ai::BamlNamespaceBaml for PackageAiImpl {}
+impl crate::package_ai::BamlNamespaceBamlOps for PackageAiImpl {}
+
+impl crate::package_ai::BamlClassBamlOpsEquals_for_Prompt for PackageAiImpl {
+    /// The same rendered prompt.
+    fn eq(vm: &BexVm, prompt: &ai_view::Prompt<'_>, other: &Value) -> bool {
+        *prompt.payload() == *vm.equals_other::<PromptAst>(*other)
+    }
+}

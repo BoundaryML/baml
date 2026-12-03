@@ -2,12 +2,12 @@
 //! [`spawn_launch`], which reads what a `spawn` starts out of its `Plan`
 //! (including its `baml.sync.Semaphore`s).
 //!
-//! `CancelToken` is a `@@rust_type` class whose state is its payload.
+//! `CancelToken` is a rust class whose state is its payload.
 
 use std::sync::Arc;
 
 use bex_vm_types::{
-    HeapPtr, LimitInner, LimitSet, ObjectType, RealizedTy, RustPayload,
+    HeapPtr, LimitInner, LimitSet, ObjectType, RealizedTy,
     cancellation::{CancelTokenState, CancellationSource},
     types::{CancellationToken, Value},
 };
@@ -19,10 +19,9 @@ use crate::{BexVm, errors::VmInternalError};
 /// [`CancelTokenState`]), or `None` if the value is not a `CancelToken`
 /// (including the `OmittedArg` sentinel for an omitted optional argument).
 pub fn cancel_token_members(vm: &BexVm, value: Value) -> Option<Vec<CancellationSource>> {
-    match &vm.as_rust_instance(&value).ok()?.payload {
-        RustPayload::CancelToken(state) => Some(state.sources().collect()),
-        _ => None,
-    }
+    let payload = &vm.as_rust_instance(&value).ok()?.payload;
+    let state = payload.downcast_ref::<bex_vm_types::cancellation::CancelTokenState>()?;
+    Some(state.sources().collect())
 }
 
 /// A concrete generated token observing the effective task, including its
@@ -152,9 +151,23 @@ pub fn spawn_launch(vm: &BexVm, plan: Value) -> Result<SpawnLaunch, VmInternalEr
 /// The shared admission state behind a `baml.sync.Semaphore` value.
 pub(super) fn limit_inner(vm: &BexVm, limit: Value) -> Result<Arc<LimitInner>, VmInternalError> {
     let instance = vm.as_rust_instance(&limit)?;
-    Ok(Arc::clone(view::sync::Semaphore { instance }.payload()))
+    Ok(view::sync::Semaphore { instance }.share())
 }
 
 // The namespace declares no free functions of its own beyond `__spawn`,
 // which the compiler lowers at the call site.
 impl BamlNamespaceSpawn for PackageBamlImpl {}
+
+impl super::BamlNamespaceSpawnBaml for PackageBamlImpl {}
+impl super::BamlNamespaceSpawnBamlOps for PackageBamlImpl {}
+
+impl super::BamlClassSpawnBamlOpsEquals_for_CancelToken for PackageBamlImpl {
+    /// The same token: every token built from one host body's token shares
+    /// its state.
+    fn eq(vm: &BexVm, token: &view::spawn::CancelToken<'_>, other: &Value) -> bool {
+        std::ptr::eq(
+            token.payload(),
+            Arc::as_ptr(&vm.equals_other::<CancelTokenState>(*other)),
+        )
+    }
+}

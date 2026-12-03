@@ -1,4 +1,4 @@
-use std::{collections::hash_map::DefaultHasher, hash::Hasher as _};
+use std::{collections::hash_map::DefaultHasher, hash::Hasher as _, sync::Arc};
 
 use bex_vm_types::{OwnedState, Value};
 
@@ -33,7 +33,7 @@ pub(super) fn new_map_key_state(vm: &mut BexVm) -> Value {
 
 fn with_hasher(vm: &mut BexVm, hasher: DefaultHasher) -> Value {
     copy::hash::DefaultHasher {
-        payload: Box::new(OwnedState::new(hasher)),
+        payload: Arc::new(OwnedState::new(hasher)),
     }
     .to_value(vm)
 }

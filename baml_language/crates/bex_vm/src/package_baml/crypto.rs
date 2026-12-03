@@ -1,7 +1,7 @@
 //! `baml.crypto` ciphers and hashes (`$rust_function`).
 //!
 //! The AES-GCM-SIV ciphers are backed by the `aes-gcm-siv` crate and `Sha256` by
-//! the `sha2` crate. Every class here is a `@@rust_type` class, which puts its
+//! the `sha2` crate. Every class here is a rust class, which puts its
 //! state out of BAML's reach: only the class's own functions create one.
 //!
 //! Crate types that share a name with the BAML class wrapping them are written
@@ -285,13 +285,7 @@ macro_rules! impl_aead_class {
                 plaintext: &[u8],
                 aad: &[u8],
             ) -> Result<Vec<u8>, VmRustFnError> {
-                seal(
-                    &$algorithm,
-                    cipher.payload().as_ref(),
-                    nonce,
-                    plaintext,
-                    aad,
-                )
+                seal(&$algorithm, cipher.payload(), nonce, plaintext, aad)
             }
 
             fn decrypt(
@@ -309,7 +303,7 @@ macro_rules! impl_aead_class {
                     let view = view::crypto::$class {
                         instance: vm.as_rust_instance(cipher)?,
                     };
-                    open(&$algorithm, view.payload().as_ref(), nonce, ciphertext, aad)
+                    open(&$algorithm, view.payload(), nonce, ciphertext, aad)
                 };
                 opened.map_err(|e| open_error(vm, $algorithm.name, e))
             }
@@ -356,7 +350,7 @@ impl_aead_class!(
 impl BamlClassCryptoSha256 for PackageBamlImpl {
     fn new(vm: &mut BexVm) -> Value {
         copy::crypto::Sha256 {
-            payload: Box::new(bex_vm_types::OwnedState::new(sha2::Sha256::new())),
+            payload: Arc::new(bex_vm_types::OwnedState::new(sha2::Sha256::new())),
         }
         .to_value(vm)
     }

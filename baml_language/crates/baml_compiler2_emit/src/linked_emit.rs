@@ -1155,12 +1155,11 @@ fn build_linked_class(path: LocalName, cls: &LocalClassDecl, type_tag: TypeTag) 
             runtime_type: None,
         })
         .collect::<Vec<_>>();
-    let body = match cls.rust_type {
-        Some(kind) => {
-            debug_assert!(fields.is_empty(), "a `@@rust_type` class declared fields");
-            bex_vm_types::ClassBody::RustType(kind)
-        }
-        None => bex_vm_types::ClassBody::Fields(fields),
+    let body = if cls.is_rust {
+        debug_assert!(fields.is_empty(), "a rust class declared fields");
+        bex_vm_types::ClassBody::Rust
+    } else {
+        bex_vm_types::ClassBody::Fields(fields)
     };
     Class {
         path,

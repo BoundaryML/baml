@@ -1295,12 +1295,12 @@ fn one_field_instance(
     finish(b, args, &roots)
 }
 
-/// The capture of an instance of the `@@rust_type` class `name`: its
+/// The capture of an instance of the rust class `name`: its
 /// declaration, with no fields, since its state records nothing a reader
 /// could use.
 fn rust_instance(program: &Program, name: &str, args: bool) -> Snapshot {
     let (class, class_name) = class_named(program, name);
-    assert!(matches!(class.body, bex_vm_types::ClassBody::RustType(_)));
+    assert!(matches!(class.body, bex_vm_types::ClassBody::Rust));
     let pool = SnapshotPool::unbounded(Limits::default());
     let mut b = pool.try_acquire().unwrap();
     let definition = recorded(program, class.type_tag);

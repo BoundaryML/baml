@@ -15,7 +15,7 @@ use sys_ops::io::{self, IoClassHttpResponse, IoNamespaceHttp};
 use sys_types::{
     BexHeap, CallId, OpOutput, SysOpContext, SysOpOutput, VmBamlError, VmInternalError, VmPanic,
     VmRustFnError,
-    resource::{HttpBodyResource, SseStreamResource},
+    resource::{ResponseBodyResource, SseStateResource},
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
@@ -232,7 +232,7 @@ fn not_writable() -> VmBamlError {
     }
 }
 
-impl HttpBodyResource for WasmResponseBody {
+impl ResponseBodyResource for WasmResponseBody {
     fn text(self: Arc<Self>) -> OpOutput<String> {
         OpOutput::async_op(SendFuture(async move {
             let promise = self
@@ -403,7 +403,7 @@ impl io::IoClassHttpServer for WasmHttp {
     }
 }
 
-impl SseStreamResource for WasmSseStreamHandle {
+impl SseStateResource for WasmSseStreamHandle {
     fn next(self: Arc<Self>) -> OpOutput<Option<String>> {
         let handle = self;
 

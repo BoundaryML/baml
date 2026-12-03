@@ -1138,10 +1138,9 @@ fn deep_copy_value_recursive(
                 Object::TypeAlias(a) => vm.tlab.alloc(Object::TypeAlias(a)),
                 Object::Variant(v) => vm.tlab.alloc(Object::Variant(v)),
                 Object::RustInstance(instance) => {
-                    // Cloning the object above cloned the payload, and a
-                    // payload's clone is its copy: the VM's own state is
+                    // The state decides its copy: the VM's own state is
                     // copied, and shared or immutable state shares its `Arc`.
-                    let payload = instance.payload;
+                    let payload = instance.payload.deep_copy();
                     vm.tlab
                         .alloc(Object::RustInstance(bex_vm_types::RustInstance::new(
                             instance.class,

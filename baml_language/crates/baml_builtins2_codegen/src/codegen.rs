@@ -13,7 +13,6 @@
 
 use std::{collections::BTreeMap, fmt::Write};
 
-use baml_base::RustPayloadKind as RustDataKind;
 
 use crate::{
     rust_ident::{rust_class_type_ident, rust_field_ident, rust_field_value_ident},
@@ -247,8 +246,8 @@ fn emit_view_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
     let inner = "    ".repeat(depth + 1);
     let inner2 = "    ".repeat(depth + 2);
 
-    if let NativeClassBody::RustType(kind) = &def.body {
-        emit_rust_view_struct(out, class_name, def, *kind, depth);
+    if let NativeClassBody::Rust = def.body {
+        emit_rust_view_struct(out, class_name, def, depth);
         return;
     }
 
@@ -495,15 +494,10 @@ fn emit_copy_namespace_contents(out: &mut String, node: &ClassNamespaceNode, dep
     }
 }
 
-/// The `view::` struct of a `@@rust_type` class: the instance's type
-/// arguments and its payload, typed by the class's kind.
-fn emit_rust_view_struct(
-    out: &mut String,
-    class_name: &str,
-    def: &NativeClassDef,
-    kind: RustDataKind,
-    depth: usize,
-) {
+/// The `view::` struct of a rust class: the instance's type arguments and
+/// its state, typed by the class's state type
+/// ([`NativeClassDef::payload_type`]).
+fn emit_rust_view_struct(out: &mut String, class_name: &str, def: &NativeClassDef, depth: usize) {
     let indent = "    ".repeat(depth);
     let inner = "    ".repeat(depth + 1);
     let inner2 = "    ".repeat(depth + 2);
@@ -520,70 +514,48 @@ fn emit_rust_view_struct(
     .unwrap();
     writeln!(out, "{inner2}&self.instance.class_type_args").unwrap();
     writeln!(out, "{inner}}}\n").unwrap();
-    // A kind's spelling is also its payload type's name and its variant's.
-    match kind.spelling() {
-        // An opaque payload, reached by downcasting.
-        None => {
-            writeln!(
-                out,
-                "{inner}pub fn payload<T: bex_vm_types::BexRustData>(&self) -> &'a T {{"
-            )
-            .unwrap();
-            writeln!(out, "{inner2}match &self.instance.payload {{").unwrap();
-            writeln!(
-                out,
-                "{inner2}    bex_vm_types::RustPayload::Foreign(data) => data"
-            )
-            .unwrap();
-            writeln!(out, "{inner2}        .downcast_ref::<T>()").unwrap();
-            writeln!(
-                out,
-                "{inner2}        .expect(\"{class_name}: payload downcast failed\"),"
-            )
-            .unwrap();
-            writeln!(
-                out,
-                "{inner2}    other => unreachable!(\"{class_name} holds a {{:?}} payload\", other.kind()),"
-            )
-            .unwrap();
-            writeln!(out, "{inner2}}}").unwrap();
-            writeln!(out, "{inner}}}\n").unwrap();
-        }
-        // The kind's own payload. Native code builds an instance only with
-        // its class's kind (`RustInstance::fits`, debug-asserted at
-        // allocation), so no other variant is here.
-        Some(spelling) => {
-            writeln!(
-                out,
-                "{inner}pub fn payload(&self) -> &'a bex_vm_types::payload::{spelling} {{"
-            )
-            .unwrap();
-            writeln!(out, "{inner2}match &self.instance.payload {{").unwrap();
-            writeln!(
-                out,
-                "{inner2}    bex_vm_types::RustPayload::{spelling}(payload) => payload,"
-            )
-            .unwrap();
-            writeln!(
-                out,
-                "{inner2}    other => unreachable!(\"{class_name} holds a {{:?}} payload\", other.kind()),"
-            )
-            .unwrap();
-            writeln!(out, "{inner2}}}").unwrap();
-            writeln!(out, "{inner}}}\n").unwrap();
-        }
-    }
+    // Native code builds an instance only with its class's state type, so no
+    // other type is here.
+    let state = def.payload_type();
+    writeln!(
+        out,
+        "{inner}pub fn payload(&self) -> &'a <{state} as bex_vm_types::PayloadState>::Target {{"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "{inner2}<{state} as bex_vm_types::PayloadState>::state(&self.instance.payload)"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "{inner2}    .unwrap_or_else(|| unreachable!(\"{class_name} holds a {{:?}} payload\", self.instance.payload))"
+    )
+    .unwrap();
+    writeln!(out, "{inner}}}\n").unwrap();
+    writeln!(out, "{inner}/// A new handle to the payload, which outlives the instance's borrow.").unwrap();
+    writeln!(out, "{inner}pub fn share(&self) -> {state} {{").unwrap();
+    writeln!(
+        out,
+        "{inner2}<{state} as bex_vm_types::PayloadState>::from_payload(&self.instance.payload)"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "{inner2}    .unwrap_or_else(|| unreachable!(\"{class_name} holds a {{:?}} payload\", self.instance.payload))"
+    )
+    .unwrap();
+    writeln!(out, "{inner}}}\n").unwrap();
     writeln!(out, "{indent}}}\n").unwrap();
 }
 
-/// The `copy::` struct of a `@@rust_type` class: the payload, typed by the
-/// class's kind, and `to_value` building the instance. A generic class takes
+/// The `copy::` struct of a rust class: the payload, typed by the class's
+/// state type, and `to_value` building the instance. A generic class takes
 /// its type arguments, which only the caller knows.
 fn emit_rust_copy_struct(
     out: &mut String,
     class_name: &str,
     def: &NativeClassDef,
-    kind: RustDataKind,
     depth: usize,
 ) {
     let indent = "    ".repeat(depth);
@@ -594,22 +566,7 @@ fn emit_rust_copy_struct(
 
     writeln!(out, "{indent}/// Generated from `{}`", def.source_file).unwrap();
     writeln!(out, "{indent}pub struct {class_ident} {{").unwrap();
-    match kind.spelling() {
-        None => {
-            writeln!(
-                out,
-                "{inner}pub payload: Arc<dyn bex_vm_types::BexRustData>,"
-            )
-            .unwrap();
-        }
-        Some(spelling) => {
-            writeln!(
-                out,
-                "{inner}pub payload: bex_vm_types::payload::{spelling},"
-            )
-            .unwrap();
-        }
-    }
+    writeln!(out, "{inner}pub payload: {},", def.payload_type()).unwrap();
     writeln!(out, "{indent}}}\n").unwrap();
     writeln!(out, "{indent}impl {class_ident} {{").unwrap();
     let type_args_param = if def.generic_params.is_empty() {
@@ -628,13 +585,9 @@ fn emit_rust_copy_struct(
     } else {
         "class_type_args"
     };
-    let payload = match kind.spelling() {
-        None => "bex_vm_types::RustPayload::Foreign(self.payload)".to_string(),
-        Some(spelling) => format!("bex_vm_types::RustPayload::{spelling}(self.payload)"),
-    };
     writeln!(
         out,
-        "{inner2}vm.alloc_rust_instance(class_ptr, {type_args}, {payload})"
+        "{inner2}vm.alloc_rust_instance(class_ptr, {type_args}, bex_vm_types::PayloadState::into_payload(self.payload))"
     )
     .unwrap();
     writeln!(out, "{inner}}}").unwrap();
@@ -642,8 +595,8 @@ fn emit_rust_copy_struct(
 }
 
 fn emit_copy_struct(out: &mut String, class_name: &str, def: &NativeClassDef, depth: usize) {
-    if let NativeClassBody::RustType(kind) = &def.body {
-        emit_rust_copy_struct(out, class_name, def, *kind, depth);
+    if let NativeClassBody::Rust = def.body {
+        emit_rust_copy_struct(out, class_name, def, depth);
         return;
     }
     let indent = "    ".repeat(depth);
@@ -1830,9 +1783,9 @@ fn emit_immut_receiver_extraction_indented(
         // matching `receiver_input_type_with_vm_usage`.
         _ if recv.instance_backed && !needs_owned => {
             let view_path = receiver_view_path(recv);
-            // A `@@rust_type` instance is read by reference; a field-backed
+            // A rust class's instance is read by reference; a field-backed
             // one is an `InstanceRef`, which its view borrows.
-            let (as_instance, borrow) = if recv.rust_type.is_some() {
+            let (as_instance, borrow) = if recv.rust_class {
                 ("as_rust_instance", "")
             } else {
                 ("as_instance", "&")
@@ -2984,7 +2937,9 @@ mod tests {
             "Regex view should hold &RustInstance:\n{output}"
         );
         assert!(
-            output.contains("pub fn payload(&self) -> &'a bex_vm_types::payload::Regex"),
+            output.contains(
+                "pub fn payload(&self) -> &'a <bex_vm_types::payload::baml::regex::Regex as bex_vm_types::PayloadState>::Target"
+            ),
             "Regex view should read its Regex payload:\n{output}"
         );
     }
@@ -2996,7 +2951,7 @@ mod tests {
 
         // A tagged class's copy holds its payload.
         assert!(
-            output.contains("pub payload: bex_vm_types::payload::Regex"),
+            output.contains("pub payload: bex_vm_types::payload::baml::regex::Regex"),
             "copy struct should hold the Regex payload:\n{output}"
         );
         // to_value method

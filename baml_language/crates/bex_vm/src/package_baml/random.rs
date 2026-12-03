@@ -4,11 +4,13 @@
 //! sys-ops path (`sys_native` / `bridge_wasm`); the seedable PRNGs implemented
 //! here run inline in the VM.
 //!
-//! Each generator is a `@@rust_type` instance owning its state. Drawing goes
+//! Each generator is a rust class instance owning its state. Drawing goes
 //! through the state's mutex: advancing it needs interior mutability, and
 //! concurrent draws from one generator across `spawn` fibers are serialized
 //! rather than racing on the backing `RngCore` state. A deep copy copies the
 //! state, so the copy draws the same stream from then on, independently.
+
+use std::sync::Arc;
 
 use bex_vm_types::{OwnedState, types::Value};
 use rand_chacha::ChaCha20Rng;
@@ -83,7 +85,7 @@ impl BamlClassRandomXoshiro256PlusPlus for PackageBamlImpl {
     fn _new(vm: &mut BexVm, seed: &[u8]) -> Result<Value, VmRustFnError> {
         let rng = XoshiroRng::from_seed(seed_array(seed)?);
         Ok(copy::random::Xoshiro256PlusPlus {
-            payload: Box::new(OwnedState::new(rng)),
+            payload: Arc::new(OwnedState::new(rng)),
         }
         .to_value(vm))
     }
@@ -114,7 +116,7 @@ impl BamlClassRandomChaCha20 for PackageBamlImpl {
     fn _new(vm: &mut BexVm, seed: &[u8]) -> Result<Value, VmRustFnError> {
         let rng = ChaCha20Rng::from_seed(seed_array(seed)?);
         Ok(copy::random::ChaCha20 {
-            payload: Box::new(OwnedState::new(rng)),
+            payload: Arc::new(OwnedState::new(rng)),
         }
         .to_value(vm))
     }

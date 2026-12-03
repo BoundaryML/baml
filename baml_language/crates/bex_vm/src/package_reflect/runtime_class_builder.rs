@@ -1,6 +1,6 @@
 //! BEP-066 recursive runtime-class builders.
 //!
-//! A builder's state is plain Rust data in a `@@rust_type` instance, and a
+//! A builder's state is plain Rust data in a rust class instance, and a
 //! pending type's op is a BAML enum variant. Every BAML heap value retained by
 //! a builder or pending expression is stored in an ordinary instance/array
 //! field, so existing GC tracing and relocation remain the single source of
@@ -20,7 +20,7 @@ use baml_compiler_diagnostics::{
 };
 use bex_heap::TlabHolder;
 use bex_vm_types::{
-    HeapPtr, MeteredGuard, MeteredMutex,
+    HeapPtr, MeteredGuard, MeteredMutex, PayloadState,
     class_builder::{BuilderField, BuilderState, JsonAttrs},
     types::{Class, ClassField, Object, TypeValue, Value},
 };
@@ -44,7 +44,7 @@ const PENDING_OP: baml_base::LangItem = crate::lang_items::REFLECT_CLASS_PENDING
 static NEXT_BUILDER_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A builder's shared state, which its `_state` instance holds.
-type BuilderHandle = bex_vm_types::payload::ClassBuilder;
+type BuilderHandle = bex_vm_types::payload::reflect::class::_BuilderState;
 
 /// How a pending type is built from its roots: a `reflect.class._PendingOp`,
 /// whose variants are these, in this order.
@@ -175,7 +175,7 @@ fn builder_parts(vm: &BexVm, value: Value) -> Result<(HeapPtr, BuilderHandle), S
         .as_rust_instance(&instance.load_value(0))
         .map(|state| &state.payload)
     {
-        Ok(bex_vm_types::RustPayload::ClassBuilder(state)) => Arc::clone(state),
+        Ok(payload) if let Some(state) = BuilderHandle::from_payload(payload) => state,
         _ => return Err("builder has invalid native state".to_string()),
     };
     Ok((ptr, handle))

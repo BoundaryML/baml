@@ -551,7 +551,7 @@ exercises are marked:
 | `ty_value` | the type, each `live` head followed by handle | yes (`BamlType`) |
 | `handle` with `HOST_VALUE_CALLABLE` (15) | `BexExternalValue::HostCallable` with its stated function type; bypasses `HANDLE_TABLE` | yes (host callable — `HostCalls.registerCallable`) |
 | `handle` with `HOST_VALUE_OPAQUE` (16) | `BexExternalValue::HostValue`; bypasses `HANDLE_TABLE` | a `BamlHandle` the engine sent back (one registry count per send); a raised exception's registration travels as `HostException.handle` in the `HostCallCompletion`, and the engine builds the `baml.errors.HostCallable` around it |
-| other `handle` | drains the key from `HANDLE_TABLE` and converts the entry | yes (opaque `@@rust_type` instance, bare handle, stream receiver) |
+| other `handle` | drains the key from `HANDLE_TABLE` and converts the entry | yes (opaque rust class instance, bare handle, stream receiver) |
 
 The engine receives the decoded kwargs and the called function FQN. Any missing
 required arg, extra arg, or structural type mismatch is an engine-boundary
@@ -584,7 +584,7 @@ encoder error.
   (`WireWriter.java:77-90`).
 - Handle-backed values are wire keys with clone-for-wire + drain lifetime rules,
   not ordinary class serialization (`BamlHandle.java:16-33, 115-122`): opaque
-  `@@rust_type` instances and the `BamlStream` receiver clone their key on the
+  rust class instances and the `BamlStream` receiver clone their key on the
   way out (a media value goes as its portable `media_value` instead); **host callables** register in the Java-side registry and
   ride `handle{HOST_VALUE_CALLABLE}` (no clone — each send takes a registry
   count, given back via `hostRelease(key, count)`), and an opaque host throwable

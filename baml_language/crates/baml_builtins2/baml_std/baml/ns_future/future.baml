@@ -34,40 +34,28 @@ class Future<T, E> {
     ///
     /// Returns `true` if this call fired the token, `false` if the future was
     /// already settled or cancellation was already requested.
-    function cancel(self) -> bool throws never {
-        $rust_function
-    }
+    rust function cancel(self) -> bool throws never
 
     /// `true` if the future has reached a terminal state (Ready, Error,
     /// or Cancelled). Once `true`, this method's result never changes.
-    function is_settled(self) -> bool throws never {
-        $rust_function
-    }
+    rust function is_settled(self) -> bool throws never
 
     /// `true` if the future was cancelled before producing a value.
     /// Implies `is_settled() == true`.
-    function is_cancelled(self) -> bool throws never {
-        $rust_function
-    }
+    rust function is_cancelled(self) -> bool throws never
 
     /// `true` if the future settled with a successful value. Implies
     /// `is_settled() == true`.
-    function is_result(self) -> bool throws never {
-        $rust_function
-    }
+    rust function is_result(self) -> bool throws never
 
     /// `true` if the future settled with an error. Implies
     /// `is_settled() == true`.
-    function is_error(self) -> bool throws never {
-        $rust_function
-    }
+    rust function is_error(self) -> bool throws never
 
     /// Return the current state of the future as a [`State`]
     /// variant.
     //baml:mut_vm
-    function state(self) -> State throws never {
-        $rust_function
-    }
+    rust function state(self) -> State throws never
 
     /// Where the task settling this future is right now: its stack, outermost
     /// frame first, standard-library frames left out. `null` once the future
@@ -91,24 +79,20 @@ class Future<T, E> {
     }
 
     /// (internal) The id the engine knows this future's task by.
-    function _id(self) -> int throws never {
-        $rust_function
-    }
+    rust function _id(self) -> int throws never
 }
 
 /// (internal) What holds up the task settling future `future_id`: that
 /// task, every task it waits on, directly or through others, and any deadlock
 /// among them, as the stuck-task report prints them. Empty when no task
 /// settles it. The engine answers it, pausing every task to read it.
-function _task_report(future_id: int) -> string throws never {
-    $rust_io_function
-}
+//rust:io
+rust function _task_report(future_id: int) -> string throws never
 
 /// (internal) The stack of the task settling future `future_id`, or `null`
 /// when no task does. The engine answers it, pausing every task to read it.
-function _task_stack(future_id: int) -> root.errors.StackTrace? throws never {
-    $rust_io_function
-}
+//rust:io
+rust function _task_stack(future_id: int) -> root.errors.StackTrace? throws never
 
 // BEP-034 combinators over a homogeneous array of futures (all sharing value
 // type `T` and error type `E`). The inputs are already running, so awaiting

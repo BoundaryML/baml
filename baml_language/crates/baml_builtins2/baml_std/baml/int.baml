@@ -44,9 +44,7 @@ class Int {
     /// (3).abs()              // 3
     /// int.min_value().abs()  // int.min_value()
     /// ```
-    function abs(self) -> int throws never {
-        $rust_function
-    }
+    rust function abs(self) -> int throws never
 
     // `min` / `max` / `clamp` are NOT declared here. They come from
     // `baml.ops.Compare`, which `int` implements — one definition of "smaller"
@@ -75,9 +73,7 @@ class Int {
     /// (16).isqrt()   // 4
     /// (-1).isqrt()   // throws
     /// ```
-    function isqrt(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function isqrt(self) -> int throws root.errors.InvalidArgument
 
     /// Returns `self ** exp`, saturating instead of wrapping on overflow:
     /// `int.max_value()` for positive overflow, `int.min_value()` for negative.
@@ -97,9 +93,7 @@ class Int {
     /// (-2).pow(3)      // -8
     /// (10).pow(100)    // saturates to int.max_value()
     /// ```
-    function pow(self, exp: int) -> int throws never {
-        $rust_function
-    }
+    rust function pow(self, exp: int) -> int throws never
 
     /// Returns the largest `n` such that `base ** n <= self`: the logarithm of
     /// `self` in `base`, rounded down.
@@ -117,9 +111,7 @@ class Int {
     /// (0).ilog(10)      // throws
     /// (10).ilog(1)      // throws
     /// ```
-    function ilog(self, base: int) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust function ilog(self, base: int) -> int throws root.errors.InvalidArgument
 
     // ─── Bit operations ───────────────────────────────────────────────────────
     //
@@ -136,9 +128,7 @@ class Int {
     /// (1).leading_zeros()  // 63
     /// (-1).leading_zeros() // 0   (all ones)
     /// ```
-    function leading_zeros(self) -> int throws never {
-        $rust_function
-    }
+    rust function leading_zeros(self) -> int throws never
 
     /// Returns the number of leading one bits.
     ///
@@ -148,9 +138,7 @@ class Int {
     /// (0).leading_ones()   // 0
     /// (-1).leading_ones()  // 64
     /// ```
-    function leading_ones(self) -> int throws never {
-        $rust_function
-    }
+    rust function leading_ones(self) -> int throws never
 
     /// Returns the number of trailing zero bits.
     ///
@@ -161,9 +149,7 @@ class Int {
     /// (8).trailing_zeros()  // 3   (binary 1000)
     /// (1).trailing_zeros()  // 0
     /// ```
-    function trailing_zeros(self) -> int throws never {
-        $rust_function
-    }
+    rust function trailing_zeros(self) -> int throws never
 
     /// Returns the number of trailing one bits.
     ///
@@ -174,9 +160,7 @@ class Int {
     /// (8).trailing_ones()   // 0
     /// (-1).trailing_ones()  // 64
     /// ```
-    function trailing_ones(self) -> int throws never {
-        $rust_function
-    }
+    rust function trailing_ones(self) -> int throws never
 
     /// Returns the total number of zero bits.
     ///
@@ -186,9 +170,7 @@ class Int {
     /// (0).count_zeros()   // 64
     /// (-1).count_zeros()  // 0
     /// ```
-    function count_zeros(self) -> int throws never {
-        $rust_function
-    }
+    rust function count_zeros(self) -> int throws never
 
     /// Returns the total number of one bits, also known as the population
     /// count or "popcount".
@@ -200,9 +182,7 @@ class Int {
     /// (7).count_ones()   // 3
     /// (-1).count_ones()  // 64
     /// ```
-    function count_ones(self) -> int throws never {
-        $rust_function
-    }
+    rust function count_ones(self) -> int throws never
 
     // ─── Parsing ──────────────────────────────────────────────────────────────
 
@@ -228,9 +208,7 @@ class Int {
     /// int.parse(" 5 ")      // throws — whitespace; trim first
     /// int.parse("99999999999999999999")  // throws — out of range
     /// ```
-    function parse(text: string) -> int throws root.errors.ParseError {
-        $rust_function
-    }
+    rust function parse(text: string) -> int throws root.errors.ParseError
 
     /// Returns a uniformly distributed random integer in the half-open range
     /// `[lower, upper)`, drawn from `rng`.
@@ -278,9 +256,7 @@ class Int {
 
     /// (internal) Maps one full-range draw onto `[lower, upper)`, returning
     /// `upper` when the draw must be rejected.
-    function _random_in_range(draw: int, lower: int, upper: int) -> int throws never {
-        $rust_function
-    }
+    rust function _random_in_range(draw: int, lower: int, upper: int) -> int throws never
 
     // ─── Constants (as zero-arg static methods) ───────────────────────────────
 

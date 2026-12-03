@@ -255,45 +255,8 @@ impl Scratch {
                     match self.add(&mut b.leaves(), class, depth + 1) {
                         SnapshotValue::Object(declaration) => {
                             match &instance.payload {
-                                bex_vm_types::RustPayload::Foreign(_)
-                                | bex_vm_types::RustPayload::DefaultHasher(_)
-                                | bex_vm_types::RustPayload::Sha256(_)
-                                | bex_vm_types::RustPayload::Aes256GcmSiv(_)
-                                | bex_vm_types::RustPayload::Aes128GcmSiv(_)
-                                | bex_vm_types::RustPayload::ChaCha20Poly1305(_)
-                                | bex_vm_types::RustPayload::XChaCha20Poly1305(_)
-                                | bex_vm_types::RustPayload::Regex(_)
-                                | bex_vm_types::RustPayload::CsvRecord(_)
-                                | bex_vm_types::RustPayload::Semaphore(_)
-                                | bex_vm_types::RustPayload::Permit(_)
-                                | bex_vm_types::RustPayload::Ticket(_)
-                                | bex_vm_types::RustPayload::CancelToken(_)
-                                | bex_vm_types::RustPayload::SpanId(_)
-                                | bex_vm_types::RustPayload::TraceOptions(_)
-                                | bex_vm_types::RustPayload::ReservedSpan(_)
-                                | bex_vm_types::RustPayload::File(_)
-                                | bex_vm_types::RustPayload::Glob(_)
-                                | bex_vm_types::RustPayload::OutputFormat(_)
-                                | bex_vm_types::RustPayload::Lock(_)
-                                | bex_vm_types::RustPayload::TcpStream(_)
-                                | bex_vm_types::RustPayload::TcpListener(_)
-                                | bex_vm_types::RustPayload::UdpSocket(_)
-                                | bex_vm_types::RustPayload::Xoshiro256PlusPlus(_)
-                                | bex_vm_types::RustPayload::ChaCha20(_)
-                                | bex_vm_types::RustPayload::InterfaceWitness(_)
-                                | bex_vm_types::RustPayload::CsvReader(_)
-                                | bex_vm_types::RustPayload::CsvWriter(_)
-                                | bex_vm_types::RustPayload::ClassBuilder(_)
-                                | bex_vm_types::RustPayload::ChildProcess(_)
-                                | bex_vm_types::RustPayload::ReadPipe(_)
-                                | bex_vm_types::RustPayload::WritePipe(_)
-                                | bex_vm_types::RustPayload::WebSocket(_)
-                                | bex_vm_types::RustPayload::HttpBody(_)
-                                | bex_vm_types::RustPayload::SseStream(_)
-                                | bex_vm_types::RustPayload::HttpServer(_)
-                                | bex_vm_types::RustPayload::TlsKeys(_)
-                                | bex_vm_types::RustPayload::HostValue(_)
-                                | bex_vm_types::RustPayload::Prompt(_) => {}
+                                bex_vm_types::RustPayload::Data(_)
+                                | bex_vm_types::RustPayload::InterfaceWitness(_) => {}
                             }
                             let type_arguments: SmallVec<[(OwnedType, bool); 2]> =
                                 if instance.class_type_args.is_empty() {
@@ -653,7 +616,7 @@ mod tests {
         RealizedTy::Null
     }
 
-    /// An instance of a bare `@@rust_type` class around `payload`.
+    /// An instance of a bare rust class around `payload`.
     fn foreign_instance(
         vm: &mut crate::BexVm,
         payload: Arc<dyn bex_vm_types::BexRustData>,
@@ -663,7 +626,7 @@ mod tests {
             is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Opaque,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Opaque")),
-            body: bex_vm_types::ClassBody::RustType(baml_base::RustPayloadKind::Foreign),
+            body: bex_vm_types::ClassBody::Rust,
             description: None,
             alias: None,
             docstring: None,
@@ -680,7 +643,7 @@ mod tests {
         vm.alloc_rust_instance(
             class,
             bex_vm_types::ThinVec::new(),
-            bex_vm_types::RustPayload::Foreign(payload),
+            bex_vm_types::RustPayload::Data(payload),
         )
     }
 

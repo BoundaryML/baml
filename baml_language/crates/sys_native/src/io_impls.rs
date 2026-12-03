@@ -13,7 +13,7 @@ use sys_ops::io::{
 use sys_types::{
     OpOutput,
     resource::{
-        ChildProcessResource, Datagram, FileResource, FileSeekFromWhence, GlobResource,
+        SubprocessStateResource, Datagram, FileResource, FileSeekFromWhence, GlobResource,
         GlobScanStart, ProcessExit, ReadPipeResource, TcpListenerResource, TcpStreamResource,
         UdpSocketResource, WritePipeResource,
     },
@@ -1568,7 +1568,7 @@ impl WritePipeResource for WritePipeHandle {
     }
 }
 
-impl ChildProcessResource for LiveProcessHandle {
+impl SubprocessStateResource for LiveProcessHandle {
     fn wait(
         self: Arc<Self>,
         timeout_nanos: Option<Arc<num_bigint::BigInt>>,

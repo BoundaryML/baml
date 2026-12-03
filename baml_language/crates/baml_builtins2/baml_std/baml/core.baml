@@ -8,9 +8,7 @@
 /// future nested inside `value` is shared, not duplicated.
 //baml:mut_vm
 //baml:fallible
-function deep_copy<T>(value: T) -> T throws never {
-    $rust_function
-}
+rust function deep_copy<T>(value: T) -> T throws never
 
 /// Implemented by all concrete types.
 ///

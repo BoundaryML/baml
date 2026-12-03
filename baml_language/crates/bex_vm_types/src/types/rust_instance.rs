@@ -1,24 +1,96 @@
-//! Instances of `@@rust_type` classes.
+//! Instances of rust classes.
 //!
-//! A class tagged `@@rust_type` keeps its state in Rust rather than in BAML
-//! fields. Its instance is one heap object: the class it belongs to, the type
-//! arguments it was built at, and the state itself, which no BAML code can
-//! name, read, or reassign. That is what keeps the state tied to exactly one
-//! class at exactly its type arguments: nothing can move an `OrderedSet<int>`'s
+//! A rust class keeps its state in Rust rather than in BAML fields. Its
+//! instance is one heap object: the class it belongs to, the type arguments
+//! it was built at, and the state itself, which no BAML code can name, read,
+//! or reassign. That is what keeps the state tied to exactly one class at
+//! exactly its type arguments: nothing can move an `OrderedSet<int>`'s
 //! members under an `OrderedSet<string>`, because there is no field to move.
 //!
-//! The kind of state is one [`RustPayload`] variant per tagged kind, and every
-//! behavior a heap value has — tracing, copying, comparing, hashing,
-//! rendering, crossing to the host — matches on it exhaustively, so a new kind
-//! is a decision at each of them rather than a fallback.
+//! The state is a Rust value of any type that implements [`BexRustData`],
+//! held in an `Arc`. Everything a heap value does that depends on the state
+//! (measuring it, copying it, reporting its traced request) is a method of
+//! that trait, so the runtime never needs to know the type. A native names
+//! the type it expects and downcasts, which fails loudly on a mismatch.
 
 use std::sync::Arc;
 
-use baml_base::RustPayloadKind;
+use crate::{BexRustData, HeapPtr, RustDataArc};
 
-use crate::{BexRustData, HeapPtr};
+/// How a state type is held in a [`RustPayload`]: a shared `Arc` of a
+/// [`BexRustData`] is the payload itself, and a resource the platform
+/// implements is wrapped in its generated state type.
+pub trait PayloadState: Sized {
+    /// What the state is a handle to, borrowed from the payload.
+    type Target: ?Sized;
+    /// A payload holding this state.
+    fn into_payload(self) -> RustPayload;
+    /// The state `payload` holds, if it is of this type: a new handle to it.
+    fn from_payload(payload: &RustPayload) -> Option<Self>;
+    /// The state `payload` holds, if it is of this type, borrowed.
+    fn state(payload: &RustPayload) -> Option<&Self::Target>;
+}
 
-/// The instance of a `@@rust_type` class.
+impl<T: BexRustData> PayloadState for Arc<T> {
+    type Target = T;
+
+    fn into_payload(self) -> RustPayload {
+        RustPayload::Data(self)
+    }
+
+    fn from_payload(payload: &RustPayload) -> Option<Self> {
+        payload.share::<T>()
+    }
+
+    fn state(payload: &RustPayload) -> Option<&T> {
+        payload.downcast_ref::<T>()
+    }
+}
+
+/// The state of a class whose state type is above this crate, which its
+/// natives downcast.
+impl PayloadState for Arc<dyn BexRustData> {
+    type Target = dyn BexRustData;
+
+    fn into_payload(self) -> RustPayload {
+        RustPayload::Data(self)
+    }
+
+    fn from_payload(payload: &RustPayload) -> Option<Self> {
+        match payload {
+            RustPayload::Data(data) => Some(Arc::clone(data)),
+            RustPayload::InterfaceWitness(_) => None,
+        }
+    }
+
+    fn state(payload: &RustPayload) -> Option<&(dyn BexRustData + 'static)> {
+        match payload {
+            RustPayload::Data(data) => Some(&**data),
+            RustPayload::InterfaceWitness(_) => None,
+        }
+    }
+}
+
+impl PayloadState for Box<crate::InterfaceWitness> {
+    type Target = crate::InterfaceWitness;
+
+    fn into_payload(self) -> RustPayload {
+        RustPayload::InterfaceWitness(self)
+    }
+
+    fn from_payload(payload: &RustPayload) -> Option<Self> {
+        Self::state(payload).map(|witness| Box::new(witness.clone()))
+    }
+
+    fn state(payload: &RustPayload) -> Option<&crate::InterfaceWitness> {
+        match payload {
+            RustPayload::InterfaceWitness(witness) => Some(witness),
+            RustPayload::Data(_) => None,
+        }
+    }
+}
+
+/// The instance of a rust class.
 ///
 /// The class and type arguments are what a field-backed instance's cell
 /// holds (see [`InstanceRef`](crate::InstanceRef)); the payload stands in for
@@ -39,205 +111,272 @@ pub struct RustInstance {
     pub cleaned: crate::CleanupLatch,
 }
 
-/// The payload type of each kind, named as the kind: what a native reads
-/// from, and builds, an instance of a class tagged `@@rust_type("Kind")`.
+/// The state type of each of the standard library's rust classes, at the
+/// class's BAML path: `baml.regex.Regex` keeps a [`payload::baml::regex::Regex`].
+/// What a native reads from, and builds, an instance of the class. Each
+/// converts to and from a [`RustPayload`] through [`PayloadState`]. The
+/// generated glue names a class's state by this path alone, so a rust class
+/// with no state type here fails to build.
+///
+/// A class whose state is a type of a crate above this one keeps an
+/// `Arc<dyn BexRustData>`, which its natives downcast.
+#[allow(non_snake_case)]
 pub mod payload {
-    use std::sync::Arc;
+    pub mod ai {
+        use std::sync::Arc;
 
-    use crate::OwnedState;
+        /// An `ai.Prompt`'s rendered prompt, immutable and shared.
+        pub type Prompt = Arc<crate::PromptAst>;
+        /// An `ai.OutputFormat`: the platform's schema of an output type.
+        pub type OutputFormat = Arc<dyn crate::resource::OutputFormatResource>;
+    }
 
-    /// A `baml.hash.DefaultHasher`'s state, the VM's own.
-    pub type DefaultHasher = Box<OwnedState<std::hash::DefaultHasher>>;
-    /// A `baml.crypto.Sha256`'s compression state, the VM's own.
-    pub type Sha256 = Box<OwnedState<sha2::Sha256>>;
-    /// A `baml.crypto.Aes256GcmSiv`'s key schedule, which never changes.
-    pub type Aes256GcmSiv = Arc<aes_gcm_siv::Aes256GcmSiv>;
-    /// A `baml.crypto.Aes128GcmSiv`'s key schedule, which never changes.
-    pub type Aes128GcmSiv = Arc<aes_gcm_siv::Aes128GcmSiv>;
-    /// A `baml.crypto.ChaCha20Poly1305`'s key, which never changes.
-    pub type ChaCha20Poly1305 = Arc<chacha20poly1305::ChaCha20Poly1305>;
-    /// A `baml.crypto.XChaCha20Poly1305`'s key, which never changes.
-    pub type XChaCha20Poly1305 = Arc<chacha20poly1305::XChaCha20Poly1305>;
-    /// A `baml.regex.Regex`'s compiled program, which never changes.
-    pub type Regex = Arc<sys_regex::Program>;
-    /// A `baml.csv.Record`'s parsed cells, which never change.
-    pub type CsvRecord = Arc<crate::CsvRecord>;
-    /// A `baml.sync.Semaphore`'s admission state, which every holder shares:
-    /// the sharing is what a semaphore is.
-    pub type Semaphore = Arc<crate::LimitInner>;
-    /// A `baml.spawn.CancelToken`'s sources, which every holder shares with
-    /// the tasks it cancels.
-    pub type CancelToken = Arc<crate::cancellation::CancelTokenState>;
-    /// A `trace.SpanId`'s recording key, a value compared by what it names.
-    /// Boxed to keep every variant pointer-sized.
-    pub type SpanId = Box<crate::trace::SpanId>;
-    /// A `trace.Options`'s settings, which never change: a builder makes new
-    /// options.
-    pub type TraceOptions = Arc<crate::trace::TraceOptionsData>;
-    /// A `trace.ReservedSpan`'s reservation, whose single attachment every
-    /// holder shares.
-    pub type ReservedSpan = Arc<crate::trace::ReservedSpanData>;
-    /// A `baml.fs.File`: the platform's open file, which every holder shares.
-    pub type File = Arc<dyn crate::resource::FileResource>;
-    /// A `baml.glob.Glob`: the platform's compiled pattern.
-    pub type Glob = Arc<dyn crate::resource::GlobResource>;
-    /// A `baml.net.TcpStream`: the platform's connection, which every holder
-    /// shares.
-    pub type TcpStream = Arc<dyn crate::resource::TcpStreamResource>;
-    /// A `baml.net.TcpListener`: the platform's listener, which every holder
-    /// shares.
-    pub type TcpListener = Arc<dyn crate::resource::TcpListenerResource>;
-    /// A `baml.net.UdpSocket`: the platform's socket, which every holder
-    /// shares.
-    pub type UdpSocket = Arc<dyn crate::resource::UdpSocketResource>;
-    /// A `baml.random.Xoshiro256PlusPlus`'s generator state, the VM's own.
-    pub type Xoshiro256PlusPlus = Box<OwnedState<rand_xoshiro::Xoshiro256PlusPlus>>;
-    /// A `baml.random.ChaCha20`'s generator state, the VM's own.
-    pub type ChaCha20 = Box<OwnedState<rand_chacha::ChaCha20Rng>>;
-    /// A `reflect.interface.Implementation`'s witness, which never changes:
-    /// linking a field builds a new one. It holds heap edges.
-    pub type InterfaceWitness = Box<crate::InterfaceWitness>;
-    /// A `baml.csv.Reader`'s state, which its reader shares with every copy:
-    /// it is tied to the reader's file. Growth is charged when it is locked.
-    pub type CsvReader = Arc<crate::MeteredMutex<crate::csv::ReaderState>>;
-    /// A `baml.csv.Writer`'s state, shared like a reader's.
-    pub type CsvWriter = Arc<crate::MeteredMutex<crate::csv::WriterState>>;
-    /// A `reflect.class.Builder`'s state, which every copy of the builder
-    /// shares: it is one definition being built.
-    pub type ClassBuilder = Arc<crate::MeteredMutex<crate::class_builder::BuilderState>>;
-    /// A `baml.sys.Process`'s child: the platform's running process, which
-    /// every holder shares.
-    pub type ChildProcess = Arc<dyn crate::resource::ChildProcessResource>;
-    /// A `baml.sys.ReadPipe`: the platform's pipe, which every holder shares.
-    pub type ReadPipe = Arc<dyn crate::resource::ReadPipeResource>;
-    /// A `baml.sys.WritePipe`: the platform's pipe, which every holder shares.
-    pub type WritePipe = Arc<dyn crate::resource::WritePipeResource>;
-    /// A `baml.ws.WebSocket`: the platform's connected socket, which every
-    /// holder shares.
-    pub type WebSocket = Arc<dyn crate::resource::WebSocketResource>;
-    /// A `baml.http.Response`'s body: the platform's, which every holder
-    /// shares (a body is read at most once).
-    pub type HttpBody = Arc<dyn crate::resource::HttpBodyResource>;
-    /// A `baml.http.SseStream`'s state: the platform's event stream, which
-    /// every holder shares.
-    pub type SseStream = Arc<dyn crate::resource::SseStreamResource>;
-    /// A `baml.http.Server`'s bound listener, which every holder shares.
-    pub type HttpServer = Arc<crate::http::ServerState>;
-    /// A `baml.http.TlsConfig`'s parsed keys, immutable and shared.
-    pub type TlsKeys = Arc<crate::http::TlsKeys>;
-    /// A `baml.host.Value`: the host's reference to its own value, which
-    /// every holder shares.
-    pub type HostValue = Arc<bex_resource_types::HostValueArc>;
-    /// An `ai.Prompt`'s rendered prompt, immutable and shared.
-    pub type Prompt = Arc<crate::PromptAst>;
-    /// An `ai.OutputFormat`: the platform's schema of an output type.
-    pub type OutputFormat = Arc<dyn crate::resource::OutputFormatResource>;
-    /// A `baml.fs.Lock`: the platform's held lock.
-    pub type Lock = Arc<dyn crate::resource::LockResource>;
-    /// A `baml.sync.Permit`'s slot, held or queued for. Shared with the
-    /// semaphore's queue, which grants it.
-    pub type Permit = Arc<crate::PermitState>;
-    /// A `baml.sync.Ticket`: a task's place in line for contended keys,
-    /// shared with the lock table that grants it.
-    pub type Ticket = Arc<crate::Waiter>;
+    pub mod baml {
+        pub mod crypto {
+            use std::sync::Arc;
+
+            /// A `baml.crypto.Sha256`'s compression state, the VM's own.
+            pub type Sha256 = Arc<crate::OwnedState<sha2::Sha256>>;
+            /// A `baml.crypto.Aes256GcmSiv`'s key schedule, which never changes.
+            pub type Aes256GcmSiv = Arc<aes_gcm_siv::Aes256GcmSiv>;
+            /// A `baml.crypto.Aes128GcmSiv`'s key schedule, which never changes.
+            pub type Aes128GcmSiv = Arc<aes_gcm_siv::Aes128GcmSiv>;
+            /// A `baml.crypto.ChaCha20Poly1305`'s key, which never changes.
+            pub type ChaCha20Poly1305 = Arc<chacha20poly1305::ChaCha20Poly1305>;
+            /// A `baml.crypto.XChaCha20Poly1305`'s key, which never changes.
+            pub type XChaCha20Poly1305 = Arc<chacha20poly1305::XChaCha20Poly1305>;
+        }
+
+        pub mod csv {
+            use std::sync::Arc;
+
+            /// A `baml.csv.Record`'s parsed cells, which never change.
+            pub type Record = Arc<crate::CsvRecord>;
+            /// A `baml.csv.Reader`'s state, which its reader shares with every
+            /// copy: it is tied to the reader's file. Growth is charged when it
+            /// is locked.
+            pub type _ReaderState = Arc<crate::MeteredMutex<crate::csv::ReaderState>>;
+            /// A `baml.csv.Writer`'s state, shared like a reader's.
+            pub type _WriterState = Arc<crate::MeteredMutex<crate::csv::WriterState>>;
+        }
+
+        pub mod fs {
+            use std::sync::Arc;
+
+            /// A `baml.fs.File`: the platform's open file, which every holder
+            /// shares.
+            pub type File = Arc<dyn crate::resource::FileResource>;
+            /// A `baml.fs.Lock`: the platform's held lock.
+            pub type Lock = Arc<dyn crate::resource::LockResource>;
+        }
+
+        pub mod glob {
+            use std::sync::Arc;
+
+            /// A `baml.glob.Glob`: the platform's compiled pattern.
+            pub type Glob = Arc<dyn crate::resource::GlobResource>;
+        }
+
+        pub mod hash {
+            use std::sync::Arc;
+
+            /// A `baml.hash.DefaultHasher`'s state, the VM's own.
+            pub type DefaultHasher = Arc<crate::OwnedState<std::hash::DefaultHasher>>;
+        }
+
+        pub mod host {
+            use std::sync::Arc;
+
+            /// A `baml.host.Value`: the host's reference to its own value,
+            /// which every holder shares.
+            pub type Value = Arc<bex_resource_types::HostValueArc>;
+        }
+
+        pub mod http {
+            use std::sync::Arc;
+
+            /// A `baml.http.Response`'s body: the platform's, which every
+            /// holder shares (a body is read at most once).
+            pub type _ResponseBody = Arc<dyn crate::resource::ResponseBodyResource>;
+            /// A `baml.http.SseStream`'s state: the platform's event stream,
+            /// which every holder shares.
+            pub type _SseState = Arc<dyn crate::resource::SseStateResource>;
+            /// A `baml.http.Server`'s bound listener, which every holder shares.
+            pub type _ServerState = Arc<crate::http::ServerState>;
+            /// A `baml.http.TlsConfig`'s parsed keys, immutable and shared.
+            pub type _TlsKeys = Arc<crate::http::TlsKeys>;
+        }
+
+        pub mod net {
+            use std::sync::Arc;
+
+            /// A `baml.net.TcpStream`: the platform's connection, which every
+            /// holder shares.
+            pub type TcpStream = Arc<dyn crate::resource::TcpStreamResource>;
+            /// A `baml.net.TcpListener`: the platform's listener, which every
+            /// holder shares.
+            pub type TcpListener = Arc<dyn crate::resource::TcpListenerResource>;
+            /// A `baml.net.UdpSocket`: the platform's socket, which every
+            /// holder shares.
+            pub type UdpSocket = Arc<dyn crate::resource::UdpSocketResource>;
+        }
+
+        pub mod random {
+            use std::sync::Arc;
+
+            /// A `baml.random.Xoshiro256PlusPlus`'s generator state, the VM's
+            /// own.
+            pub type Xoshiro256PlusPlus = Arc<crate::OwnedState<rand_xoshiro::Xoshiro256PlusPlus>>;
+            /// A `baml.random.ChaCha20`'s generator state, the VM's own.
+            pub type ChaCha20 = Arc<crate::OwnedState<rand_chacha::ChaCha20Rng>>;
+        }
+
+        pub mod regex {
+            use std::sync::Arc;
+
+            /// A `baml.regex.Regex`'s compiled program, which never changes.
+            pub type Regex = Arc<sys_regex::Program>;
+        }
+
+        pub mod sap {
+            use std::sync::Arc;
+
+            /// A `baml.sap._ParseCache`'s parser model, built in `bex_vm`.
+            pub type _ParseCache = Arc<dyn crate::BexRustData>;
+        }
+
+        pub mod spawn {
+            use std::sync::Arc;
+
+            /// A `baml.spawn.CancelToken`'s sources, which every holder shares
+            /// with the tasks it cancels.
+            pub type CancelToken = Arc<crate::cancellation::CancelTokenState>;
+        }
+
+        pub mod sync {
+            use std::sync::Arc;
+
+            /// A `baml.sync.Semaphore`'s admission state, which every holder
+            /// shares: the sharing is what a semaphore is.
+            pub type Semaphore = Arc<crate::LimitInner>;
+            /// A `baml.sync.Permit`'s slot, held or queued for. Shared with the
+            /// semaphore's queue, which grants it.
+            pub type Permit = Arc<crate::PermitState>;
+            /// A `baml.sync.Ticket`: a task's place in line for contended keys,
+            /// shared with the lock table that grants it.
+            pub type Ticket = Arc<crate::Waiter>;
+        }
+
+        pub mod sys {
+            use std::sync::Arc;
+
+            /// A `baml.sys.Process`'s child: the platform's running process,
+            /// which every holder shares.
+            pub type _SubprocessState = Arc<dyn crate::resource::SubprocessStateResource>;
+            /// A `baml.sys.ReadPipe`: the platform's pipe, which every holder
+            /// shares.
+            pub type ReadPipe = Arc<dyn crate::resource::ReadPipeResource>;
+            /// A `baml.sys.WritePipe`: the platform's pipe, which every holder
+            /// shares.
+            pub type WritePipe = Arc<dyn crate::resource::WritePipeResource>;
+        }
+
+        pub mod ws {
+            use std::sync::Arc;
+
+            /// A `baml.ws.WebSocket`: the platform's connected socket, which
+            /// every holder shares.
+            pub type WebSocket = Arc<dyn crate::resource::WebSocketResource>;
+        }
+    }
+
+    pub mod reflect {
+        use std::sync::Arc;
+
+        /// A `reflect.CompileArtifact`'s slot, built in `bex_vm`.
+        pub type CompileArtifact = Arc<dyn crate::BexRustData>;
+
+        pub mod class {
+            use std::sync::Arc;
+
+            /// A `reflect.class.Builder`'s state, which every copy of the
+            /// builder shares: it is one definition being built.
+            pub type _BuilderState = Arc<crate::MeteredMutex<crate::class_builder::BuilderState>>;
+        }
+
+        pub mod interface {
+            /// A `reflect.interface.Implementation`'s witness, which never
+            /// changes: linking a field builds a new one. It holds heap edges.
+            pub type Implementation = Box<crate::InterfaceWitness>;
+        }
+    }
+
+    pub mod trace {
+        use std::sync::Arc;
+
+        /// A `trace.SpanId`'s recording key, a value compared by what it
+        /// names.
+        pub type SpanId = Arc<crate::trace::SpanId>;
+        /// A `trace.Options`'s settings, which never change: a builder makes
+        /// new options.
+        pub type Options = Arc<crate::trace::TraceOptionsData>;
+        /// A `trace.ReservedSpan`'s reservation, whose single attachment every
+        /// holder shares.
+        pub type ReservedSpan = Arc<crate::trace::ReservedSpanData>;
+        /// A `trace.Span`'s recording, built above this crate.
+        pub type Span = Arc<dyn crate::BexRustData>;
+    }
 }
 
-/// The state behind a `@@rust_type` instance, one variant per kind.
+/// The state behind a rust class's instance.
 ///
-/// A variant decides its own ownership, and its type's `Clone` carries the
-/// decision, so a deep copy is a clone. State the VM owns is a plain value
-/// behind a `Box`, and a copy copies it. State that is immutable, or shared
-/// with something outside the VM (a detached task, a host), is an `Arc`, and
-/// a copy shares it.
+/// Cloning a payload shares its state. A deep copy asks the state itself
+/// ([`RustPayload::deep_copy`]).
 #[derive(Clone)]
 pub enum RustPayload {
-    /// A value the VM cannot look inside, reached only by downcasting its
-    /// `Arc`. Transitional: it stands in for every kind that has no variant
-    /// of its own yet, and goes away once each has one.
-    Foreign(Arc<dyn BexRustData>),
-    DefaultHasher(payload::DefaultHasher),
-    Sha256(payload::Sha256),
-    Aes256GcmSiv(payload::Aes256GcmSiv),
-    Aes128GcmSiv(payload::Aes128GcmSiv),
-    ChaCha20Poly1305(payload::ChaCha20Poly1305),
-    XChaCha20Poly1305(payload::XChaCha20Poly1305),
-    Regex(payload::Regex),
-    CsvRecord(payload::CsvRecord),
-    Semaphore(payload::Semaphore),
-    CancelToken(payload::CancelToken),
-    SpanId(payload::SpanId),
-    TraceOptions(payload::TraceOptions),
-    ReservedSpan(payload::ReservedSpan),
-    File(payload::File),
-    Glob(payload::Glob),
-    TcpStream(payload::TcpStream),
-    TcpListener(payload::TcpListener),
-    UdpSocket(payload::UdpSocket),
-    Xoshiro256PlusPlus(payload::Xoshiro256PlusPlus),
-    ChaCha20(payload::ChaCha20),
-    InterfaceWitness(payload::InterfaceWitness),
-    CsvReader(payload::CsvReader),
-    CsvWriter(payload::CsvWriter),
-    ClassBuilder(payload::ClassBuilder),
-    ChildProcess(payload::ChildProcess),
-    ReadPipe(payload::ReadPipe),
-    WritePipe(payload::WritePipe),
-    WebSocket(payload::WebSocket),
-    HttpBody(payload::HttpBody),
-    SseStream(payload::SseStream),
-    HttpServer(payload::HttpServer),
-    TlsKeys(payload::TlsKeys),
-    HostValue(payload::HostValue),
-    Prompt(payload::Prompt),
-    OutputFormat(payload::OutputFormat),
-    Lock(payload::Lock),
-    Permit(payload::Permit),
-    Ticket(payload::Ticket),
+    /// A Rust value the runtime reaches only through [`BexRustData`].
+    Data(Arc<dyn BexRustData>),
+    /// A `reflect.interface.Implementation`'s witness, which never changes:
+    /// linking a field builds a new one. It holds a heap edge, which the
+    /// collector rewrites in place, so it cannot sit behind a shared `Arc`.
+    InterfaceWitness(Box<crate::InterfaceWitness>),
 }
 
 impl RustPayload {
-    /// The kind this payload is, which the class's `@@rust_type` names.
-    pub fn kind(&self) -> RustPayloadKind {
+    /// A payload holding `state`.
+    pub fn new<T: BexRustData>(state: Arc<T>) -> Self {
+        Self::Data(state)
+    }
+
+    /// The state, if it is of type `T`.
+    pub fn downcast_ref<T: BexRustData>(&self) -> Option<&T> {
         match self {
-            Self::Foreign(_) => RustPayloadKind::Foreign,
-            Self::DefaultHasher(_) => RustPayloadKind::DefaultHasher,
-            Self::Sha256(_) => RustPayloadKind::Sha256,
-            Self::Aes256GcmSiv(_) => RustPayloadKind::Aes256GcmSiv,
-            Self::Aes128GcmSiv(_) => RustPayloadKind::Aes128GcmSiv,
-            Self::ChaCha20Poly1305(_) => RustPayloadKind::ChaCha20Poly1305,
-            Self::XChaCha20Poly1305(_) => RustPayloadKind::XChaCha20Poly1305,
-            Self::Regex(_) => RustPayloadKind::Regex,
-            Self::CsvRecord(_) => RustPayloadKind::CsvRecord,
-            Self::Semaphore(_) => RustPayloadKind::Semaphore,
-            Self::CancelToken(_) => RustPayloadKind::CancelToken,
-            Self::SpanId(_) => RustPayloadKind::SpanId,
-            Self::TraceOptions(_) => RustPayloadKind::TraceOptions,
-            Self::ReservedSpan(_) => RustPayloadKind::ReservedSpan,
-            Self::File(_) => RustPayloadKind::File,
-            Self::Glob(_) => RustPayloadKind::Glob,
-            Self::TcpStream(_) => RustPayloadKind::TcpStream,
-            Self::TcpListener(_) => RustPayloadKind::TcpListener,
-            Self::UdpSocket(_) => RustPayloadKind::UdpSocket,
-            Self::Xoshiro256PlusPlus(_) => RustPayloadKind::Xoshiro256PlusPlus,
-            Self::ChaCha20(_) => RustPayloadKind::ChaCha20,
-            Self::InterfaceWitness(_) => RustPayloadKind::InterfaceWitness,
-            Self::CsvReader(_) => RustPayloadKind::CsvReader,
-            Self::CsvWriter(_) => RustPayloadKind::CsvWriter,
-            Self::ClassBuilder(_) => RustPayloadKind::ClassBuilder,
-            Self::ChildProcess(_) => RustPayloadKind::ChildProcess,
-            Self::ReadPipe(_) => RustPayloadKind::ReadPipe,
-            Self::WritePipe(_) => RustPayloadKind::WritePipe,
-            Self::WebSocket(_) => RustPayloadKind::WebSocket,
-            Self::HttpBody(_) => RustPayloadKind::HttpBody,
-            Self::SseStream(_) => RustPayloadKind::SseStream,
-            Self::HttpServer(_) => RustPayloadKind::HttpServer,
-            Self::TlsKeys(_) => RustPayloadKind::TlsKeys,
-            Self::HostValue(_) => RustPayloadKind::HostValue,
-            Self::Prompt(_) => RustPayloadKind::Prompt,
-            Self::OutputFormat(_) => RustPayloadKind::OutputFormat,
-            Self::Lock(_) => RustPayloadKind::Lock,
-            Self::Permit(_) => RustPayloadKind::Permit,
-            Self::Ticket(_) => RustPayloadKind::Ticket,
+            Self::Data(data) => data.downcast_ref::<T>(),
+            Self::InterfaceWitness(_) => None,
+        }
+    }
+
+    /// The state as a shared `Arc<T>`, if it is of type `T`, so a native can
+    /// keep it while it borrows `&mut BexVm` to allocate.
+    pub fn share<T: BexRustData>(&self) -> Option<Arc<T>> {
+        match self {
+            Self::Data(data) => Arc::clone(data).downcast_payload::<T>().ok(),
+            Self::InterfaceWitness(_) => None,
+        }
+    }
+
+    /// Whether the state is of type `T`.
+    pub fn is<T: BexRustData>(&self) -> bool {
+        self.downcast_ref::<T>().is_some()
+    }
+
+    /// The copy `baml.deep_copy` makes: state the instance owns outright is
+    /// copied, and any other state is shared.
+    #[must_use]
+    pub fn deep_copy(&self) -> Self {
+        match self {
+            Self::Data(data) => Self::Data(data.deep_copy().unwrap_or_else(|| Arc::clone(data))),
+            Self::InterfaceWitness(witness) => Self::InterfaceWitness(witness.clone()),
         }
     }
 
@@ -245,104 +384,36 @@ impl RustPayload {
     /// resource reports its own, and plain state belongs to none.
     pub fn network(&self) -> Option<&crate::network::NetworkContext> {
         match self {
-            Self::File(resource) => resource.network(),
-            Self::Glob(resource) => resource.network(),
-            Self::TcpStream(resource) => resource.network(),
-            Self::TcpListener(resource) => resource.network(),
-            Self::UdpSocket(resource) => resource.network(),
-            Self::ChildProcess(resource) => resource.network(),
-            Self::ReadPipe(resource) => resource.network(),
-            Self::WritePipe(resource) => resource.network(),
-            Self::WebSocket(resource) => resource.network(),
-            Self::HttpBody(resource) => resource.network(),
-            Self::SseStream(resource) => resource.network(),
-            Self::OutputFormat(resource) => resource.network(),
-            Self::Lock(resource) => resource.network(),
-            Self::Foreign(_)
-            | Self::DefaultHasher(_)
-            | Self::Sha256(_)
-            | Self::Aes256GcmSiv(_)
-            | Self::Aes128GcmSiv(_)
-            | Self::ChaCha20Poly1305(_)
-            | Self::XChaCha20Poly1305(_)
-            | Self::Regex(_)
-            | Self::CsvRecord(_)
-            | Self::Semaphore(_)
-            | Self::Permit(_)
-            | Self::Ticket(_)
-            | Self::CancelToken(_)
-            | Self::SpanId(_)
-            | Self::TraceOptions(_)
-            | Self::ReservedSpan(_)
-            | Self::Xoshiro256PlusPlus(_)
-            | Self::ChaCha20(_)
-            | Self::InterfaceWitness(_)
-            | Self::CsvReader(_)
-            | Self::CsvWriter(_)
-            | Self::ClassBuilder(_)
-            | Self::HttpServer(_)
-            | Self::TlsKeys(_)
-            | Self::HostValue(_)
-            | Self::Prompt(_) => None,
+            Self::Data(data) => data.network(),
+            Self::InterfaceWitness(_) => None,
         }
     }
-}
 
-impl RustPayload {
-    /// The type of the state this payload holds: a foreign payload's own, or
-    /// the variant's payload type. For reporting a payload that is not the
-    /// type a caller expected.
+    /// The type of the state this payload holds. For reporting a payload
+    /// that is not the type a caller expected.
     pub fn payload_type_id(&self) -> std::any::TypeId {
-        use std::any::TypeId;
         match self {
-            Self::Foreign(data) => crate::RustDataArc::payload_type_id(data),
-            Self::DefaultHasher(_) => TypeId::of::<payload::DefaultHasher>(),
-            Self::Sha256(_) => TypeId::of::<payload::Sha256>(),
-            Self::Aes256GcmSiv(_) => TypeId::of::<payload::Aes256GcmSiv>(),
-            Self::Aes128GcmSiv(_) => TypeId::of::<payload::Aes128GcmSiv>(),
-            Self::ChaCha20Poly1305(_) => TypeId::of::<payload::ChaCha20Poly1305>(),
-            Self::XChaCha20Poly1305(_) => TypeId::of::<payload::XChaCha20Poly1305>(),
-            Self::Regex(_) => TypeId::of::<payload::Regex>(),
-            Self::CsvRecord(_) => TypeId::of::<payload::CsvRecord>(),
-            Self::Semaphore(_) => TypeId::of::<payload::Semaphore>(),
-            Self::CancelToken(_) => TypeId::of::<payload::CancelToken>(),
-            Self::SpanId(_) => TypeId::of::<payload::SpanId>(),
-            Self::TraceOptions(_) => TypeId::of::<payload::TraceOptions>(),
-            Self::ReservedSpan(_) => TypeId::of::<payload::ReservedSpan>(),
-            Self::File(_) => TypeId::of::<payload::File>(),
-            Self::Glob(_) => TypeId::of::<payload::Glob>(),
-            Self::TcpStream(_) => TypeId::of::<payload::TcpStream>(),
-            Self::TcpListener(_) => TypeId::of::<payload::TcpListener>(),
-            Self::UdpSocket(_) => TypeId::of::<payload::UdpSocket>(),
-            Self::Xoshiro256PlusPlus(_) => TypeId::of::<payload::Xoshiro256PlusPlus>(),
-            Self::ChaCha20(_) => TypeId::of::<payload::ChaCha20>(),
-            Self::InterfaceWitness(_) => TypeId::of::<payload::InterfaceWitness>(),
-            Self::CsvReader(_) => TypeId::of::<payload::CsvReader>(),
-            Self::CsvWriter(_) => TypeId::of::<payload::CsvWriter>(),
-            Self::ClassBuilder(_) => TypeId::of::<payload::ClassBuilder>(),
-            Self::ChildProcess(_) => TypeId::of::<payload::ChildProcess>(),
-            Self::ReadPipe(_) => TypeId::of::<payload::ReadPipe>(),
-            Self::WritePipe(_) => TypeId::of::<payload::WritePipe>(),
-            Self::WebSocket(_) => TypeId::of::<payload::WebSocket>(),
-            Self::HttpBody(_) => TypeId::of::<payload::HttpBody>(),
-            Self::SseStream(_) => TypeId::of::<payload::SseStream>(),
-            Self::HttpServer(_) => TypeId::of::<payload::HttpServer>(),
-            Self::TlsKeys(_) => TypeId::of::<payload::TlsKeys>(),
-            Self::HostValue(_) => TypeId::of::<payload::HostValue>(),
-            Self::Prompt(_) => TypeId::of::<payload::Prompt>(),
-            Self::OutputFormat(_) => TypeId::of::<payload::OutputFormat>(),
-            Self::Lock(_) => TypeId::of::<payload::Lock>(),
-            Self::Permit(_) => TypeId::of::<payload::Permit>(),
-            Self::Ticket(_) => TypeId::of::<payload::Ticket>(),
+            Self::Data(data) => data.payload_type_id(),
+            Self::InterfaceWitness(_) => std::any::TypeId::of::<crate::InterfaceWitness>(),
+        }
+    }
+
+    /// The name of the state's type, for diagnostics.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::Data(data) => data.type_name(),
+            Self::InterfaceWitness(_) => "InterfaceWitness",
         }
     }
 }
 
-/// The kind only: a payload's contents (a cipher's key, a hasher's state) are
-/// nothing to print.
+/// The type only: a payload's contents (a cipher's key, a hasher's state)
+/// are nothing to print.
 impl std::fmt::Debug for RustPayload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("RustPayload").field(&self.kind()).finish()
+        f.debug_tuple("RustPayload")
+            .field(&self.type_name())
+            .finish()
     }
 }
 
@@ -363,20 +434,20 @@ impl RustInstance {
 
 impl RustInstance {
     /// Whether `class` (the declaration at [`Self::class`]) can have this
-    /// instance: the class is tagged with the payload's own kind, and the
-    /// instance is built at as many type arguments as the class declares.
-    /// Checked wherever an instance enters the heap.
+    /// instance: the class is a rust class, and the instance is built at as
+    /// many type arguments as the class declares. Checked wherever an
+    /// instance enters the heap.
     #[must_use]
     pub fn fits(&self, class: &crate::Class) -> bool {
-        matches!(class.body, crate::ClassBody::RustType(kind) if kind == self.payload.kind())
+        matches!(class.body, crate::ClassBody::Rust)
             && self.class_type_args.len() == class.generic_param_count
     }
 }
 
-/// The payload's kind: an address would make messages that print an instance
+/// The state's type: an address would make messages that print an instance
 /// differ from run to run.
 impl std::fmt::Display for RustInstance {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<rust instance holding {:?}>", self.payload.kind())
+        write!(f, "<rust instance holding {}>", self.payload.type_name())
     }
 }

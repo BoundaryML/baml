@@ -206,7 +206,7 @@ fn take_compile_artifact(
     consumed_message: &str,
 ) -> Result<PinnedArtifact, String> {
     let slot = vm
-        .foreign_payload::<RuntimeCompileArtifactSlot>(&value)
+        .rust_state::<RuntimeCompileArtifactSlot>(&value)
         .map_err(|_| invalid_message.to_string())?;
     let taken = slot
         .take()

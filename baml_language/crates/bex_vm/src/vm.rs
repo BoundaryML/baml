@@ -100,8 +100,8 @@ use ::core::sync::atomic::AtomicBool;
 use bex_heap::{BexHeap, Finalizable, Tlab};
 use bex_vm_types::{
     BinOp, ClassShape, CmpOp, Field, FieldRef, FunctionKind, FutureRead, GlobalIndex, HeapPtr,
-    InstanceRef, Object, ObjectIndex, ObjectPool, ObjectType, PanicClass, PermitProof,
-    RustDataArc as _, SlotKind, SlotKindMismatch, StackIndex, UnaryOp, Value, Variant, VmGlobals,
+    InstanceRef, Object, ObjectIndex, ObjectPool, ObjectType, PanicClass, PermitProof, SlotKind,
+    SlotKindMismatch, StackIndex, UnaryOp, Value, Variant, VmGlobals,
     bytecode::{self, FieldSites, Instruction},
     types::{
         BoundMethod, Closure, ConstValue, Function, FunctionOrigin, FunctionType, Type, TypeValue,
@@ -3717,15 +3717,15 @@ impl BexVm {
     /// What a `$trace` value selects: a `trace.Options`' settings or a
     /// `trace.ReservedSpan`'s reservation, or `None` for any other value.
     fn trace_selection(&self, value: Value) -> Option<TraceSelection<'_>> {
-        match &self.as_rust_instance(&value).ok()?.payload {
-            bex_vm_types::RustPayload::TraceOptions(options) => {
-                Some(TraceSelection::Options(options))
-            }
-            bex_vm_types::RustPayload::ReservedSpan(reservation) => {
-                Some(TraceSelection::Reservation(reservation))
-            }
-            _ => None,
-        }
+        let payload = &self.as_rust_instance(&value).ok()?.payload;
+        payload
+            .downcast_ref::<bex_vm_types::trace::TraceOptionsData>()
+            .map(TraceSelection::Options)
+            .or_else(|| {
+                payload
+                    .downcast_ref::<bex_vm_types::trace::ReservedSpanData>()
+                    .map(TraceSelection::Reservation)
+            })
     }
 
     pub(crate) fn span_creation_trace(&self, value: Value) -> Result<CallTrace, &'static str> {
@@ -4308,7 +4308,7 @@ impl BexVm {
     }
 
     /// The class the instance at `ptr` belongs to and the type arguments it
-    /// was built at, for a field-backed or a `@@rust_type` instance alike.
+    /// was built at, for a field-backed or a rust class instance alike.
     pub fn class_instance(&self, ptr: HeapPtr) -> Option<(HeapPtr, &[bex_vm_types::RealizedTy])> {
         // SAFETY: as for `get_object`.
         unsafe { Object::class_instance_at(ptr) }
@@ -5299,7 +5299,7 @@ impl BexVm {
                     ObjectType::of(other)
                 ),
             },
-            // A `@@rust_type` class's instance is the class at its realized
+            // A rust class's instance is the class at its realized
             // type arguments, exactly as a plain instance is.
             Object::RustInstance(instance) => match self.get_object(instance.class) {
                 Object::Class(class) => {
@@ -7029,68 +7029,34 @@ impl BexVm {
         Ok(Value::object(self.tlab.alloc(Object::Bigint(arc))))
     }
 
-    /// The foreign payload of the `@@rust_type` instance `value`, as a shared
-    /// `Arc<T>`, so a native can keep it while it borrows `&mut BexVm` to
-    /// allocate. Only a bare `@@rust_type` class's payload is foreign; a kind
-    /// with a variant of its own is read through its class's view.
-    pub fn foreign_payload<T: bex_vm_types::BexRustData>(
+    /// The state of the rust class instance `value`, as a shared `Arc<T>`,
+    /// so a native can keep it while it borrows `&mut BexVm` to allocate.
+    pub fn rust_state<T: bex_vm_types::BexRustData>(
         &self,
         value: &Value,
     ) -> Result<Arc<T>, VmInternalError> {
         let payload = &self.as_rust_instance(value)?.payload;
-        let mismatch = || VmInternalError::RustTypeError {
-            expected: TypeId::of::<T>(),
-            got: payload.payload_type_id(),
-        };
-        match payload {
-            bex_vm_types::RustPayload::Foreign(data) => Arc::clone(data)
-                .downcast_payload::<T>()
-                .map_err(|_| mismatch()),
-            bex_vm_types::RustPayload::DefaultHasher(_)
-            | bex_vm_types::RustPayload::Sha256(_)
-            | bex_vm_types::RustPayload::Aes256GcmSiv(_)
-            | bex_vm_types::RustPayload::Aes128GcmSiv(_)
-            | bex_vm_types::RustPayload::ChaCha20Poly1305(_)
-            | bex_vm_types::RustPayload::XChaCha20Poly1305(_)
-            | bex_vm_types::RustPayload::Regex(_)
-            | bex_vm_types::RustPayload::CsvRecord(_)
-            | bex_vm_types::RustPayload::Semaphore(_)
-            | bex_vm_types::RustPayload::Permit(_)
-            | bex_vm_types::RustPayload::Ticket(_)
-            | bex_vm_types::RustPayload::CancelToken(_)
-            | bex_vm_types::RustPayload::SpanId(_)
-            | bex_vm_types::RustPayload::TraceOptions(_)
-            | bex_vm_types::RustPayload::ReservedSpan(_)
-            | bex_vm_types::RustPayload::File(_)
-            | bex_vm_types::RustPayload::Glob(_)
-            | bex_vm_types::RustPayload::OutputFormat(_)
-            | bex_vm_types::RustPayload::Lock(_)
-            | bex_vm_types::RustPayload::TcpStream(_)
-            | bex_vm_types::RustPayload::TcpListener(_)
-            | bex_vm_types::RustPayload::UdpSocket(_)
-            | bex_vm_types::RustPayload::Xoshiro256PlusPlus(_)
-            | bex_vm_types::RustPayload::ChaCha20(_)
-            | bex_vm_types::RustPayload::InterfaceWitness(_)
-            | bex_vm_types::RustPayload::CsvReader(_)
-            | bex_vm_types::RustPayload::CsvWriter(_)
-            | bex_vm_types::RustPayload::ClassBuilder(_)
-            | bex_vm_types::RustPayload::ChildProcess(_)
-            | bex_vm_types::RustPayload::ReadPipe(_)
-            | bex_vm_types::RustPayload::WritePipe(_)
-            | bex_vm_types::RustPayload::WebSocket(_)
-            | bex_vm_types::RustPayload::HttpBody(_)
-            | bex_vm_types::RustPayload::SseStream(_)
-            | bex_vm_types::RustPayload::HttpServer(_)
-            | bex_vm_types::RustPayload::TlsKeys(_)
-            | bex_vm_types::RustPayload::HostValue(_)
-            | bex_vm_types::RustPayload::Prompt(_) => Err(mismatch()),
-        }
+        payload
+            .share::<T>()
+            .ok_or_else(|| VmInternalError::RustTypeError {
+                expected: TypeId::of::<T>(),
+                got: payload.payload_type_id(),
+            })
+    }
+
+    /// The state of `other`, the `Self` argument of a rust class's
+    /// `baml.ops.Equals.eq`. `==` dispatches to `eq` only between two
+    /// instances of one class, so `other` holds the receiver's state type.
+    pub(crate) fn equals_other<T: bex_vm_types::BexRustData>(&self, other: Value) -> Arc<T> {
+        self.rust_state::<T>(&other).unwrap_or_else(|error| {
+            unreachable!("`Equals.eq` compared instances of two classes: {error:?}")
+        })
     }
 
     /// The instance `value` names, or a type error.
     ///
     /// Used by generated glue code to construct `view::` structs.
-    /// The `@@rust_type` instance `value` holds.
+    /// The rust class instance `value` holds.
     pub fn as_rust_instance(
         &self,
         value: &Value,
@@ -7106,7 +7072,7 @@ impl BexVm {
         }
     }
 
-    /// Allocate an instance of the `@@rust_type` class `class` at
+    /// Allocate an instance of the rust class `class` at
     /// `class_type_args`, holding `payload`.
     pub fn alloc_rust_instance(
         &mut self,
@@ -7137,12 +7103,12 @@ impl BexVm {
     }
 
     /// A rendered prompt, as an `ai.Prompt`.
-    pub fn alloc_prompt(&mut self, prompt: bex_vm_types::payload::Prompt) -> Value {
+    pub fn alloc_prompt(&mut self, prompt: bex_vm_types::payload::ai::Prompt) -> Value {
         let class = self.lang_object(crate::lang_items::AI_PROMPT);
         self.alloc_rust_instance(
             class,
             bex_vm_types::ThinVec::new(),
-            bex_vm_types::RustPayload::Prompt(prompt),
+            bex_vm_types::PayloadState::into_payload(prompt),
         )
     }
 
@@ -7380,7 +7346,7 @@ impl BexVm {
                     bex_vm_types::RustInstance::new(
                         host_value,
                         bex_vm_types::ThinVec::new(),
-                        bex_vm_types::RustPayload::HostValue(handle),
+                        bex_vm_types::PayloadState::into_payload(handle),
                     ),
                 )));
                 (

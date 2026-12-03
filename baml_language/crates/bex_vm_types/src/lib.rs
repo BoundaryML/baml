@@ -181,7 +181,7 @@ pub use types::{
     SlotKindMismatch, SpelledBound, SysOp, SysOpErrorCategory, SysOpPanicCategory, Tuple,
     TupleShapeMismatch, Uint8ArrayContainer, Uint8ArrayReadGuard, Uint8ArrayWriteGuard,
     Unbuildable, Value, ValueKind, Variant, WORD_BYTES, format_float, map_int_hash, map_key_hasher,
-    map_string_hash, payload, sys_op_for_path, type_tags,
+    map_string_hash, payload, sys_op_for_path, type_tags, PayloadState,
 };
 
 /// Used to check if the VM should yield early.

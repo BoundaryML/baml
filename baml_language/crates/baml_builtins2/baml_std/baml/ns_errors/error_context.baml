@@ -27,7 +27,5 @@ class Context {
     }
 
     //baml:vm
-    function _to_string_impl(self) -> string throws never {
-        $rust_function
-    }
+    rust function _to_string_impl(self) -> string throws never
 }

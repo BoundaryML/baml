@@ -224,13 +224,13 @@ pub enum VmInternalError {
         got: ::core::any::TypeId,
     },
 
-    /// A `@@rust_type` instance holds a payload of another kind than its
-    /// class declares, which [`crate::RustInstance::fits`] rules out.
-    #[error("a `{class}` instance holds a {got:?} payload, not a {expected:?} one")]
+    /// A rust class's instance holds state of another type than a native
+    /// expects for the class.
+    #[error("a `{class}` instance holds a `{got}` payload, not a `{expected}` one")]
     RustPayloadMismatch {
         class: &'static str,
-        expected: baml_base::RustPayloadKind,
-        got: baml_base::RustPayloadKind,
+        expected: &'static str,
+        got: &'static str,
     },
 
     #[error("cannot apply binary operation: {left} {op} {right}")]

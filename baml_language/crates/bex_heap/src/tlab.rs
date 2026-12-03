@@ -189,7 +189,7 @@ impl Tlab {
         // SAFETY: the allocating VM holds a heap permit, so an instance's
         // class object is live.
         unsafe { debug_assert_rust_instance_fits(&obj) };
-        // BEP-042: a `@@rust_type` instance of a class with a finalizer joins
+        // BEP-042: a rust class instance of a class with a finalizer joins
         // the collector's finalizable list, as `alloc_instance` registers a
         // field-backed one. Checked before the write moves `obj`.
         // SAFETY: as above.
@@ -695,7 +695,7 @@ pub trait TlabHolder {
     }
 }
 
-/// Asserts that a `@@rust_type` instance entering the heap fits its class
+/// Asserts that a rust class instance entering the heap fits its class
 /// ([`RustInstance::fits`](bex_vm_types::RustInstance::fits)).
 ///
 /// # Safety
@@ -708,14 +708,14 @@ unsafe fn debug_assert_rust_instance_fits(object: &Object) {
     {
         // SAFETY: the caller guarantees the class object is live.
         let Object::Class(class) = (unsafe { instance.class.get() }) else {
-            panic!("a `@@rust_type` instance's class pointer names no class")
+            panic!("a rust class instance's class pointer names no class")
         };
         assert!(
             instance.fits(class),
             "a `{}` instance holds a {:?} payload at {} type argument(s), which its class \
              does not declare",
             class.path,
-            instance.payload.kind(),
+            instance.payload,
             instance.class_type_args.len(),
         );
     }
