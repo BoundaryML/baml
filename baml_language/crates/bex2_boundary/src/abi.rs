@@ -77,18 +77,10 @@ static ENTERING: AtomicUsize = AtomicUsize::new(0);
 /// Serializes `init` and `shutdown`.
 static LIFECYCLE: Mutex<()> = Mutex::new(());
 
-/// The library, for functions the host must not call concurrently with
-/// `baml_lib_shutdown`.
-fn lib() -> Option<&'static Library> {
-    let p = LIB.load(Ordering::Acquire);
-    // SAFETY: a non-null pointer holds a strong count that `baml_lib_shutdown`
-    // releases, which the host must not call concurrently with this function.
-    (!p.is_null()).then(|| unsafe { &*p })
-}
-
-/// A counted reference to the library, safe while `baml_lib_shutdown` runs
-/// on another thread: shutdown unpublishes the library, then waits until no
-/// thread is between loading the pointer and counting its reference.
+/// A counted reference to the library, taken by every C function, so it is
+/// safe while `baml_lib_shutdown` runs on another thread: shutdown
+/// unpublishes the library, then waits until no thread is between loading
+/// the pointer and counting its reference; the memory goes with the last one.
 fn lib_arc() -> Option<Arc<Library>> {
     ENTERING.fetch_add(1, Ordering::SeqCst);
     let p = LIB.load(Ordering::SeqCst);
@@ -264,7 +256,7 @@ unsafe fn copy_doc(doc: &[u8], out: *mut u8, cap: usize) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_lib_describe(out: *mut u8, cap: usize) -> usize {
     guard(0, || {
-        let Some(lib) = lib() else { return 0 };
+        let Some(lib) = lib_arc() else { return 0 };
         // SAFETY: caller contract.
         unsafe { copy_doc(lib.describe(), out, cap) }
     })
@@ -278,7 +270,7 @@ pub unsafe extern "C" fn baml_lib_describe(out: *mut u8, cap: usize) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_lib_stats(out: *mut u8, cap: usize) -> usize {
     guard(0, || {
-        let Some(lib) = lib() else { return 0 };
+        let Some(lib) = lib_arc() else { return 0 };
         // SAFETY: caller contract.
         unsafe { copy_doc(&lib.stats(), out, cap) }
     })
@@ -384,7 +376,7 @@ pub unsafe extern "C" fn baml_lib_take(
     len: *mut usize,
 ) -> i32 {
     guard(BAML_LIB_ERR_INTERNAL, || {
-        let Some(lib) = lib() else {
+        let Some(lib) = lib_arc() else {
             return BAML_LIB_ERR_NOT_INITIALIZED;
         };
         // SAFETY: caller contract.
@@ -409,7 +401,7 @@ pub unsafe extern "C" fn baml_lib_take(
 #[unsafe(no_mangle)]
 pub extern "C" fn baml_lib_cancel(call: u64) -> i32 {
     guard(BAML_LIB_ERR_INTERNAL, || {
-        let Some(lib) = lib() else {
+        let Some(lib) = lib_arc() else {
             return BAML_LIB_ERR_NOT_INITIALIZED;
         };
         if lib.cancel(call) {
@@ -424,7 +416,7 @@ pub extern "C" fn baml_lib_cancel(call: u64) -> i32 {
 /// Never read it yourself; `baml_lib_next_event` drains it. -1 when not initialized.
 #[unsafe(no_mangle)]
 pub extern "C" fn baml_lib_wake_fd() -> i32 {
-    guard(-1, || lib().map_or(-1, Library::wake_fd))
+    guard(-1, || lib_arc().map_or(-1, |lib| lib.wake_fd()))
 }
 
 /// Pops the next event into `ev` and copies its bytes into `out`.
@@ -440,7 +432,7 @@ pub unsafe extern "C" fn baml_lib_next_event(
     cap: usize,
 ) -> i32 {
     guard(BAML_LIB_ERR_INTERNAL, || {
-        let Some(lib) = lib() else {
+        let Some(lib) = lib_arc() else {
             return BAML_LIB_ERR_NOT_INITIALIZED;
         };
         if ev.is_null() {
