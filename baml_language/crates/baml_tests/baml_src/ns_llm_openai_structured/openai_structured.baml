@@ -101,7 +101,7 @@ function structured_chat_request() -> string {
                 baml.json.path<string>(format, ".type"),
                 baml.json.path<string>(format, ".json_schema.name"),
                 `${baml.json.path<bool>(format, ".json_schema.strict")}`,
-                baml.json.path<map<string, json>>(schema, ".properties").keys().join(","),
+                baml.json.path<map<string, json>>(schema, ".properties").keys().collect().join(","),
                 baml.json.path<string[]>(schema, ".required").join(","),
                 `${baml.json.path<bool>(schema, ".additionalProperties")}`,
                 baml.json.stringify(baml.json.path<json>(schema, ".properties.note.type")),
@@ -313,7 +313,7 @@ function structured_chat_skipped_media() -> string {
             let answer = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredSkipsPhotoPick@spec("q")).value;
             let schema = baml.json.path<json>(mock.last_request().json(), ".response_format.json_schema.schema");
             [
-                baml.json.path<map<string, json>>(schema, ".properties").keys().join(","),
+                baml.json.path<map<string, json>>(schema, ".properties").keys().collect().join(","),
                 answer.caption,
                 if (answer.thumb == null) {
                     "null"

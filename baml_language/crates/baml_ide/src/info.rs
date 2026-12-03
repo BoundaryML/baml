@@ -2627,7 +2627,10 @@ class Foo<[CURSOR] {
 }"#,
         );
         let (declaration, owner, _) = symbol_parts(info_at(&test));
-        assert_eq!(declaration, "function keys(self) -> K[] throws never");
+        assert_eq!(
+            declaration,
+            "function keys(self) -> root.iter.Iterator<Item = K, Error = never> throws never"
+        );
         assert_eq!(owner.as_deref(), Some("map<K, V>"));
     }
 

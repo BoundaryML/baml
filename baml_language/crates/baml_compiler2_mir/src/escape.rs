@@ -1563,22 +1563,11 @@ pub const EFFECTS: &[(&str, Effect)] = &[
             leaks_contents: false,
         },
     ),
-    // Copies receiver keys into a fresh array.
+    // A fresh pair holds the receiver's key and value, retaining their sharing.
     (
-        "baml.Map.keys",
+        "baml.Map._entry_at",
         Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Copies receiver values into a fresh array.
-    (
-        "baml.Map.values",
-        Effect {
-            arity: 1,
+            arity: 2,
             keeps: &[],
             returns: Returns::Fresh(&[]),
             compares_keys: false,

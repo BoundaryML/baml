@@ -369,6 +369,7 @@ function format_files(files: map<string, string>) -> string {
         .map((name: string) -> string {
             "--- " + name + " ---\n" + (files.get(name) ?? "")
         })
+        .collect()
         .join("\n\n")
 }
 

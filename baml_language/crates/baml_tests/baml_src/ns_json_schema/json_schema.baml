@@ -218,14 +218,14 @@ class SchemaSkipsImage {
 
 test "declared names ignore alias and skip" {
     let schema = baml.json.schema(SchemaNamed.type());
-    assert.equal(baml.json.path<map<string, json>>(schema, ".properties").keys(), ["title", "tone", "note", "extra"])
+    assert.equal(baml.json.path<map<string, json>>(schema, ".properties").keys().collect(), ["title", "tone", "note", "extra"])
     assert.equal(baml.json.path<string[]>(schema, ".required"), ["title", "tone", "note"])
     assert.equal(baml.json.path<string[]>(schema, ".properties.tone.enum"), ["Calm", "Loud", "Hidden"])
 }
 
 test "aliased names follow alias and leave out skip" {
     let schema = baml.json.schema(SchemaNamed.type(), naming = baml.json.Naming.Aliased);
-    assert.equal(baml.json.path<map<string, json>>(schema, ".properties").keys(), ["headline", "tone"])
+    assert.equal(baml.json.path<map<string, json>>(schema, ".properties").keys().collect(), ["headline", "tone"])
     assert.equal(baml.json.path<string[]>(schema, ".required"), ["headline", "tone"])
     assert.equal(baml.json.path<string[]>(schema, ".properties.tone.enum"), ["calm", "Loud"])
 }

@@ -110,7 +110,7 @@ function _chat_ok_body() -> string {
 // is ABSENT rather than sent as null.
 function _chat_top_keys(body: json) -> string {
     match (body) {
-        let object: map<string, json> => object.keys().join(","),
+        let object: map<string, json> => object.keys().collect().join(","),
         _ => "-",
     }
 }
