@@ -420,6 +420,12 @@ impl PackArgs {
                 target_triple,
             ))
         });
+        if output_path.is_dir() {
+            anyhow::bail!(
+                "the output path {} is a directory; pass a file path to `-o`",
+                output_path.display()
+            );
+        }
         let boundary_lib =
             crate::native_link::resolve_boundary_lib(self.boundary_lib.as_deref(), target_triple)?;
         let roots = baml_cranelift::CompileRoots {
@@ -670,7 +676,8 @@ impl PackArgs {
             resolved.push(resolve_one_native(&callables, func)?);
         }
         let mut seen: HashMap<&str, &str> = HashMap::new();
-        for r in &resolved {
+        // A shared library has no subcommands: functions are called by id.
+        for r in resolved.iter().filter(|_| !self.shared) {
             if let Some(prev) = seen.insert(r.subcommand_name.as_str(), r.display_name.as_str()) {
                 anyhow::bail!(
                     "two targets share subcommand name `{}` (`{}` and `{}`). \

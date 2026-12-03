@@ -158,12 +158,20 @@ impl<'a> Decoder<'_, '_, 'a> {
     /// Decodes a value of static type `ty` (typed form; unions and unknown
     /// types carry the self-describing form).
     unsafe fn decode(&mut self, ty: *const TypeObject, depth: usize) -> Result<Value, String> {
-        self.enter(depth)?;
-        if ty.is_null() {
+        // A position read in the self-describing form is charged once, by `read_dyn`.
+        // SAFETY: a non-null type pointer is a static type object.
+        if ty.is_null()
+            || matches!(
+                unsafe { (*ty).kind },
+                TypeKind::Union | TypeKind::Unknown | TypeKind::Interface
+            )
+        {
+            refuse_erased(ty)?;
             let d = self.read_dyn(depth)?;
             // SAFETY: forwarded contract.
-            return unsafe { self.build(&d, ptr::null(), depth) };
+            return unsafe { self.build(&d, ty, depth) };
         }
+        self.enter(depth)?;
         // SAFETY: static type object.
         let t = unsafe { &*ty };
         match t.kind {
@@ -200,7 +208,7 @@ impl<'a> Decoder<'_, '_, 'a> {
                 enum_value(t.class, idx)
             }
             TypeKind::Optional => {
-                if self.r.bool()? {
+                if self.r.present()? {
                     // SAFETY: forwarded contract.
                     unsafe { self.decode(arg(t, 0), depth + 1) }
                 } else {

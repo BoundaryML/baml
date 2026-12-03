@@ -2311,8 +2311,7 @@ function make(n: int) -> int throws never {
     assert_eq!(h.func("make")["may_wait"], true);
 }
 
-/// Minor review findings: `describe(NULL, cap)` copies nothing, the result of
-/// a failed `call_sync` is zeroed.
+/// Minor review finding: the result of a failed `call_sync` is zeroed.
 #[test]
 fn shared_out_parameters_on_errors() {
     let h = main_host();

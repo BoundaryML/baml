@@ -26,6 +26,11 @@
  *
  * Out-parameters: on an error return (a negative code), out-parameters hold
  * zeros where the function documents it, and are otherwise left untouched.
+ *
+ * fork: do not fork a process after baml_lib_init and use the library in the
+ * child: the child has none of the worker threads, so a call that waits never
+ * ends there. (Python's multiprocessing forks by default on Linux: use the
+ * "spawn" start method.)
  */
 #ifndef BAML_LIB_H
 #define BAML_LIB_H
@@ -110,7 +115,7 @@ void baml_lib_shutdown(void);
 
 /*
  * The program's functions and types as JSON:
- *   {"format": 1,
+ *   {"format": 2,
  *    "functions": [{"id", "name", "doc", "params": [{"name", "type", "has_default"}], "returns"}],
  *    "types": [{"id", "name", "kind": "class"|"enum"|"interface"|"opaque",
  *               "fields": [{"name", "type"}] | "variants": ["Name", ...]}]}
@@ -138,6 +143,8 @@ size_t baml_lib_describe(uint8_t *out, size_t cap);
  * Counters as JSON ("calls_in_flight", "max_calls", "sync_inline",
  * "sync_submitted", "refused_full", "guests", "events_queued",
  * "results_kept"), copied like baml_lib_describe. For monitoring and tests.
+ * The length can change between two calls: copy again while the returned
+ * length is larger than `cap`.
  */
 size_t baml_lib_stats(uint8_t *out, size_t cap);
 
@@ -146,7 +153,11 @@ size_t baml_lib_stats(uint8_t *out, size_t cap);
  * BAML_LIB_EVENT_FINISHED event (see baml_lib_next_event). A bad target or bad
  * arguments also arrive as an event, with status BAML_LIB_REFUSED.
  * `timeout_ms` must be 0 for now (deadlines come later).
- * Returns 0 when the library is not initialized or `args` is invalid.
+ * Returns 0 when the library is not initialized or `args` is invalid (no
+ * event follows). The event can be queued, and read by another thread,
+ * before this returns the id: a host that reads events on several threads
+ * registers the id under a lock held across this call, or keeps events for
+ * ids it does not know yet.
  */
 uint64_t baml_lib_call(uint32_t target_kind, uint64_t target, const uint8_t *args,
                        size_t args_len, uint64_t timeout_ms);
@@ -174,7 +185,10 @@ int32_t baml_lib_take(uint64_t call, uint8_t *out, size_t cap, size_t *len);
 /*
  * Requests cancellation of an async call. It ends with BAML_LIB_CANCELLED where
  * it next waits (sleep, I/O, await); code that only computes is not stopped
- * yet. Returns BAML_LIB_UNKNOWN_CALL when the call already finished.
+ * yet. Returns BAML_LIB_UNKNOWN_CALL when the call already finished (then its
+ * event carries the result it finished with; BAML_LIB_OK means the event says
+ * BAML_LIB_CANCELLED). A call_sync cannot be cancelled (its id is known only
+ * when it returns).
  */
 int32_t baml_lib_cancel(uint64_t call);
 
@@ -190,7 +204,9 @@ int32_t baml_lib_wake_fd(void);
  * Pops the next event into `*ev` and copies its bytes into `out`.
  * Returns BAML_LIB_EMPTY when no event is queued, or BAML_LIB_TOO_SMALL when
  * the bytes do not fit: `*ev` is filled (with the needed `len`) and the event
- * stays queued, so call again with a bigger buffer.
+ * stays queued, so call again with a bigger buffer. With several threads
+ * reading events, another thread may take that event first: the next call
+ * can return a different one.
  */
 int32_t baml_lib_next_event(baml_lib_event *ev, uint8_t *out, size_t cap);
 

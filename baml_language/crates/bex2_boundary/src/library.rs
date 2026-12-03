@@ -148,7 +148,6 @@ pub struct Library {
     /// Threads between admitting a call and handing it over (to the
     /// scheduler, or through a guest step). `stop` waits for zero.
     active: AtomicUsize,
-    next_call: AtomicU64,
     /// Async calls in flight: call id → host cancel token.
     calls: Mutex<HashMap<u64, Arc<CancelTokenInner>>>,
     events: Mutex<VecDeque<Event>>,
@@ -237,7 +236,6 @@ impl Library {
             program,
             sched: UnsafeCell::new(ManuallyDrop::new(sched)),
             active: AtomicUsize::new(0),
-            next_call: AtomicU64::new(1),
             calls: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::new()),
             wake,
@@ -321,8 +319,12 @@ impl Library {
         serde_json::to_vec(&doc).unwrap_or_default()
     }
 
+    #[allow(clippy::unused_self)]
     fn new_call_id(&self) -> u64 {
-        self.next_call.fetch_add(1, Ordering::Relaxed)
+        // Process-wide: ids never repeat across shutdown and init, so a stale
+        // id from an earlier library never names a new call.
+        static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
+        NEXT_CALL.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Checks the target and the deadline; returns the function to run.
@@ -534,11 +536,16 @@ impl Library {
 
     /// Fires the cancel token of an async call in flight. Returns `false` when
     /// the call is unknown or already finished.
+    ///
+    /// The token fires under the `calls` lock, and `finish` removes the call
+    /// under the same lock before it reads the token: either the cancel comes
+    /// first and the call reports `Cancelled`, or the call has already
+    /// finished and the cancel returns `false`. Never `true` with `Returned`.
     pub fn cancel(&self, call: u64) -> bool {
-        let token = self.calls.lock().unwrap().get(&call).cloned();
-        match token {
+        let calls = self.calls.lock().unwrap();
+        match calls.get(&call) {
             Some(t) => {
-                self.sched().fire_cancel_token(&t);
+                self.sched().fire_cancel_token(t);
                 true
             }
             None => false,
@@ -845,6 +852,10 @@ impl ServiceCall for Request {
         let (status, bytes) = match outcome {
             ServiceOutcome::Refused(why) => (Status::Refused, why.into_bytes()),
             ServiceOutcome::Completed => {
+                // Completion against `cancel`: see `Library::cancel`.
+                if matches!(self.delivery, Some(Delivery::Queue)) {
+                    self.lib.calls.lock().unwrap().remove(&self.call);
+                }
                 let cancelled = self.token.is_cancelled();
                 // SAFETY: forwarded scheduler contract (live slot, no parking).
                 unsafe { self.lib.outcome(worker, task, self.func, cancelled) }
