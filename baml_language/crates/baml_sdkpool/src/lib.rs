@@ -1,0 +1,755 @@
+//! The symbol pool SDK generators read ([`SymbolPool`]), built from a
+//! program's compiled BCU files alone: no compiler database, no salsa.
+//!
+//! Each package of the program brings its `.bmeta` ([`BcuMeta`]) and its
+//! `.bcu` ([`BcuModule`]). Types and signatures come from the `.bmeta`, where
+//! type aliases stay nominal. The rest comes from the `.bcu`: docstrings, JSON
+//! attributes, how a class crosses the boundary, the LLM flag, a function's
+//! origin, source positions and parameter defaults. The two files are joined
+//! by namespace and name: a type by its row key and its `LocalTypeDef`, a free
+//! function by `FuncKey::Free`, a method by its name among its class's
+//! methods.
+//!
+//! The filters and type rules are those of the compiler-side builder
+//! (`baml_ide::build_symbol_pool`), with the same meaning. A parity test
+//! (`baml_cli/tests/pool_parity.rs`) checks that the two pools are equal.
+
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+};
+
+use baml_base::{LangPackage, MediaKind, Name};
+use baml_bcu::{
+    BcuFileId, BcuMeta, BcuModule, ExportedFunction, ExportedType, FuncKey, LocalClassDecl,
+    LocalEnumDecl, LocalFunc, LocalTypeDecl, LocalTypeSpan,
+    mir::{FunctionMeta, FunctionOrigin, MirFunctionKind, ParamDefault},
+};
+use baml_sdkgen_types::{self as cg, SymbolPool};
+use baml_type::{
+    BuiltinKind, Freshness, Interface, Package, ParamTy, RESERVED_USER_PACKAGE, ResolvedAliases,
+    Ty, WireName,
+    compiler_aliases::{AliasTarget, by_definition_path},
+    normalize::{ProjectionStep, TypeContext, WellKnownHead},
+    wire::{DepSlot, Locator},
+};
+
+/// One package of a program, as [`pool_from_bcu`] reads it.
+pub struct PoolPackage<'a> {
+    pub meta: &'a BcuMeta,
+    pub module: &'a BcuModule,
+    /// The language package this is, if it is one. Every artifact's prelude
+    /// slots for that language bind to it.
+    pub language: Option<LangPackage>,
+    /// The package's edges: each name it reaches a package under, with that
+    /// package's index in the program. Slots are bound through them the way
+    /// the linker binds them.
+    pub edges: Vec<(Name, usize)>,
+    /// The directory the `.bcu`'s package-relative file paths are relative
+    /// to, as the compiler spells it; `None` when the paths are already whole
+    /// (a standard-library package's are `<builtin>/...`). A symbol's origin
+    /// path is this joined with its file. Generators only sort by it.
+    pub source_dir: Option<PathBuf>,
+}
+
+/// Why [`pool_from_bcu`] could not read a program.
+#[derive(Debug, thiserror::Error)]
+pub enum PoolError {
+    #[error("the root package {root} is not one of the {count} packages")]
+    MissingRoot { root: usize, count: usize },
+    #[error("package {package}: dependency slot {slot} of its {file} binds to no package")]
+    UnboundSlot {
+        package: usize,
+        file: &'static str,
+        slot: usize,
+    },
+    #[error("package {package}: an edge targets package {target}, which is not in the program")]
+    EdgeOutOfRange { package: usize, target: usize },
+}
+
+/// The symbol pool of the program `packages`, seen from `root`: the root's
+/// symbols are `Local`, every other package's are a dependency under its
+/// label.
+///
+/// # Errors
+///
+/// [`PoolError`] when `root` or an edge names no package, or a dependency
+/// slot of an artifact binds to none.
+pub fn pool_from_bcu(packages: &[PoolPackage<'_>], root: usize) -> Result<SymbolPool, PoolError> {
+    let program = Program::new(packages, root)?;
+    let mut pool = SymbolPool::new();
+    for index in 0..packages.len() {
+        program.scope(index).contribute(&mut pool);
+    }
+    Ok(pool)
+}
+
+/// The program with every artifact's slots bound and every package labelled.
+struct Program<'p, 'a> {
+    packages: &'p [PoolPackage<'a>],
+    /// The pool package of each package: `Local` for the root, else a
+    /// dependency under its label.
+    labels: Vec<Package>,
+    /// For each package, the package each slot of its `.bmeta` binds to
+    /// (slot 0 is the package itself).
+    meta_slots: Vec<Vec<usize>>,
+}
+
+impl<'p, 'a> Program<'p, 'a> {
+    fn new(packages: &'p [PoolPackage<'a>], root: usize) -> Result<Self, PoolError> {
+        if root >= packages.len() {
+            return Err(PoolError::MissingRoot {
+                root,
+                count: packages.len(),
+            });
+        }
+        for (package, input) in packages.iter().enumerate() {
+            if let Some(&(_, target)) = input.edges.iter().find(|(_, t)| *t >= packages.len()) {
+                return Err(PoolError::EdgeOutOfRange { package, target });
+            }
+        }
+        let meta_slots = (0..packages.len())
+            .map(|package| bind_slots(packages, package, &packages[package].meta.dependencies))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            packages,
+            labels: labels(packages, root),
+            meta_slots,
+        })
+    }
+
+    fn scope(&self, index: usize) -> Scope<'_, 'p, 'a> {
+        let package = &self.packages[index];
+        let mut aliases = HashMap::new();
+        for types in package.meta.rows.types.values() {
+            for row in types.values() {
+                if let ExportedType::TypeAlias { qtn, resolved } = row {
+                    aliases.insert(qtn.clone(), resolved.clone());
+                }
+            }
+        }
+        // A type alias resolves only within its own package, as in the
+        // compiler-side builder: these are the package's own aliases.
+        let resolved = ResolvedAliases::from_aliases(aliases);
+        let well_known = WellKnownHead::ALL.map(|head| well_known_head(package, head));
+        Scope {
+            program: self,
+            index,
+            package,
+            unit: UnitCtx {
+                aliases: resolved.aliases,
+                well_known,
+            },
+            recursive: resolved.recursive,
+        }
+    }
+}
+
+/// Bind each slot of an artifact's dependency table to a package, the way
+/// the linker does: a prelude slot to the language package of its kind, a
+/// direct slot through the owner's edge of its name, a transitive slot
+/// through the named edge of the package an earlier slot bound.
+fn bind_slots(
+    packages: &[PoolPackage<'_>],
+    owner: usize,
+    dependencies: &[Locator],
+) -> Result<Vec<usize>, PoolError> {
+    let edge = |package: usize, name: &Name| {
+        packages[package]
+            .edges
+            .iter()
+            .find(|(edge, _)| edge == name)
+            .map(|&(_, target)| target)
+    };
+    let mut bound = vec![owner];
+    for (index, locator) in dependencies.iter().enumerate() {
+        let target = match locator {
+            Locator::Prelude(language) => packages
+                .iter()
+                .position(|package| package.language == Some(*language)),
+            Locator::Direct { edge: name, .. } => edge(owner, name),
+            Locator::Transitive { via, edge: name } => bound
+                .get(via.0 as usize)
+                .copied()
+                .and_then(|via| edge(via, name)),
+        };
+        bound.push(target.ok_or(PoolError::UnboundSlot {
+            package: owner,
+            file: ".bmeta",
+            slot: index + 1,
+        })?);
+    }
+    Ok(bound)
+}
+
+/// Each package's pool package, seen from `root`: `Local` for the root
+/// itself, else a dependency under its label — its declared name, else the
+/// edge name its nearest dependent reaches it by (breadth-first from the
+/// root, a package's edges in name order), else the stand-in `user`. The
+/// rule of the compiler's `Viewpoint::display_package`.
+fn labels(packages: &[PoolPackage<'_>], root: usize) -> Vec<Package> {
+    let mut reached_by: Vec<Option<&Name>> = vec![None; packages.len()];
+    let mut seen = vec![false; packages.len()];
+    seen[root] = true;
+    let mut queue = VecDeque::from([root]);
+    while let Some(current) = queue.pop_front() {
+        let mut edges: Vec<&(Name, usize)> = packages[current].edges.iter().collect();
+        edges.sort_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
+        for (edge, target) in edges {
+            if seen[*target] {
+                continue;
+            }
+            seen[*target] = true;
+            reached_by[*target] = Some(edge);
+            queue.push_back(*target);
+        }
+    }
+    packages
+        .iter()
+        .enumerate()
+        .map(|(index, package)| {
+            if index == root {
+                return Package::Local;
+            }
+            let label = package
+                .module
+                .package_name
+                .clone()
+                .or_else(|| reached_by[index].cloned())
+                .unwrap_or_else(|| Name::new(RESERVED_USER_PACKAGE));
+            Package::Dep(label)
+        })
+        .collect()
+}
+
+/// The head a package's `.bmeta` names the well-known declaration `head` by,
+/// if its table reaches the declaring language package.
+fn well_known_head(package: &PoolPackage<'_>, head: WellKnownHead) -> Option<WireName> {
+    let item = head.item();
+    let slot = if package.language == Some(item.package()) {
+        DepSlot::SELF
+    } else {
+        let index = package
+            .meta
+            .dependencies
+            .iter()
+            .position(|locator| *locator == Locator::Prelude(item.package()))?;
+        DepSlot::of_dependency_index(index)
+    };
+    Some(WireName::qualified(
+        slot,
+        item.namespace().to_vec(),
+        item.name().clone(),
+    ))
+}
+
+/// The type context deciding which types are the unit type, with one
+/// package's own aliases in view. Every question but alias expansion is
+/// answered opaquely, as by the compiler's `AliasEquivCtx`.
+struct UnitCtx {
+    aliases: HashMap<WireName, Ty<WireName>>,
+    well_known: [Option<WireName>; 2],
+}
+
+impl TypeContext<WireName> for UnitCtx {
+    fn well_known(&self, head: WellKnownHead) -> Option<WireName> {
+        let index = WellKnownHead::ALL
+            .iter()
+            .position(|candidate| *candidate == head)?;
+        self.well_known[index].clone()
+    }
+
+    fn alias_def(&self, name: &WireName) -> Option<Ty<WireName>> {
+        self.aliases.get(name).cloned()
+    }
+
+    fn implements_interface(
+        &self,
+        _concrete: &Ty<WireName>,
+        _interface: &Interface<WireName>,
+    ) -> bool {
+        false
+    }
+
+    fn type_var_bound(&self, _param: &ParamTy) -> Vec<Interface<WireName>> {
+        Vec::new()
+    }
+
+    fn interface_requires(&self, _sub: &Interface<WireName>, _sup: &Interface<WireName>) -> bool {
+        false
+    }
+
+    fn enum_variants(&self, _name: &WireName) -> Option<Vec<Name>> {
+        None
+    }
+
+    fn associated_type_bound(
+        &self,
+        _interface: &Interface<WireName>,
+        _assoc: Name,
+    ) -> Vec<Interface<WireName>> {
+        Vec::new()
+    }
+
+    fn project(
+        &self,
+        _base: &Ty<WireName>,
+        _interface: &Interface<WireName>,
+        _member: &Name,
+        _fuel: u32,
+    ) -> ProjectionStep<WireName> {
+        ProjectionStep::Opaque
+    }
+}
+
+/// One package's contribution to the pool.
+struct Scope<'s, 'p, 'a> {
+    program: &'s Program<'p, 'a>,
+    index: usize,
+    package: &'p PoolPackage<'a>,
+    unit: UnitCtx,
+    recursive: HashSet<WireName>,
+}
+
+impl Scope<'_, '_, '_> {
+    fn label(&self) -> &Package {
+        &self.program.labels[self.index]
+    }
+
+    fn contribute(&self, pool: &mut SymbolPool) {
+        let module = self.package.module;
+        let type_defs: HashMap<(&[Name], &Name), &LocalTypeDecl> = module
+            .type_defs
+            .locals()
+            .iter()
+            .map(|def| ((def.namespace.as_slice(), &def.name), &def.decl))
+            .collect();
+        let type_spans: HashMap<(&[Name], &Name), &LocalTypeSpan> = module
+            .type_spans
+            .iter()
+            .map(|span| ((span.namespace.as_slice(), &span.name), span))
+            .collect();
+
+        for types in self.package.meta.rows.types.values() {
+            for row in types.values() {
+                let (qtn, symbol) = match row {
+                    ExportedType::Class {
+                        qtn,
+                        body,
+                        methods,
+                        generic_params,
+                        ..
+                    } => {
+                        let Some(LocalTypeDecl::Class(decl)) =
+                            type_defs.get(&(qtn.namespace().as_slice(), qtn.name()))
+                        else {
+                            debug_assert!(false, "class {qtn:?} has no .bcu declaration");
+                            continue;
+                        };
+                        let key = self.key(qtn);
+                        let (static_methods, instance_methods) = self.methods(qtn, decl, methods);
+                        let class = cg::Class {
+                            name: key,
+                            generic_params: generic_params
+                                .iter()
+                                .map(|param| param.name().clone())
+                                .collect(),
+                            docstring: decl.docstring.clone(),
+                            properties: body
+                                .fields()
+                                .iter()
+                                .map(|(name, ty, _)| self.property(decl, name, ty))
+                                .collect(),
+                            crossing: decl.declared_crossing,
+                            // The `.bcu` folds `@@json.omit_nulls` into each
+                            // optional field; a class that omits nulls is one
+                            // with such a field.
+                            json_omit_nulls: decl.fields.iter().any(|field| field.json_omit_null),
+                            static_methods,
+                            instance_methods,
+                            origin: self.type_origin(&type_spans, qtn),
+                        };
+                        (qtn, cg::Symbol::Class(class))
+                    }
+                    ExportedType::Enum { qtn, variants } => {
+                        let Some(LocalTypeDecl::Enum(decl)) =
+                            type_defs.get(&(qtn.namespace().as_slice(), qtn.name()))
+                        else {
+                            debug_assert!(false, "enum {qtn:?} has no .bcu declaration");
+                            continue;
+                        };
+                        let enum_ = cg::Enum {
+                            name: self.key(qtn),
+                            docstring: decl.docstring.clone(),
+                            variants: variants
+                                .iter()
+                                .map(|variant| enum_variant(decl, variant))
+                                .collect(),
+                            origin: self.type_origin(&type_spans, qtn),
+                        };
+                        (qtn, cg::Symbol::Enum(enum_))
+                    }
+                    ExportedType::TypeAlias { qtn, resolved } => {
+                        let alias = cg::TypeAlias {
+                            name: self.key(qtn),
+                            resolves_to: self.convert(resolved),
+                            recursive: self.recursive.contains(qtn),
+                            origin: self.type_origin(&type_spans, qtn),
+                        };
+                        (qtn, cg::Symbol::TypeAlias(alias))
+                    }
+                    // Interfaces never reach the pool: generators emit erased
+                    // tokens from the type references that name them.
+                    ExportedType::Interface { .. } => continue,
+                };
+                pool.insert(self.key(qtn), symbol);
+            }
+        }
+
+        let free_funcs: HashMap<&FuncKey, &LocalFunc> = module
+            .funcs
+            .locals()
+            .iter()
+            .filter(|func| matches!(func.key, FuncKey::Free(_)))
+            .map(|func| (&func.key, func))
+            .collect();
+        for (namespace, functions) in &self.package.meta.rows.functions {
+            for (name, row) in functions {
+                let qtn = WireName::own(namespace.clone(), name.clone());
+                // A function that owns no slot (a call-site intrinsic) has no
+                // `.bcu` entry, and no host may call it.
+                let Some(local) = free_funcs.get(&FuncKey::Free(qtn.clone())) else {
+                    continue;
+                };
+                // Internal-origin functions (`<Client>$new`, test registrars —
+                // the only language-internal functions) are runtime plumbing.
+                if local.body.origin == FunctionOrigin::Internal
+                    || self.hidden(name, namespace)
+                    || is_intrinsic(row, local)
+                {
+                    continue;
+                }
+                let function = self.function(name, row, local, false);
+                pool.insert(self.key(&qtn), cg::Symbol::Function(function));
+            }
+        }
+    }
+
+    /// A class's methods a host may call, static and instance, in
+    /// declaration order.
+    fn methods(
+        &self,
+        class: &WireName,
+        decl: &LocalClassDecl,
+        rows: &[ExportedFunction<WireName>],
+    ) -> (Vec<cg::Function>, Vec<cg::Function>) {
+        let module = self.package.module;
+        let mut static_methods = Vec::new();
+        let mut instance_methods = Vec::new();
+        for (name, func_id) in &decl.methods {
+            let Some(local) = module.local_func(*func_id) else {
+                continue;
+            };
+            let Some(row) = rows.iter().find(|row| &row.name == name) else {
+                debug_assert!(false, "method {class:?}.{name} has no .bmeta row");
+                continue;
+            };
+            // Auto-derived methods (`to_json` / `from_json`) are language
+            // plumbing, not API.
+            if local.body.origin == FunctionOrigin::AutoDerive
+                || self.hidden(name, class.namespace())
+                || is_intrinsic(row, local)
+            {
+                continue;
+            }
+            let is_instance = row
+                .params
+                .first()
+                .and_then(|param| param.name.as_ref())
+                .is_some_and(|param| param.as_str() == "self");
+            let method = self.function(name, row, local, is_instance);
+            if is_instance {
+                instance_methods.push(method);
+            } else {
+                static_methods.push(method);
+            }
+        }
+        (static_methods, instance_methods)
+    }
+
+    /// Whether a function or method is kept out of every SDK by its name and
+    /// namespace: a companion other than `@spec` / `@stream`, or anything in
+    /// `baml.sync`, which has no host surface.
+    fn hidden(&self, name: &Name, namespace: &[Name]) -> bool {
+        let companion_hidden = name
+            .as_str()
+            .split_once('@')
+            .is_some_and(|(_, suffix)| !matches!(suffix, "spec" | "stream"));
+        let in_sync = matches!(self.label(), Package::Dep(label) if label.as_str() == "baml")
+            && matches!(namespace, [ns] if ns.as_str() == "sync");
+        companion_hidden || in_sync
+    }
+
+    fn function(
+        &self,
+        name: &Name,
+        row: &ExportedFunction<WireName>,
+        local: &LocalFunc,
+        skip_self: bool,
+    ) -> cg::Function {
+        let signature = local.body.signature.as_ref();
+        // The compiler injects a `client` override on LLM functions and on
+        // their `@build_request` / `@stream` companions, typed as an
+        // interface no host can represent: it never reaches the pool. The
+        // injected `on_event` listener stays, marked as injected.
+        let injects_client = local.body.body_meta == Some(FunctionMeta::Llm)
+            || name.as_str().ends_with("@stream")
+            || name.as_str().ends_with("@build_request");
+        let arguments = row
+            .params
+            .iter()
+            .enumerate()
+            .skip(usize::from(skip_self))
+            .filter(|(_, param)| {
+                !(injects_client && param.name.as_ref().is_some_and(|n| n.as_str() == "client"))
+            })
+            .map(|(index, param)| {
+                let ty = self.convert(&param.ty);
+                let name = param.name.clone().unwrap_or_else(|| Name::new(""));
+                cg::FunctionArgument {
+                    injected: injects_client
+                        && name.as_str() == "on_event"
+                        && is_function_shaped(&ty),
+                    name,
+                    docstring: None,
+                    ty,
+                    default: signature
+                        .and_then(|signature| signature.param_defaults.get(index))
+                        .and_then(Option::as_ref)
+                        .map(argument_default),
+                }
+            })
+            .collect();
+        cg::Function {
+            name: name.clone(),
+            // Synthetic effect parameters are inferred from callbacks, not
+            // bound by a user: no SDK sees them as generics.
+            generic_params: row
+                .generic_params
+                .iter()
+                .map(ParamTy::name)
+                .filter(|param| !cg::is_synthetic_effect_param(param))
+                .cloned()
+                .collect(),
+            docstring: signature.and_then(|signature| signature.docstring.clone()),
+            arguments,
+            return_type: self.convert(&row.return_type),
+            throws: match &row.callable_throws {
+                Ty::Never => None,
+                throws => Some(self.convert(throws)),
+            },
+            watchers: Vec::new(),
+            origin: cg::Origin {
+                source_file_path: self.source_path(local.file),
+                span_start: local.body.span.map_or(0, |span| span.start),
+            },
+        }
+    }
+
+    fn property(&self, decl: &LocalClassDecl, name: &Name, ty: &Ty<WireName>) -> cg::ClassProperty {
+        let field = decl.fields.iter().find(|field| &field.name == name);
+        cg::ClassProperty {
+            name: name.clone(),
+            docstring: field.and_then(|field| field.docstring.clone()),
+            ty: self.convert(ty),
+            json_rename: field.and_then(|field| field.json_rename.clone()),
+            json_flatten: field.is_some_and(|field| field.json_flatten),
+            json_fallback: field.is_some_and(|field| field.json_fallback),
+        }
+    }
+
+    fn type_origin(
+        &self,
+        spans: &HashMap<(&[Name], &Name), &LocalTypeSpan>,
+        qtn: &WireName,
+    ) -> cg::Origin {
+        let span = spans.get(&(qtn.namespace().as_slice(), qtn.name()));
+        debug_assert!(span.is_some(), "type {qtn:?} has no declaration span");
+        cg::Origin {
+            source_file_path: self.source_path(span.map(|span| span.span.file)),
+            span_start: span.map_or(0, |span| span.span.start),
+        }
+    }
+
+    fn source_path(&self, file: Option<BcuFileId>) -> String {
+        let relative = file
+            .and_then(|file| self.package.module.files.get(file.as_usize()))
+            .map_or("", String::as_str);
+        match &self.package.source_dir {
+            Some(dir) => dir.join(relative).to_string_lossy().into_owned(),
+            None => relative.to_owned(),
+        }
+    }
+
+    /// The package a head of this package's `.bmeta` names.
+    fn target(&self, head: &WireName) -> usize {
+        let slots = &self.program.meta_slots[self.index];
+        *slots
+            .get(head.slot().0 as usize)
+            .unwrap_or_else(|| panic!("{head:?} names a slot outside its .bmeta table"))
+    }
+
+    /// The pool key of a head.
+    fn key(&self, head: &WireName) -> cg::Name {
+        cg::Name::qualified(
+            self.program.labels[self.target(head)].clone(),
+            head.namespace().clone(),
+            head.name().clone(),
+        )
+    }
+
+    /// The media kind of a class head, when it is one of the `baml.media`
+    /// classes.
+    fn media(&self, head: &WireName) -> Option<MediaKind> {
+        let language = self.program.packages[self.target(head)].language?;
+        let path: Vec<&str> = head
+            .namespace()
+            .iter()
+            .chain(std::iter::once(head.name()))
+            .map(Name::as_str)
+            .collect();
+        match by_definition_path(language, &path)?.target {
+            AliasTarget::Media(kind) => Some(kind),
+            _ => None,
+        }
+    }
+
+    /// A `.bmeta` type as generators read it. Alias references stay nominal;
+    /// any type equivalent to the unit type becomes `Null`; unions are
+    /// canonical.
+    fn convert(&self, ty: &Ty<WireName>) -> cg::Ty {
+        self.leaf(ty).canonicalize()
+    }
+
+    fn leaf(&self, ty: &Ty<WireName>) -> cg::Ty {
+        let convert = |ty: &Ty<WireName>| self.leaf(ty);
+        // Only an alias or a union can denote the unit type without being
+        // spelled `null`.
+        if matches!(ty, Ty::TypeAlias(_) | Ty::Union(_)) && self.unit.equivalent(ty, &Ty::Null) {
+            return cg::Ty::Null;
+        }
+        match ty {
+            Ty::Int => cg::Ty::Int,
+            Ty::Bigint => cg::Ty::Bigint,
+            Ty::Float => cg::Ty::Float,
+            Ty::String => cg::Ty::String,
+            Ty::Bool => cg::Ty::Bool,
+            Ty::Null => cg::Ty::Null,
+            Ty::Uint8Array => cg::Ty::Uint8Array,
+            Ty::Literal(literal, _) => cg::Ty::Literal(literal.clone(), Freshness::Regular),
+            // A host knows a `baml.media` class's values as media.
+            Ty::Class(head, _) if let Some(kind) = self.media(head) => cg::Ty::Media(kind),
+            Ty::Class(head, args) => {
+                cg::Ty::Class(self.key(head), args.iter().map(convert).collect())
+            }
+            Ty::Interface(head, generics, associated) => cg::Ty::Interface(
+                self.key(head),
+                generics.iter().map(convert).collect(),
+                associated
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), convert(ty)))
+                    .collect(),
+            ),
+            Ty::Enum(head) => cg::Ty::Enum(self.key(head)),
+            Ty::EnumVariant(head, variant) => cg::Ty::EnumVariant(self.key(head), variant.clone()),
+            Ty::TypeAlias(head) => cg::Ty::TypeAlias(self.key(head)),
+            Ty::List(inner) => cg::Ty::List(Box::new(convert(inner))),
+            Ty::Map { key, value, .. } => cg::Ty::Map {
+                key: Box::new(convert(key)),
+                value: Box::new(convert(value)),
+            },
+            Ty::Union(members) => cg::Ty::Union(members.iter().map(convert).collect()),
+            Ty::Tuple(elements) => cg::Ty::Tuple(elements.iter().map(convert).collect()),
+            Ty::Function {
+                params,
+                ret,
+                throws,
+                ..
+            } => cg::Ty::Function {
+                params: params
+                    .iter()
+                    .map(|param| cg::CallableParam {
+                        name: param.name.clone(),
+                        ty: convert(&param.ty),
+                        mode: param.mode,
+                    })
+                    .collect(),
+                ret: Box::new(convert(ret)),
+                throws: Box::new(convert(throws)),
+            },
+            Ty::Future(value, error) => {
+                cg::Ty::Future(Box::new(convert(value)), Box::new(convert(error)))
+            }
+            Ty::Type => cg::Ty::Type,
+            Ty::Resource => cg::Ty::Resource,
+            Ty::PromptAst => cg::Ty::PromptAst,
+            Ty::TypeVar(param) => cg::Ty::TypeVar(param.clone()),
+            Ty::Unknown => cg::Ty::Unknown,
+            Ty::Never => cg::Ty::Never,
+            // Compiler recovery and inference states, never in a checked
+            // program's artifacts; kept total as the compiler-side builder is.
+            Ty::AssociatedTypeProjection { .. } | Ty::Error => cg::Ty::Unknown,
+        }
+    }
+}
+
+fn enum_variant(decl: &LocalEnumDecl, name: &Name) -> cg::EnumVariant {
+    let variant = decl.variants.iter().find(|variant| &variant.name == name);
+    cg::EnumVariant {
+        name: name.clone(),
+        docstring: variant.and_then(|variant| variant.docstring.clone()),
+        value: name.to_string(),
+        json_rename: variant.and_then(|variant| variant.json_rename.clone()),
+    }
+}
+
+/// Whether a function is a compiler intrinsic, which no host may call.
+fn is_intrinsic(row: &ExportedFunction<WireName>, local: &LocalFunc) -> bool {
+    row.builtin_kind == Some(BuiltinKind::Intrinsic)
+        || matches!(
+            local.body.kind,
+            MirFunctionKind::Builtin {
+                kind: BuiltinKind::Intrinsic,
+                ..
+            }
+        )
+}
+
+/// Whether a type is function-shaped, directly or through a union arm: the
+/// injected `on_event` listener always is, so a user parameter that only
+/// shares the name is not marked injected.
+fn is_function_shaped(ty: &cg::Ty) -> bool {
+    match ty {
+        cg::Ty::Function { .. } => true,
+        cg::Ty::Union(members) => members.iter().any(is_function_shaped),
+        _ => false,
+    }
+}
+
+fn argument_default(default: &ParamDefault) -> cg::FunctionArgumentDefault {
+    match default {
+        ParamDefault::Null => cg::FunctionArgumentDefault::Null,
+        ParamDefault::Literal(literal) => {
+            cg::FunctionArgumentDefault::Literal(cg::DefaultLiteral::Scalar(literal.clone()))
+        }
+        ParamDefault::EmptyList => {
+            cg::FunctionArgumentDefault::Literal(cg::DefaultLiteral::EmptyList)
+        }
+        ParamDefault::EmptyMap => {
+            cg::FunctionArgumentDefault::Literal(cg::DefaultLiteral::EmptyMap)
+        }
+        ParamDefault::Expression(source) => cg::FunctionArgumentDefault::Expression {
+            source: Some(source.clone()),
+        },
+    }
+}

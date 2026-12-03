@@ -32,6 +32,7 @@ baml_parser = { workspace = true }
 baml_query_btel = { workspace = true }
 baml_release = { workspace = true }
 baml_sdkgen_types = { workspace = true }
+baml_sdkpool = { workspace = true }
 baml_version = { workspace = true }
 bcs_api = { workspace = true, features = [ "auth", "aws-crypto" ] }
 bex_engine = { workspace = true }
