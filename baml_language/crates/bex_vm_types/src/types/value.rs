@@ -602,9 +602,9 @@ impl BorshDeserialize for AtomicValueSlot {
     }
 }
 
-/// Per-instance "already cleaned" latch backing BEP-042 `cleanup`.
+/// Per-instance "already cleaned" latch backing `baml.Cleanup` (BEP-042 / BEP-093).
 ///
-/// `cleanup` (the magic finalizer method) must run **at most once** per
+/// `cleanup` (the `baml.Cleanup` finalizer method) must run **at most once** per
 /// instance, regardless of whether it is triggered by an explicit
 /// `obj.cleanup()`, a `defer { obj.cleanup() }`, or the GC finalizer. This is
 /// the shared run-once latch — the analogue of .NET's `GC.SuppressFinalize` bit.

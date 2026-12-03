@@ -10,7 +10,7 @@ use baml_compiler2_hir::{
     package::edge_table,
 };
 use baml_compiler2_hir_ty::{
-    cleanup::{CleanupMethod, cleanup_method},
+    layout::class_cleanup_method,
     package_interface::{COMPILER_VERSION, export_interface, interface_digest},
 };
 use baml_compiler2_mir::{BcuLookup, BcuModule};
@@ -177,8 +177,7 @@ fn fill_interface_defaults<'db>(
 }
 
 /// Each class's inherent method table, over the bodies this unit compiled,
-/// and the position of its BEP-042 finalizer in that table — the checker
-/// decides which method is the finalizer; this records where it sits.
+/// and its optional `baml.Cleanup.cleanup` finalizer (BEP-042 / BEP-093).
 fn fill_class_methods<'db>(
     db: &'db dyn crate::Db,
     files: &[SourceFile],
@@ -194,23 +193,23 @@ fn fill_class_methods<'db>(
             };
             for &method in &class_data(db, class).methods {
                 let Some(function) = placed.get(method) else {
-                    debug_assert!(
-                        cleanup_method(db, method) != Some(CleanupMethod::Finalizer),
-                        "a class's finalizer is a method this unit placed"
-                    );
                     continue;
                 };
-                let (position, _) = object.methods.insert_full(
+                object.methods.insert(
                     function_data(db, method).name.clone(),
                     ClassMethodDef {
                         function,
                         function_ptr: bex_vm_types::HeapPtr::null(),
                     },
                 );
-                if cleanup_method(db, method) == Some(CleanupMethod::Finalizer) {
-                    debug_assert!(object.cleanup.is_none(), "a class has one finalizer");
-                    object.cleanup = Some(position);
-                }
+            }
+            if let Some(cleanup) = class_cleanup_method(db, class)
+                && let Some(function) = placed.get(cleanup)
+            {
+                object.cleanup = Some(ClassMethodDef {
+                    function,
+                    function_ptr: bex_vm_types::HeapPtr::null(),
+                });
             }
         }
     }

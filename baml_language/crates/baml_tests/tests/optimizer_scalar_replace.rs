@@ -17,7 +17,9 @@ class Segment {
 }
 class Handle {
     tag: int
-    function cleanup(self) -> void { }
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never { }
+    }
 }
 
 function basic(n: int) -> int {
