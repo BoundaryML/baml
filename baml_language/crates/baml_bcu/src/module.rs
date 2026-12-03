@@ -125,6 +125,8 @@ pub struct LocalClassDecl {
     pub docstring: Option<String>,
     pub stream_done: bool,
     pub redact: bool,
+    /// True iff the class declares an in-body `implements baml.errors.Panic {}`.
+    pub is_panic: bool,
     pub declared_crossing: ClassCrossing,
     pub media: Option<MediaKind>,
     pub rust_type: Option<RustPayloadKind>,
@@ -194,6 +196,8 @@ pub struct LocalInterfaceDecl {
     /// Shared native structural default implementation, if this is a structural
     /// language interface (e.g. `Equals`, `ToJson`).
     pub structural_default: Option<(StructuralInterface, FuncId)>,
+    /// True when the interface carries `//baml:in_class_only`.
+    pub in_class_only: bool,
 }
 
 /// Runtime metadata for one field declared on an interface.

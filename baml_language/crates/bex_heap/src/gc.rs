@@ -1079,6 +1079,7 @@ mod tests {
     /// A compile-time class `C` with one `int` field.
     fn one_int_class() -> Object {
         Object::Class(Box::new(bex_vm_types::Class {
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
             media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("C")),
@@ -1813,6 +1814,7 @@ mod tests {
             docstring: None,
             other: Default::default(),
             stream_done: false,
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
             media: None,
             type_tag: baml_type::typetag::TypeTag::from_i64(0),
@@ -2061,6 +2063,7 @@ mod tests {
             docstring: None,
             other: Default::default(),
             stream_done: false,
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
             media: None,
             type_tag: baml_type::typetag::TypeTag::from_i64(42),
@@ -2215,6 +2218,7 @@ mod tests {
             docstring: None,
             other: Default::default(),
             stream_done: false,
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
             media: None,
             type_tag,
@@ -2621,6 +2625,7 @@ mod tests {
             docstring: None,
             other: Default::default(),
             stream_done: false,
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
             media: None,
             type_tag: baml_type::typetag::TypeTag::from_i64(0),
@@ -2868,6 +2873,7 @@ mod tests {
             })
             .collect();
         Object::Class(Box::new(Class {
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
             media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("Resource")),

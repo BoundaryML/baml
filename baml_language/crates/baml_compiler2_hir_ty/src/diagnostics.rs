@@ -1202,11 +1202,14 @@ pub enum TirTypeError {
         interface: DeclName,
         method: Name,
     },
-    /// An interface that declares fields is implemented out-of-body
-    /// (`implement I for T`). A field-bearing interface can only be implemented in the
-    /// class body, where its fields are satisfied by the class's own fields (E0126).
-    OutOfBodyImplementsFieldInterface {
+    /// An interface that declares fields or is marked `//baml:in_class_only` is
+    /// implemented out-of-body (`implement I for T`). Such interfaces can only be
+    /// implemented inside a class body (E0126).
+    OutOfBodyImplementsInClassOnlyInterface {
         interface: DeclName,
+        /// True when the interface carries `//baml:in_class_only` (as opposed to
+        /// only declaring fields).
+        in_class_only: bool,
     },
     /// An `implements` block provides a method the interface neither requires nor
     /// declares as a default — so it overrides nothing. Impl conformance (E0115).
@@ -2868,13 +2871,25 @@ impl TirTypeError {
                         interface.spell(vp)
                     )
                 }
-                TirTypeError::OutOfBodyImplementsFieldInterface { interface } => {
-                    write!(
-                        f,
-                        "interface `{}` declares fields and can only be implemented in the class \
-                     body, not out-of-body",
-                        interface.spell(vp)
-                    )
+                TirTypeError::OutOfBodyImplementsInClassOnlyInterface {
+                    interface,
+                    in_class_only,
+                } => {
+                    if *in_class_only {
+                        write!(
+                            f,
+                            "interface `{}` is marked `//baml:in_class_only` and can only be \
+                             implemented in a class body, not out-of-body",
+                            interface.spell(vp)
+                        )
+                    } else {
+                        write!(
+                            f,
+                            "interface `{}` declares fields and can only be implemented in the \
+                             class body, not out-of-body",
+                            interface.spell(vp)
+                        )
+                    }
                 }
                 TirTypeError::UnknownInterfaceMember { interface, member } => {
                     write!(

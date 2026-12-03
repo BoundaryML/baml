@@ -62,6 +62,7 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
             other: IndexMap::new(),
             stream_done: false,
             redact: false,
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
             media: None,
             type_tag,
@@ -597,6 +598,7 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
         other: IndexMap::new(),
         stream_done: false,
         redact: false,
+        is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Fields,
         media: None,
         type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
@@ -663,6 +665,7 @@ fn alloc_tagged_class(
         other: IndexMap::new(),
         stream_done: false,
         redact: false,
+        is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Opaque,
         type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
         cleanup: None,
@@ -737,6 +740,7 @@ fn an_interface_witness_keeps_and_follows_its_interface() {
         assoc: Vec::new(),
         fields: Vec::new(),
         methods: Vec::new(),
+        in_class_only: false,
         owner: HeapPtr::null(),
     })));
     let class = alloc_tagged_class(
@@ -801,6 +805,7 @@ fn impl_rule_edges_are_traced_and_forwarded() {
         assoc: Vec::new(),
         fields: Vec::new(),
         methods: Vec::new(),
+        in_class_only: false,
         owner: bex_vm_types::HeapPtr::null(),
     })));
     // Any heap object serves as the method body's stand-in target.
@@ -873,6 +878,7 @@ fn interface_owner_and_default_bodies_are_traced_and_forwarded() {
         requires: Vec::new(),
         assoc: Vec::new(),
         fields: Vec::new(),
+        in_class_only: false,
         methods: vec![bex_vm_types::types::InterfaceMethodDef {
             name: Name::new("greet"),
             args: Vec::new(),
@@ -953,6 +959,7 @@ fn class_method_bodies_are_traced_and_forwarded() {
         other: IndexMap::new(),
         stream_done: false,
         redact: false,
+        is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Fields,
         media: None,
         type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
@@ -1043,6 +1050,7 @@ fn future_output_type_heads_are_traced_and_forwarded() {
         other: IndexMap::new(),
         stream_done: false,
         redact: false,
+        is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Fields,
         media: None,
         type_tag,
@@ -1253,6 +1261,7 @@ fn class_with_cleanup(name: &str, cleanup: bex_vm_types::HeapPtr) -> Class {
         other: IndexMap::new(),
         stream_done: false,
         redact: false,
+        is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Fields,
         media: None,
         type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),

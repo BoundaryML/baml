@@ -358,6 +358,137 @@ pub fn class_media<'db>(
     .then_some(baml_type::MediaKind::Generic)
 }
 
+/// The `baml.errors.Panic` marker interface head, if the `baml` package is installed.
+pub fn panic_interface_head(db: &dyn baml_compiler2_hir::Db) -> Option<DeclName> {
+    DeclName::of_lang_item(
+        baml_compiler2_hir::package::lang_roots(db),
+        baml_base::PANIC_INTERFACE,
+    )
+}
+
+/// Whether `class` is a panic class: true iff the class's own declaration
+/// carries an in-body `implements baml.errors.Panic {}` (or its `.bmeta` row
+/// records `is_panic: true` for imported classes).
+///
+/// Checking this depends solely on the class's own declaration (never on global
+/// impl resolution), so calling it during throws inference cannot introduce
+/// inference or coherence cycles.
+pub fn class_is_panic<'db>(db: &'db dyn baml_compiler2_hir::Db, class: ClassRef<'db>) -> bool {
+    match class {
+        DeclRef::External(class) => extern_class_row(db, class).is_panic,
+        DeclRef::Source(class) => *source_class_is_panic(db, class),
+    }
+}
+
+#[salsa::tracked]
+fn source_class_is_panic<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: baml_compiler2_hir::loc::ClassLoc<'db>,
+) -> bool {
+    let Some(panic_head) = panic_interface_head(db) else {
+        return false;
+    };
+    let file = class.file(db);
+    let pkg = baml_compiler2_hir::file_package::file_package(db, file);
+    let pkg_items = baml_compiler2_hir::package::package_items(db, pkg.root);
+    for &impl_loc in baml_compiler2_hir::item_data::class_impls(db, class) {
+        let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
+        if block.origin != baml_compiler2_ast::ImplOrigin::InBody {
+            continue;
+        }
+        if baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc) != Some(class) {
+            continue;
+        }
+        if let Some(target) = crate::interfaces::resolve_ref_to_interface_name(
+            db,
+            &block.type_refs,
+            block.interface_target,
+            pkg_items,
+            &pkg.namespace_path,
+        ) && target == panic_head
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the class named `head` is a panic class.
+pub fn class_head_is_panic(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> bool {
+    class_ref_of(db, head).is_some_and(|class| class_is_panic(db, class))
+}
+
+/// Whether `interface` is `baml.errors.Panic` or transitively `requires` it.
+pub fn interface_is_panic<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> bool {
+    let Some(panic_head) = panic_interface_head(db) else {
+        return false;
+    };
+    interface_requires_closure(db, interface)
+        .into_iter()
+        .any(|req| interface_head(db, req) == panic_head)
+}
+
+/// Whether the interface named `head` is `baml.errors.Panic` or transitively `requires` it.
+pub fn interface_head_is_panic(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> bool {
+    interface_ref_of(db, head).is_some_and(|iface| interface_is_panic(db, iface))
+}
+
+/// Collect the leaf panic types appearing in `ty` (expanding type aliases and
+/// descending into unions). Used to diagnose panic types declared in bodyless
+/// `throws` clauses.
+pub fn collect_panic_members(
+    db: &dyn baml_compiler2_hir::Db,
+    bounds: &rustc_hash::FxHashMap<ParamTy, Vec<Interface>>,
+    ty: &Ty,
+) -> Vec<Ty> {
+    let mut out = Vec::new();
+    let mut seen_aliases = rustc_hash::FxHashSet::default();
+    collect_panic_members_inner(db, bounds, ty, &mut seen_aliases, &mut out);
+    out
+}
+
+fn collect_panic_members_inner(
+    db: &dyn baml_compiler2_hir::Db,
+    bounds: &rustc_hash::FxHashMap<ParamTy, Vec<Interface>>,
+    ty: &Ty,
+    seen_aliases: &mut rustc_hash::FxHashSet<DeclName>,
+    out: &mut Vec<Ty>,
+) {
+    match ty {
+        Ty::Class(qtn, _) if class_head_is_panic(db, qtn) => out.push(ty.clone()),
+        Ty::Interface(qtn, _, _) if interface_head_is_panic(db, qtn) => out.push(ty.clone()),
+        Ty::TypeVar(param)
+            if bounds
+                .get(param)
+                .is_some_and(|bs| bs.iter().any(|b| interface_head_is_panic(db, &b.name))) =>
+        {
+            out.push(ty.clone());
+        }
+        Ty::TypeAlias(qtn) => {
+            if !seen_aliases.insert(qtn.clone()) {
+                return;
+            }
+            if let Some(alias) = alias_ref_of(db, qtn) {
+                let resolved = match alias {
+                    DeclRef::Source(loc) => crate::lower::type_alias_value(db, loc),
+                    DeclRef::External(loc) => extern_alias_row(db, loc).clone(),
+                };
+                collect_panic_members_inner(db, bounds, &resolved, seen_aliases, out);
+            }
+            seen_aliases.remove(qtn);
+        }
+        Ty::Union(members) => {
+            for member in members {
+                collect_panic_members_inner(db, bounds, member, seen_aliases, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// How many slots an instance of `class` has.
 pub fn class_field_count<'db>(db: &'db dyn baml_compiler2_hir::Db, class: ClassRef<'db>) -> usize {
     match class {

@@ -296,6 +296,9 @@ pub struct UnhandledSpawnError {
     /// linked token, its parent, shutdown), so its error is not a failure of
     /// the program.
     pub cancelled: bool,
+    /// True iff the thrown value is a panic (an instance of a class declaring
+    /// in-body `implements baml.errors.Panic {}`).
+    pub is_panic: bool,
 }
 
 impl UnhandledSpawnError {
@@ -303,6 +306,7 @@ impl UnhandledSpawnError {
         EngineError::UnhandledThrow {
             value: Box::new(self.value),
             trace: self.trace,
+            is_panic: self.is_panic,
         }
     }
 }
@@ -856,6 +860,8 @@ pub enum EngineError {
     UnhandledThrow {
         value: Box<BexExternalValue>,
         trace: Vec<bex_vm::StackFrame>,
+        /// True iff the thrown value is a panic (`Class.is_panic`).
+        is_panic: bool,
     },
 
     /// Clean process-termination request from `baml.sys.exit(code)`.
@@ -1106,6 +1112,7 @@ pub fn cancelled_unhandled_throw() -> EngineError {
             fields,
         }),
         trace: Vec::new(),
+        is_panic: true,
     }
 }
 
@@ -3321,6 +3328,7 @@ impl BexEngine {
                         Value::object(ptr)
                     }
                 };
+                let is_panic = vm.is_panic(value);
                 // A report names what was thrown; a value no host can hold
                 // (a future) is reported by what the converter says of it.
                 let value = self
@@ -3336,6 +3344,7 @@ impl BexEngine {
                     value,
                     trace: error.trace,
                     cancelled: error.cancelled,
+                    is_panic,
                 }
             })
             .collect();
@@ -5891,8 +5900,8 @@ impl BexEngine {
         // engine-level failure mode, not a value the function opted into
         // via `throws` — so it crosses at `unknown`, as a value thrown by a
         // function with no `throws` clause does. Re-typing it against a
-        // 2+-member throws union would select no member: no `baml.panics.*`
-        // instance is one.
+        // 2+-member throws union would select no member: no panic instance
+        // is a member of a throws union.
         let value_is_panic = thread.vm.is_panic(value);
         let external = match throws_type {
             Some(held) if !value_is_panic => {
@@ -5915,6 +5924,7 @@ impl BexEngine {
         Err(EngineError::UnhandledThrow {
             value: Box::new(external),
             trace,
+            is_panic: value_is_panic,
         })
     }
 
@@ -8627,6 +8637,7 @@ mod type_identity_tests {
         let class = thread
             .tlab_mut()
             .alloc(Object::Class(Box::new(bex_vm_types::types::Class {
+                is_panic: false,
                 declared_crossing: baml_type::ClassCrossing::Fields,
                 media: None,
                 path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Foo")),
@@ -8811,6 +8822,7 @@ mod type_identity_tests {
             source_thread
                 .tlab_mut()
                 .alloc(Object::Class(Box::new(bex_vm_types::types::Class {
+                    is_panic: false,
                     declared_crossing: baml_type::ClassCrossing::Fields,
                     media: None,
                     path: bex_vm_types::types::LocalName::new(

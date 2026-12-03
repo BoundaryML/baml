@@ -293,13 +293,6 @@ pub enum Hir2Diagnostic {
         missing_parents: Vec<Name>,
         span: TextRange,
     },
-    /// Top-level `implements I for T` cannot implement an interface that
-    /// declares fields, because `T`'s data shape is already fixed.
-    OutOfBodyImplementsFieldInterface {
-        target_name: String,
-        interface_name: Name,
-        span: TextRange,
-    },
 }
 
 impl Hir2Diagnostic {
@@ -1091,25 +1084,6 @@ impl Hir2Diagnostic {
                 )
                 .with_phase(DiagnosticPhase::Hir)
             }
-            Hir2Diagnostic::OutOfBodyImplementsFieldInterface {
-                target_name,
-                interface_name,
-                span,
-            } => Diagnostic::error(
-                DiagnosticId::OutOfBodyImplementsFieldInterface,
-                format!(
-                    "`implements {interface_name} for {target_name}` cannot implement \
-                     field-bearing interface `{interface_name}` outside the class body"
-                ),
-            )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "field-bearing interfaces must be implemented inside the class body",
-            )
-            .with_phase(DiagnosticPhase::Hir),
         }
     }
 }

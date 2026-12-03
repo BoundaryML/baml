@@ -1,11 +1,13 @@
-//! Code generation for the `PanicClass` enum.
+//! Code generation for the `PanicClass` enum (VM-constructed stdlib panics).
 //!
 //! Reads `NativeClassDef` entries whose `namespace_prefix` is `"baml.panics"`
 //! and generates a `PanicClass` fieldless enum with `fqn()`, `name()`, `ALL`,
 //! `ALL_NAMES`, and `from_name()`.
 //!
-//! Generated from `panics.baml` class definitions so that adding a new panic
-//! type only requires editing the `.baml` file.
+//! Used strictly so the runtime can allocate and recognize specific stdlib
+//! panic classes (such as `DivisionByZero`, `Cancelled`, `Exit`, `StackOverflow`,
+//! `HostContractViolation`, `SdkPanic`). General panic-ness is defined by
+//! `baml.errors.Panic` (`Class.is_panic`), not by this enum.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};

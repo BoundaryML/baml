@@ -43,6 +43,8 @@ pub struct Interface {
     /// Every method, default and required alike (required = `body: None`),
     /// in declaration-list order (defaults first, then required).
     pub methods: Vec<LocalItemId<FunctionMarker>>,
+    /// True when this interface carries `//baml:in_class_only`.
+    pub in_class_only: bool,
     pub docstring: Option<String>,
     pub span: TextRange,
 }
