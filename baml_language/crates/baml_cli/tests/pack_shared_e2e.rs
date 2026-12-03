@@ -7,7 +7,12 @@
 //!
 //! Run the whole file again with `BAML_GC_STRESS=1` (a collection on every
 //! allocation) and `BAML_MIGRATE_STRESS=1` (tasks bounce between workers).
-#![cfg(unix)]
+//!
+//! Not built for musl: a statically linked musl test binary cannot `dlopen`.
+//! (CI covers glibc x86-64 in the compiler, CLI and snapshot job.)
+#![cfg(all(unix, not(target_env = "musl")))]
+// Some helpers serve only the tests that need task switching (aarch64).
+#![cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 // The tests call the library's C functions through raw FFI.
 #![allow(
     unsafe_code,
@@ -161,6 +166,19 @@ fn ensure_built() -> &'static BuiltPaths {
 
 /// Packs `source` as a project into a shared library and returns its path.
 fn pack_shared(name: &str, source: &str) -> PathBuf {
+    let (out, res) = pack_shared_with(name, source, &[]);
+    assert!(
+        res.status.success(),
+        "pack --shared failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&res.stdout),
+        String::from_utf8_lossy(&res.stderr)
+    );
+    out
+}
+
+/// Runs `baml pack --native --shared` with `extra` arguments; returns the
+/// library path and the command's output (success or not).
+fn pack_shared_with(name: &str, source: &str, extra: &[&str]) -> (PathBuf, std::process::Output) {
     let built = ensure_built();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("pack_shared_e2e")
@@ -184,6 +202,7 @@ fn pack_shared(name: &str, source: &str) -> PathBuf {
             "-o",
             out.to_str().unwrap(),
         ])
+        .args(extra)
         .env("BAML_HOME", common::shared_baml_home())
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
@@ -193,13 +212,7 @@ fn pack_shared(name: &str, source: &str) -> PathBuf {
         .env_remove("BAML_IO_LIB")
         .output()
         .expect("run baml pack --native --shared");
-    assert!(
-        res.status.success(),
-        "pack --shared failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&res.stdout),
-        String::from_utf8_lossy(&res.stderr)
-    );
-    out
+    (out, res)
 }
 
 // ============================================================================
@@ -254,7 +267,9 @@ type WakeFdFn = unsafe extern "C" fn() -> i32;
 type NextEventFn = unsafe extern "C" fn(*mut Ev, *mut u8, usize) -> i32;
 
 struct Host {
-    lib: libloading::Library,
+    /// Never closed: the C API does not support `dlclose` (a runtime thread
+    /// for I/O outlives shutdown), so the mapping stays for the process.
+    lib: std::mem::ManuallyDrop<libloading::Library>,
     call_fn: CallFn,
     call_sync_fn: CallSyncFn,
     take_fn: TakeFn,
@@ -324,7 +339,7 @@ impl Host {
                 wake_fd_fn: *lib.get(b"baml_lib_wake_fd").unwrap(),
                 next_event_fn: *lib.get(b"baml_lib_next_event").unwrap(),
                 stats_fn: *lib.get(b"baml_lib_stats").unwrap(),
-                lib,
+                lib: std::mem::ManuallyDrop::new(lib),
                 describe,
                 ids,
                 done: Mutex::new(HashMap::new()),
@@ -895,6 +910,19 @@ function late(ms: int) -> string {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
     `late ${ms}`
 }
+function spawn_one(x: int) -> int {
+    let f = spawn { x + 1 };
+    await f
+}
+function count_up(n: int) -> int throws never {
+    let i = 0;
+    let s = 0;
+    while (i < n) {
+        s += i % 7;
+        i += 1;
+    }
+    s
+}
 "#;
 
 fn main_host() -> Arc<Host> {
@@ -905,6 +933,146 @@ fn main_host() -> Arc<Host> {
 // ============================================================================
 // Data: every kind of value, as argument and as result
 // ============================================================================
+
+/// Types the compiled code erases (type parameters, recursive aliases): the
+/// functions and inputs of the adversarial review that crashed the host.
+const ERASED_SRC: &str = r#"
+class Box<T> {
+    value: T,
+}
+
+class Person {
+    name: string,
+    age: int,
+}
+
+enum Color {
+    Red
+    Green
+}
+
+type IntTree = int | IntTree[];
+type PT = Person | PT[];
+
+function box_name(b: Box<Person>) -> string throws never { b.value.name }
+function box_get(b: Box<int>) -> int throws never { b.value }
+function box_color(b: Box<Color>) -> int throws never {
+    match (b.value) {
+        Color.Red => 1,
+        Color.Green => 2,
+    }
+}
+function tree_sum(t: IntTree) -> int throws never {
+    match (t) {
+        let n: int => n,
+        let xs: IntTree[] => {
+            let s = 0;
+            for (let x in xs) { s += tree_sum(x); }
+            s
+        },
+    }
+}
+function pt_name(t: PT) -> string throws never {
+    match (t) {
+        let xs: PT[] => {
+            let s = "";
+            for (let x in xs) { s = s + pt_name(x); }
+            s
+        },
+        let p: Person => p.name,
+    }
+}
+function gfirst<T>(xs: T[]) -> T throws never { xs[0] }
+function unk_box(x: unknown) -> int throws never {
+    match (x) {
+        let b: Box<int> => b.value + 1,
+        _ => 0,
+    }
+}
+function make_box() -> unknown throws never {
+    let b: unknown = Box<int> { value: 41 };
+    b
+}
+function echo_int(x: int) -> int throws never { x }
+"#;
+
+#[test]
+fn shared_erased_types_are_refused() {
+    // Named on the command line: the pack fails and names the function and type.
+    let (_, res) = pack_shared_with("erased_named", ERASED_SRC, &["-f", "box_name"]);
+    let err =
+        String::from_utf8_lossy(&res.stderr).to_string() + &String::from_utf8_lossy(&res.stdout);
+    assert!(!res.status.success(), "box_name must be refused: {err}");
+    assert!(
+        err.contains("box_name") && err.contains("Box.value"),
+        "{err}"
+    );
+
+    // By default such functions are left out, with a warning.
+    let (path, res) = pack_shared_with("erased", ERASED_SRC, &[]);
+    let out =
+        String::from_utf8_lossy(&res.stderr).to_string() + &String::from_utf8_lossy(&res.stdout);
+    assert!(res.status.success(), "{out}");
+    for f in [
+        "box_name",
+        "box_get",
+        "box_color",
+        "tree_sum",
+        "pt_name",
+        "gfirst",
+    ] {
+        assert!(out.contains(&format!("`{f}`")), "no warning for {f}: {out}");
+    }
+    let h = Host::load(&path, false);
+    let names: Vec<&str> = h.describe["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    for f in [
+        "box_name",
+        "box_get",
+        "box_color",
+        "tree_sum",
+        "pt_name",
+        "gfirst",
+    ] {
+        assert!(!names.contains(&f), "{f} must not be exported: {names:?}");
+    }
+    assert!(names.contains(&"unk_box") && names.contains(&"echo_int"));
+
+    // Through `unknown`: an instance of a generic class (tag 10) is refused
+    // whatever its field holds: a string here, which `unk_box` would have
+    // added 1 to as an int (the review leaked a heap address that way).
+    let boxes: Vec<u32> = h.describe["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["name"] == "Box")
+        .map(|t| t["id"].as_u64().unwrap() as u32)
+        .collect();
+    for id in boxes {
+        let fields = &h.type_def(u64::from(id))["fields"];
+        assert_eq!(fields[0]["type"]["kind"], "erased", "{fields}");
+        let args = W::new().arg().u8(10).u32(id).u8(4).str("AAAA").bytes();
+        let r = h.sync("unk_box", &args);
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        assert!(text(&r).contains("does not know"), "{}", text(&r));
+        let args = W::new().arg().u8(10).u32(id).u8(2).i64(5).bytes();
+        let r = h.sync("unk_box", &args);
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+    }
+    // Results are encoded by the value's own type, which is safe to read: a
+    // generic instance returned through `unknown` still reaches the host.
+    let r = h.sync("make_box", &W::new().bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let v = h.returned(
+        "echo_int",
+        h.sync("echo_int", &W::new().arg().i64(3).bytes()),
+    );
+    assert_eq!(v, json!(3));
+}
 
 #[test]
 fn shared_describe_lists_functions_and_types() {
@@ -1816,18 +1984,215 @@ fn shared_calls_in_flight_cap() {
 /// M6: `shutdown` wakes a thread blocked in `call_sync` with `Cancelled`.
 #[cfg(target_arch = "aarch64")]
 #[test]
-fn shared_shutdown_wakes_a_blocked_sync_call() {
+fn shared_shutdown_waits_for_sync_calls() {
     type ShutdownFn = unsafe extern "C" fn();
     let host = Host::load(&pack_shared("boundary_shutdown_wait", OTHER_SRC), false);
+    // One thread blocks in a sleep; another computes for about a second and
+    // never waits. Shutdown starts while both are inside `call_sync`: in the
+    // review it freed the library under the computing one.
+    let h1 = Arc::clone(&host);
+    let sleeper = thread::spawn(move || h1.sync("late", &W::new().arg().i64(60_000).bytes()).0);
+    let n: i64 = 300_000_000;
     let h2 = Arc::clone(&host);
-    let t = thread::spawn(move || h2.sync("late", &W::new().arg().i64(60_000).bytes()).0);
-    thread::sleep(Duration::from_millis(200));
-    // SAFETY: the symbol has the declared C signature; the only other thread is blocked.
+    let counter = thread::spawn(move || h2.sync("count_up", &W::new().arg().i64(n).bytes()));
+    // Both calls are admitted (counted in flight) before shutdown starts. Where
+    // each one is then does not matter: shutdown waits until it waits or ends.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while host.stats()["calls_in_flight"] != json!(2) {
+        assert!(
+            Instant::now() < deadline,
+            "calls never started: {}",
+            host.stats()
+        );
+        thread::yield_now();
+    }
+    // SAFETY: the symbols have the declared C signatures; the other threads are
+    // inside `call_sync`, which may overlap shutdown.
     unsafe {
         let shutdown: ShutdownFn = *host.lib.get(b"baml_lib_shutdown").unwrap();
         shutdown();
     }
-    assert_eq!(t.join().unwrap(), CANCELLED);
+    assert_eq!(sleeper.join().unwrap(), CANCELLED);
+    let r = counter.join().unwrap();
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let expected: i64 = (0..n).map(|i| i % 7).sum();
+    assert_eq!(r.1, expected.to_le_bytes());
+    // Init again at once: nothing of the old library is in use any more (the
+    // review crashed here when a late call wrote into the freed one).
+    // SAFETY: as above; no other thread uses the library now.
+    unsafe {
+        let init: InitFn = *host.lib.get(b"baml_lib_init").unwrap();
+        assert_eq!(
+            init(
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut()
+            ),
+            OK
+        );
+    }
+    let v = host.returned(
+        "triple",
+        host.sync("triple", &W::new().arg().i64(5).bytes()),
+    );
+    assert_eq!(v, json!(15));
+}
+
+/// Runs `func(arg)` with `call_sync` in a separate Python process whose
+/// environment has `env`; returns its output line: `rc status bytes`.
+fn python_call_sync(path: &Path, env: (&str, &str), func: &str, arg: i64) -> String {
+    let script = r#"
+import ctypes, json, struct, sys
+lib = ctypes.CDLL(sys.argv[1])
+assert lib.baml_lib_init(None, None, 0, None) == 0
+n = lib.baml_lib_describe(None, 0)
+buf = ctypes.create_string_buffer(n)
+lib.baml_lib_describe(buf, n)
+fid = next(f["id"] for f in json.loads(buf.raw)["functions"] if f["name"] == sys.argv[2])
+class R(ctypes.Structure):
+    _fields_ = [("call", ctypes.c_uint64), ("status", ctypes.c_uint32),
+                ("reserved", ctypes.c_uint32), ("len", ctypes.c_uint64)]
+lib.baml_lib_call_sync.argtypes = [ctypes.c_uint32, ctypes.c_uint64, ctypes.c_char_p,
+    ctypes.c_size_t, ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(R)]
+args = b"\x01" + struct.pack("<q", int(sys.argv[3]))
+out = ctypes.create_string_buffer(4096)
+r = R()
+rc = lib.baml_lib_call_sync(0, fid, args, len(args), 0, out, 4096, ctypes.byref(r))
+print(rc, r.status, out.raw[:r.len].decode("utf-8", "replace"))
+lib.baml_lib_shutdown()
+"#;
+    let out = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(path)
+        .arg(func)
+        .arg(arg.to_string())
+        .env(env.0, env.1)
+        .output()
+        .expect("python3");
+    assert!(
+        out.status.success(),
+        "python host failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// M2 and A2: a stack the kernel refuses to map ends the call (or the
+/// spawned task's future) with an error, never a hang or a crash. The test
+/// hook `BAML_TEST_FAIL_STACK_MAPS` (`checks` builds) makes every mapping of
+/// that kind fail.
+#[test]
+fn shared_stack_mapping_failures() {
+    let path = pack_shared("boundary_maps", OTHER_SRC);
+    let line = python_call_sync(&path, ("BAML_TEST_FAIL_STACK_MAPS", "root"), "triple", 2);
+    if cfg!(target_arch = "aarch64") {
+        assert!(line.starts_with("0 6 "), "{line}");
+        assert!(line.contains("cannot map another call stack"), "{line}");
+    } else {
+        // Without task switching a call runs on a worker's own stack: nothing to map.
+        assert!(line.starts_with("0 0 "), "{line}");
+    }
+    let line = python_call_sync(&path, ("BAML_TEST_FAIL_STACK_MAPS", "none"), "triple", 2);
+    assert!(line.starts_with("0 0 "), "{line}");
+    if cfg!(target_arch = "aarch64") {
+        // The call's own stack maps; the spawned task's does not: its future
+        // fails, and the `await` throws.
+        let line = python_call_sync(
+            &path,
+            ("BAML_TEST_FAIL_STACK_MAPS", "spawn"),
+            "spawn_one",
+            2,
+        );
+        assert!(line.starts_with("0 1 "), "{line}");
+        assert!(
+            line.contains("cannot map a stack for the spawned task"),
+            "{line}"
+        );
+        let line = python_call_sync(&path, ("BAML_TEST_FAIL_STACK_MAPS", "none"), "spawn_one", 2);
+        assert!(line.starts_with("0 0 "), "{line}");
+    }
+}
+
+/// J2: the library exports the `baml_lib_*` functions and nothing of the
+/// program or the runtime (`dlsym` on the handle searches only this library
+/// for names it defines itself).
+#[test]
+fn shared_exports_only_the_c_functions() {
+    let path = pack_shared("boundary_symbols", OTHER_SRC);
+    // SAFETY: loading a library we just built; never closed (see `Host::lib`).
+    let lib = std::mem::ManuallyDrop::new(unsafe { libloading::Library::new(&path) }.unwrap());
+    for name in [
+        "baml_lib_init",
+        "baml_lib_shutdown",
+        "baml_lib_describe",
+        "baml_lib_call",
+        "baml_lib_call_sync",
+        "baml_lib_take",
+        "baml_lib_cancel",
+        "baml_lib_wake_fd",
+        "baml_lib_next_event",
+        "baml_lib_stats",
+    ] {
+        // SAFETY: only looked up, never called.
+        let found = unsafe { lib.get::<*const u8>(name.as_bytes()) }.is_ok();
+        assert!(found, "{name} is not exported");
+    }
+    for name in [
+        "baml_export_table",
+        "baml_export_ext",
+        "baml_program_init",
+        "baml_stack_maps",
+        "baml_rt_program_init_once",
+        "baml_rt_value_eq",
+        "rust_eh_personality",
+    ] {
+        // SAFETY: as above.
+        let found = unsafe { lib.get::<*const u8>(name.as_bytes()) }.is_ok();
+        assert!(!found, "{name} must not be exported");
+    }
+}
+
+/// J1: a global initializer that recurses deeply fails `init` with
+/// `StackOverflow` (status -3), even from a host thread with a small stack:
+/// init never runs on the host thread's stack.
+#[test]
+fn shared_deep_global_init_fails_cleanly() {
+    let src = r#"
+function recurse(n: int) -> int throws never { if (n == 0) { 0 } else { recurse(n - 1) + 1 } }
+const D = recurse(1000000);
+function get_d() -> int throws never { D }
+"#;
+    let path = pack_shared("boundary_deep_init", src);
+    // SAFETY: loading a library we just built; never closed (see `Host::lib`).
+    let lib = std::mem::ManuallyDrop::new(unsafe { libloading::Library::new(&path) }.unwrap());
+    // SAFETY: the symbol has the declared C signature.
+    let init: InitFn = unsafe { *lib.get(b"baml_lib_init").unwrap() };
+    let (rc, msg) = thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            let mut err = vec![0u8; 1024];
+            let mut err_len = 0usize;
+            // SAFETY: valid buffers; no other thread uses this library.
+            let rc = unsafe {
+                init(
+                    std::ptr::null(),
+                    err.as_mut_ptr(),
+                    err.len(),
+                    &raw mut err_len,
+                )
+            };
+            (
+                rc,
+                String::from_utf8_lossy(&err[..err_len.min(err.len())]).to_string(),
+            )
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(rc, -3, "{msg}");
+    assert!(msg.contains("StackOverflow"), "{msg}");
 }
 
 /// M3: `init` works when the host process has a non-UTF-8 argument.
@@ -1883,10 +2248,70 @@ fn shared_functions_that_wait_are_marked() {
         assert_eq!(r.0, REFUSED);
         assert!(text(&r).contains("cannot switch tasks"), "{}", text(&r));
     }
+
+    // Waits through an interface method and through a closure.
+    let src = r#"
+interface Sleeper {
+    function rest(self, ms: int) -> int throws never
+}
+class Napper {
+    tag: int,
+
+    implements Sleeper {
+        function rest(self, ms: int) -> int throws never {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+            ms
+        }
+    }
+}
+function via_interface(ms: int) -> int {
+    let n = Napper { tag: 1 };
+    n.upcast<Sleeper>().rest(ms)
+}
+function via_closure(ms: int) -> int {
+    let f = (x: int) => {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(x));
+        x
+    };
+    f(ms)
+}
+function plain(x: int) -> int throws never { x + 1 }
+"#;
+    let h = Host::load(&pack_shared("boundary_wait_paths", src), false);
+    assert_eq!(h.func("via_interface")["may_wait"], true);
+    assert_eq!(h.func("via_closure")["may_wait"], true);
+    assert_eq!(h.func("plain")["may_wait"], false);
+    let expect_wait = |h: &Host, name: &str| {
+        let r = h.sync(name, &W::new().arg().i64(1).bytes());
+        if cfg!(target_arch = "aarch64") {
+            assert_eq!(h.returned(name, r), json!(1));
+        } else {
+            assert_eq!(r.0, REFUSED, "{name}: {}", text(&r));
+        }
+    };
+    expect_wait(&h, "via_interface");
+    expect_wait(&h, "via_closure");
+
+    // A `cleanup` hook that sleeps runs during collections, which any
+    // allocation can start: every function of such a program can wait.
+    let src = r#"
+class Res {
+    id: int,
+
+    function cleanup(self) -> void {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+    }
+}
+function make(n: int) -> int throws never {
+    let r = Res { id: n };
+    r.id
+}
+"#;
+    let h = Host::load(&pack_shared("boundary_wait_cleanup", src), false);
+    assert_eq!(h.func("make")["may_wait"], true);
 }
 
-/// Minor review findings: `describe(NULL, cap)` copies nothing, the result of
-/// a failed `call_sync` is zeroed.
+/// Minor review finding: the result of a failed `call_sync` is zeroed.
 #[test]
 fn shared_out_parameters_on_errors() {
     let h = main_host();

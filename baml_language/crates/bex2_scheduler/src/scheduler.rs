@@ -1004,7 +1004,17 @@ impl Scheduler {
                     if !self.prepare_spawned_task_boot(worker, task) {
                         return;
                     }
-                    let stack = self.stacks.acquire_task_stack();
+                    // A failed mapping settles the task's future with an error, so
+                    // whoever awaits it goes on instead of waiting forever.
+                    let Some(stack) = self.stacks.try_acquire_task_stack() else {
+                        self.fail_spawned_task(
+                            worker,
+                            task,
+                            "cannot map a stack for the spawned task (out of memory or \
+                             out of kernel mappings)",
+                        );
+                        return;
+                    };
                     t.init_stack(stack, bex2_task_boot_trampoline as *const () as usize);
                 }
                 t.has_started = true;
@@ -1110,26 +1120,36 @@ impl Scheduler {
                 true
             }
             other => {
-                let msg = worker.alloc_string(&format!("spawn body is not callable (tag {other})"));
-                let t = unsafe { &mut *task };
-                if let Some(fut) = value_as_future(t.future) {
-                    unsafe {
-                        future_settle(
-                            fut,
-                            FUTURE_ERROR,
-                            msg,
-                            Value::NULL,
-                            &self.waiters,
-                            |w, g| {
-                                self.wake_task(w, g);
-                            },
-                        );
-                    }
-                }
-                self.finish_and_free_spawned_task(task);
+                self.fail_spawned_task(
+                    worker,
+                    task,
+                    &format!("spawn body is not callable (tag {other})"),
+                );
                 false
             }
         }
+    }
+
+    /// Ends a spawned task that never started: settles its future with the
+    /// error `msg` and frees the task.
+    fn fail_spawned_task(&self, worker: &mut OSWorker, task: *mut BexTask, msg: &str) {
+        let msg = worker.alloc_string(msg);
+        let t = unsafe { &mut *task };
+        if let Some(fut) = value_as_future(t.future) {
+            unsafe {
+                future_settle(
+                    fut,
+                    FUTURE_ERROR,
+                    msg,
+                    Value::NULL,
+                    &self.waiters,
+                    |w, g| {
+                        self.wake_task(w, g);
+                    },
+                );
+            }
+        }
+        self.finish_and_free_spawned_task(task);
     }
 
     fn cancel_unstarted_task(&self, worker: &mut OSWorker, task: *mut BexTask) {
@@ -2178,6 +2198,7 @@ pub const SERVICE_WORKER_STACK: usize = 9 * 1024 * 1024;
 
 /// Slot number used by [`Scheduler::run_service_inline`]: it has no queue, so
 /// every task the inline call spawns or wakes goes to the global queue.
+#[cfg(target_arch = "aarch64")]
 const NO_SLOT: usize = usize::MAX;
 
 impl Scheduler {
@@ -2186,10 +2207,13 @@ impl Scheduler {
     ///
     /// A service scheduler must never call [`Self::run_root_task`] or
     /// [`Self::shutdown_background_workers`]. Calling this twice is a no-op.
-    pub fn start_service(self: &Arc<Self>) {
+    ///
+    /// When the OS refuses a thread, the workers started so far are stopped and
+    /// joined again, and the error is returned.
+    pub fn start_service(self: &Arc<Self>) -> Result<(), String> {
         let mut guard = self.bg_threads.lock().unwrap();
         if !guard.is_empty() {
-            return;
+            return Ok(());
         }
         self.shutdown.store(false, Ordering::SeqCst);
         self.service_mode.store(true, Ordering::SeqCst);
@@ -2197,16 +2221,23 @@ impl Scheduler {
         self.workers_spawned.store(true, Ordering::Release);
         for slot in 0..self.max_workers {
             let sched = Arc::clone(self);
-            let handle = thread::Builder::new()
+            let spawned = thread::Builder::new()
                 .name(format!("bex2-service-{slot}"))
                 .stack_size(SERVICE_WORKER_STACK)
                 .spawn(move || {
                     let mut worker = OSWorker::new(Arc::clone(&sched.runtime));
                     sched.background_worker_loop(slot, &mut worker);
-                })
-                .expect("spawn bex2 service worker thread");
-            guard.push(handle);
+                });
+            match spawned {
+                Ok(handle) => guard.push(handle),
+                Err(e) => {
+                    drop(guard);
+                    self.stop_service();
+                    return Err(format!("cannot start worker thread {slot}: {e}"));
+                }
+            }
         }
+        Ok(())
     }
 
     /// Stops and joins the service workers. Workers stop between task steps,
@@ -2269,13 +2300,15 @@ impl Scheduler {
         #[cfg(target_arch = "aarch64")]
         {
             let task = self.new_service_task(call, token);
+            // SAFETY: this thread owns the new slot until it is queued.
+            let generation = unsafe { (*task).generation(Ordering::Acquire) };
             guest.exit_idle();
             let sched = Arc::clone(self);
             let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 sched.run_task_step(NO_SLOT, guest, task);
             }));
             if stepped.is_err() {
-                Self::recover_from_step_panic(guest, task);
+                Self::recover_from_step_panic(guest, task, generation);
             }
             guest.enter_idle();
         }
@@ -2358,11 +2391,13 @@ impl Scheduler {
             self.run_task_step(slot, worker, task);
             return;
         }
+        // SAFETY: the worker stepping a task owns its slot.
+        let generation = unsafe { (*task).generation(Ordering::Acquire) };
         let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.run_task_step(slot, worker, task);
         }));
         if stepped.is_err() {
-            Self::recover_from_step_panic(worker, task);
+            Self::recover_from_step_panic(worker, task, generation);
         }
     }
 
@@ -2370,14 +2405,24 @@ impl Scheduler {
     /// the call's request (its `Drop` reports a fallback result to the host). The
     /// slot is leaked on purpose: its state is unknown, and a leaked slot is only
     /// kept alive, never freed twice.
-    fn recover_from_step_panic(worker: &mut OSWorker, task: *mut BexTask) {
+    ///
+    /// The slot is touched only while it still has the `generation` the step
+    /// began with: a panic after the task was freed (a poisoned lock while
+    /// waking waiters) must not take the request of a new call that reused it.
+    /// (A panic in a later task the same step switched to is not recovered
+    /// here; that needs a poisoned scheduler lock first.)
+    fn recover_from_step_panic(worker: &mut OSWorker, task: *mut BexTask, generation: u32) {
         worker.header.current_task = ptr::null_mut();
         worker.header.anchor_head = ptr::null_mut();
         worker.header.thrown_value = Value::NULL;
         worker.header.thrown_context = Value::NULL;
         worker.header.has_exception = 0;
         worker.set_task_stack_limit(ptr::null_mut());
-        // SAFETY: the panicking step owned the slot; nobody else runs it.
+        // SAFETY: slots are never unmapped; reading the generation is always valid.
+        if unsafe { (*task).generation(Ordering::Acquire) } != generation {
+            return;
+        }
+        // SAFETY: the panicking step owned the slot (same generation); nobody else runs it.
         let svc = unsafe { (*task).service.take() };
         drop(svc);
     }

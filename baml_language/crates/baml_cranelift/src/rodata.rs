@@ -46,10 +46,11 @@ use bex2_heap_types::{
         INTERFACE_SIZE, RAW_FUNCTION_FN_PTR_OFFSET, RAW_FUNCTION_HEADER_OFFSET,
         RAW_FUNCTION_NAME_LEN_OFFSET, RAW_FUNCTION_NAME_PTR_OFFSET, RAW_FUNCTION_SIZE,
         STRING_BYTE_LEN_OFFSET, STRING_DATA_OFFSET, STRING_HEADER_OFFSET, TYPE_ARGS_LEN_OFFSET,
-        TYPE_ARGS_PTR_OFFSET, TYPE_CLASS_OFFSET, TYPE_HEADER_OFFSET, TYPE_INTERFACE_OFFSET,
-        TYPE_KIND_OFFSET, TYPE_LITERAL_PAYLOAD_OFFSET, TYPE_LITERAL_TAG_OFFSET, TYPE_SIZE,
+        TYPE_ARGS_PTR_OFFSET, TYPE_CLASS_OFFSET, TYPE_FLAGS_OFFSET, TYPE_HEADER_OFFSET,
+        TYPE_INTERFACE_OFFSET, TYPE_KIND_OFFSET, TYPE_LITERAL_PAYLOAD_OFFSET,
+        TYPE_LITERAL_TAG_OFFSET, TYPE_SIZE,
     },
-    object::{StringObject, TypeKind},
+    object::{StringObject, TYPE_FLAG_ERASED, TypeKind},
     value::{ObjectHeader, fnv1a_27, tag},
 };
 use cranelift_module::{DataDescription, DataId, FuncId as ClFuncId, Linkage, Module};
@@ -333,6 +334,10 @@ fn emit_static_types<M: Module>(
             TypeKey::Function => TypeKind::Function,
             TypeKey::Future => TypeKind::Future,
             TypeKey::Unknown => TypeKind::Unknown,
+            TypeKey::Erased => {
+                w.write_u32(TYPE_FLAGS_OFFSET, TYPE_FLAG_ERASED);
+                TypeKind::Unknown
+            }
             TypeKey::Never => TypeKind::Never,
             TypeKey::Type => TypeKind::Type,
         };
@@ -957,7 +962,12 @@ fn emit_export_ext<M: Module>(
         .filter(|fid| reach.compiled_func_id(*fid).is_some())
         .collect();
     if !exported.is_empty() {
-        let may_park = compute_may_park(program, &reach.top_level_funcs, &reach.funcs);
+        let may_park = compute_may_park(
+            program,
+            &reach.top_level_funcs,
+            &reach.funcs,
+            &reach.class_hooks,
+        );
         let did = module.declare_data("__baml_export_ext_funcs", Linkage::Local, false, false)?;
         let mut w = StructWriter::new(exported.len() * EXPORTED_FUNC_EXT_SIZE);
         for (i, &fid) in exported.iter().enumerate() {

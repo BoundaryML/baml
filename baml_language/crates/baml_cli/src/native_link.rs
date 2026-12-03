@@ -389,6 +389,14 @@ fn replace_file_with_backup(
     staging_dir: &Path,
 ) -> Result<()> {
     let backup = staging_dir.join("output.backup");
+    // A directory is never replaced (moving it aside, then removing the
+    // backup, would delete what it holds).
+    if fs::symlink_metadata(output_path).is_ok_and(|m| m.is_dir()) {
+        anyhow::bail!(
+            "the output path {} is a directory; pass a file path to `-o`",
+            output_path.display()
+        );
+    }
     let replacing = entry_exists(output_path)
         .with_context(|| format!("failed to inspect {}", output_path.display()))?;
     if replacing {
@@ -746,12 +754,20 @@ pub(crate) fn link_shared_library(
     if !is_apple_darwin(target_triple) && !is_linux(target_triple) {
         anyhow::bail!("`--shared` supports macOS and Linux targets only, not `{target_triple}`");
     }
+    if target_triple.contains("-musl") {
+        // The library would need the host's glibc, and a static musl host cannot load it.
+        anyhow::bail!("`--shared` does not support musl targets (`{target_triple}`)");
+    }
     let linker_override = resolve_linker_override(target_triple);
-    validate_linker_target(
-        target_triple,
-        &host_target_triple(),
-        linker_override.is_some(),
-    )?;
+    let host_triple = host_target_triple();
+    if target_triple != host_triple && linker_override.is_none() {
+        anyhow::bail!(
+            "cannot cross-link a `--shared` library for `{target_triple}` on host \
+             `{host_triple}` without a cross-linker. Set `{BAML_CC_ENV}` or `{CC_ENV}` to a \
+             linker targeting `{target_triple}`, and pass a `--boundary-lib` built for it."
+        );
+    }
+    validate_linker_target(target_triple, &host_triple, linker_override.is_some())?;
 
     let output_dir = match output_path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => {
@@ -855,7 +871,9 @@ pub(crate) fn link_shared_library(
         .with_context(|| format!("failed to invoke linker `{label}`"))?;
     if !output.status.success() {
         anyhow::bail!(
-            "shared library link failed ({label} exited with {}):\n{}{}",
+            "shared library link failed ({label} exited with {}):\n{}{}\n(undefined \
+             `baml_lib_*` symbols mean the boundary library was built without its `library` \
+             feature: `cargo build -p bex2_boundary --features library`)",
             output
                 .status
                 .code()

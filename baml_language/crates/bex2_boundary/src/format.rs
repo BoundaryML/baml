@@ -144,6 +144,18 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Reads an optional's presence byte (0 absent, 1 present).
+    pub fn present(&mut self) -> Result<bool, String> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(format!(
+                "invalid presence byte {other} for an optional at offset {} (expected 0 or 1)",
+                self.pos - 1
+            )),
+        }
+    }
+
     /// Reads a `u32` length, then that many bytes.
     pub fn blob(&mut self) -> Result<&'a [u8], String> {
         let len = self.u32()? as usize;
