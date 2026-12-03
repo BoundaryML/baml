@@ -12,13 +12,25 @@
 //! for it through its `Waker`. That works under any executor, and 10,000
 //! calls in flight still use one thread. Dropping a future before its call
 //! finishes cancels the call (`baml_lib_cancel`), as today's back end does.
+//!
+//! The table of calls in flight and the event thread belong to the loaded
+//! library image, not to one SDK: two generated SDKs that load the same
+//! file share them, so neither takes the other's results. When the event
+//! thread has to stop (the library shut down, a return code it does not
+//! know, a poll error, a panic), every call in flight fails with the reason
+//! and new async calls fail at once instead of waiting forever. A waker
+//! that panics cannot stop it. The library is never unloaded.
+//!
+//! Async calls need a Unix platform for now (the event thread waits with
+//! `poll`); elsewhere they return an error and the `_sync` functions work.
 
 #![allow(unsafe_code)]
 
+#[cfg(unix)]
+use std::ffi::c_int;
 use std::{
     cell::RefCell,
     collections::HashMap,
-    ffi::c_int,
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -49,6 +61,10 @@ const TIMED_OUT: u32 = 5;
 const REFUSED: u32 = 6;
 
 const TARGET_EXPORT: u32 = 0;
+const EVENT_FINISHED: u32 = 1;
+
+/// The byte format this crate reads and writes (`bex2_boundary/README.md`).
+const FORMAT: u64 = 2;
 
 #[repr(C)]
 struct Config {
@@ -129,7 +145,7 @@ pub(crate) struct Linked {
 }
 
 impl Linked {
-    fn new(program: &'static Program, describe: &Json) -> Self {
+    pub(crate) fn new(program: &'static Program, describe: &Json) -> Self {
         let mut described = Vec::new();
         let mut by_name = HashMap::new();
         for (index, t) in describe["types"]
@@ -237,6 +253,14 @@ impl Linked {
         linked
     }
 
+    #[cfg(test)]
+    pub(crate) fn link_errors_for_tests(&self) -> Vec<String> {
+        self.functions
+            .iter()
+            .filter_map(|f| f.as_ref().err().cloned())
+            .collect()
+    }
+
     #[inline]
     pub(crate) fn type_id(&self, index: usize) -> Option<u32> {
         self.type_ids.get(index).copied().flatten()
@@ -271,12 +295,14 @@ impl Linked {
 
 /// The signature shapes compared at load time. A shape is a compact type
 /// string; the generator writes the same string from the BAML types the SDK
-/// was generated from. What it covers is what the straight-line codecs rely
-/// on: parameter count, order and defaults, each type's structure, union
-/// member order, class names with their fields (names and types, four
-/// levels deep), enum names with their variants in order.
+/// was generated from. It covers what the straight-line codecs rely on:
+/// parameter names, order and defaults; each type's structure; literal
+/// values; union members in order; every class with its fields (names and
+/// types) and every enum with its variants, spelled in full the first time
+/// it appears in the shape and by name after that (repeats and recursion),
+/// with no depth limit.
 mod shape {
-    use std::fmt::Write as _;
+    use std::{collections::HashSet, fmt::Write as _};
 
     use serde_json::Value as Json;
 
@@ -285,6 +311,7 @@ mod shape {
 
     pub(super) fn of_function(f: &Json, linked: &Linked) -> String {
         let mut out = String::from("(");
+        let mut seen = HashSet::new();
         for (i, p) in f["params"]
             .as_array()
             .map(Vec::as_slice)
@@ -298,17 +325,34 @@ mod shape {
             if p["has_default"].as_bool() == Some(true) {
                 out.push('?');
             }
-            write_ty(&mut out, &DescribedTy::parse(&p["type"]), linked, 0);
+            let _ = write!(out, "{}:", p["name"].as_str().unwrap_or(""));
+            write_ty(&mut out, &DescribedTy::parse(&p["type"]), linked, &mut seen);
         }
         out.push_str(")->");
-        write_ty(&mut out, &DescribedTy::parse(&f["returns"]), linked, 0);
+        write_ty(
+            &mut out,
+            &DescribedTy::parse(&f["returns"]),
+            linked,
+            &mut seen,
+        );
         out
     }
 
-    /// Classes are spelled with their fields the first time they appear at
-    /// the top of a signature walk (up to a small depth), so a field change
-    /// in a class a function carries shows up in the function's shape.
-    fn write_ty(out: &mut String, ty: &DescribedTy, linked: &Linked, depth: usize) {
+    /// A literal value: a string in Rust's `Debug` form, a number or a bool
+    /// as written (the generator spells them the same way).
+    pub(super) fn literal(value: &Json) -> String {
+        match value {
+            Json::String(s) => format!("{s:?}"),
+            Json::Number(n) => match n.as_i64() {
+                Some(i) => i.to_string(),
+                None => n.as_f64().map_or_else(|| n.to_string(), |f| f.to_string()),
+            },
+            Json::Bool(b) => b.to_string(),
+            other => other.to_string(),
+        }
+    }
+
+    fn write_ty(out: &mut String, ty: &DescribedTy, linked: &Linked, seen: &mut HashSet<u32>) {
         match ty {
             DescribedTy::Int => out.push_str("int"),
             DescribedTy::Float => out.push_str("float"),
@@ -317,44 +361,48 @@ mod shape {
             DescribedTy::String => out.push_str("string"),
             DescribedTy::Bytes => out.push_str("bytes"),
             DescribedTy::BigInt => out.push_str("bigint"),
-            DescribedTy::Literal(_) => out.push_str("lit"),
+            DescribedTy::Literal(value) => {
+                let _ = write!(out, "lit:{}", literal(value));
+            }
             DescribedTy::Class(id) | DescribedTy::Enum(id) => {
                 let def = linked.described(*id);
                 let name = def.map_or("?", |d| d.qualified.as_str());
                 let _ = write!(out, "{name}");
-                if let Some(def) = def {
+                if let Some(def) = def
+                    && seen.insert(*id)
+                {
                     match &def.kind {
-                        TypeKind::Class(fields) if depth < 4 => {
+                        TypeKind::Class(fields) => {
                             out.push('{');
                             for (i, (name, fty)) in fields.iter().enumerate() {
                                 if i > 0 {
                                     out.push(',');
                                 }
                                 let _ = write!(out, "{name}:");
-                                write_ty(out, fty, linked, depth + 1);
+                                write_ty(out, fty, linked, seen);
                             }
                             out.push('}');
                         }
                         TypeKind::Enum(variants) => {
                             let _ = write!(out, "#({})", variants.join(","));
                         }
-                        _ => {}
+                        TypeKind::Other => {}
                     }
                 }
             }
             DescribedTy::Optional(inner) => {
-                write_ty(out, inner, linked, depth);
+                write_ty(out, inner, linked, seen);
                 out.push('?');
             }
             DescribedTy::List(inner) => {
-                write_ty(out, inner, linked, depth);
+                write_ty(out, inner, linked, seen);
                 out.push_str("[]");
             }
             DescribedTy::Map(k, v) => {
                 out.push_str("map<");
-                write_ty(out, k, linked, depth);
+                write_ty(out, k, linked, seen);
                 out.push(',');
-                write_ty(out, v, linked, depth);
+                write_ty(out, v, linked, seen);
                 out.push('>');
             }
             DescribedTy::Tuple(items) => {
@@ -363,7 +411,7 @@ mod shape {
                     if i > 0 {
                         out.push(',');
                     }
-                    write_ty(out, item, linked, depth);
+                    write_ty(out, item, linked, seen);
                 }
                 out.push(')');
             }
@@ -373,7 +421,7 @@ mod shape {
                     if i > 0 {
                         out.push('|');
                     }
-                    write_ty(out, m, linked, depth);
+                    write_ty(out, m, linked, seen);
                 }
                 out.push('>');
             }
@@ -385,6 +433,7 @@ mod shape {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Api {
     call: CallFn,
     call_sync: CallSyncFn,
@@ -398,18 +447,32 @@ struct Api {
 enum Slot {
     Pending(Option<Waker>),
     Done(u32, Vec<u8>),
+    /// The event thread stopped before the call finished.
+    Failed(String),
 }
 
-/// One loaded library.
-pub struct Library {
-    api: Api,
-    linked: Linked,
-    pending: Mutex<HashMap<u64, Slot>>,
-    reader: OnceLock<Result<(), SdkError>>,
-    // Never unloaded: the library's I/O thread outlives shutdown, so
-    // `dlclose` is unsupported (`baml_lib.h`).
-    _lib: libloading::Library,
+#[derive(Default)]
+struct Calls {
+    slots: HashMap<u64, Slot>,
+    /// Why the event thread stopped; once set, no async call starts.
+    stopped: Option<String>,
 }
+
+/// The process-wide state of one loaded library image, shared by every
+/// [`Library`] that loads it (several generated SDKs, or a direct load):
+/// the bound C functions, the one table of async calls in flight, and the
+/// one event thread. The handle is never closed (`baml_lib.h`: dlclose is
+/// unsupported), so this lives as long as the process.
+struct Shared {
+    api: Api,
+    calls: Mutex<Calls>,
+    reader: OnceLock<Result<(), SdkError>>,
+    lib: libloading::Library,
+}
+
+/// Every library image this process loaded, keyed by the address of its
+/// `baml_lib_call` (the same file loaded twice is one image).
+static LOADED: Mutex<Vec<&'static Shared>> = Mutex::new(Vec::new());
 
 fn symbol<T: Copy>(lib: &libloading::Library, name: &[u8]) -> Result<T, SdkError> {
     // SAFETY: the caller names a `baml_lib_*` symbol with its C signature from
@@ -422,9 +485,15 @@ fn symbol<T: Copy>(lib: &libloading::Library, name: &[u8]) -> Result<T, SdkError
     })
 }
 
-impl Library {
-    /// Loads the library at `path`, starts it, and links `program` to it.
-    pub fn load(path: &Path, program: &'static Program) -> Result<Self, SdkError> {
+/// Wakes a waker, so a waker that panics cannot take a thread down with it.
+fn wake(waker: Waker) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()));
+}
+
+impl Shared {
+    /// The shared state of the library at `path`, loading and starting it
+    /// the first time this process sees that image.
+    fn get(path: &Path) -> Result<&'static Shared, SdkError> {
         // SAFETY: loading a shared library runs its initializers; a library
         // built by `baml pack --native --shared` has none beyond Rust's.
         // `libloading` opens it with RTLD_LOCAL, as `baml_lib.h` asks.
@@ -434,8 +503,6 @@ impl Library {
                 path.display()
             ))
         })?;
-        let init: InitFn = symbol(&lib, b"baml_lib_init")?;
-        let describe: DescribeFn = symbol(&lib, b"baml_lib_describe")?;
         let api = Api {
             call: symbol(&lib, b"baml_lib_call")?,
             call_sync: symbol(&lib, b"baml_lib_call_sync")?,
@@ -445,6 +512,16 @@ impl Library {
             next_event: symbol(&lib, b"baml_lib_next_event")?,
             stats: symbol(&lib, b"baml_lib_stats")?,
         };
+        let init: InitFn = symbol(&lib, b"baml_lib_init")?;
+        let key = api.call as usize;
+        let mut loaded = LOADED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(shared) = loaded.iter().find(|s| s.api.call as usize == key) {
+            // Same image: dropping this second handle only lowers dlopen's
+            // count; the first handle keeps it loaded.
+            return Ok(shared);
+        }
         let config = Config {
             size: u32::try_from(size_of::<Config>()).unwrap_or(0),
             workers: 0,
@@ -462,12 +539,27 @@ impl Library {
             )
         };
         if rc != OK && rc != ALREADY {
+            // A library that started threads before failing must not be
+            // unloaded either.
+            std::mem::forget(lib);
             err.truncate(err_len.min(err.len()));
             return Err(SdkError::new(format!(
                 "the BAML library did not start (code {rc}): {}",
                 String::from_utf8_lossy(&err)
             )));
         }
+        let shared: &'static Shared = Box::leak(Box::new(Shared {
+            api,
+            calls: Mutex::new(Calls::default()),
+            reader: OnceLock::new(),
+            lib,
+        }));
+        loaded.push(shared);
+        Ok(shared)
+    }
+
+    fn describe(&self) -> Result<Json, SdkError> {
+        let describe: DescribeFn = symbol(&self.lib, b"baml_lib_describe")?;
         // SAFETY: a null buffer asks for the length.
         let n = unsafe { describe(std::ptr::null_mut(), 0) };
         let mut doc = vec![0u8; n];
@@ -476,22 +568,180 @@ impl Library {
         doc.truncate(written.min(n));
         let doc: Json = serde_json::from_slice(&doc)
             .map_err(|e| SdkError::new(format!("the BAML library's describe is not JSON: {e}")))?;
+        match doc["format"].as_u64() {
+            Some(FORMAT) => Ok(doc),
+            other => Err(SdkError::new(format!(
+                "the BAML library uses byte format {}, this SDK reads format {FORMAT}",
+                other.map_or_else(|| "(none)".to_string(), |f| f.to_string())
+            ))),
+        }
+    }
+
+    fn calls(&self) -> std::sync::MutexGuard<'_, Calls> {
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn start_reader(&'static self) -> Result<(), SdkError> {
+        self.reader
+            .get_or_init(|| {
+                #[cfg(unix)]
+                {
+                    // SAFETY: plain query.
+                    let fd = unsafe { (self.api.wake_fd)() };
+                    if fd < 0 {
+                        return Err(SdkError::new("the BAML library has no wake descriptor"));
+                    }
+                    std::thread::Builder::new()
+                        .name("baml-native-events".to_string())
+                        .spawn(move || self.run_reader(fd))
+                        .map(|_| ())
+                        .map_err(|e| SdkError::new(format!("cannot start the event thread: {e}")))
+                }
+                #[cfg(not(unix))]
+                {
+                    Err(SdkError::new(
+                        "async calls on the native back end need a Unix platform for now; \
+                         call the `_sync` functions",
+                    ))
+                }
+            })
+            .clone()
+    }
+
+    /// The event thread. When it has to stop (the library shut down, an
+    /// unknown return code, a poll error, a panic), every call still in
+    /// flight fails with the reason and no async call starts after that.
+    #[cfg(unix)]
+    fn run_reader(&self, fd: c_int) {
+        let reason =
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.read_events(fd))) {
+                Ok(reason) => reason,
+                Err(_) => "the event thread panicked".to_string(),
+            };
+        self.stop(&reason);
+    }
+
+    /// Takes every queued event and wakes the future of its call; waits on
+    /// the wake descriptor when the queue is empty. Returns why it stopped.
+    #[cfg(unix)]
+    fn read_events(&self, fd: c_int) -> String {
+        const SMALL: usize = 64 * 1024;
+        let mut buf = vec![0u8; SMALL];
+        loop {
+            loop {
+                let mut ev = Event::default();
+                // SAFETY: `buf` is valid for its length.
+                let rc = unsafe { (self.api.next_event)(&raw mut ev, buf.as_mut_ptr(), buf.len()) };
+                match rc {
+                    OK => {
+                        let len = usize::try_from(ev.len).unwrap_or(0).min(buf.len());
+                        // Other kinds (a later library's partial results)
+                        // are not calls finishing: skip them.
+                        if ev.kind == EVENT_FINISHED {
+                            self.deliver(ev.call, ev.status, buf[..len].to_vec());
+                        }
+                        if buf.len() > 16 * SMALL {
+                            buf = vec![0u8; SMALL];
+                        }
+                    }
+                    TOO_SMALL => buf.resize(usize::try_from(ev.len).unwrap_or(0), 0),
+                    EMPTY => break,
+                    rc => return format!("baml_lib_next_event returned {rc}"),
+                }
+            }
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid pollfd.
+            let rc = unsafe { libc::poll(&raw mut pfd, 1, -1) };
+            if rc < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return format!("polling the library's wake descriptor failed: {error}");
+            }
+            if pfd.revents & (libc::POLLNVAL | libc::POLLERR | libc::POLLHUP) != 0 {
+                return "the library's wake descriptor closed (the library shut down)".to_string();
+            }
+        }
+    }
+
+    fn deliver(&self, call: u64, status: u32, bytes: Vec<u8>) {
+        let waker = {
+            let mut calls = self.calls();
+            match calls.slots.get_mut(&call) {
+                Some(slot @ Slot::Pending(_)) => {
+                    match std::mem::replace(slot, Slot::Done(status, bytes)) {
+                        Slot::Pending(waker) => waker,
+                        Slot::Done(..) | Slot::Failed(_) => None,
+                    }
+                }
+                // Cancelled by drop, or not ours.
+                _ => None,
+            }
+        };
+        if let Some(waker) = waker {
+            wake(waker);
+        }
+    }
+
+    /// Fails every call in flight with `reason` and refuses new ones.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn stop(&self, reason: &str) {
+        let wakers: Vec<Waker> = {
+            let mut calls = self.calls();
+            calls.stopped = Some(reason.to_string());
+            calls
+                .slots
+                .values_mut()
+                .filter_map(|slot| match slot {
+                    Slot::Pending(waker) => {
+                        let waker = waker.take();
+                        *slot = Slot::Failed(reason.to_string());
+                        waker
+                    }
+                    Slot::Done(..) | Slot::Failed(_) => None,
+                })
+                .collect()
+        };
+        for waker in wakers {
+            wake(waker);
+        }
+    }
+}
+
+/// One SDK's view of a loaded library: the shared image, and the SDK's
+/// tables linked to that library's ids.
+pub struct Library {
+    shared: &'static Shared,
+    linked: Linked,
+}
+
+impl Library {
+    /// Loads the library at `path` (or reuses it, when this process already
+    /// loaded that file), starts it, and links `program` to it.
+    pub fn load(path: &Path, program: &'static Program) -> Result<Self, SdkError> {
+        let shared = Shared::get(path)?;
+        let doc = shared.describe()?;
         Ok(Self {
-            api,
+            shared,
             linked: Linked::new(program, &doc),
-            pending: Mutex::new(HashMap::new()),
-            reader: OnceLock::new(),
-            _lib: lib,
         })
     }
 
     /// The library's counters as JSON (`calls_in_flight`, ...).
     pub fn stats(&self) -> String {
+        let api = &self.shared.api;
         // SAFETY: a null buffer asks for the length; then `out` has room.
-        let n = unsafe { (self.api.stats)(std::ptr::null_mut(), 0) };
+        let n = unsafe { (api.stats)(std::ptr::null_mut(), 0) };
         let mut out = vec![0u8; n];
         // SAFETY: as above.
-        let written = unsafe { (self.api.stats)(out.as_mut_ptr(), n) };
+        let written = unsafe { (api.stats)(out.as_mut_ptr(), n) };
         out.truncate(written.min(n));
         String::from_utf8_lossy(&out).into_owned()
     }
@@ -499,6 +749,16 @@ impl Library {
     /// Why the SDK's function number `index` cannot be called, if it cannot.
     pub fn function_error(&self, index: usize) -> Option<String> {
         self.linked.function(index).err().map(|e| e.to_string())
+    }
+
+    /// Every function of the SDK that cannot be called against this library
+    /// (missing, or with another signature), with the reason.
+    pub fn link_errors(&self) -> Vec<String> {
+        self.linked
+            .functions
+            .iter()
+            .filter_map(|f| f.as_ref().err().cloned())
+            .collect()
     }
 
     /// Runs a call on the calling thread (`baml_lib_call_sync`).
@@ -512,6 +772,7 @@ impl Library {
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
     ) -> Result<T, Error<E>> {
         let id = self.linked.function(function)?;
+        let api = &self.shared.api;
         BUFFERS.with(|cell| {
             // A decoder never calls back into BAML, so the buffers are free
             // here; a fresh pair keeps a nested use correct anyway.
@@ -533,7 +794,7 @@ impl Library {
             let mut res = CallResult::default();
             // SAFETY: `args` and `out` are valid for their lengths during the call.
             let rc = unsafe {
-                (self.api.call_sync)(
+                (api.call_sync)(
                     TARGET_EXPORT,
                     id,
                     args.as_ptr(),
@@ -551,8 +812,7 @@ impl Library {
                     let mut big = vec![0u8; len];
                     let mut got = 0usize;
                     // SAFETY: `big` holds `len` writable bytes.
-                    let rc =
-                        unsafe { (self.api.take)(res.call, big.as_mut_ptr(), len, &raw mut got) };
+                    let rc = unsafe { (api.take)(res.call, big.as_mut_ptr(), len, &raw mut got) };
                     if rc != OK {
                         return Err(Error::Sdk(SdkError::new(format!(
                             "baml_lib_take returned {rc}"
@@ -575,7 +835,7 @@ impl Library {
     }
 
     /// Runs a call on the library's workers; the future resolves when the
-    /// reader thread sees the call finish. Dropping it cancels the call.
+    /// event thread sees the call finish. Dropping it cancels the call.
     #[doc(hidden)]
     pub async fn call<T, E>(
         &'static self,
@@ -595,9 +855,9 @@ impl Library {
                 error,
             })?;
         }
-        self.start_reader()?;
+        self.shared.start_reader()?;
         let (status, bytes) = CallFuture {
-            library: self,
+            shared: self.shared,
             target: id,
             args,
             timeout_ms,
@@ -605,84 +865,6 @@ impl Library {
         }
         .await?;
         self.finish(status, &bytes, decode, thrown)
-    }
-
-    fn start_reader(&'static self) -> Result<(), SdkError> {
-        self.reader
-            .get_or_init(|| {
-                // SAFETY: plain query.
-                let fd = unsafe { (self.api.wake_fd)() };
-                if fd < 0 {
-                    return Err(SdkError::new("the BAML library has no wake descriptor"));
-                }
-                std::thread::Builder::new()
-                    .name("baml-native-events".to_string())
-                    .spawn(move || self.read_events(fd))
-                    .map(|_| ())
-                    .map_err(|e| SdkError::new(format!("cannot start the event thread: {e}")))
-            })
-            .clone()
-    }
-
-    /// The reader thread: wait until the wake descriptor is readable, then
-    /// take every queued event and wake the future of its call.
-    fn read_events(&self, fd: c_int) {
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            loop {
-                let mut ev = Event::default();
-                // SAFETY: `buf` is valid for its length.
-                let rc = unsafe { (self.api.next_event)(&raw mut ev, buf.as_mut_ptr(), buf.len()) };
-                match rc {
-                    OK => {
-                        let len = usize::try_from(ev.len).unwrap_or(0).min(buf.len());
-                        self.deliver(ev.call, ev.status, buf[..len].to_vec());
-                    }
-                    TOO_SMALL => buf.resize(usize::try_from(ev.len).unwrap_or(0), 0),
-                    EMPTY => break,
-                    _ => return,
-                }
-            }
-            let mut pfd = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one valid pollfd.
-            let rc = unsafe { libc::poll(&raw mut pfd, 1, -1) };
-            if rc < 0 {
-                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return;
-            }
-            if pfd.revents & (libc::POLLNVAL | libc::POLLERR) != 0 {
-                // Shut down: the descriptor was closed.
-                return;
-            }
-        }
-    }
-
-    fn deliver(&self, call: u64, status: u32, bytes: Vec<u8>) {
-        let waker = {
-            let mut pending = self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match pending.get_mut(&call) {
-                Some(slot @ Slot::Pending(_)) => {
-                    match std::mem::replace(slot, Slot::Done(status, bytes)) {
-                        Slot::Pending(waker) => waker,
-                        Slot::Done(..) => None,
-                    }
-                }
-                // Cancelled by drop, or not ours.
-                _ => None,
-            }
-        };
-        if let Some(waker) = waker {
-            waker.wake();
-        }
     }
 
     fn finish<T, E>(
@@ -728,9 +910,10 @@ impl Library {
             EXITED => {
                 let mut r = Reader::new(bytes, &self.linked);
                 let code = r.i64().unwrap_or(1);
-                // Today's back end ends the process on `baml.sys.exit` too.
-                #[allow(clippy::exit, clippy::cast_possible_truncation)]
-                std::process::exit(code as i32)
+                // Today's back end ends the process on `baml.sys.exit` too,
+                // and maps a code outside i32 to 1 the same way.
+                #[allow(clippy::exit)]
+                std::process::exit(i32::try_from(code).unwrap_or(1))
             }
             CANCELLED => Err(Error::Panic {
                 class_name: Some("baml.panics.Cancelled".to_string()),
@@ -773,8 +956,12 @@ thread_local! {
 }
 
 /// The future of one async call. The call starts on the first poll.
+///
+/// A future that is polled and then leaked (`mem::forget`) keeps its slot,
+/// and so its result and waker, for the life of the process: forgetting it
+/// is the only way to skip the cancel in `Drop`.
 struct CallFuture {
-    library: &'static Library,
+    shared: &'static Shared,
     target: u64,
     args: Vec<u8>,
     timeout_ms: u64,
@@ -785,17 +972,19 @@ impl Future for CallFuture {
     type Output = Result<(u32, Vec<u8>), SdkError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let library = self.library;
-        let mut pending = library
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let shared = self.shared;
+        let mut calls = shared.calls();
         let Some(call) = self.call else {
-            // Start under the lock, so the reader thread cannot see the
-            // call finish before its slot exists.
+            if let Some(reason) = &calls.stopped {
+                return Poll::Ready(Err(SdkError::new(format!(
+                    "the BAML library's event thread stopped: {reason}"
+                ))));
+            }
+            // Start under the lock, so the event thread cannot see the call
+            // finish before its slot exists.
             // SAFETY: `args` is valid for its length during the call.
             let call = unsafe {
-                (library.api.call)(
+                (shared.api.call)(
                     TARGET_EXPORT,
                     self.target,
                     self.args.as_ptr(),
@@ -806,13 +995,15 @@ impl Future for CallFuture {
             if call == 0 {
                 return Poll::Ready(Err(SdkError::new("the BAML library is not running")));
             }
-            pending.insert(call, Slot::Pending(Some(cx.waker().clone())));
-            drop(pending);
+            calls
+                .slots
+                .insert(call, Slot::Pending(Some(cx.waker().clone())));
+            drop(calls);
             self.call = Some(call);
             self.args = Vec::new();
             return Poll::Pending;
         };
-        match pending.get_mut(&call) {
+        match calls.slots.get_mut(&call) {
             Some(Slot::Pending(waker)) => {
                 match waker {
                     Some(w) if w.will_wake(cx.waker()) => {}
@@ -820,13 +1011,17 @@ impl Future for CallFuture {
                 }
                 Poll::Pending
             }
-            Some(Slot::Done(..)) => {
-                let Some(Slot::Done(status, bytes)) = pending.remove(&call) else {
-                    unreachable!("matched a finished slot above");
-                };
-                drop(pending);
+            Some(Slot::Done(..) | Slot::Failed(_)) => {
+                let slot = calls.slots.remove(&call);
+                drop(calls);
                 self.call = None;
-                Poll::Ready(Ok((status, bytes)))
+                match slot {
+                    Some(Slot::Done(status, bytes)) => Poll::Ready(Ok((status, bytes))),
+                    Some(Slot::Failed(reason)) => Poll::Ready(Err(SdkError::new(format!(
+                        "the BAML library's event thread stopped: {reason}"
+                    )))),
+                    _ => unreachable!("matched a finished slot above"),
+                }
             }
             None => Poll::Ready(Err(SdkError::new("the call's result was lost"))),
         }
@@ -836,19 +1031,15 @@ impl Future for CallFuture {
 impl Drop for CallFuture {
     fn drop(&mut self) {
         let Some(call) = self.call else { return };
-        let was_pending = {
-            let mut pending = self
-                .library
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            matches!(pending.remove(&call), Some(Slot::Pending(_)))
-        };
+        let was_pending = matches!(
+            self.shared.calls().slots.remove(&call),
+            Some(Slot::Pending(_))
+        );
         if was_pending {
             // SAFETY: plain call; an already finished call returns
             // BAML_LIB_UNKNOWN_CALL, which is fine.
             unsafe {
-                (self.library.api.cancel)(call);
+                (self.shared.api.cancel)(call);
             }
         }
     }
@@ -862,8 +1053,11 @@ pub struct LibrarySlot {
     stem: &'static str,
     /// Environment variable naming the library path.
     env: &'static str,
-    path: Mutex<Option<PathBuf>>,
-    library: OnceLock<Result<Library, SdkError>>,
+    /// The path `init_with_path` asked for, before anything loaded.
+    requested: Mutex<Option<PathBuf>>,
+    /// The loaded library and the path it came from. A failed load is not
+    /// kept: the next call (or `init_with_path`) tries again.
+    library: OnceLock<(&'static Library, PathBuf)>,
 }
 
 impl LibrarySlot {
@@ -872,41 +1066,87 @@ impl LibrarySlot {
             program,
             stem,
             env,
-            path: Mutex::new(None),
+            requested: Mutex::new(None),
             library: OnceLock::new(),
         }
+    }
+
+    fn requested(&self) -> std::sync::MutexGuard<'_, Option<PathBuf>> {
+        self.requested
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The loaded library, loading it on first use.
     #[inline]
     pub fn get(&'static self) -> Result<&'static Library, SdkError> {
-        match self.library.get_or_init(|| self.load()) {
-            Ok(library) => Ok(library),
-            Err(e) => Err(e.clone()),
+        match self.library.get() {
+            Some((library, _)) => Ok(library),
+            None => self.load(None),
         }
     }
 
-    /// Loads the library from `path`. Fails when a library is already loaded
-    /// from another path.
-    pub fn init_with_path(&'static self, path: &Path) -> Result<(), SdkError> {
-        *self
-            .path
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(path.to_path_buf());
-        self.get().map(|_| ())
+    /// Loads (or tries again to load) the library, from `path` when given.
+    /// Serialized by the `requested` lock, so two threads never load twice.
+    fn load(&'static self, path: Option<&Path>) -> Result<&'static Library, SdkError> {
+        let mut requested = self.requested();
+        if let Some((library, loaded)) = self.library.get() {
+            return match path {
+                Some(path) if !same_file(path, loaded) => Err(SdkError::new(format!(
+                    "the BAML library is already loaded from {}; it cannot be replaced by {}",
+                    loaded.display(),
+                    path.display()
+                ))),
+                _ => Ok(library),
+            };
+        }
+        if let Some(path) = path {
+            *requested = Some(path.to_path_buf());
+        }
+        let path = self.path_locked(requested.as_deref());
+        let library: &'static Library = Box::leak(Box::new(Library::load(&path, self.program)?));
+        let _ = self.library.set((library, path));
+        Ok(library)
     }
 
-    /// Where the library is looked for: the path given to
-    /// [`init_with_path`](Self::init_with_path), else the environment
-    /// variable, else the library's file name next to the executable.
+    /// Loads the library from `path`. Fails when a library is already loaded
+    /// from another path; a failed earlier load is retried with this path.
+    pub fn init_with_path(&'static self, path: &Path) -> Result<(), SdkError> {
+        self.load(Some(path)).map(|_| ())
+    }
+
+    /// Loads the library now and checks every function of the SDK against
+    /// it: a missing function or another signature is an error here, not at
+    /// the first call.
+    pub fn init(&'static self) -> Result<(), SdkError> {
+        let library = self.get()?;
+        let errors = library.link_errors();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(SdkError::new(format!(
+                "{} function(s) of this SDK cannot be called with this library: {}",
+                errors.len(),
+                errors.join("; ")
+            )))
+        }
+    }
+
+    /// Where the library is (or will be) loaded from: the loaded path; else
+    /// the path given to [`init_with_path`](Self::init_with_path), the
+    /// environment variable, or the library's file name next to the
+    /// executable.
     pub fn path(&self) -> PathBuf {
-        if let Some(p) = self
-            .path
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-        {
-            return p;
+        if let Some((_, loaded)) = self.library.get() {
+            return loaded.clone();
+        }
+        let requested = self.requested();
+        self.path_locked(requested.as_deref())
+    }
+
+    fn path_locked(&self, requested: Option<&Path>) -> PathBuf {
+        if let Some(p) = requested {
+            return p.to_path_buf();
         }
         if let Some(p) = std::env::var_os(self.env) {
             return PathBuf::from(p);
@@ -924,8 +1164,12 @@ impl LibrarySlot {
             .unwrap_or_default()
             .join(file)
     }
+}
 
-    fn load(&self) -> Result<Library, SdkError> {
-        Library::load(&self.path(), self.program)
-    }
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(x), Ok(y)) if x == y
+        )
 }

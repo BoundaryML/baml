@@ -23,10 +23,12 @@ doctest = false
 # keeps its public types when it switches back ends.
 [dependencies]
 indexmap = { workspace = true }
-libc = { workspace = true }
 libloading = { workspace = true }
 num-bigint = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [lints]
 workspace = true

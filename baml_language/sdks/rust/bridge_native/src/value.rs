@@ -230,7 +230,7 @@ fn instance(
         .described(id)
         .ok_or(DecodeError::UnknownTypeId { id })?;
     let TypeKind::Class(fields) = &def.kind else {
-        return Err(DecodeError::WrongType {
+        return Err(DecodeError::FqnMismatch {
             expected: "a class",
             got: def.qualified.clone(),
         });
@@ -250,7 +250,7 @@ fn enum_value(linked: &Linked, id: u32, index: u32) -> Result<Value, DecodeError
         .described(id)
         .ok_or(DecodeError::UnknownTypeId { id })?;
     let TypeKind::Enum(variants) = &def.kind else {
-        return Err(DecodeError::WrongType {
+        return Err(DecodeError::FqnMismatch {
             expected: "an enum",
             got: def.qualified.clone(),
         });
@@ -335,10 +335,10 @@ fn typed(
             typed(r, linked, member, d)?
         }
         DescribedTy::Dynamic => dynamic(r, linked, d)?,
-        DescribedTy::Other(kind) => {
+        DescribedTy::Other(_) => {
             return Err(DecodeError::WrongType {
                 expected: "a value that crosses as bytes",
-                got: kind.clone(),
+                got: "a value that needs a handle",
             });
         }
     })
@@ -363,6 +363,16 @@ pub fn encode_dynamic(value: &Value, w: &mut Writer<'_>) {
 }
 
 fn write_dynamic(value: &Value, w: &mut Writer<'_>, linked: &Linked) {
+    // One level per tag; past the format's limit the writer records
+    // `TooDeep` and stops descending (no stack overflow on a host value).
+    if !w.enter() {
+        return;
+    }
+    write_dynamic_inner(value, w, linked);
+    w.leave();
+}
+
+fn write_dynamic_inner(value: &Value, w: &mut Writer<'_>, linked: &Linked) {
     match value {
         Value::Null => w.u8(tag::NULL),
         Value::Bool(b) => {
@@ -464,21 +474,48 @@ fn mismatch(w: &mut Writer<'_>, ty: &DescribedTy) {
     });
 }
 
+/// Whether a dynamic value is the value a literal type stands for.
+fn literal_matches(literal: &Json, value: &Value) -> bool {
+    match (literal, value) {
+        (Json::String(l), Value::String(v)) => l == v,
+        (Json::Bool(l), Value::Bool(v)) => l == v,
+        (Json::Number(l), Value::Int(v)) => l.as_i64() == Some(*v),
+        (Json::Number(l), Value::Float(v)) => l.as_f64() == Some(*v),
+        (Json::Null, Value::Null) => true,
+        _ => false,
+    }
+}
+
 /// Writes a dynamic value in the typed form (host → library) of a described
 /// type: the fields of a tag 10 instance.
 fn write_typed(value: &Value, ty: &DescribedTy, w: &mut Writer<'_>, linked: &Linked) {
+    if !w.enter() {
+        return;
+    }
+    write_typed_inner(value, ty, w, linked);
+    w.leave();
+}
+
+fn write_typed_inner(value: &Value, ty: &DescribedTy, w: &mut Writer<'_>, linked: &Linked) {
     match (ty, value) {
         (DescribedTy::Int, Value::Int(i)) => w.i64(*i),
         (DescribedTy::Float, Value::Float(f)) => w.f64(*f),
         #[allow(clippy::cast_precision_loss)]
         (DescribedTy::Float, Value::Int(i)) => w.f64(*i as f64),
         (DescribedTy::Bool, Value::Bool(b)) => w.bool(*b),
-        (DescribedTy::Null | DescribedTy::Literal(_), _) => {}
+        // Nothing crosses for these: the value must be the one the type says.
+        (DescribedTy::Null, Value::Null) => {}
+        (DescribedTy::Literal(literal), v) if literal_matches(literal, v) => {}
         (DescribedTy::String, Value::String(s)) => w.str(s),
         (DescribedTy::Bytes, Value::Bytes(b)) => w.bytes(b),
         (DescribedTy::BigInt, Value::BigInt(b)) => w.bigint(b),
-        (DescribedTy::Class(_), Value::Instance { class, fields }) => {
-            let Some((_, def)) = linked.described_by_name(class) else {
+        (DescribedTy::Class(id), Value::Instance { class, fields }) => {
+            // The instance must be of the declared class, not merely one
+            // with a compatible layout.
+            let Some((_, def)) = linked
+                .described_by_name(class)
+                .filter(|(found, _)| found == id)
+            else {
                 mismatch(w, ty);
                 return;
             };
@@ -491,7 +528,11 @@ fn write_typed(value: &Value, ty: &DescribedTy, w: &mut Writer<'_>, linked: &Lin
                 }
             }
         }
-        (DescribedTy::Enum(id), Value::Enum { variant, .. }) => {
+        (DescribedTy::Enum(id), Value::Enum { name, variant })
+            if linked
+                .described_by_name(name)
+                .is_some_and(|(found, _)| found == *id) =>
+        {
             match linked.described(*id).map(|d| &d.kind) {
                 Some(TypeKind::Enum(variants)) => {
                     match variants.iter().position(|v| v == variant) {

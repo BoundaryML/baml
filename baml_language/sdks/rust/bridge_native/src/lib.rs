@@ -19,6 +19,8 @@
 
 pub mod error;
 mod library;
+#[cfg(test)]
+mod tests;
 mod value;
 mod wire;
 
@@ -37,6 +39,17 @@ pub use wire::{Reader, Writer, tag};
 pub trait BamlValue {}
 
 impl<T: ?Sized> BamlValue for T {}
+
+/// The canonical BAML language version this crate was released as (the
+/// same value `baml_bridge::get_version` returns).
+pub fn get_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// The same as [`get_version`], under `baml_bridge`'s second name.
+pub fn get_toolchain_version() -> &'static str {
+    get_version()
+}
 
 /// Order-preserving map type of BAML `map` values.
 pub type Map<K, V> = indexmap::IndexMap<K, V>;
@@ -81,6 +94,13 @@ pub mod codec {
     /// The self-describing form, host → library (union members).
     pub trait EncodeDynamic {
         fn encode_dynamic(&self, w: &mut Writer<'_>);
+    }
+
+    /// A union read from its member index (library → host), the index
+    /// already taken. A union member that is itself a union (through an
+    /// alias) takes a run of the outer union's indexes and decodes here.
+    pub trait DecodeMember: Sized {
+        fn decode_member(index: u32, r: &mut Reader<'_>) -> Result<Self, DecodeError>;
     }
 
     impl<T: Encode + ?Sized> Encode for Box<T> {

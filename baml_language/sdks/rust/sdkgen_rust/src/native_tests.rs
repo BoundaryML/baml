@@ -195,8 +195,8 @@ fn class_codec_is_straight_line_in_field_order() {
     assert!(
         lib.contains(&flat(
             "impl ::baml_bridge::codec::Encode for Person {
-            #[allow(unused_variables)]
             fn encode(&self, w: &mut ::baml_bridge::Writer<'_>) {
+                if !w.enter() { return; }
                 w.str(&self.name);
                 w.i64(self.age);
                 match &self.nick {
@@ -205,6 +205,7 @@ fn class_codec_is_straight_line_in_field_order() {
                 }
                 w.count(self.tags.len());
                 for __item in self.tags.iter() { w.str(__item); }
+                w.leave();
             }
         }"
         )),
@@ -241,7 +242,7 @@ fn function_bodies_call_the_library_by_number_with_a_checked_shape() {
     )));
     let native = flat(text(&generated, "src/_native.rs"));
     assert!(native.contains(&flat(
-        "::baml_bridge::FunctionDecl { name: \"birthday\", shape: \"(Person{name:string,age:int,nick:string?,tags:string[]})->Person{name:string,age:int,nick:string?,tags:string[]}\","
+        "::baml_bridge::FunctionDecl { name: \"birthday\", shape: \"(p:Person{name:string,age:int,nick:string?,tags:string[]})->Person\","
     )), "{native}");
     assert!(native.contains(&flat("types: &[\"Person\"]")));
     assert!(native.contains(&flat(
@@ -259,7 +260,7 @@ fn namespaced_items_use_the_library_names() {
     );
     let native = flat(text(&generate(&pool), "src/_native.rs"));
     assert!(
-        native.contains(&flat("name: \"a.make\", shape: \"(int)->int\"")),
+        native.contains(&flat("name: \"a.make\", shape: \"(v:int)->int\"")),
         "{native}"
     );
 }
@@ -285,7 +286,8 @@ fn unknown_crosses_as_a_dynamic_value() {
         "{lib}"
     );
     assert!(lib.contains(&flat("-> ::std::result::Result<::baml_bridge::Value,")));
-    assert!(lib.contains(&flat("::baml_bridge::encode_dynamic(&x, w);")));
+    assert!(lib.contains(&flat("let __baml_arg_0 = &x;")));
+    assert!(lib.contains(&flat("::baml_bridge::encode_dynamic(__baml_arg_0, w);")));
     assert!(lib.contains(&flat(
         "|r: &mut ::baml_bridge::Reader<'_>| ::baml_bridge::decode_dynamic(r),"
     )));
@@ -424,4 +426,159 @@ fn default_backend_output_is_unchanged() {
     let old = crate::to_source_code_with_bytecode(&pool, b"bytes", &options());
     let new = to_source_code_for_backend(&pool, b"bytes", None, &options(), Backend::Bridge);
     assert_eq!(old.files, new.files);
+}
+
+#[test]
+fn generated_locals_never_shadow_a_parameter() {
+    // `w` is the writer's name inside the argument closure: a parameter
+    // named `w` (or `r`, or one that starts with the generator's prefix) is
+    // bound to a generator-owned local before the closure.
+    let f = name("user", &[], "f");
+    let mut pool = SymbolPool::new();
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(
+            &f,
+            vec![
+                ("w", Ty::Int),
+                ("r", Ty::String),
+                ("__baml_arg_0", Ty::Bool),
+            ],
+            Ty::Int,
+        )),
+    );
+    let lib = flat(text(&generate(&pool), "src/lib.rs"));
+    assert!(
+        lib.contains(&flat(
+            "let __baml_arg___0 = &w; let __baml_arg___1 = &r; let __baml_arg___2 = &__baml_arg_0;"
+        )),
+        "{lib}"
+    );
+    assert!(
+        lib.contains(&flat("w.present(); w.i64(*__baml_arg___0);")),
+        "{lib}"
+    );
+    assert!(
+        lib.contains(&flat("w.present(); w.str(__baml_arg___1);")),
+        "{lib}"
+    );
+}
+
+#[test]
+fn native_root_names_are_reserved_on_the_native_back_end_only() {
+    let mut pool = SymbolPool::new();
+    for root in ["library_path", "library_handle", "init_with_path"] {
+        let f = name("user", &[], root);
+        pool.insert(f.clone(), Symbol::Function(function(&f, vec![], Ty::Int)));
+    }
+    let native = text(&generate(&pool), "src/lib.rs").to_string();
+    for root in ["library_path", "library_handle", "init_with_path"] {
+        assert!(
+            !native.contains(&format!("pub async fn {root}(")),
+            "{native}"
+        );
+    }
+    // The bridge back end declares none of them, so its names do not move.
+    let bridge = to_source_code_for_backend(&pool, b"", None, &options(), Backend::Bridge);
+    let bridge = text(&bridge, "src/lib.rs");
+    for root in ["library_path", "library_handle", "init_with_path"] {
+        assert!(
+            bridge.contains(&format!("pub async fn {root}(")),
+            "{bridge}"
+        );
+    }
+}
+
+#[test]
+fn shapes_carry_literals_parameter_names_and_each_class_once() {
+    let node = name("user", &[], "Node");
+    let f = name("user", &[], "walk");
+    let mut pool = SymbolPool::new();
+    let node_ty = Ty::Class(node.clone(), Box::new([]));
+    pool.insert(
+        node.clone(),
+        class(
+            &node,
+            vec![
+                (
+                    "kind",
+                    Ty::Literal(
+                        baml_base::Literal::String("leaf".into()),
+                        baml_sdkgen_types::Freshness::Regular,
+                    ),
+                ),
+                ("next", Ty::Union(vec![node_ty.clone(), Ty::Null].into())),
+            ],
+        ),
+    );
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(
+            &f,
+            vec![("a", node_ty.clone()), ("b", node_ty.clone())],
+            node_ty,
+        )),
+    );
+    let native = flat(text(&generate(&pool), "src/_native.rs"));
+    assert!(
+        native.contains(&flat(
+            r#"shape: "(a:Node{kind:lit:\"leaf\",next:Node?},b:Node)->Node","#
+        )),
+        "{native}"
+    );
+}
+
+#[test]
+fn a_union_behind_an_alias_is_flattened_like_the_library() {
+    // `type AB = A | B; f(x: AB | C)`: the library lists the members A, B, C.
+    let (a, b, c) = (
+        name("user", &[], "A"),
+        name("user", &[], "B"),
+        name("user", &[], "C"),
+    );
+    let ab = name("user", &[], "AB");
+    let f = name("user", &[], "f");
+    let mut pool = SymbolPool::new();
+    for n in [&a, &b, &c] {
+        pool.insert(n.clone(), class(n, vec![("v", Ty::Int)]));
+    }
+    let cls = |n: &Name| Ty::Class(n.clone(), Box::new([]));
+    pool.insert(
+        ab.clone(),
+        Symbol::TypeAlias(baml_sdkgen_types::TypeAlias {
+            name: ab.clone(),
+            resolves_to: Ty::Union(vec![cls(&a), cls(&b)].into()),
+            recursive: false,
+            origin: origin(),
+        }),
+    );
+    let arg = Ty::Union(vec![Ty::TypeAlias(ab), cls(&c)].into());
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(&f, vec![("x", arg.clone())], arg)),
+    );
+    let generated = generate(&pool);
+    let native = flat(text(&generated, "src/_native.rs"));
+    assert!(
+        native.contains(&flat(
+            r#"shape: "(x:<A{v:int}|B{v:int}|C{v:int}>)-><A|B|C>","#
+        )),
+        "{native} {:?}",
+        generated
+            .warnings
+            .iter()
+            .map(|w| (&w.fqn, &w.reason))
+            .collect::<Vec<_>>()
+    );
+    // The two-member Rust enum reads the library's three indexes.
+    let lib = flat(text(&generated, "src/lib.rs"));
+    assert!(lib.contains(&flat(
+        "__index @ 0u32..=1u32 => { Self::AB(<crate::AB as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r,)?,) }"
+    )), "{lib}");
+    assert!(
+        lib.contains(&flat(
+            "2u32 => Self::C(::baml_bridge::codec::Decode::decode(r)?)"
+        )),
+        "{lib}"
+    );
 }

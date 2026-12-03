@@ -254,8 +254,8 @@ pub enum DecodeError {
     UnknownEnumVariant {
         /// The enum's qualified name.
         enum_fqn: &'static str,
-        /// The index that arrived.
-        index: u32,
+        /// What arrived (`#<index>`).
+        got: String,
     },
     /// A union's member index is past the members the SDK knows.
     InvalidUnionOptionIndex {
@@ -283,8 +283,38 @@ pub enum DecodeError {
         /// What was expected.
         expected: &'static str,
         /// What arrived.
+        got: &'static str,
+    },
+    /// A class or enum of another name than the one expected.
+    FqnMismatch {
+        /// What was expected.
+        expected: &'static str,
+        /// The qualified name that arrived.
         got: String,
     },
+    // The variants below carry the names `baml_bridge::DecodeError` has, so
+    // code that matches on them compiles on both back ends. The native back
+    // end never returns them: classes cross by position (no missing field),
+    // bigints as bytes, and there are no handles or `json` yet.
+    /// Not returned by the native back end.
+    MissingField {
+        /// Expected class.
+        class: &'static str,
+        /// Missing field.
+        field: &'static str,
+    },
+    /// Not returned by the native back end.
+    InvalidBigint {
+        /// Length of the offending value.
+        len: usize,
+    },
+    /// Not returned by the native back end.
+    NotJson {
+        /// What arrived instead.
+        got: &'static str,
+    },
+    /// Not returned by the native back end.
+    HandleClone,
 }
 
 impl fmt::Display for DecodeError {
@@ -296,8 +326,8 @@ impl fmt::Display for DecodeError {
             }
             DecodeError::InvalidBool { byte } => write!(f, "a bool byte held {byte}"),
             DecodeError::InvalidUtf8 => write!(f, "a string was not UTF-8"),
-            DecodeError::UnknownEnumVariant { enum_fqn, index } => {
-                write!(f, "enum {enum_fqn} has no variant at index {index}")
+            DecodeError::UnknownEnumVariant { enum_fqn, got } => {
+                write!(f, "enum {enum_fqn} has no variant `{got}`")
             }
             DecodeError::InvalidUnionOptionIndex {
                 union,
@@ -311,6 +341,15 @@ impl fmt::Display for DecodeError {
             DecodeError::UnknownTypeId { id } => write!(f, "unknown type id {id}"),
             DecodeError::TooDeep => write!(f, "the value nests deeper than 256 levels"),
             DecodeError::WrongType { expected, got } => write!(f, "expected {expected}, got {got}"),
+            DecodeError::FqnMismatch { expected, got } => {
+                write!(f, "expected {expected}, got {got}")
+            }
+            DecodeError::MissingField { class, field } => {
+                write!(f, "class {class} is missing required field `{field}`")
+            }
+            DecodeError::InvalidBigint { len } => write!(f, "invalid bigint ({len} bytes)"),
+            DecodeError::NotJson { got } => write!(f, "value has no JSON form: {got}"),
+            DecodeError::HandleClone => write!(f, "a handle the value holds could not be cloned"),
         }
     }
 }

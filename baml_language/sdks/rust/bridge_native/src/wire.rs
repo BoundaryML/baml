@@ -36,7 +36,13 @@ pub struct Writer<'a> {
     buf: &'a mut Vec<u8>,
     linked: &'a Linked,
     error: Option<EncodeError>,
+    /// Nesting depth of the value being written (classes and dynamic
+    /// values count; see [`Writer::enter`]).
+    depth: usize,
 }
+
+/// The deepest value the library reads (`bex2_boundary/README.md`).
+pub(crate) const MAX_DEPTH: usize = 256;
 
 impl<'a> Writer<'a> {
     pub(crate) fn new(buf: &'a mut Vec<u8>, linked: &'a Linked) -> Self {
@@ -45,7 +51,38 @@ impl<'a> Writer<'a> {
             buf,
             linked,
             error: None,
+            depth: 0,
         }
+    }
+
+    /// Enters one nesting level. Past [`MAX_DEPTH`] it records
+    /// `EncodeError::TooDeep` and returns `false`: the caller writes nothing
+    /// more below (the call is refused before it is sent, as today's back
+    /// end refuses a value deeper than its wire allows).
+    #[inline]
+    pub fn enter(&mut self) -> bool {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.depth -= 1;
+            self.fail(EncodeError::TooDeep { limit: MAX_DEPTH });
+            false
+        } else {
+            true
+        }
+    }
+
+    /// Leaves the level [`enter`](Self::enter) entered.
+    #[inline]
+    pub fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    /// Records that a value is not the one its type allows (a literal field
+    /// holding another value, an enum value of another variant).
+    pub fn invalid(&mut self, expected: &str) {
+        self.fail(EncodeError::WrongValue {
+            expected: expected.to_string(),
+        });
     }
 
     pub(crate) fn finish(self) -> Result<(), EncodeError> {

@@ -516,7 +516,7 @@ pub(crate) fn analyze_for(
         .collect();
     let scc = compute_sccs(&class_edges);
 
-    let names = RustNames::build(pool, &emitted, convention);
+    let names = RustNames::build_for(pool, &emitted, convention, backend);
 
     // Emitted type names per module, for synthesized-name de-collision.
     let mut type_names_by_leaf: HashMap<Vec<String>, HashSet<String>> = HashMap::new();
