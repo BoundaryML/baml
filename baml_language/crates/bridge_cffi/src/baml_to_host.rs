@@ -10,11 +10,11 @@
 //! pre-call host-boundary failure — leaves the bridge as one envelope; there is
 //! no separate error channel.
 //!
-//! Routing recovers the panic-vs-error distinction the same way the VM does
-//! internally: by namespace. A thrown `BexExternalValue::Instance` whose
-//! `class_name` is under `baml.panics.*` is a panic; anything else is an
-//! error. Host-originated infra failures that never entered the VM as throws
-//! are *synthesized* into the `baml.errors.*` / `baml.panics.SdkPanic` classes
+//! Routing uses the explicit `is_panic` flag on [`EngineError::UnhandledThrow`]
+//! (populated by the VM from `Class.is_panic` — true for any class declaring an
+//! in-body `implements baml.errors.Panic {}`, whether stdlib or user-defined).
+//! Host-originated infra failures that never entered the VM as throws are
+//! *synthesized* into the `baml.errors.*` / `baml.panics.SdkPanic` classes
 //! added in 31d-phase3.
 
 use std::{panic::AssertUnwindSafe, sync::Arc};
@@ -36,9 +36,6 @@ use indexmap::IndexMap;
 use prost::Message;
 
 use crate::error::BridgeError;
-
-/// Namespace prefix marking a thrown value as a panic rather than an error.
-const PANIC_NS_PREFIX: &str = "baml.panics.";
 
 const GENERIC_SDK_ERROR_CLASS: &str = "baml.errors.GenericSdkError";
 const INVALID_ARGUMENT_CLASS: &str = "baml.errors.InvalidArgument";
@@ -67,17 +64,6 @@ fn message_instance(class_name: &str, message: String) -> BexExternalValue {
         "message",
         BexExternalValue::String(message.into()),
     )
-}
-
-/// True iff the (possibly union-wrapped) thrown value is a `baml.panics.*`
-/// instance — the same namespace rule the VM uses via pointer identity, just
-/// re-evaluated on the FQN string at the encode boundary.
-fn is_panic_value(value: &BexExternalValue) -> bool {
-    match value {
-        BexExternalValue::Instance { class_name, .. } => class_name.starts_with(PANIC_NS_PREFIX),
-        BexExternalValue::Union { value, .. } => is_panic_value(value),
-        _ => false,
-    }
 }
 
 /// Encode a `baml.panics.SdkPanic { message }` panic arm. Total: if even the
@@ -125,13 +111,13 @@ fn infra_error_arm(
 }
 
 /// Encode an actually-thrown value (from `UnhandledThrow`), routed to the
-/// `error` or `panic` arm by namespace, carrying the pre-rendered `trace`.
+/// `error` or `panic` arm by `is_panic`, carrying the pre-rendered `trace`.
 fn thrown_arm(
     value: BexExternalValue,
     trace: Vec<String>,
+    is_panic: bool,
     options: &CffiHandleTableOptions,
 ) -> baml_outbound_result::Result {
-    let is_panic = is_panic_value(&value);
     match external_to_outbound(&value, options) {
         Ok(ob) if is_panic => baml_outbound_result::Result::Panic(BamlOutboundPanic {
             value: Some(ob),
@@ -148,10 +134,9 @@ fn thrown_arm(
 }
 
 /// Translate the engine's `Result<BexExternalValue, RuntimeError>` into the
-/// `BamlOutboundResult` envelope. The only genuinely new logic is the
-/// namespace check (error vs panic) and synthesizing infra classes for the
-/// host-originated failures that never entered the VM as throws; value
-/// materialization is reused verbatim via [`external_to_outbound`].
+/// `BamlOutboundResult` envelope. Routes throws by `is_panic` and synthesizes
+/// infra classes for host-originated failures that never entered the VM as
+/// throws; value materialization is reused verbatim via [`external_to_outbound`].
 pub fn result_to_outbound(
     result: Result<BexExternalValue, RuntimeError>,
     options: &CffiHandleTableOptions,
@@ -179,14 +164,18 @@ pub fn result_to_outbound(
         }
 
         // 🟩 user/stdlib throws and the 🟦 `Cancelled` class-tag — the value is
-        // already a `BexExternalValue`; route by namespace, carry the trace.
-        Err(RuntimeError::Engine(EngineError::UnhandledThrow { value, trace })) => {
+        // already a `BexExternalValue`; route by `is_panic`, carry the trace.
+        Err(RuntimeError::Engine(EngineError::UnhandledThrow {
+            value,
+            trace,
+            is_panic,
+        })) => {
             let lines = bridge_ctypes::format_traceback_lines(
                 trace
                     .iter()
                     .map(|f| (f.file_path.as_str(), f.error_line, f.function_name.as_str())),
             );
-            thrown_arm(*value, lines, options)
+            thrown_arm(*value, lines, is_panic, options)
         }
 
         // 🟥 A value/type mismatch at the call boundary is a *caller* type error,
@@ -236,7 +225,7 @@ pub fn unhandled_spawn_error_to_outbound(error: UnhandledSpawnError) -> Vec<u8> 
         )
     }));
     BamlOutboundResult {
-        result: Some(thrown_arm(error.value, trace, &options)),
+        result: Some(thrown_arm(error.value, trace, error.is_panic, &options)),
     }
     .encode_to_vec()
 }
@@ -647,14 +636,96 @@ fn partition_callable_args(
 
 #[cfg(test)]
 mod tests {
-    use bridge_ctypes::baml_bridge::cffi::{
-        BamlOutboundResult, baml_outbound_result, baml_outbound_value,
+    use bex_project::{BexExternalValue, EngineError, RuntimeError};
+    use bridge_ctypes::{
+        CffiHandleTableOptions,
+        baml_bridge::cffi::{BamlOutboundResult, baml_outbound_result, baml_outbound_value},
     };
     use indexmap::IndexMap;
     use prost::Message;
 
-    use super::{error_to_outbound, partition_callable_args};
+    use super::{error_to_outbound, partition_callable_args, result_to_outbound};
     use crate::BridgeError;
+
+    #[test]
+    fn user_defined_panic_encodes_as_outbound_panic_preserving_name_and_fields() {
+        let mut fields = IndexMap::new();
+        fields.insert("code".to_string(), BexExternalValue::Int(503));
+        fields.insert(
+            "reason".to_string(),
+            BexExternalValue::String("invariant violated".into()),
+        );
+        let err = RuntimeError::Engine(EngineError::UnhandledThrow {
+            value: Box::new(BexExternalValue::Instance {
+                class_name: "app.InvariantViolation".to_string(),
+                type_args: vec![],
+                fields,
+            }),
+            trace: Vec::new(),
+            is_panic: true,
+        });
+        let envelope = result_to_outbound(Err(err), &CffiHandleTableOptions::for_wire());
+        let Some(baml_outbound_result::Result::Panic(panic)) = envelope.result else {
+            panic!(
+                "expected Panic arm for user-defined panic class, got {:?}",
+                envelope.result
+            );
+        };
+        assert!(!panic.is_exit_panic);
+        let Some(baml_outbound_value::Value::ClassValue(class)) = panic.value.and_then(|v| v.value)
+        else {
+            panic!("expected ClassValue payload");
+        };
+        assert_eq!(class.name, "app.InvariantViolation");
+        let code = class
+            .fields
+            .iter()
+            .find(|f| f.key == "code")
+            .and_then(|f| f.value.as_ref())
+            .and_then(|v| v.value.as_ref());
+        assert!(matches!(
+            code,
+            Some(baml_outbound_value::Value::IntValue(503))
+        ));
+    }
+
+    #[test]
+    fn user_defined_non_panic_error_encodes_as_outbound_error() {
+        let mut fields = IndexMap::new();
+        fields.insert("code".to_string(), BexExternalValue::Int(404));
+        let err = RuntimeError::Engine(EngineError::UnhandledThrow {
+            value: Box::new(BexExternalValue::Instance {
+                class_name: "app.NotFound".to_string(),
+                type_args: vec![],
+                fields,
+            }),
+            trace: Vec::new(),
+            is_panic: false,
+        });
+        let envelope = result_to_outbound(Err(err), &CffiHandleTableOptions::for_wire());
+        let Some(baml_outbound_result::Result::Error(error)) = envelope.result else {
+            panic!(
+                "expected Error arm for non-panic error class, got {:?}",
+                envelope.result
+            );
+        };
+        let Some(baml_outbound_value::Value::ClassValue(class)) = error.value.and_then(|v| v.value)
+        else {
+            panic!("expected ClassValue payload");
+        };
+        assert_eq!(class.name, "app.NotFound");
+    }
+
+    #[test]
+    fn engine_exit_encodes_as_exit_panic() {
+        let err = RuntimeError::Engine(EngineError::Exit { code: 42 });
+        let envelope = result_to_outbound(Err(err), &CffiHandleTableOptions::for_wire());
+        let Some(baml_outbound_result::Result::Panic(panic)) = envelope.result else {
+            panic!("expected Panic arm for Exit, got {:?}", envelope.result);
+        };
+        assert!(panic.is_exit_panic);
+        assert_eq!(panic.exit_code, 42);
+    }
 
     #[test]
     fn function_handle_type_args_are_classified_as_invalid_argument() {

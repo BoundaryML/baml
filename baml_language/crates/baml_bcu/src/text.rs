@@ -250,10 +250,14 @@ fn fmt_exported_type(
             methods,
             generic_params,
             generic_param_bounds,
+            is_panic,
             ..
         } => {
             write!(f, "  class {item_path}")?;
             fmt_generics(generic_params, generic_param_bounds, renderer, f)?;
+            if *is_panic {
+                write!(f, " [panic]")?;
+            }
             if matches!(body, ExportedClassBody::Fields(fields) if fields.is_empty())
                 && methods.is_empty()
             {
@@ -301,8 +305,12 @@ fn fmt_exported_type(
             fields,
             required_methods,
             default_methods,
+            in_class_only,
             ..
         } => {
+            if *in_class_only {
+                writeln!(f, "  //baml:in_class_only")?;
+            }
             write!(f, "  interface {item_path}")?;
             fmt_generics(generic_params, param_bounds, renderer, f)?;
             if !requires.is_empty() {
@@ -525,6 +533,7 @@ mod tests {
                     linkability: ExternalLinkability::Linkable,
                 }],
                 default_methods: Vec::new(),
+                in_class_only: false,
             },
         );
         root_types.insert(
@@ -569,6 +578,7 @@ mod tests {
                 }],
                 generic_params: vec![t_param],
                 generic_param_bounds: vec![vec![show_iface.clone()]],
+                is_panic: false,
             },
         );
         root_types.insert(

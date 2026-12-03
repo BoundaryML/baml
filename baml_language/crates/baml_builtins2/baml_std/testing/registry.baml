@@ -465,7 +465,7 @@ function _testset_child(
                 root._testset_children(registry._expand_testset_registry(ts), run),
                 ts.runner,
             ) catch_all (e) {
-                baml.panics.Panic => root._expansion_error_report(ts.name),
+                baml.errors.Panic => root._expansion_error_report(ts.name),
                 _ => root._expansion_error_report(ts.name),
             }
         },
@@ -486,7 +486,7 @@ function _testset_child_selected(
                 root._testset_children_selected(registry._expand_testset_registry(ts), names, run),
                 ts.runner,
             ) catch_all (e) {
-                baml.panics.Panic => root._expansion_error_report(ts.name),
+                baml.errors.Panic => root._expansion_error_report(ts.name),
                 _ => root._expansion_error_report(ts.name),
             }
         },
@@ -633,7 +633,7 @@ function _run_body(body: TestBody) -> RunReport throws never {
                 message: p.message,
             }
         },
-        baml.panics.Panic => {
+        baml.errors.Panic => {
             RunReport {
                 outcome: "fail",
                 duration_ms: 0,
@@ -959,7 +959,7 @@ function _collect_subtree_names_layered(
         cli_exclude,
     ) catch_all (e) {
         let err: InvalidTestName => throw err,
-        baml.panics.Panic => {
+        baml.errors.Panic => {
             let sentinel = ts.name + "::(failed to expand)";
             if (
                 root._leaf_selected_layered(

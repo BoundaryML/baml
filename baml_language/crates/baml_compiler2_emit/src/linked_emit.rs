@@ -1171,6 +1171,7 @@ fn build_linked_class(path: LocalName, cls: &LocalClassDecl, type_tag: TypeTag) 
         other: IndexMap::new(),
         stream_done: cls.stream_done,
         redact: cls.redact,
+        is_panic: cls.is_panic,
         declared_crossing: cls.declared_crossing,
         media: cls.media,
         type_tag,
@@ -1219,6 +1220,7 @@ fn build_linked_interface(
         type_tag,
         path,
         structural_default: None,
+        in_class_only: iface.in_class_only,
         args: iface
             .args
             .iter()
