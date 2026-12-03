@@ -940,16 +940,28 @@ fn emit_export_ext<M: Module>(
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
     use bex2_heap_types::exports::{
-        EXPORT_EXT_CLASS_COUNT_OFFSET, EXPORT_EXT_CLASSES_PTR_OFFSET, EXPORT_EXT_FUNC_COUNT_OFFSET,
-        EXPORT_EXT_FUNCS_PTR_OFFSET, EXPORT_EXT_SIZE, EXPORT_EXT_SYMBOL, EXPORT_EXT_VERSION,
-        EXPORT_EXT_VERSION_OFFSET, EXPORT_EXT_WAIT_HOOK_LEN_OFFSET,
-        EXPORT_EXT_WAIT_HOOK_PTR_OFFSET, EXPORT_FLAG_MAY_WAIT, EXPORT_FLAG_METHOD,
+        CALLABLE_FLAG_CLOSURE, CALLABLE_FLAG_MAY_WAIT, EXPORT_EXT_CALLABLE_COUNT_OFFSET,
+        EXPORT_EXT_CALLABLES_PTR_OFFSET, EXPORT_EXT_CLASS_COUNT_OFFSET,
+        EXPORT_EXT_CLASSES_PTR_OFFSET, EXPORT_EXT_FUNC_COUNT_OFFSET, EXPORT_EXT_FUNCS_PTR_OFFSET,
+        EXPORT_EXT_SIZE, EXPORT_EXT_SYMBOL, EXPORT_EXT_VERSION, EXPORT_EXT_VERSION_OFFSET,
+        EXPORT_EXT_WAIT_HOOK_LEN_OFFSET, EXPORT_EXT_WAIT_HOOK_PTR_OFFSET, EXPORT_FLAG_MAY_WAIT,
+        EXPORT_FLAG_METHOD, EXPORTED_CALLABLE_ARITY_OFFSET, EXPORTED_CALLABLE_FLAGS_OFFSET,
+        EXPORTED_CALLABLE_FN_PTR_OFFSET, EXPORTED_CALLABLE_SIZE,
         EXPORTED_CLASS_NAME_CLASS_OFFSET, EXPORTED_CLASS_NAME_LEN_OFFSET,
         EXPORTED_CLASS_NAME_PTR_OFFSET, EXPORTED_CLASS_NAME_SIZE, EXPORTED_FUNC_EXT_FLAGS_OFFSET,
         EXPORTED_FUNC_EXT_NAME_LEN_OFFSET, EXPORTED_FUNC_EXT_NAME_PTR_OFFSET,
+        EXPORTED_FUNC_EXT_PARAM_MARKS_OFFSET, EXPORTED_FUNC_EXT_RETURN_MARK_OFFSET,
         EXPORTED_FUNC_EXT_SELF_CLASS_OFFSET, EXPORTED_FUNC_EXT_SIZE,
         EXPORTED_FUNC_EXT_THROWS_OFFSET, EXPORTED_FUNC_EXT_TYPE_PARAMS_OFFSET,
+        TYPE_PARAM_MARK_NESTED, TYPE_PARAM_MARK_NONE,
     };
+    fn mark(t: &TyTemplate) -> u32 {
+        match t {
+            TyTemplate::TypeArgRef(slot) => *slot,
+            t if crate::reach::template_contains_type_arg_ref(t) => TYPE_PARAM_MARK_NESTED,
+            _ => TYPE_PARAM_MARK_NONE,
+        }
+    }
 
     let ext_did = module.declare_data(EXPORT_EXT_SYMBOL, Linkage::Export, false, false)?;
     let mut ext = StructWriter::new(EXPORT_EXT_SIZE);
@@ -962,13 +974,13 @@ fn emit_export_ext<M: Module>(
         .copied()
         .filter(|fid| reach.compiled_func_id(*fid).is_some())
         .collect();
+    let (may_park, wait_hook) = compute_may_park(
+        program,
+        &reach.top_level_funcs,
+        &reach.funcs,
+        &reach.class_hooks,
+    );
     if !exported.is_empty() {
-        let (may_park, wait_hook) = compute_may_park(
-            program,
-            &reach.top_level_funcs,
-            &reach.funcs,
-            &reach.class_hooks,
-        );
         let did = module.declare_data("__baml_export_ext_funcs", Linkage::Local, false, false)?;
         let mut w = StructWriter::new(exported.len() * EXPORTED_FUNC_EXT_SIZE);
         for (i, &fid) in exported.iter().enumerate() {
@@ -1002,6 +1014,29 @@ fn emit_export_ext<M: Module>(
                 }
                 let arity = u32::try_from(sig.type_param_names.len()).unwrap_or(u32::MAX);
                 w.write_u32(base + EXPORTED_FUNC_EXT_TYPE_PARAMS_OFFSET, arity);
+                w.write_u32(
+                    base + EXPORTED_FUNC_EXT_RETURN_MARK_OFFSET,
+                    mark(&sig.return_type),
+                );
+                if !sig.param_types.is_empty() {
+                    let m_did = module.declare_data(
+                        &format!("__baml_export_ext_marks_{i}"),
+                        Linkage::Local,
+                        false,
+                        false,
+                    )?;
+                    let mut mw = StructWriter::new(sig.param_types.len() * 4);
+                    for (p_idx, t) in sig.param_types.iter().enumerate() {
+                        mw.write_u32(p_idx * 4, mark(t));
+                    }
+                    mw.define(module, m_did, 4)?;
+                    w.write_data_ptr(base + EXPORTED_FUNC_EXT_PARAM_MARKS_OFFSET, m_did);
+                }
+            } else {
+                w.write_u32(
+                    base + EXPORTED_FUNC_EXT_RETURN_MARK_OFFSET,
+                    TYPE_PARAM_MARK_NONE,
+                );
             }
             w.write_u32(base + EXPORTED_FUNC_EXT_FLAGS_OFFSET, flags);
         }
@@ -1049,6 +1084,34 @@ fn emit_export_ext<M: Module>(
         w.define(module, did, 8)?;
         ext.write_data_ptr(EXPORT_EXT_CLASSES_PTR_OFFSET, did);
         ext.write_usize(EXPORT_EXT_CLASS_COUNT_OFFSET, classes.len());
+    }
+    // Every trampoline a function value can point at, with its arity.
+    let mut tramps: Vec<_> = symbols.trampolines.iter().map(|(c, f)| (*c, *f)).collect();
+    tramps.sort_by_key(|(c, _)| c.as_usize());
+    if !tramps.is_empty() {
+        let did =
+            module.declare_data("__baml_export_ext_callables", Linkage::Local, false, false)?;
+        let mut w = StructWriter::new(tramps.len() * EXPORTED_CALLABLE_SIZE);
+        for (i, (cfid, tramp)) in tramps.iter().enumerate() {
+            let base = i * EXPORTED_CALLABLE_SIZE;
+            let spec = &reach.funcs[cfid.as_usize()];
+            w.write_func_ptr(base + EXPORTED_CALLABLE_FN_PTR_OFFSET, *tramp);
+            w.write_u32(
+                base + EXPORTED_CALLABLE_ARITY_OFFSET,
+                u32::try_from(spec.arity).unwrap_or(u32::MAX),
+            );
+            let mut flags = 0;
+            if spec.is_closure {
+                flags |= CALLABLE_FLAG_CLOSURE;
+            }
+            if may_park[cfid.as_usize()] {
+                flags |= CALLABLE_FLAG_MAY_WAIT;
+            }
+            w.write_u32(base + EXPORTED_CALLABLE_FLAGS_OFFSET, flags);
+        }
+        w.define(module, did, 8)?;
+        ext.write_data_ptr(EXPORT_EXT_CALLABLES_PTR_OFFSET, did);
+        ext.write_usize(EXPORT_EXT_CALLABLE_COUNT_OFFSET, tramps.len());
     }
     ext.define(module, ext_did, 8)?;
     Ok(())

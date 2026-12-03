@@ -143,9 +143,39 @@ pub struct ExportedFuncExt {
     pub type_param_count: u32,
     /// `EXPORT_FLAG_*` bits.
     pub flags: u32,
+    /// One [`TYPE_PARAM_MARK_NONE`] / [`TYPE_PARAM_MARK_NESTED`] / type
+    /// parameter index per parameter (`param_count` entries; null when none).
+    pub param_marks_ptr: *const u32,
+    /// The same mark for the return type.
+    pub return_mark: u32,
+    pub _pad: u32,
 }
 
 unsafe impl Sync for ExportedFuncExt {}
+
+/// Type-parameter mark: the type does not mention a type parameter.
+pub const TYPE_PARAM_MARK_NONE: u32 = u32::MAX;
+/// Type-parameter mark: the type mentions a type parameter inside (`T[]`, `map<string, T>`).
+pub const TYPE_PARAM_MARK_NESTED: u32 = u32::MAX - 1;
+
+/// A trampoline that a function value can point at, with its arity.
+#[repr(C)]
+pub struct ExportedCallable {
+    /// The trampoline address (`ClosureObject::fn_ptr`, `RawFunctionObject::fn_ptr`, ...).
+    pub fn_ptr: *const u8,
+    /// Parameters the trampoline expects after the closure (for a closure) or
+    /// including the receiver (for a method).
+    pub arity: u32,
+    /// `CALLABLE_FLAG_*` bits.
+    pub flags: u32,
+}
+
+unsafe impl Sync for ExportedCallable {}
+
+/// [`ExportedCallable::flags`]: a closure trampoline; `args[0]` is the closure.
+pub const CALLABLE_FLAG_CLOSURE: u32 = 1;
+/// [`ExportedCallable::flags`]: the function may park its task.
+pub const CALLABLE_FLAG_MAY_WAIT: u32 = 2;
 
 /// The qualified name (`package.namespace.Name`) of an emitted class or enum.
 #[repr(C)]
@@ -172,6 +202,9 @@ pub struct ExportExt {
     /// null when none): it marks every function as able to wait.
     pub wait_hook_ptr: *const u8,
     pub wait_hook_len: usize,
+    /// Every trampoline a function value can point at.
+    pub callables_ptr: *const ExportedCallable,
+    pub callable_count: usize,
 }
 
 unsafe impl Sync for ExportExt {}
@@ -185,6 +218,15 @@ pub const EXPORTED_FUNC_EXT_SELF_CLASS_OFFSET: usize = offset_of!(ExportedFuncEx
 pub const EXPORTED_FUNC_EXT_TYPE_PARAMS_OFFSET: usize =
     offset_of!(ExportedFuncExt, type_param_count);
 pub const EXPORTED_FUNC_EXT_FLAGS_OFFSET: usize = offset_of!(ExportedFuncExt, flags);
+pub const EXPORTED_FUNC_EXT_PARAM_MARKS_OFFSET: usize =
+    offset_of!(ExportedFuncExt, param_marks_ptr);
+pub const EXPORTED_FUNC_EXT_RETURN_MARK_OFFSET: usize = offset_of!(ExportedFuncExt, return_mark);
+pub const EXPORTED_CALLABLE_FN_PTR_OFFSET: usize = offset_of!(ExportedCallable, fn_ptr);
+pub const EXPORTED_CALLABLE_ARITY_OFFSET: usize = offset_of!(ExportedCallable, arity);
+pub const EXPORTED_CALLABLE_FLAGS_OFFSET: usize = offset_of!(ExportedCallable, flags);
+pub const EXPORTED_CALLABLE_SIZE: usize = size_of::<ExportedCallable>();
+pub const EXPORT_EXT_CALLABLES_PTR_OFFSET: usize = offset_of!(ExportExt, callables_ptr);
+pub const EXPORT_EXT_CALLABLE_COUNT_OFFSET: usize = offset_of!(ExportExt, callable_count);
 pub const EXPORTED_FUNC_EXT_SIZE: usize = size_of::<ExportedFuncExt>();
 pub const EXPORTED_CLASS_NAME_CLASS_OFFSET: usize = offset_of!(ExportedClassName, class);
 pub const EXPORTED_CLASS_NAME_PTR_OFFSET: usize = offset_of!(ExportedClassName, name_ptr);
@@ -199,9 +241,10 @@ pub const EXPORT_EXT_WAIT_HOOK_PTR_OFFSET: usize = offset_of!(ExportExt, wait_ho
 pub const EXPORT_EXT_WAIT_HOOK_LEN_OFFSET: usize = offset_of!(ExportExt, wait_hook_len);
 pub const EXPORT_EXT_SIZE: usize = size_of::<ExportExt>();
 
-const _: () = assert!(EXPORTED_FUNC_EXT_SIZE == 40);
+const _: () = assert!(EXPORTED_FUNC_EXT_SIZE == 56);
 const _: () = assert!(EXPORTED_CLASS_NAME_SIZE == 24);
-const _: () = assert!(EXPORT_EXT_SIZE == 56);
+const _: () = assert!(EXPORTED_CALLABLE_SIZE == 16);
+const _: () = assert!(EXPORT_EXT_SIZE == 72);
 
 /// Mapping from a CLI subcommand name to an index in [`ExportTable::funcs_ptr`].
 #[repr(C)]
