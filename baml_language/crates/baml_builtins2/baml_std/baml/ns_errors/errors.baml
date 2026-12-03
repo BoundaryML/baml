@@ -1,3 +1,12 @@
+/// Marker interface for panic classes.
+///
+/// Any class declaring `implements baml.errors.Panic {}` in its body is a
+/// panic: excluded from `throws` inference, skipped by ordinary `catch` /
+/// `catch_all` wildcards, catchable by concrete class or via `baml.errors.Panic`
+/// / `catch_all_panics`, and surfaced as a panic in telemetry and host SDKs.
+//baml:in_class_only
+interface Panic {}
+
 /// An argument is out of range or otherwise invalid.
 class InvalidArgument {
     message: string,

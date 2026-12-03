@@ -2333,6 +2333,7 @@ mod outbound_selection_tests {
             type_tag: baml_type::typetag::TypeTag,
         ) -> bex_vm_types::HeapPtr {
             tlab.alloc(Object::Class(Box::new(Class {
+                is_panic: false,
                 declared_crossing: baml_type::ClassCrossing::Fields,
                 media: None,
                 path,

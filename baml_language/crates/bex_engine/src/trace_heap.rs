@@ -842,6 +842,7 @@ mod tests {
             .tlab_mut()
             .alloc(Object::Class(Box::new(bex_vm_types::Class {
                 media: None,
+                is_panic: false,
                 declared_crossing: baml_type::ClassCrossing::HostValue,
                 path: bex_vm_types::types::LocalName::new(
                     Vec::new(),
@@ -932,6 +933,7 @@ mod tests {
         };
         let class = bex_vm_types::Class {
             media: Some(baml_type::MediaKind::Image),
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Media(ConcreteMediaKind::Image),
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Image")),
             body: bex_vm_types::ClassBody::Fields(

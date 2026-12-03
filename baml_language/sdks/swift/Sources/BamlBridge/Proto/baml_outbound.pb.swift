@@ -154,8 +154,9 @@ nonisolated struct BamlBridge_Cffi_V1_BamlOutboundError: Sendable {
   fileprivate var _value: BamlBridge_Cffi_V1_BamlOutboundValue? = nil
 }
 
-/// A panic value (a `baml.panics.*` type). Raised host-side as `BamlPanic`
-/// with `.value` = the decoded value — unless `is_exit_panic` is set.
+/// A panic value (an instance of a class implementing `baml.errors.Panic`).
+/// Raised host-side as `BamlPanic` with `.value` = the decoded value — unless
+/// `is_exit_panic` is set.
 nonisolated struct BamlBridge_Cffi_V1_BamlOutboundPanic: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for

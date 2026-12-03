@@ -276,6 +276,7 @@ impl<'t> Items<'t> {
                 DirectiveKind::RuntimeOnly => ast::NativeDirective::RuntimeOnly,
                 DirectiveKind::TaggedString
                 | DirectiveKind::TracePassthrough
+                | DirectiveKind::InClassOnly
                 | DirectiveKind::Trace
                 | DirectiveKind::Effects(_)
                 | DirectiveKind::Dispatches(_) => continue,
@@ -1102,6 +1103,7 @@ impl<'t> Items<'t> {
             associated_types,
             required_methods,
             default_methods,
+            in_class_only: self.has_directive(iface.docs, DirectiveKind::InClassOnly),
             attributes,
             docstring: self.docstring(iface.docs),
             span,

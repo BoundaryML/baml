@@ -341,6 +341,8 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
         methods: Vec<ExportedFunction<N>>,
         generic_params: Vec<ParamTy>,
         generic_param_bounds: Vec<Vec<Interface<N>>>,
+        /// True iff the class declares an in-body `implements baml.errors.Panic {}`.
+        is_panic: bool,
     },
     Enum {
         qtn: N,
@@ -362,6 +364,8 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
         fields: Vec<(Name, Ty<N>, ExportedFieldAttrs)>,
         required_methods: Vec<ExportedFunction<N>>,
         default_methods: Vec<ExportedFunction<N>>,
+        /// True when the interface carries `//baml:in_class_only`.
+        in_class_only: bool,
     },
 }
 
@@ -377,12 +381,14 @@ impl<N: Head> ExportedType<N> {
                 methods,
                 generic_params,
                 generic_param_bounds,
+                is_panic,
             } => ExportedType::Class {
                 qtn: f(qtn)?,
                 body: body.try_map_heads(f)?,
                 methods: try_map_functions(methods, f)?,
                 generic_params: generic_params.clone(),
                 generic_param_bounds: try_map_bounds(generic_param_bounds, f)?,
+                is_panic: *is_panic,
             },
             Self::Enum { qtn, variants } => ExportedType::Enum {
                 qtn: f(qtn)?,
@@ -402,6 +408,7 @@ impl<N: Head> ExportedType<N> {
                 fields,
                 required_methods,
                 default_methods,
+                in_class_only,
             } => ExportedType::Interface {
                 qtn: f(qtn)?,
                 self_param: self_param.clone(),
@@ -415,6 +422,7 @@ impl<N: Head> ExportedType<N> {
                 fields: try_map_fields(fields, f)?,
                 required_methods: try_map_functions(required_methods, f)?,
                 default_methods: try_map_functions(default_methods, f)?,
+                in_class_only: *in_class_only,
             },
         })
     }

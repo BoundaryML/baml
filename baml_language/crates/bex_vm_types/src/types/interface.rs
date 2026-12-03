@@ -32,6 +32,9 @@ pub struct InterfaceDef {
     /// dropped, reordered, or deduplicated.
     pub fields: Vec<InterfaceFieldDef>,
     pub methods: Vec<InterfaceMethodDef>,
+    /// True when the interface carries `//baml:in_class_only`, forbidding
+    /// out-of-body and runtime-reflection implementations.
+    pub in_class_only: bool,
 
     /// The package that owns this declaration (a static package's is
     /// assigned at load; nothing mints an interface anonymously). A member

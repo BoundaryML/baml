@@ -1424,6 +1424,7 @@ mod tests {
             assoc: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
+            in_class_only: false,
             owner: HeapPtr::null(),
         })));
         TypeHead::new(interface, type_tag)

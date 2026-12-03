@@ -521,6 +521,8 @@ pub enum DirectiveKind {
     LocalTwin,
     /// `//baml:runtime_only`
     RuntimeOnly,
+    /// `//baml:in_class_only`
+    InClassOnly,
     /// `//baml:effects Tag Tag…` or `//baml:effects none`: what a
     /// `$rust_io_function` does outside the engine (BEP-91).
     Effects(EffectTags),
@@ -547,6 +549,7 @@ impl DirectiveKind {
             "trace_passthrough" => Self::TracePassthrough,
             "local_twin" => Self::LocalTwin,
             "runtime_only" => Self::RuntimeOnly,
+            "in_class_only" => Self::InClassOnly,
             name => {
                 if let Some(methods) = name.strip_prefix("dispatches ") {
                     Self::Dispatches(DispatchMethods::parse(methods)?)
