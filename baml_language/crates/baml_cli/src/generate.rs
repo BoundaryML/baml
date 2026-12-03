@@ -543,6 +543,10 @@ impl GenerateArgs {
                         .collect()
                 }
                 OutputType::Go => {
+                    // `baml pack --native --shared` names the library after the
+                    // project; the native package looks for that name.
+                    let library_name =
+                        crate::project_load::resolve_project_name(cx.project_dir.as_deref()).ok();
                     let generated = sdkgen_go::try_to_source_code_with_backend(
                         &pool,
                         &baml_bytecode,
@@ -560,6 +564,7 @@ impl GenerateArgs {
                             max_typed_union_arity: generator.max_typed_union_arity,
                         },
                         generator.backend,
+                        library_name.as_deref(),
                     )
                     .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;
                     report_skipped(&reporter, "Go", &generated.warnings, self.show_all_skips);

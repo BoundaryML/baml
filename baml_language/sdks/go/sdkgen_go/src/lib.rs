@@ -232,15 +232,25 @@ pub fn try_to_source_code_with_bytecode_and_metadata_and_options(
 /// [`Backend::Bridge`] produces exactly what the other entry points produce;
 /// [`Backend::Native`] produces a package that calls a library built with
 /// `baml pack --native --shared` (see the `native` module).
+/// `default_library` is the name pack gives the library by default (the
+/// project's name); the native package looks for `lib<name>.<so|dylib>`
+/// next to the executable. `None` uses the package name.
 pub fn try_to_source_code_with_backend(
     pool: &SymbolPool,
     baml_bytecode: &[u8],
     embedded_baml_toml: Option<&str>,
     options: &GoGenOptions<'_>,
     backend: Backend,
+    default_library: Option<&str>,
 ) -> Result<Generated, GoGenerationError> {
-    let Generated { files, warnings } =
-        render_source_code_with_backend(pool, baml_bytecode, embedded_baml_toml, options, backend);
+    let Generated { files, warnings } = render_source_code_with_backend(
+        pool,
+        baml_bytecode,
+        embedded_baml_toml,
+        options,
+        backend,
+        default_library,
+    );
     Ok(Generated {
         files: formatting::gofmt_generated_files(files)?,
         warnings,
@@ -277,6 +287,7 @@ fn render_source_code_with_bytecode_and_options(
         embedded_baml_toml,
         options,
         Backend::Bridge,
+        None,
     )
 }
 
@@ -286,6 +297,7 @@ fn render_source_code_with_backend(
     embedded_baml_toml: Option<&str>,
     options: &GoGenOptions<'_>,
     backend: Backend,
+    default_library: Option<&str>,
 ) -> Generated {
     let native = backend == Backend::Native;
     assert!(
@@ -570,7 +582,7 @@ func (value {reserved}) BAMLTraceSelection() baml_go.Input {{ return value.BAMLI
         );
         files.insert(
             PathBuf::from("native/native.go"),
-            renderer.render_manifest(options.package_name),
+            renderer.render_manifest(default_library.unwrap_or(options.package_name)),
         );
     }
     warnings.sort_by(|left, right| left.fqn.cmp(&right.fqn));
