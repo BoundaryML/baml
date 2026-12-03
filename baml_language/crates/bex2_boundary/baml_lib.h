@@ -15,7 +15,9 @@
  *
  * Host stack: a calling thread needs at least 64 KiB of free stack. BAML code,
  * argument decoding and result encoding never run on the host thread's stack:
- * `call_sync` switches to a stack the library owns.
+ * `call_sync` switches to a stack the library owns (on aarch64) or hands the
+ * call to a library worker (elsewhere), and `baml_lib_init` runs the program's
+ * global initialization on a stack the library owns.
  *
  * Loading: every library built this way exports the same names, so load each
  * with dlopen (RTLD_LOCAL); do not link two of them into one executable.
@@ -85,7 +87,8 @@ typedef struct {
 
 /*
  * Starts the library: creates the runtime, runs the program's global
- * initialization on the calling thread, and starts the worker threads.
+ * initialization (on a library stack, with a stack limit: a too-deep
+ * initializer fails with BAML_LIB_ERR_INIT_FAILED), and starts the workers.
  * `config` may be NULL. On BAML_LIB_ERR_INIT_FAILED, up to `err_cap` bytes of
  * a UTF-8 message are copied into `err` and its full length is stored in
  * `*err_len` (both may be NULL); on any other return `*err_len` is 0.

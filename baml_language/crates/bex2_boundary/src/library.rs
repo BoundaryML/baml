@@ -210,7 +210,7 @@ impl Library {
         };
         if let Some(init) = tables.init {
             // SAFETY: `boot` is this thread's registered worker; `init` is the program's `$init`.
-            unsafe { sched.run_program_init_once(&mut boot, init) };
+            unsafe { run_program_init(&sched, &mut boot, init) };
             if let Some((exc, _ctx)) = boot.take_exception() {
                 // SAFETY: `exc` was just taken from the worker and nothing allocated since.
                 let msg = unsafe { format_value_to_string(&mut boot, exc) }
@@ -704,6 +704,57 @@ fn is_panic(e: Value) -> bool {
             (*p.cast::<ObjectHeader>()).is_panic()
         },
         _ => false,
+    }
+}
+
+/// Runs the program's static init with `boot`. On aarch64 the scheduler runs
+/// it as a task on a stack of its own. Elsewhere it runs on the calling
+/// thread, so it runs here on a library thread with a known stack and a
+/// stack limit: a deep initializer then fails `init` with `StackOverflow`
+/// instead of overflowing the host thread's stack.
+///
+/// # Safety
+/// As [`Scheduler::run_program_init_once`].
+unsafe fn run_program_init(sched: &Arc<Scheduler>, boot: &mut OSWorker, init: ProgramInitFn) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: forwarded contract.
+        unsafe { sched.run_program_init_once(boot, init) };
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        /// Stack of the init thread.
+        const INIT_STACK: usize = 16 * 1024 * 1024;
+        /// Below the first frame of the thread: the part of its stack above
+        /// that frame, and the guard page, are well within this.
+        const SLACK: usize = 256 * 1024;
+        struct SendPtr(*mut OSWorker);
+        // SAFETY: the worker is used by one thread at a time: the init thread
+        // while the caller waits for it in `scope`.
+        unsafe impl Send for SendPtr {}
+        let w = SendPtr(boot);
+        let ran = thread::scope(|s| {
+            thread::Builder::new()
+                .name("baml-lib-init".into())
+                .stack_size(INIT_STACK)
+                .spawn_scoped(s, move || {
+                    let w = w;
+                    let here = 0u8;
+                    let top = std::ptr::addr_of!(here) as usize;
+                    let limit = top - INIT_STACK + SLACK + bex2_scheduler::RUNTIME_STACK_RESERVE;
+                    // SAFETY: see `SendPtr`; the worker is registered and RUNNING_BAML.
+                    let boot = unsafe { &mut *w.0 };
+                    boot.set_task_stack_limit(limit as *mut u8);
+                    // SAFETY: forwarded contract.
+                    unsafe { sched.run_program_init_once(boot, init) };
+                    boot.set_task_stack_limit(std::ptr::null_mut());
+                })
+                .map(|h| h.join().is_ok())
+                .unwrap_or(false)
+        });
+        if !ran {
+            boot.throw_message("program initialization could not run (no init thread)");
+        }
     }
 }
 

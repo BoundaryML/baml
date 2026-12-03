@@ -2115,6 +2115,47 @@ fn shared_stack_mapping_failures() {
     }
 }
 
+/// J1: a global initializer that recurses deeply fails `init` with
+/// `StackOverflow` (status -3), even from a host thread with a small stack:
+/// init never runs on the host thread's stack.
+#[test]
+fn shared_deep_global_init_fails_cleanly() {
+    let src = r#"
+function recurse(n: int) -> int throws never { if (n == 0) { 0 } else { recurse(n - 1) + 1 } }
+const D = recurse(1000000);
+function get_d() -> int throws never { D }
+"#;
+    let path = pack_shared("boundary_deep_init", src);
+    // SAFETY: loading a library we just built; never closed (see `Host::lib`).
+    let lib = std::mem::ManuallyDrop::new(unsafe { libloading::Library::new(&path) }.unwrap());
+    // SAFETY: the symbol has the declared C signature.
+    let init: InitFn = unsafe { *lib.get(b"baml_lib_init").unwrap() };
+    let (rc, msg) = thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            let mut err = vec![0u8; 1024];
+            let mut err_len = 0usize;
+            // SAFETY: valid buffers; no other thread uses this library.
+            let rc = unsafe {
+                init(
+                    std::ptr::null(),
+                    err.as_mut_ptr(),
+                    err.len(),
+                    &raw mut err_len,
+                )
+            };
+            (
+                rc,
+                String::from_utf8_lossy(&err[..err_len.min(err.len())]).to_string(),
+            )
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(rc, -3, "{msg}");
+    assert!(msg.contains("StackOverflow"), "{msg}");
+}
+
 /// M3: `init` works when the host process has a non-UTF-8 argument.
 #[test]
 fn shared_init_with_non_utf8_argv() {
