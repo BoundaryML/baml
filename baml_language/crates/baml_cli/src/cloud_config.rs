@@ -54,11 +54,29 @@ impl Boundary {
     pub fn endpoint(&self) -> bcs_api::error::Result<bcs_api::Endpoint> {
         bcs_api::endpoint(self.api_url.as_deref())
     }
-    pub fn services_endpoint(
-        &self,
-        api: &bcs_api::Endpoint,
-    ) -> bcs_api::error::Result<bcs_api::Endpoint> {
-        bcs_api::services_endpoint(self.services_url.as_deref(), api)
+    /// The control plane receives the login's access token, so a project may
+    /// name one only beside the API URL it also names and is using: that
+    /// API's logins are saved apart from Boundary's own.
+    pub fn services_endpoint(&self, api: &bcs_api::Endpoint) -> Result<bcs_api::Endpoint> {
+        let own_api = api.as_str() != bcs_api::DEFAULT_API_URL
+            && self
+                .api_url
+                .as_deref()
+                .and_then(|url| bcs_api::Endpoint::parse(url).ok())
+                .is_some_and(|own| own == *api);
+        if self.services_url.is_some()
+            && !own_api
+            && baml_env::string_var("BOUNDARY_CLOUD_SERVICES_URL")?.is_none()
+        {
+            anyhow::bail!(
+                "boundary.services_url in baml.toml applies only with the boundary.api_url there, \
+                 when that is in use and is not Boundary's own; set BOUNDARY_CLOUD_SERVICES_URL instead"
+            );
+        }
+        Ok(bcs_api::services_endpoint(
+            self.services_url.as_deref(),
+            api,
+        )?)
     }
 }
 pub(crate) fn login_endpoint(project_dir: Option<&Path>) -> Result<bcs_api::Endpoint> {

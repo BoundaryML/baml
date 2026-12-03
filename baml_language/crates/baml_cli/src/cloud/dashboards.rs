@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use bcs_api::cloud::{
     Page,
     dashboards::{Dashboard, DashboardVersion, NewDashboard},
@@ -186,12 +186,37 @@ fn read_html(path: &std::path::Path) -> Result<Vec<u8>> {
 }
 
 /// The dashboard as it is now. An update names the version it replaces.
+/// The dashboard with this ID, as last saved. An explicit `--org` or
+/// `--project` must contain it; `--env` does not apply, as a dashboard
+/// records its project but not its environment.
 fn current(cloud: &Cloud<'_>, id: &str) -> Result<Dashboard> {
+    if cloud.scope.env.is_some() {
+        bail!("--env does not apply to a dashboard named by ID");
+    }
     let page = Page {
         cursor: None,
         limit: Some(1),
     };
-    Ok(cloud.client.dashboard_history(id, &page)?.dashboard)
+    let dashboard = cloud.client.dashboard_history(id, &page)?.dashboard;
+    if cloud.scope.project.is_some() {
+        let project = cloud.project()?;
+        if project.id != dashboard.project_id {
+            bail!("dashboard {id} is not in project `{}`", project.name);
+        }
+    } else if cloud.scope.org.is_some() {
+        let organization = cloud.organization()?;
+        if !organization
+            .projects
+            .iter()
+            .any(|project| project.id == dashboard.project_id)
+        {
+            bail!(
+                "dashboard {id} is not in organization `{}`",
+                organization.name
+            );
+        }
+    }
+    Ok(dashboard)
 }
 
 impl CloudCommand for DashboardsListArgs {
@@ -266,6 +291,7 @@ impl CloudCommand for DashboardsDeleteArgs {
     type Output = ();
 
     fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<()>> {
+        current(cloud, &self.id)?;
         cloud.client.delete_dashboard(&self.id)?;
         Reporter::new().status("Deleted", format!("dashboard {}", self.id));
         Ok(Outcome::ok(()))
@@ -276,6 +302,7 @@ impl CloudCommand for DashboardsHistoryArgs {
     type Output = Listing<DashboardVersion>;
 
     fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
+        current(cloud, &self.id)?;
         let mut versions = Vec::new();
         let mut page = Page::default();
         loop {

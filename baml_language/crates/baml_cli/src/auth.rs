@@ -210,17 +210,23 @@ impl Command for Status<'_> {
         let api_key = baml_env::string_var("BOUNDARY_API_KEY")?
             .filter(|key| key != bcs_api::credentials::LOCAL_API_KEY)
             .map(bcs_api::Secret::new);
-        let project = match (
-            self.scope.qualified_project(),
-            baml_env::string_var("BOUNDARY_PROJECT")?,
-        ) {
-            (Some(project), _) => format!("{project} (--project)"),
-            (None, Some(project)) => format!("{project} (BOUNDARY_PROJECT)"),
-            (None, None) => match boundary.project {
-                Some(project) => format!("{project} (baml.toml)"),
-                None if root.is_some() => "Not configured (baml.toml)".into(),
-                None => "Not selected (outside a BAML project)".into(),
-            },
+        let default = match baml_env::string_var("BOUNDARY_PROJECT")? {
+            Some(project) => Some((project, "BOUNDARY_PROJECT")),
+            None => boundary.project.map(|project| (project, "baml.toml")),
+        };
+        let project = match (self.scope.qualified_project(), default, &self.scope.org) {
+            (Some(project), _, _) => format!("{project} (--project)"),
+            (None, Some((project, source)), _) if self.scope.default_applies(&project) => {
+                format!("{project} ({source})")
+            }
+            (None, Some((project, source)), Some(org)) => {
+                format!("Not selected ({project} from {source} is not in --org {org})")
+            }
+            (None, _, Some(org)) => {
+                format!("Not selected (pick one in --org {org} with --project)")
+            }
+            (None, _, None) if root.is_some() => "Not configured (baml.toml)".into(),
+            (None, _, None) => "Not selected (outside a BAML project)".into(),
         };
         let client = bcs_api::Client::new(endpoint.clone()).map_err(report_login)?;
         if let Some(key) = &api_key {

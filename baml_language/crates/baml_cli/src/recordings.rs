@@ -316,9 +316,10 @@ impl Query<'_> {
             }
             return Err(failed(Some(endpoint), source, bcs_api::Error::MissingCredentials).into());
         };
-        let project = match scope.and_then(CloudScope::qualified_project) {
-            Some(project) => Some(project),
-            None => baml_env::string_var("BOUNDARY_PROJECT")?.or(settings.project),
+        let default = baml_env::string_var("BOUNDARY_PROJECT")?.or(settings.project);
+        let project = match scope {
+            Some(scope) => scope.query_project(default)?,
+            None => default,
         };
         Ok(Some(CloudSession {
             endpoint,

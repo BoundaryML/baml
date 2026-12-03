@@ -83,55 +83,117 @@ impl CloudScope {
         }
     }
 
-    /// The organization and project this scope names, falling back to
-    /// `default_project` (`org_handle/project_name`) for what the flags leave
-    /// out.
-    fn selection(&self, default_project: Option<&str>) -> Result<Selection> {
-        let split = |project: &str| match project.split_once('/') {
-            Some((org, project)) => (Some(org.to_owned()), project.to_owned()),
-            None => (None, project.to_owned()),
-        };
-        if let Some(project) = &self.project {
-            let (project_org, project) = split(project);
-            if let (Some(org), Some(project_org)) = (&self.org, &project_org)
-                && org != project_org
-            {
-                bail!(
-                    "--org {org} and --project {project_org}/{project} name different organizations"
-                );
-            }
-            let org = self
+    /// Whether `default` (`org_handle/project_name`) is the project under
+    /// these flags: `--project` is absent, and `--org` is absent or names the
+    /// default's organization. Without a session, `--org` and the default's
+    /// organization must be spelled the same.
+    pub(crate) fn default_applies(&self, default: &str) -> bool {
+        self.project.is_none()
+            && self
                 .org
-                .clone()
-                .or(project_org)
-                .or_else(|| default_project.and_then(|default| split(default).0));
-            return Ok(Selection {
-                org,
-                project: Some(project),
-            });
+                .as_deref()
+                .is_none_or(|org| ProjectName::parse(default).org.as_deref() == Some(org))
+    }
+
+    /// The project a query runs against, as one string: `--project`, else
+    /// `default` when it applies. `--org` alone does not pick a project.
+    pub(crate) fn query_project(&self, default: Option<String>) -> Result<Option<String>> {
+        if let Some(project) = self.qualified_project() {
+            return Ok(Some(project));
         }
-        let (default_org, default_project) = match default_project.map(split) {
-            Some((org, project)) => (org, Some(project)),
-            None => (None, None),
-        };
-        Ok(match &self.org {
-            // The default project belongs to the default organization only.
-            Some(org) if default_org.as_ref() != Some(org) => Selection {
-                org: Some(org.clone()),
-                project: None,
-            },
-            _ => Selection {
-                org: self.org.clone().or(default_org),
-                project: default_project,
-            },
-        })
+        match (&self.org, default) {
+            (None, default) => Ok(default),
+            (Some(_), Some(default)) if self.default_applies(&default) => Ok(Some(default)),
+            (Some(org), Some(default)) => bail!(
+                "the default project {default} is not in --org {org}; pick one with --project"
+            ),
+            (Some(org), None) => bail!("pick a project in --org {org} with --project"),
+        }
+    }
+
+    fn selection(&self, default_project: Option<&str>) -> Selection {
+        Selection {
+            org: self.org.clone(),
+            project: self.project.as_deref().map(ProjectName::parse),
+            default: default_project.map(ProjectName::parse),
+        }
     }
 }
 
+/// What the flags and the default project name, before the session resolves
+/// handles and IDs.
 #[derive(Debug, PartialEq, Eq)]
 struct Selection {
     org: Option<String>,
-    project: Option<String>,
+    project: Option<ProjectName>,
+    /// From `BOUNDARY_PROJECT` or `[boundary].project`.
+    default: Option<ProjectName>,
+}
+
+/// A project as `project_name` or `org_handle/project_name`.
+#[derive(Debug, PartialEq, Eq)]
+struct ProjectName {
+    org: Option<String>,
+    name: String,
+}
+
+impl ProjectName {
+    fn parse(project: &str) -> Self {
+        match project.split_once('/') {
+            Some((org, name)) => Self {
+                org: Some(org.to_owned()),
+                name: name.to_owned(),
+            },
+            None => Self {
+                org: None,
+                name: project.to_owned(),
+            },
+        }
+    }
+}
+
+/// The organization `selection` picks and the project it names there, if any.
+/// Organizations compare by ID, so a handle and an ID for one organization agree.
+fn resolve<'s>(
+    session: &'s Session,
+    selection: &'s Selection,
+) -> Result<(&'s Organization, Option<&'s str>)> {
+    let named = |org: Option<&str>| {
+        org.map(|org| select_organization(session, Some(org)))
+            .transpose()
+    };
+    let flag = named(selection.org.as_deref())?;
+    let default = selection.default.as_ref();
+    let default_org = default.and_then(|default| default.org.as_deref());
+    if let Some(project) = &selection.project {
+        let project_org = named(project.org.as_deref())?;
+        if let (Some(flag), Some(project_org)) = (flag, project_org)
+            && flag.id != project_org.id
+        {
+            bail!(
+                "--org {} and --project {}/{} name different organizations",
+                selection.org.as_deref().unwrap_or_default(),
+                project.org.as_deref().unwrap_or_default(),
+                project.name
+            );
+        }
+        let organization = match flag.or(project_org) {
+            Some(organization) => organization,
+            None => select_organization(session, default_org)?,
+        };
+        return Ok((organization, Some(&project.name)));
+    }
+    let default_project = default.map(|default| default.name.as_str());
+    match flag {
+        None => Ok((select_organization(session, default_org)?, default_project)),
+        // The default project belongs to the default organization only.
+        Some(flag) => {
+            let same = default_org
+                .and_then(|org| select_organization(session, Some(org)).ok())
+                .is_some_and(|org| org.id == flag.id);
+            Ok((flag, default_project.filter(|_| same)))
+        }
+    }
 }
 
 /// A logged-in connection to the control plane and what the command's scope
@@ -159,7 +221,7 @@ impl<'a> Cloud<'a> {
         Ok(Self {
             client: bcs_api::CloudClient::new(services, bcs_api::Client::new(api)?, login),
             scope,
-            selection: scope.selection(default_project.as_deref())?,
+            selection: scope.selection(default_project.as_deref()),
             session: OnceCell::new(),
         })
     }
@@ -174,11 +236,12 @@ impl<'a> Cloud<'a> {
     }
 
     pub(crate) fn organization(&self) -> Result<&Organization> {
-        select_organization(self.session()?, self.selection.org.as_deref())
+        Ok(resolve(self.session()?, &self.selection)?.0)
     }
 
     pub(crate) fn project(&self) -> Result<&Project> {
-        select_project(self.organization()?, self.selection.project.as_deref())
+        let (organization, project) = resolve(self.session()?, &self.selection)?;
+        select_project(organization, project)
     }
 
     /// The environment `--env` names, if it was passed.
@@ -461,64 +524,61 @@ mod tests {
         }
     }
 
-    fn selected(org: Option<&str>, project: Option<&str>) -> Selection {
-        Selection {
-            org: org.map(str::to_owned),
-            project: project.map(str::to_owned),
-        }
+    fn resolved(
+        org: Option<&str>,
+        project: Option<&str>,
+        default: Option<&str>,
+    ) -> Result<(String, Option<String>)> {
+        let session = session();
+        let selection = scope(org, project).selection(default);
+        let (organization, project) = resolve(&session, &selection)?;
+        Ok((organization.id.clone(), project.map(str::to_owned)))
     }
 
     #[test]
     fn flags_override_the_default_project_piecewise() {
         for (org, project, default, expected) in [
-            (None, None, None, selected(None, None)),
+            (None, None, Some("acme/app"), ("org_1", Some("app"))),
+            (Some("acme"), None, Some("acme/app"), ("org_1", Some("app"))),
+            // An ID and a handle for one organization agree.
             (
-                None,
+                Some("org_1"),
                 None,
                 Some("acme/app"),
-                selected(Some("acme"), Some("app")),
-            ),
-            (
-                Some("acme"),
-                None,
-                Some("acme/app"),
-                selected(Some("acme"), Some("app")),
+                ("org_1", Some("app")),
             ),
             // Another organization does not inherit the default's project.
+            (Some("delta"), None, Some("acme/app"), ("org_3", None)),
+            (None, Some("web"), Some("acme/app"), ("org_1", Some("web"))),
             (
-                Some("beta"),
                 None,
+                Some("delta/web"),
                 Some("acme/app"),
-                selected(Some("beta"), None),
+                ("org_3", Some("web")),
             ),
             (
-                None,
+                Some("delta"),
                 Some("web"),
                 Some("acme/app"),
-                selected(Some("acme"), Some("web")),
+                ("org_3", Some("web")),
             ),
             (
+                Some("delta"),
+                Some("delta/web"),
                 None,
-                Some("beta/web"),
-                Some("acme/app"),
-                selected(Some("beta"), Some("web")),
+                ("org_3", Some("web")),
             ),
             (
-                Some("beta"),
-                Some("web"),
-                Some("acme/app"),
-                selected(Some("beta"), Some("web")),
-            ),
-            (
-                Some("beta"),
-                Some("beta/web"),
+                Some("org_3"),
+                Some("delta/web"),
                 None,
-                selected(Some("beta"), Some("web")),
+                ("org_3", Some("web")),
             ),
         ] {
+            let (org_id, project_name) = expected;
             assert_eq!(
-                scope(org, project).selection(default).unwrap(),
-                expected,
+                resolved(org, project, default).unwrap(),
+                (org_id.to_owned(), project_name.map(str::to_owned)),
                 "--org {org:?} --project {project:?} with default {default:?}"
             );
         }
@@ -526,13 +586,53 @@ mod tests {
 
     #[test]
     fn org_and_qualified_project_must_agree() {
-        let error = scope(Some("acme"), Some("beta/web"))
-            .selection(None)
-            .unwrap_err();
         assert_eq!(
-            error.to_string(),
-            "--org acme and --project beta/web name different organizations"
+            resolved(Some("acme"), Some("delta/web"), None)
+                .unwrap_err()
+                .to_string(),
+            "--org acme and --project delta/web name different organizations"
         );
+    }
+
+    #[test]
+    fn a_query_takes_the_default_project_only_inside_the_org_flag() {
+        let default = || Some("acme/app".to_owned());
+        assert_eq!(
+            scope(None, None)
+                .query_project(default())
+                .unwrap()
+                .as_deref(),
+            Some("acme/app")
+        );
+        assert_eq!(
+            scope(Some("acme"), None)
+                .query_project(default())
+                .unwrap()
+                .as_deref(),
+            Some("acme/app")
+        );
+        assert_eq!(
+            scope(Some("acme"), Some("web"))
+                .query_project(default())
+                .unwrap()
+                .as_deref(),
+            Some("acme/web")
+        );
+        assert_eq!(
+            scope(Some("beta"), None)
+                .query_project(default())
+                .unwrap_err()
+                .to_string(),
+            "the default project acme/app is not in --org beta; pick one with --project"
+        );
+        assert_eq!(
+            scope(Some("beta"), None)
+                .query_project(None)
+                .unwrap_err()
+                .to_string(),
+            "pick a project in --org beta with --project"
+        );
+        assert_eq!(scope(None, None).query_project(None).unwrap(), None);
     }
 
     #[test]
@@ -568,6 +668,9 @@ mod tests {
                 {"id": "org_2", "name": "Beta", "slug": null, "role": "member", "projects": [
                     {"id": "proj_3", "name": "only", "environments": []},
                 ]},
+                {"id": "org_3", "name": "Delta", "slug": "delta", "role": "member", "projects": [
+                    {"id": "proj_4", "name": "web", "environments": []},
+                ]},
             ],
         }))
         .unwrap()
@@ -591,16 +694,16 @@ mod tests {
         let session = session();
         assert_eq!(
             select_organization(&session, None).unwrap_err().to_string(),
-            "you belong to several organizations; pick one with --org: acme, org_2"
+            "you belong to several organizations; pick one with --org: acme, org_2, delta"
         );
         assert_eq!(
             select_organization(&session, Some("gamma"))
                 .unwrap_err()
                 .to_string(),
-            "you do not belong to an organization `gamma`; yours: acme, org_2"
+            "you do not belong to an organization `gamma`; yours: acme, org_2, delta"
         );
-        let [acme, beta] = session.organizations.as_slice() else {
-            panic!("two organizations");
+        let [acme, beta, _] = session.organizations.as_slice() else {
+            panic!("three organizations");
         };
         assert_eq!(
             select_project(acme, None).unwrap_err().to_string(),
