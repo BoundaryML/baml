@@ -23,7 +23,7 @@ use std::{
 #[cfg(test)]
 use baml_base::Literal;
 use baml_base::{ConcreteMediaKind, Name as BaseName};
-pub use baml_sdkgen_types::DEFAULT_PACKAGE_NAME;
+pub use baml_sdkgen_types::{Backend, DEFAULT_PACKAGE_NAME};
 use baml_sdkgen_types::{
     Class, ClassCrossing, ClassProperty, Enum, Function, FunctionArgument, Name, NamingConvention,
     SkipWarning, Symbol, SymbolPool, Ty, TypeAlias,
@@ -31,6 +31,7 @@ use baml_sdkgen_types::{
 use baml_type::{ParamTy, RESERVED_USER_PACKAGE};
 
 mod names;
+mod native;
 mod packages;
 mod rendering;
 mod types;
@@ -226,6 +227,26 @@ pub fn try_to_source_code_with_bytecode_and_metadata_and_options(
     )
 }
 
+/// Like [`try_to_source_code_with_bytecode_and_metadata_and_options`], with
+/// the back end chosen by `backend` (`[generator.x] backend = ...`).
+/// [`Backend::Bridge`] produces exactly what the other entry points produce;
+/// [`Backend::Native`] produces a package that calls a library built with
+/// `baml pack --native --shared` (see the `native` module).
+pub fn try_to_source_code_with_backend(
+    pool: &SymbolPool,
+    baml_bytecode: &[u8],
+    embedded_baml_toml: Option<&str>,
+    options: &GoGenOptions<'_>,
+    backend: Backend,
+) -> Result<Generated, GoGenerationError> {
+    let Generated { files, warnings } =
+        render_source_code_with_backend(pool, baml_bytecode, embedded_baml_toml, options, backend);
+    Ok(Generated {
+        files: formatting::gofmt_generated_files(files)?,
+        warnings,
+    })
+}
+
 fn try_to_source_code_with_bytecode_metadata_and_options(
     pool: &SymbolPool,
     baml_bytecode: &[u8],
@@ -250,6 +271,23 @@ fn render_source_code_with_bytecode_and_options(
     embedded_baml_toml: Option<&str>,
     options: &GoGenOptions<'_>,
 ) -> Generated {
+    render_source_code_with_backend(
+        pool,
+        baml_bytecode,
+        embedded_baml_toml,
+        options,
+        Backend::Bridge,
+    )
+}
+
+fn render_source_code_with_backend(
+    pool: &SymbolPool,
+    baml_bytecode: &[u8],
+    embedded_baml_toml: Option<&str>,
+    options: &GoGenOptions<'_>,
+    backend: Backend,
+) -> Generated {
+    let native = backend == Backend::Native;
     assert!(
         matches!(options.naming_convention, NamingConvention::Language),
         "sdkgen_go requires naming_convention = language"
@@ -269,14 +307,31 @@ fn render_source_code_with_bytecode_and_options(
     let cyclic_edges = cyclic_class_edges(pool, &renderable_classes);
     let mut warnings =
         declaration_skip_warnings(pool, &renderable_classes, &renderable_aliases, &projection);
-    let mut files = HashMap::from([(
-        PathBuf::from("internal/bootstrap/bootstrap.go"),
-        render_bootstrap(baml_bytecode, embedded_baml_toml),
-    )]);
-    files.insert(
-        PathBuf::from("reflect/reflect.go"),
-        render_reflect_facade(options.sdk_import_path),
-    );
+    let mut files = HashMap::new();
+    // The native back end has no embedded engine to start, and reflection
+    // (`reflect/`) runs on that engine.
+    if !native {
+        files.insert(
+            PathBuf::from("internal/bootstrap/bootstrap.go"),
+            render_bootstrap(baml_bytecode, embedded_baml_toml),
+        );
+        files.insert(
+            PathBuf::from("reflect/reflect.go"),
+            render_reflect_facade(options.sdk_import_path),
+        );
+    }
+    let root_go_package = packages.get(&BaseName::new("user")).go_name().clone();
+    let mut native_renderer = native.then(|| {
+        native::NativeRenderer::new(
+            pool,
+            &names,
+            &packages,
+            &projection,
+            &cyclic_edges,
+            options.sdk_import_path,
+            &root_go_package,
+        )
+    });
 
     for package in packages.iter() {
         let functions = generated_functions(
@@ -288,6 +343,21 @@ fn render_source_code_with_bytecode_and_options(
             &projection,
             &mut warnings,
         );
+        // The native back end renders its own function bodies (into the
+        // root package's native_functions.go); this package's functions.go
+        // keeps only the codecs its types' methods use.
+        let functions = match native_renderer.as_mut() {
+            None => functions,
+            Some(renderer) => {
+                for routed in &functions {
+                    match native::skip_reason(routed, pool, &projection) {
+                        Some(reason) => warnings.push(native_skip_warning(routed, reason)),
+                        None => renderer.render_function(routed),
+                    }
+                }
+                Vec::new()
+            }
+        };
         let classes = generated_classes(pool, &names, package, &renderable_classes);
         let enums = generated_enums(pool, &names, package);
         let aliases = generated_aliases(pool, &names, package, &renderable_aliases);
@@ -414,7 +484,28 @@ fn render_source_code_with_bytecode_and_options(
             .identifier(trace_package.go_name())
             .to_string();
         let root_package = packages.get(&BaseName::new("user")).go_name().as_str();
-        files.insert(PathBuf::from("invocation.go"), format!(r#"{BANNER}package {root_package}
+        if native {
+            // The same options surface without `Invoke`, which runs on the
+            // embedded engine. `WithOptions` makes a call fail with
+            // baml_go.ErrOptionNotNative until the library takes controls.
+            files.insert(PathBuf::from("invocation.go"), format!(r#"{BANNER}package {root_package}
+import (
+    "time"
+    baml_go "{BAML_GO_MODULE}"
+    cancel_package {:?}
+    trace {:?}
+)
+type BamlOptions struct {{ Trace trace.Selection; Cancel *cancel_package.{cancel}; Timeout time.Duration }}
+type CallOption = baml_go.CallOption
+func WithOptions(value BamlOptions) CallOption {{
+    controls := baml_go.InvocationControls{{Timeout: value.Timeout}}
+    if value.Trace != nil {{ controls.Trace = value.Trace.BAMLTraceSelection() }}
+    if value.Cancel != nil {{ controls.Cancel = value.Cancel.BAMLInput() }}
+    return baml_go.WithInvocationOptions(controls)
+}}
+"#, cancel_package.import_path(options.sdk_import_path), trace_package.import_path(options.sdk_import_path)));
+        } else {
+            files.insert(PathBuf::from("invocation.go"), format!(r#"{BANNER}package {root_package}
 import (
     "context"
     "time"
@@ -439,7 +530,9 @@ func NamedTarget(name string) Target {{ return baml_go.NamedTarget(name) }}
 func FunctionTarget(value interface {{ BAMLFunction() baml_go.Function }}) Target {{ return baml_go.FunctionTarget(value) }}
 func Invoke(ctx context.Context, target Target, args Arguments, types TypeBindings, options ...CallOption) (Value, error) {{ if err := bootstrap.Ensure(); err != nil {{ return Value{{}}, err }}; return baml_go.Invoke(ctx, target, args, types, options...) }}
 "#, cancel_package.import_path(options.sdk_import_path), trace_package.import_path(options.sdk_import_path), options.sdk_import_path));
-        files.insert(PathBuf::from("invocation/invocation.go"), format!(r#"{BANNER}package invocation
+        }
+        if !native {
+            files.insert(PathBuf::from("invocation/invocation.go"), format!(r#"{BANNER}package invocation
 import (
     "context"
     baml_go "{BAML_GO_MODULE}"
@@ -452,6 +545,7 @@ func Current(ctx context.Context) *Invocation {{
     return &Invocation{{Cancel: &cancel, active: active}}
 }}
 "#, cancel_package.import_path(options.sdk_import_path)));
+        }
         files.insert(
             trace_package.file("invocation_selection.go"),
             format!(
@@ -467,8 +561,35 @@ func (value {reserved}) BAMLTraceSelection() baml_go.Input {{ return value.BAMLI
             ),
         );
     }
+    if let Some(mut renderer) = native_renderer {
+        files.insert(
+            packages
+                .get(&BaseName::new("user"))
+                .file("native_functions.go"),
+            renderer.render_file(),
+        );
+        files.insert(
+            PathBuf::from("native/native.go"),
+            renderer.render_manifest(options.package_name),
+        );
+    }
     warnings.sort_by(|left, right| left.fqn.cmp(&right.fqn));
     Generated { files, warnings }
+}
+
+/// The skip warning of a function the native library cannot run.
+fn native_skip_warning(routed: &GeneratedFunction<'_>, reason: String) -> SkipWarning {
+    match routed.owner_name {
+        Some(owner) => SkipWarning::member(owner, routed.function.name.as_str(), reason),
+        None => {
+            let fqn = routed.go_name.wire().to_string();
+            SkipWarning {
+                local: fqn.starts_with("user."),
+                fqn,
+                reason,
+            }
+        }
+    }
 }
 
 fn render_interface_tokens(

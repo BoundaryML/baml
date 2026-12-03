@@ -12,8 +12,8 @@ use baml_db::{
     baml_compiler_diagnostics::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity, render},
 };
 use baml_sdkgen_types::{
-    GeneratedOutputFile, Generator, NamingConvention, NamingSupport, OutputType, SkipWarning,
-    write_generated_output,
+    Backend, GeneratedOutputFile, Generator, NamingConvention, NamingSupport, OutputType,
+    SkipWarning, write_generated_output,
 };
 use clap::{
     Args, Subcommand,
@@ -122,6 +122,8 @@ struct GeneratorDef {
     /// another. Other generators leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
+    /// `backend`: which runtime the generated SDK calls.
+    backend: Backend,
 }
 
 impl AddGeneratorArgs {
@@ -541,10 +543,10 @@ impl GenerateArgs {
                         .collect()
                 }
                 OutputType::Go => {
-                    let generated = sdkgen_go::try_to_source_code_with_bytecode_and_metadata_and_options(
+                    let generated = sdkgen_go::try_to_source_code_with_backend(
                         &pool,
                         &baml_bytecode,
-                        &embedded_baml_toml,
+                        Some(&embedded_baml_toml),
                         &sdkgen_go::GoGenOptions {
                             naming_convention: generator.naming_convention,
                             sdk_import_path: generator
@@ -557,6 +559,7 @@ impl GenerateArgs {
                                 .unwrap_or(sdkgen_go::DEFAULT_PACKAGE_NAME),
                             max_typed_union_arity: generator.max_typed_union_arity,
                         },
+                        generator.backend,
                     )
                     .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;
                     report_skipped(&reporter, "Go", &generated.warnings, self.show_all_skips);
@@ -831,6 +834,7 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
             }
             sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
         };
+        let backend = parse_backend(name, output_type, generator.backend.as_ref(), &mut diags);
         let package_name = match (output_type, generator.package_name.as_ref()) {
             (Some(output_type), Some(value)) => {
                 parse_package_name(name, output_type, value, &mut diags)
@@ -924,10 +928,64 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
             naming_convention,
             sdk_import_path,
             max_typed_union_arity,
+            backend,
         });
     }
 
     (generators, diags)
+}
+
+/// Validate `backend`. Absent means [`Backend::Bridge`]. `native` is
+/// implemented by the Go generator only on this branch; other targets
+/// report it rather than silently generating the default back end.
+fn parse_backend(
+    generator_name: &str,
+    output_type: Option<OutputType>,
+    value: Option<&Spanned<String>>,
+    diags: &mut Vec<Diagnostic>,
+) -> Backend {
+    let Some(value) = value else {
+        return Backend::Bridge;
+    };
+    let invalid = |message: String, label: &str, diags: &mut Vec<Diagnostic>| {
+        diags.push(
+            Diagnostic::error(DiagnosticId::InvalidGeneratorPropertyValue, message)
+                .with_primary(
+                    Span {
+                        file_id: manifest_file_id(),
+                        range: to_text_range(value.span()),
+                    },
+                    label.to_string(),
+                )
+                .with_phase(DiagnosticPhase::Validation),
+        );
+    };
+    let Ok(backend) = value.get_ref().parse::<Backend>() else {
+        invalid(
+            format!(
+                "invalid value `{}` for `backend` on generator `{generator_name}` \
+                 (expected \"bridge\" or \"native\")",
+                value.get_ref()
+            ),
+            "expected \"bridge\" or \"native\"",
+            diags,
+        );
+        return Backend::Bridge;
+    };
+    if backend == Backend::Native
+        && let Some(output_type) = output_type
+        && output_type != OutputType::Go
+    {
+        invalid(
+            format!(
+                "generator `{generator_name}` sets `backend = \"native\"`, which `{output_type}` does not support yet"
+            ),
+            "only the Go generator has the native back end",
+            diags,
+        );
+        return Backend::Bridge;
+    }
+    backend
 }
 
 /// Validate an explicit `package_name` for `output_type`. `Err` means a
