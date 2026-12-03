@@ -1120,7 +1120,9 @@ mod aarch64_bridges {
     };
 
     use super::{baml_rt_program_init_once, root_init_and_run_rust};
-    use crate::switch::{baml_rt_await_slow, baml_rt_sleep, baml_rt_spawn_simple, baml_rt_yield};
+    use crate::switch::{
+        baml_rt_await_slow, baml_rt_io_wait, baml_rt_sleep, baml_rt_spawn_simple, baml_rt_yield,
+    };
 
     /// Pure-assembly `TrampolineFn` tail-calling a `ProgramInitFn(worker)` passed
     /// in `args` (`x1`) with **ZERO** Rust frames on `BexTaskStack`.
@@ -1278,6 +1280,42 @@ mod aarch64_bridges {
             "ret",
             ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
             sleep_fn = sym baml_rt_sleep,
+        );
+    }
+
+    /// Invokes `baml_rt_io_wait` with `x21 = worker` and sentinel `AnchorSegment`,
+    /// returning the post-migration `*mut OSWorker`.
+    #[unsafe(naked)]
+    pub(super) unsafe extern "C" fn bridge_io_wait(
+        _worker: *mut OSWorker,
+        _op_ptr: usize,
+        _shielded: usize,
+    ) -> *mut OSWorker {
+        naked_asm!(
+            "sub sp, sp, #80",
+            "stp x29, x30, [sp, #0]",
+            "stp x19, x21, [sp, #16]",
+            "mov x29, sp",
+            "mov x21, x0",
+            "ldr x9, [x21, #{ANCHOR_HEAD_OFF}]",
+            "str x9, [sp, #32]",
+            "str x29, [sp, #40]",
+            "stp xzr, xzr, [sp, #48]",
+            "str xzr, [sp, #64]",
+            "add x9, sp, #32",
+            "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
+            "mov x0, x1",
+            "mov x1, x2",
+            "bl {io_wait}",
+            "ldr x9, [sp, #32]",
+            "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
+            "mov x0, x21",
+            "ldp x19, x21, [sp, #16]",
+            "ldp x29, x30, [sp, #0]",
+            "add sp, sp, #80",
+            "ret",
+            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+            io_wait = sym baml_rt_io_wait,
         );
     }
 
@@ -1497,6 +1535,23 @@ pub unsafe fn task_sleep_ns(worker: *mut OSWorker, delay_ns: i64, shielded: bool
     #[cfg(not(target_arch = "aarch64"))]
     {
         let _ = (delay_ns, shielded);
+        worker
+    }
+}
+
+/// Parks the active [`BexTask`] until its `io_notified` flag is set (by
+/// [`crate::wake_task_from_io`] from any thread) or it is cancelled (unless
+/// `shielded`), and returns the live (possibly migrated) `*mut OSWorker`. The
+/// caller clears `io_notified` before deciding to wait. A cancellation leaves a
+/// `Cancelled` exception on the returned worker.
+pub unsafe fn task_io_wait(worker: *mut OSWorker, shielded: bool) -> *mut OSWorker {
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { aarch64_bridges::bridge_io_wait(worker, 0, usize::from(shielded)) }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = shielded;
         worker
     }
 }
