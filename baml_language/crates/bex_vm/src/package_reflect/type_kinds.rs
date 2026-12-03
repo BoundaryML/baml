@@ -932,27 +932,6 @@ impl BamlClassClass for PackageReflectImpl {
     }
 }
 impl BamlClassEnum for PackageReflectImpl {
-    fn _value(
-        vm: &mut BexVm,
-        name: &bex_str::BexStr,
-        alias: Option<&bex_str::BexStr>,
-        description: Option<&bex_str::BexStr>,
-        docstring: Option<&bex_str::BexStr>,
-        other: Option<&IndexMap<bex_str::BexStr, Value>>,
-    ) -> Value {
-        let other = other.map_or_else(IndexMap::new, |other| string_map(vm, other));
-        let meta = alloc_meta(
-            vm,
-            alias.map(bex_str::BexStr::as_str),
-            description.map(bex_str::BexStr::as_str),
-            docstring.map(bex_str::BexStr::as_str),
-            &other,
-            false,
-        );
-        let name = Value::object(vm.alloc_string(name.clone()));
-        copy::r#enum::Value { name, meta }.to_value(vm)
-    }
-
     fn new(
         vm: &mut BexVm,
         name: &bex_str::BexStr,
@@ -1762,23 +1741,6 @@ fn opt_string(vm: &mut BexVm, value: Option<&str>) -> Value {
     value.map_or(Value::NULL, |s| Value::object(vm.alloc_string(s)))
 }
 
-/// Read a native `map<string, string>` argument into owned rows.
-pub(super) fn string_map_rows(
-    vm: &BexVm,
-    other: Option<&IndexMap<bex_str::BexStr, Value>>,
-) -> IndexMap<String, String> {
-    other
-        .into_iter()
-        .flatten()
-        .map(|(key, value)| {
-            let value = vm
-                .as_string(value)
-                .expect("map<string, string> value checked by native glue");
-            (key.to_string(), value.to_string())
-        })
-        .collect()
-}
-
 /// Pair `payload` with schema metadata as a `reflect.WithMeta` row. `payload`
 /// is a `type` value for `reflect.Type.meta` and a pending reference for
 /// `reflect.class.PendingType.meta`.
@@ -1859,22 +1821,6 @@ fn alloc_meta(
         skip,
     }
     .to_value(vm)
-}
-
-fn string_map(
-    vm: &mut BexVm,
-    values: &IndexMap<bex_str::BexStr, Value>,
-) -> IndexMap<String, String> {
-    values
-        .iter()
-        .map(|(key, value)| {
-            let value = vm
-                .as_string(value)
-                .expect("map<string, string> value checked by native glue")
-                .to_string();
-            (key.to_string(), value)
-        })
-        .collect()
 }
 
 pub(super) fn is_baml_identifier(value: &str) -> bool {

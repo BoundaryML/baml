@@ -1,43 +1,10 @@
 use super::{BamlClassFloat, PackageBamlImpl};
 use crate::errors::{VmBamlError, VmRustFnError};
 
-// BAML int is i64. Range: `[-2^63, 2^63 - 1]`. `-2^63` and `2^63` are both
-// powers of two, exactly representable in f64. So the in-range predicate is
-// `MIN_F <= r < MAX_PLUS_ONE_F` — note the strict upper bound: `as i64`
-// saturates, so `2^63` itself would read back as `i64::MAX`. NaN fails this
-// check via the usual NaN-comparison rules.
-const MIN_F: f64 = -9_223_372_036_854_775_808.0; // -2^63
-const MAX_PLUS_ONE_F: f64 = 9_223_372_036_854_775_808.0; // 2^63
-
-#[allow(clippy::cast_possible_truncation)]
-fn float_to_int(value: f64, op: &str) -> Result<i64, VmRustFnError> {
-    if value.is_nan() {
-        return Err(VmBamlError::InvalidArgument {
-            message: format!("float.{op}: cannot convert NaN to int"),
-        }
-        .into());
-    }
-    if !(MIN_F..MAX_PLUS_ONE_F).contains(&value) {
-        return Err(VmBamlError::InvalidArgument {
-            message: format!("float.{op}: {value} is out of int range"),
-        }
-        .into());
-    }
-    Ok(value as i64)
-}
-
 impl BamlClassFloat for PackageBamlImpl {
-    // ── Predicates ────────────────────────────────────────────────────────────
-
-    fn is_nan(float: f64) -> bool {
-        float.is_nan()
-    }
-
-    fn is_infinite(float: f64) -> bool {
-        float.is_infinite()
-    }
-
-    // Note: `is_finite` is implemented directly in `float.baml`.
+    // Note: `is_nan`, `is_infinite`, `is_finite`, `fract`, `ifloor`, `iceil`,
+    // `iround`, `itrunc`, `exp`, `ln`, `log2`, `to_radians`, `to_degrees`, and
+    // the float constants are implemented directly in `float.baml`.
 
     // ── Magnitude ─────────────────────────────────────────────────────────────
 
@@ -76,28 +43,6 @@ impl BamlClassFloat for PackageBamlImpl {
 
     fn trunc(float: f64) -> f64 {
         float.trunc()
-    }
-
-    fn fract(float: f64) -> f64 {
-        float.fract()
-    }
-
-    // ── Rounding to int (fallible) ────────────────────────────────────────────
-
-    fn ifloor(float: f64) -> Result<i64, VmRustFnError> {
-        float_to_int(float.floor(), "ifloor")
-    }
-
-    fn iceil(float: f64) -> Result<i64, VmRustFnError> {
-        float_to_int(float.ceil(), "iceil")
-    }
-
-    fn iround(float: f64) -> Result<i64, VmRustFnError> {
-        float_to_int(float.round(), "iround")
-    }
-
-    fn itrunc(float: f64) -> Result<i64, VmRustFnError> {
-        float_to_int(float.trunc(), "itrunc")
     }
 
     // ── Power / logarithm ─────────────────────────────────────────────────────
@@ -213,40 +158,5 @@ impl BamlClassFloat for PackageBamlImpl {
         // A `random_int` draw is 64 uniform bits; use the top 53.
         let bits = draw.cast_unsigned() >> 11; // <= 2^53 - 1
         bits as f64 * (1.0 / (1u64 << 53) as f64)
-    }
-
-    // ── Constants ─────────────────────────────────────────────────────────────
-
-    fn pi() -> f64 {
-        std::f64::consts::PI
-    }
-
-    fn e() -> f64 {
-        std::f64::consts::E
-    }
-
-    fn golden_ratio() -> f64 {
-        // (1 + sqrt(5)) / 2, rounded to f64.
-        1.618_033_988_749_895
-    }
-
-    fn nan() -> f64 {
-        f64::NAN
-    }
-
-    fn inf() -> f64 {
-        f64::INFINITY
-    }
-
-    fn max_finite() -> f64 {
-        f64::MAX
-    }
-
-    fn min_finite() -> f64 {
-        f64::MIN
-    }
-
-    fn epsilon() -> f64 {
-        f64::EPSILON
     }
 }

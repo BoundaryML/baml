@@ -1,5 +1,4 @@
 use bex_vm_types::types::{Object, TypeValue, Value};
-use indexmap::IndexMap;
 
 use super::{BamlClassType, PackageReflectImpl, resolve};
 use crate::{BexVm, errors::VmRustFnError, vec_ext::VecExt};
@@ -63,70 +62,11 @@ impl BamlClassType for PackageReflectImpl {
         )))
     }
 
-    fn _meta(
-        vm: &mut BexVm,
-        self_value: &Value,
-        alias: Option<&bex_str::BexStr>,
-        description: Option<&bex_str::BexStr>,
-        docstring: Option<&bex_str::BexStr>,
-        other: Option<&IndexMap<bex_str::BexStr, Value>>,
-    ) -> Value {
-        let other = super::type_kinds::string_map_rows(vm, other);
-        super::type_kinds::alloc_with_meta(
-            vm,
-            *self_value,
-            alias.map(bex_str::BexStr::as_str),
-            description.map(bex_str::BexStr::as_str),
-            docstring.map(bex_str::BexStr::as_str),
-            &other,
-        )
-    }
-
     fn kind(vm: &mut BexVm, self_value: &Value) -> Value {
         let ty = type_value_ty(vm, *self_value)
             .unwrap_or_else(|| unreachable!("kind receiver must be Object::Type"));
         let kind = baml_type::type_kind::classify_type(&ty);
         super::type_kinds::alloc_kind_view(vm, kind, *self_value)
-    }
-
-    fn as_class(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Class)
-    }
-
-    fn as_enum(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Enum)
-    }
-
-    fn as_union(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Union)
-    }
-
-    fn as_literal(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Literal)
-    }
-
-    fn as_array(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Array)
-    }
-
-    fn as_map(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Map)
-    }
-
-    fn as_interface(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Interface)
-    }
-
-    fn as_primitive(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Primitive)
-    }
-
-    fn as_function(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Function)
-    }
-
-    fn as_tuple(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Tuple)
     }
 
     fn _validate_renderable(vm: &mut BexVm, self_value: &Value) -> Result<(), VmRustFnError> {
@@ -1397,16 +1337,6 @@ pub(super) fn type_value_ty(vm: &BexVm, value: Value) -> Option<bex_vm_types::Re
     }
 }
 
-fn as_kind(
-    vm: &mut BexVm,
-    value: Value,
-    expected: baml_type::type_kind::TypeKind,
-) -> Option<Value> {
-    let ty = type_value_ty(vm, value)?;
-    (baml_type::type_kind::classify_type(&ty) == expected)
-        .then(|| super::type_kinds::alloc_kind_view(vm, expected, value))
-}
-
 /// A realized interface instantiation as reflected off a `type` value: which
 /// interface, its realized generic arguments, and its associated bindings.
 type RealizedInterfaceInstantiation = (
@@ -1463,7 +1393,7 @@ mod renderability_tests {
             stream_done: false,
             type_tag,
             cleanup: None,
-            methods: IndexMap::new(),
+            methods: indexmap::IndexMap::new(),
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::Package(owner),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),

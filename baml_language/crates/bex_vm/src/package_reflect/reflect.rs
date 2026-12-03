@@ -1124,46 +1124,31 @@ impl BamlClassPackage for PackageReflectImpl {
         }
     }
 
-    fn get_class(
+    fn find_class(
         vm: &mut BexVm,
         package: &Value,
         name: &bex_str::BexStr,
-    ) -> Result<Value, VmRustFnError> {
+    ) -> Result<Option<Value>, VmRustFnError> {
         let ptr = package_ptr(vm, *package)?;
-        find_class(vm, ptr, name.as_str()).ok_or_else(|| not_found(vm, "class", name))
+        Ok(find_class(vm, ptr, name.as_str()))
     }
 
-    fn find_class(vm: &mut BexVm, package: &Value, name: &bex_str::BexStr) -> Option<Value> {
-        let ptr = package_object(vm, *package).ok()?;
-        find_class(vm, ptr, name.as_str())
-    }
-
-    fn get_enum(
+    fn find_enum(
         vm: &mut BexVm,
         package: &Value,
         name: &bex_str::BexStr,
-    ) -> Result<Value, VmRustFnError> {
+    ) -> Result<Option<Value>, VmRustFnError> {
         let ptr = package_ptr(vm, *package)?;
-        find_enum(vm, ptr, name.as_str()).ok_or_else(|| not_found(vm, "enum", name))
+        Ok(find_enum(vm, ptr, name.as_str()))
     }
 
-    fn find_enum(vm: &mut BexVm, package: &Value, name: &bex_str::BexStr) -> Option<Value> {
-        let ptr = package_object(vm, *package).ok()?;
-        find_enum(vm, ptr, name.as_str())
-    }
-
-    fn get_interface(
+    fn find_interface(
         vm: &mut BexVm,
         package: &Value,
         name: &bex_str::BexStr,
-    ) -> Result<Value, VmRustFnError> {
+    ) -> Result<Option<Value>, VmRustFnError> {
         let ptr = package_ptr(vm, *package)?;
-        find_interface(vm, ptr, name.as_str()).ok_or_else(|| not_found(vm, "interface", name))
-    }
-
-    fn find_interface(vm: &mut BexVm, package: &Value, name: &bex_str::BexStr) -> Option<Value> {
-        let ptr = package_object(vm, *package).ok()?;
-        find_interface(vm, ptr, name.as_str())
+        Ok(find_interface(vm, ptr, name.as_str()))
     }
 
     fn _with_types(
@@ -1295,14 +1280,6 @@ impl BamlClassPackage for PackageReflectImpl {
             _inner: Value::object(view_ptr),
         }
         .to_value(vm))
-    }
-
-    fn get_function(
-        vm: &mut BexVm,
-        package: &Value,
-        name: &bex_str::BexStr,
-    ) -> Result<Value, VmRustFnError> {
-        find_function(vm, *package, name)?.ok_or_else(|| not_found(vm, "function", name))
     }
 
     fn find_function(

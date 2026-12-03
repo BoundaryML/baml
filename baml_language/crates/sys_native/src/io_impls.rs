@@ -331,32 +331,6 @@ impl io::IoNamespaceIo for NativeSysOps {
         })
     }
 
-    fn println(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        s: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::async_op(async move {
-            use tokio::io::AsyncWriteExt;
-            let mut stdout = tokio::io::stdout();
-            // Single write_all so concurrent calls from spawned threads don't
-            // interleave on a line boundary.
-            let mut buf = s.into_bytes();
-            buf.push(b'\n');
-            stdout
-                .write_all(&buf)
-                .await
-                .map_err(|e| output_stream_unavailable("stdout", "failed to write stdout", &e))?;
-            stdout
-                .flush()
-                .await
-                .map_err(|e| output_stream_unavailable("stdout", "failed to flush stdout", &e))?;
-            Ok(())
-        })
-    }
-
     fn eprint(
         &self,
         _heap: &Arc<BexHeap>,
@@ -369,30 +343,6 @@ impl io::IoNamespaceIo for NativeSysOps {
             let mut stderr = tokio::io::stderr();
             stderr
                 .write_all(s.as_bytes())
-                .await
-                .map_err(|e| output_stream_unavailable("stderr", "failed to write stderr", &e))?;
-            stderr
-                .flush()
-                .await
-                .map_err(|e| output_stream_unavailable("stderr", "failed to flush stderr", &e))?;
-            Ok(())
-        })
-    }
-
-    fn eprintln(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        s: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::async_op(async move {
-            use tokio::io::AsyncWriteExt;
-            let mut stderr = tokio::io::stderr();
-            let mut buf = s.into_bytes();
-            buf.push(b'\n');
-            stderr
-                .write_all(&buf)
                 .await
                 .map_err(|e| output_stream_unavailable("stderr", "failed to write stderr", &e))?;
             stderr
@@ -814,22 +764,6 @@ impl io::IoNamespaceFs for NativeSysOps {
                 .map_err(|e| VmBamlError::Io {
                     message: format!("Failed to read file '{}': {e}", path.display()),
                 })
-                .map_err(VmRustFnError::from)
-        })
-    }
-
-    fn write(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        path: String,
-        content: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        let path = self.working_dir.resolve(&path);
-        SysOpOutput::async_op(async move {
-            write_path(&path, content.as_bytes())
-                .await
                 .map_err(VmRustFnError::from)
         })
     }

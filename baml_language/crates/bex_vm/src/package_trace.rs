@@ -319,26 +319,6 @@ impl BamlPackageTrace for PackageTraceImpl {
         )
     }
 
-    fn hidden(vm: &mut BexVm) -> Value {
-        alloc_options(
-            vm,
-            TraceOptionsData {
-                mode: Some(InvocationMode::Hidden),
-                ..Default::default()
-            },
-        )
-    }
-
-    fn timing(vm: &mut BexVm) -> Value {
-        alloc_options(
-            vm,
-            TraceOptionsData {
-                mode: Some(InvocationMode::Timing),
-                ..Default::default()
-            },
-        )
-    }
-
     fn _span(
         vm: &mut BexVm,
         inputs: Option<bool>,

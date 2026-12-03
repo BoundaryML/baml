@@ -488,7 +488,26 @@ class ZonedDateTime {
 function _format_zoned(epoch_ns: bigint, offset_ns: int, iana: string?) -> string
     throws root.errors.InvalidArgument
 {
-    $rust_function
+    let civil = epoch_ns + offset_ns;
+    let (let days, let time_ns) = _split_civil_nanos(civil, "ZonedDateTime.to_string");
+    let date_time = _format_date(days, "ZonedDateTime.to_string") + "T" + _format_clock(time_ns);
+    let offset_str = if (offset_ns == 0 && iana == null) {
+        "Z"
+    } else {
+        let sign = if (offset_ns < 0) { "-" } else { "+" };
+        let abs_ns = if (offset_ns < 0) {
+            -offset_ns
+        } else {
+            offset_ns
+        };
+        let hours = abs_ns / 3600000000000;
+        let minutes = abs_ns / 60000000000 % 60;
+        `${sign}${_pad2(hours)}:${_pad2(minutes)}`
+    };
+    match (iana) {
+        null => date_time + offset_str,
+        let tz: string => `${date_time}${offset_str}[${tz}]`,
+    }
 }
 
 implement root.ops.Add<Duration> for ZonedDateTime {
