@@ -131,6 +131,17 @@ pub struct PackArgs {
     #[arg(long, value_name = "PATH", help_heading = "Build options")]
     pub io_lib: Option<PathBuf>,
 
+    /// With `--native`, produce a shared library (`.dylib` / `.so`) that host
+    /// languages call through the `baml_lib_*` C functions, instead of an
+    /// executable. Exports every free function of the project, or only the
+    /// ones named by `<TARGET>` / `-f`.
+    #[arg(long, help_heading = "Build options")]
+    pub shared: bool,
+
+    /// Path to prebuilt `libbex2_boundary.a` for `--shared` linking.
+    #[arg(long, value_name = "PATH", help_heading = "Build options")]
+    pub boundary_lib: Option<PathBuf>,
+
     /// The global `--project-dir`, set by [`Command::run`].
     #[arg(skip)]
     pub project_dir: Option<PathBuf>,
@@ -292,6 +303,10 @@ impl PackArgs {
             reporter.warning(crate::run_command::FORMAT_HINT);
         }
 
+        if self.shared {
+            return self.run_native_shared(reporter, &linked);
+        }
+
         let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
         for target in &targets {
             let (_, lf) = linked.func(target.func_id);
@@ -365,6 +380,70 @@ impl PackArgs {
         Ok(())
     }
 
+    /// `--native --shared`: `LinkedMirProgram` -> `baml_cranelift` (library
+    /// mode) -> link `.o` + `libbex2_boundary.a` -> shared library exporting
+    /// the `baml_lib_*` C functions.
+    fn run_native_shared(&self, reporter: &Reporter, linked: &LinkedMirProgram) -> Result<()> {
+        let all = baml_cranelift::CompileRoots::root_package(linked);
+        let funcs = if self.target.is_some() || !self.functions.is_empty() {
+            let (_, targets) = self.resolve_native_targets(linked)?;
+            targets.iter().map(|t| t.func_id).collect()
+        } else {
+            all.funcs
+        };
+        let label = format!("{} functions", funcs.len());
+        reporter.spin("Packaging", &label);
+        let target_triple = self.resolved_target_triple()?;
+        let basename = self.resolve_output_basename()?;
+        let output_path = self.output.clone().unwrap_or_else(|| {
+            PathBuf::from(crate::native_link::shared_lib_filename(
+                &basename,
+                target_triple,
+            ))
+        });
+        let boundary_lib =
+            crate::native_link::resolve_boundary_lib(self.boundary_lib.as_deref(), target_triple)?;
+        let roots = baml_cranelift::CompileRoots {
+            funcs,
+            types: all.types,
+            globals: Vec::new(),
+        };
+        let options = baml_cranelift::CompileOptions {
+            opt_level: crate::project_session::CLI_OPT_LEVEL,
+            profile: baml_cranelift::RuntimeProfile::Release,
+            emit_clif: false,
+            emit_disassembly: false,
+        };
+        let cranelift_target = baml_cranelift::TargetTriple(target_triple.to_string());
+        let native_obj = baml_cranelift::compile(linked, &roots, None, &cranelift_target, &options)
+            .map_err(|e| anyhow!("native compilation failed: {e}"))?;
+        let io_lib = if native_obj.needs_io_runtime {
+            Some(crate::native_link::resolve_io_lib(
+                self.io_lib.as_deref(),
+                &boundary_lib,
+                target_triple,
+            )?)
+        } else {
+            None
+        };
+        crate::native_link::link_shared_library(
+            &native_obj,
+            &boundary_lib,
+            io_lib.as_deref(),
+            &output_path,
+            target_triple,
+        )?;
+        reporter.finish(
+            "Finished",
+            format!(
+                "{} [{label}, {}, native shared library]",
+                output_path.display(),
+                target_triple
+            ),
+        );
+        Ok(())
+    }
+
     /// Validate flag combinations the clap-side `Args` derive can't catch.
     fn validate_flags(&self) -> Result<()> {
         if self.expression.is_some() {
@@ -385,6 +464,18 @@ impl PackArgs {
         }
         if self.io_lib.is_some() && !self.native {
             crate::usage_bail!("`--io-lib` can only be used with `--native`.");
+        }
+        if self.shared && !self.native {
+            crate::usage_bail!("`--shared` can only be used with `--native`.");
+        }
+        if self.boundary_lib.is_some() && !self.shared {
+            crate::usage_bail!("`--boundary-lib` can only be used with `--shared`.");
+        }
+        if self.shared && self.runtime_lib.is_some() {
+            crate::usage_bail!(
+                "`--runtime-lib` is not used with `--shared`; the boundary library \
+                 (`--boundary-lib`) already contains the runtime."
+            );
         }
         if self.native && self.telemetry.embed_telemetry {
             crate::usage_bail!("`--embed-telemetry` is not supported with `--native` yet.");
@@ -1061,6 +1152,8 @@ mod tests {
             native: false,
             runtime_lib: None,
             io_lib: None,
+            shared: false,
+            boundary_lib: None,
             project_dir: None,
             expression: None,
         }
