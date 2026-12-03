@@ -1761,6 +1761,7 @@ mod tests {
                 generic_param_bounds: Vec::new(),
                 display_param_types: vec!["int".to_owned()],
                 display_return_type: "int".to_owned(),
+                param_defaults: vec![None],
             }),
             origin: FunctionOrigin::UserDefined,
             body_meta: None,
@@ -1993,6 +1994,7 @@ mod tests {
                 generic_param_bounds: Vec::new(),
                 display_param_types: vec!["int".to_owned()],
                 display_return_type: "int".to_owned(),
+                param_defaults: vec![None],
             }),
             origin: FunctionOrigin::UserDefined,
             body_meta: Some(FunctionMeta::Llm),
@@ -2293,6 +2295,8 @@ mod tests {
             global_init_order: vec![(global_init_fn, answer_global)],
             init_func: Some(pkg_init_fn),
             test_init: Some(test_init_fn),
+            type_spans: Vec::new(),
+            package_name: None,
         }
     }
 

@@ -26,5 +26,5 @@ pub use meta::{
 pub use module::{
     BcuModule, BcuValidationError, FuncKey, LocalClassDecl, LocalClassField, LocalEnumDecl,
     LocalEnumVariant, LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField,
-    LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef,
+    LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef, LocalTypeSpan,
 };

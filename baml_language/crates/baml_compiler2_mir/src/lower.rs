@@ -5823,6 +5823,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 .iter()
                 .map(|p| p.default.is_some())
                 .collect(),
+            // Never read for a lambda: no SDK exposes one by name.
+            param_defaults: vec![None; func_def.params.len()],
             param_types: bcu_param_types,
             return_type: bcu_return_type,
             throws_type: bcu_throws_type,

@@ -1414,3 +1414,91 @@ function local_helper(x: int) -> int {
         "expected updated core self_name in lambda display_param_types, got `{display_param}`"
     );
 }
+
+/// The `.bcu` carries what SDK generation reads: type declaration spans (the
+/// expanded non-recursive aliases too), parameter defaults as written, and
+/// the package's declared name. And no separate language-internal flag is
+/// needed: the only language-internal functions are test registrars, which
+/// lower to origin `Internal` — a free function a host SDK never exposes.
+#[test]
+fn sdk_generation_facts_are_lowered() {
+    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+    let app = db.add_package("/app", SourceRootKind::Workspace, Some("app"), vec![]);
+    let source = r#"
+class Point {
+  x int
+}
+
+enum Color {
+  Red
+}
+
+type Pair = int | string
+
+type Tree = Tree[] | int
+
+function defaults(f: int, a: int = 1, b: string? = null, c: int[] = [], d: map<string, int> = {}, e: int = 1 + 2) -> int {
+  a + e + f
+}
+
+test "registrar" {
+  assert.is_true(defaults(1) > 0)
+}
+"#;
+    let file = db.add_file(app, "/app/main.baml", source);
+    let module = lower_package(&db, app, OptLevel::Zero)
+        .as_ref()
+        .unwrap_or_else(|e| panic!("lowering failed: {e}"));
+
+    assert_eq!(module.package_name.as_ref().map(Name::as_str), Some("app"));
+
+    let spans: Vec<(&str, u32)> = module
+        .type_spans
+        .iter()
+        .map(|span| (span.name.as_str(), span.span.start))
+        .collect();
+    let offset = |needle: &str| u32::try_from(source.find(needle).unwrap()).unwrap();
+    assert_eq!(
+        spans,
+        [
+            ("Point", offset("class Point")),
+            ("Color", offset("enum Color")),
+            ("Pair", offset("type Pair")),
+            ("Tree", offset("type Tree")),
+        ]
+    );
+
+    let (_, defaults) = module
+        .find_local_func(&FuncKey::Free(baml_type::WireName::own(
+            Vec::new(),
+            Name::new("defaults"),
+        )))
+        .expect("`defaults` is lowered");
+    let signature = defaults.body.signature.as_ref().expect("a signature");
+    assert_eq!(
+        signature.param_defaults,
+        [
+            None,
+            Some(bcu_mir::ParamDefault::Literal(baml_base::Literal::Int(1))),
+            Some(bcu_mir::ParamDefault::Null),
+            Some(bcu_mir::ParamDefault::EmptyList),
+            Some(bcu_mir::ParamDefault::EmptyMap),
+            Some(bcu_mir::ParamDefault::Expression("1 + 2".to_owned())),
+        ]
+    );
+
+    // Every language-internal function is a free function lowered with origin
+    // `Internal`; the fixture has at least one (its test registrar).
+    let mut internal = 0;
+    for &func in file_functions(&db, file) {
+        if !function_data(&db, func).metadata.is_language_internal {
+            continue;
+        }
+        internal += 1;
+        let id = super::func_id_for_function(&db, app, func).expect("a lowered function");
+        let local = module.local_func(id).expect("a local function");
+        assert!(matches!(local.key, FuncKey::Free(_)), "{:?}", local.key);
+        assert_eq!(local.body.origin, bcu_mir::FunctionOrigin::Internal);
+    }
+    assert!(internal > 0, "the test registrar is language-internal");
+}

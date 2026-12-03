@@ -186,7 +186,12 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// `baml.ops` bitwise drivers are gone). No function written in Rust has a
 /// defaulted parameter: a direct call records no argument layout, and a
 /// defaulted parameter is read through a local of its own.
-pub const FORMAT_VERSION: u32 = 41;
+///
+/// Version 42: a `.bcu` carries what SDK generation reads from it: where each
+/// local type is declared (`type_spans`), the package's declared name
+/// (`package_name`), and each parameter's default as source wrote it
+/// (`RuntimeSignature::param_defaults`).
+pub const FORMAT_VERSION: u32 = 42;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.
