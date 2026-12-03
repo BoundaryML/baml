@@ -94,7 +94,6 @@ fn mir_func(arity: usize, body: MirFunctionBody) -> MirFunction {
         body_meta: None,
         trace_passthrough: false,
         has_trace_hook: false,
-        loop_form: None,
         inline_scopes: Vec::new(),
     }
 }
@@ -2363,7 +2362,6 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
         inline_scopes: Vec::new(),
         lambdas: Vec::new(),
         synthetic: None,
-        loop_form: None,
         body_meta: None,
         trace_passthrough: false,
         has_trace_hook: false,

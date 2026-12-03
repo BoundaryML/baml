@@ -321,7 +321,6 @@ pub(crate) fn display_instruction(
         | Instruction::StoreArrayElementLocal
         | Instruction::StoreMapElement
         | Instruction::Await
-        | Instruction::AwaitAny
         | Instruction::CallIndirect
         | Instruction::SetCallTrace
         | Instruction::Throw
@@ -543,7 +542,7 @@ fn instruction_style(instruction: &Instruction) -> Style {
         | Instruction::AllocArray(_)
         | Instruction::ConcatStrings(_)
         | Instruction::AllocTuple(_) => Style::new().cyan(),
-        Instruction::SysOp(_) | Instruction::Spawn | Instruction::Await | Instruction::AwaitAny => {
+        Instruction::SysOp(_) | Instruction::Spawn | Instruction::Await => {
             Style::new().green().bright()
         }
         Instruction::Discriminant
@@ -1108,7 +1107,6 @@ fn display_instruction_textual(
 
         Instruction::Spawn => "spawn".to_string(),
         Instruction::Await => "await".to_string(),
-        Instruction::AwaitAny => "await_any".to_string(),
 
         // --- Control ---
         Instruction::Return => "return".to_string(),
@@ -1457,7 +1455,6 @@ pub fn display_compact_bytecode(
             OpCode::Return
             | OpCode::SatisfiesBound
             | OpCode::Await
-            | OpCode::AwaitAny
             | OpCode::Throw
             | OpCode::Rethrow
             | OpCode::LoadArrayElement

@@ -1435,14 +1435,6 @@ mod tests {
             .expect("missing Uint8Array.from_hex");
         assert_eq!(from_hex.throws, throws(&["InvalidArgument"]));
 
-        // Generic-throws: `Array.map<U, E>(... throws E)` carries the callback's
-        // error type through. The extractor records the generic name verbatim.
-        let array_map = vm_builtins
-            .iter()
-            .find(|b| b.path == "baml.Array.map")
-            .expect("missing Array.map");
-        assert_eq!(array_map.throws, throws(&["E"]));
-
         let deep_copy = vm_builtins
             .iter()
             .find(|b| b.path == "baml.deep_copy")
@@ -1456,13 +1448,13 @@ mod tests {
             .expect("missing Array.push");
         assert!(array_push.receiver.as_ref().unwrap().receiver_type.is_mut());
 
-        // `String.length` is a BAML-bodied alias for `char_count`; the native
-        // builtin behind both is `char_count`.
-        let string_char_count = vm_builtins
+        // `String.char_count` is a BAML-bodied alias for `length`; the native
+        // builtin behind both is `length`.
+        let string_length = vm_builtins
             .iter()
-            .find(|b| b.path == "baml.String.char_count")
-            .expect("missing String.char_count");
-        assert_eq!(string_char_count.fn_name, "baml_string_char_count");
+            .find(|b| b.path == "baml.String.length")
+            .expect("missing String.length");
+        assert_eq!(string_length.fn_name, "baml_string_length");
 
         let trunc_to_int = vm_builtins
             .iter()

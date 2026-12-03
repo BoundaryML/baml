@@ -8,9 +8,11 @@
 class Type {
     /// Return the runtime type value for the type argument `T`.
     ///
-    /// Concrete arguments are materialized by one `LoadType` instruction.
-    function of<T>() -> root.Type {
-        $compiler_intrinsic
+    /// Direct calls are folded to a single `LoadType` instruction; first-class
+    /// values invoke the native implementation.
+    //baml:mut_vm
+    function of<T>() -> root.Type throws never {
+        $rust_function
     }
 
     /// Return the concrete runtime type of `value`, never a literal type.

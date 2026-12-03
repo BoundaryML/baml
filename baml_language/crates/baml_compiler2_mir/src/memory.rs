@@ -378,7 +378,6 @@ pub fn for_each_terminator_template_mut(
         | Terminator::CallValue { .. }
         | Terminator::Unreachable
         | Terminator::Await { .. }
-        | Terminator::AwaitAny { .. }
         | Terminator::Spawn { .. }
         | Terminator::Throw { .. }
         | Terminator::Rethrow { .. } => {}
@@ -413,7 +412,6 @@ pub fn walk_terminator_type_slots(terminator: &Terminator, f: &mut impl FnMut(u3
         | Terminator::CallValue { .. }
         | Terminator::Unreachable
         | Terminator::Await { .. }
-        | Terminator::AwaitAny { .. }
         // A spawned plan carries its future's types as values.
         | Terminator::Spawn { .. }
         | Terminator::Throw { .. }
@@ -761,8 +759,7 @@ pub fn terminator_clobbers(model: ClobberModel, terminator: &Terminator) -> Reso
         Terminator::Call { destination, .. }
         | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
-        | Terminator::Await { destination, .. }
-        | Terminator::AwaitAny { destination, .. } => {
+        | Terminator::Await { destination, .. } => {
             place_writes(destination, &mut out);
             out.heap = true;
             out.order = true;

@@ -1101,7 +1101,6 @@ impl Relocator<'_> {
             body_meta: func.body_meta,
             trace_passthrough: func.trace_passthrough,
             has_trace_hook: func.has_trace_hook,
-            loop_form: func.loop_form.map(|f| self.func(f)),
             inline_scopes: func
                 .inline_scopes
                 .iter()
@@ -1135,7 +1134,6 @@ impl Relocator<'_> {
             callee: self.relocate_inline_callee(&scope.callee),
             call_span: self.opt_span(scope.call_span),
             parent: scope.parent,
-            native: scope.native,
         }
     }
 
@@ -1359,17 +1357,6 @@ impl Relocator<'_> {
                 unwind,
             } => Terminator::Await {
                 future: future.clone(),
-                destination: destination.clone(),
-                target: *target,
-                unwind: *unwind,
-            },
-            Terminator::AwaitAny {
-                futures,
-                destination,
-                target,
-                unwind,
-            } => Terminator::AwaitAny {
-                futures: self.relocate_operand(futures),
                 destination: destination.clone(),
                 target: *target,
                 unwind: *unwind,

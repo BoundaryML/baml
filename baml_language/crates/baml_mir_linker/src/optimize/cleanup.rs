@@ -372,14 +372,6 @@ fn collect_place_bound_locals(body: &MirFunctionBody) -> FxHashSet<Local> {
                     scan_place_read(future, &mut set);
                     scan_place(destination, &mut set);
                 }
-                Terminator::AwaitAny {
-                    futures,
-                    destination,
-                    ..
-                } => {
-                    scan_operand(futures, &mut set);
-                    scan_place(destination, &mut set);
-                }
                 Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
             }
         }
@@ -647,8 +639,7 @@ pub(crate) fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
                 Terminator::Call { destination, .. }
                 | Terminator::CallValue { destination, .. }
                 | Terminator::VirtualCall { destination, .. }
-                | Terminator::Await { destination, .. }
-                | Terminator::AwaitAny { destination, .. } => destination.base_local(),
+                | Terminator::Await { destination, .. } => destination.base_local(),
                 Terminator::Spawn { future, .. } => future.base_local(),
                 Terminator::NarrowBind { destination, .. } => Some(*destination),
                 _ => None,

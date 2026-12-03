@@ -343,12 +343,19 @@ pub fn builtin_effect_tags<'db>(
                 declared.with(EffectTag::RustIo)
             })
         }
-        FunctionBody::Builtin(BuiltinKind::Spawn | BuiltinKind::AwaitAny) => {
+        FunctionBody::Builtin(BuiltinKind::Spawn) => {
+            Some(EffectTags::NONE.with(EffectTag::Suspend))
+        }
+        FunctionBody::Builtin(BuiltinKind::Vm) if is_await_any(db, func) => {
             Some(EffectTags::NONE.with(EffectTag::Suspend))
         }
         FunctionBody::Builtin(BuiltinKind::Vm | BuiltinKind::Intrinsic) => Some(EffectTags::NONE),
         FunctionBody::Expr(_) | FunctionBody::Missing => None,
     }
+}
+
+fn is_await_any<'db>(db: &'db dyn baml_compiler2_hir::Db, func: FunctionLoc<'db>) -> bool {
+    is_baml_function(db, func, "future", "__await_any")
 }
 
 fn is_sync_wait<'db>(db: &'db dyn baml_compiler2_hir::Db, func: FunctionLoc<'db>) -> bool {

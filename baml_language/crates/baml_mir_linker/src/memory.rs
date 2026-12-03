@@ -269,8 +269,7 @@ pub(crate) fn terminator_clobbers(model: ClobberModel, terminator: &Terminator) 
         Terminator::Call { destination, .. }
         | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
-        | Terminator::Await { destination, .. }
-        | Terminator::AwaitAny { destination, .. } => {
+        | Terminator::Await { destination, .. } => {
             place_writes(destination, &mut out);
             out.heap = true;
             out.order = true;
