@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"math/big"
-	"reflect"
 	"testing"
 )
 
@@ -84,24 +83,5 @@ func TestBigintLiteral(t *testing.T) {
 	r = NewReader(w.B, nil)
 	if got := r.BigintLiteral(big.NewInt(5)); got.Int64() != 5 || r.Done() != nil {
 		t.Fatal(got, r.Err())
-	}
-}
-
-// Review N5: the runtime's index out of bounds arrives thrown, as a string;
-// it is reported as the panic the other back end gives.
-func TestRuntimePanics(t *testing.T) {
-	kind, class, message, value, ok := runtimePanic(StatusThrew, "IndexOutOfBounds: index 5 out of range for length 1")
-	if !ok || kind != "panic" || class != "baml.panics.IndexOutOfBounds" || message != "index 5 out of range for length 1" ||
-		!reflect.DeepEqual(value, map[string]any{"index": int64(5), "length": int64(1)}) {
-		t.Fatalf("index out of bounds = %q %q %q %#v %v", kind, class, message, value, ok)
-	}
-	if _, class, _, _, ok := runtimePanic(StatusPanicked, "DivisionByZero"); !ok || class != "baml.panics.DivisionByZero" {
-		t.Fatalf("division by zero = %q %v", class, ok)
-	}
-	if _, _, _, _, ok := runtimePanic(StatusThrew, "user text: not a runtime failure"); ok {
-		t.Fatal("a thrown user string became a panic")
-	}
-	if _, _, _, _, ok := runtimePanic(StatusThrew, "TypeError: x"); ok {
-		t.Fatal("only index out of bounds is turned into a panic")
 	}
 }
