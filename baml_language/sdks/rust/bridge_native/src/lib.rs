@@ -1,0 +1,106 @@
+//! `baml_native`: the runtime of generated Rust SDKs on the native back end
+//! (`backend = "native"` in a `[generator.x]` section of `baml.toml`).
+//!
+//! The generated SDK calls a BAML program compiled with
+//! `baml pack --native --shared`. Values cross as bytes in the library's
+//! format: the generated code encodes arguments and decodes results with
+//! straight-line code per type, against the [`Writer`] and [`Reader`] here.
+//! This crate loads the library, binds its C functions, runs calls, and maps
+//! call statuses to [`Error`].
+//!
+//! A generated SDK names this crate `baml_bridge` in its manifest
+//! (`baml_bridge = { package = "baml_native", ... }`), so the paths code
+//! uses through the SDK (`baml_sdk::baml_bridge::Error`, `OptionalArg`,
+//! `Map`, ...) stay the same when it switches back ends.
+//!
+//! Async functions work with any executor: there is no dependency on tokio
+//! or another runtime. See [`Library`] for how a future is woken and what
+//! dropping one does.
+
+pub mod error;
+mod library;
+mod value;
+mod wire;
+
+pub use error::{ArgumentError, DecodeError, EncodeError, Error, SdkError, ThrownValue};
+// reexports
+pub use indexmap::IndexMap;
+pub use library::{FunctionDecl, Library, LibrarySlot, Program};
+pub use num_bigint::BigInt;
+pub use serde_json;
+pub use value::{Value, decode_dynamic, encode_dynamic};
+pub use wire::{Reader, Writer, tag};
+
+/// The bound generic code over BAML values names. Kept for source
+/// compatibility with `baml_bridge::BamlValue`; the native back end does not
+/// generate generic functions or classes yet.
+pub trait BamlValue {}
+
+impl<T: ?Sized> BamlValue for T {}
+
+/// Order-preserving map type of BAML `map` values.
+pub type Map<K, V> = indexmap::IndexMap<K, V>;
+
+/// A JSON value (`baml.json.json`).
+pub type Json = serde_json::Value;
+
+/// An argument for a BAML parameter that has a default.
+///
+/// Generated functions accept `impl Into<OptionalArg<T>>`, so call sites
+/// pass a plain value, `None` for explicit null, or `Unset`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionalArg<T> {
+    /// Omit the argument; the library applies the BAML default.
+    Unset,
+    /// Pass the wrapped value.
+    Set(T),
+}
+
+impl<T> From<T> for OptionalArg<T> {
+    fn from(value: T) -> Self {
+        OptionalArg::Set(value)
+    }
+}
+
+/// Codecs of generated types. Generated code implements these for every
+/// class, enum and union it emits; nothing outside generated code needs them.
+#[doc(hidden)]
+pub mod codec {
+    use crate::{DecodeError, Reader, Writer};
+
+    /// The typed form, host → library.
+    pub trait Encode {
+        fn encode(&self, w: &mut Writer<'_>);
+    }
+
+    /// The typed form, library → host.
+    pub trait Decode: Sized {
+        fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError>;
+    }
+
+    /// The self-describing form, host → library (union members).
+    pub trait EncodeDynamic {
+        fn encode_dynamic(&self, w: &mut Writer<'_>);
+    }
+
+    impl<T: Encode + ?Sized> Encode for Box<T> {
+        #[inline]
+        fn encode(&self, w: &mut Writer<'_>) {
+            (**self).encode(w);
+        }
+    }
+
+    impl<T: Decode> Decode for Box<T> {
+        #[inline]
+        fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+            T::decode(r).map(Box::new)
+        }
+    }
+
+    impl<T: EncodeDynamic + ?Sized> EncodeDynamic for Box<T> {
+        #[inline]
+        fn encode_dynamic(&self, w: &mut Writer<'_>) {
+            (**self).encode_dynamic(w);
+        }
+    }
+}

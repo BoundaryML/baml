@@ -901,6 +901,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "baml_native"
+version = "0.26.0"
+dependencies = [
+ "indexmap",
+ "libc",
+ "libloading 0.8.9",
+ "num-bigint",
+ "serde_json",
+]
+
+[[package]]
 name = "baml_pack_host"
 version = "0.0.0-beta"
 dependencies = [
