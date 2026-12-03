@@ -172,16 +172,32 @@ presence byte:
 Too few arguments, an omitted argument without a default, or bytes left over
 after the last argument are refused.
 
-### Union arguments (step 1 rule)
+### Union arguments
 
-A union-typed argument (or field, or element) is sent self-describing. The
-library picks the member whose type is the value's own type: an `int` goes to
-an `int` member (or a literal member with the same value), an instance of class
-`C` (tag 10) goes to the `C` member, a list goes to the only list member, and
-so on. Members `unknown` and interfaces are tried last. A value that matches no
-member is refused; a list, map or tuple that matches several members (for
-example `int[] | string[]`) is refused as ambiguous. The full rule of today's
-SDK (shape, conversion, fewest omitted fields) comes in step 2.
+A union-typed argument (or field, or element) is sent self-describing, and the
+library picks the member with the rule of today's SDK:
+
+1. Rank each member by how the value's shape stands to it: *identity* (the
+   value's own type: an `int` under `int` or a matching literal, a tag 10
+   instance under its class, a handle under its class or `future`), *natural*
+   (the structural type of its shape: a list under `T[]` or a tuple of the same
+   length, a map under `map<K, V>`, a function handle under a function type),
+   *open* (`unknown`, an interface), *conversion* (an `int` under `float` or
+   `bigint`, a string under an enum that has a variant of that name, a map with
+   string keys under a class whose fields they name).
+2. Take the best rank in which some member fits the whole value (elements,
+   fields and nested unions included).
+3. Within that rank, members that build the same value count as one (`null`
+   under `int? | string?`). Among different types, the value's natural type
+   wins (`[1, 2]` under `int[] | float[]` is an `int[]`). Then the member that
+   reads the fewest missing fields as `null` in a map-to-class conversion
+   (`{"text": ...}` under `Note { text, meta: string? } | Tag { text }` is a
+   `Tag`). Otherwise the value is ambiguous and refused (`[]` under
+   `int[] | string[]`, a map that fits two classes alike).
+
+A map converted to a class must name only fields of that class; a missing
+field must accept `null`. An `int` is accepted by a `float` member only by
+this conversion; a `float` never fits an `int`.
 
 ## Results
 

@@ -939,6 +939,29 @@ class Counter {
 function identity<T>(x: T) -> T throws never { x }
 function first<T>(xs: T[]) -> T { xs[0] }
 function count<T>(xs: T[]) -> int throws never { xs.length() }
+class Note {
+    text: string,
+    meta: string?,
+}
+class Tag {
+    text: string,
+}
+class Ua {
+    n: int,
+}
+class Ub {
+    n: int,
+}
+function u_int_float(x: int | float) -> int | float throws never { x }
+function u_float_str(x: float | string) -> float | string throws never { x }
+function u_list_str(x: int[] | string) -> int[] | string throws never { x }
+function u_float_unknown(x: float | unknown) -> float | unknown throws never { x }
+function u_lists(x: int[] | float[]) -> int[] | float[] throws never { x }
+function u_note_tag(x: Note | Tag) -> Note | Tag throws never { x }
+function u_amb(x: Ua | Ub) -> Ua | Ub throws never { x }
+function u_str_lists(x: int[] | string[]) -> int[] | string[] throws never { x }
+function u_color_int(x: Color | int) -> Color | int throws never { x }
+function u_opts(x: int? | string?) -> int? | string? throws never { x }
 function make_token() -> baml.spawn.CancelToken throws never {
     baml.spawn.CancelToken.new()
 }
@@ -2886,4 +2909,109 @@ fn shared_interface_digest() {
     assert_ne!(base, vec![0u8; 32]);
     assert_eq!(digest_of("digest_comment", DIGEST_COMMENT), base);
     assert_ne!(digest_of("digest_field", DIGEST_FIELD), base);
+}
+
+// ============================================================================
+// Part 4: the union argument rule
+// ============================================================================
+
+/// A self-describing map with string keys, for map-to-class conversions.
+fn dyn_map(w: W, entries: &[(&str, &str)]) -> W {
+    let mut w = w.u8(8).u32(entries.len() as u32);
+    for (k, v) in entries {
+        w = w.u8(4).str(k).u8(4).str(v);
+    }
+    w
+}
+
+#[test]
+fn shared_union_rule() {
+    let h = main_host();
+    let one = |f: &str, args: W| h.returned(f, h.sync(f, &args.bytes()));
+    // 1. Identity beats conversion: an int under `int | float` stays an int.
+    assert_eq!(
+        one("u_int_float", W::new().arg().u8(2).i64(3)),
+        json!({ "member": 0, "value": 3 })
+    );
+    // 2. Conversion when nothing better fits: an int under `float | string` becomes a float.
+    assert_eq!(
+        one("u_float_str", W::new().arg().u8(2).i64(3)),
+        json!({ "member": 0, "value": 3.0 })
+    );
+    // 3. Natural shape: a list goes to the list member.
+    assert_eq!(
+        one(
+            "u_list_str",
+            W::new().arg().u8(7).u32(2).u8(2).i64(1).u8(2).i64(2)
+        ),
+        json!({ "member": 0, "value": [1, 2] })
+    );
+    // 4. Open beats conversion: under `float | unknown` an int goes as it is.
+    assert_eq!(
+        one("u_float_unknown", W::new().arg().u8(2).i64(3)),
+        json!({ "member": 1, "value": 3 })
+    );
+    // 5. Among fits of one rank, the natural type wins: [1, 2] is an int[].
+    assert_eq!(
+        one(
+            "u_lists",
+            W::new().arg().u8(7).u32(2).u8(2).i64(1).u8(2).i64(2)
+        ),
+        json!({ "member": 0, "value": [1, 2] })
+    );
+    assert_eq!(
+        one("u_lists", W::new().arg().u8(7).u32(1).u8(3).f64(1.5)),
+        json!({ "member": 1, "value": [1.5] })
+    );
+    // 6. Then the fewest omitted fields: {text} is a Tag, {text, meta} a Note.
+    assert_eq!(
+        one("u_note_tag", dyn_map(W::new().arg(), &[("text", "hi")])),
+        json!({ "member": 1, "value": { "text": "hi" } })
+    );
+    assert_eq!(
+        one(
+            "u_note_tag",
+            dyn_map(W::new().arg(), &[("text", "hi"), ("meta", "m")])
+        ),
+        json!({ "member": 0, "value": { "text": "hi", "meta": "m" } })
+    );
+    // A string names an enum variant (a conversion).
+    let mut w = W::new().arg().u8(4).str("Green");
+    assert_eq!(
+        one("u_color_int", w),
+        json!({ "member": 0, "value": "Green" })
+    );
+    // Members that build the same value count as one: null under `int? | string?`.
+    w = W::new().arg().u8(0);
+    assert_eq!(one("u_opts", w)["value"], Json::Null);
+    // 7. Ambiguous: two classes with the same shape, or an empty list under two list types.
+    let r = h.sync("u_amb", &dyn_map(W::new().arg(), &[]).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    let r = h.sync(
+        "u_amb",
+        &W::new()
+            .arg()
+            .u8(8)
+            .u32(1)
+            .u8(4)
+            .str("n")
+            .u8(2)
+            .i64(1)
+            .bytes(),
+    );
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("ambiguous"), "{}", text(&r));
+    let r = h.sync("u_str_lists", &W::new().arg().u8(7).u32(0).bytes());
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("ambiguous"), "{}", text(&r));
+    // An instance of one of them (tag 10) is not ambiguous: identity.
+    let ub = h.type_id("Ub");
+    let v = one("u_amb", W::new().arg().u8(10).u32(ub).i64(5));
+    assert_eq!(v, json!({ "member": 1, "value": { "n": 5 } }));
+    // A map with an unknown key fits neither class.
+    let r = h.sync(
+        "u_note_tag",
+        &dyn_map(W::new().arg(), &[("text", "x"), ("zzz", "y")]).bytes(),
+    );
+    assert_eq!(r.0, REFUSED);
 }

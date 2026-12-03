@@ -16,7 +16,7 @@ use std::ptr;
 use bex2_heap::OSWorker;
 use bex2_heap_types::{
     exports::ExportedFunc,
-    object::{ClassObject, InstanceObject, TypeKind, TypeObject},
+    object::{ClassObject, FieldDesc, InstanceObject, TypeKind, TypeObject},
     value::{Value, atomic_store_value_pub, tag},
 };
 use bex2_runtime::ops::{array_push, is_type, map_set};
@@ -718,7 +718,7 @@ impl<'a> Decoder<'_, '_, 'a> {
             }
             TypeKind::Union => {
                 // SAFETY: static type object.
-                let member = pick_member(d, type_args(unsafe { &*ty }))?;
+                let (member, _) = pick_member(d, type_args(unsafe { &*ty }), depth)?;
                 // SAFETY: forwarded contract.
                 unsafe { self.build(d, member, depth + 1) }
             }
@@ -744,29 +744,33 @@ impl<'a> Decoder<'_, '_, 'a> {
             _ => {
                 // SAFETY: non-null static type object (null maps to `Unknown` above).
                 let t = unsafe { &*ty };
-                if !own_type_matches(d, t) {
-                    return Err(mismatch(&describe_kind(t)));
-                }
-                match d {
-                    Dyn::Instance(class, fields) => {
-                        // SAFETY: forwarded contract.
-                        unsafe { self.build_instance(*class, fields, depth) }
+                // SAFETY (every arm): forwarded contract.
+                match (d, t.kind) {
+                    (Dyn::Instance(class, fields), TypeKind::Class) if ptr::eq(*class, t.class) => unsafe {
+                        self.build_instance(*class, fields, depth)
+                    },
+                    // Conversion: a map with the class's field names.
+                    (Dyn::Map(entries), TypeKind::Class) => unsafe {
+                        self.build_instance_from_map(t.class, entries, depth)
+                    },
+                    (Dyn::List(items) | Dyn::Tuple(items), TypeKind::Array) => unsafe {
+                        self.build_list(items, arg(t, 0), depth)
+                    },
+                    (Dyn::List(items) | Dyn::Tuple(items), TypeKind::Tuple) => unsafe {
+                        self.build_tuple(items, Some(type_args(t)), depth)
+                    },
+                    (Dyn::Map(entries), TypeKind::Map) => unsafe {
+                        self.build_map(entries, Some((arg(t, 0), arg(t, 1))), depth)
+                    },
+                    // Conversions of scalars.
+                    #[allow(clippy::cast_precision_loss)]
+                    (Dyn::Int(i), TypeKind::Float) => Ok(Value::float(*i as f64)),
+                    (Dyn::Int(i), TypeKind::Bigint) => {
+                        Ok(self.worker.alloc_bigint_i128(i128::from(*i)))
                     }
-                    Dyn::List(items) => {
-                        // SAFETY: forwarded contract.
-                        unsafe { self.build_list(items, arg(t, 0), depth) }
-                    }
-                    Dyn::Map(entries) => {
-                        // SAFETY: forwarded contract.
-                        unsafe { self.build_map(entries, Some((arg(t, 0), arg(t, 1))), depth) }
-                    }
-                    Dyn::Tuple(items) => {
-                        let types = type_args(t);
-                        // SAFETY: forwarded contract.
-                        unsafe { self.build_tuple(items, Some(types), depth) }
-                    }
-                    // SAFETY: forwarded contract.
-                    scalar => unsafe { self.build_dynamic(scalar, depth) },
+                    (Dyn::Str(name), TypeKind::Enum) => enum_by_name(t.class, name),
+                    _ if own_type_matches(d, t) => unsafe { self.build_dynamic(d, depth) },
+                    _ => Err(mismatch(&describe_kind(t))),
                 }
             }
         }
@@ -825,6 +829,65 @@ impl<'a> Decoder<'_, '_, 'a> {
                     // SAFETY: static field name.
                     let name = unsafe { static_str(fd.name_ptr, fd.name_len) };
                     return Err(format!("field `{name}`: {e}"));
+                }
+            };
+            let cur = self
+                .worker
+                .get_root(r_inst)
+                .as_ptr_unchecked()
+                .cast::<InstanceObject>();
+            // SAFETY: instance re-read after the allocation; slot within bounds.
+            unsafe { atomic_store_value_pub(InstanceObject::slots_ptr(cur).add(generic + i), v) };
+        }
+        let out = self.worker.get_root(r_inst);
+        self.worker.pop_roots_to(mark);
+        Ok(out)
+    }
+
+    /// Builds an instance of `class` from a map whose keys are its field names.
+    /// A missing field that accepts `null` is read as `null`; a missing
+    /// required field or an unknown key is refused.
+    unsafe fn build_instance_from_map(
+        &mut self,
+        class: *const ClassObject,
+        entries: &[(Dyn<'a>, Dyn<'a>)],
+        depth: usize,
+    ) -> Result<Value, String> {
+        if class.is_null() {
+            return Err("class type without a class object".to_string());
+        }
+        // SAFETY: static class object.
+        let cls = unsafe { &*class };
+        if is_opaque_class(cls) {
+            return Err(format!("a map cannot become a `{}`", class_name(class)));
+        }
+        let descs = class_fields(cls);
+        map_keys_are_fields(entries, descs)
+            .map_err(|k| format!("`{}` has no field `{k}`", class_name(class)))?;
+        let mark = self.worker.root_mark();
+        // SAFETY: valid class object.
+        let inst = unsafe { self.worker.alloc_instance(class) };
+        let r_inst = self.worker.push_root(inst);
+        let generic = cls.generic_count as usize;
+        for (i, fd) in descs.iter().enumerate() {
+            // SAFETY: static field name.
+            let name = unsafe { static_str(fd.name_ptr, fd.name_len) };
+            let found = entries
+                .iter()
+                .find(|(k, _)| matches!(k, Dyn::Str(s) if *s == name));
+            let v = match found {
+                // SAFETY: forwarded contract.
+                Some((_, value)) => match unsafe { self.build(value, fd.ty, depth + 1) } {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.worker.pop_roots_to(mark);
+                        return Err(format!("field `{name}`: {e}"));
+                    }
+                },
+                None if accepts_null(fd.ty) => Value::NULL,
+                None => {
+                    self.worker.pop_roots_to(mark);
+                    return Err(format!("missing field `{name}`"));
                 }
             };
             let cur = self
@@ -951,67 +1014,336 @@ impl<'a> Decoder<'_, '_, 'a> {
     }
 }
 
-/// Step-1 union rule: the value's own type must be one of the members.
-/// Members of type `unknown` (or an interface) are tried last. Two matching
-/// container members (`list<int> | list<string>`) are ambiguous and refused.
-fn pick_member(d: &Dyn<'_>, members: &[*const TypeObject]) -> Result<*const TypeObject, String> {
-    let mut matches = Vec::new();
-    let mut fallback = None;
-    for &m in members {
-        if m.is_null() {
-            fallback.get_or_insert(m);
-            continue;
-        }
-        // SAFETY: static type object.
-        let t = unsafe { &*m };
-        match t.kind {
-            TypeKind::Unknown | TypeKind::Interface => {
-                fallback.get_or_insert(m);
-            }
-            _ => {
-                if member_accepts(d, t, 0) {
-                    matches.push(m);
-                }
-            }
-        }
+/// How a value's shape stands to a union member, best first. The same ranks
+/// as today's SDK (`bridge_encode`, `plan.rs`).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Rank {
+    /// The value knows its type and the member is it.
+    Identity,
+    /// The member is the structural type of the value's shape (a list under `T[]`).
+    Natural,
+    /// The member cannot be judged here (`unknown`, an interface): the value
+    /// goes as it is, which beats changing it.
+    Open,
+    /// The member takes the value only by a conversion (int to float or
+    /// bigint, string to enum variant, map to class).
+    Conversion,
+}
+
+fn ty_ref(ty: *const TypeObject) -> Option<&'static TypeObject> {
+    // SAFETY: every type pointer comes from the program's static tables.
+    (!ty.is_null()).then(|| unsafe { &*ty })
+}
+
+/// The rank of member `m` for value `d`, or `None` when the shape can never
+/// fit it.
+fn rank(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> Option<Rank> {
+    let Some(t) = ty_ref(m) else {
+        return Some(Rank::Open);
+    };
+    if depth > MAX_DEPTH {
+        return None;
     }
-    match matches.as_slice() {
-        [] => fallback.ok_or_else(|| format!("a {} is not one of the union's members", d.kind())),
-        [one] => Ok(*one),
-        [first, ..] => {
-            if matches!(d, Dyn::List(_) | Dyn::Map(_) | Dyn::Tuple(_)) {
-                Err(format!(
-                    "a {} matches several union members; this library cannot choose yet",
-                    d.kind()
-                ))
-            } else {
-                Ok(*first)
-            }
+    match (d, t.kind) {
+        (_, TypeKind::Unknown | TypeKind::Interface) => Some(Rank::Open),
+        (Dyn::Null, TypeKind::Optional) => Some(Rank::Identity),
+        (_, TypeKind::Optional) => rank(d, arg(t, 0), depth + 1),
+        (_, TypeKind::Union) => type_args(t)
+            .iter()
+            .filter_map(|&x| rank(d, x, depth + 1))
+            .min(),
+        (Dyn::Null, TypeKind::Null)
+        | (Dyn::Bool(_), TypeKind::Bool | TypeKind::LiteralBool)
+        | (Dyn::Int(_), TypeKind::Int | TypeKind::LiteralInt)
+        | (Dyn::Float(_), TypeKind::Float)
+        | (Dyn::Str(_), TypeKind::String | TypeKind::LiteralString)
+        | (Dyn::Bytes(_), TypeKind::Bytes)
+        | (Dyn::Bigint(..), TypeKind::Bigint) => Some(Rank::Identity),
+        (Dyn::Int(_), TypeKind::Float | TypeKind::Bigint) | (Dyn::Str(_), TypeKind::Enum) => {
+            Some(Rank::Conversion)
         }
+        (Dyn::Enum(c, _), TypeKind::Enum) | (Dyn::Instance(c, _), TypeKind::Class)
+            if ptr::eq(*c, t.class) =>
+        {
+            Some(Rank::Identity)
+        }
+        (Dyn::List(_) | Dyn::Tuple(_), TypeKind::Array) => Some(Rank::Natural),
+        (Dyn::List(items) | Dyn::Tuple(items), TypeKind::Tuple) if items.len() == t.args_len => {
+            Some(Rank::Natural)
+        }
+        (Dyn::Map(_), TypeKind::Map) => Some(Rank::Natural),
+        (Dyn::Map(_), TypeKind::Class) => Some(Rank::Conversion),
+        (Dyn::Handle(_, tg, c), TypeKind::Class)
+            if *tg == tag::INSTANCE && ptr::eq(*c, t.class) =>
+        {
+            Some(Rank::Identity)
+        }
+        (Dyn::Handle(_, tg, _), TypeKind::Future) if *tg == tag::FUTURE => Some(Rank::Identity),
+        (Dyn::Handle(_, tg, _), TypeKind::Function) if tag::is_callable_tag(*tg) => {
+            Some(Rank::Natural)
+        }
+        _ => None,
     }
 }
 
-/// Whether member type `t` accepts `d` by its own type (looking through
-/// optionals and nested unions).
-fn member_accepts(d: &Dyn<'_>, t: &TypeObject, depth: usize) -> bool {
-    if depth > 32 {
-        return false;
+/// Whether `d` fits type `ty` all the way down, without building anything,
+/// and how many omitted fields it reads as `null` on the way (map to class
+/// conversions). `None`: it does not fit.
+fn fits(d: &Dyn<'_>, ty: *const TypeObject, depth: usize) -> Option<usize> {
+    let Some(t) = ty_ref(ty) else { return Some(0) };
+    if depth >= MAX_DEPTH {
+        return None;
     }
-    match t.kind {
-        TypeKind::Optional => {
-            matches!(d, Dyn::Null) || {
-                let inner = arg(t, 0);
-                // SAFETY: static type object.
-                !inner.is_null() && member_accepts(d, unsafe { &*inner }, depth + 1)
+    let all = |items: &[Dyn<'_>], ty: *const TypeObject| -> Option<usize> {
+        items.iter().map(|x| fits(x, ty, depth + 1)).sum()
+    };
+    match (d, t.kind) {
+        (_, TypeKind::Unknown | TypeKind::Interface) => Some(0),
+        (Dyn::Null, TypeKind::Optional) => Some(0),
+        (_, TypeKind::Optional) => fits(d, arg(t, 0), depth + 1),
+        (_, TypeKind::Union) => pick_member(d, type_args(t), depth + 1).ok().map(|(_, o)| o),
+        (Dyn::Instance(c, fields), TypeKind::Class) if ptr::eq(*c, t.class) => {
+            // SAFETY: static class object.
+            let descs = class_fields(unsafe { &**c });
+            fields
+                .iter()
+                .zip(descs)
+                .map(|(f, fd)| fits(f, fd.ty, depth + 1))
+                .sum()
+        }
+        (Dyn::Map(entries), TypeKind::Class) => {
+            if t.class.is_null() {
+                return None;
+            }
+            // SAFETY: static class object.
+            let cls = unsafe { &*t.class };
+            if is_opaque_class(cls) {
+                return None;
+            }
+            let descs = class_fields(cls);
+            map_keys_are_fields(entries, descs).ok()?;
+            let mut omitted = 0;
+            for fd in descs {
+                // SAFETY: static field name.
+                let name = unsafe { static_str(fd.name_ptr, fd.name_len) };
+                match entries
+                    .iter()
+                    .find(|(k, _)| matches!(k, Dyn::Str(s) if *s == name))
+                {
+                    Some((_, v)) => omitted += fits(v, fd.ty, depth + 1)?,
+                    None if accepts_null(fd.ty) => omitted += 1,
+                    None => return None,
+                }
+            }
+            Some(omitted)
+        }
+        (Dyn::List(items) | Dyn::Tuple(items), TypeKind::Array) => all(items, arg(t, 0)),
+        (Dyn::List(items) | Dyn::Tuple(items), TypeKind::Tuple) => {
+            let types = type_args(t);
+            if items.len() != types.len() {
+                return None;
+            }
+            items
+                .iter()
+                .zip(types)
+                .map(|(x, &ty)| fits(x, ty, depth + 1))
+                .sum()
+        }
+        (Dyn::Map(entries), TypeKind::Map) => {
+            let (kt, vt) = (arg(t, 0), arg(t, 1));
+            entries
+                .iter()
+                .map(|(k, v)| Some(fits(k, kt, depth + 1)? + fits(v, vt, depth + 1)?))
+                .sum()
+        }
+        (Dyn::Int(_), TypeKind::Float | TypeKind::Bigint) => Some(0),
+        (Dyn::Str(name), TypeKind::Enum) => enum_by_name(t.class, name).ok().map(|_| 0),
+        _ if own_type_matches(d, t) => Some(0),
+        _ => None,
+    }
+}
+
+/// Identifies the type a member gives the value, so two members that would
+/// build the same value count as one (`null` under `int? | string?`).
+fn planned(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> usize {
+    match ty_ref(m) {
+        Some(t) if t.kind == TypeKind::Optional => {
+            if matches!(d, Dyn::Null) {
+                1
+            } else {
+                planned(d, arg(t, 0), depth + 1)
             }
         }
-        TypeKind::Union => type_args(t).iter().any(|&m| {
-            // SAFETY: static type object.
-            !m.is_null() && member_accepts(d, unsafe { &*m }, depth + 1)
-        }),
-        TypeKind::Unknown => true,
-        _ => own_type_matches(d, t),
+        Some(t) if t.kind == TypeKind::Union && depth < MAX_DEPTH => {
+            match pick_member(d, type_args(t), depth + 1) {
+                Ok((inner, _)) => planned(d, inner, depth + 1),
+                Err(_) => m as usize,
+            }
+        }
+        Some(t) if t.kind == TypeKind::Null => 1,
+        _ => m as usize,
     }
+}
+
+/// Whether member `m` is the value's own, natural type (`[1, 2]` is an `int[]`).
+fn natural(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> bool {
+    let Some(t) = ty_ref(m) else { return false };
+    if depth >= MAX_DEPTH {
+        return false;
+    }
+    match (d, t.kind) {
+        (_, TypeKind::Optional) => matches!(d, Dyn::Null) || natural(d, arg(t, 0), depth + 1),
+        (Dyn::List(items), TypeKind::Array) => {
+            !items.is_empty() && items.iter().all(|x| natural(x, arg(t, 0), depth + 1))
+        }
+        (Dyn::Tuple(items), TypeKind::Tuple) => {
+            let types = type_args(t);
+            items.len() == types.len()
+                && items
+                    .iter()
+                    .zip(types)
+                    .all(|(x, &ty)| natural(x, ty, depth + 1))
+        }
+        (Dyn::Map(entries), TypeKind::Map) => {
+            !entries.is_empty()
+                && entries.iter().all(|(k, v)| {
+                    natural(k, arg(t, 0), depth + 1) && natural(v, arg(t, 1), depth + 1)
+                })
+        }
+        (
+            Dyn::Bool(_)
+            | Dyn::Int(_)
+            | Dyn::Float(_)
+            | Dyn::Str(_)
+            | Dyn::Bytes(_)
+            | Dyn::Bigint(..)
+            | Dyn::Null,
+            TypeKind::Bool
+            | TypeKind::Int
+            | TypeKind::Float
+            | TypeKind::String
+            | TypeKind::Bytes
+            | TypeKind::Bigint
+            | TypeKind::Null,
+        )
+        | (Dyn::Instance(..) | Dyn::Enum(..) | Dyn::Handle(..), _) => own_type_matches(d, t),
+        _ => false,
+    }
+}
+
+/// The union rule of today's SDK (`bridge_encode`, `plan.rs`, `union` and
+/// `tiebreak`): rank the members by how the value's shape stands to them
+/// (identity, natural shape, open, conversion) and take the best rank in which
+/// any member fits all the way down. Within that rank, members that build the
+/// same type count as one; among distinct types the value's natural type wins;
+/// then the member that reads the fewest omitted fields as `null`; otherwise
+/// the value is ambiguous and refused. Returns the member and its omissions.
+fn pick_member(
+    d: &Dyn<'_>,
+    members: &[*const TypeObject],
+    depth: usize,
+) -> Result<(*const TypeObject, usize), String> {
+    if depth >= MAX_DEPTH {
+        return Err(format!("value is nested deeper than {MAX_DEPTH} levels"));
+    }
+    let mut ranked: Vec<(Rank, usize, *const TypeObject)> = members
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &m)| rank(d, m, depth).map(|r| (r, i, m)))
+        .collect();
+    ranked.sort_by_key(|(r, i, _)| (*r, *i));
+    let mut idx = 0;
+    while idx < ranked.len() {
+        let r = ranked[idx].0;
+        let mut fit: Vec<(*const TypeObject, usize)> = Vec::new();
+        while idx < ranked.len() && ranked[idx].0 == r {
+            let m = ranked[idx].2;
+            idx += 1;
+            if let Some(omitted) = fits(d, m, depth + 1) {
+                fit.push((m, omitted));
+            }
+        }
+        if fit.is_empty() {
+            continue;
+        }
+        // A list under a tuple member and a list member: the tuple wins (as in the SDK).
+        if matches!(d, Dyn::List(_)) {
+            let is_tuple =
+                |m: *const TypeObject| ty_ref(m).is_some_and(|t| t.kind == TypeKind::Tuple);
+            if fit.iter().any(|(m, _)| is_tuple(*m)) {
+                fit.retain(|(m, _)| is_tuple(*m));
+            }
+        }
+        let mut distinct: Vec<(usize, *const TypeObject, usize)> = Vec::new();
+        for &(m, omitted) in &fit {
+            let key = planned(d, m, depth + 1);
+            if !distinct.iter().any(|(k, ..)| *k == key) {
+                distinct.push((key, m, omitted));
+            }
+        }
+        if let [(_, m, omitted)] = distinct.as_slice() {
+            return Ok((*m, *omitted));
+        }
+        if let Some((_, m, omitted)) = distinct.iter().find(|(_, m, _)| natural(d, *m, depth + 1)) {
+            return Ok((*m, *omitted));
+        }
+        let fewest = distinct.iter().map(|(.., o)| *o).min().unwrap_or(0);
+        let cheapest: Vec<_> = distinct.iter().filter(|(.., o)| *o == fewest).collect();
+        if let [(_, m, omitted)] = cheapest.as_slice() {
+            return Ok((*m, *omitted));
+        }
+        return Err(format!(
+            "a {} fits {} union members equally well; it is ambiguous",
+            d.kind(),
+            cheapest.len()
+        ));
+    }
+    Err(format!("a {} is not one of the union's members", d.kind()))
+}
+
+/// Whether a type accepts `null` (an optional, `null`, `unknown`, or a union with one of those).
+fn accepts_null(ty: *const TypeObject) -> bool {
+    match ty_ref(ty) {
+        None => true,
+        Some(t) => match t.kind {
+            TypeKind::Null | TypeKind::Optional | TypeKind::Unknown => true,
+            TypeKind::Union => type_args(t).iter().any(|&m| accepts_null(m)),
+            _ => false,
+        },
+    }
+}
+
+/// Every key of a map that should become a class is a string naming a field.
+fn map_keys_are_fields(entries: &[(Dyn<'_>, Dyn<'_>)], descs: &[FieldDesc]) -> Result<(), String> {
+    for (k, _) in entries {
+        let Dyn::Str(name) = k else {
+            return Err(format!("<{}>", k.kind()));
+        };
+        // SAFETY: static field names.
+        if !descs
+            .iter()
+            .any(|fd| unsafe { static_str(fd.name_ptr, fd.name_len) } == *name)
+        {
+            return Err((*name).to_string());
+        }
+    }
+    Ok(())
+}
+
+/// The variant of enum `class` named `name`.
+fn enum_by_name(class: *const ClassObject, name: &str) -> Result<Value, String> {
+    if class.is_null() {
+        return Err("enum type without an enum object".to_string());
+    }
+    // SAFETY: static enum class object.
+    let variants = enum_variants(unsafe { &*class });
+    for &v in variants {
+        // SAFETY: static variant objects and names.
+        if !v.is_null() && unsafe { static_str((*v).name_ptr, (*v).name_len) } == name {
+            return Ok(Value::ptr(tag::ENUM_VARIANT, v.cast_mut().cast::<u8>()));
+        }
+    }
+    Err(format!("`{}` has no variant `{name}`", class_name(class)))
 }
 
 /// Whether `d`'s own type is exactly `t` (for literals, also the same value).
