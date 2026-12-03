@@ -17124,9 +17124,15 @@ pub(crate) fn lower_function_direct<'db>(
             ctx.lower_function_body()
         }
         FunctionBody::Builtin(kind) => {
+            // The declaration's span: no instruction carries it, but the
+            // `.bcu` records where every function is declared.
+            let span = interner.intern_span(baml_base::Span::new(
+                func_loc.file(db).file_id(db),
+                baml_compiler2_hir::item_data::function_source_map(db, func_loc).span,
+            ));
             let mir = MirFunction {
                 arity: arity + io_type_slots(db, func_loc),
-                span: None,
+                span,
                 kind: MirFunctionKind::Builtin {
                     kind: *kind,
                     native_key: None,
