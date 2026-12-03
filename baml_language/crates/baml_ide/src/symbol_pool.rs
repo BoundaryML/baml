@@ -95,6 +95,16 @@ fn hide_from_host_sdk(name: &str) -> bool {
         .is_some_and(|(_, suffix)| !matches!(suffix, "spec" | "stream"))
 }
 
+/// A builtin lowered where it is called (an intrinsic, `$await_any`, the
+/// spawn terminal) has no function a host could call by name: it owns no
+/// slot, so the engine has nothing to resolve.
+fn lowers_at_call_site(db: &ProjectDatabase, function: FunctionLoc<'_>) -> bool {
+    matches!(
+        baml_compiler2_hir::body::function_body(db, function).as_ref(),
+        baml_compiler2_hir::body::FunctionBody::Builtin(kind) if kind.lowers_at_call_site()
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Build SymbolPool
 // ---------------------------------------------------------------------------
@@ -261,10 +271,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                      in `class.methods`",
                 );
 
-                if matches!(
-                    baml_compiler2_hir::body::function_body(db, method_loc).as_ref(),
-                    baml_compiler2_hir::body::FunctionBody::Builtin(ast::BuiltinKind::Intrinsic)
-                ) {
+                if lowers_at_call_site(db, method_loc) {
                     continue;
                 }
 
@@ -482,10 +489,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                 continue;
             }
 
-            if matches!(
-                baml_compiler2_hir::body::function_body(db, func_loc).as_ref(),
-                baml_compiler2_hir::body::FunctionBody::Builtin(ast::BuiltinKind::Intrinsic)
-            ) {
+            if lowers_at_call_site(db, func_loc) {
                 continue;
             }
 
@@ -886,6 +890,25 @@ mod tests {
                 "{expected} must be a Function symbol",
             );
         }
+    }
+
+    /// A builtin lowered at its call site has no function a host can call,
+    /// so no SDK exports it; a sibling with a body is exported.
+    #[test]
+    fn builtins_lowered_at_the_call_site_are_not_exported() {
+        let root = Path::new("/tmp/call_site_builtins");
+        let mut db = ProjectDatabase::new();
+        db.workspace(root);
+        let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
+        let exported = |namespace: &str, name: &str| {
+            pool.keys().any(|key| {
+                key.name().as_str() == name
+                    && matches!(key.namespace().as_slice(), [ns] if ns.as_str() == namespace)
+            })
+        };
+        assert!(!exported("future", "__await_any"));
+        assert!(!exported("spawn", "__spawn"));
+        assert!(exported("future", "race"));
     }
 
     /// Nothing in `baml.sync` is callable from a host SDK, and its classes

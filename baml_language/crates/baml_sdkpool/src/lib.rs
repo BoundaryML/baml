@@ -416,8 +416,8 @@ impl Scope<'_, '_, '_> {
         for (namespace, functions) in &self.package.meta.rows.functions {
             for (name, row) in functions {
                 let qtn = WireName::own(namespace.clone(), name.clone());
-                // A function that owns no slot (a call-site intrinsic) has no
-                // `.bcu` entry, and no host may call it.
+                // A function that owns no slot (a builtin lowered at its call
+                // site) has no `.bcu` entry, and no host can call it.
                 let Some(local) = free_funcs.get(&FuncKey::Free(qtn.clone())) else {
                     continue;
                 };
@@ -425,7 +425,7 @@ impl Scope<'_, '_, '_> {
                 // the only language-internal functions) are runtime plumbing.
                 if local.body.origin == FunctionOrigin::Internal
                     || self.hidden(name, namespace)
-                    || is_intrinsic(row, local)
+                    || lowers_at_call_site(row, local)
                 {
                     continue;
                 }
@@ -458,7 +458,7 @@ impl Scope<'_, '_, '_> {
             // plumbing, not API.
             if local.body.origin == FunctionOrigin::AutoDerive
                 || self.hidden(name, class.namespace())
-                || is_intrinsic(row, local)
+                || lowers_at_call_site(row, local)
             {
                 continue;
             }
@@ -713,15 +713,15 @@ fn enum_variant(decl: &LocalEnumDecl, name: &Name) -> cg::EnumVariant {
     }
 }
 
-/// Whether a function is a compiler intrinsic, which no host may call.
-fn is_intrinsic(row: &ExportedFunction<WireName>, local: &LocalFunc) -> bool {
-    row.builtin_kind == Some(BuiltinKind::Intrinsic)
+/// Whether a function is a builtin lowered where it is called (an
+/// intrinsic, `$await_any`, the spawn terminal): it has no function a host
+/// could call by name.
+fn lowers_at_call_site(row: &ExportedFunction<WireName>, local: &LocalFunc) -> bool {
+    row.builtin_kind
+        .is_some_and(BuiltinKind::lowers_at_call_site)
         || matches!(
             local.body.kind,
-            MirFunctionKind::Builtin {
-                kind: BuiltinKind::Intrinsic,
-                ..
-            }
+            MirFunctionKind::Builtin { kind, .. } if kind.lowers_at_call_site()
         )
 }
 
