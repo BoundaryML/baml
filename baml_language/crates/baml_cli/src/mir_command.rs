@@ -753,9 +753,6 @@ impl Stats {
                 ..
             }
             | Terminator::Spawn { plan: operand, .. }
-            | Terminator::AwaitAny {
-                futures: operand, ..
-            }
             | Terminator::Throw { value: operand } => self.operands([operand]),
             Terminator::Rethrow { value, context } => self.operands([value, context]),
             Terminator::Goto { .. }

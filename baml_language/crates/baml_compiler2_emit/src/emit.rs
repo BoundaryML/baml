@@ -334,9 +334,6 @@ struct StackifyCodegen<'ctx, 'obj, T: EmitTarget> {
     /// Per MIR block, the inlined call it belongs to, as an index into
     /// `Bytecode::inline_frames`.
     block_inline: Vec<Option<u32>>,
-    /// Per entry of `Bytecode::inline_frames`, whether it is the frame of a
-    /// function written in Rust, which reports line 0.
-    inline_native: Vec<bool>,
     /// The inlined call the instructions being emitted belong to.
     current_inline: Option<u32>,
     /// Target-specific resolution surface (Salsa package target or Salsa-free linked target).
@@ -467,7 +464,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             inline_scopes,
             arity,
             block_inline: Vec::new(),
-            inline_native: Vec::new(),
             current_inline: None,
             target,
             objects: buffers.objects,
@@ -1026,15 +1022,9 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         let parent = scope
             .parent
             .map(|parent_id| self.inline_frame(parent_id, indices));
-        let parent_native = scope
-            .parent
-            .is_some_and(|parent_id| self.inline_scopes[parent_id.as_usize()].native);
-        // A call made by a function written in Rust has no line.
-        let call_line = match (parent_native, self.resolve_span(scope.call_span)) {
-            (true, _) => 0,
-            (false, Some(span)) => self.span_to_line(span, true),
-            (false, None) => 0,
-        };
+        let call_line = self
+            .resolve_span(scope.call_span)
+            .map_or(0, |span| self.span_to_line(span, true));
         let frame_info = self.target.inline_frame_info(scope);
         let index = u32::try_from(self.bytecode.inline_frames.len())
             .unwrap_or_else(|_| unreachable!("a function's inlined calls fit in u32"));
@@ -1047,7 +1037,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 call_line,
                 parent,
             });
-        self.inline_native.push(scope.native);
         indices[scope_id.as_usize()] = Some(index);
         index
     }
@@ -1100,21 +1089,10 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             return;
         };
 
-        let native = self
-            .current_inline
-            .is_some_and(|frame| self.inline_native[frame as usize]);
-        let line = if native {
-            0
-        } else {
-            self.span_to_line(span, self.pending_sequence_point)
-        };
+        let line = self.span_to_line(span, self.pending_sequence_point);
         let must_emit = match self.bytecode.line_table.last() {
             None => true,
-            // Code from a function written in Rust may share a span with the
-            // code around it and still reports its own line, 0.
-            Some(last) => {
-                last.span != span || (last.line == 0) != native || self.pending_sequence_point
-            }
+            Some(last) => last.span != span || self.pending_sequence_point,
         };
 
         if must_emit {
@@ -1364,9 +1342,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                     frame: inline,
                 });
         }
-        // As in `emit_line_table_entry`: code from a function written in
-        // Rust reports line 0.
-        let native = inline.is_some_and(|frame| self.inline_native[frame as usize]);
         if let Some(entry) = sequence_point {
             self.bytecode.line_table.push(entry);
         } else if let Some(span) = span
@@ -1374,13 +1349,9 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 .bytecode
                 .line_table
                 .last()
-                .is_none_or(|entry| entry.span != span || (entry.line == 0) != native)
+                .is_none_or(|entry| entry.span != span)
         {
-            let line = if native {
-                0
-            } else {
-                self.span_to_line(span, false)
-            };
+            let line = self.span_to_line(span, false);
             self.bytecode.line_table.push(LineTableEntry {
                 pc: first,
                 span,
@@ -2896,21 +2867,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 self.emit_jump_unless_fallthrough(*target);
             }
 
-            Terminator::AwaitAny {
-                futures,
-                destination,
-                target,
-                unwind: _,
-            } => {
-                // Push the array of futures, then AWAIT_ANY pops it and pushes
-                // the winning `int` index (BEP-034 `baml.future.__await_any`).
-                self.emit_operand_pull(futures);
-                self.terminator_pc = Some(self.emit(Instruction::AwaitAny));
-
-                self.emit_store_place(destination);
-                self.emit_jump_unless_fallthrough(*target);
-            }
-
             // The raising opcode belongs to the throw itself, not to the last
             // nested span its operand installed.
             Terminator::Throw { value } => {
@@ -4243,11 +4199,7 @@ impl EmitTarget for PackageEmitTarget<'_, '_, '_, '_> {
                 baml_compiler2_hir_ty::render::Viewpoint::canonical(db)
                     .display_label(file.source_root(db))
             }),
-            source_file: if scope.native {
-                String::new()
-            } else {
-                crate::relative_source_path(db, file)
-            },
+            source_file: crate::relative_source_path(db, file),
         }
     }
 

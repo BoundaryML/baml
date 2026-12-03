@@ -750,11 +750,6 @@ fn terminator_places(terminator: &Terminator) -> (Vec<&Operand>, Vec<&Place>) {
             destination,
             ..
         } => (Vec::new(), vec![future, destination]),
-        Terminator::AwaitAny {
-            futures,
-            destination,
-            ..
-        } => (vec![futures], vec![destination]),
         Terminator::Throw { value } => (vec![value], Vec::new()),
         Terminator::Rethrow { value, context } => (vec![value, context], Vec::new()),
     }
@@ -818,7 +813,7 @@ fn describe<'db>(
         }
         Some(Terminator::VirtualCall { method, .. }) => format!("virtual call .{method}"),
         Some(Terminator::Spawn { .. }) => "spawn".into(),
-        Some(Terminator::Await { .. } | Terminator::AwaitAny { .. }) => "await".into(),
+        Some(Terminator::Await { .. }) => "await".into(),
         Some(Terminator::Throw { .. } | Terminator::Rethrow { .. }) => "throw".into(),
         _ => "runtime value".into(),
     }
@@ -1096,14 +1091,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Walker<'a, 'db, L> {
                 graph.write_shared(future);
             }
             Terminator::Await { destination, .. } => graph.write_shared(destination),
-            Terminator::AwaitAny {
-                futures,
-                destination,
-                ..
-            } => {
-                graph.leak(futures);
-                graph.write_shared(destination);
-            }
             // A thrown value reaches the VM's in-flight error, and from there
             // any handler or caller.
             Terminator::Throw { value } => graph.leak(value),
@@ -1229,9 +1216,9 @@ pub enum Returns {
 /// keys, which must be treated as escaping. Empty clauses only read values.
 /// An unlisted builtin is opaque, which is sound.
 pub const EFFECTS: &[(&str, Effect)] = &[
-    // String.length delegates here: reads the cached character count and returns an int.
+    // Reads the cached character count and returns an int.
     (
-        "baml.String.char_count",
+        "baml.String.length",
         Effect {
             arity: 1,
             keeps: &[],
@@ -1533,17 +1520,6 @@ pub const EFFECTS: &[(&str, Effect)] = &[
             arity: 2,
             keeps: &[],
             returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: true,
-        },
-    ),
-    // Callbacks receive elements; the continuation allocates the result array after they return.
-    (
-        "baml.Array.map",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
             compares_keys: false,
             leaks_contents: true,
         },
@@ -2309,14 +2285,6 @@ impl<O: EscapeOracle + ?Sized> OracleWalker<'_, O> {
                 graph.write_shared(future);
             }
             Terminator::Await { destination, .. } => graph.write_shared(destination),
-            Terminator::AwaitAny {
-                futures,
-                destination,
-                ..
-            } => {
-                graph.leak(futures);
-                graph.write_shared(destination);
-            }
             Terminator::Throw { value } => graph.leak(value),
             Terminator::Rethrow { value, context } => {
                 graph.leak(value);

@@ -24,7 +24,7 @@ use baml_bcu::{
 };
 use baml_type::RuntimeFunctionParamTy;
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use super::{
     count_local_defs, count_local_uses, defines,
@@ -40,6 +40,10 @@ use crate::types::PackageIdx;
 /// The largest callee copied into a caller, in statements plus terminators.
 pub const MAX_CALLEE_SIZE: usize = 24;
 
+/// The largest higher-order callee (one that calls a function value) copied
+/// into a caller when the call site passes an inlineable closure.
+pub(crate) const MAX_HIGHER_ORDER_CALLEE_SIZE: usize = 96;
+
 /// Maximum inline nesting depth.
 pub const MAX_DEPTH: usize = 4;
 
@@ -49,12 +53,11 @@ pub const MAX_GROWTH: usize = 400;
 /// Compact per-function metadata precomputed in parallel before inlining.
 struct FuncInlineMeta {
     is_io_builtin: bool,
-    loop_form: Option<FuncId>,
     is_traced: bool,
 }
 
 /// Immutable snapshot of one eligible inlineable callee body (only built for
-/// functions that actually qualify as inline callees or `loop_form` targets).
+/// functions that actually qualify as inline or higher-order callees).
 struct CalleeSnapshot {
     body: MirFunctionBody,
     inline_scopes: Vec<InlineScope>,
@@ -63,6 +66,24 @@ struct CalleeSnapshot {
     type_param_names: Vec<String>,
     cost: usize,
     reads_frame_types: bool,
+    calls_a_value: bool,
+}
+
+/// Whether `body` invokes a function value (making it a higher-order function
+/// eligible for closure-fusing inlining up to [`MAX_HIGHER_ORDER_CALLEE_SIZE`]).
+fn calls_a_value(body: &MirFunctionBody) -> bool {
+    body.blocks.iter().any(|block| {
+        matches!(
+            &block.terminator,
+            Some(
+                Terminator::CallValue { .. }
+                    | Terminator::Call {
+                        callee: Operand::Copy(Place::Local(_)) | Operand::Move(Place::Local(_)),
+                        ..
+                    }
+            )
+        )
+    })
 }
 
 /// Read-only inlining environment shared across all parallel workers.
@@ -92,15 +113,10 @@ pub(crate) fn inline_funcs(
                         ..
                     }
                 ),
-                loop_form: mir.loop_form,
                 is_traced: is_traced(mir),
             }
         })
         .collect();
-
-    // Mark every function referenced as a stdlib `loop_form` (copied regardless
-    // of `MAX_CALLEE_SIZE`).
-    let loop_form_targets: FxHashSet<FuncId> = meta.iter().filter_map(|m| m.loop_form).collect();
 
     // 2. Parallel snapshot pass: clone ONLY eligible inlineable callee bodies.
     let eligible: Vec<(FuncId, CalleeSnapshot)> = funcs
@@ -119,8 +135,10 @@ pub(crate) fn inline_funcs(
                 return None;
             }
             let (cost, reads_frame_types) = body_cost(&meta, Some(func_id), body)?;
-            let is_loop_form = loop_form_targets.contains(&func_id);
-            if cost > MAX_CALLEE_SIZE && !is_loop_form {
+            let higher_order = calls_a_value(body);
+            let eligible_size =
+                cost <= MAX_CALLEE_SIZE || (cost <= MAX_HIGHER_ORDER_CALLEE_SIZE && higher_order);
+            if !eligible_size {
                 return None;
             }
             let type_param_names = mir
@@ -137,6 +155,7 @@ pub(crate) fn inline_funcs(
                     type_param_names,
                     cost,
                     reads_frame_types,
+                    calls_a_value: higher_order,
                 },
             ))
         })
@@ -299,8 +318,6 @@ struct Callee<'a> {
     /// For a bound method, the receiver prepended ahead of the call's args.
     receiver: Option<Operand>,
     cost: usize,
-    /// True when substituting a stdlib `loop_form` for a Rust builtin.
-    native: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -349,7 +366,7 @@ fn callee_of<'a>(
                     .collect()
             };
             let passed = &args[ntypeargs..];
-            named_callee(ctx, *func_id, type_arguments, || {
+            declared_callee(ctx, *func_id, type_arguments, || {
                 let defs = defs_cache.get_or_insert_with(|| count_local_defs(body));
                 passes_a_closure_to_inline(
                     &ctx.meta,
@@ -369,7 +386,7 @@ fn callee_of<'a>(
                 .cloned()
                 .map(|arg| Some(TyTemplate::from(arg)))
                 .collect();
-            named_callee(ctx, *func, type_arguments, || {
+            declared_callee(ctx, *func, type_arguments, || {
                 let defs = defs_cache.get_or_insert_with(|| count_local_defs(body));
                 passes_a_closure_to_inline(
                     &ctx.meta,
@@ -393,7 +410,7 @@ fn callee_of<'a>(
                     closure_callee(&ctx.meta, current_callee, lambda, closure)?
                 }
                 Callable::Function(func_id, type_arguments) => {
-                    named_callee(ctx, func_id, type_arguments, || {
+                    declared_callee(ctx, func_id, type_arguments, || {
                         passes_a_closure_to_inline(
                             &ctx.meta,
                             current_callee,
@@ -407,7 +424,7 @@ fn callee_of<'a>(
                     })?
                 }
                 Callable::BoundMethod(func_id, receiver) => {
-                    let mut c = declared_callee(ctx, func_id, Vec::new(), false)?;
+                    let mut c = declared_callee(ctx, func_id, Vec::new(), || false)?;
                     c.receiver = Some(receiver);
                     c
                 }
@@ -428,32 +445,11 @@ fn callee_of<'a>(
         || callee.identity == *current_callee
         || chain().any(|scope| scope.callee == callee.identity)
         || chain().count() >= MAX_DEPTH
-        || (callee.cost > MAX_CALLEE_SIZE && !callee.native)
     {
         return None;
     }
 
     (!callee.reads_frame_types || substitutes(callee.body, &callee.frame)).then_some(callee)
-}
-
-fn named_callee<'a>(
-    ctx: &'a InlineContext<'_>,
-    func_id: FuncId,
-    type_arguments: Vec<Option<TyTemplate>>,
-    passes_a_closure: impl FnOnce() -> bool,
-) -> Option<Callee<'a>> {
-    let meta = ctx.meta.get(func_id.as_usize())?;
-    match meta.loop_form {
-        Some(loop_fn_id) if passes_a_closure() => {
-            let mut c = declared_callee(ctx, loop_fn_id, type_arguments, true)?;
-            // Preserve the Rust builtin's identity with `native: true`.
-            c.identity = InlineCallee::Func(func_id);
-            c.native = true;
-            Some(c)
-        }
-        Some(_) => None,
-        None => declared_callee(ctx, func_id, type_arguments, false),
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -477,8 +473,7 @@ fn passes_a_closure_to_inline(
         let Some(lambda) = lambdas.get(closure.lambda) else {
             return false;
         };
-        closure_callee(meta, current_callee, lambda, closure)
-            .is_some_and(|callee| callee.cost <= MAX_CALLEE_SIZE)
+        closure_callee(meta, current_callee, lambda, closure).is_some()
     })
 }
 
@@ -486,10 +481,12 @@ fn declared_callee<'a>(
     ctx: &'a InlineContext<'_>,
     func_id: FuncId,
     type_arguments: Vec<Option<TyTemplate>>,
-    allow_any_size: bool,
+    passes_a_closure: impl FnOnce() -> bool,
 ) -> Option<Callee<'a>> {
     let snap = ctx.callees.get(&func_id)?;
-    if snap.cost > MAX_CALLEE_SIZE && !allow_any_size {
+    let fits = snap.cost <= MAX_CALLEE_SIZE
+        || (snap.cost <= MAX_HIGHER_ORDER_CALLEE_SIZE && snap.calls_a_value && passes_a_closure());
+    if !fits {
         return None;
     }
 
@@ -519,7 +516,6 @@ fn declared_callee<'a>(
         cells: Vec::new(),
         receiver: None,
         cost: snap.cost,
-        native: false,
     })
 }
 
@@ -539,7 +535,7 @@ fn closure_callee<'a>(
         return None;
     }
     let (cost, reads_frame_types) = body_cost(meta, None, body)?;
-    if reads_frame_types {
+    if cost > MAX_CALLEE_SIZE || reads_frame_types {
         return None;
     }
     let (syn_kind, ordinal) = lambda.synthetic.unwrap_or((
@@ -559,7 +555,6 @@ fn closure_callee<'a>(
         cells: closure.cells,
         receiver: None,
         cost,
-        native: false,
     })
 }
 
@@ -884,10 +879,9 @@ fn body_cost(
 
         let term = block.terminator.as_ref()?;
         match term {
-            Terminator::Spawn { .. }
-            | Terminator::Await { .. }
-            | Terminator::AwaitAny { .. }
-            | Terminator::Rethrow { .. } => return None,
+            Terminator::Spawn { .. } | Terminator::Await { .. } | Terminator::Rethrow { .. } => {
+                return None;
+            }
             t if calls_io_function(meta, t) => return None,
             Terminator::Call {
                 has_trace: true, ..
@@ -1054,7 +1048,6 @@ fn splice(
         callee: callee.identity.clone(),
         call_span,
         parent: parent_inline,
-        native: callee.native,
     });
     let nested_scope_offset = u32::try_from(inline_scopes.len()).expect("inline_scopes fit u32");
     for nested in callee.inline_scopes {
@@ -1065,7 +1058,6 @@ fn splice(
                 Some(p) => InlineScopeId::new(nested_scope_offset + p.0),
                 None => scope_id,
             }),
-            native: nested.native,
         });
     }
 
@@ -1207,8 +1199,7 @@ fn splice(
                 if let Terminator::Call { unwind: edge, .. }
                 | Terminator::CallValue { unwind: edge, .. }
                 | Terminator::VirtualCall { unwind: edge, .. }
-                | Terminator::Await { unwind: edge, .. }
-                | Terminator::AwaitAny { unwind: edge, .. } = term
+                | Terminator::Await { unwind: edge, .. } = term
                 {
                     *edge = unwind;
                 }

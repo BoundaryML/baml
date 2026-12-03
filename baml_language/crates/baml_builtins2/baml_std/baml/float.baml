@@ -553,12 +553,10 @@ class Float {
     /// float.random(rng = rng)
     /// ```
     function random(rng: root.random.Rng = root.random.SystemRandom.get()) -> float throws never {
-        float._unit_from_draw(rng.random_int())
-    }
-
-    /// (internal) Maps 53 bits of an `int` draw onto `[0.0, 1.0)`.
-    function _unit_from_draw(draw: int) -> float throws never {
-        $rust_function
+        // A `random_int` draw is 64 uniform bits; mask off the top 11
+        // sign-extended bits after shifting to take the top 53 unsigned bits.
+        let bits = (rng.random_int() >> 11) & 9007199254740991;
+        bits * (1.0 / 9007199254740992.0)
     }
 
     // ─── Constants (as zero-arg static methods) ───────────────────────────────

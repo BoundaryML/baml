@@ -307,7 +307,18 @@ fn builtin_effect_of<'db>(
         Some(sysop) => Some(InitEffect::Io(sysop)),
         None => match baml_compiler2_hir::body::function_body(db, func).as_ref() {
             FunctionBody::Builtin(BuiltinKind::Spawn) => Some(InitEffect::Spawn),
-            FunctionBody::Builtin(BuiltinKind::AwaitAny) => Some(InitEffect::Await),
+            FunctionBody::Builtin(BuiltinKind::Vm)
+                if func.file(db).source_root(db).kind(db) == baml_base::SourceRootKind::Stdlib
+                    && baml_compiler2_hir::file_package::file_package(db, func.file(db))
+                        .namespace_path
+                        == [Name::new("future")]
+                    && baml_compiler2_hir::item_data::function_data(db, func)
+                        .name
+                        .as_str()
+                        == "__await_any" =>
+            {
+                Some(InitEffect::Await)
+            }
             _ => None,
         },
     }

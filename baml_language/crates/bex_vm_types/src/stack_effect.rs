@@ -321,7 +321,6 @@ impl Bytecode {
             | I::MakeBoundMethod(_)
             | I::AllocVariant(_)
             | I::Await
-            | I::AwaitAny
             | I::Spawn => effect(1, 1),
             I::BinOp(_)
             | I::CmpOp(_)
