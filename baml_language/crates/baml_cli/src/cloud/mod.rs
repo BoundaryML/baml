@@ -25,10 +25,10 @@ use crate::{
     },
 };
 
-pub(crate) mod billing;
 pub(crate) mod dashboards;
 pub(crate) mod members;
 pub(crate) mod organizations;
+pub(crate) mod usage;
 
 /// What a cloud command acts on. Defaults come from `BOUNDARY_PROJECT` and
 /// `[boundary].project` in `baml.toml`.
@@ -417,10 +417,6 @@ pub(crate) fn readiness(style: &Style, readiness: Readiness) -> String {
     }
 }
 
-pub(crate) fn yes_no(value: bool) -> String {
-    if value { "yes" } else { "no" }.to_owned()
-}
-
 /// A time in seconds since the Unix epoch, as RFC 3339.
 pub(crate) fn time(unix_seconds: u64) -> String {
     i64::try_from(unix_seconds)
@@ -437,7 +433,7 @@ pub(crate) fn time_ms(unix_ms: i64) -> String {
     )
 }
 
-/// A byte count in decimal units, as storage and billing count them: `1.0 GB`.
+/// A byte count in decimal units: `1.0 GB`.
 pub(crate) fn bytes(count: u64) -> String {
     const UNITS: [&str; 5] = ["kB", "MB", "GB", "TB", "PB"];
     if count < 1000 {

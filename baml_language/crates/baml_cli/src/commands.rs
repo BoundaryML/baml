@@ -299,14 +299,7 @@ pub(crate) enum CloudCommands {
         about = "Show how much an organization recorded",
         after_long_help = "Examples:\n  Show the last 30 days:\n    baml cloud usage get"
     )]
-    Usage(crate::cloud::billing::UsageCommands),
-
-    #[command(
-        subcommand,
-        about = "Manage an organization's plan and billing",
-        after_long_help = "Examples:\n  Show the plan:\n    baml cloud billing get\n\n  See what an upgrade costs:\n    baml cloud billing upgrade --preview"
-    )]
-    Billing(crate::cloud::billing::BillingCommands),
+    Usage(crate::cloud::usage::UsageCommands),
 }
 
 impl RuntimeCli {
@@ -410,7 +403,6 @@ impl RuntimeCli {
                 CloudCommands::Envs(command) => command.run(cx, &cloud.scope),
                 CloudCommands::Dashboards(command) => command.run(cx, &cloud.scope),
                 CloudCommands::Usage(command) => command.run(cx, &cloud.scope),
-                CloudCommands::Billing(command) => command.run(cx, &cloud.scope),
             },
             Commands::Query(args) => run_command(
                 &Query {

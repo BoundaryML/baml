@@ -323,21 +323,21 @@ async fn a_rejection_is_worded_for_a_saved_login() {
     cloud
         .answers(
             "GET",
-            "/v1/organizations/org_1/billing",
+            "/v1/organizations/org_1/members",
             None,
             ResponseTemplate::new(403).set_body_json(json!({
-                "code": "FORBIDDEN", "message": "Only administrators can see billing.",
+                "code": "FORBIDDEN", "message": "Only administrators can see members.",
                 "retryable": false,
             })),
         )
         .await;
-    let output = cloud.baml(&["cloud", "billing", "get"]);
+    let output = cloud.baml(&["cloud", "members", "list"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     let stderr = stderr(&output);
     for expected in [
         "Boundary denied the cloud request (HTTP 403).",
-        "Only administrators can see billing.",
+        "Only administrators can see members.",
         "Ask an administrator of the organization for access",
         "Cloud command failed.",
     ] {

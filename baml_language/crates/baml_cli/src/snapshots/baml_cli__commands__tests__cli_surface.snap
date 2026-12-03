@@ -169,18 +169,6 @@ baml cloud dashboards history
 baml cloud usage
 baml cloud usage get
   --days <N> [default: 30]
-baml cloud billing
-baml cloud billing get
-baml cloud billing pricing
-baml cloud billing upgrade
-  --preview [default: false]
-  --quote <QUOTE_ID>
-baml cloud billing checkout
-  --no-open [default: false]
-  --plan <PLAN>
-baml cloud billing portal
-  --cancel [default: false]
-  --no-open [default: false]
 baml query
   --max-rows <N>
   --max-wall <DURATION>
