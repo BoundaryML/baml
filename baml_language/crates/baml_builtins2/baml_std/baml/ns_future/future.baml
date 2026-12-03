@@ -41,25 +41,37 @@ class Future<T, E> {
     /// `true` if the future has reached a terminal state (Ready, Error,
     /// or Cancelled). Once `true`, this method's result never changes.
     function is_settled(self) -> bool throws never {
-        $rust_function
+        match (self.state()) {
+            State.Pending => false,
+            _ => true,
+        }
     }
 
     /// `true` if the future was cancelled before producing a value.
     /// Implies `is_settled() == true`.
     function is_cancelled(self) -> bool throws never {
-        $rust_function
+        match (self.state()) {
+            State.Cancelled => true,
+            _ => false,
+        }
     }
 
     /// `true` if the future settled with a successful value. Implies
     /// `is_settled() == true`.
     function is_result(self) -> bool throws never {
-        $rust_function
+        match (self.state()) {
+            State.Ready => true,
+            _ => false,
+        }
     }
 
     /// `true` if the future settled with an error. Implies
     /// `is_settled() == true`.
     function is_error(self) -> bool throws never {
-        $rust_function
+        match (self.state()) {
+            State.Error => true,
+            _ => false,
+        }
     }
 
     /// Return the current state of the future as a [`State`]

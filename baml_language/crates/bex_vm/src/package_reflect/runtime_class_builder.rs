@@ -31,8 +31,7 @@ use super::{
     type_kinds::{
         ReflectedTypeRow, WitnessField, alloc_compilation_error, alloc_with_meta,
         compiler_diagnostic, is_baml_identifier, prepare_class_witnesses, reflected_class_fields,
-        reflected_type_row, register_class_witnesses, string_map_rows, validate_class_witnesses,
-        with_meta_row,
+        reflected_type_row, register_class_witnesses, validate_class_witnesses, with_meta_row,
     },
 };
 use crate::{BexVm, errors::VmRustFnError};
@@ -545,25 +544,6 @@ impl BamlClassClassPendingType for PackageReflectImpl {
         resolve_pending_if_ready(vm, *pendingtype, &[])
             .ok()
             .flatten()
-    }
-
-    fn _meta(
-        vm: &mut BexVm,
-        pendingtype: &Value,
-        alias: Option<&bex_str::BexStr>,
-        description: Option<&bex_str::BexStr>,
-        docstring: Option<&bex_str::BexStr>,
-        other: Option<&IndexMap<bex_str::BexStr, Value>>,
-    ) -> Value {
-        let other = string_map_rows(vm, other);
-        alloc_with_meta(
-            vm,
-            *pendingtype,
-            alias.map(bex_str::BexStr::as_str),
-            description.map(bex_str::BexStr::as_str),
-            docstring.map(bex_str::BexStr::as_str),
-            &other,
-        )
     }
 }
 

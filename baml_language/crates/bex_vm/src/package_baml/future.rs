@@ -48,40 +48,6 @@ impl BamlClassFutureFuture for PackageBamlImpl {
         as_future(future).map_or(-1, |fut| fut.id().as_usize() as i64)
     }
 
-    fn is_settled(future: &Value) -> bool {
-        let Some(fut) = as_future(future) else {
-            return false;
-        };
-        !matches!(fut.read(), FutureRead::Pending(_))
-    }
-
-    fn is_cancelled(future: &Value) -> bool {
-        let Some(fut) = as_future(future) else {
-            return false;
-        };
-        matches!(fut.read(), FutureRead::Cancelled)
-    }
-
-    fn is_result(future: &Value) -> bool {
-        let Some(fut) = as_future(future) else {
-            return false;
-        };
-        matches!(fut.read(), FutureRead::Ready(_))
-    }
-
-    fn is_error(future: &Value) -> bool {
-        let Some(fut) = as_future(future) else {
-            return false;
-        };
-        // Surface `InternalError` as `is_error()` too — both are "future
-        // failed" from the user's point of view; the user-facing enum
-        // `State` has no separate `InternalError` variant.
-        matches!(
-            fut.read(),
-            FutureRead::Error(_) | FutureRead::InternalError(_)
-        )
-    }
-
     fn state(vm: &mut BexVm, future: &Value) -> Value {
         let Some(fut) = as_future(future) else {
             return Value::NULL;

@@ -35,7 +35,7 @@ class Float {
     /// float.inf().is_nan()   // false
     /// ```
     function is_nan(self) -> bool throws never {
-        $rust_function
+        self == float.nan()
     }
 
     /// Returns `true` if `self` is positive or negative infinity.
@@ -49,7 +49,7 @@ class Float {
     /// float.nan().is_infinite()                 // false
     /// ```
     function is_infinite(self) -> bool throws never {
-        $rust_function
+        self == float.inf() || self == -float.inf()
     }
 
     /// Returns `true` if `self` is neither NaN nor infinite. Subnormals and
@@ -186,7 +186,7 @@ class Float {
     /// (5.0).fract()    // 0.0
     /// ```
     function fract(self) -> float throws never {
-        $rust_function
+        self - self.trunc()
     }
 
     // ─── Rounding to int (fallible) ───────────────────────────────────────────
@@ -204,7 +204,7 @@ class Float {
     /// - `baml.errors.InvalidArgument` if `self` is NaN or `±inf`, or rounds to
     ///   a value outside the `int` range.
     function ifloor(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        root._float_to_int(self.floor(), "ifloor")
     }
 
     /// Like `ceil`, but returns `int`.
@@ -214,7 +214,7 @@ class Float {
     /// - `baml.errors.InvalidArgument` if `self` is NaN or `±inf`, or rounds to
     ///   a value outside the `int` range.
     function iceil(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        root._float_to_int(self.ceil(), "iceil")
     }
 
     /// Like `round`, but returns `int`.
@@ -224,7 +224,7 @@ class Float {
     /// - `baml.errors.InvalidArgument` if `self` is NaN or `±inf`, or rounds to
     ///   a value outside the `int` range.
     function iround(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        root._float_to_int(self.round(), "iround")
     }
 
     /// Like `trunc`, but returns `int`.
@@ -234,7 +234,7 @@ class Float {
     /// - `baml.errors.InvalidArgument` if `self` is NaN or `±inf`, or rounds to
     ///   a value outside the `int` range.
     function itrunc(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        root._float_to_int(self.trunc(), "itrunc")
     }
 
     // ─── Power / logarithm ────────────────────────────────────────────────────
@@ -566,28 +566,28 @@ class Float {
     /// Returns π, the ratio of a circle's circumference to its diameter, to
     /// float precision (about 15 decimal digits).
     function pi() -> float throws never {
-        $rust_function
+        3.141592653589793
     }
 
     /// Returns Euler's number `e`, the base of the natural logarithm.
     function e() -> float throws never {
-        $rust_function
+        2.718281828459045
     }
 
     /// Returns the golden ratio `φ = (1 + √5) / 2`, about `1.618`.
     function golden_ratio() -> float throws never {
-        $rust_function
+        1.618033988749895
     }
 
     /// Returns a NaN value. Test for it with `x.is_nan()`, never with equality.
     function nan() -> float throws never {
-        $rust_function
+        0.0 / 0.0
     }
 
     /// Returns positive infinity. Negate it — `-float.inf()` — for negative
     /// infinity.
     function inf() -> float throws never {
-        $rust_function
+        1.0 / 0.0
     }
 
     /// Returns the largest finite `float`, approximately
@@ -597,7 +597,7 @@ class Float {
     /// `float.inf()` is larger. Named `max_finite` rather than `max_value`
     /// (the `int` spelling) because `float`'s range includes the infinities.
     function max_finite() -> float throws never {
-        $rust_function
+        1.7976931348623157e308
     }
 
     /// Returns the smallest (most negative) finite `float`, approximately
@@ -607,7 +607,7 @@ class Float {
     /// one — some languages (notably Java's `Double.MIN_VALUE`) use the latter
     /// meaning for a similarly-named constant.
     function min_finite() -> float throws never {
-        $rust_function
+        -1.7976931348623157e308
     }
 
     /// Returns the machine epsilon: the difference between `1.0` and the next
@@ -617,11 +617,26 @@ class Float {
     /// e.g. `(a - b).abs() < float.epsilon() * scale`. It is *not* the smallest
     /// positive float, which is far smaller (`5e-324`, subnormal).
     function epsilon() -> float throws never {
-        $rust_function
+        2.220446049250313e-16
     }
 }
 
-// ─── Internal (private) native helpers ────────────────────────────────────────
+// ─── Internal (private) helpers ───────────────────────────────────────────────
+
+/// (internal) Range-checked conversion of an already-rounded float to `int`.
+function _float_to_int(value: float, op: string) -> int throws root.errors.InvalidArgument {
+    if (value.is_nan()) {
+        throw root.errors.InvalidArgument {
+            message: `float.${op}: cannot convert NaN to int`,
+        };
+    }
+    if (value < -9223372036854775808.0 || value >= 9223372036854775808.0) {
+        throw root.errors.InvalidArgument {
+            message: `float.${op}: ${value} is out of int range`,
+        };
+    }
+    root._trunc_to_int(value)
+}
 
 /// (internal) Truncates `value` toward zero and returns the integer part,
 /// saturating to `[int.min_value(), int.max_value()]` and mapping NaN to `0`.

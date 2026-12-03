@@ -56,61 +56,81 @@ class Type {
 
     /// The class view of this type, or `null` when it does not describe
     /// a class.
-    //baml:mut_vm
     function as_class(self) -> root.Class? throws never {
-        $rust_function
+        match (self.kind()) {
+            let view: root.Class => view,
+            _ => null,
+        }
     }
     /// The enum view of this type, or `null` when it does not describe
     /// an enum.
-    //baml:mut_vm
     function as_enum(self) -> root.Enum? throws never {
-        $rust_function
+        match (self.kind()) {
+            let view: root.Enum => view,
+            _ => null,
+        }
     }
     /// The union view of this type, or `null` when it does not describe
     /// a union.
-    //baml:mut_vm
     function as_union(self) -> root.Union? throws never {
-        $rust_function
+        match (self.kind()) {
+            let view: root.Union => view,
+            _ => null,
+        }
     }
     /// The literal view of this type, or `null` when it does not describe
     /// a literal.
-    //baml:mut_vm
     function as_literal(self) -> root.Literal? throws never {
-        $rust_function
+        match (self.kind()) {
+            let view: root.Literal => view,
+            _ => null,
+        }
     }
     /// The array view of this type, or `null` when it does not describe
     /// an array.
-    //baml:mut_vm
     function as_array(self) -> root.Array? throws never {
-        $rust_function
+        match (self.kind()) {
+            let view: root.Array => view,
+            _ => null,
+        }
     }
     /// The map view of this type, or `null` when it does not describe
     /// a map.
-    //baml:mut_vm
     function as_map(self) -> root.Map? throws never {
-        $rust_function
+        match (self.kind()) {
+            let view: root.Map => view,
+            _ => null,
+        }
     }
     /// The interface view of this type, or `null` when it does not describe
     /// an interface.
-    //baml:mut_vm
     function as_interface(self) -> root.Interface? throws never {
-        $rust_function
+        match (self.kind()) {
+            let view: root.Interface => view,
+            _ => null,
+        }
     }
     /// The primitive view of this type, or `null` when it does not describe
     /// a primitive.
-    //baml:mut_vm
     function as_primitive(self) -> root.Primitive? throws never {
-        $rust_function
+        match (self.kind()) {
+            let view: root.Primitive => view,
+            _ => null,
+        }
     }
     /// The function view of this type, or `null` when it does not describe
     /// a function.
-    //baml:mut_vm
     function as_function(self) -> root.Function? throws never {
-        $rust_function
+        match (self.kind()) {
+            let view: root.Function => view,
+            _ => null,
+        }
     }
-    //baml:mut_vm
     function as_tuple(self) -> root.Tuple? throws never {
-        $rust_function
+        match (self.kind()) {
+            let view: root.Tuple => view,
+            _ => null,
+        }
     }
 
     /// (internal) Internal shared-render-boundary guard for BEP-066 R-1 and R-3.
@@ -127,19 +147,14 @@ class Type {
         docstring: string? = null,
         other: map<string, string>? = null,
     ) -> root.WithMeta<root.Type> throws never {
-        self._meta(alias, description, docstring, other)
-    }
-
-    /// (internal) The native backing `meta`; every argument is materialized.
-    //baml:mut_vm
-    function _meta(
-        self,
-        alias: string?,
-        description: string?,
-        docstring: string?,
-        other: map<string, string>?,
-    ) -> root.WithMeta<root.Type> throws never {
-        $rust_function
+        let wrapped: root.WithMeta<root.Type> = root.WithMeta {
+            ty: self,
+            alias: alias,
+            description: description,
+            docstring: docstring,
+            other: root._copy_string_map(other),
+        };
+        wrapped
     }
 
     /// (internal) The rendering behind `baml.ToString` for every type value.

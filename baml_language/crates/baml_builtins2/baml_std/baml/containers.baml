@@ -1052,7 +1052,11 @@ implement Summable for int[] {
     /// [].sum()          // 0
     /// ```
     function sum(self) -> int throws never {
-        root._sum_int(self)
+        let total = 0;
+        for (let x in self) {
+            total += x;
+        }
+        total
     }
 }
 
@@ -1074,7 +1078,11 @@ implement Summable for float[] {
     /// [].sum()                // 0.0
     /// ```
     function sum(self) -> float throws never {
-        root._sum_float(self)
+        let total = 0.0;
+        for (let x in self) {
+            total += x;
+        }
+        total
     }
 }
 
@@ -1147,39 +1155,29 @@ implement FloatStats for float[] {
     /// [].median()                     // throws InvalidArgument
     /// ```
     function median(self) -> float throws root.errors.InvalidArgument {
-        root._median_float(self)
+        let n = self.length();
+        if (n == 0) {
+            throw root.errors.InvalidArgument {
+                message: "float[].median: cannot take the median of an empty array",
+            };
+        }
+        let sorted = self.slice(0, n);
+        sorted.sort_by((a: float, b: float) -> root.ops.Ordering throws never {
+            a.cmp(b)
+        });
+        let mid = n / 2;
+        if (n % 2 == 1) {
+            return sorted[mid];
+        }
+        let a = sorted[mid - 1];
+        let b = sorted[mid];
+        if (a.is_infinite() || b.is_infinite() || a.is_nan() || b.is_nan()) {
+            return (a + b) / 2.0;
+        }
+        if (a.abs() < 1e300 && b.abs() < 1e300) {
+            (a + b) / 2.0
+        } else {
+            a / 2.0 + b / 2.0
+        }
     }
-}
-
-// ─── Native backings for the numeric-array reductions ─────────────────────────
-// Private helpers (leading `_`) that were formerly the public `baml.math.*`
-// aggregation builtins. The method forms above and `Summable.sum` are now the
-// only public surface; these are the thin native shims they delegate to.
-
-/// (internal) Native backing for `int[].sum()`; call that instead. Adds every
-/// element left to right starting from `0`, wrapping like `+`. The empty array
-/// sums to `0`.
-function _sum_int(values: int[]) -> int throws never {
-    $rust_function
-}
-
-/// (internal) Native backing for `float[].sum()`; call that instead. Adds every
-/// element left to right starting from `0.0` with plain sequential IEEE 754
-/// addition; the empty array sums to `0.0`. Never fails — a total too large to
-/// represent becomes an infinity.
-//baml:vm
-function _sum_float(values: float[]) -> float throws never {
-    $rust_function
-}
-
-/// (internal) Native backing for `float[].median()`; call that instead. Sorts a
-/// *copy* of `values` by BAML's total float order and returns the middle element,
-/// or the mean of the two middle elements for an even count, leaving `values`
-/// untouched.
-///
-/// # Throws
-/// - `baml.errors.InvalidArgument` when `values` is empty.
-//baml:vm
-function _median_float(values: float[]) -> float throws root.errors.InvalidArgument {
-    $rust_function
 }

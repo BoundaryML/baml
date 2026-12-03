@@ -1646,20 +1646,6 @@ impl io::IoNamespaceFs for DefaultIoOps {
         })
     }
 
-    fn write(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _path: String,
-        _content: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "filesystem".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-
     fn write_bytes(
         &self,
         _h: &Arc<BexHeap>,
@@ -1966,31 +1952,7 @@ impl io::IoNamespaceIo for DefaultIoOps {
             message: "Operation not supported on this platform".to_string(),
         })
     }
-    fn println(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _s: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "stdio".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
     fn eprint(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _s: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "stdio".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn eprintln(
         &self,
         _h: &Arc<BexHeap>,
         _c: CallId,
@@ -2453,22 +2415,10 @@ impl IoSysOpsBuilder {
                 t.__glue_baml_io_print(heap, permit, args, ctx, call_id)
             })
         };
-        self.inner.baml_io_println = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_io_println(heap, permit, args, ctx, call_id)
-            })
-        };
         self.inner.baml_io_eprint = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_io_eprint(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_io_eprintln = {
             let t = instance;
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_io_eprintln(heap, permit, args, ctx, call_id)
+                t.__glue_baml_io_eprint(heap, permit, args, ctx, call_id)
             })
         };
         self
@@ -2539,12 +2489,6 @@ impl IoSysOpsBuilder {
             let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
                 t.__glue_baml_fs_read(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_fs_write = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_fs_write(heap, permit, args, ctx, call_id)
             })
         };
         self.inner.baml_fs_write_bytes = {
