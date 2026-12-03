@@ -130,10 +130,15 @@ void baml_lib_shutdown(void);
  * count), "method_of" (a type id or null) and "may_wait" (true when the
  * function can sleep, await, spawn, do I/O or call a function value: such a
  * function is refused on targets that cannot switch tasks, today every target
- * but aarch64). Types also carry "qualified_name"; the list holds every class
- * and enum an exported signature can carry. "opaque" types cross as handles.
- * A function whose signature reaches an erased type (a generic function, a
- * generic class, a recursive alias) is left out of the library at pack time.
+ * but aarch64; when a class hook can wait, every function is marked, and the
+ * refusal names the hook). Types also carry "qualified_name" and, for a
+ * class, "type_params"; the list holds every class and enum the program
+ * emits. "opaque" types cross as handles. A host cannot send an instance of a
+ * generic class ("type_params" > 0). `baml pack --shared` leaves out (with a
+ * warning) every generic function, and every function whose parameters or
+ * result reach, through type arguments, class fields, lists, maps, optionals,
+ * tuples, unions or interface type arguments, a generic class or an erased
+ * type (a recursive alias such as `json`, a resource or prompt type).
  * Copies the JSON into `out` when `out` is non-NULL and it fits, and returns
  * its length (0 when not initialized). Call with out = NULL to ask the length.
  */

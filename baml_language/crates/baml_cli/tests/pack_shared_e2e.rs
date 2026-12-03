@@ -996,6 +996,85 @@ function make_box() -> unknown throws never {
 function echo_int(x: int) -> int throws never { x }
 "#;
 
+/// A generic class whose type parameter is in no field (the second review's
+/// N1): compiled code reads `T` from the instance (here through a generic
+/// interface impl), so a host-built instance with empty type arguments
+/// crashed the host. Every generic class is refused now.
+const GENERIC_SRC: &str = r#"
+class Person {
+    name: string,
+    age: int,
+}
+
+class JParser<T> {
+    src: string,
+}
+
+interface Getter<T> {
+    function get(self) -> T throws unknown;
+}
+
+implements<T> Getter<T> for JParser<T> {
+    function get(self) -> T {
+        baml.json.decode<T>(self.src)
+    }
+}
+
+function parser_name(p: JParser<Person>) -> string {
+    let g: Getter<Person> = p;
+    g.get().name
+}
+function iface_name(g: Getter<Person>) -> string { g.get().name }
+function unk_iface(x: unknown) -> string {
+    match (x) {
+        let g: Getter<Person> => g.get().name,
+        _ => "no",
+    }
+}
+function hidden_is<T>(x: int) -> int { x }
+function echo_int(x: int) -> int throws never { x }
+"#;
+
+#[test]
+fn shared_generic_classes_are_refused() {
+    let (_, res) = pack_shared_with("generic_named", GENERIC_SRC, &["-f", "parser_name"]);
+    let err =
+        String::from_utf8_lossy(&res.stderr).to_string() + &String::from_utf8_lossy(&res.stdout);
+    assert!(!res.status.success(), "parser_name must be refused: {err}");
+    assert!(err.contains("class `JParser` is generic"), "{err}");
+
+    let (path, res) = pack_shared_with("generic", GENERIC_SRC, &[]);
+    let out =
+        String::from_utf8_lossy(&res.stderr).to_string() + &String::from_utf8_lossy(&res.stdout);
+    assert!(res.status.success(), "{out}");
+    assert!(out.contains("`parser_name`"), "{out}");
+    assert!(out.contains("`hidden_is` is generic"), "{out}");
+    let h = Host::load(&path, false);
+    for f in ["parser_name", "hidden_is"] {
+        assert!(!h.ids.contains_key(f), "{f} must not be exported");
+    }
+    let jp = h.type_id("JParser");
+    assert_eq!(h.type_def(u64::from(jp))["type_params"], 1);
+    // The reviewer's inputs, by type id through an interface and `unknown`:
+    // refused, whatever `src` holds.
+    for src in ["5", "\"hello\"", "{}", "[1]"] {
+        for f in ["iface_name", "unk_iface"] {
+            let args = W::new().arg().u8(10).u32(jp).str(src).bytes();
+            let r = h.sync(f, &args);
+            assert_eq!(r.0, REFUSED, "{f}({src}): {}", text(&r));
+            // Off aarch64 the call is refused earlier: interface calls can wait.
+            if cfg!(target_arch = "aarch64") {
+                assert!(text(&r).contains("generic class"), "{}", text(&r));
+            }
+        }
+    }
+    let v = h.returned(
+        "echo_int",
+        h.sync("echo_int", &W::new().arg().i64(3).bytes()),
+    );
+    assert_eq!(v, json!(3));
+}
+
 #[test]
 fn shared_erased_types_are_refused() {
     // Named on the command line: the pack fails and names the function and type.
@@ -1004,7 +1083,7 @@ fn shared_erased_types_are_refused() {
         String::from_utf8_lossy(&res.stderr).to_string() + &String::from_utf8_lossy(&res.stdout);
     assert!(!res.status.success(), "box_name must be refused: {err}");
     assert!(
-        err.contains("box_name") && err.contains("Box.value"),
+        err.contains("box_name") && err.contains("class `Box` is generic"),
         "{err}"
     );
 
@@ -1058,7 +1137,7 @@ fn shared_erased_types_are_refused() {
         let args = W::new().arg().u8(10).u32(id).u8(4).str("AAAA").bytes();
         let r = h.sync("unk_box", &args);
         assert_eq!(r.0, REFUSED, "{}", text(&r));
-        assert!(text(&r).contains("does not know"), "{}", text(&r));
+        assert!(text(&r).contains("generic class"), "{}", text(&r));
         let args = W::new().arg().u8(10).u32(id).u8(2).i64(5).bytes();
         let r = h.sync("unk_box", &args);
         assert_eq!(r.0, REFUSED, "{}", text(&r));

@@ -305,7 +305,10 @@ impl Program {
                         })
                     })
                     .collect();
-                json!({ "id": id, "name": name, "qualified_name": qualified, "kind": "class", "fields": fields })
+                // A generic class is listed (its instances reach a host through
+                // `unknown`), but a host cannot send one back.
+                json!({ "id": id, "name": name, "qualified_name": qualified, "kind": "class",
+                        "type_params": class.generic_count, "fields": fields })
             }
             TypeKind::Enum if !ty.class.is_null() => {
                 // SAFETY: `ty.class` is a static enum `ClassObject`.

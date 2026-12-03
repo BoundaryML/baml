@@ -316,6 +316,19 @@ impl<'a> Decoder<'_, '_, 'a> {
     }
 
     /// Typed fields of an instance of `class`, in declaration order.
+    /// Refuses an instance of a generic class: compiled code reads its type
+    /// arguments from the instance (a generic interface impl, `x is T`), and
+    /// a host cannot give it any yet.
+    fn refuse_generic(&self, cls: &ClassObject, class: *const ClassObject) -> Result<(), String> {
+        if cls.generic_count == 0 {
+            return Ok(());
+        }
+        Err(format!(
+            "`{}` is a generic class: a host cannot give an instance its type arguments yet",
+            self.program.qualified_name(class)
+        ))
+    }
+
     unsafe fn decode_instance(
         &mut self,
         class: *const ClassObject,
@@ -329,6 +342,7 @@ impl<'a> Decoder<'_, '_, 'a> {
         if is_opaque_class(cls) {
             return Err(handle_needed(&format!("`{}`", class_name(class))));
         }
+        self.refuse_generic(cls, class)?;
         let mark = self.worker.root_mark();
         // SAFETY: `class` is a valid class object.
         let inst = unsafe { self.worker.alloc_instance(class) };
@@ -410,6 +424,7 @@ impl<'a> Decoder<'_, '_, 'a> {
                 if is_opaque_class(cls) {
                     return Err(handle_needed(&format!("`{}`", class_name(class))));
                 }
+                self.refuse_generic(cls, class)?;
                 let fields = class_fields(cls);
                 let mut values = Vec::with_capacity(fields.len().min(self.r.remaining()));
                 for fd in fields {
@@ -484,6 +499,7 @@ impl<'a> Decoder<'_, '_, 'a> {
                 if is_opaque_class(cls) {
                     return Err(handle_needed(&format!("`{}`", class_name(t.class))));
                 }
+                self.refuse_generic(cls, t.class)?;
                 let fields = class_fields(cls);
                 let mut values = Vec::with_capacity(fields.len().min(self.r.remaining()));
                 for fd in fields {
@@ -651,6 +667,7 @@ impl<'a> Decoder<'_, '_, 'a> {
     ) -> Result<Value, String> {
         // SAFETY: static class object (checked when read).
         let cls = unsafe { &*class };
+        self.refuse_generic(cls, class)?;
         let descs = class_fields(cls);
         if descs.len() != fields.len() {
             return Err(format!("`{}` field count mismatch", class_name(class)));
