@@ -122,10 +122,16 @@ fn supported(
         | GoTy::Bool
         | GoTy::Null
         | GoTy::Uint8Array
-        | GoTy::Json
         | GoTy::Literal(_)
         | GoTy::Enum(_)
         | GoTy::EnumVariant(..) => Ok(()),
+        // `json` is a recursive alias: its self-reference is an erased type,
+        // and `baml pack --native --shared` leaves out every function whose
+        // signature reaches one (bex2_boundary README, "erased").
+        GoTy::Json => Err(
+            "`baml.json.json` is a recursive alias, and the native library leaves out functions that reach one"
+                .to_string(),
+        ),
         GoTy::Media(_) => Err("media values do not compile natively yet".to_string()),
         GoTy::ReflectedType => Err(
             "`type` values need handles, which the native library does not support yet".to_string(),
@@ -2211,7 +2217,16 @@ mod tests {
                 Freshness::Regular,
             ),
         );
-        let pool = SymbolPool::from([llm, media, literal]);
+        let json = function(
+            &user("parse"),
+            vec![argument("s", Ty::String)],
+            Ty::TypeAlias(Name::new(
+                BaseName::new("baml"),
+                vec![BaseName::new("json")],
+                BaseName::new("json"),
+            )),
+        );
+        let pool = SymbolPool::from([llm, media, literal, json]);
         let generated = native(&pool);
         let reason = |fqn: &str| -> Option<&SkipWarning> {
             generated.warnings.iter().find(|warning| warning.fqn == fqn)
@@ -2223,6 +2238,11 @@ mod tests {
             generated.warnings
         );
         assert!(reason("user.hello").is_none());
+        assert!(
+            reason("user.parse").is_some_and(|w| w.reason.contains("recursive alias")),
+            "{:?}",
+            generated.warnings
+        );
         let functions = file(&generated, "native_functions.go");
         assert!(functions.contains("func Hello("));
         assert!(!functions.contains("func Extract("));
