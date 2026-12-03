@@ -8,10 +8,10 @@
  * memory: results are copied into buffers the host passes.
  *
  * Threads: every function may be called from any thread, at the same time,
- * except `baml_lib_init` and `baml_lib_shutdown`, which must not race with any
- * other call; the one exception is `baml_lib_call_sync`, which may be running
- * on other threads when `baml_lib_shutdown` starts (see there). Function ids
- * and type ids come from `baml_lib_describe`.
+ * including while `baml_lib_shutdown` runs (once it has started, they
+ * report BAML_LIB_ERR_NOT_INITIALIZED or refuse the call). `baml_lib_init`
+ * and `baml_lib_shutdown` are serialized with each other. Function ids and
+ * type ids come from `baml_lib_describe`.
  *
  * Host stack: a calling thread needs at least 64 KiB of free stack. BAML code,
  * argument decoding and result encoding never run on the host thread's stack:
@@ -50,7 +50,8 @@ extern "C" {
 #define BAML_LIB_UNKNOWN_CALL 4          /* no such call (finished, or never started) */
 #define BAML_LIB_ERR_NOT_INITIALIZED (-1)
 #define BAML_LIB_ERR_INVALID_ARGUMENT (-2) /* null pointer with a non-zero length */
-#define BAML_LIB_ERR_INIT_FAILED (-3)      /* program init threw; message returned */
+#define BAML_LIB_ERR_INIT_FAILED (-3)      /* init failed: program init threw, or a worker
+                                              thread could not start; message returned */
 #define BAML_LIB_ERR_INTERNAL (-4)         /* a bug in the library; it did not crash */
 
 /* Call status (see the crate README, "Results"). */
@@ -103,13 +104,14 @@ int32_t baml_lib_init(const baml_lib_config *config, uint8_t *err, size_t err_ca
 
 /*
  * Stops the workers and frees the runtime. New calls are refused at once.
- * Threads inside baml_lib_call_sync may keep running: shutdown first waits
- * until each of them is blocked waiting or done (so a call that computes
- * without waiting finishes, and its thread gets its result; cancellation
- * cannot stop it yet), then stops the workers. A thread blocked waiting
- * returns BAML_LIB_CANCELLED. Async calls still in flight end without an
- * event. Remove the wake fd from your poll set first: it is closed, and its
- * number may be reused. baml_lib_init may be called again after.
+ * Shutdown then blocks until every running call is blocked waiting or done:
+ * a call that computes without waiting runs to its end first (cancellation
+ * cannot stop it yet), so one that computes forever blocks shutdown, and any
+ * baml_lib_init behind it, forever. Then it stops the workers. A thread
+ * blocked in baml_lib_call_sync returns BAML_LIB_CANCELLED; async calls still
+ * in flight end without an event. Remove the wake fd from your poll set
+ * first: it is closed, and its number may be reused. baml_lib_init may be
+ * called again after.
  */
 void baml_lib_shutdown(void);
 

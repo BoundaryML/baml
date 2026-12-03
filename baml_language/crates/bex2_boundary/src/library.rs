@@ -346,11 +346,20 @@ impl Library {
                     .func(id)
                     .ok_or_else(|| format!("no function with id {target}"))?;
                 if !cfg!(target_arch = "aarch64") && self.program.info(id).may_wait {
-                    return Err(format!(
-                        "function `{}` can wait (sleep, await, spawn, I/O, or a call through a \
-                         function value), and this platform cannot switch tasks yet",
-                        self.program.info(id).qualified
-                    ));
+                    let name = &self.program.info(id).qualified;
+                    return Err(match self.program.wait_hook {
+                        Some(hook) => format!(
+                            "function `{name}` counts as able to wait because class hook \
+                             `{hook}` can wait (class hooks run during collections, \
+                             comparisons, interpolation and JSON, which any function can \
+                             reach), and this platform cannot switch tasks yet"
+                        ),
+                        None => format!(
+                            "function `{name}` can wait (sleep, await, spawn, I/O, or a call \
+                             through a function value), and this platform cannot switch tasks \
+                             yet"
+                        ),
+                    });
                 }
                 Ok((id, f))
             }
@@ -849,17 +858,19 @@ impl ServiceCall for Request {
         task: *mut BexTask,
         outcome: ServiceOutcome,
     ) {
+        // Completion against `cancel`: see `Library::cancel`. A cancel that
+        // returned OK always ends as Cancelled, even after refused arguments.
+        if matches!(self.delivery, Some(Delivery::Queue)) {
+            self.lib.calls.lock().unwrap().remove(&self.call);
+        }
+        let cancelled = self.token.is_cancelled();
         let (status, bytes) = match outcome {
+            ServiceOutcome::Refused(_) if cancelled => (Status::Cancelled, Vec::new()),
             ServiceOutcome::Refused(why) => (Status::Refused, why.into_bytes()),
-            ServiceOutcome::Completed => {
-                // Completion against `cancel`: see `Library::cancel`.
-                if matches!(self.delivery, Some(Delivery::Queue)) {
-                    self.lib.calls.lock().unwrap().remove(&self.call);
-                }
-                let cancelled = self.token.is_cancelled();
-                // SAFETY: forwarded scheduler contract (live slot, no parking).
-                unsafe { self.lib.outcome(worker, task, self.func, cancelled) }
-            }
+            // SAFETY: forwarded scheduler contract (live slot, no parking).
+            ServiceOutcome::Completed => unsafe {
+                self.lib.outcome(worker, task, self.func, cancelled)
+            },
         };
         if let Some(delivery) = self.delivery.take() {
             self.lib.deliver(self.call, delivery, status, bytes);

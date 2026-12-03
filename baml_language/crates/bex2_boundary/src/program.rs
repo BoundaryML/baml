@@ -47,6 +47,9 @@ pub struct Program {
     class_ids: HashMap<usize, u32>,
     /// `ClassObject` address → qualified name, for every emitted class and enum.
     qualified: HashMap<usize, &'static str>,
+    /// The class hook that can wait and so marks every function as able to
+    /// wait (named in refusals), if any.
+    pub wait_hook: Option<&'static str>,
 }
 
 // SAFETY: every pointer here targets immutable static `.rodata` of the program.
@@ -124,12 +127,17 @@ impl Program {
             });
         }
 
+        let wait_hook = ext
+            .filter(|e| !e.wait_hook_ptr.is_null())
+            // SAFETY: static name bytes.
+            .map(|e| unsafe { static_str(e.wait_hook_ptr, e.wait_hook_len) });
         let mut prog = Self {
             funcs,
             infos,
             types: Vec::new(),
             class_ids: HashMap::new(),
             qualified,
+            wait_hook,
         };
         for t in listed {
             if t.ty.is_null() {

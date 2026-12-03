@@ -2643,13 +2643,14 @@ fn analyze_func_local_may_park(
 /// Class hooks (`cleanup`, `Equals`, `ToString`, `FromJson`, `ToJson`) run
 /// from the runtime (a collection, `==`, interpolation, JSON), not from a
 /// call the MIR shows, so they have no edge. When any hook can park, every
-/// function is marked: nearly any function may allocate or compare.
+/// function is marked: nearly any function may allocate or compare. That
+/// hook is returned too, so a refusal can name it.
 pub(crate) fn compute_may_park(
     program: &LinkedMirProgram,
     top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
     funcs: &[CompiledFuncSpec],
     class_hooks: &FxHashMap<TypeDefId, ClassHooks>,
-) -> Vec<bool> {
+) -> (Vec<bool>, Option<FuncId>) {
     let mut may_park = vec![false; funcs.len()];
     let mut edges: Vec<Vec<CompiledFuncId>> = vec![Vec::new(); funcs.len()];
     for (idx, spec) in funcs.iter().enumerate() {
@@ -2668,20 +2669,21 @@ pub(crate) fn compute_may_park(
             break;
         }
     }
-    let hook_parks = class_hooks.values().any(|h| {
-        [h.from_json, h.to_json, h.eq, h.to_string, h.cleanup]
-            .into_iter()
-            .flatten()
-            .any(|fid| {
-                top_level_funcs
-                    .get(&fid)
-                    .is_some_and(|c| may_park[c.as_usize()])
-            })
-    });
-    if hook_parks {
+    // Deterministic: the first such hook in function-id order.
+    let wait_hook = class_hooks
+        .values()
+        .flat_map(|h| [h.from_json, h.to_json, h.eq, h.to_string, h.cleanup])
+        .flatten()
+        .filter(|fid| {
+            top_level_funcs
+                .get(fid)
+                .is_some_and(|c| may_park[c.as_usize()])
+        })
+        .min_by_key(|fid| fid.raw());
+    if wait_hook.is_some() {
         may_park.fill(true);
     }
-    may_park
+    (may_park, wait_hook)
 }
 
 /// Conservative monotone fixed-point pass computing `spec.can_throw` across all

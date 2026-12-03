@@ -428,7 +428,12 @@ impl<'a> Decoder<'_, '_, 'a> {
                 let fields = class_fields(cls);
                 let mut values = Vec::with_capacity(fields.len().min(self.r.remaining()));
                 for fd in fields {
-                    values.push(self.read_typed_dyn(fd.ty, depth + 1)?);
+                    let v = self.read_typed_dyn(fd.ty, depth + 1).map_err(|e| {
+                        // SAFETY: static field name.
+                        let name = unsafe { static_str(fd.name_ptr, fd.name_len) };
+                        format!("field `{name}`: {e}")
+                    })?;
+                    values.push(v);
                 }
                 Dyn::Instance(class, values)
             }
@@ -503,7 +508,12 @@ impl<'a> Decoder<'_, '_, 'a> {
                 let fields = class_fields(cls);
                 let mut values = Vec::with_capacity(fields.len().min(self.r.remaining()));
                 for fd in fields {
-                    values.push(self.read_typed_dyn(fd.ty, depth + 1)?);
+                    let v = self.read_typed_dyn(fd.ty, depth + 1).map_err(|e| {
+                        // SAFETY: static field name.
+                        let name = unsafe { static_str(fd.name_ptr, fd.name_len) };
+                        format!("field `{name}`: {e}")
+                    })?;
+                    values.push(v);
                 }
                 Dyn::Instance(t.class, values)
             }
@@ -513,7 +523,7 @@ impl<'a> Decoder<'_, '_, 'a> {
                 Dyn::Enum(t.class, idx)
             }
             TypeKind::Optional => {
-                if self.r.bool()? {
+                if self.r.present()? {
                     self.read_typed_dyn(arg(t, 0), depth + 1)?
                 } else {
                     Dyn::Null

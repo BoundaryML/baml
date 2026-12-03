@@ -2388,6 +2388,16 @@ function make(n: int) -> int throws never {
 "#;
     let h = Host::load(&pack_shared("boundary_wait_cleanup", src), false);
     assert_eq!(h.func("make")["may_wait"], true);
+    if !cfg!(target_arch = "aarch64") {
+        // The refusal names the hook, not the function's own code.
+        let r = h.sync("make", &W::new().arg().i64(1).bytes());
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        assert!(
+            text(&r).contains("class hook `Res.cleanup`"),
+            "{}",
+            text(&r)
+        );
+    }
 }
 
 /// Minor review finding: the result of a failed `call_sync` is zeroed.
