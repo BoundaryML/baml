@@ -706,6 +706,23 @@ fn remap_realized_ty_in_place(ty: &mut bcu_mir::RealizedTy, remap: &DeltaRemap) 
     }
 }
 
+fn remap_runtime_ty_in_place(ty: &mut bcu_mir::RuntimeTy, remap: &DeltaRemap) {
+    if remap.types_are_identity() {
+        return;
+    }
+    let mut changed = false;
+    let mapped = ty.map_heads(&mut |id: &TypeDefId| {
+        let new_id = remap.type_def(*id);
+        if new_id != *id {
+            changed = true;
+        }
+        new_id
+    });
+    if changed {
+        *ty = mapped;
+    }
+}
+
 struct DeltaInPlaceRemapper<'a, 'db> {
     remap: &'a DeltaRemap,
     lookup: &'a dyn BcuLookup<'db>,
@@ -1014,8 +1031,14 @@ impl DeltaInPlaceRemapper<'_, '_> {
                     remap_template_in_place(t, self.remap);
                 }
             }
-            bcu_mir::Rvalue::LoadType(template) => {
+            bcu_mir::Rvalue::LoadType {
+                template,
+                scoped_ty,
+            } => {
                 remap_template_in_place(template, self.remap);
+                if let Some(ty) = scoped_ty {
+                    remap_runtime_ty_in_place(ty, self.remap);
+                }
             }
         }
     }

@@ -364,7 +364,6 @@ fn template_discriminant(t: &TyTemplate) -> u8 {
         TyTemplate::EnumVariant(..) => 15,
         TyTemplate::Function { .. } => 16,
         TyTemplate::Future(..) => 17,
-        TyTemplate::RustType => 18,
         TyTemplate::Type => 19,
         TyTemplate::Resource => 20,
         TyTemplate::PromptAst => 21,
@@ -557,7 +556,6 @@ fn canonicalize_template(tmpl: &mut TyTemplate) {
         | TyTemplate::Literal(..)
         | TyTemplate::Enum(_)
         | TyTemplate::EnumVariant(..)
-        | TyTemplate::RustType
         | TyTemplate::Type
         | TyTemplate::Resource
         | TyTemplate::PromptAst
@@ -909,6 +907,7 @@ impl Relocator<'_> {
                 redact: c.redact,
                 declared_crossing: c.declared_crossing,
                 media: c.media,
+                rust_type: c.rust_type,
                 generic_param_count: c.generic_param_count,
                 methods: c
                     .methods
@@ -1568,7 +1567,13 @@ impl Relocator<'_> {
                     .map(|t| self.template(t))
                     .collect(),
             },
-            Rvalue::LoadType(t) => Rvalue::LoadType(self.template(t)),
+            Rvalue::LoadType {
+                template,
+                scoped_ty,
+            } => Rvalue::LoadType {
+                template: self.template(template),
+                scoped_ty: scoped_ty.as_deref().map(|ty| Box::new(self.runtime_ty(ty))),
+            },
             Rvalue::CurrentPackage => Rvalue::CurrentPackage,
         }
     }

@@ -1050,7 +1050,15 @@ impl Validator<'_> {
                     self.check_template(arg, ctx)?;
                 }
             }
-            Rvalue::LoadType(template) => self.check_template(template, ctx)?,
+            Rvalue::LoadType {
+                template,
+                scoped_ty,
+            } => {
+                self.check_template(template, ctx)?;
+                if let Some(ty) = scoped_ty {
+                    self.check_runtime_ty(ty, ctx)?;
+                }
+            }
         }
         Ok(())
     }

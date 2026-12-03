@@ -380,7 +380,10 @@ pub(crate) fn direct_call<'db>(
     {
         let dead = push_block_like(body, at);
         body.blocks[dead.0].terminator = Some(Terminator::Unreachable);
-        (Place::Local(push_local(interner, body, RuntimeTy::Never)), dead)
+        (
+            Place::Local(push_local(interner, body, RuntimeTy::Never)),
+            dead,
+        )
     } else {
         (destination, target)
     };
@@ -404,7 +407,7 @@ pub(crate) fn returns_never(db: &dyn crate::Db, function: FunctionRef<'_>) -> bo
         baml_type::Ty::Never => true,
         baml_type::Ty::TypeAlias(head) => matches!(
             crate::RuntimeLowering::of(db, head.root()).convert(ty),
-            RuntimeTy::Never
+            crate::DeclRuntimeTy::Never
         ),
         _ => false,
     }

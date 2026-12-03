@@ -895,6 +895,14 @@ impl DependencyTable {
         self.owner
     }
 
+    /// The package bound to `slot` (`DepSlot::SELF` is [`Self::owner`]).
+    pub fn root_of(&self, slot: DepSlot) -> SourceRoot {
+        match slot.dependency_index() {
+            None => self.owner,
+            Some(idx) => self.entries[idx].0,
+        }
+    }
+
     /// Number of external dependency slots (excluding [`DepSlot::SELF`]).
     pub fn len(&self) -> usize {
         self.entries.len()

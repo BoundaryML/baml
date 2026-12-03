@@ -463,7 +463,7 @@ fn for_each_rvalue_read_local(rv: &Rvalue, f: &mut impl FnMut(Local)) {
         Rvalue::TraceHookSettings { .. }
         | Rvalue::Uint8Array(_)
         | Rvalue::MakeGenericFunction { .. }
-        | Rvalue::LoadType(_)
+        | Rvalue::LoadType { .. }
         | Rvalue::CurrentPackage => {}
     }
 }
@@ -689,7 +689,7 @@ fn apply_subst_to_rvalue(rv: &mut Rvalue, subst: &FxHashMap<Local, Operand>) -> 
         | Rvalue::IsOmitted(p)
         | Rvalue::Take(p) => apply_subst_to_place_locals(p, subst),
         Rvalue::Uint8Array(_)
-        | Rvalue::LoadType(_)
+        | Rvalue::LoadType { .. }
         | Rvalue::TraceHookSettings { .. }
         | Rvalue::CurrentPackage
         | Rvalue::MakeGenericFunction { .. } => false,
@@ -910,7 +910,7 @@ fn for_each_place_in_rvalue(rv: &mut Rvalue, f: &mut impl FnMut(&mut Place)) {
         Rvalue::TraceHookSettings { .. }
         | Rvalue::Uint8Array(_)
         | Rvalue::MakeGenericFunction { .. }
-        | Rvalue::LoadType(_)
+        | Rvalue::LoadType { .. }
         | Rvalue::CurrentPackage => {}
     }
 }
@@ -1202,7 +1202,7 @@ fn walk_rvalue_type_slots(rvalue: &Rvalue, f: &mut impl FnMut(u32)) {
             iface.for_each_type_arg_ref(f);
         }
         Rvalue::VirtualFieldAccess { iface, .. } => iface.for_each_type_arg_ref(f),
-        Rvalue::LoadType(t) => t.for_each_type_arg_ref(f),
+        Rvalue::LoadType { template: t, .. } => t.for_each_type_arg_ref(f),
         Rvalue::Use(_)
         | Rvalue::Narrow(_)
         | Rvalue::Widen(_)
@@ -1315,7 +1315,7 @@ fn for_each_rvalue_template(rvalue: &Rvalue, f: &mut impl FnMut(&TyTemplate)) {
             for_each_template_interface(iface, f);
         }
         Rvalue::VirtualFieldAccess { iface, .. } => for_each_template_interface(iface, f),
-        Rvalue::LoadType(t) => f(t),
+        Rvalue::LoadType { template: t, .. } => f(t),
         Rvalue::Use(_)
         | Rvalue::Narrow(_)
         | Rvalue::Widen(_)
@@ -1375,7 +1375,6 @@ fn runtime_ty_discriminant(t: &RuntimeTy) -> u8 {
         RuntimeTy::EnumVariant(..) => 15,
         RuntimeTy::Function { .. } => 16,
         RuntimeTy::Future(..) => 17,
-        RuntimeTy::RustType => 18,
         RuntimeTy::Type => 19,
         RuntimeTy::Resource => 20,
         RuntimeTy::PromptAst => 21,
@@ -1552,7 +1551,7 @@ fn for_each_rvalue_template_mut(rvalue: &mut Rvalue, f: &mut impl FnMut(&mut TyT
             iface.for_each_template_mut(f);
         }
         Rvalue::VirtualFieldAccess { iface, .. } => iface.for_each_template_mut(f),
-        Rvalue::LoadType(t) => f(t),
+        Rvalue::LoadType { template: t, .. } => f(t),
         Rvalue::Use(_)
         | Rvalue::Narrow(_)
         | Rvalue::Widen(_)

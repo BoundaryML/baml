@@ -576,7 +576,7 @@ impl<'a> Graph<'a> {
             Rvalue::MakeClosure { .. }
             | Rvalue::MakeVirtualFunction { .. }
             | Rvalue::MakeGenericFunction { .. }
-            | Rvalue::LoadType(_)
+            | Rvalue::LoadType { .. }
             | Rvalue::CurrentPackage
             | Rvalue::TraceHookSettings { .. } => Some(self.shared()),
             Rvalue::BinaryOp { .. }

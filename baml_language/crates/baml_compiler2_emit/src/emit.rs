@@ -2821,11 +2821,8 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 // iterator adapter's `self.source.next()` names
                 // `Iterator<Item = T>`, which otherwise rebuilds from the
                 // frame's type arguments on every call.
-                let dispatch_iface = TyTemplate::interface(
-                    iface.name,
-                    iface.generics.clone(),
-                    Box::default(),
-                );
+                let dispatch_iface =
+                    TyTemplate::interface(iface.name, iface.generics.clone(), Box::default());
                 let iface_template = self.target.anchor_template(&dispatch_iface);
                 let iface_const = self.add_constant(ConstValue::Type(iface_template));
                 let inst = self.emit(Instruction::LoadType(iface_const));

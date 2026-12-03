@@ -286,7 +286,7 @@ fn collect_place_bound_locals(body: &MirFunctionBody) -> FxHashSet<Local> {
             | Rvalue::IsOmitted(p)
             | Rvalue::Take(p) => scan_place_read(p, set),
             Rvalue::Uint8Array(_)
-            | Rvalue::LoadType(_)
+            | Rvalue::LoadType { .. }
             | Rvalue::TraceHookSettings { .. }
             | Rvalue::CurrentPackage
             | Rvalue::MakeGenericFunction { .. } => {}

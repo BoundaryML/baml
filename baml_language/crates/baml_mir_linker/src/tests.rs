@@ -152,6 +152,7 @@ fn class_decl(
         redact: false,
         declared_crossing: ClassCrossing::Fields,
         media: None,
+        rust_type: None,
         generic_param_count: 0,
         methods: methods
             .into_iter()
@@ -1855,7 +1856,10 @@ fn post_link_o2_recursion_guard_and_generic_template_substitution() {
             0,
             vec![stmt(StatementKind::Assign {
                 destination: Place::Local(Local(0)),
-                value: Rvalue::LoadType(TyTemplate::TypeArgRef(0)),
+                value: Rvalue::LoadType {
+                    template: TyTemplate::TypeArgRef(0),
+                    scoped_ty: None,
+                },
             })],
             Terminator::Return,
         )],
@@ -1888,7 +1892,10 @@ fn post_link_o2_recursion_guard_and_generic_template_substitution() {
                 0,
                 vec![stmt(StatementKind::Assign {
                     destination: Place::Local(Local(1)),
-                    value: Rvalue::LoadType(TyTemplate::Int),
+                    value: Rvalue::LoadType {
+                        template: TyTemplate::Int,
+                        scoped_ty: None,
+                    },
                 })],
                 Terminator::Call {
                     has_trace: false,
@@ -2013,7 +2020,10 @@ fn post_link_o2_recursion_guard_and_generic_template_substitution() {
                 matches!(
                     s.kind,
                     StatementKind::Assign {
-                        value: Rvalue::LoadType(TyTemplate::Int),
+                        value: Rvalue::LoadType {
+                            template: TyTemplate::Int,
+                            scoped_ty: None,
+                        },
                         ..
                     }
                 )
@@ -2270,15 +2280,24 @@ fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
                 vec![
                     stmt(StatementKind::Assign {
                         destination: Place::Local(Local(1)),
-                        value: Rvalue::LoadType(TyTemplate::Int),
+                        value: Rvalue::LoadType {
+                            template: TyTemplate::Int,
+                            scoped_ty: None,
+                        },
                     }),
                     stmt(StatementKind::Assign {
                         destination: Place::Local(Local(2)),
-                        value: Rvalue::LoadType(TyTemplate::String),
+                        value: Rvalue::LoadType {
+                            template: TyTemplate::String,
+                            scoped_ty: None,
+                        },
                     }),
                     stmt(StatementKind::Assign {
                         destination: Place::Local(Local(3)),
-                        value: Rvalue::LoadType(TyTemplate::Bool),
+                        value: Rvalue::LoadType {
+                            template: TyTemplate::Bool,
+                            scoped_ty: None,
+                        },
                     }),
                 ],
                 Terminator::Call {
@@ -2964,7 +2983,10 @@ fn p1_union_normalization_and_ground_projection_reduction_in_inline() {
                 0,
                 vec![stmt(StatementKind::Assign {
                     destination: Place::Local(Local(1)),
-                    value: Rvalue::LoadType(ty),
+                    value: Rvalue::LoadType {
+                        template: ty,
+                        scoped_ty: None,
+                    },
                 })],
                 Terminator::Call {
                     has_trace: false,

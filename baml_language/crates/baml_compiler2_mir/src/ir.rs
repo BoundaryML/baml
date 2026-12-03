@@ -91,7 +91,6 @@ fn contains_union<N: Clone>(ty: &baml_type::RuntimeTy<N>) -> bool {
         | RT::Literal(..)
         | RT::Enum(_)
         | RT::EnumVariant(..)
-        | RT::RustType
         | RT::Type
         | RT::Resource
         | RT::PromptAst
@@ -171,7 +170,6 @@ fn collect_aliases<N: Clone + PartialEq>(ty: &baml_type::Ty<N>, names: &mut Vec<
         | Ty::Literal(..)
         | Ty::Enum(_)
         | Ty::EnumVariant(..)
-        | Ty::RustType
         | Ty::Type
         | Ty::Resource
         | Ty::PromptAst

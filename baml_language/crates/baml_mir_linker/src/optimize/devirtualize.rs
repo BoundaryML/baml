@@ -529,7 +529,10 @@ pub(crate) fn devirtualize_call_terminator(
         body.blocks[block.0].statements.push(Statement {
             kind: StatementKind::Assign {
                 destination: Place::Local(tmp),
-                value: Rvalue::LoadType(tmpl.clone()),
+                value: Rvalue::LoadType {
+                    template: tmpl.clone(),
+                    scoped_ty: None,
+                },
             },
             span: None,
         });

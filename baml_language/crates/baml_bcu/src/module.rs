@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use baml_base::Name;
+use baml_base::{Name, RustPayloadKind};
 use baml_type::{
     ClassCrossing, MediaKind, StructuralInterface, WireName,
     wire::{DepSlot, Digest, Locator},
@@ -127,6 +127,7 @@ pub struct LocalClassDecl {
     pub redact: bool,
     pub declared_crossing: ClassCrossing,
     pub media: Option<MediaKind>,
+    pub rust_type: Option<RustPayloadKind>,
     pub generic_param_count: u32,
     /// Inherent methods in declaration order.
     pub methods: Vec<(Name, FuncId)>,

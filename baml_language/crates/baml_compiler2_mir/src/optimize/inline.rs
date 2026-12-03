@@ -190,7 +190,7 @@ fn scan<'db>(
     root: FunctionLoc<'db>,
     current_callee: &InlineCallee,
     frame: &crate::dispatch::Frame<'_>,
-    facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
+    facts: &baml_compiler2_hir_ty::facts::Facts<'db>,
     body: &mut MirFunctionBody,
     inline_scopes: &mut Vec<InlineScope>,
     arity: usize,
@@ -1236,7 +1236,9 @@ fn type_argument<'db>(
                 // inline. In that case, the template is authoritative.
                 let ty = match scoped_ty {
                     Some(ty) if !template.is_fully_concrete() => lookup.resolve_runtime_ty(ty),
-                    _ => lookup.resolve_template(template).substitute_symbolic(generics),
+                    _ => lookup
+                        .resolve_template(template)
+                        .substitute_symbolic(generics),
                 };
                 Some(TypeArgument {
                     template: template.clone(),
@@ -2239,9 +2241,7 @@ mod tests {
 
     /// bb0 enters a loop whose body makes the closure and whose handler,
     /// bb3, calls it. `make_block` is bb1, the loop body.
-    fn loop_with_a_handler_that_calls(
-        mut make_block: BasicBlock<'static>,
-    ) -> MirFunctionBody<'static> {
+    fn loop_with_a_handler_that_calls(mut make_block: BasicBlock) -> MirFunctionBody {
         make_block.unwind = Some(BlockId(3));
         body(vec![
             block(0, vec![], goto(1)),

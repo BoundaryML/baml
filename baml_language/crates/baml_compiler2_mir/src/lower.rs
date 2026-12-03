@@ -2796,7 +2796,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         body: AstExprId,
     ) -> Lowered<()> {
         let coll_ty = self.expr_ty(collection)?;
-        let coll_local = self.builder.temp(coll_ty);
+        let coll_local = self.temp(coll_ty);
         self.lower_expr(collection, Place::local(coll_local))?;
         if !self.builder.is_current_terminated() {
             self.builder.unreachable();
@@ -2813,7 +2813,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         self.builder.set_current_block(bb_body);
         self.declare_dead_pattern_bindings(binding, binding, DefinitionSite::Statement(stmt_id))?;
-        let body_temp = self.builder.temp(self.expr_ty(body)?);
+        let body_ty = self.expr_ty(body)?;
+        let body_temp = self.temp(body_ty);
         self.lower_expr(body, Place::local(body_temp))?;
         if !self.builder.is_current_terminated() {
             self.builder.unreachable();
@@ -12725,7 +12726,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 == Some(baml_type::StructuralInterface::ToString)
             && let Some(Operand::Copy(Place::Local(receiver))) = value_ops.get(self_arg)
             && let Some(rendering) =
-                primitive_rendering(&Tir2Ty::from(self.builder.local_ty(*receiver)))
+                primitive_rendering(&Tir2Ty::from(self.local_decl_ty(*receiver)))
         {
             match rendering {
                 PrimitiveRendering::Itself => {
@@ -12733,18 +12734,20 @@ impl<'db> LoweringContext<'_, 'db> {
                     self.assign_operand(dest.clone(), value);
                 }
                 PrimitiveRendering::Formatted => {
-                    let formatter = Operand::Constant(Constant::Function(self.lang_function(
+                    let func_ref = self.lang_function(
                         baml_base::LangPackage::Baml,
                         &[],
                         "_to_string_primitive",
-                    )));
+                    );
+                    let func_id = self.interner.intern_func(func_ref);
+                    let formatter = Operand::Constant(Constant::Function(func_id));
                     let target = self.builder.create_block();
                     if matches!(dest, Place::Local(_)) {
                         self.builder
                             .call(formatter, value_ops, dest.clone(), target);
                         self.builder.set_current_block(target);
                     } else {
-                        let tmp = self.builder.temp(RuntimeTy::String);
+                        let tmp = self.temp(RuntimeTy::String);
                         self.builder
                             .call(formatter, value_ops, Place::local(tmp), target);
                         self.builder.set_current_block(target);

@@ -1144,6 +1144,7 @@ impl<'db> ModuleInterner<'db> {
             redact: class.attrs.redact,
             declared_crossing: layout::class_crossing(db, DeclRef::Source(class_loc)),
             media: layout::class_media(db, DeclRef::Source(class_loc)),
+            rust_type: class.attrs.rust_type,
             generic_param_count: u32::try_from(class.generic_params.len())
                 .expect("generic_param_count fits u32"),
             methods,

@@ -47,9 +47,9 @@ impl WellKnownTypes {
                     continue;
                 }
                 let id = TypeDefId::new(u32::try_from(start + offset).expect("type id fits u32"));
-                if td.name.as_str() == WellKnownHead::AnyClass.name() {
+                if td.name == *WellKnownHead::AnyClass.item().name() {
                     out.any_class = Some(id);
-                } else if td.name.as_str() == WellKnownHead::AnyFunction.name() {
+                } else if td.name == *WellKnownHead::AnyFunction.item().name() {
                     out.any_function = Some(id);
                 }
             }
@@ -1390,7 +1390,7 @@ fn visit_rvalue(value: &mut Rvalue, f: &mut impl FnMut(&mut Place, Access)) {
         Rvalue::TraceHookSettings { .. }
         | Rvalue::Uint8Array(_)
         | Rvalue::MakeGenericFunction { .. }
-        | Rvalue::LoadType(_)
+        | Rvalue::LoadType { .. }
         | Rvalue::CurrentPackage => {}
     }
 }

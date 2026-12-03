@@ -150,7 +150,7 @@ pub(crate) fn walk_rvalue_places<'a>(rvalue: &'a Rvalue, f: &mut impl FnMut(&'a 
                 walk_operand_places(arg, f);
             }
         }
-        Rvalue::LoadType(_)
+        Rvalue::LoadType { .. }
         | Rvalue::TraceHookSettings { .. }
         | Rvalue::CurrentPackage
         | Rvalue::MakeGenericFunction { .. } => {}
@@ -345,7 +345,7 @@ pub(crate) fn rvalue_can_trap(rvalue: &Rvalue) -> bool {
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::MakeGenericFunctionFromValue { .. }
         | Rvalue::MakeVirtualFunction { .. }
-        | Rvalue::LoadType(_)
+        | Rvalue::LoadType { .. }
         | Rvalue::IsOmitted(_)
         | Rvalue::Take(_)
         | Rvalue::CurrentPackage => false,

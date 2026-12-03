@@ -739,7 +739,7 @@ fn type_argument(
         .find_map(|stmt| match &stmt.kind {
             StatementKind::Assign {
                 destination: Place::Local(defined),
-                value: Rvalue::LoadType(template),
+                value: Rvalue::LoadType { template, .. },
             } if defined == local => Some(template.clone()),
             _ => None,
         })
@@ -1595,7 +1595,6 @@ fn substitute_runtime_ty(
         | RuntimeTy::Literal(..)
         | RuntimeTy::Enum(_)
         | RuntimeTy::EnumVariant(_, _)
-        | RuntimeTy::RustType
         | RuntimeTy::Type
         | RuntimeTy::Resource
         | RuntimeTy::PromptAst
