@@ -150,6 +150,27 @@ filter = 'binary(=pack_e2e) | (binary(=telemetry_recording_e2e) & test(=packed_m
 platform = { host = 'cfg(windows)' }
 setup = 'baml_pack_host_win'
 
+# Native Cranelift pack end-to-end tests need the static `bex2_runtime` archive
+# (`libbex2_runtime.a` / `bex2_runtime.lib`, `--features entry,checks`) and the
+# optional `bex2_io` archive (`libbex2_io.a` / `bex2_io.lib`, `--features checks`)
+# as siblings of `baml-cli`. Build both once before nextest fans out cases; CI
+# can set BAML_RUNTIME_LIB_PREBUILT=1 for a no-build pass-through.
+[scripts.setup.bex2_runtime_lib_unix]
+command = './crates/baml_cli/tests/build-runtime-lib.sh'
+
+[scripts.setup.bex2_runtime_lib_win]
+command = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', './crates/baml_cli/tests/build-runtime-lib.ps1']
+
+[[profile.default.scripts]]
+filter = 'binary(=pack_native_e2e)'
+platform = { host = 'cfg(unix)' }
+setup = 'bex2_runtime_lib_unix'
+
+[[profile.default.scripts]]
+filter = 'binary(=pack_native_e2e)'
+platform = { host = 'cfg(windows)' }
+setup = 'bex2_runtime_lib_win'
+
 # java tests need the shared Gradle home staged (and, once the Java
 # bridge lands, the native bridge library built + per-fixture Gradle
 # dependency resolution warmed). fire only when a java sdk-test is
