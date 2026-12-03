@@ -267,7 +267,9 @@ type WakeFdFn = unsafe extern "C" fn() -> i32;
 type NextEventFn = unsafe extern "C" fn(*mut Ev, *mut u8, usize) -> i32;
 
 struct Host {
-    lib: libloading::Library,
+    /// Never closed: the C API does not support `dlclose` (a runtime thread
+    /// for I/O outlives shutdown), so the mapping stays for the process.
+    lib: std::mem::ManuallyDrop<libloading::Library>,
     call_fn: CallFn,
     call_sync_fn: CallSyncFn,
     take_fn: TakeFn,
@@ -337,7 +339,7 @@ impl Host {
                 wake_fd_fn: *lib.get(b"baml_lib_wake_fd").unwrap(),
                 next_event_fn: *lib.get(b"baml_lib_next_event").unwrap(),
                 stats_fn: *lib.get(b"baml_lib_stats").unwrap(),
-                lib,
+                lib: std::mem::ManuallyDrop::new(lib),
                 describe,
                 ids,
                 done: Mutex::new(HashMap::new()),
@@ -907,6 +909,15 @@ function triple(x: int) -> int throws never { x * 3 }
 function late(ms: int) -> string {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
     `late ${ms}`
+}
+function count_up(n: int) -> int throws never {
+    let i = 0;
+    let s = 0;
+    while (i < n) {
+        s += i % 7;
+        i += 1;
+    }
+    s
 }
 "#;
 
@@ -1969,18 +1980,59 @@ fn shared_calls_in_flight_cap() {
 /// M6: `shutdown` wakes a thread blocked in `call_sync` with `Cancelled`.
 #[cfg(target_arch = "aarch64")]
 #[test]
-fn shared_shutdown_wakes_a_blocked_sync_call() {
+fn shared_shutdown_waits_for_sync_calls() {
     type ShutdownFn = unsafe extern "C" fn();
     let host = Host::load(&pack_shared("boundary_shutdown_wait", OTHER_SRC), false);
+    // One thread blocks in a sleep; another computes for about a second and
+    // never waits. Shutdown starts while both are inside `call_sync`: in the
+    // review it freed the library under the computing one.
+    let h1 = Arc::clone(&host);
+    let sleeper = thread::spawn(move || h1.sync("late", &W::new().arg().i64(60_000).bytes()).0);
+    let n: i64 = 300_000_000;
     let h2 = Arc::clone(&host);
-    let t = thread::spawn(move || h2.sync("late", &W::new().arg().i64(60_000).bytes()).0);
-    thread::sleep(Duration::from_millis(200));
-    // SAFETY: the symbol has the declared C signature; the only other thread is blocked.
+    let counter = thread::spawn(move || h2.sync("count_up", &W::new().arg().i64(n).bytes()));
+    // Both calls are admitted (counted in flight) before shutdown starts. Where
+    // each one is then does not matter: shutdown waits until it waits or ends.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while host.stats()["calls_in_flight"] != json!(2) {
+        assert!(
+            Instant::now() < deadline,
+            "calls never started: {}",
+            host.stats()
+        );
+        thread::yield_now();
+    }
+    // SAFETY: the symbols have the declared C signatures; the other threads are
+    // inside `call_sync`, which may overlap shutdown.
     unsafe {
         let shutdown: ShutdownFn = *host.lib.get(b"baml_lib_shutdown").unwrap();
         shutdown();
     }
-    assert_eq!(t.join().unwrap(), CANCELLED);
+    assert_eq!(sleeper.join().unwrap(), CANCELLED);
+    let r = counter.join().unwrap();
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let expected: i64 = (0..n).map(|i| i % 7).sum();
+    assert_eq!(r.1, expected.to_le_bytes());
+    // Init again at once: nothing of the old library is in use any more (the
+    // review crashed here when a late call wrote into the freed one).
+    // SAFETY: as above; no other thread uses the library now.
+    unsafe {
+        let init: InitFn = *host.lib.get(b"baml_lib_init").unwrap();
+        assert_eq!(
+            init(
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut()
+            ),
+            OK
+        );
+    }
+    let v = host.returned(
+        "triple",
+        host.sync("triple", &W::new().arg().i64(5).bytes()),
+    );
+    assert_eq!(v, json!(15));
 }
 
 /// M3: `init` works when the host process has a non-UTF-8 argument.

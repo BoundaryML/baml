@@ -10,8 +10,8 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::{
-        Mutex,
-        atomic::{AtomicPtr, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicPtr, AtomicUsize, Ordering},
     },
 };
 
@@ -70,16 +70,38 @@ unsafe extern "C" {
     fn baml_program_init(worker: *mut c_void);
 }
 
-/// The running library, leaked until `baml_lib_shutdown`.
+/// The running library (`Arc::into_raw`), until `baml_lib_shutdown`.
 static LIB: AtomicPtr<Library> = AtomicPtr::new(ptr::null_mut());
+/// Threads between loading `LIB` and counting their reference (`lib_arc`).
+static ENTERING: AtomicUsize = AtomicUsize::new(0);
 /// Serializes `init` and `shutdown`.
 static LIFECYCLE: Mutex<()> = Mutex::new(());
 
+/// The library, for functions the host must not call concurrently with
+/// `baml_lib_shutdown`.
 fn lib() -> Option<&'static Library> {
     let p = LIB.load(Ordering::Acquire);
-    // SAFETY: a non-null pointer is a leaked `Box<Library>` that lives until
-    // `baml_lib_shutdown`, which the host must not call concurrently with others.
+    // SAFETY: a non-null pointer holds a strong count that `baml_lib_shutdown`
+    // releases, which the host must not call concurrently with this function.
     (!p.is_null()).then(|| unsafe { &*p })
+}
+
+/// A counted reference to the library, safe while `baml_lib_shutdown` runs
+/// on another thread: shutdown unpublishes the library, then waits until no
+/// thread is between loading the pointer and counting its reference.
+fn lib_arc() -> Option<Arc<Library>> {
+    ENTERING.fetch_add(1, Ordering::SeqCst);
+    let p = LIB.load(Ordering::SeqCst);
+    let out = (!p.is_null()).then(|| {
+        // SAFETY: `p` came from `Arc::into_raw` and its count is still held:
+        // shutdown releases it only after `ENTERING` drops back to zero.
+        unsafe {
+            Arc::increment_strong_count(p);
+            Arc::from_raw(p)
+        }
+    });
+    ENTERING.fetch_sub(1, Ordering::SeqCst);
+    out
 }
 
 /// Bytes the host passed in. `None` for a null pointer with a non-zero length.
@@ -167,7 +189,7 @@ pub unsafe extern "C" fn baml_lib_init(
         // SAFETY: the tables come from the program linked into this library.
         match unsafe { Library::start(&tables, cfg) } {
             Ok(lib) => {
-                LIB.store(Box::into_raw(Box::new(lib)), Ordering::Release);
+                LIB.store(Arc::into_raw(Arc::new(lib)).cast_mut(), Ordering::SeqCst);
                 BAML_LIB_OK
             }
             Err(msg) => {
@@ -194,24 +216,28 @@ unsafe fn write_message(msg: &str, out: *mut u8, cap: usize, len: *mut usize) {
     }
 }
 
-/// Stops the workers and frees the runtime. No other thread may be inside a
-/// `baml_lib_*` call. Waits for calls that compute without ever waiting.
+/// Stops the workers and frees the runtime. Threads may be inside
+/// `baml_lib_call_sync`: shutdown waits until each one is waiting or done
+/// (a call that computes without waiting finishes first), and a waiting one
+/// returns `Cancelled`. No other `baml_lib_*` call may run concurrently.
 #[unsafe(no_mangle)]
 pub extern "C" fn baml_lib_shutdown() {
     guard((), || {
         let _lock = LIFECYCLE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let p = LIB.swap(ptr::null_mut(), Ordering::AcqRel);
-        if !p.is_null() {
-            // SAFETY: `p` came from `Box::into_raw` in `baml_lib_init` and is taken once;
-            // it is stopped in place (requests held by tasks still read it while they
-            // drop), then freed.
-            unsafe {
-                Library::stop(p);
-                drop(Box::from_raw(p));
-            }
+        let p = LIB.swap(ptr::null_mut(), Ordering::SeqCst);
+        if p.is_null() {
+            return;
         }
+        // Threads that loaded `p` before the swap finish counting their reference.
+        while ENTERING.load(Ordering::SeqCst) != 0 {
+            std::thread::yield_now();
+        }
+        // SAFETY: `p` came from `Arc::into_raw` in `baml_lib_init` and its count is
+        // released once, here. Threads still finishing a call hold their own count.
+        let lib = unsafe { Arc::from_raw(p) };
+        lib.stop();
     });
 }
 
@@ -272,7 +298,7 @@ pub unsafe extern "C" fn baml_lib_call(
     timeout_ms: u64,
 ) -> u64 {
     guard(0, || {
-        let Some(lib) = lib() else { return 0 };
+        let Some(lib) = lib_arc() else { return 0 };
         // SAFETY: caller contract.
         let Some(bytes) = (unsafe { input(args, args_len) }) else {
             return 0;
@@ -312,7 +338,8 @@ pub unsafe extern "C" fn baml_lib_call_sync(
         }
     }
     guard(BAML_LIB_ERR_INTERNAL, || {
-        let Some(lib) = lib() else {
+        // Counted: shutdown may run while this thread computes or waits.
+        let Some(lib) = lib_arc() else {
             return BAML_LIB_ERR_NOT_INITIALIZED;
         };
         if result.is_null() {
