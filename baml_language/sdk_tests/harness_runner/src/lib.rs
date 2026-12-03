@@ -1163,6 +1163,14 @@ pub mod go {
                     }
                 }
             )*
+
+            /// The synthetic native fixture type-checks too.
+            mod native_edges_vet {
+                #[test]
+                fn native_vet() {
+                    $crate::run_go_vet_native("native_edges");
+                }
+            }
         };
     }
 

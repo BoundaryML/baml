@@ -96,6 +96,7 @@ pub fn run_all(ctx: &CodegenCtx) {
         }
     }
     stage_package_edges(&ctx.crate_dir);
+    stage_native_edges(&ctx.crate_dir);
 }
 
 /// This fixture is also generated a second time with `package_name` set,
@@ -627,6 +628,63 @@ fn synthetic_capability_class(
     class.generic_params = vec![BaseName::new("T")];
     (name, Symbol::Class(class))
 }
+
+/// A Go-only fixture of shapes that broke the native back end and that no
+/// shared fixture happened to contain (review of #5857): a union holding an
+/// optional union, also through an alias and as a class field; a doc
+/// comment that mentions `big.` above a function that does not spell
+/// `big.Int`; and a function with two defaulted parameters. Its
+/// `native_vet` test type-checks the native package.
+fn stage_native_edges(crate_dir: &Path) {
+    let user = |name: &str| Name::new(BaseName::new("user"), vec![], BaseName::new(name));
+    let ab = user("AB");
+    let holder = user("Holder");
+    let nested = || {
+        ty_union(vec![
+            ty_union(vec![ty_int(), ty_string(), Ty::Null]),
+            ty_bool(),
+        ])
+    };
+    let through_alias = || {
+        ty_union(vec![
+            ty_union(vec![ty_alias(ab.clone()), Ty::Null]),
+            ty_bool(),
+        ])
+    };
+    let mut documented = round_trip_function(user("ib"), ty_union(vec![ty_int(), Ty::Bigint]));
+    if let Symbol::Function(function) = &mut documented.1 {
+        function.docstring = Some("Returns a big.Int or an int. See big.NewInt.".to_string());
+    }
+    let mut def_two = round_trip_function(user("def_two"), ty_int());
+    if let Symbol::Function(function) = &mut def_two.1 {
+        function.arguments = synthetic_method(
+            "def_two",
+            vec![("a", ty_int(), true), ("b", ty_int(), true)],
+            ty_int(),
+        )
+        .arguments;
+    }
+    let pool = SymbolPool::from([
+        synthetic_type_alias(ab.clone(), ty_union(vec![ty_int(), ty_string()]), false),
+        synthetic_class(holder.clone(), vec![("v", nested())]),
+        round_trip_function(user("direct"), nested()),
+        round_trip_function(user("through_alias"), through_alias()),
+        round_trip_function(user("round_trip_holder"), ty_class(holder, vec![])),
+        round_trip_function(user("nested_list"), Ty::List(Box::new(nested()))),
+        documented,
+        def_two,
+    ]);
+    let output = sdkgen_go::to_source_code_with_bytecode(
+        &pool,
+        &[],
+        NamingConvention::Language,
+        "baml.local/sdk/baml_sdk",
+    );
+    stage_output(crate_dir, NATIVE_EDGES, output);
+    stage_native_sdk(crate_dir, NATIVE_EDGES, &pool, &[]);
+}
+
+const NATIVE_EDGES: &str = "native_edges";
 
 fn synthetic_method(name: &str, arguments: Vec<(&str, Ty, bool)>, return_type: Ty) -> Function {
     Function {
