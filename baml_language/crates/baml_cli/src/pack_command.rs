@@ -120,10 +120,16 @@ pub struct PackArgs {
     #[arg(long, help_heading = "Build options")]
     pub native: bool,
 
-    /// Path to prebuilt `libbaml_runtime.a` (or `baml_runtime.lib`) for
+    /// Path to prebuilt `libbex2_runtime.a` (or `bex2_runtime.lib`) for
     /// `--native` linking.
     #[arg(long, value_name = "PATH", help_heading = "Build options")]
     pub runtime_lib: Option<PathBuf>,
+
+    /// Path to prebuilt `libbex2_io.a` (or `bex2_io.lib`) for `--native`
+    /// linking when the program uses async I/O (`baml.fs`, `baml.http`,
+    /// `baml.net`, `baml.sys`).
+    #[arg(long, value_name = "PATH", help_heading = "Build options")]
+    pub io_lib: Option<PathBuf>,
 
     /// The global `--project-dir`, set by [`Command::run`].
     #[arg(skip)]
@@ -258,7 +264,7 @@ impl PackArgs {
     }
 
     /// Native AOT packaging pipeline: `LinkedMirProgram` -> `baml_cranelift` ->
-    /// link `.o` + `libbaml_runtime.a` -> standalone executable.
+    /// link `.o` + `libbex2_runtime.a` -> standalone executable.
     fn run_native(&self, reporter: &Reporter) -> Result<()> {
         let (linked, needs_format_hint) = self.load_and_compile_linked_mir()?;
         if needs_format_hint {
@@ -309,9 +315,20 @@ impl PackArgs {
         )
         .map_err(|e| anyhow!("native compilation failed: {e}"))?;
 
+        let io_lib = if native_obj.needs_io_runtime {
+            Some(crate::native_link::resolve_io_lib(
+                self.io_lib.as_deref(),
+                &runtime_lib,
+                target_triple,
+            )?)
+        } else {
+            None
+        };
+
         crate::native_link::link_executable(
             &native_obj,
             &runtime_lib,
+            io_lib.as_deref(),
             &output_path,
             target_triple,
         )?;
@@ -344,6 +361,9 @@ impl PackArgs {
         }
         if self.runtime_lib.is_some() && !self.native {
             crate::usage_bail!("`--runtime-lib` can only be used with `--native`.");
+        }
+        if self.io_lib.is_some() && !self.native {
+            crate::usage_bail!("`--io-lib` can only be used with `--native`.");
         }
         if self.native && self.telemetry.embed_telemetry {
             crate::usage_bail!("`--embed-telemetry` is not supported with `--native` yet.");
@@ -1015,6 +1035,7 @@ mod tests {
             host_binary: None,
             native: false,
             runtime_lib: None,
+            io_lib: None,
             project_dir: None,
             expression: None,
         }
@@ -1655,7 +1676,7 @@ mod tests {
     #[test]
     fn test_pack_runtime_lib_requires_native() {
         let mut args = pack_args();
-        args.runtime_lib = Some(PathBuf::from("/tmp/libbaml_runtime.a"));
+        args.runtime_lib = Some(PathBuf::from("/tmp/libbex2_runtime.a"));
         let err = args.validate_flags().unwrap_err();
         assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
         let msg = format!("{err}");
@@ -1688,13 +1709,13 @@ mod tests {
             "main",
             "--native",
             "--runtime-lib",
-            "/opt/libbaml_runtime.a",
+            "/opt/libbex2_runtime.a",
         ])
         .unwrap();
         assert!(parsed.args.native);
         assert_eq!(
             parsed.args.runtime_lib.as_deref(),
-            Some(Path::new("/opt/libbaml_runtime.a"))
+            Some(Path::new("/opt/libbex2_runtime.a"))
         );
         parsed.args.validate_flags().unwrap();
     }

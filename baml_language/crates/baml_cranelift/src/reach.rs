@@ -125,7 +125,7 @@ pub(crate) struct ClassHooks {
     pub cleanup: Option<FuncId>,
 }
 
-/// Canonical deduplicated key for a static `.rodata` [`baml_runtime_abi::TypeObject`].
+/// Canonical deduplicated key for a static `.rodata` [`bex2_heap_types::TypeObject`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum TypeKey {
     Null,
@@ -154,6 +154,80 @@ pub(crate) enum TypeKey {
     Type,
 }
 
+/// Resolved well-known `baml.*` concurrency nominal types (when present in the
+/// linked program and reachable).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ConcurrencyTypes {
+    pub plan_class: Option<TypeDefId>,
+    pub cancelled_class: Option<TypeDefId>,
+    pub invalid_arg_class: Option<TypeDefId>,
+    pub future_state_enum: Option<TypeDefId>,
+    pub cancel_token_class: Option<TypeDefId>,
+    pub semaphore_class: Option<TypeDefId>,
+    pub permit_class: Option<TypeDefId>,
+}
+
+/// Resolved well-known `baml.*` async I/O nominal types (`baml.errors.*`,
+/// `baml.fs.File`, `baml.http.Response`, `baml.net.*`, `baml.sys.ProcessOutput`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct IoTypes {
+    pub io_error: Option<TypeDefId>,
+    pub timeout_error: Option<TypeDefId>,
+    pub invalid_arg_error: Option<TypeDefId>,
+    pub parse_error: Option<TypeDefId>,
+    pub fs_file: Option<TypeDefId>,
+    pub http_response: Option<TypeDefId>,
+    pub net_tcp_stream: Option<TypeDefId>,
+    pub net_tcp_listener: Option<TypeDefId>,
+    pub sys_process_output: Option<TypeDefId>,
+}
+
+/// Returns `true` iff `native_key` is implemented by the optional `bex2_io`
+/// (`libbex2_io.a`) direct-poll Tokio archive.
+///
+/// Pure-compute, `spawn`/`await`, and `baml.sys._sleep` programs NEVER match
+/// this predicate and therefore set `NativeObject::needs_io_runtime == false`.
+pub(crate) fn is_bex2_io_builtin(native_key: &str) -> bool {
+    matches!(
+        native_key,
+        "baml.fs.open"
+            | "baml.fs.read"
+            | "baml.fs.write"
+            | "baml.fs.write_bytes"
+            | "baml.fs.exists"
+            | "baml.fs.remove"
+            | "baml.fs.size"
+            | "baml.fs.mkdir"
+            | "baml.fs.remove_dir"
+            | "baml.fs.remove_dir_all"
+            | "baml.fs.rename"
+            | "baml.fs.canonicalize"
+            | "baml.fs.File.close"
+            | "baml.fs.File.seek_from"
+            | "baml.fs.baml.io.Read$for$File.read"
+            | "baml.fs.baml.io.Read$for$File.bytes"
+            | "baml.fs.baml.io.Write$for$File.write_some"
+            | "baml.fs.baml.io.Write$for$File.flush"
+            | "baml.http._fetch"
+            | "baml.http._send"
+            | "baml.http.Response.text"
+            | "baml.http.Response.bytes"
+            | "baml.http.Response.new"
+            | "baml.net.TcpStream._connect"
+            | "baml.net.baml.io.Read$for$TcpStream.read"
+            | "baml.net.baml.io.Write$for$TcpStream.write_some"
+            | "baml.net.TcpStream.close"
+            | "baml.net.TcpListener.bind"
+            | "baml.net.TcpListener.accept"
+            | "baml.net.TcpListener.close"
+            | "baml.sys._shell"
+            | "baml.sys._run"
+            | "baml.sys.pid"
+            | "baml.sys.current_dir"
+            | "baml.sys.platform"
+    )
+}
+
 /// Complete deterministic reachability result consumed by `.rodata` emission,
 /// trampoline generation, and parallel Cranelift codegen.
 #[derive(Debug)]
@@ -173,6 +247,12 @@ pub(crate) struct ReachableSet {
 
     /// Sorted reachable nominal type definitions (`Class`, `Enum`, `Interface`).
     pub types: Vec<TypeDefId>,
+    /// Well-known `baml.*` concurrency types discovered during reachability.
+    pub concurrency_types: ConcurrencyTypes,
+    /// Well-known `baml.*` async I/O types discovered during reachability.
+    pub io_types: IoTypes,
+    /// `true` iff any reachable function calls a `bex2_io` builtin.
+    pub needs_io_runtime: bool,
     /// Custom hooks (`FromJson`, `ToJson`, `Equals`, `ToString`, `cleanup`)
     /// resolved per reachable class.
     pub class_hooks: FxHashMap<TypeDefId, ClassHooks>,
@@ -334,6 +414,7 @@ fn normalize_union_keys(mut members: Vec<TypeKey>) -> TypeKey {
 
 /// Returns `true` if `ty` contains any unresolved runtime generic parameter
 /// reference (`TyTemplate::TypeArgRef` or `TyTemplate::AssociatedTypeProjection`).
+#[allow(dead_code)]
 pub(crate) fn template_contains_type_arg_ref(ty: &TyTemplate) -> bool {
     match ty {
         TyTemplate::TypeArgRef(_) | TyTemplate::AssociatedTypeProjection { .. } => true,
@@ -741,8 +822,69 @@ fn structural_interface_kind(
     None
 }
 
+fn discover_concurrency_types(program: &LinkedMirProgram) -> ConcurrencyTypes {
+    let mut found = ConcurrencyTypes::default();
+    for pkg in &program.packages {
+        if !matches!(
+            pkg.kind,
+            PackageKind::Language(baml_base::LangPackage::Baml)
+        ) {
+            continue;
+        }
+        for raw in pkg.type_def_range.clone() {
+            let tid = TypeDefId::new(raw);
+            let (_, td) = program.type_def(tid);
+            let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
+            match (ns.as_slice(), td.name.as_str()) {
+                (["spawn"], "Plan") => found.plan_class = Some(tid),
+                (["panics"], "Cancelled") => found.cancelled_class = Some(tid),
+                (["errors"], "InvalidArgument") => found.invalid_arg_class = Some(tid),
+                (["future"], "State") => found.future_state_enum = Some(tid),
+                (["spawn"], "CancelToken") => found.cancel_token_class = Some(tid),
+                (["sync"], "Semaphore") => found.semaphore_class = Some(tid),
+                (["sync"], "Permit") => found.permit_class = Some(tid),
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+fn discover_io_types(program: &LinkedMirProgram) -> IoTypes {
+    let mut found = IoTypes::default();
+    for pkg in &program.packages {
+        if !matches!(
+            pkg.kind,
+            PackageKind::Language(baml_base::LangPackage::Baml)
+        ) {
+            continue;
+        }
+        for raw in pkg.type_def_range.clone() {
+            let tid = TypeDefId::new(raw);
+            let (_, td) = program.type_def(tid);
+            let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
+            match (ns.as_slice(), td.name.as_str()) {
+                (["errors"], "Io") => found.io_error = Some(tid),
+                (["errors"], "Timeout") => found.timeout_error = Some(tid),
+                (["errors"], "InvalidArgument") => found.invalid_arg_error = Some(tid),
+                (["errors"], "ParseError") => found.parse_error = Some(tid),
+                (["fs"], "File") => found.fs_file = Some(tid),
+                (["http"], "Response") => found.http_response = Some(tid),
+                (["net"], "TcpStream") => found.net_tcp_stream = Some(tid),
+                (["net"], "TcpListener") => found.net_tcp_listener = Some(tid),
+                (["sys"], "ProcessOutput") => found.sys_process_output = Some(tid),
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
 struct ReachState<'a> {
     program: &'a LinkedMirProgram,
+    concurrency_types: ConcurrencyTypes,
+    io_types: IoTypes,
+    needs_io_runtime: bool,
     seen_funcs: BTreeSet<CompiledFuncKey>,
     trampoline_keys: BTreeSet<CompiledFuncKey>,
     raw_func_values: BTreeSet<FuncId>,
@@ -761,8 +903,13 @@ struct ReachState<'a> {
 
 impl<'a> ReachState<'a> {
     fn new(program: &'a LinkedMirProgram) -> Self {
+        let concurrency_types = discover_concurrency_types(program);
+        let io_types = discover_io_types(program);
         Self {
             program,
+            concurrency_types,
+            io_types,
+            needs_io_runtime: false,
             seen_funcs: BTreeSet::new(),
             trampoline_keys: BTreeSet::new(),
             raw_func_values: BTreeSet::new(),
@@ -779,16 +926,101 @@ impl<'a> ReachState<'a> {
         }
     }
 
+    fn enqueue_cancelled_class(&mut self) {
+        if let Some(tid) = self.concurrency_types.cancelled_class {
+            self.enqueue_type(tid);
+        }
+    }
+
     fn enqueue_func(&mut self, fid: FuncId) {
         let (_, lf) = self.program.func(fid);
-        match lf.body.kind {
+        match &lf.body.kind {
             MirFunctionKind::Bytecode(_) => {
                 let key = CompiledFuncKey::TopLevel(fid);
                 if self.seen_funcs.insert(key.clone()) {
                     self.func_queue.push_back(key);
                 }
             }
-            MirFunctionKind::Builtin { .. } => {
+            MirFunctionKind::Builtin { native_key, .. } => {
+                if let Some(key) = native_key.as_deref() {
+                    match key {
+                        "baml.future.Future.state" => {
+                            if let Some(tid) = self.concurrency_types.future_state_enum {
+                                self.enqueue_type(tid);
+                            }
+                        }
+                        "baml.spawn.CancelToken.new" | "baml.spawn.CancelToken.any" => {
+                            self.enqueue_cancelled_class();
+                            if let Some(tid) = self.concurrency_types.cancel_token_class {
+                                self.enqueue_type(tid);
+                            }
+                        }
+                        "baml.sync.Semaphore.new" => {
+                            self.enqueue_cancelled_class();
+                            if let Some(tid) = self.concurrency_types.semaphore_class {
+                                self.enqueue_type(tid);
+                            }
+                            if let Some(tid) = self.concurrency_types.invalid_arg_class {
+                                self.enqueue_type(tid);
+                            }
+                        }
+                        "baml.sync._permit" => {
+                            if let Some(tid) = self.concurrency_types.permit_class {
+                                self.enqueue_type(tid);
+                            }
+                        }
+                        "baml.sys._sleep" | "baml.sync._wait" | "baml.sync._wait_permit" => {
+                            self.enqueue_cancelled_class();
+                        }
+                        other if is_bex2_io_builtin(other) => {
+                            self.needs_io_runtime = true;
+                            self.enqueue_cancelled_class();
+                            if let Some(tid) = self.io_types.io_error {
+                                self.enqueue_type(tid);
+                            }
+                            if let Some(tid) = self.io_types.timeout_error {
+                                self.enqueue_type(tid);
+                            }
+                            if let Some(tid) = self.io_types.invalid_arg_error {
+                                self.enqueue_type(tid);
+                            }
+                            if let Some(tid) = self.io_types.parse_error {
+                                self.enqueue_type(tid);
+                            }
+                            match other {
+                                "baml.fs.open" => {
+                                    if let Some(tid) = self.io_types.fs_file {
+                                        self.enqueue_type(tid);
+                                    }
+                                }
+                                "baml.http._fetch"
+                                | "baml.http._send"
+                                | "baml.http.Response.new" => {
+                                    if let Some(tid) = self.io_types.http_response {
+                                        self.enqueue_type(tid);
+                                    }
+                                }
+                                "baml.net.TcpStream._connect" | "baml.net.TcpListener.accept" => {
+                                    if let Some(tid) = self.io_types.net_tcp_stream {
+                                        self.enqueue_type(tid);
+                                    }
+                                }
+                                "baml.net.TcpListener.bind" => {
+                                    if let Some(tid) = self.io_types.net_tcp_listener {
+                                        self.enqueue_type(tid);
+                                    }
+                                }
+                                "baml.sys._shell" | "baml.sys._run" => {
+                                    if let Some(tid) = self.io_types.sys_process_output {
+                                        self.enqueue_type(tid);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some(loop_fid) = lf.body.loop_form {
                     self.enqueue_func(loop_fid);
                 }
@@ -1296,10 +1528,16 @@ impl<'a> ReachState<'a> {
             Rvalue::LoadType(tmpl) => {
                 self.visit_ty_template(tmpl);
             }
+            Rvalue::Uint8Array(bytes) => {
+                if !bytes.is_empty()
+                    && let Ok(s) = std::str::from_utf8(bytes)
+                {
+                    self.register_string(s);
+                }
+            }
             Rvalue::TraceHookSettings { .. }
             | Rvalue::IsOmitted(_)
             | Rvalue::Take(_)
-            | Rvalue::Uint8Array(_)
             | Rvalue::Discriminant(_)
             | Rvalue::TypeTag(_)
             | Rvalue::Len(_)
@@ -1391,12 +1629,21 @@ impl<'a> ReachState<'a> {
                 self.visit_operand(value);
                 self.visit_operand(context);
             }
-            Terminator::Spawn { plan, .. } => self.visit_operand(plan),
-            Terminator::AwaitAny { futures, .. } => self.visit_operand(futures),
-            Terminator::Goto { .. }
-            | Terminator::Return
-            | Terminator::Unreachable
-            | Terminator::Await { .. } => {}
+            Terminator::Spawn { plan, .. } => {
+                self.enqueue_cancelled_class();
+                if let Some(tid) = self.concurrency_types.plan_class {
+                    self.enqueue_type(tid);
+                }
+                self.visit_operand(plan);
+            }
+            Terminator::Await { .. } => {
+                self.enqueue_cancelled_class();
+            }
+            Terminator::AwaitAny { futures, .. } => {
+                self.enqueue_cancelled_class();
+                self.visit_operand(futures);
+            }
+            Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
         }
     }
 
@@ -1563,6 +1810,76 @@ impl<'a> ReachState<'a> {
             .filter(|fid| top_level_funcs.contains_key(fid))
             .collect();
 
+        let concurrency_types = ConcurrencyTypes {
+            plan_class: self
+                .concurrency_types
+                .plan_class
+                .filter(|t| self.seen_types.contains(t)),
+            cancelled_class: self
+                .concurrency_types
+                .cancelled_class
+                .filter(|t| self.seen_types.contains(t)),
+            invalid_arg_class: self
+                .concurrency_types
+                .invalid_arg_class
+                .filter(|t| self.seen_types.contains(t)),
+            future_state_enum: self
+                .concurrency_types
+                .future_state_enum
+                .filter(|t| self.seen_types.contains(t)),
+            cancel_token_class: self
+                .concurrency_types
+                .cancel_token_class
+                .filter(|t| self.seen_types.contains(t)),
+            semaphore_class: self
+                .concurrency_types
+                .semaphore_class
+                .filter(|t| self.seen_types.contains(t)),
+            permit_class: self
+                .concurrency_types
+                .permit_class
+                .filter(|t| self.seen_types.contains(t)),
+        };
+
+        let io_types = IoTypes {
+            io_error: self
+                .io_types
+                .io_error
+                .filter(|t| self.seen_types.contains(t)),
+            timeout_error: self
+                .io_types
+                .timeout_error
+                .filter(|t| self.seen_types.contains(t)),
+            invalid_arg_error: self
+                .io_types
+                .invalid_arg_error
+                .filter(|t| self.seen_types.contains(t)),
+            parse_error: self
+                .io_types
+                .parse_error
+                .filter(|t| self.seen_types.contains(t)),
+            fs_file: self
+                .io_types
+                .fs_file
+                .filter(|t| self.seen_types.contains(t)),
+            http_response: self
+                .io_types
+                .http_response
+                .filter(|t| self.seen_types.contains(t)),
+            net_tcp_stream: self
+                .io_types
+                .net_tcp_stream
+                .filter(|t| self.seen_types.contains(t)),
+            net_tcp_listener: self
+                .io_types
+                .net_tcp_listener
+                .filter(|t| self.seen_types.contains(t)),
+            sys_process_output: self
+                .io_types
+                .sys_process_output
+                .filter(|t| self.seen_types.contains(t)),
+        };
+
         let types: Vec<TypeDefId> = self.seen_types.into_iter().collect();
 
         let strings: Vec<String> = self.strings.into_iter().collect();
@@ -1592,6 +1909,9 @@ impl<'a> ReachState<'a> {
             trampoline_funcs,
             raw_func_values,
             types,
+            concurrency_types,
+            io_types,
+            needs_io_runtime: self.needs_io_runtime,
             class_hooks: self.class_hooks,
             interface_rules,
             init_funcs,
@@ -1833,7 +2153,19 @@ fn rvalue_can_throw(rvalue: &Rvalue, any_cleanup_hooks: bool) -> bool {
                 return true;
             }
             match (kind, op) {
-                (OperandKind::Int, BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr) => true,
+                (
+                    OperandKind::Int | OperandKind::Bigint,
+                    BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr,
+                ) => true,
+                (
+                    OperandKind::Bigint,
+                    BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor,
+                ) => any_cleanup_hooks,
                 (OperandKind::String, BinOp::Add) => any_cleanup_hooks,
                 _ => false,
             }
@@ -1868,8 +2200,9 @@ fn rvalue_can_throw(rvalue: &Rvalue, any_cleanup_hooks: bool) -> bool {
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::TraceHookSettings { .. } => false,
 
-        Rvalue::Uint8Array(_)
-        | Rvalue::SatisfiesBound { .. }
+        Rvalue::Uint8Array(_) => any_cleanup_hooks,
+
+        Rvalue::SatisfiesBound { .. }
         | Rvalue::MakeVirtualBoundMethod { .. }
         | Rvalue::MakeVirtualFunction { .. }
         | Rvalue::CurrentPackage => true,
@@ -1892,7 +2225,24 @@ fn builtin_can_throw(native_key: &str, any_cleanup_hooks: bool) -> bool {
         | "baml.String.char_count"
         | "baml.String.length"
         | "baml.String.byte_length"
-        | "baml._cleanup_begin" => false,
+        | "baml.Uint8Array.length"
+        | "baml._cleanup_begin"
+        | "baml.future.Future.cancel"
+        | "baml.future.Future.is_settled"
+        | "baml.future.Future.is_cancelled"
+        | "baml.future.Future.is_result"
+        | "baml.future.Future.is_error"
+        | "baml.future.Future.state"
+        | "baml.future.Future._id"
+        | "baml.spawn.CancelToken.cancel"
+        | "baml.spawn.CancelToken.is_cancelled"
+        | "baml.sync.Semaphore.capacity"
+        | "baml.sync.Semaphore.active_count"
+        | "baml.sync.Semaphore.queued_count"
+        | "baml.sync._admitted"
+        | "baml.sync._release_permit"
+        | "baml.sync.Permit.release"
+        | "baml.sync._exit" => false,
 
         // Allocating / GC-triggering builtins that never throw on their own,
         // but may run a class `cleanup` hook if any reachable class has one.
@@ -1907,7 +2257,17 @@ fn builtin_can_throw(native_key: &str, any_cleanup_hooks: bool) -> bool {
         | "baml.String.chars"
         | "baml.sys.collect_garbage"
         | "baml.sys.argv"
-        | "baml.env.get" => any_cleanup_hooks,
+        | "baml.env.get"
+        | "baml.spawn.CancelToken.new"
+        | "baml.spawn.CancelToken.any"
+        | "baml.sync.Semaphore._admit"
+        | "baml.sync._permit"
+        | "baml.sync._held"
+        | "baml.sync._enter"
+        | "baml.Bigint.abs"
+        | "baml.Uint8Array.concat"
+        | "baml.Uint8Array.slice"
+        | "baml.String.to_utf8" => any_cleanup_hooks,
 
         // All other builtins (Array.push/pop/join, Map.index/set/delete,
         // ToString, Equals, JSON parse/stringify/decode/from/to, println,
@@ -1927,6 +2287,14 @@ fn analyze_func_local_can_throw(
 ) -> bool {
     let body = spec.mir_body(program);
     let mut throws = false;
+
+    // Any function that emits a prologue stack-limit check (`needs_prologue_check`,
+    // i.e., any function containing calls or loops) can throw `StackOverflow` from
+    // `baml_rt_safepoint_or_overflow`. Pure call-free, loop-free leaf functions
+    // skip the prologue check and can remain `can_throw = false`.
+    if crate::lower::analyze_safepoint_points(body).needs_prologue_check {
+        throws = true;
+    }
 
     // Prologue allocates a CellObject for any captured parameter.
     if any_cleanup_hooks

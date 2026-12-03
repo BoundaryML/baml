@@ -13,7 +13,7 @@ use std::str::FromStr;
 
 use baml_bcu::mir::OptLevel;
 use baml_mir_linker::LinkedMirProgram;
-use baml_runtime_abi::layout::STACK_MAP_VALUE;
+use bex2_heap_types::layout::STACK_MAP_VALUE;
 use cranelift_codegen::{
     Context,
     control::ControlPlane,
@@ -502,6 +502,7 @@ pub(crate) fn compile_program_with_isa_overrides(
         object,
         target: target.clone(),
         functions: function_count,
+        needs_io_runtime: reach.needs_io_runtime,
         clif: clif_buf,
         disassembly: disasm_buf,
     })

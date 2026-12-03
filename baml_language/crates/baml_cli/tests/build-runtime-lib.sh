@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Build the native static runtime (`libbaml_runtime.a`) once before nextest runs
-# the `pack_native_e2e` cases in separate processes. Mirrors `build-pack-host.sh`.
-# Always enables `--features entry,checks` to match `cranelift_e2e` so both
-# suites share one identical `libbaml_runtime.a` artifact in `target/<profile>`.
+# Build the native static runtime (`libbex2_runtime.a`) and optional async I/O
+# archive (`libbex2_io.a`) once before nextest runs the `pack_native_e2e` cases
+# in separate processes. Mirrors `build-pack-host.sh`.
+# Always enables `--features entry,checks` on `bex2_runtime` and `--features checks`
+# on `bex2_io` to match `cranelift_e2e` so both suites share identical artifacts
+# in `target/<profile>`.
 
 set -euo pipefail
 
 if [[ "${BAML_RUNTIME_LIB_PREBUILT:-}" == "1" ]]; then
-  echo "==> using baml_runtime staticlib from the outer Cargo build"
+  echo "==> using bex2_runtime and bex2_io staticlibs from the outer Cargo build"
   exit 0
 fi
 
@@ -26,18 +28,21 @@ fi
 
 built=0
 if [[ -x "$target_dir/debug/baml-cli" ]]; then
-  echo "==> cargo build -p baml_runtime --features entry,checks (nextest pack_native_e2e setup)"
-  cargo build -p baml_runtime --features entry,checks
+  echo "==> cargo build -p bex2_runtime --features entry,checks && -p bex2_io --features checks (nextest pack_native_e2e setup)"
+  cargo build -p bex2_runtime --features entry,checks
+  cargo build -p bex2_io --features checks
   built=1
 fi
 if [[ -x "$target_dir/release/baml-cli" ]]; then
-  echo "==> cargo build -p baml_runtime --release --features entry,checks (nextest pack_native_e2e setup)"
-  cargo build -p baml_runtime --release --features entry,checks
+  echo "==> cargo build --release -p bex2_runtime --features entry,checks && -p bex2_io --features checks (nextest pack_native_e2e setup)"
+  cargo build -p bex2_runtime --release --features entry,checks
+  cargo build -p bex2_io --release --features checks
   built=1
 fi
 if [[ -x "$target_dir/fasttest/baml-cli" ]]; then
-  echo "==> cargo build --profile fasttest -p baml_runtime --features entry,checks (nextest pack_native_e2e setup)"
-  cargo build --profile fasttest -p baml_runtime --features entry,checks
+  echo "==> cargo build --profile fasttest -p bex2_runtime --features entry,checks && -p bex2_io --features checks (nextest pack_native_e2e setup)"
+  cargo build --profile fasttest -p bex2_runtime --features entry,checks
+  cargo build --profile fasttest -p bex2_io --features checks
   built=1
 fi
 

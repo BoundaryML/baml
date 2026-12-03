@@ -21,8 +21,8 @@ workspace = true
 baml_base = { workspace = true }
 baml_bcu = { workspace = true }
 baml_mir_linker = { workspace = true }
-baml_runtime_abi = { workspace = true }
 baml_type = { workspace = true }
+bex2_heap_types = { workspace = true }
 cranelift-codegen = { workspace = true, features = [ "arm64", "x86" ] }
 cranelift-frontend = { workspace = true }
 cranelift-module = { workspace = true }

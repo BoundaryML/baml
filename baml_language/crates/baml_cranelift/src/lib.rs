@@ -4,7 +4,7 @@
 //!
 //! This crate is compile-only: it never spawns external linkers, never touches
 //! the filesystem, and depends strictly on `baml_base`, `baml_type`, `baml_bcu`,
-//! `baml_mir_linker`, and `baml_runtime_abi`.
+//! `baml_mir_linker`, and `bex2_heap_types`.
 
 mod codegen;
 mod lower;
@@ -119,6 +119,9 @@ pub struct NativeObject {
     pub target: TargetTriple,
     /// Total number of compiled functions emitted (BAML functions + lambdas + stubs).
     pub functions: usize,
+    /// `true` iff any reachable function calls a `bex2_io` (`$rust_io_function`)
+    /// builtin, requiring `libbex2_io.a` to be linked alongside `libbex2_runtime.a`.
+    pub needs_io_runtime: bool,
     /// Optional concatenated CLIF IR dump when [`CompileOptions::emit_clif`] is set.
     pub clif: Option<String>,
     /// Optional concatenated disassembly when [`CompileOptions::emit_disassembly`] is set.
@@ -1532,5 +1535,160 @@ mod tests {
                 "expected `atomic_load.i128` result to be spilled and recorded as `i128 @ ssN+0` in a call `stack_map=[...]` for {triple}\n{clif}"
             );
         }
+    }
+
+    #[test]
+    fn emits_prologue_and_loop_backedge_safepoint_polls() {
+        // 1. Call-free, loop-free leaf function must skip the prologue safepoint check.
+        let leaf = minimal_int_program(7);
+        let leaf_roots = CompileRoots::root_package(&leaf);
+        let opts = CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Release,
+            emit_clif: true,
+            emit_disassembly: false,
+        };
+        let leaf_obj =
+            compile(&leaf, &leaf_roots, None, &TargetTriple::host(), &opts).expect("compile leaf");
+        let leaf_clif = leaf_obj.clif.as_deref().expect("CLIF emitted");
+        let leaf_tail_fn = leaf_clif
+            .split("function ")
+            .find(|chunk| chunk.contains(" tail {"))
+            .expect("leaf tail function in CLIF");
+        assert!(
+            !leaf_tail_fn.contains("get_frame_pointer") && !leaf_tail_fn.contains("call fn"),
+            "tiny call-free, loop-free leaf should skip safepoint poll:\nfunction {leaf_tail_fn}"
+        );
+
+        // 2. Loop function must emit BOTH prologue (`get_frame_pointer` + `ult`,
+        //    calling `baml_rt_safepoint_or_overflow`) and backedge (`slt ..., 0`,
+        //    calling `baml_rt_safepoint_poll`).
+        let mut bb0 = BasicBlock::new(BlockId(0));
+        bb0.statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::Use(Operand::Constant(Constant::Int(0))),
+            },
+            span: None,
+        });
+        bb0.terminator = Some(Terminator::Goto { target: BlockId(1) });
+
+        let mut bb1 = BasicBlock::new(BlockId(1));
+        bb1.statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(1)),
+                value: Rvalue::BinaryOp {
+                    op: BinOp::Lt,
+                    kind: OperandKind::Int,
+                    left: Operand::Copy(Place::Local(Local(0))),
+                    right: Operand::Constant(Constant::Int(100)),
+                },
+            },
+            span: None,
+        });
+        bb1.terminator = Some(Terminator::Branch {
+            condition: Operand::Copy(Place::Local(Local(1))),
+            then_block: BlockId(2),
+            else_block: BlockId(3),
+        });
+
+        let mut bb2 = BasicBlock::new(BlockId(2));
+        bb2.statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::BinaryOp {
+                    op: BinOp::Add,
+                    kind: OperandKind::Int,
+                    left: Operand::Copy(Place::Local(Local(0))),
+                    right: Operand::Constant(Constant::Int(1)),
+                },
+            },
+            span: None,
+        });
+        bb2.terminator = Some(Terminator::Goto { target: BlockId(1) });
+
+        let mut bb3 = BasicBlock::new(BlockId(3));
+        bb3.terminator = Some(Terminator::Return);
+
+        let loop_body = MirFunctionBody {
+            blocks: vec![bb0, bb1, bb2, bb3],
+            entry: BlockId(0),
+            locals: vec![
+                LocalDecl {
+                    name: Some(Name::new("i")),
+                    ty: RuntimeTy::Int,
+                    span: None,
+                    scope_span: None,
+                    is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
+                },
+                LocalDecl {
+                    name: Some(Name::new("cond")),
+                    ty: RuntimeTy::Bool,
+                    span: None,
+                    scope_span: None,
+                    is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
+                },
+            ],
+            captures: Vec::new(),
+        };
+
+        let mut loop_program = minimal_int_program(0);
+        loop_program.funcs[0].1.body.kind = MirFunctionKind::Bytecode(loop_body);
+        let loop_roots = CompileRoots::root_package(&loop_program);
+        let loop_obj = compile(
+            &loop_program,
+            &loop_roots,
+            None,
+            &TargetTriple::host(),
+            &opts,
+        )
+        .expect("compile tight_loop");
+        let loop_clif = loop_obj.clif.as_deref().expect("CLIF emitted");
+
+        let loop_tail_fn = loop_clif
+            .split("function ")
+            .find(|chunk| chunk.contains(" tail {"))
+            .expect("tight_loop tail function in CLIF");
+
+        // Function declares safepoint stubs for prologue (`baml_rt_safepoint_or_overflow`)
+        // and backedge (`baml_rt_safepoint_poll`) and emits at least 2 calls.
+        let sp_calls = loop_tail_fn
+            .lines()
+            .filter(|l| l.trim().starts_with("call fn"))
+            .count();
+        assert!(
+            loop_tail_fn.contains("get_frame_pointer.i64"),
+            "expected prologue frame pointer check in tight_loop CLIF:\nfunction {loop_tail_fn}"
+        );
+        assert!(
+            loop_tail_fn.contains("icmp ult "),
+            "expected prologue unsigned `< stack_limit` check in tight_loop CLIF:\nfunction {loop_tail_fn}"
+        );
+        assert!(
+            loop_tail_fn.contains("icmp slt "),
+            "expected backedge signed `< 0` safepoint check in tight_loop CLIF:\nfunction {loop_tail_fn}"
+        );
+        assert!(
+            sp_calls >= 2,
+            "expected >= 2 safepoint calls (prologue + backedge) in tight_loop CLIF, got {sp_calls}:\nfunction {loop_tail_fn}"
+        );
+        assert!(
+            loop_obj
+                .object
+                .windows(b"baml_rt_safepoint_or_overflow".len())
+                .any(|w| w == b"baml_rt_safepoint_or_overflow"),
+            "expected `baml_rt_safepoint_or_overflow` symbol in compiled object"
+        );
+        assert!(
+            loop_obj
+                .object
+                .windows(b"baml_rt_safepoint_poll".len())
+                .any(|w| w == b"baml_rt_safepoint_poll"),
+            "expected `baml_rt_safepoint_poll` symbol in compiled object"
+        );
     }
 }

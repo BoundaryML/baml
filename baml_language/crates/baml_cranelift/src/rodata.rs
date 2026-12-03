@@ -1,9 +1,9 @@
-//! Byte-exact `.rodata` descriptor emission for `baml_runtime_abi` structures,
+//! Byte-exact `.rodata` descriptor emission for `bex2_heap_types` structures,
 //! export tables, `baml pack` dispatch tables, unwind tables, and GC stack maps.
 
 use baml_bcu::{LocalTypeDecl, mir::TyTemplate};
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
-use baml_runtime_abi::{
+use bex2_heap_types::{
     exports::{
         EXPORT_TABLE_FUNC_COUNT_OFFSET, EXPORT_TABLE_FUNCS_PTR_OFFSET,
         EXPORT_TABLE_GLOBAL_COUNT_OFFSET, EXPORT_TABLE_GLOBALS_PTR_OFFSET, EXPORT_TABLE_SIZE,
@@ -1027,7 +1027,7 @@ fn emit_unwind_table<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> Em
 }
 
 /// Emits `baml_stack_maps` in the exact binary format decoded by
-/// `baml_runtime::heap::StackMaps::decode`:
+/// `bex2_heap::StackMaps::decode`:
 /// `[func_count, (func_addr, site_count, (ret_offset, slot_count, slot_0, ...)*)*]`.
 pub(crate) fn emit_stack_maps<M: Module>(
     module: &mut M,
