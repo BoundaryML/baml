@@ -1,4 +1,4 @@
-//! BAML → host: encodes a heap value into bytes (see `FORMAT.md`).
+//! BAML → host: encodes a heap value into bytes (see the crate README).
 //!
 //! Encoding runs on a registered `RUNNING_BAML` worker outside any task. It
 //! reads the heap and never allocates on it, so no collection can move an

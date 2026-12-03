@@ -1,7 +1,7 @@
 //! The boundary: a compiled BAML program as a shared library that any host
 //! language calls through plain C functions.
 //!
-//! Data crosses as bytes in both directions (format: `FORMAT.md`); the host
+//! Data crosses as bytes in both directions (format: the crate README); the host
 //! never touches BAML memory and never receives a pointer into it. The C API
 //! is declared in `baml_lib.h`.
 //!

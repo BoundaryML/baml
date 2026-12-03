@@ -52,7 +52,7 @@ class Person:
     nick: Optional[str] = None
 
 
-# ---- bytes (FORMAT.md) -------------------------------------------------------
+# ---- bytes (the format is in the crate README) ------------------------------
 
 def put_str(out: bytearray, s: str) -> None:
     b = s.encode()

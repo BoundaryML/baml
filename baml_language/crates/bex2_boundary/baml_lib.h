@@ -4,7 +4,7 @@
  *
  * A host loads the library, calls `baml_lib_init` once, then calls BAML
  * functions by id. Arguments and results cross as bytes in the format of
- * FORMAT.md (next to this file). The host never sees a pointer into BAML
+ * README.md (next to this file). The host never sees a pointer into BAML
  * memory: results are copied into buffers the host passes.
  *
  * Threads: every function may be called from any thread, at the same time,
@@ -44,7 +44,7 @@ extern "C" {
 #define BAML_LIB_ERR_INIT_FAILED (-3)      /* program init threw; message returned */
 #define BAML_LIB_ERR_INTERNAL (-4)         /* a bug in the library; it did not crash */
 
-/* Call status (see FORMAT.md, "Results"). */
+/* Call status (see the crate README, "Results"). */
 #define BAML_LIB_RETURNED 0
 #define BAML_LIB_THREW 1
 #define BAML_LIB_PANICKED 2

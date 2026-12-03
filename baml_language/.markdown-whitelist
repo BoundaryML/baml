@@ -71,6 +71,3 @@ tools/type_quiz/COMPILER_DIVERGENCE.md
 
 # Vendored crate patch logs
 vendor/cranelift-codegen/PATCHES.md
-
-# Boundary byte format (contract for host code)
-crates/bex2_boundary/FORMAT.md

@@ -1,4 +1,4 @@
-//! Host → BAML: decodes untrusted argument bytes into heap values (see `FORMAT.md`).
+//! Host → BAML: decodes untrusted argument bytes into heap values (see the crate README).
 //!
 //! Decoding runs on a registered `RUNNING_BAML` worker outside any task, on
 //! the task's first run. It allocates (so a collection may move objects at any

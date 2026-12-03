@@ -1,4 +1,12 @@
-# The boundary byte format
+# bex2_boundary
+
+A compiled BAML program as a shared library. `baml pack --native --shared`
+links the program with this crate's static library; any host language calls
+it through the plain C functions declared in `baml_lib.h`. Data crosses as
+bytes in both directions, in the format below; the host never touches BAML
+memory. `hosts/python_ctypes.py` is a small hand-written host.
+
+# The byte format
 
 This is the contract between a compiled BAML library and its hosts. Host code
 (hand-written or generated) encodes arguments and decodes results with it. The

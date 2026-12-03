@@ -1,6 +1,6 @@
 //! Byte-format primitives shared by the encoder and the decoder.
 //!
-//! The format itself is specified in `FORMAT.md` at the crate root. All
+//! The format itself is specified in the crate README. All
 //! integers are little-endian. This module holds only the constants, the
 //! bounds-checked [`Reader`] and the [`Writer`] helpers.
 
