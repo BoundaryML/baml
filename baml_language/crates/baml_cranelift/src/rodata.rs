@@ -949,8 +949,10 @@ fn emit_export_ext<M: Module>(
         EXPORTED_CALLABLE_FN_PTR_OFFSET, EXPORTED_CALLABLE_SIZE, EXPORTED_CLASS_NAME_CLASS_OFFSET,
         EXPORTED_CLASS_NAME_LEN_OFFSET, EXPORTED_CLASS_NAME_PTR_OFFSET, EXPORTED_CLASS_NAME_SIZE,
         EXPORTED_FUNC_EXT_FLAGS_OFFSET, EXPORTED_FUNC_EXT_NAME_LEN_OFFSET,
-        EXPORTED_FUNC_EXT_NAME_PTR_OFFSET, EXPORTED_FUNC_EXT_PARAM_MARKS_OFFSET,
-        EXPORTED_FUNC_EXT_RETURN_MARK_OFFSET, EXPORTED_FUNC_EXT_SELF_CLASS_OFFSET,
+        EXPORTED_FUNC_EXT_NAME_PTR_OFFSET, EXPORTED_FUNC_EXT_PARAM_HASHES_OFFSET,
+        EXPORTED_FUNC_EXT_PARAM_MARKS_OFFSET, EXPORTED_FUNC_EXT_PARAM_SIGS_OFFSET,
+        EXPORTED_FUNC_EXT_RETURN_HASH_OFFSET, EXPORTED_FUNC_EXT_RETURN_MARK_OFFSET,
+        EXPORTED_FUNC_EXT_RETURN_SIG_OFFSET, EXPORTED_FUNC_EXT_SELF_CLASS_OFFSET,
         EXPORTED_FUNC_EXT_SIZE, EXPORTED_FUNC_EXT_THROWS_OFFSET,
         EXPORTED_FUNC_EXT_TYPE_PARAMS_OFFSET, TYPE_PARAM_MARK_NESTED, TYPE_PARAM_MARK_NONE,
     };
@@ -1030,6 +1032,45 @@ fn emit_export_ext<M: Module>(
                     }
                     mw.define(module, m_did, 4)?;
                     w.write_data_ptr(base + EXPORTED_FUNC_EXT_PARAM_MARKS_OFFSET, m_did);
+                }
+                w.write_u64(
+                    base + EXPORTED_FUNC_EXT_RETURN_HASH_OFFSET,
+                    type_hash(&sig.return_type),
+                );
+                let ret_name = format!("{i}_ret");
+                if let Some(did) =
+                    emit_fn_sig(module, program, reach, symbols, &sig.return_type, &ret_name)?
+                {
+                    w.write_data_ptr(base + EXPORTED_FUNC_EXT_RETURN_SIG_OFFSET, did);
+                }
+                let n = sig.param_types.len();
+                if n > 0 {
+                    let h_did = module.declare_data(
+                        &format!("__baml_export_ext_hashes_{i}"),
+                        Linkage::Local,
+                        false,
+                        false,
+                    )?;
+                    let mut hw = StructWriter::new(n * 8);
+                    let s_did = module.declare_data(
+                        &format!("__baml_export_ext_sigs_{i}"),
+                        Linkage::Local,
+                        false,
+                        false,
+                    )?;
+                    let mut sw = StructWriter::new(n * 8);
+                    for (p_idx, t) in sig.param_types.iter().enumerate() {
+                        hw.write_u64(p_idx * 8, type_hash(t));
+                        let p_name = format!("{i}_{p_idx}");
+                        if let Some(did) = emit_fn_sig(module, program, reach, symbols, t, &p_name)?
+                        {
+                            sw.write_data_ptr(p_idx * 8, did);
+                        }
+                    }
+                    hw.define(module, h_did, 8)?;
+                    sw.define(module, s_did, 8)?;
+                    w.write_data_ptr(base + EXPORTED_FUNC_EXT_PARAM_HASHES_OFFSET, h_did);
+                    w.write_data_ptr(base + EXPORTED_FUNC_EXT_PARAM_SIGS_OFFSET, s_did);
                 }
             } else {
                 w.write_u32(
@@ -1114,6 +1155,195 @@ fn emit_export_ext<M: Module>(
     }
     ext.define(module, ext_did, 8)?;
     Ok(())
+}
+
+/// A hash of a declared type's structure (parameter names left out), equal
+/// within one build iff the declared types are equal. 0 when the type
+/// mentions a type parameter, an associated-type projection or an alias:
+/// such a type means different things in different places, so a library
+/// never treats two of them as the same.
+fn type_hash(t: &TyTemplate) -> u64 {
+    let mut text = String::new();
+    if !canonical_type(t, &mut text) {
+        return 0;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Writes `t`'s structure without parameter names; `false` when it mentions a
+/// type parameter, an associated-type projection or an alias.
+fn canonical_type(t: &TyTemplate, out: &mut String) -> bool {
+    use std::fmt::Write as _;
+    let all = |items: &[TyTemplate], out: &mut String| {
+        let mut ok = true;
+        for it in items {
+            ok &= canonical_type(it, out);
+            out.push(',');
+        }
+        ok
+    };
+    match t {
+        TyTemplate::TypeArgRef(_)
+        | TyTemplate::AssociatedTypeProjection { .. }
+        | TyTemplate::TypeAlias(_) => false,
+        // The throws type is left out: compiled code treats every call
+        // through a function value as one that can throw, whatever it declares.
+        TyTemplate::Function { params, ret, .. } => {
+            out.push_str("fn(");
+            let mut ok = true;
+            for p in &**params {
+                let _ = write!(out, "{:?} ", p.mode);
+                ok &= canonical_type(&p.ty, out);
+                out.push(',');
+            }
+            out.push_str(")->");
+            ok & canonical_type(ret, out)
+        }
+        TyTemplate::Future(a, b) => {
+            out.push_str("future(");
+            let ok = canonical_type(a, out);
+            out.push(',');
+            let ok = ok & canonical_type(b, out);
+            out.push(')');
+            ok
+        }
+        TyTemplate::Class(name, args) => {
+            let _ = write!(out, "class {name:?}<");
+            let ok = all(args, out);
+            out.push('>');
+            ok
+        }
+        TyTemplate::Interface(name, args, assoc) => {
+            let _ = write!(out, "interface {name:?}<");
+            let mut ok = all(args, out);
+            for (n, ty) in &**assoc {
+                let _ = write!(out, "{n:?}=");
+                ok &= canonical_type(ty, out);
+                out.push(',');
+            }
+            out.push('>');
+            ok
+        }
+        TyTemplate::List(inner) => {
+            out.push_str("list<");
+            let ok = canonical_type(inner, out);
+            out.push('>');
+            ok
+        }
+        TyTemplate::Map { key, value } => {
+            out.push_str("map<");
+            let ok = canonical_type(key, out);
+            out.push(',');
+            let ok = ok & canonical_type(value, out);
+            out.push('>');
+            ok
+        }
+        TyTemplate::Tuple(elems) => {
+            out.push_str("tuple<");
+            let ok = all(elems, out);
+            out.push('>');
+            ok
+        }
+        TyTemplate::Union(elems) => {
+            out.push_str("union<");
+            let ok = all(elems, out);
+            out.push('>');
+            ok
+        }
+        other => {
+            let _ = write!(out, "{other:?}");
+            true
+        }
+    }
+}
+
+/// Whether a declared type is exact at run time: no type parameter, no
+/// function or future (their signatures and result types are erased), no
+/// recursive alias or other type the compiler turns into `unknown`.
+fn template_is_exact(t: &TyTemplate) -> bool {
+    match t {
+        TyTemplate::TypeArgRef(_)
+        | TyTemplate::AssociatedTypeProjection { .. }
+        | TyTemplate::Resource
+        | TyTemplate::PromptAst
+        | TyTemplate::Function { .. }
+        | TyTemplate::Future(..)
+        | TyTemplate::TypeAlias(_) => false,
+        TyTemplate::Class(_, args) | TyTemplate::Interface(_, args, _) => {
+            args.iter().all(template_is_exact)
+        }
+        TyTemplate::List(inner) => template_is_exact(inner),
+        TyTemplate::Map { key, value } => template_is_exact(key) && template_is_exact(value),
+        TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => elems.iter().all(template_is_exact),
+        _ => true,
+    }
+}
+
+/// Emits the `FnSig` of a function type (`None` for any other type).
+fn emit_fn_sig<M: Module>(
+    module: &mut M,
+    program: &LinkedMirProgram,
+    reach: &ReachableSet,
+    symbols: &CompiledSymbols,
+    t: &TyTemplate,
+    name: &str,
+) -> EmitResult<Option<DataId>> {
+    use bex2_heap_types::exports::{
+        FN_SIG_CHECKED_OFFSET, FN_SIG_PARAM_COUNT_OFFSET, FN_SIG_PARAMS_PTR_OFFSET,
+        FN_SIG_RET_OFFSET, FN_SIG_SIZE,
+    };
+    let TyTemplate::Function { params, ret, .. } = t else {
+        return Ok(None);
+    };
+    let mut checked = template_is_exact(ret) && params.iter().all(|p| template_is_exact(&p.ty));
+    let mut obj = |t: &TyTemplate| {
+        let key = template_to_type_key(program, t);
+        let found = reach
+            .static_type_map
+            .get(&key)
+            .map(|&i| symbols.type_data[i]);
+        if found.is_none() {
+            checked = false;
+        }
+        found
+    };
+    let param_objs: Vec<Option<DataId>> = params.iter().map(|p| obj(&p.ty)).collect();
+    let ret_obj = obj(ret);
+    let did = module.declare_data(
+        &format!("__baml_fn_sig_{name}"),
+        Linkage::Local,
+        false,
+        false,
+    )?;
+    let mut w = StructWriter::new(FN_SIG_SIZE);
+    if !param_objs.is_empty() {
+        let p_did = module.declare_data(
+            &format!("__baml_fn_sig_{name}_params"),
+            Linkage::Local,
+            false,
+            false,
+        )?;
+        let mut pw = StructWriter::new(param_objs.len() * 8);
+        for (i, o) in param_objs.iter().enumerate() {
+            if let Some(o) = o {
+                pw.write_data_ptr(i * 8, *o);
+            }
+        }
+        pw.define(module, p_did, 8)?;
+        w.write_data_ptr(FN_SIG_PARAMS_PTR_OFFSET, p_did);
+    }
+    w.write_usize(FN_SIG_PARAM_COUNT_OFFSET, param_objs.len());
+    if let Some(r) = ret_obj {
+        w.write_data_ptr(FN_SIG_RET_OFFSET, r);
+    }
+    w.write_u32(FN_SIG_CHECKED_OFFSET, u32::from(checked));
+    w.define(module, did, 8)?;
+    Ok(Some(did))
 }
 
 /// Emits `baml_pack_dispatch` (`PackDispatch` + `PackTarget[]`).

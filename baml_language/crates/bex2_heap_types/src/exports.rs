@@ -149,9 +149,43 @@ pub struct ExportedFuncExt {
     /// The same mark for the return type.
     pub return_mark: u32,
     pub _pad: u32,
+    /// Per parameter, a hash of its exact declared type (`param_count`
+    /// entries; equal hashes mean the same declared type within one build).
+    pub param_type_hashes_ptr: *const u64,
+    /// The same hash for the return type.
+    pub return_type_hash: u64,
+    /// Per parameter whose declared type is a function type, its signature
+    /// (`param_count` entries, null otherwise).
+    pub param_sigs_ptr: *const *const FnSig,
+    /// The signature of a function-typed return value, or null.
+    pub return_sig: *const FnSig,
 }
 
 unsafe impl Sync for ExportedFuncExt {}
+
+/// The declared signature of a function type, for checking values that cross
+/// a library boundary (function values carry no signature at run time).
+#[repr(C)]
+pub struct FnSig {
+    /// Parameter types (`param_count` entries; an entry is null when the type has no object).
+    pub params_ptr: *const *const TypeObject,
+    pub param_count: usize,
+    /// Return type (null when it has no object).
+    pub ret: *const TypeObject,
+    /// 1 when every type above is exact: no type parameter, function, future,
+    /// recursive alias or other erased type, and every type has an object.
+    pub checked: u32,
+    pub _pad: u32,
+}
+
+unsafe impl Sync for FnSig {}
+
+pub const FN_SIG_PARAMS_PTR_OFFSET: usize = offset_of!(FnSig, params_ptr);
+pub const FN_SIG_PARAM_COUNT_OFFSET: usize = offset_of!(FnSig, param_count);
+pub const FN_SIG_RET_OFFSET: usize = offset_of!(FnSig, ret);
+pub const FN_SIG_CHECKED_OFFSET: usize = offset_of!(FnSig, checked);
+pub const FN_SIG_SIZE: usize = size_of::<FnSig>();
+const _: () = assert!(FN_SIG_SIZE == 32);
 
 /// Type-parameter mark: the type does not mention a type parameter.
 pub const TYPE_PARAM_MARK_NONE: u32 = u32::MAX;
@@ -221,6 +255,12 @@ pub const EXPORTED_FUNC_EXT_FLAGS_OFFSET: usize = offset_of!(ExportedFuncExt, fl
 pub const EXPORTED_FUNC_EXT_PARAM_MARKS_OFFSET: usize =
     offset_of!(ExportedFuncExt, param_marks_ptr);
 pub const EXPORTED_FUNC_EXT_RETURN_MARK_OFFSET: usize = offset_of!(ExportedFuncExt, return_mark);
+pub const EXPORTED_FUNC_EXT_PARAM_HASHES_OFFSET: usize =
+    offset_of!(ExportedFuncExt, param_type_hashes_ptr);
+pub const EXPORTED_FUNC_EXT_RETURN_HASH_OFFSET: usize =
+    offset_of!(ExportedFuncExt, return_type_hash);
+pub const EXPORTED_FUNC_EXT_PARAM_SIGS_OFFSET: usize = offset_of!(ExportedFuncExt, param_sigs_ptr);
+pub const EXPORTED_FUNC_EXT_RETURN_SIG_OFFSET: usize = offset_of!(ExportedFuncExt, return_sig);
 pub const EXPORTED_CALLABLE_FN_PTR_OFFSET: usize = offset_of!(ExportedCallable, fn_ptr);
 pub const EXPORTED_CALLABLE_ARITY_OFFSET: usize = offset_of!(ExportedCallable, arity);
 pub const EXPORTED_CALLABLE_FLAGS_OFFSET: usize = offset_of!(ExportedCallable, flags);
@@ -241,7 +281,7 @@ pub const EXPORT_EXT_WAIT_HOOK_PTR_OFFSET: usize = offset_of!(ExportExt, wait_ho
 pub const EXPORT_EXT_WAIT_HOOK_LEN_OFFSET: usize = offset_of!(ExportExt, wait_hook_len);
 pub const EXPORT_EXT_SIZE: usize = size_of::<ExportExt>();
 
-const _: () = assert!(EXPORTED_FUNC_EXT_SIZE == 56);
+const _: () = assert!(EXPORTED_FUNC_EXT_SIZE == 88);
 const _: () = assert!(EXPORTED_CLASS_NAME_SIZE == 24);
 const _: () = assert!(EXPORTED_CALLABLE_SIZE == 16);
 const _: () = assert!(EXPORT_EXT_SIZE == 72);
