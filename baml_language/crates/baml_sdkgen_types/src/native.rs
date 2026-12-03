@@ -759,7 +759,20 @@ impl Builder<'_> {
             Ty::Media(_) => return Err("media values do not cross the native library yet".into()),
             Ty::Class(name, _) => self.class(name)?,
             Ty::Enum(name) | Ty::EnumVariant(name, _) => self.enum_(name)?,
-            Ty::Interface(..) | Ty::Unknown => NTy::Any,
+            Ty::Interface(_, generics, associated) => {
+                // The value is self-described, but `baml pack --shared`
+                // leaves the function out when the type arguments reach a
+                // type parameter, a generic class or a recursive alias.
+                let mut seen = HashSet::new();
+                let args = generics.iter().chain(associated.iter().map(|(_, t)| t));
+                for t in args {
+                    if let Some(why) = self.erased_below(t, &mut seen) {
+                        return Err(why);
+                    }
+                }
+                NTy::Any
+            }
+            Ty::Unknown => NTy::Any,
             Ty::TypeVar(_) => return Err(GENERIC.into()),
             Ty::List(inner) => NTy::List(Box::new(self.lower(inner)?)),
             Ty::Map { key, value } => {
@@ -879,6 +892,65 @@ impl Builder<'_> {
         Ok(NTy::Class(name.clone()))
     }
 
+    /// Why the library's pack check leaves out a function whose interface
+    /// type argument is `ty`: a type parameter, a generic class, a recursive
+    /// alias, a resource or prompt type, reached through type arguments,
+    /// containers, unions and the fields of classes that are not opaque.
+    fn erased_below(&self, ty: &Ty, seen: &mut HashSet<Name>) -> Option<String> {
+        match ty {
+            Ty::TypeVar(_) => Some(GENERIC.into()),
+            Ty::Resource | Ty::PromptAst => {
+                Some("reaches a resource or prompt type, which the library leaves out".into())
+            }
+            Ty::Class(name, args) => {
+                if let Some(why) = args.iter().find_map(|a| self.erased_below(a, seen)) {
+                    return Some(why);
+                }
+                let Some(Symbol::Class(c)) = self.pool.get(name) else {
+                    return None;
+                };
+                if !c.generic_params.is_empty() {
+                    return Some(format!("class `{name}` is generic: {GENERIC}"));
+                }
+                let opaque = c
+                    .properties
+                    .iter()
+                    .any(|p| p.name.as_str().starts_with('_'));
+                if opaque || !seen.insert(name.clone()) {
+                    return None;
+                }
+                c.properties
+                    .iter()
+                    .find_map(|p| self.erased_below(&p.ty, seen))
+            }
+            Ty::TypeAlias(name) => {
+                let Some(Symbol::TypeAlias(a)) = self.pool.get(name) else {
+                    return None;
+                };
+                if a.recursive {
+                    return Some(format!(
+                        "reaches the recursive alias `{name}`, which the library leaves out until it can check values at its inner references"
+                    ));
+                }
+                if !seen.insert(name.clone()) {
+                    return None;
+                }
+                self.erased_below(&a.resolves_to, seen)
+            }
+            Ty::List(t) => self.erased_below(t, seen),
+            Ty::Map { key, value } => self
+                .erased_below(key, seen)
+                .or_else(|| self.erased_below(value, seen)),
+            Ty::Tuple(items) => items.iter().find_map(|t| self.erased_below(t, seen)),
+            Ty::Union(members) => members.iter().find_map(|t| self.erased_below(t, seen)),
+            Ty::Interface(_, generics, associated) => generics
+                .iter()
+                .chain(associated.iter().map(|(_, t)| t))
+                .find_map(|t| self.erased_below(t, seen)),
+            _ => None,
+        }
+    }
+
     fn alias(&mut self, name: &Name) -> Result<NTy, String> {
         let Some(Symbol::TypeAlias(a)) = self.pool.get(name) else {
             return Err(format!("alias `{name}` is not in the program"));
@@ -959,6 +1031,21 @@ mod tests {
         );
         let err = plan.function("user.f").unwrap_err();
         assert!(err.contains("recursive alias"), "{err}");
+    }
+
+    #[test]
+    fn interface_type_arguments_that_reach_a_type_parameter_are_left_out() {
+        let iface = |arg: Ty| Ty::Interface(name("Container"), Box::new([arg]), Box::new([]));
+        let var = Ty::TypeVar(crate::ParamTy::new(0, "T".into()));
+        let plan = plan_of(func(vec![iface(Ty::List(Box::new(var)))], Ty::Int), vec![]);
+        let why = plan
+            .unsupported()
+            .find(|(f, _)| *f == "user.f")
+            .map(|(_, r)| r.to_string());
+        assert!(why.is_some_and(|r| r.contains("type parameter")));
+
+        let plan = plan_of(func(vec![iface(Ty::Int)], Ty::Int), vec![]);
+        assert_eq!(plan.function("user.f").unwrap().params[0].1, NTy::Any);
     }
 
     #[test]
