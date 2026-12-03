@@ -617,9 +617,7 @@ impl BexTaskSlab {
         if guard.free_head.is_null() {
             let base_idx = u32::try_from(guard.slabs.len() * TASKS_PER_SLAB)
                 .expect("BexTask slab index overflow");
-            let mut chunk: Box<[BexTask; TASKS_PER_SLAB]> = Box::new(std::array::from_fn(|i| {
-                BexTask::new_free(base_idx + u32::try_from(i).unwrap())
-            }));
+            let mut chunk = new_slab_chunk(base_idx);
             // Link chunk entries into the intrusive free list in forward order.
             for i in (0..TASKS_PER_SLAB).rev() {
                 let ptr = &raw mut chunk[i];
@@ -694,6 +692,29 @@ impl BexTaskSlab {
             }
         }
     }
+}
+
+/// Builds a chunk of free tasks directly on the heap.
+///
+/// Kept out of line and cold: building the 256-task array by value would
+/// reserve its full size (about 257 KiB) in the caller's frame on every
+/// `allocate`, which overflows small host-thread stacks.
+#[cold]
+#[inline(never)]
+fn new_slab_chunk(base_idx: u32) -> Box<[BexTask; TASKS_PER_SLAB]> {
+    let mut chunk = Box::<[BexTask; TASKS_PER_SLAB]>::new_uninit();
+    let first = chunk.as_mut_ptr().cast::<BexTask>();
+    for i in 0..TASKS_PER_SLAB {
+        // SAFETY: `first` points to uninitialized heap storage for `TASKS_PER_SLAB`
+        // tasks; each slot is written exactly once before `assume_init`.
+        unsafe {
+            first
+                .add(i)
+                .write(BexTask::new_free(base_idx + u32::try_from(i).unwrap()));
+        }
+    }
+    // SAFETY: every element was initialized above.
+    unsafe { chunk.assume_init() }
 }
 
 impl Default for BexTaskSlab {
