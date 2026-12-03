@@ -167,7 +167,7 @@ impl ManualSpan {
                 let call_path = allocate_call_path_id(&LAST_CALL_PATH_ID);
                 #[cfg(not(target_arch = "wasm32"))]
                 let _scope = state.execution_scope();
-                state.write_span(SpanRecord::HostFunctionDefined(Box::new(metadata.clone())));
+                state.write_span(SpanRecord::FunctionDefined(Box::new(metadata.clone())));
                 state.write_span(SpanRecord::CallPathDefined {
                     call_path,
                     parent_call_path,

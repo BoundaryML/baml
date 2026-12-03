@@ -3578,7 +3578,9 @@ impl BexVm {
                         carried: &type_args,
                         passed: &[],
                     },
-                    |caller, callee| Self::register_call_path_functions(&self.heap, caller, callee),
+                    |caller, callee, late| {
+                        Self::register_call_path_functions(&self.heap, caller, callee, late)
+                    },
                 )
             };
             let Frame::Bytecode(frame) = &mut self.frames[frame_idx] else {
@@ -3684,8 +3686,8 @@ impl BexVm {
             return;
         };
         // SAFETY: SendEvent executes under the heap permit and roots its frame.
-        let (_, function) =
-            unsafe { Self::register_call_path_functions(&self.heap, None, function) };
+        let function = unsafe { self.define_telemetry_function(function) }
+            .expect("observed callee must support telemetry");
         let context = self.current_context().clone();
         let state = self.telemetry.as_mut().unwrap();
         state.set_context(context);
@@ -6334,8 +6336,8 @@ impl BexVm {
                                 carried: &effective_type_args,
                                 passed: &[],
                             },
-                            |caller, callee| {
-                                Self::register_call_path_functions(&self.heap, caller, callee)
+                            |caller, callee, late| {
+                                Self::register_call_path_functions(&self.heap, caller, callee, late)
                             },
                         )
                     })
@@ -6566,7 +6568,9 @@ impl BexVm {
                     args,
                     Some(trace),
                     CallTypeArgs::default(),
-                    |caller, callee| Self::register_call_path_functions(&self.heap, caller, callee),
+                    |caller, callee, late| {
+                        Self::register_call_path_functions(&self.heap, caller, callee, late)
+                    },
                 )
             })
         });
@@ -6701,7 +6705,9 @@ impl BexVm {
                     args,
                     Some(trace),
                     CallTypeArgs::default(),
-                    |caller, callee| Self::register_call_path_functions(&self.heap, caller, callee),
+                    |caller, callee, late| {
+                        Self::register_call_path_functions(&self.heap, caller, callee, late)
+                    },
                 )
             })
         });
@@ -9236,7 +9242,9 @@ impl BexVm {
                     carried,
                     passed: &[],
                 },
-                |caller, callee| Self::register_call_path_functions(&self.heap, caller, callee),
+                |caller, callee, late| {
+                    Self::register_call_path_functions(&self.heap, caller, callee, late)
+                },
             )
         })
     }
@@ -9494,8 +9502,8 @@ impl BexVm {
                             args,
                             trace.as_ref().map(|trace| trace.telemetry),
                             type_args,
-                            |caller, callee| {
-                                Self::register_call_path_functions(&self.heap, caller, callee)
+                            |caller, callee, late| {
+                                Self::register_call_path_functions(&self.heap, caller, callee, late)
                             },
                         )
                     })
@@ -9984,15 +9992,79 @@ impl BexVm {
         heap: &BexHeap,
         caller: Option<HeapPtr>,
         callee: HeapPtr,
+        late: &mut crate::telemetry::LateDefinitions,
     ) -> (Option<btel_types::FunctionId>, btel_types::FunctionId) {
         // SAFETY: the running VM excludes GC and points only at linked objects.
-        unsafe {
-            let caller = caller.and_then(|caller| heap.register_telemetry_function(caller));
-            let callee = heap
-                .register_telemetry_function(callee)
-                .expect("observed callee must support telemetry");
-            (caller, callee)
+        let mut register = |ptr: HeapPtr| unsafe { Self::register_defining(heap, ptr, late) };
+        let caller = caller.and_then(&mut register);
+        let callee = register(callee).expect("observed callee must support telemetry");
+        (caller, callee)
+    }
+
+    /// Register the function at `ptr` for telemetry. The recording's startup
+    /// table holds only compile-time functions, so one of a package compiled
+    /// at run time also has its definition queued in `late`.
+    ///
+    /// # Safety
+    /// The caller holds the heap permit and `ptr` is a linked, rooted object.
+    unsafe fn register_defining(
+        heap: &BexHeap,
+        ptr: HeapPtr,
+        late: &mut crate::telemetry::LateDefinitions,
+    ) -> Option<btel_types::FunctionId> {
+        // SAFETY: guaranteed by the caller.
+        let id = unsafe { heap.register_telemetry_function(ptr) }?;
+        if !heap.is_compile_time_ptr(ptr) {
+            late.define(id, || {
+                // SAFETY: as above; registration returned an ID only for a function.
+                let Object::Function(function) = (unsafe { ptr.get() }) else {
+                    return None;
+                };
+                function.runtime_metadata()
+            });
         }
+        Some(id)
+    }
+
+    /// Register the function at `ptr` before a record outside the call-path
+    /// table names it, writing its definition first when the recording's
+    /// startup table does not hold it.
+    ///
+    /// # Safety
+    /// The caller holds the heap permit and `ptr` is a linked, rooted object.
+    pub(crate) unsafe fn define_telemetry_function(
+        &mut self,
+        ptr: HeapPtr,
+    ) -> Option<btel_types::FunctionId> {
+        let heap = &self.heap;
+        match &mut self.telemetry {
+            // SAFETY: guaranteed by the caller.
+            Some(state) => {
+                state.define_late(|late| unsafe { Self::register_defining(heap, ptr, late) })
+            }
+            // SAFETY: guaranteed by the caller.
+            None => unsafe { heap.register_telemetry_function(ptr) },
+        }
+    }
+
+    /// The build of the code now running, when its package carries one
+    /// ([`bex_vm_types::types::Package::build_id`]): the package of the innermost
+    /// frame that is not the language's own, since a program reaches the
+    /// runtime through the standard library. `None` for a package of the
+    /// program, whose build the recording's header names.
+    #[must_use]
+    pub fn running_package_build(&self) -> Option<[u8; 16]> {
+        (0..self.frames.len()).rev().find_map(|frame| {
+            let function = self.frame_function_identity(frame)?;
+            // SAFETY: the caller holds the heap permit, and a frame roots
+            // its function.
+            let Object::Function(function) = (unsafe { function.get() }) else {
+                return None;
+            };
+            let package = function.owner;
+            (!package.is_null() && !bex_vm_types::types::package_is_language(package))
+                .then(|| bex_vm_types::types::package_build_id(package))
+        })?
     }
 
     /// Resolve a frame's callable wrapper to the underlying function object
@@ -11596,7 +11668,9 @@ impl BexVm {
                     carried: &[],
                     passed: type_args,
                 },
-                |caller, callee| Self::register_call_path_functions(&self.heap, caller, callee),
+                |caller, callee, late| {
+                    Self::register_call_path_functions(&self.heap, caller, callee, late)
+                },
             )
         });
         // The callee frame runs `callee_ptr`, a function object, and is
@@ -12927,9 +13001,9 @@ impl BexVm {
                                     actual_caller,
                                     caller_pc,
                                     callee,
-                                    |caller, callee| unsafe {
+                                    |caller, callee, late| unsafe {
                                         Self::register_call_path_functions(
-                                            &self.heap, caller, callee,
+                                            &self.heap, caller, callee, late,
                                         )
                                     },
                                 ),

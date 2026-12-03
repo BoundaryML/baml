@@ -167,7 +167,10 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// (`InitTail` lost three fields, `ProgramPackage` its `test_init`, and
 /// `FunctionIdentity` its `InitTest`). A file's tests are a `testing.TestFile`
 /// global the package's `$init` writes.
-pub const FORMAT_VERSION: u32 = 38;
+///
+/// Version 39: the build record a `ProgramPackage` carries names the build
+/// that compiled it at run time (BEP-088).
+pub const FORMAT_VERSION: u32 = 39;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

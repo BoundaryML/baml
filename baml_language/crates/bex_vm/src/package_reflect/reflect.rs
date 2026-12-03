@@ -1074,6 +1074,10 @@ impl BamlClassPackage for PackageReflectImpl {
             kind: PackageKind::Ordinary,
             edges: runtime_edges(vm, &dependencies),
             metadata: artifact.emitted.record.metadata.clone(),
+            build_id: artifact
+                .build
+                .as_ref()
+                .map(|registration| registration.build.build_id),
             classes: IndexMap::new(),
             enums: IndexMap::new(),
             interfaces: IndexMap::new(),
@@ -1275,6 +1279,7 @@ impl BamlClassPackage for PackageReflectImpl {
             kind: PackageKind::Ordinary,
             edges: view_edges(vm, base_ptr, &reached),
             metadata: None,
+            build_id: None,
             classes: additions.classes,
             enums: additions.enums,
             interfaces: additions.interfaces,
@@ -1726,6 +1731,7 @@ impl BamlClassSession for PackageReflectImpl {
             kind: PackageKind::Ordinary,
             edges: runtime_edges(vm, &dependencies),
             metadata: None,
+            build_id: None,
             classes: IndexMap::new(),
             enums: IndexMap::new(),
             interfaces: IndexMap::new(),

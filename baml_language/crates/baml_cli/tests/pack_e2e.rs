@@ -653,6 +653,9 @@ fn pack_e2e_publisher_renames_the_log_variable() {
     let bin = pack(built, tmp.path(), &["main"]);
     let run_with = |vars: &[(&str, &str)]| {
         let mut cmd = command(&bin);
+        // The assertions read stderr whole, so no saved Boundary login on the
+        // machine may add a telemetry warning to it.
+        cmd.env("BAML_TELEMETRY", "off");
         cmd.envs(vars.iter().copied());
         cmd.output().expect("spawn packed binary")
     };

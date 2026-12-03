@@ -162,6 +162,10 @@ pub use tokio_util::sync::CancellationToken;
 struct PendingRuntimeCompile {
     request: bex_vm_types::RuntimeCompileRequest,
     pins: IndexMap<String, bex_external_types::Handle>,
+    /// The build of the code that asked for the compile, when its package
+    /// carries one: a package itself compiled at run time. `None` for the
+    /// program's own code.
+    caller_build: Option<[u8; 16]>,
 }
 
 /// Compiler implementation injected by an assembly crate above the runtime.
@@ -8063,6 +8067,7 @@ impl BexEngine {
                 record_build: None,
             },
             pins,
+            caller_build: vm.running_package_build(),
         })
     }
 
@@ -8208,6 +8213,8 @@ impl BexEngine {
                 record_build: None,
             },
             pins: IndexMap::new(),
+            // A session's submission is no build, so it names no parent.
+            caller_build: None,
         })
     }
 
@@ -8383,8 +8390,14 @@ impl BexEngine {
             }
         }
 
-        #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
-        let PendingRuntimeCompile { mut request, pins } = pending;
+        // Wasm registers no builds, so it neither describes one nor names
+        // its parent.
+        #[cfg_attr(target_arch = "wasm32", expect(unused_mut, unused_variables))]
+        let PendingRuntimeCompile {
+            mut request,
+            pins,
+            caller_build,
+        } = pending;
         let compiler = self.runtime_compiler.clone();
         // A whole package compiled while builds register with BCS is a build
         // of its own (BEP-088): the compile describes it, and it registers
@@ -8399,7 +8412,7 @@ impl BexEngine {
         {
             request.record_build = delivery
                 .as_ref()
-                .and_then(telemetry::RecordingDelivery::record_build);
+                .and_then(|delivery| delivery.record_build(caller_build));
         }
         let compile = async move {
             let Some(compiler) = compiler else {

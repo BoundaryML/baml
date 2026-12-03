@@ -1097,9 +1097,9 @@ dependencies = [
 
 [[package]]
 name = "bcs-sdk"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfe3612a73f713a53a2e53da7adfee3a7e6153dc8cdf0f2c28c55254bc9ff615"
+checksum = "f5d3470f1595f7d475ef7dabdde18670931277ef7f5d86b9ad7d37633ebcef5f"
 dependencies = [
  "btel-core",
  "bytes",
@@ -1755,9 +1755,9 @@ dependencies = [
 
 [[package]]
 name = "btel-core"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a3b895b9ccc97f4a005038bed67f14043ce2b73f957fd93a1991bdd3c40a8af"
+checksum = "1223b7cfb2ca29016c42bf2e8edc0c730e485f6105c133fcb7da5eef564be5d7"
 dependencies = [
  "base64",
  "num-bigint",

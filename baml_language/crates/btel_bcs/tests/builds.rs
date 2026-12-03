@@ -49,6 +49,7 @@ fn registration() -> BuildRegistration {
             }),
             source_hash: hex::decode(SOURCE_HASH).unwrap().try_into().unwrap(),
             compilation_unit_hash: [0x22; 32],
+            parent_build_id: None,
         },
         package: PackageRecord {
             compilation_unit_hash: [0x22; 32],
@@ -110,6 +111,8 @@ async fn a_build_registers_its_rows_then_uploads_the_source_bcs_verifies() {
         panic!("one registration and one upload: {requests:?}");
     };
     assert_eq!(post.headers["authorization"], "Bearer register-only-secret");
+    // The body names its build, which is what BCS deduplicates by.
+    assert!(!post.headers.contains_key("idempotency-key"));
     let body: serde_json::Value = serde_json::from_slice(&post.body).unwrap();
     assert_eq!(
         body,
@@ -150,6 +153,37 @@ async fn a_build_registers_its_rows_then_uploads_the_source_bcs_verifies() {
     assert!(!put.headers.contains_key("authorization"));
     assert_eq!(put.headers["content-type"], "application/json");
     assert_eq!(put.body, SOURCE.as_bytes());
+}
+
+/// Only a build compiled at run time names a parent, and a build without
+/// one leaves the key out: BCS refuses a key it does not know, so a server
+/// that predates it still takes every other build.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_build_compiled_at_run_time_names_the_build_that_compiled_it() {
+    let server = MockServer::start().await;
+    serve(&server, json!({"status": "not_requested"})).await;
+    let mut dynamic = registration();
+    dynamic.build.origin = BuildOrigin::Dynamic;
+    dynamic.build.git = None;
+    dynamic.build.parent_build_id = Some([0x77; 16]);
+    dynamic.program = None;
+    dynamic.source = None;
+    register(&server, dynamic).await.unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(
+        body["build"],
+        json!({
+            "build_id": "11".repeat(16),
+            "timestamp_ns": "1763424000123456789",
+            "origin": "dynamic",
+            "git": null,
+            "source_hash": SOURCE_HASH,
+            "compilation_unit_hash": "22".repeat(32),
+            "parent_build_id": "77".repeat(16),
+        })
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

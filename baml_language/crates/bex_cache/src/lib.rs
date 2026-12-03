@@ -251,7 +251,10 @@ use sha2::{Digest, Sha256};
 /// (`InitTail` lost three fields, `Package` its `test_init`, and
 /// `FunctionIdentity` its `InitTest`). A file's tests are a `testing.TestFile`
 /// global the package's `$init` writes.
-pub const FORMAT_VERSION: u32 = 33;
+///
+/// Version 34: the build record a `ProgramPackage` carries names the build
+/// that compiled it at run time.
+pub const FORMAT_VERSION: u32 = 34;
 
 const MAGIC: [u8; 4] = *b"BEXC";
 

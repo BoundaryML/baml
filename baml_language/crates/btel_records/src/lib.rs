@@ -108,8 +108,9 @@ pub enum SpanRecord<InputCapture, ValueCapture> {
     /// An explicitly owned operation. These are not population function calls.
     ManualSpanCompletion(Box<ManualSpanCompletion<ValueCapture>>),
     ManualSpanAnnouncement(Box<ManualSpanAnnouncement<InputCapture>>),
-    /// Owned metadata for a host definition registered after recording startup.
-    HostFunctionDefined(Box<btel_types::FunctionMetadata>),
+    /// Owned metadata for a definition registered after recording startup: a
+    /// host's, or a function of a package compiled at run time.
+    FunctionDefined(Box<btel_types::FunctionMetadata>),
     /// This ring needs its own thread context; the Timing ring's is independent.
     ThreadSelected {
         thread_id: TelemetryId,
@@ -1396,7 +1397,7 @@ macro_rules! capture_slots {
             | Self::LateFunctionSpanCompletionPanickedReentry { captured_value, .. } => {
                 [Some($value(captured_value)), None]
             }
-            Self::HostFunctionDefined(_)
+            Self::FunctionDefined(_)
             | Self::ThreadSelected { .. }
             | Self::ContextCleared
             | Self::ContextReferenced { .. }
