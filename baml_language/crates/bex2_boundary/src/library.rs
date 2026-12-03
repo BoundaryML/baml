@@ -164,6 +164,7 @@ pub struct Library {
     guests: Mutex<Vec<Guest>>,
     guest_count: AtomicU64,
     describe: Vec<u8>,
+    digest: [u8; 32],
     stopped: AtomicBool,
     in_flight: AtomicUsize,
     max_calls: usize,
@@ -201,7 +202,9 @@ impl Library {
         let wake = WakePipe::new()?;
         // SAFETY: the export tables are static data emitted by the compiler.
         let program = unsafe { Program::new(tables.export_table, tables.export_ext) };
-        let describe = serde_json::to_vec(&program.describe()).unwrap_or_default();
+        let doc = program.describe();
+        let digest = crate::program::interface_digest(&doc);
+        let describe = serde_json::to_vec(&doc).unwrap_or_default();
         // SAFETY: `stack_maps` is the program's static stack-map table.
         let maps = unsafe { StackMaps::decode(tables.stack_maps) };
         let mut boot = OSWorker::new_standalone(tables.global_count, maps, tables.unwind_table);
@@ -264,6 +267,7 @@ impl Library {
             guests: Mutex::new(vec![boot_guest]),
             guest_count: AtomicU64::new(1),
             describe,
+            digest,
             stopped: AtomicBool::new(false),
             in_flight: AtomicUsize::new(0),
             max_calls,
@@ -323,6 +327,10 @@ impl Library {
 
     pub fn describe(&self) -> &[u8] {
         &self.describe
+    }
+
+    pub fn digest(&self) -> &[u8; 32] {
+        &self.digest
     }
 
     pub fn wake_fd(&self) -> i32 {

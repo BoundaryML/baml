@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use bex2_heap_types::{
     exports::{
         EXPORT_EXT_VERSION, EXPORT_FLAG_MAY_WAIT, EXPORT_FLAG_METHOD, ExportExt, ExportTable,
-        ExportedFunc, ExportedParam,
+        ExportedFunc, ExportedParam, TYPE_PARAM_MARK_NESTED, TYPE_PARAM_MARK_NONE,
     },
     object::{ClassObject, EnumVariantObject, FieldDesc, TYPE_FLAG_ERASED, TypeKind, TypeObject},
 };
@@ -36,6 +36,10 @@ pub struct FuncInfo {
     pub type_params: u32,
     pub may_wait: bool,
     pub is_method: bool,
+    /// Per parameter: `TYPE_PARAM_MARK_NONE`, `TYPE_PARAM_MARK_NESTED`, or the
+    /// index of the type parameter that is the parameter's whole type.
+    pub param_marks: Vec<u32>,
+    pub return_mark: u32,
 }
 
 /// Static tables of one compiled program.
@@ -110,8 +114,13 @@ impl Program {
             }
             // SAFETY: as above.
             let fext = unsafe { static_slice(e.funcs_ptr, e.func_count) };
-            for fx in fext.iter().take(funcs.len()) {
+            for (fx, f) in fext.iter().zip(funcs) {
+                // SAFETY: static array with `param_count` marks when non-null.
+                let param_marks =
+                    unsafe { static_slice(fx.param_marks_ptr, f.param_count) }.to_vec();
                 infos.push(FuncInfo {
+                    param_marks,
+                    return_mark: fx.return_mark,
                     // SAFETY: static name bytes.
                     qualified: unsafe { static_str(fx.qualified_name_ptr, fx.qualified_name_len) }
                         .to_string(),
@@ -130,6 +139,7 @@ impl Program {
                 qualified: unsafe { static_str(f.name_ptr, f.name_len) }.to_string(),
                 // Without the extension table, assume the worst.
                 may_wait: true,
+                return_mark: TYPE_PARAM_MARK_NONE,
                 ..FuncInfo::default()
             });
         }
@@ -259,13 +269,21 @@ impl Program {
             .map(|(id, (f, info))| {
                 let params: Vec<Json> = Self::params(f)
                     .iter()
-                    .map(|p| {
-                        json!({
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let mark = info
+                            .param_marks
+                            .get(i)
+                            .copied()
+                            .unwrap_or(TYPE_PARAM_MARK_NONE);
+                        let mut j = json!({
                             // SAFETY: parameter names are static strings.
                             "name": unsafe { static_str(p.name_ptr, p.name_len) },
                             "type": self.describe_type(p.ty, 0),
                             "has_default": p.has_default != 0,
-                        })
+                        });
+                        add_type_param_mark(&mut j, mark);
+                        j
                     })
                     .collect();
                 let method_of = if info.is_method {
@@ -274,7 +292,7 @@ impl Program {
                 } else {
                     Json::Null
                 };
-                json!({
+                let mut j = json!({
                     "id": id,
                     // SAFETY: function names and docs are static strings.
                     "name": unsafe { static_str(f.name_ptr, f.name_len) },
@@ -286,7 +304,15 @@ impl Program {
                     "type_params": info.type_params,
                     "method_of": method_of,
                     "may_wait": info.may_wait,
-                })
+                });
+                // `"returns_type_param"` / `"returns_generic"`, like the parameters' marks.
+                let mut marks = json!({});
+                add_type_param_mark(&mut marks, info.return_mark);
+                if let Some(i) = marks.get("type_param") {
+                    j["returns_type_param"] = i.clone();
+                }
+                j["returns_generic"] = Json::Bool(marks.get("generic").is_some());
+                j
             })
             .collect();
         let types: Vec<Json> = self
@@ -429,6 +455,38 @@ impl Program {
             TypeKind::Type => json!({ "kind": "type" }),
         }
     }
+}
+
+/// Adds `"type_param": i` (the type is exactly type parameter `i`, sent and
+/// returned in the self-describing form) or `"generic": true` (the type
+/// mentions a type parameter inside, which then is `unknown`) to `j`.
+fn add_type_param_mark(j: &mut Json, mark: u32) {
+    if mark == TYPE_PARAM_MARK_NESTED {
+        j["generic"] = Json::Bool(true);
+    } else if mark != TYPE_PARAM_MARK_NONE {
+        j["type_param"] = Json::from(mark);
+        j["generic"] = Json::Bool(true);
+    }
+}
+
+/// Stable digest of everything a host relies on: the `describe` document
+/// without its doc comments (ids, names, types, field order, defaults, flags).
+pub fn interface_digest(describe: &Json) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    fn strip(v: &Json) -> Json {
+        match v {
+            Json::Object(m) => Json::Object(
+                m.iter()
+                    .filter(|(k, _)| k.as_str() != "doc")
+                    .map(|(k, v)| (k.clone(), strip(v)))
+                    .collect(),
+            ),
+            Json::Array(a) => Json::Array(a.iter().map(strip).collect()),
+            other => other.clone(),
+        }
+    }
+    let canonical = serde_json::to_vec(&strip(describe)).unwrap_or_default();
+    Sha256::digest(&canonical).into()
 }
 
 /// Type arguments of a type object (`list` element, `map` key and value, tuple

@@ -483,3 +483,19 @@ pub extern "C" fn baml_lib_release(handle: u64) -> i32 {
         }
     })
 }
+
+/// Copies the 32-byte interface digest into `out` when `out` is non-null and
+/// `cap >= 32`; returns 32 (0 when not initialized). It changes whenever
+/// anything a host relies on changes (ids, names, types, field order,
+/// defaults, flags), and not for doc comments. Generated code compares it at load.
+///
+/// # Safety
+/// `out` is null or `cap` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_interface_digest(out: *mut u8, cap: usize) -> usize {
+    guard(0, || {
+        let Some(lib) = lib() else { return 0 };
+        // SAFETY: caller contract.
+        unsafe { copy_doc(lib.digest(), out, cap) }
+    })
+}

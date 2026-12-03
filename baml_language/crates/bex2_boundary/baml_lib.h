@@ -133,7 +133,11 @@ void baml_lib_shutdown(void);
  * parameter or recursive alias the compiled code does not know at run time:
  * no value is accepted there), ...
  * Functions also carry "qualified_name", "throws" (a type), "type_params" (a
- * count), "method_of" (a type id or null) and "may_wait" (true when the
+ * count), "method_of" (a type id or null: methods of the project's classes are
+ * exported as "Class.method"; an instance method's first parameter is `self`),
+ * "returns_type_param" / "returns_generic" and, per parameter, "type_param" (the
+ * parameter's type is that type parameter) / "generic" (it mentions one; such
+ * types are `unknown` and cross self-describing), and "may_wait" (true when the
  * function can sleep, await, spawn, do I/O or call a function value: such a
  * function is refused on targets that cannot switch tasks, today every target
  * but aarch64; when a class hook can wait, every function is marked, and the
@@ -166,6 +170,15 @@ size_t baml_lib_stats(uint8_t *out, size_t cap);
  * never released live until baml_lib_shutdown.
  */
 int32_t baml_lib_release(uint64_t handle);
+
+/*
+ * Copies the 32-byte interface digest (SHA-256) into `out` when `out` is
+ * non-NULL and cap >= 32; returns 32 (0 when not initialized). It covers
+ * everything a host relies on (the content of baml_lib_describe without doc
+ * comments: ids, names, types, field order, defaults, flags). Generated code
+ * compares it when it loads the library.
+ */
+size_t baml_lib_interface_digest(uint8_t *out, size_t cap);
 
 /*
  * Starts an async call. Returns its call id at once; the result arrives as a

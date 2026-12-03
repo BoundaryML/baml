@@ -123,6 +123,19 @@ Class names of tags 13 and 14 are qualified: `package.namespace.Name` for
 library types (`baml.panics.UserPanic`) and `namespace.Name` for the program's
 own types.
 
+## Generic functions and methods
+
+Generic functions, and methods of generic classes, are not exported: compiled
+code assumes the type arguments of its caller, which a host cannot pass yet,
+so their type parameters are erased types (see the typed form). `baml pack
+--shared` leaves them out with a warning. `describe` still has the fields
+for them (`type_params`, `type_param`, `generic`, `returns_type_param`,
+`returns_generic`).
+
+Methods of the project's classes are exported as `Class.method`; an instance
+method's first parameter is `self`, sent in its typed form (a handle for an
+opaque class).
+
 ## Handles
 
 Values that cannot be copied cross as handles: function values, futures, and

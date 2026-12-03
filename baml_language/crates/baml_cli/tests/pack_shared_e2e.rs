@@ -931,6 +931,14 @@ function spin(n: int) -> int throws never {
 function dur(ms: int) -> baml.time.Duration throws never {
     baml.time.Duration.from_milliseconds(ms)
 }
+class Counter {
+    value: int,
+    function bump(self, by: int) -> int throws never { self.value + by }
+    function make(start: int) -> Counter throws never { Counter { value: start } }
+}
+function identity<T>(x: T) -> T throws never { x }
+function first<T>(xs: T[]) -> T { xs[0] }
+function count<T>(xs: T[]) -> int throws never { xs.length() }
 function make_token() -> baml.spawn.CancelToken throws never {
     baml.spawn.CancelToken.new()
 }
@@ -2790,4 +2798,92 @@ fn shared_cancel_and_deadline_on_one_call() {
         let want = if i % 2 == 0 { CANCELLED } else { TIMED_OUT };
         assert_eq!(st, want, "call {i}");
     }
+}
+
+// ============================================================================
+// Part 3: methods, describe, the interface digest; generic functions
+// ============================================================================
+
+#[test]
+fn shared_methods_are_callable() {
+    let h = main_host();
+    let counter = u64::from(h.type_id("Counter"));
+    let bump = h.func("Counter.bump").clone();
+    assert_eq!(bump["method_of"], json!(counter), "{bump}");
+    assert_eq!(bump["qualified_name"], "Counter.bump");
+    assert_eq!(bump["params"][0]["type"]["name"], "Counter", "{bump}");
+    // `self` arrives as the first argument, in its typed form.
+    let v = h.returned(
+        "Counter.bump",
+        h.sync("Counter.bump", &W::new().arg().i64(40).arg().i64(2).bytes()),
+    );
+    assert_eq!(v, json!(42));
+    // A static method (no `self`).
+    let make = h.func("Counter.make").clone();
+    assert_eq!(make["method_of"], json!(counter));
+    let v = h.returned(
+        "Counter.make",
+        h.sync("Counter.make", &W::new().arg().i64(7).bytes()),
+    );
+    assert_eq!(v, json!({ "value": 7 }));
+    // Free functions are not methods; `describe` carries throws and type parameters.
+    let f = h.func("throws_boom");
+    assert_eq!(f["method_of"], Json::Null);
+    assert_eq!(f["throws"]["name"], "Boom", "{f}");
+    assert_eq!(h.func("echo_int")["throws"]["kind"], "never");
+    assert_eq!(h.func("echo_int")["type_params"], 0);
+}
+
+#[test]
+fn shared_generic_functions_are_left_out() {
+    // A type parameter is erased at run time (compiled code would assume the
+    // caller's type argument, which a host cannot pass yet), so generic
+    // functions are not exported.
+    let h = main_host();
+    for name in ["identity", "first", "count"] {
+        assert!(!h.ids.contains_key(name), "{name} must not be exported");
+    }
+}
+
+const DIGEST_BASE: &str = r#"
+class P {
+    a: int,
+}
+function f(p: P) -> int throws never { p.a }
+"#;
+const DIGEST_COMMENT: &str = r#"
+// A comment changes nothing a host relies on.
+class P {
+    a: int,
+}
+/// A doc comment does not either.
+function f(p: P) -> int throws never { p.a }
+"#;
+const DIGEST_FIELD: &str = r#"
+class P {
+    a: int,
+    b: string,
+}
+function f(p: P) -> int throws never { p.a }
+"#;
+
+fn digest_of(name: &str, src: &str) -> Vec<u8> {
+    let host = Host::load(&pack_shared(name, src), false);
+    // SAFETY: the symbol has this C signature; the buffer holds 32 bytes.
+    unsafe {
+        let f: unsafe extern "C" fn(*mut u8, usize) -> usize =
+            *host.lib.get(b"baml_lib_interface_digest").unwrap();
+        assert_eq!(f(std::ptr::null_mut(), 0), 32);
+        let mut out = vec![0u8; 32];
+        assert_eq!(f(out.as_mut_ptr(), 32), 32);
+        out
+    }
+}
+
+#[test]
+fn shared_interface_digest() {
+    let base = digest_of("digest_base", DIGEST_BASE);
+    assert_ne!(base, vec![0u8; 32]);
+    assert_eq!(digest_of("digest_comment", DIGEST_COMMENT), base);
+    assert_ne!(digest_of("digest_field", DIGEST_FIELD), base);
 }
