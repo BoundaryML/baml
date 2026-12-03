@@ -250,23 +250,23 @@ pub fn emit_linked_program(
                 };
                 for (method_name, method_fid) in &cls.methods {
                     let Some(fn_obj) = func_obj_map[method_fid.as_usize()] else {
-                        debug_assert!(
-                            cls.cleanup != Some(*method_fid),
-                            "a class's finalizer must be compiled"
-                        );
                         continue;
                     };
-                    let (pos, _) = class_obj.methods.insert_full(
+                    class_obj.methods.insert(
                         method_name.clone(),
                         ClassMethodDef {
                             function: fn_obj,
                             function_ptr: HeapPtr::null(),
                         },
                     );
-                    if cls.cleanup == Some(*method_fid) {
-                        debug_assert!(class_obj.cleanup.is_none(), "a class has one finalizer");
-                        class_obj.cleanup = Some(pos);
-                    }
+                }
+                if let Some(cleanup_fid) = cls.cleanup
+                    && let Some(fn_obj) = func_obj_map[cleanup_fid.as_usize()]
+                {
+                    class_obj.cleanup = Some(ClassMethodDef {
+                        function: fn_obj,
+                        function_ptr: HeapPtr::null(),
+                    });
                 }
             }
             LocalTypeDecl::Interface(iface) => {

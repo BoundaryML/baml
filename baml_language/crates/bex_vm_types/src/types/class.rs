@@ -132,12 +132,13 @@ pub struct Class {
     /// the identity a `TypeHead` referring to this class compares by.
     pub type_tag: baml_type::typetag::TypeTag,
 
-    /// The class's finalizer (BEP-042), as its position in [`methods`](Self::methods),
-    /// or `None` for a class without one. The checker decides which method is
-    /// the finalizer; emit records where it placed that method. The position
-    /// is validated against the table at load (`Program::validate`), so reading
-    /// it needs no name and cannot miss.
-    pub cleanup: Option<usize>,
+    /// The class's `baml.Cleanup.cleanup` finalizer (BEP-042 / BEP-093), or
+    /// `None` for a class that does not implement `baml.Cleanup`. Stored
+    /// separately from inherent [`methods`](Self::methods) because `cleanup` is
+    /// an interface-impl body; validated against the pool at load
+    /// (`Program::validate`), relocated by `relink::visit_object_operands`, and
+    /// bound to a heap pointer alongside `methods`.
+    pub cleanup: Option<ClassMethodDef>,
 
     /// Number of generic params the class itself declares (`GenericBox<T>` ⇒ 1,
     /// non-generic ⇒ 0). A method's `display_type_params` are De Bruijn-ordered
@@ -247,13 +248,12 @@ impl Class {
         self.owner.name_of(&self.path)
     }
 
-    /// This class's finalizer, if it declares one: the method at the recorded
-    /// position of its method table. The class is the identity here — nothing
-    /// renders a name to find the function.
+    /// This class's `baml.Cleanup.cleanup` finalizer, if it implements
+    /// `baml.Cleanup`. The class is the identity here — nothing renders a name
+    /// to find the function.
     #[must_use]
     pub fn cleanup(&self) -> Option<HeapPtr> {
-        self.cleanup
-            .map(|position| self.methods[position].function_ptr)
+        self.cleanup.as_ref().map(|method| method.function_ptr)
     }
 }
 

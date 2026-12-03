@@ -485,7 +485,9 @@ fn an_inlined_finalizable_instance_is_still_built() {
     let source = r#"
 class Handle {
   log string[]
-  function cleanup(self) -> void { self.log.push("closed"); }
+  implements baml.Cleanup {
+    function cleanup(self) -> void throws never { self.log.push("closed"); }
+  }
 }
 function open(log: string[]) -> Handle { Handle { log: log } }
 function main(log: string[]) -> void { let handle = open(log); }

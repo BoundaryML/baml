@@ -1,6 +1,6 @@
-//! BEP-042 Commit 2: GC-triggered `cleanup` finalization.
+//! BEP-042 / BEP-093: GC-triggered `baml.Cleanup` finalization.
 //!
-//! When an instance of a class with a `cleanup(self) -> void` method becomes
+//! When an instance of a class implementing `baml.Cleanup` becomes
 //! unreachable, the collector keeps it alive for the collection, runs its
 //! `cleanup`, and reclaims it on a later cycle. These tests force a collection
 //! (`engine.collect_garbage`) and observe the finalizer's side effect through a
@@ -21,8 +21,10 @@ use sys_native::SysOpsExt;
 const SOURCE: &str = r#"
 class Resource {
   log string[]
-  function cleanup(self) -> void {
-    self.log.push("cleaned");
+  implements baml.Cleanup {
+    function cleanup(self) -> void throws never {
+      self.log.push("cleaned");
+    }
   }
 }
 function make_log() -> string[] { [] }
@@ -33,8 +35,10 @@ function read_log(log: string[]) -> string[] { log }
 class Crate<T> {
   log string[]
   item T
-  function cleanup(self) -> void {
-    self.log.push("crate");
+  implements baml.Cleanup {
+    function cleanup(self) -> void throws never {
+      self.log.push("crate");
+    }
   }
 }
 function make_crate(log: string[]) -> Crate<int> { Crate { log: log, item: 7 } }

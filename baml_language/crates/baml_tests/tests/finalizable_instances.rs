@@ -112,8 +112,10 @@ async fn an_instance_built_through_reflection_is_finalized() {
         r####"
 class Resource {
   log: string[],
-  function cleanup(self) -> void {
-    self.log.push("cleaned");
+  implements baml.Cleanup {
+    function cleanup(self) -> void throws never {
+      self.log.push("cleaned");
+    }
   }
 }
 
@@ -144,8 +146,10 @@ async fn an_instance_nothing_reads_is_still_finalized() {
     let source = r####"
 class Resource {
   log: string[],
-  function cleanup(self) -> void {
-    self.log.push("cleaned");
+  implements baml.Cleanup {
+    function cleanup(self) -> void throws never {
+      self.log.push("cleaned");
+    }
   }
 }
 

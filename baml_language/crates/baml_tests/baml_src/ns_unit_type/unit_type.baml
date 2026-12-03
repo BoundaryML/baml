@@ -46,7 +46,9 @@ function unit_callbacks(fs: (() -> void throws never)[]) -> (() -> null throws n
 
 test "void and null are one type in invariant positions" {
     assert.equal(unit_list_of_void_is_list_of_null(), [null, null]);
-    assert.equal(unit_map_of_null_is_map_of_void({ "k": null }), { "k": null });
+    assert.equal(unit_map_of_null_is_map_of_void({ "k": null }), {
+        "k": null,
+    });
     let fs = unit_callbacks([unit_as_void, unit_as_null]);
     assert.equal(fs.length(), 2);
     assert.equal(fs[0](), null)
@@ -61,8 +63,14 @@ test "a void function value is a null function value at run time" {
     let as_null: unknown = unit_as_null;
     assert.is_true(as_void is () -> null throws never);
     assert.is_true(as_null is () -> void throws never);
-    assert.equal(reflect.Type.of_value(as_void).to_string(), "() -> null throws never");
-    assert.equal(reflect.Type.of_value(as_null).to_string(), "() -> null throws never")
+    assert.equal(
+        reflect.Type.of_value(as_void).to_string(),
+        "() -> null throws never",
+    );
+    assert.equal(
+        reflect.Type.of_value(as_null).to_string(),
+        "() -> null throws never",
+    )
 }
 
 // A `test` body is a unit function, and `Package.tests()` declares its values
@@ -75,13 +83,13 @@ test "a compiled package's tests are members of their declared type" {
     if let typed: () -> null throws unknown = tests.get("root::t") {
         assert.equal(typed(), null)
     } else {
-        throw "the test was not found under its declared type"
+        throw "the test was not found under its declared type";
     }
 }
 
 // ---- `void` is a type like any other -------------------------------------------
 
-type UnitAlias = void
+type UnitAlias = void;
 
 class UnitHolder {
     marker: void,
@@ -105,7 +113,11 @@ function unit_in_union(x: int | void) -> string {
 }
 
 test "void is valid in every type position" {
-    let holder = UnitHolder { marker: null, maybe: null, many: [null] };
+    let holder = UnitHolder {
+        marker: null,
+        maybe: null,
+        many: [null],
+    };
     assert.equal(holder.marker, null);
     assert.equal(holder.many.length(), 1);
     assert.equal(unit_param(null), null);
@@ -136,12 +148,16 @@ test "return; and an omitted final expression are shorthand for null" {
 // with no `else` simply have type `null`; from there on it is an ordinary
 // value, and `null <: int?`.
 function unit_block_value(log: UnitLog) -> int? {
-    let nothing = { log.entries.push("block"); };
+    let nothing = {
+        log.entries.push("block");
+    };
     nothing
 }
 
 function unit_if_value(log: UnitLog, run: bool) -> int? {
-    let nothing = if (run) { log.entries.push("if"); };
+    let nothing = if (run) {
+        log.entries.push("if");
+    };
     nothing
 }
 
@@ -159,8 +175,12 @@ test "a block with no final expression and an if with no else evaluate to null" 
 // value left there is dropped without a `;` — `push` returns the new length.
 function unit_statement_positions(xs: int[], log: UnitLog) -> int {
     defer { log.entries.push("deferred") }
-    for (let x in xs) { log.entries.push(`loop ${x}`) }
-    if (xs.length() > 0) { log.entries.push("if") }
+    for (let x in xs) {
+        log.entries.push(`loop ${x}`)
+    }
+    if (xs.length() > 0) {
+        log.entries.push("if")
+    }
     xs.length()
 }
 
@@ -170,13 +190,15 @@ test "values in statement positions are discarded" {
     assert.equal(log.entries, ["loop 1", "loop 2", "if", "deferred"])
 }
 
-// ---- the magic `cleanup` finalizer accepts either spelling ---------------------------
+// ---- `baml.Cleanup` accepts any spelling of the unit return type ---------------------
 
 class UnitNullCleanup {
     log: string[],
 
-    function cleanup(self) -> null {
-        self.log.push("cleaned");
+    implements baml.Cleanup {
+        function cleanup(self) -> null {
+            self.log.push("cleaned");
+        }
     }
 }
 
@@ -187,13 +209,15 @@ test "cleanup declared with a null return is the finalizer and runs once" {
     assert.equal(r.log, ["cleaned"])
 }
 
-type UnitFinalizerReturn = void
+type UnitFinalizerReturn = void;
 
 class UnitAliasCleanup {
     log: string[],
 
-    function cleanup(self) -> UnitFinalizerReturn {
-        self.log.push("cleaned");
+    implements baml.Cleanup {
+        function cleanup(self) -> UnitFinalizerReturn {
+            self.log.push("cleaned");
+        }
     }
 }
 
@@ -207,9 +231,15 @@ test "cleanup declared with an alias of the unit type is the finalizer too" {
 // ---- a join of nothing but unit values is itself unit ---------------------------------
 
 function unit_join(log: UnitLog, c: bool) -> null {
-    let joined = if (c) { null } else { log.entries.push("else"); };
+    let joined = if (c) {
+        null
+    } else {
+        log.entries.push("else");
+    };
     let early = (stop: bool) -> {
-        if (stop) { return; }
+        if (stop) {
+            return;
+        }
         log.entries.push("ran");
     };
     early(c);
@@ -256,7 +286,10 @@ test "a tag receives nothing for an interpolation with no value" {
     assert.equal(log.entries, ["block", "if", "block", "loop 0", "loop 1"]);
     assert.equal(unit_interpolation_binding([4, 5]), [2, [4, 5]]);
     // The text on either side of it joins.
-    assert.equal(unit_parts`a${ log.entries.push("x"); }b${ 1 }c`, ["ab", "c"])
+    assert.equal(unit_parts`a${ log.entries.push("x"); }b${ 1 }c`, [
+        "ab",
+        "c",
+    ])
 }
 
 // ---- a header comment is a statement; after the final statement it changes nothing ----------
