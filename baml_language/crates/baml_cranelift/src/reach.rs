@@ -2625,10 +2625,16 @@ fn analyze_func_local_may_park(
 /// Conservative fixed point: which reachable functions can park their task
 /// (directly or through a callee). Indexed like `funcs`. Used to mark exported
 /// functions that cannot run on targets without task switching.
+///
+/// Class hooks (`cleanup`, `Equals`, `ToString`, `FromJson`, `ToJson`) run
+/// from the runtime (a collection, `==`, interpolation, JSON), not from a
+/// call the MIR shows, so they have no edge. When any hook can park, every
+/// function is marked: nearly any function may allocate or compare.
 pub(crate) fn compute_may_park(
     program: &LinkedMirProgram,
     top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
     funcs: &[CompiledFuncSpec],
+    class_hooks: &FxHashMap<TypeDefId, ClassHooks>,
 ) -> Vec<bool> {
     let mut may_park = vec![false; funcs.len()];
     let mut edges: Vec<Vec<CompiledFuncId>> = vec![Vec::new(); funcs.len()];
@@ -2647,6 +2653,19 @@ pub(crate) fn compute_may_park(
         if !changed {
             break;
         }
+    }
+    let hook_parks = class_hooks.values().any(|h| {
+        [h.from_json, h.to_json, h.eq, h.to_string, h.cleanup]
+            .into_iter()
+            .flatten()
+            .any(|fid| {
+                top_level_funcs
+                    .get(&fid)
+                    .is_some_and(|c| may_park[c.as_usize()])
+            })
+    });
+    if hook_parks {
+        may_park.fill(true);
     }
     may_park
 }

@@ -962,7 +962,12 @@ fn emit_export_ext<M: Module>(
         .filter(|fid| reach.compiled_func_id(*fid).is_some())
         .collect();
     if !exported.is_empty() {
-        let may_park = compute_may_park(program, &reach.top_level_funcs, &reach.funcs);
+        let may_park = compute_may_park(
+            program,
+            &reach.top_level_funcs,
+            &reach.funcs,
+            &reach.class_hooks,
+        );
         let did = module.declare_data("__baml_export_ext_funcs", Linkage::Local, false, false)?;
         let mut w = StructWriter::new(exported.len() * EXPORTED_FUNC_EXT_SIZE);
         for (i, &fid) in exported.iter().enumerate() {

@@ -2115,6 +2115,45 @@ fn shared_stack_mapping_failures() {
     }
 }
 
+/// J2: the library exports the `baml_lib_*` functions and nothing of the
+/// program or the runtime (`dlsym` on the handle searches only this library
+/// for names it defines itself).
+#[test]
+fn shared_exports_only_the_c_functions() {
+    let path = pack_shared("boundary_symbols", OTHER_SRC);
+    // SAFETY: loading a library we just built; never closed (see `Host::lib`).
+    let lib = std::mem::ManuallyDrop::new(unsafe { libloading::Library::new(&path) }.unwrap());
+    for name in [
+        "baml_lib_init",
+        "baml_lib_shutdown",
+        "baml_lib_describe",
+        "baml_lib_call",
+        "baml_lib_call_sync",
+        "baml_lib_take",
+        "baml_lib_cancel",
+        "baml_lib_wake_fd",
+        "baml_lib_next_event",
+        "baml_lib_stats",
+    ] {
+        // SAFETY: only looked up, never called.
+        let found = unsafe { lib.get::<*const u8>(name.as_bytes()) }.is_ok();
+        assert!(found, "{name} is not exported");
+    }
+    for name in [
+        "baml_export_table",
+        "baml_export_ext",
+        "baml_program_init",
+        "baml_stack_maps",
+        "baml_rt_program_init_once",
+        "baml_rt_value_eq",
+        "rust_eh_personality",
+    ] {
+        // SAFETY: as above.
+        let found = unsafe { lib.get::<*const u8>(name.as_bytes()) }.is_ok();
+        assert!(!found, "{name} must not be exported");
+    }
+}
+
 /// J1: a global initializer that recurses deeply fails `init` with
 /// `StackOverflow` (status -3), even from a host thread with a small stack:
 /// init never runs on the host thread's stack.
@@ -2209,6 +2248,67 @@ fn shared_functions_that_wait_are_marked() {
         assert_eq!(r.0, REFUSED);
         assert!(text(&r).contains("cannot switch tasks"), "{}", text(&r));
     }
+
+    // Waits through an interface method and through a closure.
+    let src = r#"
+interface Sleeper {
+    function rest(self, ms: int) -> int throws never
+}
+class Napper {
+    tag: int,
+
+    implements Sleeper {
+        function rest(self, ms: int) -> int throws never {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+            ms
+        }
+    }
+}
+function via_interface(ms: int) -> int {
+    let n = Napper { tag: 1 };
+    n.upcast<Sleeper>().rest(ms)
+}
+function via_closure(ms: int) -> int {
+    let f = (x: int) => {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(x));
+        x
+    };
+    f(ms)
+}
+function plain(x: int) -> int throws never { x + 1 }
+"#;
+    let h = Host::load(&pack_shared("boundary_wait_paths", src), false);
+    assert_eq!(h.func("via_interface")["may_wait"], true);
+    assert_eq!(h.func("via_closure")["may_wait"], true);
+    assert_eq!(h.func("plain")["may_wait"], false);
+    let expect_wait = |h: &Host, name: &str| {
+        let r = h.sync(name, &W::new().arg().i64(1).bytes());
+        if cfg!(target_arch = "aarch64") {
+            assert_eq!(h.returned(name, r), json!(1));
+        } else {
+            assert_eq!(r.0, REFUSED, "{name}: {}", text(&r));
+        }
+    };
+    expect_wait(&h, "via_interface");
+    expect_wait(&h, "via_closure");
+
+    // A `cleanup` hook that sleeps runs during collections, which any
+    // allocation can start: every function of such a program can wait.
+    let src = r#"
+class Res {
+    id: int,
+
+    function cleanup(self) -> void {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+    }
+}
+function make(n: int) -> int throws never {
+    let r = Res { id: n };
+    r.id
+}
+"#;
+    let h = Host::load(&pack_shared("boundary_wait_cleanup", src), false);
+    assert_eq!(h.func("make")["may_wait"], true);
 }
 
 /// Minor review findings: `describe(NULL, cap)` copies nothing, the result of
