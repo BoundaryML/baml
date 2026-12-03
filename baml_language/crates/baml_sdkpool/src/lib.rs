@@ -1,5 +1,6 @@
 //! The symbol pool SDK generators read ([`SymbolPool`]), built from a
-//! program's compiled BCU files alone: no compiler database, no salsa.
+//! program's compiled BCU files alone: it runs no compiler query and needs no
+//! database.
 //!
 //! Each package of the program brings its `.bmeta` ([`BcuMeta`]) and its
 //! `.bcu` ([`BcuModule`]). Types and signatures come from the `.bmeta`, where
@@ -38,12 +39,12 @@ use baml_type::{
 pub struct PoolPackage<'a> {
     pub meta: &'a BcuMeta,
     pub module: &'a BcuModule,
-    /// The language package this is, if it is one. Every artifact's prelude
-    /// slots for that language bind to it.
+    /// The language package this is, if it is one. The prelude slots of every
+    /// `.bmeta` for that language bind to it.
     pub language: Option<LangPackage>,
     /// The package's edges: each name it reaches a package under, with that
-    /// package's index in the program. Slots are bound through them the way
-    /// the linker binds them.
+    /// package's index in the program. The `.bmeta` slots are bound through
+    /// them the way the linker binds them.
     pub edges: Vec<(Name, usize)>,
     /// The directory the `.bcu`'s package-relative file paths are relative
     /// to, as the compiler spells it; `None` when the paths are already whole
@@ -57,14 +58,20 @@ pub struct PoolPackage<'a> {
 pub enum PoolError {
     #[error("the root package {root} is not one of the {count} packages")]
     MissingRoot { root: usize, count: usize },
-    #[error("package {package}: dependency slot {slot} of its {file} binds to no package")]
+    #[error("package {package}: `{head}` names .bmeta slot {slot}, which binds to no package")]
     UnboundSlot {
         package: usize,
-        file: &'static str,
+        head: String,
         slot: usize,
     },
     #[error("package {package}: an edge targets package {target}, which is not in the program")]
     EdgeOutOfRange { package: usize, target: usize },
+    #[error("package {package}: `{item}` has no {missing}")]
+    MissingDeclaration {
+        package: usize,
+        item: String,
+        missing: &'static str,
+    },
 }
 
 /// The symbol pool of the program `packages`, seen from `root`: the root's
@@ -73,26 +80,30 @@ pub enum PoolError {
 ///
 /// # Errors
 ///
-/// [`PoolError`] when `root` or an edge names no package, or a dependency
-/// slot of an artifact binds to none.
+/// [`PoolError`] when `root` or an edge names no package, when a type the
+/// pool reads names a `.bmeta` slot that binds to no package, or when a
+/// `.bmeta` row has no counterpart in its `.bcu`. A slot that binds to no
+/// package is not an error by itself: an edge to a package with no files
+/// has a slot and nothing that names it, as in the linker.
 pub fn pool_from_bcu(packages: &[PoolPackage<'_>], root: usize) -> Result<SymbolPool, PoolError> {
     let program = Program::new(packages, root)?;
     let mut pool = SymbolPool::new();
     for index in 0..packages.len() {
-        program.scope(index).contribute(&mut pool);
+        program.scope(index).contribute(&mut pool)?;
     }
     Ok(pool)
 }
 
-/// The program with every artifact's slots bound and every package labelled.
+/// The program with every `.bmeta` slot bound and every package labelled.
 struct Program<'p, 'a> {
     packages: &'p [PoolPackage<'a>],
     /// The pool package of each package: `Local` for the root, else a
     /// dependency under its label.
     labels: Vec<Package>,
     /// For each package, the package each slot of its `.bmeta` binds to
-    /// (slot 0 is the package itself).
-    meta_slots: Vec<Vec<usize>>,
+    /// (slot 0 is the package itself); `None` for a slot that binds to none,
+    /// which no row the pool reads names ([`check_heads`]).
+    meta_slots: Vec<Vec<Option<usize>>>,
 }
 
 impl<'p, 'a> Program<'p, 'a> {
@@ -108,9 +119,12 @@ impl<'p, 'a> Program<'p, 'a> {
                 return Err(PoolError::EdgeOutOfRange { package, target });
             }
         }
-        let meta_slots = (0..packages.len())
+        let meta_slots: Vec<Vec<Option<usize>>> = (0..packages.len())
             .map(|package| bind_slots(packages, package, &packages[package].meta.dependencies))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect();
+        for (package, input) in packages.iter().enumerate() {
+            check_heads(package, input.meta, &meta_slots[package])?;
+        }
         Ok(Self {
             packages,
             labels: labels(packages, root),
@@ -145,15 +159,16 @@ impl<'p, 'a> Program<'p, 'a> {
     }
 }
 
-/// Bind each slot of an artifact's dependency table to a package, the way
-/// the linker does: a prelude slot to the language package of its kind, a
-/// direct slot through the owner's edge of its name, a transitive slot
-/// through the named edge of the package an earlier slot bound.
+/// Bind each slot of a `.bmeta` dependency table to a package, the way the
+/// linker does: a prelude slot to the language package of its kind, a direct
+/// slot through the owner's edge of its name, a transitive slot through the
+/// named edge of the package an earlier slot bound. A slot whose package is
+/// not in the program (an edge to a package with no files) stays `None`.
 fn bind_slots(
     packages: &[PoolPackage<'_>],
     owner: usize,
     dependencies: &[Locator],
-) -> Result<Vec<usize>, PoolError> {
+) -> Vec<Option<usize>> {
     let edge = |package: usize, name: &Name| {
         packages[package]
             .edges
@@ -161,8 +176,8 @@ fn bind_slots(
             .find(|(edge, _)| edge == name)
             .map(|&(_, target)| target)
     };
-    let mut bound = vec![owner];
-    for (index, locator) in dependencies.iter().enumerate() {
+    let mut bound = vec![Some(owner)];
+    for locator in dependencies {
         let target = match locator {
             Locator::Prelude(language) => packages
                 .iter()
@@ -171,15 +186,50 @@ fn bind_slots(
             Locator::Transitive { via, edge: name } => bound
                 .get(via.0 as usize)
                 .copied()
+                .flatten()
                 .and_then(|via| edge(via, name)),
         };
-        bound.push(target.ok_or(PoolError::UnboundSlot {
-            package: owner,
-            file: ".bmeta",
-            slot: index + 1,
-        })?);
+        bound.push(target);
     }
-    Ok(bound)
+    bound
+}
+
+/// Check that every head in the `.bmeta` rows the pool reads (classes with
+/// their methods, enums, aliases and free functions; not interfaces) names a
+/// slot that binds to a package, so reading a row never meets an unbound one.
+fn check_heads(package: usize, meta: &BcuMeta, slots: &[Option<usize>]) -> Result<(), PoolError> {
+    let mut check = |head: &WireName| -> Result<WireName, PoolError> {
+        let slot = head.slot().0 as usize;
+        match slots.get(slot) {
+            Some(Some(_)) => Ok(head.clone()),
+            _ => Err(PoolError::UnboundSlot {
+                package,
+                head: format!(
+                    "{}.{}",
+                    head.namespace()
+                        .iter()
+                        .map(Name::as_str)
+                        .collect::<Vec<_>>()
+                        .join("."),
+                    head.name()
+                ),
+                slot,
+            }),
+        }
+    };
+    for types in meta.rows.types.values() {
+        for row in types.values() {
+            if !matches!(row, ExportedType::Interface { .. }) {
+                row.try_map_heads(&mut check)?;
+            }
+        }
+    }
+    for functions in meta.rows.functions.values() {
+        for row in functions.values() {
+            row.try_map_heads(&mut check)?;
+        }
+    }
+    Ok(())
 }
 
 /// Each package's pool package, seen from `root`: `Local` for the root
@@ -316,7 +366,7 @@ impl Scope<'_, '_, '_> {
         &self.program.labels[self.index]
     }
 
-    fn contribute(&self, pool: &mut SymbolPool) {
+    fn contribute(&self, pool: &mut SymbolPool) -> Result<(), PoolError> {
         let module = self.package.module;
         let type_defs: HashMap<(&[Name], &Name), &LocalTypeDecl> = module
             .type_defs
@@ -343,11 +393,11 @@ impl Scope<'_, '_, '_> {
                         let Some(LocalTypeDecl::Class(decl)) =
                             type_defs.get(&(qtn.namespace().as_slice(), qtn.name()))
                         else {
-                            debug_assert!(false, "class {qtn:?} has no .bcu declaration");
-                            continue;
+                            return Err(self.missing(qtn, "class declaration in its .bcu"));
                         };
                         let key = self.key(qtn);
-                        let (static_methods, instance_methods) = self.methods(qtn, decl, methods);
+                        let (static_methods, instance_methods) =
+                            self.methods(qtn, decl, methods)?;
                         let class = cg::Class {
                             name: key,
                             generic_params: generic_params
@@ -361,13 +411,10 @@ impl Scope<'_, '_, '_> {
                                 .map(|(name, ty, _)| self.property(decl, name, ty))
                                 .collect(),
                             crossing: decl.declared_crossing,
-                            // The `.bcu` folds `@@json.omit_nulls` into each
-                            // optional field; a class that omits nulls is one
-                            // with such a field.
-                            json_omit_nulls: decl.fields.iter().any(|field| field.json_omit_null),
+                            json_omit_nulls: decl.json_omit_nulls,
                             static_methods,
                             instance_methods,
-                            origin: self.type_origin(&type_spans, qtn),
+                            origin: self.type_origin(&type_spans, qtn)?,
                         };
                         (qtn, cg::Symbol::Class(class))
                     }
@@ -375,8 +422,7 @@ impl Scope<'_, '_, '_> {
                         let Some(LocalTypeDecl::Enum(decl)) =
                             type_defs.get(&(qtn.namespace().as_slice(), qtn.name()))
                         else {
-                            debug_assert!(false, "enum {qtn:?} has no .bcu declaration");
-                            continue;
+                            return Err(self.missing(qtn, "enum declaration in its .bcu"));
                         };
                         let enum_ = cg::Enum {
                             name: self.key(qtn),
@@ -385,7 +431,7 @@ impl Scope<'_, '_, '_> {
                                 .iter()
                                 .map(|variant| enum_variant(decl, variant))
                                 .collect(),
-                            origin: self.type_origin(&type_spans, qtn),
+                            origin: self.type_origin(&type_spans, qtn)?,
                         };
                         (qtn, cg::Symbol::Enum(enum_))
                     }
@@ -394,7 +440,7 @@ impl Scope<'_, '_, '_> {
                             name: self.key(qtn),
                             resolves_to: self.convert(resolved),
                             recursive: self.recursive.contains(qtn),
-                            origin: self.type_origin(&type_spans, qtn),
+                            origin: self.type_origin(&type_spans, qtn)?,
                         };
                         (qtn, cg::Symbol::TypeAlias(alias))
                     }
@@ -419,7 +465,13 @@ impl Scope<'_, '_, '_> {
                 // A function that owns no slot (a builtin lowered at its call
                 // site) has no `.bcu` entry, and no host can call it.
                 let Some(local) = free_funcs.get(&FuncKey::Free(qtn.clone())) else {
-                    continue;
+                    if row
+                        .builtin_kind
+                        .is_some_and(BuiltinKind::lowers_at_call_site)
+                    {
+                        continue;
+                    }
+                    return Err(self.missing(&qtn, "function in its .bcu"));
                 };
                 // Internal-origin functions (`<Client>$new`, test registrars —
                 // the only language-internal functions) are runtime plumbing.
@@ -433,6 +485,17 @@ impl Scope<'_, '_, '_> {
                 pool.insert(self.key(&qtn), cg::Symbol::Function(function));
             }
         }
+        Ok(())
+    }
+
+    fn missing(&self, qtn: &WireName, missing: &'static str) -> PoolError {
+        let mut item: Vec<&str> = qtn.namespace().iter().map(Name::as_str).collect();
+        item.push(qtn.name().as_str());
+        PoolError::MissingDeclaration {
+            package: self.index,
+            item: item.join("."),
+            missing,
+        }
     }
 
     /// A class's methods a host may call, static and instance, in
@@ -442,17 +505,16 @@ impl Scope<'_, '_, '_> {
         class: &WireName,
         decl: &LocalClassDecl,
         rows: &[ExportedFunction<WireName>],
-    ) -> (Vec<cg::Function>, Vec<cg::Function>) {
+    ) -> Result<(Vec<cg::Function>, Vec<cg::Function>), PoolError> {
         let module = self.package.module;
         let mut static_methods = Vec::new();
         let mut instance_methods = Vec::new();
         for (name, func_id) in &decl.methods {
             let Some(local) = module.local_func(*func_id) else {
-                continue;
+                return Err(self.missing(class, "method function in its .bcu"));
             };
             let Some(row) = rows.iter().find(|row| &row.name == name) else {
-                debug_assert!(false, "method {class:?}.{name} has no .bmeta row");
-                continue;
+                return Err(self.missing(class, "method row in its .bmeta"));
             };
             // Auto-derived methods (`to_json` / `from_json`) are language
             // plumbing, not API.
@@ -474,7 +536,7 @@ impl Scope<'_, '_, '_> {
                 static_methods.push(method);
             }
         }
-        (static_methods, instance_methods)
+        Ok((static_methods, instance_methods))
     }
 
     /// Whether a function or method is kept out of every SDK by its name and
@@ -572,13 +634,14 @@ impl Scope<'_, '_, '_> {
         &self,
         spans: &HashMap<(&[Name], &Name), &LocalTypeSpan>,
         qtn: &WireName,
-    ) -> cg::Origin {
-        let span = spans.get(&(qtn.namespace().as_slice(), qtn.name()));
-        debug_assert!(span.is_some(), "type {qtn:?} has no declaration span");
-        cg::Origin {
-            source_file_path: self.source_path(span.map(|span| span.span.file)),
-            span_start: span.map_or(0, |span| span.span.start),
-        }
+    ) -> Result<cg::Origin, PoolError> {
+        let Some(span) = spans.get(&(qtn.namespace().as_slice(), qtn.name())) else {
+            return Err(self.missing(qtn, "declaration span in its .bcu"));
+        };
+        Ok(cg::Origin {
+            source_file_path: self.source_path(Some(span.span.file)),
+            span_start: span.span.start,
+        })
     }
 
     fn source_path(&self, file: Option<BcuFileId>) -> String {
@@ -591,12 +654,14 @@ impl Scope<'_, '_, '_> {
         }
     }
 
-    /// The package a head of this package's `.bmeta` names.
+    /// The package a head of this package's `.bmeta` names. Every head of a
+    /// row the pool reads was checked to bind ([`check_heads`]).
     fn target(&self, head: &WireName) -> usize {
-        let slots = &self.program.meta_slots[self.index];
-        *slots
+        self.program.meta_slots[self.index]
             .get(head.slot().0 as usize)
-            .unwrap_or_else(|| panic!("{head:?} names a slot outside its .bmeta table"))
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| unreachable!("{head:?} was checked to bind"))
     }
 
     /// The pool key of a head.
