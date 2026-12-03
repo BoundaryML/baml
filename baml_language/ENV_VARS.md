@@ -49,6 +49,18 @@ Windows keeps an empty `login/cache/<endpoint-hash>.lock` beside each credential
 | `BAML_GC_GROWTH` | How much the heap may grow between collections, as a multiple of the data that survived the last one: `0.25` to `1000`, at most two decimals. Default `4`. See [Memory](#memory). |
 | `BAML_GC_MIN_GROWTH` | The least the heap may grow between collections, and before the first: a size such as `4MiB` (`B`, `KiB`, `MiB`, `GiB`; a bare number is bytes), at least `1MiB`. Default `8MiB`. See [Memory](#memory). |
 
+## Dashboards
+
+Run `baml cloud auth login` before managing dashboards. Dashboard management and HTML storage use the API data plane selected by `BOUNDARY_API_URL` or `[boundary].api_url`. The saved login is sent only to that endpoint; uploads and downloads use a short-lived capability for one bundle. Dashboard commands use the saved user login, independently of `BOUNDARY_API_KEY`.
+
+Create with `baml cloud dashboard create dashboard.html --project acme/app --key overview --name Overview`. Creation needs `dashboards:write` and stores the HTML in `production` unless `--env` or `--environment` selects another environment. Update with `baml cloud dashboard update dashboard.html --id dsh_0123456789abcdef0123456789abcdef --name Overview --expected-version 1`; a stale version fails rather than overwriting another save.
+
+Get metadata with `baml cloud dashboard get --project acme/app --key overview`; add `--output dashboard.html` to save the verified HTML. Reads need `dashboards:read`. Delete with `baml cloud dashboard delete --id dsh_0123456789abcdef0123456789abcdef`; deletion needs `dashboards:delete`. Update and delete accept `--key` with a project, which also needs `dashboards:read` to resolve the dashboard ID. Use `--id` to update or delete with only the respective mutation scope. Get also accepts `--id`.
+
+Downloads use owner-only `0600` permissions on Unix. On Windows, downloads inherit the target directory's ACL, so privacy depends on that directory's access permissions.
+
+An interrupted upload expires automatically if it never publishes. If a publication or deletion commits but its response is lost, the command can report a transport error after the change takes effect. Use `get` with `dashboards:read` to check the current version before retrying an update.
+
 ## Memory
 
 BAML's heap is garbage collected. After each collection, the next one waits until the heap has grown by `growth` times the data that survived, and by at least `min_growth`. Memory in use is then roughly the live data plus the allowed growth, and a collection needs extra room while it copies the survivors. Lower values use less memory and more collector time: collector work per allocated byte is about `1 / growth`, so `growth = 1` does about four times the collector work of the default `4`, and values below `1` are allowed but costly. Programs that allocate little barely notice either setting. `min_growth` keeps small programs from collecting constantly; lower it, together with `growth`, where memory is tight (AWS Lambda, small containers). These are not a hard memory limit.

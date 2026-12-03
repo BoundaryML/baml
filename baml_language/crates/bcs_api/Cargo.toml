@@ -12,7 +12,20 @@ workspace = true
 
 [features]
 default = [ "auth", "aws-crypto" ]
-auth = [ "dep:baml_env", "dep:dirs", "bcs-sdk/auth" ]
+auth = [
+  "dep:baml_env",
+  "dep:dirs",
+  "bcs-sdk/auth",
+  "dep:hex",
+  "dep:httpdate",
+  "dep:reqwest",
+  "dep:serde",
+  "dep:serde_json",
+  "dep:sha2",
+  "dep:url",
+  "reqwest/blocking",
+  "reqwest/json",
+]
 aws-crypto = [ "bcs-sdk/aws-crypto" ]
 ring-crypto = [ "bcs-sdk/ring-crypto" ]
 
@@ -20,11 +33,19 @@ ring-crypto = [ "bcs-sdk/ring-crypto" ]
 baml_env = { workspace = true, optional = true }
 bcs-sdk = { workspace = true, features = [ "vendored-protoc" ] }
 dirs = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+httpdate = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 thiserror.workspace = true
+url = { workspace = true, optional = true }
 
 [dev-dependencies]
-reqwest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = [ "macros", "rt", "time" ] }
+wiremock.workspace = true
 
 [package.metadata.ci]
 wasm_support = false

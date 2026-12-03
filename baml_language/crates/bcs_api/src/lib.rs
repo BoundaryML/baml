@@ -13,6 +13,8 @@ pub use bcs_sdk::{
 };
 
 #[cfg(feature = "auth")]
+pub mod dashboards;
+#[cfg(feature = "auth")]
 pub mod diagnostics;
 
 /// The endpoint BAML talks to: `BOUNDARY_API_URL` when it is set, else `configured`, else BCS's

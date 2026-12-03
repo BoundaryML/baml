@@ -1,5 +1,6 @@
 ---
 source: crates/baml_cli/src/commands.rs
+assertion_line: 538
 expression: surface
 ---
 baml
@@ -94,6 +95,25 @@ baml local recordings schema
 baml cloud
   --env <ENV> [global]
   --project <ORG/PROJECT> [global]
+baml cloud dashboard
+baml cloud dashboard create
+  --environment <ENVIRONMENT>
+  --key <KEY>
+  --name <NAME>
+  <file>
+baml cloud dashboard update
+  --expected-version <EXPECTED_VERSION>
+  --id <ID>
+  --key <KEY>
+  --name <NAME>
+  <file>
+baml cloud dashboard get
+  --id <ID>
+  --key <KEY>
+  --output <OUTPUT>
+baml cloud dashboard delete
+  --id <ID>
+  --key <KEY>
 baml cloud auth
 baml cloud auth login
   --no-open [default: false]
