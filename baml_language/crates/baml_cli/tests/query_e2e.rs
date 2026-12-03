@@ -117,9 +117,12 @@ fn launch_context_reaches_processes_roots_and_futures_without_nested_overrides()
         spans["rows"],
         serde_json::json!([["launch-user", 4], ["query-user", 4]])
     );
+    // Test registration adds a startup future in each run. Count the launch
+    // futures here to check that their context still reaches spawned work.
     let (code, future) = query(
         project.path(),
         "SELECT COUNT(*) FROM spans WHERE span_type = 'future'
+         AND span_name <> '$init'
          AND context_distinct_id = 'launch-user' AND context_metadata['root'] = 'launch'",
     );
     assert_eq!(code, 0, "{future}");

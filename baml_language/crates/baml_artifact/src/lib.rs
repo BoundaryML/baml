@@ -162,7 +162,12 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// Version 37: `int` is 64-bit and its arithmetic wraps. An int constant may
 /// lie outside the inline range of a runtime `Value`, folded constants and
 /// compiled bodies change meaning, and `Rng.random_int` draws all 64 bits.
-pub const FORMAT_VERSION: u32 = 37;
+///
+/// Version 38: a package has no `$init_test` and its tail no test part
+/// (`InitTail` lost three fields, `ProgramPackage` its `test_init`, and
+/// `FunctionIdentity` its `InitTest`). A file's tests are a `testing.TestFile`
+/// global the package's `$init` writes.
+pub const FORMAT_VERSION: u32 = 38;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

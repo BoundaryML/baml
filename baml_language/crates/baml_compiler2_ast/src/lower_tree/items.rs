@@ -43,7 +43,7 @@ use crate::{
     lower_cst::{
         ClassMethodContext, TestRegistration, append_spec_client_param, append_spec_on_event_param,
         check_missing_type, classify_client_string, reject_reserved_llm_params,
-        reject_unquoted_client_shorthand, synthesize_init_test_function,
+        reject_unquoted_client_shorthand, synthesize_init_test_function, synthesize_test_file_let,
         warn_quoted_prompt_interpolation,
     },
     lower_expr_body::{
@@ -53,6 +53,23 @@ use crate::{
     },
     lower_type_expr::{check_throws_wildcard, check_wildcard_type},
 };
+
+/// Whether the file declares a top-level `test` or `testset` that lowering
+/// registers: one with a name and a body. A block still being typed has
+/// neither registration nor a registrar global to name.
+pub fn has_top_level_tests(tree: &FileTree) -> bool {
+    let v = View::new(tree);
+    v.tree
+        .list(v.node(v.tree.root()).items)
+        .iter()
+        .any(|item| match item {
+            AnyItem::Test(id) => {
+                let def = v.node(*id);
+                def.name.ok().is_some() && def.body.ok().is_some()
+            }
+            _ => false,
+        })
+}
 
 /// Lower a source file's items. `file_path` names the `$init_test_<path>`
 /// registrar and, with `test_owner` absent, the tests' owner.
@@ -130,7 +147,18 @@ fn lower_file_on(
             &mut items.diags,
             &mut items.env_var_refs,
         );
+        let test_file = synthesize_test_file_let(
+            &init_fn,
+            file_path,
+            &mut items.diags,
+            &mut items.env_var_refs,
+        );
         out.push(Item::Function(init_fn));
+        // A session's file-scope bindings are its persistent locals, so a
+        // submission declares no global for its tests.
+        if surface == TopLevelLetSurface::Source {
+            out.push(Item::Let(test_file));
+        }
     }
     (out, items.diags, items.env_var_refs)
 }
