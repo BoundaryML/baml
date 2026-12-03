@@ -2178,6 +2178,7 @@ pub const SERVICE_WORKER_STACK: usize = 9 * 1024 * 1024;
 
 /// Slot number used by [`Scheduler::run_service_inline`]: it has no queue, so
 /// every task the inline call spawns or wakes goes to the global queue.
+#[cfg(target_arch = "aarch64")]
 const NO_SLOT: usize = usize::MAX;
 
 impl Scheduler {

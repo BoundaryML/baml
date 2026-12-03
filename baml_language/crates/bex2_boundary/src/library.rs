@@ -108,6 +108,7 @@ impl SyncSlot {
 const GUEST_STACK: usize = 4 * 1024 * 1024;
 
 /// A registered worker that is IDLE while it sits in the pool, with its stack.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 struct Guest {
     worker: Box<OSWorker>,
     stack: Option<BexTaskStack>,
@@ -119,6 +120,7 @@ unsafe impl Send for Guest {}
 
 /// Most guest workers the pool creates. Each registered worker shrinks every
 /// worker's allocation buffer and adds a check to every collection.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const MAX_GUESTS: usize = 16;
 
 /// Settings from `baml_lib_config`.

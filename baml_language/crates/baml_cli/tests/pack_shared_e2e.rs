@@ -8,6 +8,8 @@
 //! Run the whole file again with `BAML_GC_STRESS=1` (a collection on every
 //! allocation) and `BAML_MIGRATE_STRESS=1` (tasks bounce between workers).
 #![cfg(unix)]
+// Some helpers serve only the tests that need task switching (aarch64).
+#![cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 // The tests call the library's C functions through raw FFI.
 #![allow(
     unsafe_code,
