@@ -256,7 +256,9 @@ pub(crate) fn render_codecs(
          # function ids and union member orders belong to one build of the library,\n\
          # so they are looked up when it loads (`_bind_*`), never written here.\n\n\
          import importlib\n\n\
+         from . import _baml_native as _rt\n\
          from ._baml_native import (\n    UNSET as _UNSET, bad_argument, d_any, d_bigint, d_bool, d_bytes, d_float, d_int,\n    d_null, d_str, e_any, e_bigint, literal_decoder, _F64p, _F64u, _I64p, _I64u, _U32p, _U32u,\n)\n\n\
+         # Set when the library is loaded and the tables below are bound.\n_BOUND = False\n\n\
          _new = object.__new__\n_osa = object.__setattr__\n_BOOL = {True: b\"\\x01\", False: b\"\\x00\"}\n",
     );
     writeln!(out, "{SDK_PACKAGE} = __name__.rpartition(\".\")[0]").unwrap();
@@ -347,9 +349,11 @@ pub(crate) fn render_codecs(
             format!("P_e{i}"),
         ]);
     }
+    globals.push("_BOUND".to_string());
     for chunk in globals.chunks(8) {
         writeln!(out, "    global {}", chunk.join(", ")).unwrap();
     }
+    out.push_str("    _BOUND = True\n");
     out.push_str("    m = importlib.import_module\n");
     for (i, c) in plan.classes.iter().enumerate() {
         let Some((leaf, pc)) = classes.get(&c.name) else {
@@ -1037,6 +1041,9 @@ impl Gen<'_> {
         self.n = 0;
         let args: Vec<String> = (0..f.params.len()).map(|i| format!("a{i}")).collect();
         writeln!(self.out, "def a{fi}({}):  # {fqn}", args.join(", ")).unwrap();
+        // The tables (enum indexes, type ids) are bound when the library
+        // loads, and the arguments are encoded before the call loads it.
+        self.line(1, "if not _BOUND: _rt.ensure()");
         self.line(1, "w = bytearray()");
         if !f.params.is_empty() {
             self.line(1, "try:");

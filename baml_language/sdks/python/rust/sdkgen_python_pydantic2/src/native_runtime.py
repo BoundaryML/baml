@@ -879,6 +879,8 @@ class _State:
         fid = self.fids[fi]
         if fid < 0:
             self.unavailable(fi, fqn)
+        if opts:
+            _check_options(opts)
         if opts and opts.get("timeout_ms") is not None:
             return self._call_sync_timeout(fid, args, opts["timeout_ms"], fqn)
         try:
@@ -945,6 +947,8 @@ class _State:
         fid = self.fids[fi]
         if fid < 0:
             self.unavailable(fi, fqn)
+        if opts:
+            _check_options(opts)
         loop = asyncio.get_running_loop()
         if loop not in self.loops:
             self.attach(loop)
@@ -1029,6 +1033,21 @@ class _State:
                         pass  # its loop is closed
         finally:
             self.drain_lock.release()
+
+
+_OPTIONS = frozenset(("trace", "cancel", "timeout_ms"))
+
+
+def _check_options(opts):
+    """`_baml` options: `timeout_ms` is honoured (the call is cancelled when
+    it runs out); `trace` is accepted and ignored (tracing is not wired to the
+    native library); a `cancel` token needs handles, which the library does
+    not have yet."""
+    unknown = opts.keys() - _OPTIONS
+    if unknown:
+        raise ValueError(f"unknown _baml option(s): {', '.join(sorted(unknown))}")
+    if opts.get("cancel") is not None:
+        _unavailable("`_baml={'cancel': ...}` (cancel tokens are handles)")
 
 
 def _check_timeout(timeout_ms):
