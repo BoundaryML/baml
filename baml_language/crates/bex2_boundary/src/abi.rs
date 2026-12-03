@@ -494,7 +494,7 @@ pub extern "C" fn baml_lib_release(handle: u64) -> i32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_lib_interface_digest(out: *mut u8, cap: usize) -> usize {
     guard(0, || {
-        let Some(lib) = lib() else { return 0 };
+        let Some(lib) = lib_arc() else { return 0 };
         // SAFETY: caller contract.
         unsafe { copy_doc(lib.digest(), out, cap) }
     })

@@ -1034,8 +1034,12 @@ impl ServiceCall for Request {
         }
         let cause = self.ctl.cause();
         let (status, bytes) = match outcome {
-            ServiceOutcome::Refused(_) if cause == CAUSE_CANCELLED => (Status::Cancelled, Vec::new()),
-            ServiceOutcome::Refused(_) if cause == CAUSE_TIMED_OUT => (Status::TimedOut, Vec::new()),
+            ServiceOutcome::Refused(_) if cause == CAUSE_CANCELLED => {
+                (Status::Cancelled, Vec::new())
+            }
+            ServiceOutcome::Refused(_) if cause == CAUSE_TIMED_OUT => {
+                (Status::TimedOut, Vec::new())
+            }
             ServiceOutcome::Refused(why) => (Status::Refused, why.into_bytes()),
             ServiceOutcome::Completed => {
                 let return_ty = match self.target {
