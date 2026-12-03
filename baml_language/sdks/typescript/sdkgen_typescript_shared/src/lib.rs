@@ -197,8 +197,13 @@ pub fn generate(
 
     // Build the populated-leaf bodies.
     let triples = build_emitted(pool);
-    let bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort(triples);
+    let mut bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort(triples);
     let native = (config.backend == Backend::Native).then(|| native::NativeCtx::build(pool));
+    if native.is_some() {
+        for body in bodies.values_mut() {
+            native::reserve_root_names(body);
+        }
+    }
 
     // Emit every directory's `index.ts`. No sibling `index.d.ts`: the
     // generated `.ts` is fully typed, so a declaration file is redundant.

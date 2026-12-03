@@ -267,7 +267,11 @@ fn to_source_code_internal(
     naming_convention: NamingConvention,
 ) -> GeneratedPythonSdk {
     let mut out: HashMap<PathBuf, String> = HashMap::new();
-    let names = Rc::new(PythonNames::build(pool, naming_convention));
+    let names = Rc::new(PythonNames::build_for(
+        pool,
+        naming_convention,
+        runtime_payload.is_native(),
+    ));
 
     // Every symbol in the pool routes to exactly one leaf. Dedup via
     // `BTreeSet` so leaf and directory enumeration below is stable.
@@ -471,6 +475,7 @@ fn to_source_code_internal(
                 *content = native::relocate_runtime_imports(content, depth);
             }
         }
+        native::extend_public_surface(&mut out);
     } else {
         out.insert(
             PathBuf::from("_typemap.py"),
@@ -496,7 +501,14 @@ fn to_source_code_internal(
             .and_then(|e| e.to_str())
             .is_some_and(|e| e == "py" || e == "pyi");
         if is_python {
-            content.insert_str(0, PYTHON_BANNER);
+            content.insert_str(
+                0,
+                if native.is_some() {
+                    native::PYTHON_BANNER
+                } else {
+                    PYTHON_BANNER
+                },
+            );
         }
     }
 

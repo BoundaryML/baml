@@ -1,3 +1,6 @@
+# pyright: reportOptionalCall=false, reportArgumentType=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false, reportRedeclaration=false, reportGeneralTypeIssues=false, reportOptionalSubscript=false, reportCallIssue=false, reportIndexIssue=false, reportReturnType=false, reportAssignmentType=false, reportOperatorIssue=false, reportOptionalIterable=false
+# Untyped by design (tables bound when the library loads); the rules above
+# would only flag that, under the SDK tests' pyright settings.
 """Runtime of a BAML SDK generated with `backend = "native"`.
 
 The SDK calls a BAML program compiled to a shared library (`baml pack --native
@@ -50,6 +53,8 @@ except ImportError:  # typing_extensions < 4.14
 
 
 def _format_message(class_name, value) -> str:
+    if class_name is None and isinstance(value, str):
+        return value
     name = class_name or type(value).__name__
     return f"{name}: {value!r}"
 
@@ -212,20 +217,38 @@ class TraceUsageError(Exception):
     pass
 
 
-def define_function(fqn, *args, **kwargs):
+def define_function(fqn, mode="sync", *args, **kwargs):
     """The binding of a function the native library cannot run (an LLM
     function, a stream, a method, a handle type): calling it raises, with the
-    generator's reason."""
+    generator's reason. An async binding is a coroutine function, so the
+    error surfaces where it is awaited, as any other failure would."""
 
-    def unavailable(*a, **k):
+    def why():
         from . import _baml_codecs
 
-        why = _baml_codecs.WHY.get(fqn)
-        raise NativeUnavailableError(
-            f"`{fqn}` is not available on the native back end" + (f": {why}" if why else "")
+        reason = _baml_codecs.WHY.get(fqn)
+        if reason is None and not fqn.startswith("user."):
+            reason = "the native library exports the project's own functions only"
+        return NativeUnavailableError(
+            f"`{fqn}` is not available on the native back end" + (f": {reason}" if reason else "")
         )
 
+    if mode == "async":
+
+        async def unavailable(*a, **k):
+            raise why()
+
+    else:
+
+        def unavailable(*a, **k):
+            raise why()
+
     unavailable.__name__ = kwargs.get("binding_name", fqn.rpartition(".")[2])
+    params = kwargs.get("type_params")
+    # `f[T]` for a free generic function; a method stays a plain function
+    # (a class body keeps functions as methods, not other callables).
+    if params and "." not in kwargs.get("binding_qualname", ""):
+        return generic(unavailable, tuple(params))
     return unavailable
 
 
@@ -605,8 +628,9 @@ class _State:
             # hands back the same instance). Two event pumps on one wake
             # descriptor would take each other's events, so refuse.
             raise RuntimeError(
-                f"the BAML library {path} is already loaded in this process by another SDK; "
-                "load each library file from one generated package only"
+                f"the BAML library {path} is already initialized in this process: by another "
+                "generated package, by this package imported under another name or reloaded, or "
+                "by another host; load each library file once, from one package"
             )
         if rc != _OK:
             msg = err.raw[: min(n.value, 4096)].decode(errors="replace")
@@ -639,7 +663,7 @@ class _State:
         self.pev = ctypes.pointer(self.ev)
         self.evbuf = ctypes.create_string_buffer(4096)
         self.loops = weakref.WeakSet()
-        self.timed_out = set()
+        self.abandoned = set()  # call ids whose waiter gave up
 
         self.codecs = codecs
         self.class_qn = {}  # host class -> describe name
@@ -652,99 +676,101 @@ class _State:
     # -- binding the generated codecs to this build of the library -------------
 
     def _bind(self, c):
+        """Binds the generated codecs to this build of the library. A class,
+        enum or function whose shape differs from the SDK's (a library packed
+        from another version of the program) is not used: the functions that
+        reach it raise, with what differs; the rest of the library works."""
         global _state_sd_class, _state_sd_enum
         funcs = {f["name"]: f for f in self.describe["functions"]}
-        self.fids = []
-        self.why = []
-        self.may_wait = []
-        for name, arity in zip(c.FUNCS, c.FUNC_ARITY):
+        by_name = {t["qualified_name"]: t for t in self.types}
+        if c.FUNCS and not any(name in funcs for name in c.FUNCS):
+            raise RuntimeError(
+                f"the BAML library {self.path} was not built from this program: "
+                "it exports none of the SDK's functions"
+            )
+        self.fids, self.why = [], []
+        index = {}
+        for i, (name, arity) in enumerate(zip(c.FUNCS, c.FUNC_ARITY)):
+            index[name] = i
             f = funcs.get(name)
-            self.may_wait.append(f is None or f.get("may_wait", True) is not False)
             if f is None:
                 self.fids.append(-1)
-                self.why.append(f"the library {os.path.basename(self.path)} does not export it")
+                self.why.append(
+                    f"the library {os.path.basename(self.path)} does not export it "
+                    "(the pack left it out, or it did not compile natively)"
+                )
             elif len(f["params"]) != arity:
                 self.fids.append(-1)
-                self.why.append("the library's signature differs from the SDK's (stale library?)")
+                self.why.append(_STALE + f"it takes {len(f['params'])} parameters in the library, {arity} in the SDK")
             else:
                 self.fids.append(f["id"])
                 self.why.append("")
-        by_name = {t["qualified_name"]: t for t in self.types}
-        self._check_shapes(json.loads(c.SHAPES), funcs, by_name)
+        shapes = json.loads(c.SHAPES)
+        self.bad = {}  # describe name of a class or enum -> what differs
+        for qn, keys in shapes["classes"]:
+            t = by_name.get(qn)
+            if t is None:
+                continue
+            got = [self.ckey(f["type"]) for f in t.get("fields", ())]
+            if t.get("kind") != "class" or got != keys:
+                self.bad[qn] = f"class {qn} has fields {got} in the library and {keys} in the SDK"
         c._bind_classes(self, by_name)
         _state_sd_class = c.SD_CLASS
         _state_sd_enum = c.SD_ENUM
-        perms = [None] * c.UNION_OCCURRENCES
-        sites = json.loads(c.SITES)
-        for owner, shape in sites:
+        bad_results = {}
+        for owner, shape in json.loads(c.SITES):
             if owner[0] == "r":
                 f = funcs.get(owner[1])
                 t = f["returns"] if f else None
             else:
                 t = by_name.get(owner[1])
                 t = t["fields"][owner[2]]["type"] if t and owner[2] < len(t.get("fields", ())) else None
-            if t is not None:
-                self._walk(shape, t, perms)
-        c._bind_unions(perms)
-
-    def _check_shapes(self, shapes, funcs, by_name):
-        """A library packed from another version of the program must not give
-        wrong values: every class and function the SDK knows is compared,
-        type by type, with describe; any difference fails the load."""
-        bad = []
-        for qn, keys in shapes["classes"]:
-            t = by_name.get(qn)
             if t is None:
                 continue
-            got = [self.check_key(f["type"]) for f in t.get("fields", ())]
-            if t.get("kind") != "class" or got != keys:
-                bad.append(f"class {qn}: library {got}, SDK {keys}")
-        for name, params, ret in shapes["functions"]:
+            try:
+                self._walk(shape, t, c)
+            except _Mismatch as e:
+                if owner[0] == "r":
+                    bad_results[owner[1]] = str(e)
+                else:
+                    self.bad.setdefault(owner[1], f"class {owner[1]} field {owner[2]}: {e}")
+        for i, ud in enumerate(c.UD):
+            if ud is None:
+                c.UD[i] = _no_layout(i)
+        for name, pnames, pkeys, rkey, reach in shapes["functions"]:
             f = funcs.get(name)
-            if f is None:
+            i = index.get(name)
+            if f is None or i is None or self.fids[i] < 0:
                 continue
-            got = [self.check_key(p["type"]) for p in f["params"]]
-            got_ret = self.check_key(f["returns"])
-            if got != params or got_ret != ret:
-                bad.append(f"function {name}: library {got} -> {got_ret}, SDK {params} -> {ret}")
-        if bad:
-            raise RuntimeError(
-                f"the BAML library {self.path} was built from another version of the program than this SDK "
-                "(regenerate the SDK or repack the library):\n  " + "\n  ".join(bad[:20])
-            )
-
-    def check_key(self, t):
-        """`NTy::check_key` from a describe type: full depth, literal values,
-        sorted union members."""
-        k = t.get("kind")
-        if k == "optional":
-            return f"opt({self.check_key(t['of'])})"
-        if k == "list":
-            return f"list({self.check_key(t['of'])})"
-        if k == "map":
-            return f"map({self.check_key(t['key'])},{self.check_key(t['value'])})"
-        if k == "tuple":
-            return "tuple(" + ",".join(self.check_key(x) for x in t["items"]) + ")"
-        if k == "union":
-            return "union(" + "|".join(sorted(self.check_key(x) for x in t["members"])) + ")"
-        if k == "never":
-            return "null"
-        return self.key(t, 0)
+            got_names = [p["name"] for p in f["params"]]
+            got_keys = [self.ckey(p["type"]) for p in f["params"]]
+            got_ret = self.ckey(f["returns"])
+            why = None
+            if got_names != pnames:
+                why = f"its parameters are {got_names} in the library and {pnames} in the SDK"
+            elif got_keys != pkeys or got_ret != rkey:
+                why = f"its signature is {got_keys} -> {got_ret} in the library and {pkeys} -> {rkey} in the SDK"
+            elif name in bad_results:
+                why = f"its result: {bad_results[name]}"
+            else:
+                why = next((self.bad[q] for q in reach if q in self.bad), None)
+            if why is not None:
+                self.fids[i] = -1
+                self.why[i] = _STALE + why
+        # Published last: a function is usable once every table is bound.
+        for i, fid in enumerate(self.fids):
+            c._OK[i] = fid >= 0
 
     def check_class(self, by_name, qn, fields):
-        """The type id of class `qn` when the library lists it, after
-        checking its fields match the SDK's; None when it is not listed (no
-        exported signature carries it)."""
+        """The type id of class `qn` when the library lists it with the SDK's
+        shape; None when it is not listed, or differs (recorded in `bad`)."""
         t = by_name.get(qn)
         if t is None:
             return None
         got = tuple(f["name"] for f in t.get("fields", ()))
         if t.get("kind") != "class" or got != fields:
-            raise RuntimeError(
-                f"the BAML library {self.path} does not match this SDK: class {qn} has "
-                f"fields {got} in the library and {fields} in the SDK; regenerate or rebuild"
-            )
-        return t["id"]
+            self.bad[qn] = f"class {qn} has fields {got} in the library and {fields} in the SDK"
+        return None if qn in self.bad else t["id"]
 
     def check_enum(self, by_name, qn, variants):
         t = by_name.get(qn)
@@ -752,50 +778,91 @@ class _State:
             return None
         got = tuple(t.get("variants", ()))
         if t.get("kind") != "enum" or got != variants:
-            raise RuntimeError(
-                f"the BAML library {self.path} does not match this SDK: enum {qn} has "
-                f"variants {got} in the library and {variants} in the SDK; regenerate or rebuild"
-            )
+            self.bad[qn] = f"enum {qn} has variants {got} in the library and {variants} in the SDK"
+            return None
         return t["id"]
 
-    def _walk(self, shape, t, perms):
+    def _walk(self, shape, t, c):
+        """Follows a decoding shape next to its describe type, and builds the
+        decoder of each union occurrence from the library's own layout."""
         if not shape:
             return
         k = shape[0]
         kind = t.get("kind")
-        if k == "o" and kind == "optional":
-            self._walk(shape[1], t["of"], perms)
-        elif k == "l" and kind == "list":
-            self._walk(shape[1], t["of"], perms)
-        elif k == "m" and kind == "map":
-            self._walk(shape[1], t["key"], perms)
-            self._walk(shape[2], t["value"], perms)
-        elif k == "t" and kind == "tuple":
+        if k == "u":
+            uid, _nullable, keys, members = shape[1], shape[2], shape[3], shape[4]
+            c.UD[uid] = self._union_decoder(t, keys, members, c.MEMBERS[uid], c)
+            return
+        expect = {"o": "optional", "l": "list", "m": "map", "t": "tuple"}[k]
+        if kind != expect:
+            raise _Mismatch(f"the library has {kind} where the SDK has {expect}")
+        if k in ("o", "l"):
+            self._walk(shape[1], t["of"], c)
+        elif k == "m":
+            self._walk(shape[1], t["key"], c)
+            self._walk(shape[2], t["value"], c)
+        else:
+            if len(shape[1]) != len(t["items"]):
+                raise _Mismatch("tuple sizes differ")
             for s, item in zip(shape[1], t["items"]):
-                self._walk(s, item, perms)
-        elif k == "u" and kind == "union":
-            uid, keys, members = shape[1], shape[2], shape[3]
-            dkeys = [self.key(m, 0) for m in t["members"]]
-            perm, used = [], set()
-            for dk in dkeys:
-                g = next((i for i, gk in enumerate(keys) if gk == dk and i not in used), None)
-                if g is None:
-                    perm = None
-                    break
-                used.add(g)
-                perm.append(g)
-            if perm is not None and len(perm) == len(keys):
-                perms[uid] = perm
-                for d, g in enumerate(perm):
-                    self._walk(members[g], t["members"][d], perms)
+                self._walk(s, item, c)
 
-    def key(self, t, depth):
-        """The structural key of a `describe` type, as the generator computes
-        it for a union member (`NTy::key`)."""
-        if depth > 3:
-            return "*"
+    def _union_decoder(self, t, keys, members, decs, c):
+        """A decoder that reads the library's layout of a union (its member
+        indexes and optionals, nested as the program wrote them) and hands
+        each leaf to the generated decoder of the matching member."""
         k = t.get("kind")
-        d = depth + 1
+        if k == "optional":
+            inner = self._union_decoder(t["of"], keys, members, decs, c)
+
+            def opt(b, p):
+                if b[p]:
+                    return inner(b, p + 1)
+                return None, p + 1
+
+            return opt
+        if k == "union":
+            subs = [self._union_decoder(m, keys, members, decs, c) for m in t["members"]]
+
+            def union(b, p):
+                return subs[_U32u(b, p)[0]](b, p + 4)
+
+            return union
+        if k == "null":
+            return d_null
+        key = self.ckey(t)
+        try:
+            g = keys.index(key)
+        except ValueError:
+            raise _Mismatch(f"the library's union member {key} is not one of the SDK's {keys}") from None
+        self._walk(members[g], t, c)
+        return decs[g]
+
+    def ckey(self, t):
+        """`NTy::key` from a describe type: full depth, literal values, a
+        union as the sorted set of its leaves (through nested unions and
+        optionals), `opt(...)` when it admits null."""
+        k = t.get("kind")
+        if k == "union" or (k == "optional" and t["of"].get("kind") in ("union", "optional")):
+            leaves, nullable = set(), [False]
+            self._leaves(t, leaves, nullable)
+            if not leaves:
+                return "null"
+            if len(leaves) == 1:
+                # One leaf through a union: the library writes a member
+                # index, which a plain `T?` does not have.
+                base = "u1(" + next(iter(leaves)) + ")"
+            else:
+                base = "union(" + "|".join(sorted(leaves)) + ")"
+            return f"opt({base})" if nullable[0] else base
+        if k == "optional":
+            return f"opt({self.ckey(t['of'])})"
+        if k == "list":
+            return f"list({self.ckey(t['of'])})"
+        if k == "map":
+            return f"map({self.ckey(t['key'])},{self.ckey(t['value'])})"
+        if k == "tuple":
+            return "tuple(" + ",".join(self.ckey(x) for x in t["items"]) + ")"
         if k in ("class", "enum"):
             tid = t.get("id")
             qn = self.types[tid]["qualified_name"] if tid is not None else t.get("name", "")
@@ -803,21 +870,28 @@ class _State:
         if k == "literal":
             v = t["value"]
             if isinstance(v, float):
-                return "lit:float"
+                if v.is_integer() and abs(v) < 2**53:
+                    return f"lit:{int(v)}"
+                return f"lit:{v!r}"
             return "lit:" + json.dumps(v, ensure_ascii=False)
-        if k == "optional":
-            return f"opt({self.key(t['of'], d)})"
-        if k == "list":
-            return f"list({self.key(t['of'], d)})"
-        if k == "map":
-            return f"map({self.key(t['key'], d)},{self.key(t['value'], d)})"
-        if k == "tuple":
-            return "tuple(" + ",".join(self.key(x, d) for x in t["items"]) + ")"
-        if k == "union":
-            return "union(" + "|".join(self.key(x, d) for x in t["members"]) + ")"
         if k == "interface":
             return "unknown"
+        if k == "never":
+            return "null"
         return k
+
+    def _leaves(self, t, out, nullable):
+        k = t.get("kind")
+        if k == "optional":
+            nullable[0] = True
+            self._leaves(t["of"], out, nullable)
+        elif k == "union":
+            for m in t["members"]:
+                self._leaves(m, out, nullable)
+        elif k == "null":
+            nullable[0] = True
+        else:
+            out.add(self.ckey(t))
 
     # -- host classes for self-described values --------------------------------
 
@@ -836,6 +910,9 @@ class _State:
             except Exception:
                 cls = None
         self.names[qn] = cls
+        if cls is not None:
+            # So a thrown or panicked instance of it names its class.
+            self.class_qn.setdefault(cls, qn)
         return cls
 
     def fqn(self, qn):
@@ -939,6 +1016,10 @@ class _State:
                     pass
         return variant
 
+    def cancelled_value(self, message):
+        """A `baml.panics.Cancelled` value, as today's SDK carries it."""
+        return self.instance_by_name("baml.panics.Cancelled", {"message": message})
+
     # -- calls -------------------------------------------------------------------
 
     broken = None
@@ -950,7 +1031,7 @@ class _State:
         with self.lock:
             pending, self.pending = self.pending, {}
         for target in pending.values():
-            err = RuntimeError(f"the BAML library's event pump stopped: {why}")
+            err = RuntimeError(f"the BAML library cannot be used: {why}")
             if type(target) is _Waiter:
                 target.result = err
                 target.event.set()
@@ -964,13 +1045,15 @@ class _State:
         raise NativeUnavailableError(f"`{fqn}` is not available on the native back end: {self.why[fi]}")
 
     def call_sync(self, fi, args, opts, fqn):
+        if self.broken:
+            raise RuntimeError(f"the BAML library cannot be used: {self.broken}")
         fid = self.fids[fi]
         if fid < 0:
             self.unavailable(fi, fqn)
-        if opts:
+        if opts is not None:
             _check_options(opts)
-        if opts and opts.get("timeout_ms") is not None:
-            return self._call_sync_timeout(fid, args, opts["timeout_ms"], fqn)
+            if opts.get("timeout_ms") is not None:
+                return self._call_sync_timeout(fid, args, opts["timeout_ms"], fqn)
         cf = self._cffi
         if cf is not None:
             return cf.call_sync(self, fid, args, fqn)
@@ -985,7 +1068,10 @@ class _State:
             data = slot.buf[:n]
         elif rc == _TOO_SMALL:
             big = ctypes.create_string_buffer(n)
-            self._take(res.call, big, n, None)
+            rc2 = self._take(res.call, big, n, None)
+            if rc2 != _OK:
+                self.slots.append(slot)
+                raise RuntimeError(f"baml_lib_take failed ({rc2})")
             data = big.raw
         else:
             self.slots.append(slot)
@@ -995,28 +1081,37 @@ class _State:
             raise_status(status, data, fqn)
         return data
 
-    def _start(self, fid, args):
+    def _start(self, fid, args, target):
+        """Starts an async call and registers who waits for it. The library
+        may queue the result, and another thread may read it, before the id
+        is known here: those results wait in `early`."""
         if self.broken:
-            raise RuntimeError(f"the BAML library's event pump stopped: {self.broken}")
+            raise RuntimeError(f"the BAML library cannot be used: {self.broken}")
         cid = self._call(0, fid, args, len(args), 0)
         if cid == 0:
             raise RuntimeError("the BAML library is not initialized")
-        return cid
-
-    def _register(self, cid, target):
-        """Registers who waits for `cid`; returns its result if it already
-        finished."""
         with self.lock:
             r = self.early.pop(cid, None)
             if r is None:
                 self.pending[cid] = target
-            return r
+        return cid, r
+
+    def _abandon(self, cid):
+        """Forgets a call whose waiter gave up (a timeout, a cancellation):
+        its late result is dropped when it arrives, not kept."""
+        with self.lock:
+            self.pending.pop(cid, None)
+            if self.early.pop(cid, None) is None:
+                self.abandoned.add(cid)
+        self._cancel(cid)
 
     def _call_sync_timeout(self, fid, args, timeout_ms, fqn):
+        # The timeout ends the wait, not the work: code that only computes
+        # keeps running on a library worker until it ends (cancellation stops
+        # a call where it next waits).
         _check_timeout(timeout_ms)
         waiter = _Waiter()
-        cid = self._start(fid, args)
-        r = self._register(cid, waiter)
+        cid, r = self._start(fid, args, waiter)
         if r is None:
             import time
 
@@ -1024,10 +1119,9 @@ class _State:
             while not waiter.event.is_set():
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    with self.lock:
-                        self.pending.pop(cid, None)
-                    self._cancel(cid)
-                    raise BamlTimeoutError(f"timed out after {timeout_ms} ms", class_name=None)
+                    self._abandon(cid)
+                    msg = f"{fqn}: timed out after {timeout_ms} ms"
+                    raise BamlTimeoutError(self.cancelled_value(msg), class_name=_CANCELLED)
                 select.select([self.fd], [], [], min(left, 0.05))
                 self.drain(None, block=True)
             r = waiter.result
@@ -1039,49 +1133,52 @@ class _State:
         return data
 
     async def call_async(self, fi, args, opts, fqn):
+        """Every async call runs on a library worker and its result comes
+        through the event pump, so the event loop never runs BAML code."""
+        if self.broken:
+            raise RuntimeError(f"the BAML library cannot be used: {self.broken}")
         fid = self.fids[fi]
         if fid < 0:
             self.unavailable(fi, fqn)
-        if opts:
+        timeout_ms = None
+        if opts is not None:
             _check_options(opts)
-        if not self.may_wait[fi] and not (opts and opts.get("timeout_ms") is not None):
-            # A function that never waits (`may_wait` false in describe)
-            # finishes on the calling thread: run it inline instead of a
-            # round trip through a library worker and the wake descriptor
-            # (such code has no cancellation point anyway).
-            return self.call_sync(fi, args, None, fqn)
+            timeout_ms = opts.get("timeout_ms")
+            if timeout_ms is not None:
+                _check_timeout(timeout_ms)
         loop = asyncio.get_running_loop()
         if loop not in self.loops:
             self.attach(loop)
         fut = loop.create_future()
-        cid = self._start(fid, args)
-        r = self._register(cid, fut)
+        cid, r = self._start(fid, args, fut)
         if r is not None:
             fut.set_result(r)
         timer = None
-        timeout_ms = opts.get("timeout_ms") if opts else None
         if timeout_ms is not None:
-            _check_timeout(timeout_ms)
-            timer = loop.call_later(timeout_ms / 1000, self._time_out, cid, fut, timeout_ms)
+            timer = loop.call_later(timeout_ms / 1000, self._time_out, cid, fut, timeout_ms, fqn)
         try:
             status, data = await fut
         except asyncio.CancelledError:
-            # Host cancellation (task.cancel, TaskGroup, asyncio.timeout):
-            # ask the library to stop the call where it next waits. Its late
-            # event finds the future done and is dropped.
-            self._cancel(cid)
+            # Host cancellation (task.cancel, TaskGroup, asyncio.timeout) or
+            # `timeout_ms`: ask the library to stop the call where it next
+            # waits, and drop its late result.
+            self._abandon(cid)
             raise
         finally:
             if timer is not None:
                 timer.cancel()
         if status:
-            raise_status(status, data, fqn)
+            raise_status(status, data, fqn, asynchronous=True)
         return data
 
-    def _time_out(self, cid, fut, timeout_ms):
+    def _time_out(self, cid, fut, timeout_ms, fqn):
+        # As today's SDK: an async call that runs out of time raises
+        # `asyncio.CancelledError` whose `reason` is the cancellation.
         if not fut.done():
-            self._cancel(cid)
-            fut.set_exception(BamlTimeoutError(f"timed out after {timeout_ms} ms"))
+            reason = BamlTimeoutError(self.cancelled_value(f"{fqn}: timed out after {timeout_ms} ms"), class_name=_CANCELLED)
+            err = asyncio.CancelledError(str(reason))
+            err.reason = reason
+            fut.set_exception(err)
 
     def attach(self, loop):
         try:
@@ -1093,8 +1190,8 @@ class _State:
         self.loops.add(loop)
 
     def _pump_thread(self):
-        while True:
-            select.select([self.fd], [], [])
+        while not self.broken:
+            select.select([self.fd], [], [], 1.0)
             self.drain(None, block=True)
 
     def drain(self, loop, block=False):
@@ -1104,8 +1201,8 @@ class _State:
             return
         try:
             self._drain(loop)
-        except BaseException as e:  # noqa: BLE001 - a pump that stops must not strand its calls
-            self.fail_all(repr(e))
+        except Exception as e:  # noqa: BLE001 - a pump that stops must not strand its calls
+            self.fail_all(f"the event pump stopped: {e!r}")
             if loop is not None:
                 try:
                     loop.remove_reader(self.fd)
@@ -1120,22 +1217,27 @@ class _State:
             buf = self.evbuf
             rc = self._next_event(pev, buf, len(buf))
             if rc == _EMPTY:
+                if len(buf) > 65536:
+                    self.evbuf = ctypes.create_string_buffer(4096)
                 return
             if rc == _TOO_SMALL:
                 self.evbuf = ctypes.create_string_buffer(max(ev.len, 2 * len(buf)))
                 continue
             if rc != _OK:
-                self.fail_all(f"baml_lib_next_event returned {rc}")
+                self.fail_all(f"the event pump stopped: baml_lib_next_event returned {rc}")
                 return
             if ev.kind != _EVENT_FINISHED:
                 continue  # a kind this runtime does not know (partial results, later)
-            r = (ev.status, buf[: ev.len])
             cid = ev.call
             with self.lock:
                 target = self.pending.pop(cid, None)
                 if target is None:
-                    self.early[cid] = r
+                    if cid in self.abandoned:
+                        self.abandoned.discard(cid)
+                    else:
+                        self.early[cid] = (ev.status, buf[: ev.len])
                     continue
+            r = (ev.status, buf[: ev.len])
             if type(target) is _Waiter:
                 target.result = r
                 target.event.set()
@@ -1149,25 +1251,55 @@ class _State:
                     pass  # its loop is closed
 
 
+class _Mismatch(Exception):
+    """A shape of the library that differs from the SDK's."""
+
+
+def _no_layout(uid):
+    def dec(b, p):
+        raise RuntimeError(f"union occurrence {uid}: the library does not describe its layout")
+
+    return dec
+
+
+_STALE = "the library was built from another version of the program (regenerate the SDK or repack the library): "
+_CANCELLED = "baml.panics.Cancelled"
 _OPTIONS = frozenset(("trace", "cancel", "timeout_ms"))
 
 
 def _check_options(opts):
-    """`_baml` options: `timeout_ms` is honoured (the call is cancelled when
-    it runs out); `trace` is accepted and ignored (tracing is not wired to the
-    native library); a `cancel` token needs handles, which the library does
-    not have yet."""
+    """`_baml` options, checked as today's SDK checks them. `timeout_ms` ends
+    the wait, not the work: when it runs out the call raises, and the
+    library is asked to cancel it, which stops it where it next waits (code
+    that only computes keeps running on a library worker until it ends).
+    `trace` is accepted and ignored (tracing is not wired to the native
+    library). A `cancel` token needs handles, which the library does not
+    have yet."""
+    if not isinstance(opts, dict):
+        raise TypeError("_baml must be a dictionary or None")
     unknown = opts.keys() - _OPTIONS
     if unknown:
-        raise ValueError(f"unknown _baml option(s): {', '.join(sorted(unknown))}")
+        raise TypeError(f"unknown _baml controls: {sorted(unknown, key=str)!r}")
+    trace = opts.get("trace")
+    if trace is not None and not hasattr(trace, "model_fields"):
+        raise TypeError("_baml['trace'] must be trace.Options, trace.ReservedSpan or None")
     if opts.get("cancel") is not None:
         _unavailable("`_baml={'cancel': ...}` (cancel tokens are handles)")
+
+
+def unknown_arguments(fqn, extra):
+    """An argument the function does not declare: a BAML `InvalidArgument`,
+    as today's SDK raises it."""
+    message = f"{fqn}: unknown argument(s) {', '.join(sorted(extra))}"
+    st = _state
+    value = st.instance_by_name("baml.errors.InvalidArgument", {"message": message}) if st else message
+    raise BamlError(value, class_name="baml.errors.InvalidArgument")
 
 
 class _Cffi:
     """The hot `baml_lib_call_sync` through cffi (ABI mode, no compiler),
     used when cffi is installed: about 2x cheaper per call than ctypes
-    (measured: 0.57 against 1.06 µs for the raw call). Everything else
+    (measured: 0.42 against 0.80 µs for the raw call). Everything else
     stays on ctypes."""
 
     def __init__(self, ffi, lib):
@@ -1188,7 +1320,10 @@ class _Cffi:
             data = ffi.buffer(out, n)[:]
         elif rc == _TOO_SMALL:
             big = ffi.new("uint8_t[]", n)
-            self.take(res.call, big, n, ffi.NULL)
+            rc2 = self.take(res.call, big, n, ffi.NULL)
+            if rc2 != _OK:
+                self.slots.append((out, res))
+                raise RuntimeError(f"baml_lib_take failed ({rc2})")
             data = ffi.buffer(big, n)[:]
         else:
             self.slots.append((out, res))
@@ -1221,7 +1356,7 @@ def _check_timeout(timeout_ms):
         raise ValueError("timeout_ms must be an integer in 0…2147483647 or None")
 
 
-def raise_status(status, data, fqn):
+def raise_status(status, data, fqn, asynchronous=False):
     """Turns a finished call's status into the exception today's SDK raises."""
     if status == THREW:
         value, _ = d_any(data, 0)
@@ -1229,10 +1364,16 @@ def raise_status(status, data, fqn):
     if status == PANICKED:
         value, _ = d_any(data, 0)
         raise BamlPanic(value, class_name=_class_name(value))
-    if status == CANCELLED:
-        raise BamlCancelledError("cancelled", class_name=None)
-    if status == TIMED_OUT:
-        raise BamlTimeoutError("timed out", class_name=None)
+    if status in (CANCELLED, TIMED_OUT):
+        cls = BamlCancelledError if status == CANCELLED else BamlTimeoutError
+        what = "cancelled" if status == CANCELLED else "timed out"
+        value = _state.cancelled_value(f"{fqn}: {what}") if _state else what
+        reason = cls(value, class_name=_CANCELLED)
+        if asynchronous:
+            err = asyncio.CancelledError(str(reason))
+            err.reason = reason
+            raise err
+        raise reason
     if status == EXITED:
         sys.stdout.flush()
         sys.stderr.flush()
@@ -1241,7 +1382,7 @@ def raise_status(status, data, fqn):
         os._exit(code if -(1 << 31) <= code < (1 << 31) else 1)
     if status == REFUSED:
         msg = bytes(data).decode(errors="replace")
-        raise BamlRefusedError(f"{fqn}: {msg}", class_name=None)
+        raise BamlRefusedError(f"{fqn}: {msg}")
     raise RuntimeError(f"{fqn}: unknown call status {status}")
 
 
@@ -1262,10 +1403,24 @@ def bad_argument(fqn, err):
 # ----------------------------------------------------------------------------
 
 _state: typing.Optional[_State] = None
+_load_error: typing.Optional[BaseException] = None
 _state_sd_class: dict = {}
 _state_sd_enum: dict = {}
 _init_lock = threading.Lock()
-_options = {"path": None, "workers": 0, "max_calls": 0}
+
+
+def _after_fork_in_child():
+    # The child has none of the library's worker threads, so a call that
+    # waits would never end there (`baml_lib.h`, "fork").
+    if _state is not None:
+        _state.broken = (
+            "this process was forked after the library was loaded; a forked child cannot use it "
+            "(with multiprocessing, use the 'spawn' start method)"
+        )
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def init(path=None, *, workers=0, max_calls=0):
@@ -1276,21 +1431,41 @@ def init(path=None, *, workers=0, max_calls=0):
     with _init_lock:
         if _state is not None:
             raise RuntimeError(f"the BAML library is already loaded from {_state.path}")
-        _options.update(path=path, workers=workers, max_calls=max_calls)
-    return ensure()
+        return _load(path, workers, max_calls)
+
+
+def _load(path, workers, max_calls):
+    """Under `_init_lock`."""
+    global _state, _load_error
+    if _load_error is not None:
+        raise RuntimeError(f"the BAML library failed to load earlier: {_load_error}") from _load_error
+    from . import _baml_codecs
+
+    path = path or os.environ.get("BAML_NATIVE_LIBRARY") or _default_library_path()
+    try:
+        _state = _State(path, workers, max_calls, _baml_codecs)
+    except BaseException as e:
+        _load_error = e
+        raise
+    return _state
 
 
 def ensure():
-    global _state
     if _state is not None:
         return _state
     with _init_lock:
-        if _state is None:
-            from . import _baml_codecs
+        if _state is not None:
+            return _state
+        return _load(None, 0, 0)
 
-            path = _options["path"] or os.environ.get("BAML_NATIVE_LIBRARY") or _default_library_path()
-            _state = _State(path, _options["workers"], _options["max_calls"], _baml_codecs)
-    return _state
+
+def prepare(fi, fqn):
+    """Called by a function's argument encoder until the function is known
+    to be usable: loads the library, binds the tables, and says a function
+    is not available before its arguments are read."""
+    st = ensure()
+    if st.fids[fi] < 0:
+        st.unavailable(fi, fqn)
 
 
 def call_sync(fi, args, opts, fqn):

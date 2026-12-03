@@ -114,7 +114,15 @@ pub(crate) struct PythonNames {
     renames: Vec<IdentifierRename>,
     /// How each declared class crosses the boundary.
     class_crossings: HashMap<Name, ClassCrossing>,
+    /// The native back end: its generated code also binds the names in
+    /// [`NATIVE_HELPER_NAMES`], and the root exports `init_native`.
+    native: bool,
 }
+
+/// Names the native back end's generated code binds in a leaf (module
+/// aliases and the omitted-argument sentinel). Parameters and leaf symbols
+/// are allocated around them, so a BAML name can never shadow one.
+pub(crate) const NATIVE_HELPER_NAMES: &[&str] = &["_baml_c", "_baml_rt", "_baml_UNSET"];
 
 #[derive(Clone)]
 struct Entry {
@@ -156,8 +164,11 @@ fn host_control_param(spelling: &str) -> Option<IdentifierRenameReason> {
 }
 
 impl PythonNames {
-    pub(crate) fn build(pool: &SymbolPool, convention: NamingConvention) -> Self {
+    /// The names of every binding, for the native back end when `native`
+    /// (more reserved names; the default back end's names are unchanged).
+    pub(crate) fn build_for(pool: &SymbolPool, convention: NamingConvention, native: bool) -> Self {
         let mut names = Self {
+            native,
             convention,
             module_segments: HashMap::new(),
             symbol_names: HashMap::new(),
@@ -373,6 +384,12 @@ impl PythonNames {
             let mut reserved = LEAF_HELPER_NAMES.to_vec();
             if leaf.segments.is_empty() {
                 reserved.extend(["BamlOptions", "trace", "experimental"]);
+            }
+            if self.native {
+                reserved.extend(NATIVE_HELPER_NAMES.iter().copied());
+                if leaf.segments.is_empty() {
+                    reserved.push("init_native");
+                }
             }
             for (entry, generated, reason) in allocate(primaries, &reserved, self.convention) {
                 used.insert(generated.clone());
@@ -600,11 +617,14 @@ impl PythonNames {
                 }
             })
             .collect();
-        let reserved = if instance {
+        let mut reserved = if instance {
             vec!["self", "_baml", "_types"]
         } else {
             vec!["_baml", "_types"]
         };
+        if self.native {
+            reserved.extend(NATIVE_HELPER_NAMES.iter().copied());
+        }
         for (entry, generated, reason) in allocate(entries, &reserved, self.convention) {
             self.param_names
                 .insert((fqn.to_string(), entry.raw.clone()), generated.clone());

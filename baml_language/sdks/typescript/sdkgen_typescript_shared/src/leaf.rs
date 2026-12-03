@@ -500,7 +500,7 @@ pub(crate) fn render_index_ts_with(
         runtime_package,
         native.is_some(),
     );
-    if native.is_some() && body_str.contains("$rt.call") {
+    if state.uses_native_call {
         out.push_str(&crate::native::leaf_imports(body.leaf.segments.len()));
     }
     if body_str.contains("_currentTraceContext") {
@@ -668,7 +668,7 @@ fn write_preamble_ts(
     if is_root && native {
         // No engine to start: the library loads on the first call.
         out.push_str(&runtime_import_line(state, &[], runtime_package));
-        out.push_str(crate::native::root_preamble());
+        out.push_str(&crate::native::root_preamble(&body.local_names()));
         out.push_str(&cross_leaf_imports(state, &body.leaf));
         if !kids.is_empty() {
             out.push('\n');
@@ -1037,12 +1037,6 @@ fn render_function_ts(
     native: Option<&crate::native::NativeCtx>,
 ) {
     write_doc_with_raises(out, f.docstring.as_deref(), &f.raises_names);
-    let native_supported = native.is_some_and(|ctx| ctx.function_index.contains_key(&f.baml_fqn));
-    if native_supported {
-        state.uses_native_call = true;
-    } else {
-        state.uses_define_function = true;
-    }
     let tys: Vec<TranslatedType> = f
         .arg_tys
         .iter()
@@ -1073,13 +1067,21 @@ fn render_function_ts(
     let optional_arg = optional_param_names_arg(&optional_params);
     // Free functions bind only their own `<...>` params (no generic receiver).
     let tail = factory_tail(&optional_arg, &f.generic_params, &[]);
+    // What this leaf imports follows from what was emitted, never from
+    // searching the text (a doc comment may mention any name).
     let mut factory = match native.and_then(|ctx| crate::native::render_function(f, &sig, ctx)) {
-        Some(body) => body,
-        None => format!(
-            "defineFunction(\"{}\", \"{}\", {required_params_lit}{tail}) as {sig}",
-            f.baml_fqn,
-            mode_str(f.mode),
-        ),
+        Some(body) => {
+            state.uses_native_call = true;
+            body
+        }
+        None => {
+            state.uses_define_function = true;
+            format!(
+                "defineFunction(\"{}\", \"{}\", {required_params_lit}{tail}) as {sig}",
+                f.baml_fqn,
+                mode_str(f.mode),
+            )
+        }
     };
     if f.baml_fqn == "trace.current_context" {
         let binding = if is_async {

@@ -160,13 +160,60 @@ pub(crate) const BANNER: &str = "\
 
 ";
 
-/// Root-module lines of the native back end, in place of the engine start.
-pub(crate) fn root_preamble() -> &'static str {
-    "import \"./_baml_codecs.js\";\n\
-     // The library loads on the first call: from `initNative({ path })` when\n\
-     // called first, else from $BAML_NATIVE_LIBRARY, else from\n\
-     // `baml_program.<so|dylib|dll>` next to this file.\n\
-     export { initNative } from \"./_baml_native.js\";\n"
+/// The loader and the error classes the root re-exports, in place of the
+/// engine start. The error classes are exported where the root does not
+/// declare the name itself; `initNative` is reserved (a root function of that
+/// name is renamed, see [`reserve_root_names`]).
+pub(crate) fn root_preamble(taken: &std::collections::BTreeSet<String>) -> String {
+    let mut out = String::from(
+        "import \"./_baml_codecs.js\";\n\
+         // The library loads on the first call: from `initNative({ path })` when\n\
+         // called first, else from $BAML_NATIVE_LIBRARY, else from\n\
+         // `baml_program.<so|dylib|dll>` next to this file.\n\
+         export { initNative } from \"./_baml_native.js\";\n",
+    );
+    let errors: Vec<&str> = ROOT_ERRORS
+        .iter()
+        .copied()
+        .filter(|n| !taken.contains(*n))
+        .collect();
+    if !errors.is_empty() {
+        let _ = writeln!(
+            out,
+            "export {{ {} }} from \"./_baml_native.js\";",
+            errors.join(", ")
+        );
+    }
+    out
+}
+
+/// The error classes the root re-exports (today's SDK users import them from
+/// the bridge package, which a native SDK does not have).
+const ROOT_ERRORS: &[&str] = &[
+    "BamlError",
+    "BamlPanic",
+    "BamlCancelledError",
+    "BamlTimeoutError",
+    "BamlAbortError",
+    "BamlInvalidArgumentError",
+    "BamlClientError",
+    "BamlRefusedError",
+    "NativeUnavailableError",
+];
+
+/// Renames a root function whose name the native root exports itself
+/// (`initNative`), so the export stays the documented loader.
+pub(crate) fn reserve_root_names(body: &mut LeafBody) {
+    if !body.leaf.segments.is_empty() {
+        return;
+    }
+    for (sym, _) in &mut body.symbols {
+        if let EmittedSymbol::Function(f) = sym
+            && f.name == "initNative"
+        {
+            f.name = "initNative_".to_string();
+        }
+    }
 }
 
 /// Imports a leaf with native function bodies needs.
@@ -190,8 +237,10 @@ pub(crate) fn render_function(
     let mut params: Vec<String> = (0..required).map(|i| format!("a{i}: any")).collect();
     params.push("$opts?: any".to_string());
     let mut args: Vec<String> = (0..required).map(|i| format!("a{i}")).collect();
+    // Own properties only: an option named `toString` must not read the
+    // inherited function.
     for name in &f.param_names[required..] {
-        args.push(format!("$opts?.[{}]", ts_string(name)));
+        args.push(format!("$rt.own($opts, {})", ts_string(name)));
     }
     let fqn = ts_string(&f.baml_fqn);
     let args = args.join(", ");
@@ -251,13 +300,15 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
 
     let mut out = String::new();
     out.push_str(
-        "// Encoders and decoders for this program's types, written against the byte\n\
+        "// @ts-nocheck: generated codecs, checked by the generator's tests; this\n\
+         // keeps a project's stricter tsconfig flags from failing on them.\n\
+         // Encoders and decoders for this program's types, written against the byte\n\
          // format of the native library (`bex2_boundary/README.md`). Type ids,\n\
          // function ids and union member orders belong to one build of the library,\n\
          // so they are looked up when it loads (`bindClasses`, `bindUnions`), never\n\
          // written here.\n\n\
-         import { Reader, Writer, badArgument, decAny, encAny, registry, unknownOrder } from \"./_baml_rt.js\";\n\
-         import { ensure, registerCodecs, type State } from \"./_baml_native.js\";\n",
+         import { Reader, Writer, badArgument, decAny, encAny, own, registry } from \"./_baml_rt.js\";\n\
+         import { prepare, registerCodecs, type State } from \"./_baml_native.js\";\n",
     );
     for (leaf, alias) in &modules {
         let spec = if leaf.segments.is_empty() {
@@ -269,15 +320,21 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     out.push_str(
         "\nconst W = new Writer();\n\
-         /** Set when the library is loaded and the tables below are bound. */\n\
-         let bound = false;\n\
+         /** Per function: true once the library is loaded, its tables are bound and\n\
+          * the library can run it (the runtime sets it). */\n\
+         const OK: boolean[] = [];\n\
+         /** Encoders running (a getter on an argument can call another function):\n\
+          * a nested one gets a writer of its own. */\n\
+         let writing = 0;\n\
          function prefix(tag: number, id: number): Uint8Array {\n  const b = new Uint8Array(5);\n  b[0] = tag;\n  new DataView(b.buffer).setUint32(1, id, true);\n  return b;\n}\n\
          function index(m: Map<unknown, number>, v: unknown, what: string): number {\n  const i = m.get(v);\n  if (i === undefined) throw new TypeError(`${String(v)} is not a variant of ${what}`);\n  return i;\n}\n\
          function listed(p: Uint8Array | null, what: string): Uint8Array {\n  if (p === null) throw new TypeError(`${what} cannot cross self-described: the library does not list it`);\n  return p;\n}\n\
          function tupleOf(t: unknown, n: number): any[] {\n  if (!Array.isArray(t) || t.length !== n) throw new TypeError(`expected a tuple of ${n}`);\n  return t;\n}\n\
-         function hasKeys(v: any, keys: string[]): boolean {\n  if (v === null || typeof v !== \"object\" || Object.getPrototypeOf(v) !== Object.prototype) return false;\n  for (const k of keys) if (v[k] === undefined) return false;\n  return true;\n}\n\
+         function hasKeys(v: any, keys: string[]): boolean {\n  if (v === null || typeof v !== \"object\" || Object.getPrototypeOf(v) !== Object.prototype) return false;\n  for (const k of keys) if (own(v, k) === undefined) return false;\n  return true;\n}\n\
+         function objectOf(v: unknown, what: string): any {\n  if (v === null || typeof v !== \"object\") throw new TypeError(`expected ${what}, got ${v === null ? \"null\" : typeof v}`);\n  return v;\n}\n\
          function missing(field: string): never {\n  throw new TypeError(`requires field \\`${field}\\``);\n}\n\
-         function plainObject(m: unknown): Record<string, unknown> {\n  if (m === null || typeof m !== \"object\" || Array.isArray(m)) throw new TypeError(\"expected a map (a plain object)\");\n  return m as Record<string, unknown>;\n}\n\n",
+         function plainObject(m: unknown): Record<string, unknown> {\n  const proto = m !== null && typeof m === \"object\" ? Object.getPrototypeOf(m) : undefined;\n  if (proto !== Object.prototype && proto !== null) throw new TypeError(\"expected a map (a plain object; a Map is not accepted)\");\n  return m as Record<string, unknown>;\n}\n\
+         function setKey(m: Record<string, unknown>, k: string, v: unknown): void {\n  if (k === \"__proto__\") Object.defineProperty(m, k, { value: v, enumerable: true, writable: true, configurable: true });\n  else m[k] = v;\n}\n\n",
     );
 
     // Functions.
@@ -293,9 +350,11 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
             .collect::<Vec<_>>()
             .join(", "),
     );
-    out.push_str("];\n\n/** FQN -> why the native library cannot run it. */\nexport const WHY: Readonly<Record<string, string>> = {\n");
+    out.push_str("];\nfor (let i = 0; i < FUNCS.length; i++) OK.push(false);\n\n/** FQN -> why the native library cannot run it (other packages' functions all\n * have the same reason, which the runtime gives without a table). */\nexport const WHY: Readonly<Record<string, string>> = {\n");
     for (fqn, reason) in plan.unsupported() {
-        writeln!(out, "  {}: {},", ts_string(fqn), ts_string(reason)).unwrap();
+        if ctx.local.get(fqn).copied().unwrap_or(false) {
+            writeln!(out, "  {}: {},", ts_string(fqn), ts_string(reason)).unwrap();
+        }
     }
     out.push_str("};\n\n");
 
@@ -341,7 +400,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         )
         .unwrap();
     }
-    out.push_str("\nfunction bindClasses(st: State, byName: Map<string, any>): void {\n  bound = true;\n  let t: number | null;\n");
+    out.push_str("\nfunction bindClasses(st: State, byName: Map<string, any>): void {\n  let t: number | null;\n");
     for (i, c) in plan.classes.iter().enumerate() {
         let Some((leaf, tc)) = classes.get(&c.name) else {
             continue;
@@ -402,22 +461,20 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
             writeln!(g.out, "  return {v};\n}}").unwrap();
         }
     }
+    // The runtime builds `UD[id]` from `describe` when the library loads: it
+    // reads the library's layout of the union and hands each leaf to the
+    // matching member's decoder here.
     writeln!(
         g.out,
-        "\nconst UNION_OCCURRENCES = {};\nconst U: ((r: Reader) => any)[][] = new Array(UNION_OCCURRENCES);\n\nfunction bindUnions(perms: (number[] | null)[]): void {{",
+        "\nconst UNION_OCCURRENCES = {};\nconst UD: ((r: Reader) => any)[] = new Array(UNION_OCCURRENCES).fill(null);\nconst MEMBERS: ((r: Reader) => any)[][] = [",
         plan.union_occurrences
     )
     .unwrap();
     for (id, members) in &occurrences {
         let fns: Vec<String> = (0..members.len()).map(|j| format!("u{id}_{j}")).collect();
-        writeln!(
-            g.out,
-            "  U[{id}] = perms[{id}] === null ? unknownOrder({id}) : perms[{id}]!.map((k) => [{}][k]);",
-            fns.join(", ")
-        )
-        .unwrap();
+        writeln!(g.out, "  [{}], // {id}", fns.join(", ")).unwrap();
     }
-    g.out.push_str("}\n\n");
+    g.out.push_str("];\n\n");
     for (fi, (fqn, _, _)) in ctx.functions.iter().enumerate() {
         g.function_codec(fi, fqn);
     }
@@ -434,7 +491,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     out.push_str(&g.out);
     writeln!(
         out,
-        "const SITES = {};\nconst SHAPES = {};\n\nregisterCodecs({{ FUNCS, FUNC_ARITY, WHY, SITES, SHAPES, UNION_OCCURRENCES, bindClasses, bindUnions }});",
+        "const SITES = {};\nconst SHAPES = {};\n\nregisterCodecs({{ FUNCS, FUNC_ARITY, WHY, SITES, SHAPES, OK, UD, MEMBERS, bindClasses }});",
         ts_string(&sites),
         ts_string(&shapes)
     )
@@ -455,13 +512,21 @@ fn collect_occurrences(d: &DTy, out: &mut BTreeMap<usize, Vec<DTy>>) {
                 collect_occurrences(t, out);
             }
         }
-        DTy::Union { id, members } => {
+        DTy::Union { id, members, .. } => {
             out.insert(*id, members.clone());
             for m in members {
                 collect_occurrences(m, out);
             }
         }
     }
+}
+
+/// `v` is one of the bigint literals `vals` (decimal).
+fn bigint_lit_test(v: &str, vals: &[String]) -> String {
+    vals.iter()
+        .map(|n| format!("{v} === {n}n"))
+        .collect::<Vec<_>>()
+        .join(" || ")
 }
 
 fn ts_literal(lit: &Literal) -> String {
@@ -516,13 +581,22 @@ impl Gen<'_> {
             c.name
         )
         .unwrap();
+        if !c.fields.is_empty() {
+            self.line(
+                1,
+                &format!(
+                    "objectOf(v, {});",
+                    ts_string(&format!("a {}", c.name.name()))
+                ),
+            );
+        }
         for (n, t) in &c.fields {
             let field = ts_string(n);
             if matches!(t, NTy::Optional(_) | NTy::Null | NTy::Literal(_) | NTy::Any) {
-                self.enc(t, &format!("v[{field}]"), 1);
+                self.enc(t, &format!("own(v, {field})"), 1);
             } else {
                 let x = self.var("f");
-                self.line(1, &format!("const {x} = v[{field}];"));
+                self.line(1, &format!("const {x} = own(v, {field});"));
                 self.line(1, &format!("if ({x} === undefined) missing({field});"));
                 self.enc(t, &x, 1);
             }
@@ -565,7 +639,35 @@ impl Gen<'_> {
             NTy::String => self.line(ind, &format!("w.str({expr});")),
             NTy::Bytes => self.line(ind, &format!("w.bytesValue({expr});")),
             NTy::Bigint => self.line(ind, &format!("w.bigint({expr});")),
-            NTy::Null | NTy::Literal(_) => {}
+            // The library reads any bigint here: the literal is checked on
+            // this side, as today's back end does.
+            NTy::BigintLit(vals) => {
+                let x = self.var("b");
+                let test = bigint_lit_test(&x, vals);
+                let lits: Vec<String> = vals.iter().map(|v| format!("{v}n")).collect();
+                self.line(ind, &format!("const {x} = {expr};"));
+                self.line(
+                    ind,
+                    &format!(
+                        "if (!({test})) throw new TypeError({});",
+                        ts_string(&format!("expected {}", lits.join(" or ")))
+                    ),
+                );
+                self.line(ind, &format!("w.bigint({x});"));
+            }
+            // No bytes: the library takes the value from the type, so a host
+            // value that is not that value must be refused here.
+            NTy::Null => self.line(
+                ind,
+                &format!("if ({expr} !== null && {expr} !== undefined) throw new TypeError(\"expected null\");"),
+            ),
+            NTy::Literal(lit) => {
+                let lit = ts_literal(lit);
+                self.line(
+                    ind,
+                    &format!("if ({expr} !== {lit}) throw new TypeError({});", ts_string(&format!("expected {lit}"))),
+                );
+            }
             NTy::Class(n) => {
                 let i = self.class_idx(n);
                 self.line(ind, &format!("e_c{i}({expr}, w);"));
@@ -642,7 +744,10 @@ impl Gen<'_> {
             NTy::Float => self.line(ind, &format!("w.u8(3); w.f64({expr});")),
             NTy::String => self.line(ind, &format!("w.u8(4); w.str({expr});")),
             NTy::Bytes => self.line(ind, &format!("w.u8(5); w.bytesValue({expr});")),
-            NTy::Bigint => self.line(ind, &format!("w.u8(6); w.bigint({expr});")),
+            // A union member chosen by `test`, which checked the value.
+            NTy::Bigint | NTy::BigintLit(_) => {
+                self.line(ind, &format!("w.u8(6); w.bigint({expr});"));
+            }
             NTy::Literal(lit) => {
                 let base = match lit {
                     Literal::Int(_) => NTy::Int,
@@ -748,6 +853,7 @@ impl Gen<'_> {
             }
             NTy::String => format!("typeof {v} === \"string\""),
             NTy::Literal(lit) => format!("{v} === {}", ts_literal(lit)),
+            NTy::BigintLit(vals) => format!("({})", bigint_lit_test(v, vals)),
             NTy::Bytes => format!("{v} instanceof Uint8Array"),
             NTy::Class(n) => {
                 let i = self.class_idx(n);
@@ -838,7 +944,13 @@ impl Gen<'_> {
             1,
             &format!(
                 "throw new TypeError(`${{String(v)}} is not a member of {}`);",
-                keys.join(" | ").replace('`', "'").replace("${", "$ {")
+                members
+                    .iter()
+                    .map(|m| m.label(&self.ctx.plan))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+                    .replace('`', "'")
+                    .replace("${", "$ {")
             ),
         );
         self.out.push_str("}\n\n");
@@ -854,7 +966,7 @@ impl Gen<'_> {
                 NTy::Bool => self.bind(ind, "r.bool()"),
                 NTy::String => self.bind(ind, "r.str()"),
                 NTy::Bytes => self.bind(ind, "r.bytesValue()"),
-                NTy::Bigint => self.bind(ind, "r.bigint()"),
+                NTy::Bigint | NTy::BigintLit(_) => self.bind(ind, "r.bigint()"),
                 NTy::Null => "null".into(),
                 NTy::Literal(lit) => ts_literal(lit),
                 NTy::Class(n) => {
@@ -905,7 +1017,7 @@ impl Gen<'_> {
                 let kv = self.var("k");
                 self.line(ind + 1, &format!("const {kv} = {kx};"));
                 let vx = self.dec(val, ind + 1);
-                self.line(ind + 1, &format!("{v}[{kv}] = {vx};"));
+                self.line(ind + 1, &format!("setKey({v}, String({kv}), {vx});"));
                 self.line(ind, "}");
                 v
             }
@@ -921,7 +1033,7 @@ impl Gen<'_> {
             }
             DTy::Union { id, .. } => {
                 let v = self.var("u");
-                self.line(ind, &format!("const {v} = U[{id}][r.u32()](r);"));
+                self.line(ind, &format!("const {v} = UD[{id}]!(r);"));
                 v
             }
         }
@@ -937,24 +1049,41 @@ impl Gen<'_> {
             args.join(", ")
         )
         .unwrap();
-        // The tables (enum indexes, type ids) are bound when the library
-        // loads, and the arguments are encoded before the call loads it.
-        self.line(1, "if (!bound) ensure();");
-        self.line(1, "const w = W.reset();");
-        if !f.params.is_empty() {
-            self.line(1, "try {");
-            for (i, t) in f.params.iter().enumerate() {
+        // Load the library and bind the tables before the first encode, and
+        // say a function is not available before reading its arguments.
+        self.line(
+            1,
+            &format!("if (!OK[{fi}]) prepare({fi}, {});", ts_string(fqn)),
+        );
+        self.line(1, "const w = writing++ === 0 ? W.reset() : new Writer(64);");
+        self.line(1, "try {");
+        for (i, ((_, t), defaulted)) in f.params.iter().zip(&f.defaults).enumerate() {
+            if *defaulted {
+                // `undefined` omits a defaulted argument: its default applies.
                 self.line(2, &format!("if (a{i} === undefined) w.u8(0);"));
-                self.line(2, "else {");
-                self.line(3, "w.u8(1);");
-                self.enc(t, &format!("a{i}"), 3);
-                self.line(2, "}");
+            } else if matches!(t, NTy::Optional(_)) {
+                // `undefined` for an optional parameter is `null`, as today.
+                self.line(
+                    2,
+                    &format!("if (a{i} === undefined) {{ w.u8(1); w.u8(0); }}"),
+                );
+            } else if matches!(t, NTy::Null) {
+                self.line(2, &format!("if (a{i} === undefined) w.u8(1);"));
+            } else {
+                self.line(2, &format!("if (a{i} === undefined) w.u8(0);"));
             }
-            self.line(1, "} catch (e) {");
-            self.line(2, &format!("throw badArgument({}, e);", ts_string(fqn)));
-            self.line(1, "}");
+            self.line(2, "else {");
+            self.line(3, "w.u8(1);");
+            self.enc(t, &format!("a{i}"), 3);
+            self.line(2, "}");
         }
-        self.line(1, "return w.bytes();");
+        self.line(2, "return w.bytes();");
+        self.line(1, "} catch (e) {");
+        self.line(2, &format!("throw badArgument({}, e);", ts_string(fqn)));
+        self.line(1, "} finally {");
+        self.line(2, "writing--;");
+        self.line(1, "}");
+
         self.out.push_str("}\n");
         self.n = 0;
         let ret = self.ctx.plan.returns[fqn].clone();
@@ -1105,7 +1234,7 @@ mod tests {
             "export const birthday_sync = ((a0: any, $opts?: any) => { $opts && $rt.checkOptions($opts, [], \"user.birthday\"); return $c.r0($rt.callSync(0, $c.a0(a0), $opts?.$baml, \"user.birthday\")); }) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Person;"
         ), "{root}");
         // Optional arguments come from the options object; undefined omits.
-        assert!(root.contains("$c.a1(a0, $opts?.[\"opt\"])"));
+        assert!(root.contains("$c.a1(a0, $rt.own($opts, \"opt\"))"));
         assert!(root.contains("import * as $c from \"./_baml_codecs.js\";\nimport * as $rt from \"./_baml_native.js\";\n"));
         assert!(root.contains("export { initNative } from \"./_baml_native.js\";"));
         assert!(!root.contains("initializeRuntimeFromBlob"));
@@ -1121,12 +1250,12 @@ mod tests {
         let sdk = generate(&pool());
         let codecs = file(&sdk, "_baml_codecs.ts");
         assert!(codecs.contains(
-            "function e_c0(v: any, w: Writer): void { // user.Person\n  const f1 = v[\"name\"];\n  if (f1 === undefined) missing(\"name\");\n  w.str(f1);\n"
+            "function e_c0(v: any, w: Writer): void { // user.Person\n  objectOf(v, \"a Person\");\n  const f1 = own(v, \"name\");\n  if (f1 === undefined) missing(\"name\");\n  w.str(f1);\n"
         ), "{codecs}");
         assert!(codecs.contains(
             "  const o = Object.create(C0.prototype);\n  o[\"name\"] = v1;\n  o[\"age\"] = v2;\n  o[\"nick\"] = o3;\n  return o;\n"
         ), "{codecs}");
-        assert!(codecs.contains("registerCodecs({ FUNCS, FUNC_ARITY, WHY, SITES, SHAPES, UNION_OCCURRENCES, bindClasses, bindUnions });"));
+        assert!(codecs.contains("registerCodecs({ FUNCS, FUNC_ARITY, WHY, SITES, SHAPES, OK, UD, MEMBERS, bindClasses });"));
     }
 
     #[test]
@@ -1136,7 +1265,7 @@ mod tests {
         assert!(codecs.contains(
             "function s_u0(v: any, w: Writer): void { // int | string\n  if ((typeof v === \"number\" && Number.isInteger(v))) {\n    w.u8(2); w.i64(v);\n"
         ), "{codecs}");
-        assert!(codecs.contains("const u1 = U[0][r.u32()](r);"));
+        assert!(codecs.contains("const u1 = UD[0]!(r);"));
     }
 
     #[test]

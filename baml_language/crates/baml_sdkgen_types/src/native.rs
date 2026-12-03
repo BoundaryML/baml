@@ -10,16 +10,28 @@
 //! - which functions the library can run ([`NativePlan::functions`]); the
 //!   others get a body that raises "not available on the native back end";
 //! - the byte shape of every type those functions reach ([`NTy`]): which
-//!   classes, enums, recursive aliases and unions need a codec;
-//! - a key per union member ([`NTy::key`]) that the generated runtime matches
-//!   against the library's `describe` to learn the member order the library
-//!   writes (the program's types do not fix it; see [`NUnion`]).
+//!   classes, enums and unions need a codec;
+//! - a key per type ([`NTy::key`]) that the generated runtime also computes
+//!   from the library's `describe`: to check the library against the SDK
+//!   when it loads, and to learn how the library lays out each union.
 //!
 //! Function ids and type ids are positions in `describe`, stable for one
 //! build only, so generated code never hard-codes them: it looks names up
 //! when the library loads.
+//!
+//! Unions. The library's own types keep a union's nesting as the program
+//! wrote it (`(int | string)? | bool` is `opt(union(bool | union(int |
+//! string)))` in `describe`), orders members per site, and that nesting is
+//! lost in the generators' types (they are canonical). So the plan flattens
+//! every union (members are never unions or optionals; a `null` anywhere
+//! makes the union nullable), the keys compare unions as flat sets, and the
+//! generated runtime builds each union occurrence's decoder from `describe`
+//! when the library loads (reading the library's nesting, then handing each
+//! leaf to the generated decoder of the matching member). Host to library,
+//! a union is self-described and the library picks the member, so nesting
+//! does not matter there.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use baml_base::Literal;
 
@@ -35,6 +47,10 @@ pub enum NTy {
     /// `uint8array`.
     Bytes,
     Bigint,
+    /// Bigint literals (decimal values, sorted, unique): bytes and layout of
+    /// a `bigint`, because the library has no literal form for them and
+    /// describes them as `bigint`; the host checks the value before sending.
+    BigintLit(Vec<String>),
     /// `null`: no bytes.
     Null,
     /// A literal type: no bytes, the type says the value.
@@ -43,40 +59,32 @@ pub enum NTy {
     Class(Name),
     /// An enum: a `u32` variant index in declaration order.
     Enum(Name),
-    /// `T?`: a presence byte, then `T`.
+    /// `T?`: a presence byte, then `T`. `T` is never an optional; around a
+    /// union it is the union's nullability (decoded as `describe` says).
     Optional(Box<NTy>),
     List(Box<NTy>),
     Map(Box<NTy>, Box<NTy>),
     Tuple(Vec<NTy>),
-    /// A union, by its index in [`NativePlan::unions`]. Library to host: a
-    /// `u32` member index, then the member. Host to library: the
-    /// self-describing form.
+    /// A union, by its index in [`NativePlan::unions`]. Library to host: the
+    /// layout `describe` gives (member indexes, nested as the program wrote
+    /// them). Host to library: the self-describing form.
     Union(usize),
-    /// The self-describing form: `unknown`, an interface, a type variable,
-    /// and a recursive alias inside its own expansion (the library expands
-    /// a recursive alias one level and reads the inner references as
-    /// `unknown`: `type RecList = int | RecList[]` is `int | unknown[]`).
+    /// The self-describing form: `unknown` and interfaces.
     Any,
 }
 
-/// One union the generated code reads or writes.
-///
-/// The library writes a union as a member index "in the order `describe`
-/// lists the members". That order comes from the compiler's type objects,
-/// not from the source, so the generated code carries a key per member and
-/// matches them against `describe` at load time.
+/// One union: its members, flattened (never a union, an optional or
+/// `null`), in source order.
 #[derive(Clone, Debug)]
 pub struct NUnion {
-    /// Members in source order, `null` excluded (a nullable union is an
-    /// [`NTy::Optional`] around it).
     pub members: Vec<NTy>,
 }
 
 /// A shape on the decoding side (library to host), where each union
-/// occurrence has its own id: the library may order the members of the same
-/// union differently at two places (a parameter and the result of one
-/// function do differ), so the generated runtime learns one member order per
-/// occurrence, from `describe`, through [`NativePlan::sites_json`].
+/// occurrence has its own id: the library lays out the same union
+/// differently at two places (member order, nesting), so the generated
+/// runtime builds one decoder per occurrence from `describe`, through
+/// [`NativePlan::sites_json`].
 #[derive(Clone, Debug)]
 pub enum DTy {
     /// Anything without a nested union: primitives, literals, classes and
@@ -86,9 +94,11 @@ pub enum DTy {
     List(Box<DTy>),
     Map(Box<DTy>, Box<DTy>),
     Tuple(Vec<DTy>),
-    /// A union occurrence: its id, and its members in source order.
+    /// A union occurrence: its id, whether it admits `null`, and its
+    /// members in source order.
     Union {
         id: usize,
+        nullable: bool,
         members: Vec<DTy>,
     },
 }
@@ -112,8 +122,11 @@ pub struct NEnum {
 /// A function the library can run.
 #[derive(Clone, Debug)]
 pub struct NFunction {
-    /// Parameter shapes, in order.
-    pub params: Vec<NTy>,
+    /// `(BAML parameter name, shape)`, in order.
+    pub params: Vec<(String, NTy)>,
+    /// Per parameter: whether it has a default (an omitted argument is
+    /// then fine).
+    pub defaults: Vec<bool>,
     pub ret: NTy,
 }
 
@@ -145,6 +158,9 @@ pub fn describe_name(name: &Name) -> String {
     name.render_dotted(true)
 }
 
+/// Why a generic function cannot run yet.
+const GENERIC: &str = "the library leaves out functions that reach a type parameter or a generic class until it passes type arguments";
+
 impl NativePlan {
     /// Builds the plan for every function of `pool`.
     pub fn build(pool: &SymbolPool) -> Self {
@@ -152,7 +168,6 @@ impl NativePlan {
             pool,
             plan: NativePlan::default(),
             class_state: HashMap::new(),
-            expanding: Vec::new(),
             enum_index: HashMap::new(),
             union_index: HashMap::new(),
         };
@@ -176,11 +191,11 @@ impl NativePlan {
             }
         }
         let mut plan = b.plan;
-        plan.assign_decode_shapes(pool);
+        plan.assign_decode_shapes();
         plan
     }
 
-    fn assign_decode_shapes(&mut self, pool: &SymbolPool) {
+    fn assign_decode_shapes(&mut self) {
         let mut next = 0usize;
         let classes: Vec<(Name, Vec<NTy>)> = self
             .classes
@@ -206,26 +221,32 @@ impl NativePlan {
             self.returns.insert(fqn, shape);
         }
         self.union_occurrences = next;
-        let _ = pool;
     }
 
     fn dty(&self, t: &NTy, next: &mut usize) -> DTy {
+        let union = |plan: &Self, i: usize, nullable: bool, next: &mut usize| {
+            let id = *next;
+            *next += 1;
+            let members = plan.unions[i]
+                .members
+                .iter()
+                .map(|m| plan.dty(m, next))
+                .collect();
+            DTy::Union {
+                id,
+                nullable,
+                members,
+            }
+        };
         match t {
-            NTy::Optional(inner) => DTy::Opt(Box::new(self.dty(inner, next))),
+            NTy::Optional(inner) => match **inner {
+                NTy::Union(i) => union(self, i, true, next),
+                _ => DTy::Opt(Box::new(self.dty(inner, next))),
+            },
             NTy::List(inner) => DTy::List(Box::new(self.dty(inner, next))),
             NTy::Map(k, v) => DTy::Map(Box::new(self.dty(k, next)), Box::new(self.dty(v, next))),
             NTy::Tuple(items) => DTy::Tuple(items.iter().map(|t| self.dty(t, next)).collect()),
-            NTy::Union(i) => {
-                let id = *next;
-                *next += 1;
-                let members = self.unions[*i]
-                    .members
-                    .clone()
-                    .iter()
-                    .map(|m| self.dty(m, next))
-                    .collect();
-                DTy::Union { id, members }
-            }
+            NTy::Union(i) => union(self, *i, false, next),
             leaf => DTy::Leaf(leaf.clone()),
         }
     }
@@ -235,8 +256,8 @@ impl NativePlan {
     /// `[[owner, shape], ...]`, where `owner` is `["r", "<function>"]` (a
     /// result) or `["f", "<class>", <field index>]`, and `shape` is `0` (no
     /// union inside), `["o", s]`, `["l", s]`, `["m", k, v]`, `["t", [s...]]`
-    /// or `["u", id, [member keys], [member shapes]]`. Names are `describe`
-    /// names; only shapes with a union are listed.
+    /// or `["u", id, nullable, [member keys], [member shapes]]`. Names are
+    /// `describe` names; only shapes with a union are listed.
     pub fn sites_json(&self, function_describe_name: impl Fn(&str) -> Option<String>) -> String {
         let mut sites = Vec::new();
         for (name, fields) in &self.class_fields {
@@ -280,20 +301,24 @@ impl NativePlan {
                         .collect::<Vec<_>>()
                 ])
             }
-            DTy::Union { id, members } => json!([
+            DTy::Union {
+                id,
+                nullable,
+                members,
+            } => json!([
                 "u",
                 id,
-                members.iter().map(|m| self.dkey(m)).collect::<Vec<_>>(),
+                nullable,
+                members
+                    .iter()
+                    .map(|m| self.ntykey(m).key(self))
+                    .collect::<Vec<_>>(),
                 members
                     .iter()
                     .map(|m| self.shape_json(m).unwrap_or(json!(0)))
                     .collect::<Vec<_>>()
             ]),
         })
-    }
-
-    fn dkey(&self, d: &DTy) -> String {
-        self.ntykey(d).key(self)
     }
 
     /// The `NTy` a decoding shape stands for (for its key).
@@ -304,11 +329,18 @@ impl NativePlan {
             DTy::List(t) => NTy::List(Box::new(self.ntykey(t))),
             DTy::Map(k, v) => NTy::Map(Box::new(self.ntykey(k)), Box::new(self.ntykey(v))),
             DTy::Tuple(items) => NTy::Tuple(items.iter().map(|t| self.ntykey(t)).collect()),
-            DTy::Union { members, .. } => {
+            DTy::Union {
+                members, nullable, ..
+            } => {
                 let members: Vec<NTy> = members.iter().map(|m| self.ntykey(m)).collect();
-                match self.unions.iter().position(|u| u.members == members) {
+                let u = match self.unions.iter().position(|u| u.members == members) {
                     Some(i) => NTy::Union(i),
                     None => NTy::Any,
+                };
+                if *nullable {
+                    NTy::Optional(Box::new(u))
+                } else {
+                    u
                 }
             }
         }
@@ -332,102 +364,50 @@ impl NativePlan {
         self.enums.iter().find(|e| &e.name == name)
     }
 
-    /// The reasons functions were left out, for skip warnings: `(fqn, local,
+    /// The reasons functions were left out, for skip warnings: `(fqn,
     /// reason)`.
     pub fn unsupported(&self) -> impl Iterator<Item = (&str, &str)> {
         self.functions
             .iter()
             .filter_map(|(fqn, r)| r.as_ref().err().map(|e| (fqn.as_str(), e.as_str())))
     }
-}
 
-impl NTy {
-    /// A key for this shape that the generated runtime can also compute from
-    /// a `describe` type tree, to match union members by structure. Nested
-    /// shapes below depth 3 are `*` (recursive aliases have no end).
-    pub fn key(&self, plan: &NativePlan) -> String {
-        self.key_at(plan, 0)
-    }
-
-    fn key_at(&self, plan: &NativePlan, depth: usize) -> String {
-        if depth > 3 {
-            return "*".to_string();
-        }
-        let d = depth + 1;
-        match self {
-            NTy::Int => "int".into(),
-            NTy::Float => "float".into(),
-            NTy::Bool => "bool".into(),
-            NTy::String => "string".into(),
-            NTy::Bytes => "bytes".into(),
-            NTy::Bigint => "bigint".into(),
-            NTy::Null => "null".into(),
-            NTy::Any => "unknown".into(),
-            NTy::Literal(lit) => literal_key(lit),
-            NTy::Class(n) => format!("class:{}", describe_name(n)),
-            NTy::Enum(n) => format!("enum:{}", describe_name(n)),
-            NTy::Optional(t) => format!("opt({})", t.key_at(plan, d)),
-            NTy::List(t) => format!("list({})", t.key_at(plan, d)),
-            NTy::Map(k, v) => format!("map({},{})", k.key_at(plan, d), v.key_at(plan, d)),
-            NTy::Tuple(items) => format!(
-                "tuple({})",
-                items
-                    .iter()
-                    .map(|t| t.key_at(plan, d))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            NTy::Union(i) => format!(
-                "union({})",
-                plan.unions[*i]
-                    .members
-                    .iter()
-                    .map(|t| t.key_at(plan, d))
-                    .collect::<Vec<_>>()
-                    .join("|")
-            ),
-        }
-    }
-}
-
-impl NTy {
-    /// The full structural key of this shape, for checking a library against
-    /// the SDK when it loads: no depth limit (classes appear by name and are
-    /// checked on their own, and the library reads a recursive alias inside
-    /// itself as `unknown`, so keys are finite), literals with their values,
-    /// and union members sorted (the library orders them per site). The
-    /// generated runtime computes the same key from `describe`.
-    pub fn check_key(&self, plan: &NativePlan) -> String {
-        match self {
-            NTy::Optional(t) => format!("opt({})", t.check_key(plan)),
-            NTy::List(t) => format!("list({})", t.check_key(plan)),
-            NTy::Map(k, v) => format!("map({},{})", k.check_key(plan), v.check_key(plan)),
-            NTy::Tuple(items) => format!(
-                "tuple({})",
-                items
-                    .iter()
-                    .map(|t| t.check_key(plan))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            NTy::Union(i) => {
-                let mut members: Vec<String> = plan.unions[*i]
-                    .members
-                    .iter()
-                    .map(|t| t.check_key(plan))
-                    .collect();
-                members.sort();
-                format!("union({})", members.join("|"))
+    /// The classes and enums (by `describe` name) a type reaches, through
+    /// class fields.
+    fn reach(&self, t: &NTy, out: &mut BTreeSet<String>) {
+        match t {
+            NTy::Class(n) => {
+                if out.insert(describe_name(n))
+                    && let Some(c) = self.class(n)
+                {
+                    for (_, f) in &c.fields {
+                        self.reach(f, out);
+                    }
+                }
             }
-            leaf => leaf.key(plan),
+            NTy::Enum(n) => {
+                out.insert(describe_name(n));
+            }
+            NTy::Optional(t) | NTy::List(t) => self.reach(t, out),
+            NTy::Map(k, v) => {
+                self.reach(k, out);
+                self.reach(v, out);
+            }
+            NTy::Tuple(items) => items.iter().for_each(|t| self.reach(t, out)),
+            NTy::Union(i) => self.unions[*i]
+                .members
+                .iter()
+                .for_each(|t| self.reach(t, out)),
+            _ => {}
         }
     }
-}
 
-impl NativePlan {
-    /// `[[describe name, [field check keys]], ...]` for every class with a
-    /// codec, and `[[function describe name, [param keys], result key], ...]`
-    /// for every supported function, as JSON for the generated runtime.
+    /// What the generated runtime checks against `describe` when the library
+    /// loads, as JSON: `{"classes": [[name, [field keys]]], "functions":
+    /// [[name, [param names], [param keys], result key, [classes and enums
+    /// it reaches]]]}`. A class whose fields differ disables the functions
+    /// that reach it; a function whose signature differs is disabled; the
+    /// rest of the library stays usable.
     pub fn shapes_json(&self, function_describe_name: impl Fn(&str) -> Option<String>) -> String {
         let classes: Vec<serde_json::Value> = self
             .classes
@@ -437,7 +417,7 @@ impl NativePlan {
                     describe_name(&c.name),
                     c.fields
                         .iter()
-                        .map(|(_, t)| t.check_key(self))
+                        .map(|(_, t)| t.key(self))
                         .collect::<Vec<_>>()
                 ])
             })
@@ -447,13 +427,20 @@ impl NativePlan {
             .iter()
             .filter_map(|(fqn, f)| {
                 let f = f.as_ref().ok()?;
+                let mut reach = BTreeSet::new();
+                for (_, t) in &f.params {
+                    self.reach(t, &mut reach);
+                }
+                self.reach(&f.ret, &mut reach);
                 Some(serde_json::json!([
                     function_describe_name(fqn)?,
+                    f.params.iter().map(|(n, _)| n).collect::<Vec<_>>(),
                     f.params
                         .iter()
-                        .map(|t| t.check_key(self))
+                        .map(|(_, t)| t.key(self))
                         .collect::<Vec<_>>(),
-                    f.ret.check_key(self)
+                    f.ret.key(self),
+                    reach
                 ]))
             })
             .collect();
@@ -461,19 +448,93 @@ impl NativePlan {
     }
 }
 
-/// `lit:<JSON>`; float literals are all `lit:float` (JSON loses the
-/// difference between `1` and `1.0` in some hosts).
+impl NTy {
+    /// The structural key of this shape, which the generated runtime also
+    /// computes from a `describe` type: full depth (classes appear by name
+    /// and are checked on their own; the library leaves out recursive
+    /// aliases, so keys are finite), literals with their values, a union as
+    /// the sorted set of its flattened members, wrapped in `opt(...)` when
+    /// it admits `null`.
+    /// How an error message names this union member: its key, except that
+    /// bigint literals show their values (`1n | 2n`), which the key cannot.
+    pub fn label(&self, plan: &NativePlan) -> String {
+        match self {
+            NTy::BigintLit(vals) => vals
+                .iter()
+                .map(|v| format!("{v}n"))
+                .collect::<Vec<_>>()
+                .join(" | "),
+            t => t.key(plan),
+        }
+    }
+
+    pub fn key(&self, plan: &NativePlan) -> String {
+        match self {
+            NTy::Int => "int".into(),
+            NTy::Float => "float".into(),
+            NTy::Bool => "bool".into(),
+            NTy::String => "string".into(),
+            NTy::Bytes => "bytes".into(),
+            NTy::Bigint | NTy::BigintLit(_) => "bigint".into(),
+            NTy::Null => "null".into(),
+            NTy::Any => "unknown".into(),
+            NTy::Literal(lit) => literal_key(lit),
+            NTy::Class(n) => format!("class:{}", describe_name(n)),
+            NTy::Enum(n) => format!("enum:{}", describe_name(n)),
+            NTy::Optional(t) => format!("opt({})", t.key(plan)),
+            NTy::List(t) => format!("list({})", t.key(plan)),
+            NTy::Map(k, v) => format!("map({},{})", k.key(plan), v.key(plan)),
+            NTy::Tuple(items) => format!(
+                "tuple({})",
+                items
+                    .iter()
+                    .map(|t| t.key(plan))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            NTy::Union(i) => {
+                let mut members: Vec<String> = plan.unions[*i]
+                    .members
+                    .iter()
+                    .map(|t| t.key(plan))
+                    .collect();
+                members.sort();
+                members.dedup();
+                format!("union({})", members.join("|"))
+            }
+        }
+    }
+}
+
+/// `lit:<JSON>`. A float literal is written as its number: an integral one
+/// like an int (`1.0` is `lit:1`: JSON hosts cannot tell them apart), any
+/// other in the shortest form that reads back the same.
 fn literal_key(lit: &Literal) -> String {
     match lit {
         Literal::Int(i) => format!("lit:{i}"),
         Literal::Bigint(i) => format!("lit:{i}"),
-        Literal::Float(_) => "lit:float".into(),
+        Literal::Float(s) => match s.parse::<f64>() {
+            Ok(f) if f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15 => {
+                #[allow(clippy::cast_possible_truncation)]
+                let i = f as i64;
+                format!("lit:{i}")
+            }
+            Ok(f) => format!("lit:{f}"),
+            Err(_) => format!("lit:{s}"),
+        },
         Literal::Bool(b) => format!("lit:{b}"),
         Literal::String(s) => format!(
             "lit:{}",
             serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
         ),
     }
+}
+
+/// Puts decimal bigint values in one order (the generated code only tests
+/// membership) and drops repeats.
+fn sort_bigint_values(vals: &mut Vec<String>) {
+    vals.sort();
+    vals.dedup();
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -488,11 +549,35 @@ struct Builder<'a> {
     /// Class → its outcome; `Visiting` while its fields are being lowered
     /// (a recursive reference is fine: the class is a named codec).
     class_state: HashMap<Name, Result<State, String>>,
-    /// Recursive aliases being expanded right now (reset inside a class:
-    /// a class field's type is expanded afresh).
-    expanding: Vec<Name>,
     enum_index: HashMap<Name, usize>,
     union_index: HashMap<Vec<NTy>, usize>,
+}
+
+/// How many members of a union the library cannot tell apart by a value's
+/// own kind (lists, maps, tuples of one arity): with two, it refuses every
+/// value (the step-1 union rule).
+fn ambiguous_members(members: &[NTy]) -> Option<&'static str> {
+    let lists = members.iter().filter(|m| matches!(m, NTy::List(_))).count();
+    let maps = members.iter().filter(|m| matches!(m, NTy::Map(..))).count();
+    let mut arities: Vec<usize> = members
+        .iter()
+        .filter_map(|m| match m {
+            NTy::Tuple(items) => Some(items.len()),
+            _ => None,
+        })
+        .collect();
+    let tuples = arities.len();
+    arities.sort_unstable();
+    arities.dedup();
+    if lists > 1 {
+        Some("list")
+    } else if maps > 1 {
+        Some("map")
+    } else if arities.len() < tuples {
+        Some("tuple")
+    } else {
+        None
+    }
 }
 
 impl Builder<'_> {
@@ -514,6 +599,9 @@ impl Builder<'_> {
         if f.arguments.iter().any(|a| a.injected) {
             return Err("LLM functions do not compile natively yet".into());
         }
+        if !f.generic_params.is_empty() {
+            return Err(GENERIC.into());
+        }
         // Lower into a scratch copy first, so a function that fails halfway
         // leaves no classes or unions behind for the emitters.
         let snapshot = (
@@ -524,16 +612,30 @@ impl Builder<'_> {
         let result = (|| {
             let mut params = Vec::new();
             for a in &f.arguments {
-                params.push(
-                    self.lower(&a.ty)
-                        .map_err(|e| format!("parameter `{}`: {e}", a.name))?,
-                );
+                let t = self
+                    .lower(&a.ty)
+                    .map_err(|e| format!("parameter `{}`: {e}", a.name))?;
+                // The library refuses every value of a union whose members it
+                // cannot tell apart; such a function can never be called.
+                let mut seen = HashSet::new();
+                if let Some(kind) = self.ambiguous(&t, &mut seen) {
+                    return Err(format!(
+                        "parameter `{}`: a union with two {kind} members, which the library refuses for every value (it cannot choose a member yet)",
+                        a.name
+                    ));
+                }
+                params.push((a.name.to_string(), t));
             }
             let ret = match &f.return_type {
                 Ty::Never => NTy::Null,
                 t => self.lower(t).map_err(|e| format!("return type: {e}"))?,
             };
-            Ok(NFunction { params, ret })
+            let defaults = f.arguments.iter().map(|a| a.default.is_some()).collect();
+            Ok(NFunction {
+                params,
+                defaults,
+                ret,
+            })
         })();
         if result.is_ok() {
             // Thrown values are self-describing, so a class the library may
@@ -560,6 +662,29 @@ impl Builder<'_> {
         result
     }
 
+    /// A union a value of `t` is written through (host to library) whose
+    /// members the library cannot tell apart.
+    fn ambiguous(&self, t: &NTy, seen: &mut HashSet<Name>) -> Option<&'static str> {
+        match t {
+            NTy::Union(i) => {
+                let members = &self.plan.unions[*i].members;
+                ambiguous_members(members)
+                    .or_else(|| members.iter().find_map(|m| self.ambiguous(m, seen)))
+            }
+            NTy::Optional(t) | NTy::List(t) => self.ambiguous(t, seen),
+            NTy::Map(k, v) => self.ambiguous(k, seen).or_else(|| self.ambiguous(v, seen)),
+            NTy::Tuple(items) => items.iter().find_map(|t| self.ambiguous(t, seen)),
+            NTy::Class(n) => {
+                if !seen.insert(n.clone()) {
+                    return None;
+                }
+                let c = self.plan.classes.iter().find(|c| &c.name == n)?;
+                c.fields.iter().find_map(|(_, t)| self.ambiguous(t, seen))
+            }
+            _ => None,
+        }
+    }
+
     fn rollback(&mut self, (classes, enums, unions): (usize, usize, usize)) {
         for c in self.plan.classes.drain(classes..) {
             self.class_state.remove(&c.name);
@@ -573,6 +698,51 @@ impl Builder<'_> {
         }
     }
 
+    /// Adds a lowered union member to `out`, flattening unions and
+    /// optionals (`nullable` collects every `null`).
+    fn flatten_into(&self, m: NTy, out: &mut Vec<NTy>, nullable: &mut bool) {
+        match m {
+            NTy::Null => *nullable = true,
+            NTy::Optional(inner) => {
+                *nullable = true;
+                self.flatten_into(*inner, out, nullable);
+            }
+            NTy::Union(j) => {
+                for m in self.plan.unions[j].members.clone() {
+                    self.flatten_into(m, out, nullable);
+                }
+            }
+            // Bigint literals are one `bigint` member to the library: they
+            // merge into one set of allowed values, and a plain `bigint`
+            // admits them all.
+            NTy::BigintLit(vals) => {
+                if out.contains(&NTy::Bigint) {
+                    return;
+                }
+                if let Some(NTy::BigintLit(have)) =
+                    out.iter_mut().find(|m| matches!(m, NTy::BigintLit(_)))
+                {
+                    have.extend(vals);
+                    sort_bigint_values(have);
+                } else {
+                    out.push(NTy::BigintLit(vals));
+                }
+            }
+            NTy::Bigint => {
+                if let Some(at) = out.iter().position(|m| matches!(m, NTy::BigintLit(_))) {
+                    out[at] = NTy::Bigint;
+                } else if !out.contains(&NTy::Bigint) {
+                    out.push(NTy::Bigint);
+                }
+            }
+            m => {
+                if !out.contains(&m) {
+                    out.push(m);
+                }
+            }
+        }
+    }
+
     fn lower(&mut self, ty: &Ty) -> Result<NTy, String> {
         Ok(match ty {
             Ty::Int => NTy::Int,
@@ -583,13 +753,14 @@ impl Builder<'_> {
             Ty::Null => NTy::Null,
             Ty::Uint8Array => NTy::Bytes,
             // The library carries a bigint literal as a bigint (it has no
-            // literal form for it).
-            Ty::Literal(Literal::Bigint(_), _) => NTy::Bigint,
+            // literal form for it); the host checks the value.
+            Ty::Literal(Literal::Bigint(n), _) => NTy::BigintLit(vec![n.to_string()]),
             Ty::Literal(lit, _) => NTy::Literal(lit.clone()),
             Ty::Media(_) => return Err("media values do not cross the native library yet".into()),
             Ty::Class(name, _) => self.class(name)?,
             Ty::Enum(name) | Ty::EnumVariant(name, _) => self.enum_(name)?,
-            Ty::Interface(..) | Ty::TypeVar(_) | Ty::Unknown => NTy::Any,
+            Ty::Interface(..) | Ty::Unknown => NTy::Any,
+            Ty::TypeVar(_) => return Err(GENERIC.into()),
             Ty::List(inner) => NTy::List(Box::new(self.lower(inner)?)),
             Ty::Map { key, value } => {
                 NTy::Map(Box::new(self.lower(key)?), Box::new(self.lower(value)?))
@@ -604,32 +775,8 @@ impl Builder<'_> {
                 let mut nullable = false;
                 let mut out = Vec::new();
                 for m in members {
-                    match m {
-                        Ty::Null => nullable = true,
-                        m => {
-                            // Members can meet after lowering (two bigint
-                            // literals are both `bigint`).
-                            let m = self.lower(m)?;
-                            // A member that is itself a union (through an
-                            // alias) joins this one: the library flattens it.
-                            let flat = match m {
-                                NTy::Union(j) => self.plan.unions[j].members.clone(),
-                                m => vec![m],
-                            };
-                            for m in flat {
-                                if m == NTy::Null {
-                                    nullable = true;
-                                } else if let NTy::Optional(inner) = m {
-                                    nullable = true;
-                                    if !out.contains(&*inner) {
-                                        out.push(*inner);
-                                    }
-                                } else if !out.contains(&m) {
-                                    out.push(m);
-                                }
-                            }
-                        }
-                    }
+                    let m = self.lower(m)?;
+                    self.flatten_into(m, &mut out, &mut nullable);
                 }
                 let inner = match out.len() {
                     0 => NTy::Null,
@@ -707,21 +854,23 @@ impl Builder<'_> {
         {
             return refuse("has a private field, so it crosses as a handle (not supported yet)");
         }
+        if !c.generic_params.is_empty() {
+            let e = format!("class `{name}` is generic: {GENERIC}");
+            self.class_state.insert(name.clone(), Err(e.clone()));
+            return Err(e);
+        }
         self.class_state.insert(name.clone(), Ok(State::Visiting));
         let mut fields = Vec::new();
-        let expanding = std::mem::take(&mut self.expanding);
         for p in &c.properties {
             match self.lower(&p.ty) {
                 Ok(t) => fields.push((p.name.to_string(), t)),
                 Err(e) => {
-                    self.expanding = expanding;
                     let e = format!("class `{name}` field `{}`: {e}", p.name);
                     self.class_state.insert(name.clone(), Err(e.clone()));
                     return Err(e);
                 }
             }
         }
-        self.expanding = expanding;
         self.class_state.insert(name.clone(), Ok(State::Done));
         self.plan.classes.push(NClass {
             name: name.clone(),
@@ -734,18 +883,15 @@ impl Builder<'_> {
         let Some(Symbol::TypeAlias(a)) = self.pool.get(name) else {
             return Err(format!("alias `{name}` is not in the program"));
         };
-        if !a.recursive {
-            let target = a.resolves_to.clone();
-            return self.lower(&target);
+        if a.recursive {
+            // Its inner references are erased in the library, which refuses
+            // values there and leaves out every function that reaches one.
+            return Err(format!(
+                "reaches the recursive alias `{name}`, which the library leaves out until it can check values at its inner references"
+            ));
         }
-        if !self.expanding.is_empty() {
-            return Ok(NTy::Any);
-        }
-        self.expanding.push(name.clone());
         let target = a.resolves_to.clone();
-        let result = self.lower(&target);
-        self.expanding.pop();
-        result
+        self.lower(&target)
     }
 }
 
@@ -794,7 +940,7 @@ mod tests {
     }
 
     #[test]
-    fn recursive_alias_is_expanded_once_with_inner_references_unknown() {
+    fn recursive_aliases_are_left_out_like_the_library_does() {
         // type RecList = int | RecList[]
         let rec = Symbol::TypeAlias(TypeAlias {
             name: name("RecList"),
@@ -811,15 +957,8 @@ mod tests {
             func(vec![], Ty::TypeAlias(name("RecList"))),
             vec![(name("RecList"), rec)],
         );
-        let f = plan.function("user.f").unwrap();
-        let NTy::Union(u) = f.ret else {
-            panic!("{:?}", f.ret)
-        };
-        assert_eq!(
-            plan.unions[u].members,
-            vec![NTy::Int, NTy::List(Box::new(NTy::Any))]
-        );
-        assert_eq!(f.ret.key(&plan), "union(int|list(unknown))");
+        let err = plan.function("user.f").unwrap_err();
+        assert!(err.contains("recursive alias"), "{err}");
     }
 
     #[test]
@@ -833,8 +972,26 @@ mod tests {
             vec![],
         );
         let f = plan.function("user.f").unwrap();
-        assert_eq!(f.params, vec![NTy::Bigint]);
+        // One `bigint` to the library, the allowed values for the host.
+        assert_eq!(
+            f.params,
+            vec![(
+                "a0".to_string(),
+                NTy::BigintLit(vec!["1".into(), "2".into()])
+            )]
+        );
+        assert_eq!(f.params[0].1.key(&plan), "bigint");
         assert!(matches!(&f.ret, NTy::Optional(inner) if matches!(**inner, NTy::Union(_))));
+
+        // A plain `bigint` admits every literal.
+        let plan = plan_of(
+            func(
+                vec![Ty::Union(vec![lit(1), Ty::Bigint, lit(2)].into())],
+                Ty::Int,
+            ),
+            vec![],
+        );
+        assert_eq!(plan.function("user.f").unwrap().params[0].1, NTy::Bigint);
     }
 
     #[test]
@@ -847,7 +1004,7 @@ mod tests {
         assert_eq!(plan.union_occurrences, 1);
         assert_eq!(
             plan.sites_json(|_| Some("f".into())),
-            r#"[[["r","f"],["l",["u",0,["int","string"],[0,0]]]]]"#
+            r#"[[["r","f"],["l",["u",0,false,["int","string"],[0,0]]]]]"#
         );
     }
 
@@ -888,7 +1045,7 @@ mod tests {
             vec![(name("AB"), ab)],
         );
         let f = plan.function("user.f").unwrap();
-        let NTy::Union(u) = f.params[0] else {
+        let NTy::Union(u) = f.params[0].1 else {
             panic!("{:?}", f.params[0])
         };
         assert_eq!(
@@ -909,7 +1066,7 @@ mod tests {
         );
         assert_eq!(
             plan.shapes_json(|_| Some("f".into())),
-            r#"{"classes":[],"functions":[["f",["union(lit:\"green\"|lit:\"red\")"],"list(union(int|string))"]]}"#
+            r#"{"classes":[],"functions":[["f",["a0"],["union(lit:\"green\"|lit:\"red\")"],"list(union(int|string))",[]]]}"#
         );
     }
 }

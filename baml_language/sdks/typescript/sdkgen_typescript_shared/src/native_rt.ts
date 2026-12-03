@@ -1,3 +1,5 @@
+// @ts-nocheck: runtime code, checked by the generator's tests; this keeps a
+// project's stricter tsconfig flags from failing on it.
 // Runtime of a BAML SDK generated with `backend = "native"`: the parts that
 // do not touch the library. Errors, the byte writer and reader, and the
 // self-describing form. The same file for every program; `_baml_codecs.ts`
@@ -37,6 +39,13 @@ export class BamlInvalidArgumentError extends BamlError {
 /** The library did not run the call (an argument it could not read, too many
  * calls in flight, a function that waits on a platform that cannot switch
  * tasks...), or could not copy the result back. `value` is its message. */
+export class BamlClientError extends BamlError {
+  constructor(message: string, detail?: BamlErrorDetail) {
+    super(message, detail);
+    this.name = "BamlClientError";
+  }
+}
+
 export class BamlRefusedError extends BamlInvalidArgumentError {
   constructor(message: string, detail?: BamlErrorDetail) {
     super(message, detail);
@@ -105,6 +114,20 @@ export function badArgument(fqn: string, err: unknown): TypeError {
 // ---------------------------------------------------------------------------
 
 const TWO32 = 4294967296;
+// BigInt() rather than literals: targets below ES2020 have no `1n`.
+const B0 = BigInt(0);
+const B8 = BigInt(8);
+const BFF = BigInt(255);
+const I64_MIN = -(BigInt(2) ** BigInt(63));
+const I64_MAX = BigInt(2) ** BigInt(63) - BigInt(1);
+const B32 = BigInt(32);
+const MASK32 = BigInt(4294967295);
+
+/** `v[k]` when `k` is `v`'s own property (never an inherited one such as
+ * `toString`), else `undefined`. */
+export function own(v: any, k: string): any {
+  return v !== null && v !== undefined && Object.prototype.hasOwnProperty.call(v, k) ? v[k] : undefined;
+}
 
 export class Writer {
   buf!: Buffer;
@@ -161,9 +184,20 @@ export class Writer {
     this.p += 4;
   }
 
+  /** An int: a number within ±(2^53 - 1) (beyond, a number is not exact),
+   * or a bigint within the i64 range, as today's SDK accepts them. */
   i64(x: unknown): void {
-    if (typeof x !== "number" || !Number.isInteger(x)) {
-      throw new TypeError(`expected an integer, got ${describeValue(x)}`);
+    if (typeof x === "bigint") {
+      if (x < I64_MIN || x > I64_MAX) throw new TypeError(`expected int, got ${x} (outside the 64-bit range)`);
+      this.ensure(8);
+      const u = BigInt.asUintN(64, x);
+      this.dv.setUint32(this.p, Number(u & MASK32), true);
+      this.dv.setUint32(this.p + 4, Number(u >> B32), true);
+      this.p += 8;
+      return;
+    }
+    if (typeof x !== "number" || !Number.isSafeInteger(x)) {
+      throw new TypeError(`expected int, got ${describeValue(x)}`);
     }
     this.ensure(8);
     const dv = this.dv;
@@ -192,6 +226,10 @@ export class Writer {
     for (let i = 0; i < n; i++) {
       const c = s.charCodeAt(i);
       if (c >= 0x80) {
+        // A lone surrogate is not text: refuse it, as today's SDK does.
+        if (typeof (s as any).isWellFormed === "function" && !(s as any).isWellFormed()) {
+          throw new TypeError("expected a string, got one with a lone surrogate");
+        }
         p = start + (b as any).utf8Write(s, start);
         break;
       }
@@ -209,19 +247,17 @@ export class Writer {
     this.p += x.length;
   }
 
-  /** `u8` sign, `len`, magnitude little-endian. Accepts a bigint or an
-   * integer number. */
+  /** `u8` sign, `len`, magnitude little-endian. A bigint parameter takes a
+   * bigint, as today's SDK. */
   bigint(x: unknown): void {
-    let v: bigint;
-    if (typeof x === "bigint") v = x;
-    else if (typeof x === "number" && Number.isInteger(x)) v = BigInt(x);
-    else throw new TypeError(`expected a bigint, got ${describeValue(x)}`);
-    const neg = v < 0n;
+    if (typeof x !== "bigint") throw new TypeError(`expected a bigint, got ${describeValue(x)}`);
+    let v = x;
+    const neg = v < B0;
     if (neg) v = -v;
     const mag: number[] = [];
-    while (v > 0n) {
-      mag.push(Number(v & 0xffn));
-      v >>= 8n;
+    while (v > B0) {
+      mag.push(Number(v & BFF));
+      v >>= B8;
     }
     this.u8(neg ? 1 : 0);
     this.u32(mag.length);
@@ -267,6 +303,19 @@ export class Reader {
     return dv.getInt32(p + 4, true) * TWO32 + dv.getUint32(p, true);
   }
 
+  /** An i64 as a number when it is exact, else as a bigint (self-described
+   * ints, as today's SDK gives them). */
+  i64Exact(): number | bigint {
+    const dv = this.dv;
+    const p = this.p;
+    const hi = dv.getInt32(p + 4, true);
+    const lo = dv.getUint32(p, true);
+    this.p = p + 8;
+    const n = hi * TWO32 + lo;
+    if (Number.isSafeInteger(n)) return n;
+    return (BigInt(hi) << B32) | BigInt(lo);
+  }
+
   f64(): number {
     const v = this.dv.getFloat64(this.p, true);
     this.p += 8;
@@ -291,11 +340,17 @@ export class Reader {
   bigint(): bigint {
     const neg = this.u8() !== 0;
     const n = this.u32();
-    let v = 0n;
-    for (let i = n - 1; i >= 0; i--) v = (v << 8n) | BigInt(this.buf[this.p + i]);
+    let v = B0;
+    for (let i = n - 1; i >= 0; i--) v = (v << B8) | BigInt(this.buf[this.p + i]);
     this.p += n;
     return neg ? -v : v;
   }
+}
+
+/** `m[k] = v` that keeps a key named `__proto__` as an own property. */
+export function setKey(m: Record<string, unknown>, k: string, v: unknown): void {
+  if (k === "__proto__") Object.defineProperty(m, k, { value: v, enumerable: true, writable: true, configurable: true });
+  else m[k] = v;
 }
 
 export function describeValue(x: unknown): string {
@@ -312,7 +367,7 @@ export class NativeObject {
     readonly className: string,
     readonly fields: Record<string, unknown>,
   ) {
-    Object.assign(this, fields);
+    for (const k of Object.keys(fields)) setKey(this as any, k, fields[k]);
   }
 }
 
@@ -348,6 +403,9 @@ export function encAny(v: unknown, w: Writer): void {
       return;
     case "number":
       if (Number.isInteger(v)) {
+        if (!Number.isSafeInteger(v)) {
+          throw new TypeError(`${v} is beyond 2^53 and not exact as an int: pass a bigint`);
+        }
         w.u8(2);
         w.i64(v);
       } else {
@@ -360,9 +418,9 @@ export function encAny(v: unknown, w: Writer): void {
       w.str(v);
       return;
     case "bigint":
-      if (v >= -(2n ** 63n) && v < 2n ** 63n) {
+      if (v >= I64_MIN && v <= I64_MAX) {
         w.u8(2);
-        w.i64(Number(v));
+        w.i64(v);
       } else {
         w.u8(6);
         w.bigint(v);
@@ -419,7 +477,7 @@ export function decAny(r: Reader): unknown {
     case 1:
       return r.bool();
     case 2:
-      return r.i64();
+      return r.i64Exact();
     case 3:
       return r.f64();
     case 4:
@@ -439,7 +497,7 @@ export function decAny(r: Reader): unknown {
       const out: Record<string, unknown> = {};
       for (let i = 0; i < n; i++) {
         const k = decAny(r);
-        out[String(k)] = decAny(r);
+        setKey(out, String(k), decAny(r));
       }
       return out;
     }
@@ -461,7 +519,7 @@ export function decAny(r: Reader): unknown {
       const fields: Record<string, unknown> = {};
       for (let i = 0; i < n; i++) {
         const k = r.str();
-        fields[k] = decAny(r);
+        setKey(fields, k, decAny(r));
       }
       return instanceByName(name, fields);
     }
@@ -478,7 +536,7 @@ export function decodeInstance(tid: number, r: Reader): unknown {
   if (dec !== undefined) return dec(r);
   const t = registry.types[tid];
   const fields: Record<string, unknown> = {};
-  for (const f of t.fields ?? []) fields[f.name] = decodeTyped(f.type, r);
+  for (const f of t.fields ?? []) setKey(fields, f.name, decodeTyped(f.type, r));
   return instanceByName(t.qualified_name, fields);
 }
 
@@ -520,7 +578,7 @@ export function decodeTyped(t: any, r: Reader): unknown {
       const out: Record<string, unknown> = {};
       for (let i = 0; i < n; i++) {
         const k = decodeTyped(t.key, r);
-        out[String(k)] = decodeTyped(t.value, r);
+        setKey(out, String(k), decodeTyped(t.value, r));
       }
       return out;
     }
@@ -549,8 +607,11 @@ export function fqnOf(qn: string): string {
 export function instanceByName(qn: string, fields: Record<string, unknown>): unknown {
   const cls = hostType(qn);
   if (typeof cls === "function") {
+    // So a thrown or panicked instance of it names its class.
+    if (!registry.classQn.has(cls)) registry.classQn.set(cls, qn);
     const o = Object.create(cls.prototype);
-    Object.assign(o, fields);
+    // Not `Object.assign`: a field named `__proto__` must stay a field.
+    for (const k of Object.keys(fields)) setKey(o, k, fields[k]);
     return o;
   }
   return new NativeObject(fqnOf(qn), fields);
@@ -576,16 +637,4 @@ export function classNameOf(value: unknown): string | undefined {
     if (qn !== undefined) return fqnOf(qn);
   }
   return undefined;
-}
-
-/** A union occurrence whose member order the library did not describe. */
-export function unknownOrder(k: number): ((r: Reader) => unknown)[] {
-  return new Proxy([], {
-    get(target, prop) {
-      if (typeof prop === "string" && /^\d+$/.test(prop)) {
-        throw new Error(`union occurrence ${k}: the library's member order is unknown (stale library?)`);
-      }
-      return Reflect.get(target, prop);
-    },
-  });
 }

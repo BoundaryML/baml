@@ -1,3 +1,5 @@
+// @ts-nocheck: runtime code, checked by the generator's tests; this keeps a
+// project's stricter tsconfig flags from failing on it.
 // Runtime of a BAML SDK generated with `backend = "native"`: the SDK calls a
 // BAML program compiled to a shared library (`baml pack --native --shared`)
 // through its `baml_lib_*` C functions (`_baml_ffi.ts`). This file loads the
@@ -6,13 +8,22 @@
 // and turns call statuses into the errors the default back end throws. The
 // same file for every program.
 //
+// Async calls always run on a library worker; their results come through
+// the event pump, so the event loop never runs BAML code. `_sync` calls run
+// on the calling thread.
+//
+// Timeouts (`$baml.timeoutMs`) end the wait, not the work: the call rejects
+// on time and the library is asked to cancel it, which stops it where it
+// next waits; code that only computes keeps running on a library worker
+// until it ends.
+//
 // It also exports, under the names the generated tree imports, what the
 // bridge runtime (`@boundaryml/baml-bridge`) gives SDKs of the default back
 // end; handle types (files, streams, media...) are placeholders that throw.
 
 import * as net from "node:net";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import { isMainThread } from "node:worker_threads";
 
 import { loadLibrary, type NativeLib } from "./_baml_ffi.js";
 import {
@@ -26,6 +37,7 @@ import {
   Reader,
   classNameOf,
   decAny,
+  instanceByName,
   registry,
   unavailable,
 } from "./_baml_rt.js";
@@ -33,6 +45,7 @@ import {
 export {
   BamlAbortError,
   BamlCancelledError,
+  BamlClientError,
   BamlError,
   BamlInvalidArgumentError,
   BamlPanic,
@@ -41,6 +54,7 @@ export {
   NativeObject,
   NativeUnavailableError,
 } from "./_baml_rt.js";
+export { own } from "./_baml_rt.js";
 
 /** What `_baml_codecs.ts` (generated) hands the runtime when it loads. The
  * codecs import this module, not the other way round, so the generated tree
@@ -51,9 +65,10 @@ export interface Codecs {
   WHY: Readonly<Record<string, string>>;
   SITES: string;
   SHAPES: string;
-  UNION_OCCURRENCES: number;
+  OK: boolean[];
+  UD: (((r: Reader) => any) | null)[];
+  MEMBERS: ((r: Reader) => any)[][];
   bindClasses(st: State, byName: Map<string, any>): void;
-  bindUnions(perms: (number[] | null)[]): void;
 }
 
 let codecs: Codecs | null = null;
@@ -70,14 +85,23 @@ export type BamlType = unknown;
 export type BamlTypeToken = unknown;
 export type BamlHandle = unknown;
 
+function unavailableError(fqn: string): NativeUnavailableError {
+  let why = codecs?.WHY[fqn];
+  if (why === undefined && !fqn.startsWith("user.")) {
+    why = "the native library exports the project's own functions only";
+  }
+  return new NativeUnavailableError(
+    `\`${fqn}\` is not available on the native back end${why ? `: ${why}` : ""}`,
+  );
+}
+
 /** The binding of a function the native library cannot run (an LLM function,
- * a stream, a method, a handle type): calling it throws, with the reason. */
-export function defineFunction(fqn: string, ..._rest: unknown[]): any {
+ * a stream, a method, a handle type): calling it throws, with the reason. An
+ * async binding returns a rejected promise, as any other failure would. */
+export function defineFunction(fqn: string, mode?: unknown, ..._rest: unknown[]): any {
+  if (mode === "async") return async (..._args: unknown[]) => Promise.reject(unavailableError(fqn));
   return (..._args: unknown[]) => {
-    const why = codecs?.WHY[fqn];
-    throw new NativeUnavailableError(
-      `\`${fqn}\` is not available on the native back end${why ? `: ${why}` : ""}`,
-    );
+    throw unavailableError(fqn);
   };
 }
 
@@ -148,8 +172,10 @@ const ALREADY = 3;
 const EVENT_FINISHED = 1;
 /** The byte format this runtime reads (`"format"` in describe). */
 const FORMAT = 2;
-
 const OUT_CAP = 4096;
+const STALE =
+  "the library was built from another version of the program (regenerate the SDK or repack the library): ";
+const CANCELLED_CLASS = "baml.panics.Cancelled";
 
 type Pending = {
   resolve: (r: [number, Buffer]) => void;
@@ -158,9 +184,12 @@ type Pending = {
 
 /** Throws on an option key the function does not declare. */
 export function checkOptions(opts: object, keys: readonly string[], fqn: string): void {
+  if (typeof opts !== "object" || Array.isArray(opts)) {
+    throw new TypeError(`${fqn}: options must be an object`);
+  }
   for (const k of Object.keys(opts)) {
     if (k !== "$baml" && k !== "$types" && !keys.includes(k)) {
-      throw new TypeError(`${fqn}: unknown option \`${k}\``);
+      throw new TypeError(`${fqn}: unknown optional argument \`${k}\``);
     }
   }
 }
@@ -172,14 +201,17 @@ export interface CallOptions {
   readonly [key: string]: unknown;
 }
 
+class Mismatch extends Error {}
+
 export class State {
   readonly lib: NativeLib;
   readonly path: string;
   readonly describe: any;
   readonly fids: number[] = [];
   readonly why: string[] = [];
-  /** Per generated function: may it wait (sleep, I/O, await)? */
-  readonly mayWait: boolean[] = [];
+  /** Describe name of a class or enum whose shape differs -> what differs. */
+  readonly bad = new Map<string, string>();
+  broken: string | null = null;
   private out = Buffer.alloc(OUT_CAP);
   private res = Buffer.alloc(24);
   private ev = Buffer.alloc(24);
@@ -198,11 +230,13 @@ export class State {
     const errLen = Buffer.alloc(8);
     const rc = this.lib.init(cfg, err, errLen);
     if (rc === ALREADY) {
-      // Another SDK in this process loaded the same library file (dlopen hands
-      // back the same instance). Two pumps on one wake pipe would take each
-      // other's events, so refuse.
+      // The library has one instance per process (dlopen hands back the same
+      // one): two pumps on its wake pipe would take each other's events.
       throw new Error(
-        `the BAML library ${libPath} is already loaded in this process by another SDK; load each library file from one generated package only`,
+        `the BAML library ${libPath} is already initialized in this process: by another generated package, ` +
+          `by this package in another worker thread (each worker_threads thread loads its own copy of the SDK, ` +
+          `and only one thread per process can use a library: call it from that thread), or by another host` +
+          (isMainThread ? "" : " (this is a worker thread)"),
       );
     }
     if (rc !== OK) {
@@ -223,99 +257,109 @@ export class State {
 
   // -- binding the generated codecs to this build of the library -------------
 
+  /** A class, enum or function whose shape differs from the SDK's (a library
+   * packed from another version of the program) is not used: the functions
+   * that reach it throw, with what differs; the rest of the library works. */
   private bind(): void {
     const c = codecs;
-    if (c === null) throw new Error("the SDK's codecs did not load (_baml_c.js)");
+    if (c === null) throw new Error("the SDK's codecs did not load (_baml_codecs.js)");
     const funcs = new Map<string, any>();
     for (const f of this.describe.functions) funcs.set(f.name, f);
-    c.FUNCS.forEach((name: string, i: number) => {
+    if (c.FUNCS.length > 0 && !c.FUNCS.some((n) => funcs.has(n))) {
+      throw new Error(
+        `the BAML library ${this.path} was not built from this program: it exports none of the SDK's functions`,
+      );
+    }
+    const index = new Map<string, number>();
+    c.FUNCS.forEach((name, i) => {
+      index.set(name, i);
       const f = funcs.get(name);
       if (f === undefined) {
         this.fids.push(-1);
-        this.why.push(`the library ${path.basename(this.path)} does not export it`);
+        this.why.push(
+          `the library ${path.basename(this.path)} does not export it (the pack left it out, or it did not compile natively)`,
+        );
       } else if (f.params.length !== c.FUNC_ARITY[i]) {
         this.fids.push(-1);
-        this.why.push("the library's signature differs from the SDK's (stale library?)");
+        this.why.push(`${STALE}it takes ${f.params.length} parameters in the library, ${c.FUNC_ARITY[i]} in the SDK`);
       } else {
         this.fids.push(f.id);
         this.why.push("");
       }
-      this.mayWait.push(f === undefined || f.may_wait !== false);
     });
     registry.types = this.describe.types;
     const byName = new Map<string, any>();
     for (const t of this.describe.types) byName.set(t.qualified_name, t);
-    this.checkShapes(JSON.parse(c.SHAPES), funcs, byName);
+    const shapes = JSON.parse(c.SHAPES);
+    for (const [qn, keys] of shapes.classes) {
+      const t = byName.get(qn);
+      if (t === undefined) continue;
+      const got = (t.fields ?? []).map((f: any) => this.ckey(f.type));
+      if (t.kind !== "class" || got.join("\u0000") !== keys.join("\u0000")) {
+        this.bad.set(qn, `class ${qn} has fields [${got}] in the library and [${keys}] in the SDK`);
+      }
+    }
     c.bindClasses(this, byName);
-    const perms: (number[] | null)[] = new Array(c.UNION_OCCURRENCES).fill(null);
+    const badResults = new Map<string, string>();
     for (const [owner, shape] of JSON.parse(c.SITES)) {
       let t: any;
       if (owner[0] === "r") t = funcs.get(owner[1])?.returns;
       else t = byName.get(owner[1])?.fields?.[owner[2]]?.type;
-      if (t !== undefined) this.walk(shape, t, perms);
-    }
-    c.bindUnions(perms);
-  }
-
-  /** A library packed from another version of the program must not give
-   * wrong values: every class and function the SDK knows is compared, type
-   * by type, with describe; any difference fails the load. */
-  private checkShapes(shapes: any, funcs: Map<string, any>, byName: Map<string, any>): void {
-    const bad: string[] = [];
-    for (const [qn, keys] of shapes.classes) {
-      const t = byName.get(qn);
       if (t === undefined) continue;
-      const got = (t.fields ?? []).map((f: any) => this.checkKey(f.type));
-      if (t.kind !== "class" || got.join("\u0000") !== keys.join("\u0000")) {
-        bad.push(`class ${qn}: library [${got}], SDK [${keys}]`);
+      try {
+        this.walk(shape, t, c);
+      } catch (e) {
+        if (!(e instanceof Mismatch)) throw e;
+        if (owner[0] === "r") badResults.set(owner[1], e.message);
+        else if (!this.bad.has(owner[1])) this.bad.set(owner[1], `class ${owner[1]} field ${owner[2]}: ${e.message}`);
       }
     }
-    for (const [name, params, ret] of shapes.functions) {
+    c.UD.forEach((ud, uid) => {
+      if (ud === null) {
+        c.UD[uid] = () => {
+          throw new Error(`union occurrence ${uid}: the library does not describe its layout`);
+        };
+      }
+    });
+    for (const [name, pnames, pkeys, rkey, reach] of shapes.functions) {
       const f = funcs.get(name);
-      if (f === undefined) continue;
-      const got = f.params.map((p: any) => this.checkKey(p.type));
-      const gotRet = this.checkKey(f.returns);
-      if (got.join("\u0000") !== params.join("\u0000") || gotRet !== ret) {
-        bad.push(`function ${name}: library [${got}] -> ${gotRet}, SDK [${params}] -> ${ret}`);
+      const i = index.get(name);
+      if (f === undefined || i === undefined || this.fids[i] < 0) continue;
+      const gotNames = f.params.map((p: any) => p.name);
+      const gotKeys = f.params.map((p: any) => this.ckey(p.type));
+      const gotRet = this.ckey(f.returns);
+      let why: string | undefined;
+      if (gotNames.join("\u0000") !== pnames.join("\u0000")) {
+        why = `its parameters are [${gotNames}] in the library and [${pnames}] in the SDK`;
+      } else if (gotKeys.join("\u0000") !== pkeys.join("\u0000") || gotRet !== rkey) {
+        why = `its signature is [${gotKeys}] -> ${gotRet} in the library and [${pkeys}] -> ${rkey} in the SDK`;
+      } else if (badResults.has(name)) {
+        why = `its result: ${badResults.get(name)}`;
+      } else {
+        const q = reach.find((q: string) => this.bad.has(q));
+        if (q !== undefined) why = this.bad.get(q);
+      }
+      if (why !== undefined) {
+        this.fids[i] = -1;
+        this.why[i] = STALE + why;
       }
     }
-    if (bad.length > 0) {
-      throw new Error(
-        `the BAML library ${this.path} was built from another version of the program than this SDK (regenerate the SDK or repack the library):\n  ${bad.slice(0, 20).join("\n  ")}`,
-      );
-    }
+    // Published last: a function is usable once every table is bound.
+    this.fids.forEach((fid, i) => {
+      c.OK[i] = fid >= 0;
+    });
   }
 
-  /** `NTy::check_key` from a describe type: full depth, literal values,
-   * sorted union members. */
-  private checkKey(t: any): string {
-    switch (t.kind) {
-      case "optional":
-        return `opt(${this.checkKey(t.of)})`;
-      case "list":
-        return `list(${this.checkKey(t.of)})`;
-      case "map":
-        return `map(${this.checkKey(t.key)},${this.checkKey(t.value)})`;
-      case "tuple":
-        return `tuple(${t.items.map((x: any) => this.checkKey(x)).join(",")})`;
-      case "union":
-        return `union(${t.members.map((x: any) => this.checkKey(x)).sort().join("|")})`;
-      case "never":
-        return "null";
-    }
-    return this.key(t, 0);
-  }
-
+  /** The type id of class `qn` when the library lists it with the SDK's
+   * shape; null when it is not listed, or differs (recorded in `bad`). */
   checkClass(byName: Map<string, any>, qn: string, fields: string[]): number | null {
     const t = byName.get(qn);
     if (t === undefined) return null;
     const got = (t.fields ?? []).map((f: any) => f.name);
     if (t.kind !== "class" || got.join("\u0000") !== fields.join("\u0000")) {
-      throw new Error(
-        `the BAML library ${this.path} does not match this SDK: class ${qn} has fields [${got}] in the library and [${fields}] in the SDK; regenerate or rebuild`,
-      );
+      this.bad.set(qn, `class ${qn} has fields [${got}] in the library and [${fields}] in the SDK`);
     }
-    return t.id;
+    return this.bad.has(qn) ? null : t.id;
   }
 
   checkEnum(byName: Map<string, any>, qn: string, variants: string[]): number | null {
@@ -323,90 +367,128 @@ export class State {
     if (t === undefined) return null;
     const got = t.variants ?? [];
     if (t.kind !== "enum" || got.join("\u0000") !== variants.join("\u0000")) {
-      throw new Error(
-        `the BAML library ${this.path} does not match this SDK: enum ${qn} has variants [${got}] in the library and [${variants}] in the SDK; regenerate or rebuild`,
-      );
+      this.bad.set(qn, `enum ${qn} has variants [${got}] in the library and [${variants}] in the SDK`);
+      return null;
     }
     return t.id;
   }
 
-  private walk(shape: any, t: any, perms: (number[] | null)[]): void {
+  /** Follows a decoding shape next to its describe type, and builds the
+   * decoder of each union occurrence from the library's own layout. */
+  private walk(shape: any, t: any, c: Codecs): void {
     if (!shape) return;
     const k = shape[0];
-    const kind = t.kind;
-    if ((k === "o" && kind === "optional") || (k === "l" && kind === "list")) {
-      this.walk(shape[1], t.of, perms);
-    } else if (k === "m" && kind === "map") {
-      this.walk(shape[1], t.key, perms);
-      this.walk(shape[2], t.value, perms);
-    } else if (k === "t" && kind === "tuple") {
-      shape[1].forEach((s: any, i: number) => this.walk(s, t.items[i], perms));
-    } else if (k === "u" && kind === "union") {
-      const [, uid, keys, members] = shape;
-      const perm: number[] = [];
-      const used = new Set<number>();
-      for (const m of t.members) {
-        const dk = this.key(m, 0);
-        const g = keys.findIndex((gk: string, i: number) => gk === dk && !used.has(i));
-        if (g < 0) return;
-        used.add(g);
-        perm.push(g);
-      }
-      if (perm.length !== keys.length) return;
-      perms[uid] = perm;
-      perm.forEach((g, d) => this.walk(members[g], t.members[d], perms));
+    if (k === "u") {
+      const [, uid, , keys, members] = shape;
+      c.UD[uid] = this.unionDecoder(t, keys, members, c.MEMBERS[uid], c);
+      return;
+    }
+    const expect = ({ o: "optional", l: "list", m: "map", t: "tuple" } as Record<string, string>)[k];
+    if (t.kind !== expect) throw new Mismatch(`the library has ${t.kind} where the SDK has ${expect}`);
+    if (k === "o" || k === "l") this.walk(shape[1], t.of, c);
+    else if (k === "m") {
+      this.walk(shape[1], t.key, c);
+      this.walk(shape[2], t.value, c);
+    } else {
+      if (shape[1].length !== t.items.length) throw new Mismatch("tuple sizes differ");
+      shape[1].forEach((s: any, i: number) => this.walk(s, t.items[i], c));
     }
   }
 
-  /** The structural key of a `describe` type, as the generator computes it
-   * for a union member (`NTy::key`). */
-  private key(t: any, depth: number): string {
-    if (depth > 3) return "*";
-    const d = depth + 1;
-    switch (t.kind) {
+  /** A decoder that reads the library's layout of a union (member indexes
+   * and optionals, nested as the program wrote them) and hands each leaf to
+   * the generated decoder of the matching member. */
+  private unionDecoder(t: any, keys: string[], members: any[], decs: ((r: Reader) => any)[], c: Codecs): (r: Reader) => any {
+    if (t.kind === "optional") {
+      const inner = this.unionDecoder(t.of, keys, members, decs, c);
+      return (r) => (r.u8() !== 0 ? inner(r) : null);
+    }
+    if (t.kind === "union") {
+      const subs = t.members.map((m: any) => this.unionDecoder(m, keys, members, decs, c));
+      return (r) => subs[r.u32()](r);
+    }
+    if (t.kind === "null") return () => null;
+    const key = this.ckey(t);
+    const g = keys.indexOf(key);
+    if (g < 0) throw new Mismatch(`the library's union member ${key} is not one of the SDK's [${keys}]`);
+    this.walk(members[g], t, c);
+    return decs[g];
+  }
+
+  /** `NTy::key` from a describe type: full depth, literal values, a union as
+   * the sorted set of its leaves (through nested unions and optionals),
+   * `opt(...)` when it admits null. */
+  ckey(t: any): string {
+    const k = t.kind;
+    if (k === "union" || (k === "optional" && (t.of.kind === "union" || t.of.kind === "optional"))) {
+      const leaves = new Set<string>();
+      const nullable = { v: false };
+      this.leaves(t, leaves, nullable);
+      if (leaves.size === 0) return "null";
+      const sorted = [...leaves].sort();
+      // One leaf through a union: the library writes a member index, which a
+      // plain `T?` does not have.
+      const base = sorted.length === 1 ? `u1(${sorted[0]})` : `union(${sorted.join("|")})`;
+      return nullable.v ? `opt(${base})` : base;
+    }
+    switch (k) {
+      case "optional":
+        return `opt(${this.ckey(t.of)})`;
+      case "list":
+        return `list(${this.ckey(t.of)})`;
+      case "map":
+        return `map(${this.ckey(t.key)},${this.ckey(t.value)})`;
+      case "tuple":
+        return `tuple(${t.items.map((x: any) => this.ckey(x)).join(",")})`;
       case "class":
       case "enum": {
         const qn = t.id !== null && t.id !== undefined ? this.describe.types[t.id].qualified_name : t.name;
-        return `${t.kind}:${qn}`;
+        return `${k}:${qn}`;
       }
-      case "literal": {
-        const v = t.value;
-        if (typeof v === "number" && !Number.isInteger(v)) return "lit:float";
-        return `lit:${JSON.stringify(v)}`;
-      }
-      case "optional":
-        return `opt(${this.key(t.of, d)})`;
-      case "list":
-        return `list(${this.key(t.of, d)})`;
-      case "map":
-        return `map(${this.key(t.key, d)},${this.key(t.value, d)})`;
-      case "tuple":
-        return `tuple(${t.items.map((x: any) => this.key(x, d)).join(",")})`;
-      case "union":
-        return `union(${t.members.map((x: any) => this.key(x, d)).join("|")})`;
+      case "literal":
+        return typeof t.value === "number" ? `lit:${String(t.value)}` : `lit:${JSON.stringify(t.value)}`;
       case "interface":
         return "unknown";
+      case "never":
+        return "null";
     }
-    return t.kind;
+    return k;
+  }
+
+  private leaves(t: any, out: Set<string>, nullable: { v: boolean }): void {
+    if (t.kind === "optional") {
+      nullable.v = true;
+      this.leaves(t.of, out, nullable);
+    } else if (t.kind === "union") {
+      for (const m of t.members) this.leaves(m, out, nullable);
+    } else if (t.kind === "null") {
+      nullable.v = true;
+    } else {
+      out.add(this.ckey(t));
+    }
   }
 
   // -- calls -------------------------------------------------------------------
 
+  unavailable(fi: number, fqn: string): never {
+    throw new NativeUnavailableError(`\`${fqn}\` is not available on the native back end: ${this.why[fi]}`);
+  }
+
   private fid(fi: number, fqn: string): number {
+    if (this.broken !== null) throw new Error(`the BAML library cannot be used: ${this.broken}`);
     const fid = this.fids[fi];
-    if (fid < 0) {
-      throw new NativeUnavailableError(`\`${fqn}\` is not available on the native back end: ${this.why[fi]}`);
-    }
+    if (fid < 0) this.unavailable(fi, fqn);
     return fid;
   }
 
   /** Runs a call on this thread. The result is read straight from the shared
-   * output buffer, before any other call can reuse it. */
+   * output buffer: the generated code decodes it before any other call (no
+   * user code runs in between). */
   callSync(fi: number, args: Uint8Array, opts: CallOptions | null | undefined, fqn: string): Reader {
     const fid = this.fid(fi, fqn);
-    if (opts) {
+    if (opts !== null && opts !== undefined) {
       checkControls(opts);
-      if (opts.signal?.aborted) throw abortError("aborted before the call started");
+      if (opts.signal?.aborted) throw abortError(fqn, "aborted before the call started");
       if (opts.timeoutMs !== null && opts.timeoutMs !== undefined) {
         return this.callSyncTimeout(fid, args, checkTimeout(opts.timeoutMs), fqn);
       }
@@ -421,7 +503,8 @@ export class State {
     } else if (rc === TOO_SMALL) {
       data = Buffer.alloc(n);
       const call = res.readUInt32LE(0) + res.readUInt32LE(4) * 4294967296;
-      this.lib.take(call, data, n, null);
+      const rc2 = this.lib.take(call, data, n, null);
+      if (rc2 !== OK) throw new Error(`baml_lib_take failed (${rc2})`);
     } else {
       throw new Error(`baml_lib_call_sync failed (${rc})`);
     }
@@ -432,20 +515,19 @@ export class State {
   /** A sync call with a timeout: started async, then this thread drains the
    * library's events until its own arrives or the time is up. */
   private callSyncTimeout(fid: number, args: Uint8Array, timeoutMs: number, fqn: string): Reader {
-    const cid = this.start(fid, args);
     let result: [number, Buffer] | null = null;
     let failure: unknown = null;
-    this.pending.set(cid, { resolve: (r) => (result = r), reject: (e) => (failure = e) });
+    const cid = this.start(fid, args, { resolve: (r) => (result = r), reject: (e) => (failure = e) });
     const deadline = Date.now() + timeoutMs;
     const sleeper = new Int32Array(new SharedArrayBuffer(4));
-    while (result === null) {
+    for (;;) {
       this.drain();
       if (failure !== null) throw failure;
       if (result !== null) break;
       if (Date.now() >= deadline) {
         this.pending.delete(cid);
         this.lib.cancel(cid);
-        throw new BamlTimeoutError(`timed out after ${timeoutMs} ms`);
+        throw timeoutError(fqn, timeoutMs);
       }
       Atomics.wait(sleeper, 0, 0, 1);
     }
@@ -454,51 +536,44 @@ export class State {
     return new Reader(data);
   }
 
-  private broken: string | null = null;
-
-  /** The event pump cannot go on: fail every waiting call, and every later
-   * call at once, instead of letting them hang. */
-  private failAll(why: string): void {
-    this.broken = why;
-    const pending = [...this.pending.values()];
-    this.pending.clear();
-    for (const p of pending) p.reject(new Error(`the BAML library's event pump stopped: ${why}`));
-    this.socket?.unref();
-  }
-
-  private start(fid: number, args: Uint8Array): number {
-    if (this.broken !== null) throw new Error(`the BAML library's event pump stopped: ${this.broken}`);
+  /** Starts an async call and registers its waiter (nothing can read the
+   * event before: this thread is the only one that drains). */
+  private start(fid: number, args: Uint8Array, waiter: Pending): number {
+    if (this.broken !== null) throw new Error(`the BAML library cannot be used: ${this.broken}`);
     const cid = this.lib.call(0, fid, args, args.length, 0);
     if (cid === 0) throw new Error("the BAML library is not initialized");
+    this.pending.set(cid, waiter);
     return cid;
   }
 
+  /** Every async call runs on a library worker and its result comes through
+   * the event pump, so the event loop never runs BAML code. */
   async callAsync(fi: number, args: Uint8Array, opts: CallOptions | null | undefined, fqn: string): Promise<Reader> {
     const fid = this.fid(fi, fqn);
-    if (opts) checkControls(opts);
-    if (!this.mayWait[fi] && (opts?.timeoutMs ?? null) === null) {
-      // A function that never waits (`may_wait` false in describe) finishes
-      // on the calling thread: run it inline instead of a round trip
-      // through a library worker and the wake pipe (no cancellation point
-      // exists to miss: such code is not cancellable anyway).
-      if (opts?.signal?.aborted) throw abortError("aborted before the call started");
-      return this.callSync(fi, args, null, fqn);
+    if (process.versions.bun !== undefined) {
+      throw new NativeUnavailableError(
+        `\`${fqn}\`: async calls under Bun are not available on the native back end yet (the event pump watches the library's pipe with node:net, which Bun does not deliver); use the _sync function`,
+      );
     }
-    const signal = opts?.signal ?? null;
-    if (signal?.aborted) throw abortError("aborted before the call started");
-    const timeoutMs = opts?.timeoutMs ?? null;
-    if (timeoutMs !== null) checkTimeout(timeoutMs);
-    this.watch();
-    const cid = this.start(fid, args);
+    let signal: AbortSignal | null = null;
+    let timeoutMs: number | null = null;
+    if (opts !== null && opts !== undefined) {
+      checkControls(opts);
+      signal = opts.signal ?? null;
+      if (opts.timeoutMs !== null && opts.timeoutMs !== undefined) timeoutMs = checkTimeout(opts.timeoutMs);
+    }
+    if (signal?.aborted) throw abortError(fqn, "aborted before the call started");
     let timer: ReturnType<typeof setTimeout> | null = null;
     let onAbort: (() => void) | null = null;
+    let cid = 0;
     const done = new Promise<[number, Buffer]>((resolve, reject) => {
-      this.pending.set(cid, { resolve, reject });
+      cid = this.start(fid, args, { resolve, reject });
+      this.watch();
       if (timeoutMs !== null) {
         timer = setTimeout(() => {
           if (this.pending.delete(cid)) {
             this.lib.cancel(cid);
-            reject(new BamlTimeoutError(`timed out after ${timeoutMs} ms`));
+            reject(timeoutError(fqn, timeoutMs!));
             this.unwatchIfIdle();
           }
         }, timeoutMs);
@@ -509,7 +584,7 @@ export class State {
         onAbort = () => {
           if (this.pending.delete(cid)) {
             this.lib.cancel(cid);
-            reject(abortError("aborted"));
+            reject(abortError(fqn, "aborted"));
             this.unwatchIfIdle();
           }
         };
@@ -518,7 +593,7 @@ export class State {
     });
     try {
       const [status, data] = await done;
-      if (status !== RETURNED) throwStatus(status, data, fqn);
+      if (status !== RETURNED) throwStatus(status, data, fqn, true);
       return new Reader(data);
     } finally {
       if (timer !== null) clearTimeout(timer);
@@ -535,15 +610,25 @@ export class State {
     if (this.socket === null) {
       const socket = new net.Socket({ fd: this.lib.wakeFd(), readable: true, writable: false });
       socket.on("data", () => this.drain());
-      socket.on("error", (e) => this.failAll(`wake pipe: ${String(e)}`));
-      socket.on("close", () => this.failAll("wake pipe closed"));
+      socket.on("error", (e) => this.failAll(`the event pump stopped: wake pipe: ${String(e)}`));
+      socket.on("close", () => this.failAll("the event pump stopped: wake pipe closed"));
       this.socket = socket;
     }
-    if (this.pending.size === 0) this.socket.ref();
+    if (this.pending.size > 0) this.socket.ref();
   }
 
   private unwatchIfIdle(): void {
     if (this.pending.size === 0) this.socket?.unref();
+  }
+
+  /** The event pump cannot go on: fail every waiting call, and every later
+   * call at once, instead of letting them hang. */
+  private failAll(why: string): void {
+    this.broken = why;
+    const pending = [...this.pending.values()];
+    this.pending.clear();
+    for (const p of pending) p.reject(new Error(`the BAML library cannot be used: ${why}`));
+    this.socket?.unref();
   }
 
   /** Pops every queued event and settles its call. */
@@ -551,46 +636,69 @@ export class State {
     try {
       this.drainEvents();
     } catch (e) {
-      this.failAll(String(e));
+      this.failAll(`the event pump stopped: ${String(e)}`);
     }
+    this.unwatchIfIdle();
   }
 
   private drainEvents(): void {
     const ev = this.ev;
     for (;;) {
       const rc = this.lib.nextEvent(ev, this.evbuf, this.evbuf.length);
-      if (rc === EMPTY) break;
+      if (rc === EMPTY) {
+        if (this.evbuf.length > 65536) this.evbuf = Buffer.alloc(OUT_CAP);
+        return;
+      }
       const n = ev.readUInt32LE(16) + ev.readUInt32LE(20) * 4294967296;
       if (rc === TOO_SMALL) {
         this.evbuf = Buffer.alloc(Math.max(n, this.evbuf.length * 2));
         continue;
       }
       if (rc !== OK) {
-        this.failAll(`baml_lib_next_event returned ${rc}`);
+        this.failAll(`the event pump stopped: baml_lib_next_event returned ${rc}`);
         return;
       }
       // A kind this runtime does not know (partial results, later) is skipped.
       if (ev.readUInt32LE(8) !== EVENT_FINISHED) continue;
       const cid = ev.readUInt32LE(0) + ev.readUInt32LE(4) * 4294967296;
       const waiter = this.pending.get(cid);
-      if (waiter === undefined) continue;
+      if (waiter === undefined) continue; // timed out, aborted: dropped
       this.pending.delete(cid);
       waiter.resolve([ev.readUInt32LE(12), Buffer.from(this.evbuf.subarray(0, n))]);
     }
-    this.unwatchIfIdle();
   }
 }
 
-function abortError(message: string): BamlAbortError {
-  return new BamlAbortError(message, { reason: new BamlCancelledError("cancelled") });
+function cancelledValue(message: string): unknown {
+  return instanceByName(CANCELLED_CLASS, { message });
+}
+
+/** As today's SDK: an aborted call rejects with `BamlAbortError` whose
+ * `reason` is a `BamlCancelledError`. */
+function abortError(fqn: string, message: string): BamlAbortError {
+  return new BamlAbortError(`${fqn}: ${message}`, {
+    reason: new BamlCancelledError(`${fqn}: cancelled`, { value: cancelledValue(`${fqn}: ${message}`), className: CANCELLED_CLASS }),
+  });
+}
+
+/** As today's SDK: a call past its `timeoutMs` rejects with `BamlAbortError`
+ * whose `reason` is the cancellation (a `BamlTimeoutError`, which is a
+ * `BamlCancelledError`). */
+function timeoutError(fqn: string, timeoutMs: number): BamlAbortError {
+  const message = `${fqn}: timed out after ${timeoutMs} ms`;
+  return new BamlAbortError(message, {
+    reason: new BamlTimeoutError(message, { value: cancelledValue(message), className: CANCELLED_CLASS }),
+  });
 }
 
 const CONTROLS = new Set(["trace", "cancel", "timeoutMs", "signal"]);
 
-/** `$baml` controls: `timeoutMs` and `signal` are honoured; `trace` is
- * accepted and ignored (tracing is not wired to the native library); a
- * `cancel` token needs handles, which the library does not have yet. */
+/** `$baml` controls, checked as today's SDK checks them: `timeoutMs` and
+ * `signal` are honoured; `trace` is accepted and ignored (tracing is not
+ * wired to the native library); a `cancel` token needs handles, which the
+ * library does not have yet. */
 function checkControls(opts: CallOptions): void {
+  if (typeof opts !== "object" || Array.isArray(opts)) throw new TypeError("$baml must be an object");
   for (const k of Object.keys(opts)) {
     if (!CONTROLS.has(k)) throw new TypeError(`unknown $baml control \`${k}\``);
   }
@@ -610,7 +718,7 @@ function checkTimeout(timeoutMs: unknown): number {
 }
 
 /** Turns a finished call's status into the error the default back end throws. */
-function throwStatus(status: number, data: Buffer, fqn: string): never {
+function throwStatus(status: number, data: Buffer, fqn: string, asynchronous = false): never {
   switch (status) {
     case THREW: {
       const value = decAny(new Reader(data));
@@ -623,9 +731,10 @@ function throwStatus(status: number, data: Buffer, fqn: string): never {
       throw new BamlPanic(`${className ?? "panic"}: ${describeThrown(value)}`, { value, className });
     }
     case CANCELLED:
-      throw new BamlCancelledError("cancelled");
     case TIMED_OUT:
-      throw new BamlTimeoutError("timed out");
+      throw asynchronous || status === TIMED_OUT
+        ? abortError(fqn, status === CANCELLED ? "cancelled" : "timed out")
+        : new BamlCancelledError(`${fqn}: cancelled`, { value: cancelledValue(`${fqn}: cancelled`), className: CANCELLED_CLASS });
     case EXITED: {
       // As the default back end: a code that does not fit an i32 exits 1.
       const code = new Reader(data).i64();
@@ -639,7 +748,7 @@ function throwStatus(status: number, data: Buffer, fqn: string): never {
 
 function describeThrown(value: unknown): string {
   try {
-    return typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
+    return typeof value === "string" ? value : (JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? `${v}n` : v)) ?? String(value));
   } catch {
     return String(value);
   }
@@ -650,33 +759,59 @@ function describeThrown(value: unknown): string {
 // ---------------------------------------------------------------------------
 
 let state: State | null = null;
+let loadError: unknown = null;
 let options = { path: null as string | null, workers: 0, maxCalls: 0 };
 
+/** The directory of this file, in an ES module or a CommonJS one (without
+ * `import.meta`, which a CommonJS build cannot contain). */
+function hereDir(): string {
+  if (typeof __dirname === "string") return __dirname;
+  const frame = (new Error().stack ?? "").split("\n").find((l) => l.includes("_baml_native"));
+  const m = frame?.match(/(?:file:\/\/)?(\/[^:)]*_baml_native\.[cm]?[jt]s)/);
+  return m ? path.dirname(decodeURIComponent(m[1])) : process.cwd();
+}
+
 function defaultLibraryPath(): string {
-  const here = path.dirname(fileURLToPath(import.meta.url));
   const ext = process.platform === "darwin" ? "dylib" : process.platform === "win32" ? "dll" : "so";
-  return path.join(here, `baml_program.${ext}`);
+  return path.join(hereDir(), `baml_program.${ext}`);
 }
 
 /** Loads the program's library. Optional: the first call loads it with the
  * defaults. `path` defaults to `$BAML_NATIVE_LIBRARY`, else
  * `baml_program.<so|dylib|dll>` next to the generated package. `workers`
- * (0: one per core) and `maxCalls` (0: 16384) go to `baml_lib_init`. */
+ * (0: one per core) and `maxCalls` (0: 16384) go to `baml_lib_init`. The
+ * library has one instance per process, usable from the thread that loads
+ * it (not from `worker_threads`). */
 export function initNative(opts: { path?: string; workers?: number; maxCalls?: number } = {}): void {
   if (state !== null) throw new Error(`the BAML library is already loaded from ${state.path}`);
   options = { path: opts.path ?? null, workers: opts.workers ?? 0, maxCalls: opts.maxCalls ?? 0 };
   ensure();
 }
 
-/** Loads the library (once) and binds the codecs to it. */
+/** Loads the library (once) and binds the codecs to it. A failed load is
+ * remembered: later calls repeat its cause. */
 export function ensure(): State {
-  if (state === null) {
+  if (state !== null) return state;
+  if (loadError !== null) {
+    throw new Error(`the BAML library failed to load earlier: ${loadError instanceof Error ? loadError.message : String(loadError)}`);
+  }
+  try {
     const p = options.path ?? process.env.BAML_NATIVE_LIBRARY ?? defaultLibraryPath();
     state = new State(p, options.workers, options.maxCalls);
+  } catch (e) {
+    loadError = e;
+    throw e;
   }
   return state;
 }
 
+/** Called by a function's argument encoder until the function is known to
+ * be usable: loads the library, binds the tables, and says a function is
+ * not available before its arguments are read. */
+export function prepare(fi: number, fqn: string): void {
+  const st = ensure();
+  if (st.fids[fi] < 0) st.unavailable(fi, fqn);
+}
 
 export function callSync(fi: number, args: Uint8Array, opts: CallOptions | null | undefined, fqn: string): Reader {
   return (state ?? ensure()).callSync(fi, args, opts, fqn);
