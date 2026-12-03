@@ -161,6 +161,7 @@ fn class_decl(
             .map(|(n, id)| (Name::new(n), id))
             .collect(),
         cleanup: None,
+        json_omit_nulls: false,
     })
 }
 

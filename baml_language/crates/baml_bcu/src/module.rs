@@ -156,6 +156,10 @@ pub struct LocalClassDecl {
     pub methods: Vec<(Name, FuncId)>,
     /// Optional BEP-042 `cleanup` finalizer method.
     pub cleanup: Option<FuncId>,
+    /// The class's own `@@json.omit_nulls`. Each optional field's
+    /// `json_omit_null` is what the runtime reads; SDK generators read this
+    /// flag and decide optionality on their own types.
+    pub json_omit_nulls: bool,
 }
 
 /// Runtime metadata for one field of a locally-declared class.
@@ -406,6 +410,10 @@ impl BcuModule {
     ///   rather than [`BcuFileId`] ordinal.
     /// - Strips all [`BcuSpan`] offsets (`LocalGlobal::span`, `MirFunction::span`,
     ///   `InlineScope::call_span`, `LocalDecl::{span, scope_span}`, `Statement::span`).
+    /// - Keeps `RuntimeSignature::param_defaults`: a default carries no
+    ///   position, and the callee's own prologue already evaluates it, so it
+    ///   moves this digest exactly when the body does. A dependent never
+    ///   reads it (its `.bmeta` records only that a parameter has a default).
     pub fn semantic_digest(&self) -> Digest {
         struct Sha256Writer(sha2::Sha256);
         impl std::io::Write for Sha256Writer {

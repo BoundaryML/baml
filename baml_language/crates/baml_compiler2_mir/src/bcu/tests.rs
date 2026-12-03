@@ -1427,6 +1427,7 @@ fn sdk_generation_facts_are_lowered() {
     let source = r#"
 class Point {
   x int
+  @@json.omit_nulls
 }
 
 enum Color {
@@ -1451,6 +1452,14 @@ test "registrar" {
         .unwrap_or_else(|e| panic!("lowering failed: {e}"));
 
     assert_eq!(module.package_name.as_ref().map(Name::as_str), Some("app"));
+    // The class keeps its own `@@json.omit_nulls`, though no field is optional.
+    let point = module
+        .type_defs
+        .locals()
+        .iter()
+        .find(|def| def.name.as_str() == "Point")
+        .expect("Point is lowered");
+    assert!(matches!(&point.decl, LocalTypeDecl::Class(class) if class.json_omit_nulls));
 
     let spans: Vec<(&str, u32)> = module
         .type_spans

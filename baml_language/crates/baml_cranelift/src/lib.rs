@@ -567,6 +567,7 @@ mod tests {
                 generic_param_count: 0,
                 methods: Vec::new(),
                 cleanup: None,
+                json_omit_nulls: false,
             }),
         };
 
@@ -1401,6 +1402,7 @@ mod tests {
                 generic_param_count: 0,
                 methods: vec![(Name::new("get_val"), method_fid)],
                 cleanup: None,
+                json_omit_nulls: false,
             }),
         };
 
