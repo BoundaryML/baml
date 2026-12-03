@@ -18,6 +18,8 @@ const cases: [string, (x: any) => any, unknown[]][] = [
   ["u_list", s.u_list_sync, [[], [1, "a", true]]],
   ["u_map", s.u_map_sync, [{}, { k: 1, l: "a", m: null }]],
   ["u_list_or_scalar", s.u_list_or_scalar_sync, [1, "a", [1, "b"]]],
+  ["u_list_opt_union", s.u_list_opt_union_sync, [[], [1, "a", true, null]]],
+  ["u_alias_opt_union", s.u_alias_opt_union_sync, [1, "a", true, null, 1.5]],
   ["u_lit", s.u_lit_sync, ["red", "green"]],
   ["u_one_lit", s.u_one_lit_sync, ["only"]],
   ["u_enum_or_null", s.u_enum_or_null_sync, [Color.Red, null]],
@@ -38,11 +40,14 @@ describe("native stress", () => {
     });
   }
 
-  it("tuples, classes and own keys", () => {
+  it("tuples, classes and own keys", async () => {
     expect(s.u_tuples_sync([1, "a"])).toEqual([1, "a"]);
     expect(s.u_tuples_sync([1, "a", true])).toEqual([1, "a", true]);
     const h = new Holder({ a: 1, b: null, c: "x", d: [1, null, "s"], e: { k: null, l: 2 } });
     expect(s.u_holder_sync(h)).toEqual(h);
+    const h2 = new Holder({ a: "a", b: true, c: null, d: [], e: {} });
+    expect(s.u_holder_sync(h2)).toEqual(h2);
+    expect(await s.u_holder(h2)).toEqual(h2);
     const n = new Named({ toString: null, hasOwnProperty: 3, valueOf: "v" } as any);
     expect(s.named_sync(n)).toEqual(n);
     const m = JSON.parse('{"__proto__": "x", "constructor": "y"}');

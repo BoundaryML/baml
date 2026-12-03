@@ -25,6 +25,8 @@ from baml_sdk.baml import NativeUnavailableError
         (s.u_list_sync, [[], [1, "a", True]]),
         (s.u_map_sync, [{}, {"k": 1, "l": "a", "m": None}]),
         (s.u_list_or_scalar_sync, [1, "a", [1, "b"]]),
+        (s.u_list_opt_union_sync, [[], [1, "a", True, None]]),
+        (s.u_alias_opt_union_sync, [1, "a", True, None, 1.5]),
         (s.u_lit_sync, ["red", "green"]),
         (s.u_one_lit_sync, ["only"]),
         (s.u_enum_or_null_sync, [Color.Red, None]),
@@ -48,6 +50,9 @@ def test_tuples_and_classes():
     assert s.u_tuples_sync((1, "a", True)) == (1, "a", True)
     h = Holder(a=1, b=None, c="x", d=[1, None, "s"], e={"k": None, "l": 2})
     assert s.u_holder_sync(h) == h
+    h2 = Holder(a="a", b=True, c=None, d=[], e={})
+    assert s.u_holder_sync(h2) == h2
+    assert asyncio.run(s.u_holder(h2)) == h2
     n = Named(toString=None, hasOwnProperty=3, valueOf="v")
     assert s.named_sync(n) == n
     assert s.proto_keys_sync({"__proto__": "x", "constructor": "y"}) == {"__proto__": "x", "constructor": "y"}

@@ -854,6 +854,12 @@ class _State:
                 base = "u1(" + next(iter(leaves)) + ")"
             else:
                 base = "union(" + "|".join(sorted(leaves)) + ")"
+            if nullable[0] and k == "union":
+                # Null only inside the members: the library reads no presence
+                # byte here, where the SDK writes one (it expects the
+                # nullability lifted to the top, as today's compiler does).
+                # A key of its own makes this a mismatch, not wrong bytes.
+                return f"union_with_null({base})"
             return f"opt({base})" if nullable[0] else base
         if k == "optional":
             return f"opt({self.ckey(t['of'])})"

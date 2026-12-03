@@ -6,6 +6,8 @@
 type AB = int | string
 type ABN = int | string | null
 type OAB = AB?
+// A nullable union inside a union: the library lifts the null to the top.
+type OU = (int | string)? | bool
 
 class Holder {
   a AB | bool
@@ -46,6 +48,8 @@ function u_list(x: (AB | bool)[]) -> (AB | bool)[] { x }
 function u_map(x: map<string, ABN>) -> map<string, ABN> { x }
 function u_holder(h: Holder) -> Holder { h }
 function u_list_or_scalar(x: AB | AB[]) -> AB | AB[] { x }
+function u_list_opt_union(x: ((int | string)? | bool)[]) -> ((int | string)? | bool)[] { x }
+function u_alias_opt_union(x: OU | float) -> OU | float { x }
 function u_tuples(x: (int, string) | (int, string, bool)) -> (int, string) | (int, string, bool) { x }
 function u_lit(x: "red" | "green") -> "red" | "green" { x }
 function u_one_lit(x: "only") -> "only" { x }

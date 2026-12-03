@@ -429,6 +429,11 @@ export class State {
       // One leaf through a union: the library writes a member index, which a
       // plain `T?` does not have.
       const base = sorted.length === 1 ? `u1(${sorted[0]})` : `union(${sorted.join("|")})`;
+      // Null only inside the members: the library reads no presence byte
+      // here, where the SDK writes one (it expects the nullability lifted to
+      // the top, as today's compiler does). A key of its own makes this a
+      // mismatch, not wrong bytes.
+      if (nullable.v && k === "union") return `union_with_null(${base})`;
       return nullable.v ? `opt(${base})` : base;
     }
     switch (k) {
