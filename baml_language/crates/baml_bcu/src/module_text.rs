@@ -396,6 +396,9 @@ fn fmt_local_class(
     if class.redact {
         flags.push("redact");
     }
+    if class.is_panic {
+        flags.push("panic");
+    }
     if let Some(media_kind) = class.media {
         flags.push(match media_kind {
             baml_type::MediaKind::Image => "media(image)",
@@ -493,6 +496,9 @@ fn fmt_local_interface(
     renderer: &ModuleRenderer<'_>,
     f: &mut impl fmt::Write,
 ) -> fmt::Result {
+    if iface.in_class_only {
+        writeln!(f, "    //baml:in_class_only")?;
+    }
     write!(f, "    interface {item_path}")?;
     if !iface.args.is_empty() {
         write!(f, "<")?;
@@ -1582,6 +1588,7 @@ mod tests {
                     docstring: Some("User docstring".to_owned()),
                     stream_done: false,
                     redact: false,
+                    is_panic: false,
                     declared_crossing: ClassCrossing::Fields,
                     media: None,
                     rust_type: None,
@@ -1635,6 +1642,7 @@ mod tests {
                     args: Vec::new(),
                     requires: Vec::new(),
                     assoc: Vec::new(),
+                    in_class_only: false,
                     fields: vec![LocalInterfaceField {
                         name: Name::new("label"),
                         ty: RuntimeTy::String,

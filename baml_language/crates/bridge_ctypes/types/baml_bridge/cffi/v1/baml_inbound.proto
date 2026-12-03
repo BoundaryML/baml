@@ -188,8 +188,8 @@ message HostCallCompletion {
   oneof outcome {
     // The callable returned this value.
     InboundValue returned = 1;
-    // The callable threw this BAML value (a `baml.panics.*` instance is a
-    // panic whatever the callable declares).
+    // The callable threw this BAML value (any panic class instance implementing
+    // `baml.errors.Panic` is a panic whatever the callable declares).
     InboundValue thrown = 2;
     // The callable raised an exception of the host's own.
     HostException raised = 3;

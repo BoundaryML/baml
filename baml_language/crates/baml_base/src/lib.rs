@@ -27,5 +27,6 @@ pub use qualified_name::{BAML_STD_PREFIX, Namespace, QualifiedName};
 /// position, never the name.
 pub const CLEANUP_METHOD: &str = "cleanup";
 
-/// Namespace within the `baml` package that contains panic classes.
-pub const PANICS_NAMESPACE: &str = "panics";
+/// The `baml.errors.Panic` marker interface language item. Any class declaring
+/// an in-body `implements baml.errors.Panic {}` is a panic class.
+pub const PANIC_INTERFACE: LangItem = lang_item!(Baml: errors.Panic);

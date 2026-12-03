@@ -3803,7 +3803,7 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
         let meta = match tag {
             baml_type::typetag::LIST => "_[]".to_string(),
             baml_type::typetag::MAP => "map<_, _>".to_string(),
-            baml_type::typetag::PANIC => "baml.panics.Panic".to_string(),
+            baml_type::typetag::PANIC => "baml.errors.Panic".to_string(),
             baml_type::typetag::NULL => "null".to_string(),
             other => format!("type tag {other}"),
         };

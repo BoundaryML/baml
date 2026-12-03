@@ -40,8 +40,9 @@ message BamlOutboundError {
   repeated string trace = 2;
 }
 
-// A panic value (a `baml.panics.*` type). Raised host-side as `BamlPanic`
-// with `.value` = the decoded value — unless `is_exit_panic` is set.
+// A panic value (an instance of a class implementing `baml.errors.Panic`).
+// Raised host-side as `BamlPanic` with `.value` = the decoded value — unless
+// `is_exit_panic` is set.
 message BamlOutboundPanic {
   BamlOutboundValue value = 1;
   repeated string trace = 2;

@@ -239,7 +239,7 @@ pub enum DiagnosticId {
     MissingRequiredInterface,
     /// Top-level `implements I for T` attempted to implement an interface
     /// that declares fields.
-    OutOfBodyImplementsFieldInterface,
+    OutOfBodyImplementsInClassOnlyInterface,
     /// A field declaration appeared inside an `implements` block.
     InterfaceFieldDeclaredInImplementsBlock,
     /// The left side of `field as class_field` is not an interface field.
@@ -589,7 +589,7 @@ impl DiagnosticId {
             DiagnosticId::DefaultOnRequiredMethod => "E0123",
             DiagnosticId::MissingInterfaceField => "E0124",
             DiagnosticId::MissingRequiredInterface => "E0125",
-            DiagnosticId::OutOfBodyImplementsFieldInterface => "E0126",
+            DiagnosticId::OutOfBodyImplementsInClassOnlyInterface => "E0126",
             DiagnosticId::InterfaceFieldDeclaredInImplementsBlock => "E0127",
             DiagnosticId::UnknownInterfaceFieldLink => "E0128",
             DiagnosticId::UnknownClassFieldInInterfaceLink => "E0129",

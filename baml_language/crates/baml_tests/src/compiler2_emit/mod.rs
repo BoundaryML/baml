@@ -524,7 +524,7 @@ function main(n: int) -> int {{
         _ => throw 42,
     }} {second} (replacement) {{
         int => 7,
-        baml.panics.Panic => -1,
+        baml.errors.Panic => -1,
     }}
 }}
 "#

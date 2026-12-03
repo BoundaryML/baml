@@ -2600,7 +2600,36 @@ pub fn signature_lowering_diagnostics<'db>(
         lower_and_judge(ret);
     }
     if let Some(throws) = data.throws {
-        lower_and_judge(throws);
+        let (lowered, diagnostics) = ctx.lower_type_ref_with_diagnostics(&data.type_refs, throws);
+        extend_lowering_diagnostics(&mut out, &elaborated_map.type_refs, diagnostics);
+        for error in crate::interfaces::type_generic_bound_errors(db, &scope_env, &lowered) {
+            out.push((elaborated_map.type_refs.span(throws), error));
+        }
+        // Panics are orthogonal to `throws` contracts. Body-bearing functions
+        // already trigger E0097 when `throws` lists a panic type; bodyless
+        // declarations (interface required methods, `$rust_function` builtins)
+        // reject panic types in `throws` explicitly here.
+        if matches!(
+            baml_compiler2_hir::body::function_body(db, function).as_ref(),
+            baml_compiler2_hir::body::FunctionBody::Missing
+                | baml_compiler2_hir::body::FunctionBody::Builtin(_)
+        ) {
+            let plain_throws = reject_holes(&lowered);
+            let panic_members = crate::layout::collect_panic_members(db, &scope_env, &plain_throws);
+            if !panic_members.is_empty() {
+                let vp = crate::render::Viewpoint::for_file(db, function.file(db));
+                let mut extra_types: Vec<String> = panic_members
+                    .iter()
+                    .map(|ty| crate::render::Spell::spell(ty, &vp))
+                    .collect();
+                extra_types.sort();
+                extra_types.dedup();
+                out.push((
+                    elaborated_map.type_refs.span(throws),
+                    TirTypeError::ExtraneousThrowsDeclaration { extra_types },
+                ));
+            }
+        }
     }
     // A bound must name an interface DIRECTLY (E0145): an alias denotes
     // a type, never the interface itself. `function_generic_bounds`
