@@ -133,6 +133,9 @@ type Reader struct {
 	// P is the program, for values that need type ids (self-describing
 	// instances and enums) and union member orders.
 	prog *Program
+	// generic reads self-describing classes as maps and enums as names
+	// even where the package has a decoder for them (thrown values).
+	generic bool
 }
 
 // NewReader reads b. prog may be nil when no self-describing value with type

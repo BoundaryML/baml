@@ -31,20 +31,29 @@ type Manifest struct {
 	NewError func(kind, className, message string, value any) error
 }
 
-// FuncSpec names one function as `describe` lists it.
+// FuncSpec names one function as `describe` lists it, with the canonical
+// key (canonicalKey) of each parameter's type and of the result's, and the
+// type indices its values reach.
 type FuncSpec struct {
-	Name   string
-	Params int
+	Name    string
+	Params  []string
+	Returns string
+	Types   []int
 }
 
-// TypeSpec names one class (with its field names in declaration order) or
-// one enum (with its variants).
+// TypeSpec names one class (with its field names in declaration order and
+// the canonical key of each field's type) or one enum (with its variants).
 type TypeSpec struct {
-	Name     string
-	Enum     bool
-	Fields   []string
-	Variants []string
+	Name       string
+	Enum       bool
+	Fields     []string
+	FieldTypes []string
+	Variants   []string
 }
+
+// DescribeFormat is the version of `describe` (and of the byte format) this
+// runtime reads. A library that reports another one is refused.
+const DescribeFormat = 2
 
 // SiteSpec is one place where the library writes a union (or a value the
 // generated code decodes from the description, Members == nil). The site is
@@ -126,7 +135,8 @@ func (p *Program) SetConfig(cfg Config) {
 
 // Load loads the library at path. Without it, the first call loads the file
 // named by $BAML_LIBRARY, or else lib<DefaultLibrary>.<so|dylib|dll> next to
-// the executable.
+// the executable. A library that fails to open (missing file, wrong
+// platform) leaves the program unloaded, so Load can be retried.
 func (p *Program) Load(path string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -136,8 +146,7 @@ func (p *Program) Load(path string) error {
 		}
 		return fmt.Errorf("a BAML library is already loaded (%s)", p.path)
 	}
-	p.load(path)
-	return p.err
+	return p.load(path)
 }
 
 // DefaultPath is where the library is looked for when Load is not called.
@@ -164,7 +173,9 @@ func (p *Program) ensure() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.loaded {
-		p.load(p.DefaultPath())
+		if err := p.load(p.DefaultPath()); err != nil {
+			return err
+		}
 	}
 	return p.err
 }
@@ -176,56 +187,77 @@ func (p *Program) Library() *Library {
 	return p.lib
 }
 
-func (p *Program) load(path string) {
-	p.loaded = true
-	p.path = path
+// load opens the library and checks it against the manifest. An error
+// opening it is returned and leaves the program unloaded. A library that
+// opens but does not match fails, at call time, the functions the mismatch
+// concerns (or every call, for an unknown describe format).
+func (p *Program) load(path string) error {
 	if os.Getenv("BAML_LIBRARY_ASYNC_ONLY") == "1" {
 		// For measurements: every call through baml_lib_call.
 		p.cfg.AsyncOnly = true
 	}
 	lib, err := Open(path, p.cfg)
 	if err != nil {
-		p.err = err
-		return
+		return err
 	}
+	p.loaded = true
+	p.path = path
 	p.lib = lib
 	d := &lib.desc
+	if d.Format != DescribeFormat {
+		p.err = fmt.Errorf("BAML library %s has describe format %d; this runtime reads format %d (update baml-go or repack the library)", path, d.Format, DescribeFormat)
+		return p.err
+	}
 	p.funcs = make([]funcSlot, len(p.m.Functions))
 	for i, spec := range p.m.Functions {
-		f, ok := d.funcByName(spec.Name)
-		switch {
-		case !ok:
-			p.funcs[i].err = mismatch("function %s is not in the library", spec.Name)
-		case len(f.Params) != spec.Params:
-			p.funcs[i].err = mismatch("function %s takes %d parameters in the library, %d here", spec.Name, len(f.Params), spec.Params)
-		default:
-			p.funcs[i] = funcSlot{id: f.ID, mayWait: f.MayWait}
-		}
+		p.funcs[i] = p.checkFunc(spec)
 	}
 	p.typeIDs = make([]uint32, len(p.m.Types))
 	p.encoders = map[uint32]int{}
 	typeErr := make([]error, len(p.m.Types))
 	for i, spec := range p.m.Types {
+		p.typeIDs[i] = ^uint32(0)
 		t, ok := d.typeByName(spec.Name)
 		if !ok {
-			p.typeIDs[i] = ^uint32(0)
 			typeErr[i] = mismatch("type %s is not in the library", spec.Name)
 			continue
 		}
 		p.typeIDs[i] = t.ID
-		p.encoders[t.ID] = i
-		if spec.Enum {
-			if strings.Join(t.Variants, ",") != strings.Join(spec.Variants, ",") {
-				typeErr[i] = mismatch("enum %s has variants %v in the library, %v here", spec.Name, t.Variants, spec.Variants)
-			}
+		typeErr[i] = p.checkType(spec, t)
+		if typeErr[i] == nil {
+			p.encoders[t.ID] = i
+		}
+	}
+	p.sites = make([]site, len(p.m.Sites))
+	for i := range p.m.Sites {
+		p.resolveSite(i, typeErr)
+	}
+	// A site that cannot be resolved fails what holds it: its function, or
+	// the class whose field it is in.
+	for i := range p.m.Sites {
+		if p.sites[i].err == nil {
 			continue
 		}
-		names := make([]string, len(t.Fields))
-		for j, f := range t.Fields {
-			names[j] = f.Name
+		root := p.siteRoot(i)
+		spec := p.m.Sites[root]
+		if spec.Func >= 0 && spec.Func < len(p.funcs) {
+			if p.funcs[spec.Func].err == nil {
+				p.funcs[spec.Func].err = p.sites[i].err
+			}
+		} else if spec.Type >= 0 && spec.Type < len(typeErr) && typeErr[spec.Type] == nil {
+			typeErr[spec.Type] = p.sites[i].err
 		}
-		if strings.Join(names, ",") != strings.Join(spec.Fields, ",") {
-			typeErr[i] = mismatch("class %s has fields %v in the library, %v here", spec.Name, names, spec.Fields)
+	}
+	// A mismatched type fails only the functions whose values reach it.
+	for i, spec := range p.m.Functions {
+		if p.funcs[i].err != nil {
+			continue
+		}
+		for _, t := range spec.Types {
+			if t < len(typeErr) && typeErr[t] != nil {
+				p.funcs[i].err = typeErr[t]
+				break
+			}
 		}
 	}
 	p.decoders = map[uint32]func(*Reader, int) any{}
@@ -234,36 +266,65 @@ func (p *Program) load(path string) {
 			p.decoders[p.typeIDs[t]] = decode
 		}
 	}
-	p.sites = make([]site, len(p.m.Sites))
-	for i := range p.m.Sites {
-		p.resolveSite(i)
-	}
-	// A type mismatch makes every function that reaches the type wrong; the
-	// generated code does not record that reach, so a mismatch in any type
-	// fails every call. Names are checked here, shapes by the sites.
-	for _, err := range typeErr {
-		if err != nil {
-			p.err = err
-			return
-		}
-	}
-	// A site that cannot be resolved fails the function that holds it.
-	for i, spec := range p.m.Sites {
-		if p.sites[i].err == nil {
-			continue
-		}
-		if spec.Func >= 0 && spec.Func < len(p.funcs) {
-			if p.funcs[spec.Func].err == nil {
-				p.funcs[spec.Func].err = p.sites[i].err
-			}
-		} else {
-			p.err = p.sites[i].err
-			return
-		}
-	}
+	return nil
 }
 
-func (p *Program) resolveSite(i int) {
+// checkFunc finds a function and compares its signature with the manifest.
+func (p *Program) checkFunc(spec FuncSpec) funcSlot {
+	f, ok := p.lib.desc.funcByName(spec.Name)
+	if !ok {
+		return funcSlot{err: mismatch("function %s is not in the library", spec.Name)}
+	}
+	if len(f.Params) != len(spec.Params) {
+		return funcSlot{err: mismatch("function %s takes %d parameters in the library, %d here", spec.Name, len(f.Params), len(spec.Params))}
+	}
+	for i, want := range spec.Params {
+		if got := f.Params[i].Type.canonicalKey(p); got != want {
+			return funcSlot{err: mismatch("parameter %s of %s is %s in the library, %s here", f.Params[i].Name, spec.Name, got, want)}
+		}
+	}
+	if got := f.Returns.canonicalKey(p); got != spec.Returns {
+		return funcSlot{err: mismatch("%s returns %s in the library, %s here", spec.Name, got, spec.Returns)}
+	}
+	return funcSlot{id: f.ID, mayWait: f.MayWait}
+}
+
+// checkType compares a class's fields, or an enum's variants, with the manifest.
+func (p *Program) checkType(spec TypeSpec, t *TypeDesc) error {
+	if spec.Enum {
+		if t.Kind != "enum" || strings.Join(t.Variants, ",") != strings.Join(spec.Variants, ",") {
+			return mismatch("enum %s has variants %v in the library, %v here", spec.Name, t.Variants, spec.Variants)
+		}
+		return nil
+	}
+	if t.Kind != "class" {
+		return mismatch("%s is a %s in the library, a class here", spec.Name, t.Kind)
+	}
+	names := make([]string, len(t.Fields))
+	for j, f := range t.Fields {
+		names[j] = f.Name
+	}
+	if strings.Join(names, ",") != strings.Join(spec.Fields, ",") {
+		return mismatch("class %s has fields %v in the library, %v here", spec.Name, names, spec.Fields)
+	}
+	for j, want := range spec.FieldTypes {
+		if got := t.Fields[j].Type.canonicalKey(p); got != want {
+			return mismatch("field %s of %s is %s in the library, %s here", t.Fields[j].Name, spec.Name, got, want)
+		}
+	}
+	return nil
+}
+
+// siteRoot follows a site's parents to the site whose path starts at a
+// function result or a class field.
+func (p *Program) siteRoot(i int) int {
+	for n := 0; n < len(p.m.Sites) && p.m.Sites[i].Parent >= 0; n++ {
+		i = p.m.Sites[i].Parent
+	}
+	return i
+}
+
+func (p *Program) resolveSite(i int, typeErr []error) {
 	spec := p.m.Sites[i]
 	s := &p.sites[i]
 	d := &p.lib.desc
@@ -288,6 +349,14 @@ func (p *Program) resolveSite(i int) {
 		node = f.Returns
 		where = "the result of " + f.QualifiedName
 	default:
+		if spec.Type < 0 || spec.Type >= len(typeErr) {
+			s.err = mismatch("site %d has no root", i)
+			return
+		}
+		if typeErr[spec.Type] != nil {
+			s.err = typeErr[spec.Type]
+			return
+		}
 		id := p.typeIDs[spec.Type]
 		if int(id) >= len(d.Types) || spec.Field >= len(d.Types[id].Fields) {
 			s.err = mismatch("type %s has no field %d", p.m.Types[spec.Type].Name, spec.Field)
@@ -348,7 +417,7 @@ func (p *Program) resolveSite(i int) {
 		// The library can collapse a union whose members it carries alike
 		// (bigint literals are bigints): the generated code then picks the
 		// member by value.
-		key := node.key(p)
+		key := node.canonicalKey(p)
 		for _, want := range spec.Members {
 			if want == key {
 				s.collapsed = true
@@ -366,7 +435,7 @@ func (p *Program) resolveSite(i int) {
 		s.toLib[k] = -1
 	}
 	for j, member := range node.Members {
-		key := member.key(p)
+		key := member.canonicalKey(p)
 		s.arms[j] = -2
 		if key == "null" {
 			s.arms[j] = -1
@@ -474,6 +543,12 @@ func (c *Call) Writer() *Writer { return &c.args }
 // the result; otherwise the call is over (no End) and the error says why.
 func (c *Call) Run() (*Reader, error) {
 	if err := c.args.err; err != nil {
+		c.release()
+		return nil, err
+	}
+	// The context may have ended while the arguments were encoded: do not
+	// start a call nobody waits for.
+	if err := c.ctx.Err(); err != nil {
 		c.release()
 		return nil, err
 	}

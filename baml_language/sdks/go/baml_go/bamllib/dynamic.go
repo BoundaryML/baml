@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // RefusedError is a call the library did not run (bad arguments, too many
@@ -27,8 +28,11 @@ func (p *Program) statusError(ctx context.Context, status uint32, data []byte) e
 		if status == StatusPanicked {
 			kind = "panic"
 		}
-		r := Reader{B: data, prog: p}
-		className, message, value := r.thrown()
+		// Generic: classes as map[string]any and enums as their variant
+		// name, as the other back end gives them, whatever the package
+		// generated for those types.
+		r := Reader{B: data, prog: p, generic: true}
+		className, message, value := r.thrown(kind)
 		if err := r.Done(); err != nil {
 			return fmt.Errorf("BAML %s: cannot decode the thrown value: %w", kind, err)
 		}
@@ -54,53 +58,57 @@ func (p *Program) statusError(ctx context.Context, status uint32, data []byte) e
 	case StatusTimedOut:
 		return context.DeadlineExceeded
 	case StatusRefused:
-		return &RefusedError{Message: string(data)}
+		message := string(data)
+		// Bad arguments: the other back end reports them as a BAML
+		// InvalidArgument error, so this one does too. Other refusals (too
+		// many calls in flight, a platform that cannot switch tasks, a result
+		// that cannot be copied) stay a RefusedError.
+		if strings.HasPrefix(message, "argument") && p.m.NewError != nil {
+			return p.m.NewError("error", "baml.errors.InvalidArgument", message, nil)
+		}
+		return &RefusedError{Message: message}
 	default:
 		return fmt.Errorf("BAML library returned unknown status %d", status)
 	}
 }
 
 // thrown reads a thrown or panic value: its class name (qualified like the
-// other back end: the program's own types carry the `user.` package), its
-// message field when it has one, and the value.
-func (r *Reader) thrown() (string, string, any) {
+// other back end: the program's own types carry the `user.` package; a value
+// that is not a class instance is `baml.error` or `baml.panic`), its message
+// field when it has one, and the value.
+func (r *Reader) thrown(kind string) (string, string, any) {
 	if r.P >= len(r.B) {
 		r.short()
 		return "", "", nil
 	}
 	tag := r.B[r.P]
-	className := ""
+	className := "baml." + kind
 	switch tag {
-	case TagInstance, TagEnum:
+	case TagInstance:
 		if len(r.B)-r.P >= 5 {
 			id := uint32(r.B[r.P+1]) | uint32(r.B[r.P+2])<<8 | uint32(r.B[r.P+3])<<16 | uint32(r.B[r.P+4])<<24
 			if r.prog != nil && int(id) < len(r.prog.lib.desc.Types) {
 				className = r.prog.qualify(r.prog.lib.desc.Types[id].QualifiedName)
 			}
 		}
-	case TagForeignClass, TagForeignEnum:
+	case TagForeignClass:
 		save := r.P
 		r.P++
 		className = r.prog.qualify(r.String())
 		r.P = save
-	case TagString:
-		// A runtime panic (division by zero, index out of bounds) is a string.
-		className = "baml.panics.Panic"
 	}
 	value := r.Any(0)
 	message := ""
 	switch v := value.(type) {
 	case string:
-		message = v
+		// A runtime panic (division by zero, index out of bounds) is a
+		// string; keep its text, which the other back end gets from a class.
+		if tag == TagString {
+			message = v
+		}
 	case map[string]any:
 		if m, ok := v["message"].(string); ok {
 			message = m
-		}
-	default:
-		if rv := reflect.ValueOf(value); rv.Kind() == reflect.Struct {
-			if f := rv.FieldByName("Message"); f.IsValid() && f.Kind() == reflect.String {
-				message = f.String()
-			}
 		}
 	}
 	return className, message, value
@@ -195,7 +203,7 @@ func (r *Reader) Any(depth int) any {
 			r.Failf("enum variant %d out of range", idx)
 			return nil
 		}
-		if decode, ok := r.prog.decoders[id]; ok {
+		if decode, ok := r.prog.decoders[id]; ok && !r.generic {
 			// Re-read through the generated decoder, which expects the index.
 			save := r.P
 			r.P -= 4
@@ -240,7 +248,7 @@ func (r *Reader) instance(id uint32, depth int) any {
 		r.Failf("class type id %d out of range", id)
 		return nil
 	}
-	if decode, ok := r.prog.decoders[id]; ok {
+	if decode, ok := r.prog.decoders[id]; ok && !r.generic {
 		return decode(r, depth+1)
 	}
 	t := &r.prog.lib.desc.Types[id]
@@ -302,7 +310,7 @@ func (r *Reader) Node(n *TypeNode, depth int) any {
 			return nil
 		}
 		t := &r.prog.lib.desc.Types[*n.ID]
-		if decode, ok := r.prog.decoders[*n.ID]; ok {
+		if decode, ok := r.prog.decoders[*n.ID]; ok && !r.generic {
 			return decode(r, depth)
 		}
 		return t.Variants[r.Variant(len(t.Variants))]
@@ -481,12 +489,19 @@ func (w *Writer) anyReflect(p *Program, v reflect.Value, depth int) {
 		}
 	case reflect.Map:
 		w.U8(TagMap)
-		keys := v.MapKeys()
-		sort.Slice(keys, func(i, j int) bool { return fmt.Sprint(keys[i].Interface()) < fmt.Sprint(keys[j].Interface()) })
-		w.Len(len(keys))
-		for _, k := range keys {
-			w.Any(p, k.Interface(), depth+1)
-			w.Any(p, v.MapIndex(k).Interface(), depth+1)
+		// Entries, not keys looked up again: a NaN key cannot be found.
+		type entry struct{ k, v reflect.Value }
+		entries := make([]entry, 0, v.Len())
+		for it := v.MapRange(); it.Next(); {
+			entries = append(entries, entry{it.Key(), it.Value()})
+		}
+		sort.SliceStable(entries, func(i, j int) bool {
+			return fmt.Sprint(entries[i].k.Interface()) < fmt.Sprint(entries[j].k.Interface())
+		})
+		w.Len(len(entries))
+		for _, e := range entries {
+			w.Any(p, e.k.Interface(), depth+1)
+			w.Any(p, e.v.Interface(), depth+1)
 		}
 	case reflect.String:
 		w.U8(TagString)

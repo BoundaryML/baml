@@ -2,6 +2,8 @@ package baml_go
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -15,14 +17,16 @@ import (
 // errors rather than ignored; a WithInvocationOptions timeout becomes a
 // deadline of the call.
 
-// NativeArgument records the value of optional argument name for a package
-// generated with the native back end.
-func NativeArgument(name string, value any) CallOption {
+// NativeArgument records the value of optional argument param of function
+// (its BAML name, `user.f`) for a package generated with the native back
+// end. The option belongs to that function: NativeArguments of another
+// function reports it.
+func NativeArgument(function, param string, value any) CallOption {
 	return func(options *callOptions) {
 		if options.native == nil {
 			options.native = map[string]any{}
 		}
-		options.native[name] = value
+		options.native[function+"\x00"+param] = value
 	}
 }
 
@@ -30,11 +34,13 @@ func NativeArgument(name string, value any) CallOption {
 // cannot honour.
 var ErrOptionNotNative = errors.New("this call option is not supported by the native BAML back end")
 
-// NativeArguments applies options and returns the optional arguments they
-// set, by parameter name, and the timeout of a WithInvocationOptions (zero
-// when none). nil options are skipped, like the default back end does. A
-// trace or cancel token in the controls is not supported yet.
-func NativeArguments(options []CallOption) (map[string]any, time.Duration, error) {
+// NativeArguments applies options for a call of function and returns the
+// optional arguments they set, by parameter name, and the timeout of a
+// WithInvocationOptions (zero when none). nil options are skipped, like the
+// default back end does. An option of another function is a BAML
+// InvalidArgument error; a trace or cancel token in the controls is not
+// supported yet.
+func NativeArguments(function string, options []CallOption) (map[string]any, time.Duration, error) {
 	if len(options) == 0 {
 		return nil, 0, nil
 	}
@@ -58,7 +64,31 @@ func NativeArguments(options []CallOption) (map[string]any, time.Duration, error
 			return nil, 0, errors.New("BAML invocation timeout must not be negative")
 		}
 	}
-	return collected.native, collected.controls.Timeout, nil
+	var arguments map[string]any
+	for key, value := range collected.native {
+		owner, param, _ := strings.Cut(key, "\x00")
+		if owner != function {
+			return nil, 0, &BamlError{
+				Kind: "error", ClassName: "baml.errors.InvalidArgument",
+				Message: fmt.Sprintf("extra arguments: %s (an option of %s passed to %s)", param, owner, function),
+			}
+		}
+		if arguments == nil {
+			arguments = map[string]any{}
+		}
+		arguments[param] = value
+	}
+	return arguments, collected.controls.Timeout, nil
+}
+
+// NativeArgumentTypeError is the error for an optional argument whose value
+// does not have the parameter's Go type (an option built for another
+// function's parameter of the same name).
+func NativeArgumentTypeError(function, param string, value any) error {
+	return &BamlError{
+		Kind: "error", ClassName: "baml.errors.TypeMismatch",
+		Message: fmt.Sprintf("argument %q of %s: a Go %T does not have the parameter's type", param, function, value),
+	}
 }
 
 func inputSet(value Input) bool {

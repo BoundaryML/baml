@@ -1,4 +1,4 @@
-//go:build bamllib_cgo
+//go:build bamllib_cgo && cgo && (darwin || linux) && (amd64 || arm64)
 
 package bamllib
 

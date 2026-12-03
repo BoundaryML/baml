@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -106,10 +108,13 @@ func (n *TypeNode) key(p *Program) string {
 		}
 		return "tuple(" + strings.Join(parts, ",") + ")"
 	case "union":
+		// Sorted: the library orders the members of a union in an order of
+		// its own, also inside another type.
 		parts := make([]string, len(n.Members))
 		for i, m := range n.Members {
 			parts[i] = m.key(p)
 		}
+		sort.Strings(parts)
 		return "union(" + strings.Join(parts, ",") + ")"
 	case "literal":
 		return literalKey(n.Value)
@@ -140,6 +145,111 @@ func literalKey(raw json.RawMessage) string {
 		}
 	}
 	return "lit:?" + text
+}
+
+// canonicalKey is the key of a whole parameter, result or field type,
+// compared at load with the key the generator computed for the same
+// position (sdkgen_go native.rs, `type_key`). Unions are flattened, their
+// members sorted and deduplicated; a union with a null member, or an
+// optional around a union, is opt(union(...)); a union of one member is
+// that member.
+func (n *TypeNode) canonicalKey(p *Program) string {
+	if n == nil {
+		return "unknown"
+	}
+	switch n.Kind {
+	case "optional":
+		inner := n.Of.canonicalKey(p)
+		if strings.HasPrefix(inner, "opt(") {
+			return inner
+		}
+		return "opt(" + inner + ")"
+	case "list":
+		return "list(" + n.Of.canonicalKey(p) + ")"
+	case "map":
+		return "map(" + n.Key.canonicalKey(p) + "," + n.MapValue().canonicalKey(p) + ")"
+	case "tuple":
+		parts := make([]string, len(n.Items))
+		for i, item := range n.Items {
+			parts[i] = item.canonicalKey(p)
+		}
+		return "tuple(" + strings.Join(parts, ",") + ")"
+	case "union":
+		nullable := false
+		var keys []string
+		var add func(m *TypeNode)
+		add = func(m *TypeNode) {
+			if m != nil && m.Kind == "union" {
+				for _, inner := range m.Members {
+					add(inner)
+				}
+				return
+			}
+			k := m.canonicalKey(p)
+			switch {
+			case k == "null":
+				nullable = true
+			case strings.HasPrefix(k, "opt(") && strings.HasSuffix(k, ")"):
+				nullable = true
+				keys = append(keys, k[4:len(k)-1])
+			default:
+				keys = append(keys, k)
+			}
+		}
+		for _, m := range n.Members {
+			add(m)
+		}
+		sort.Strings(keys)
+		keys = slices.Compact(keys)
+		var base string
+		switch len(keys) {
+		case 0:
+			return "null"
+		case 1:
+			base = keys[0]
+		default:
+			base = "union(" + strings.Join(keys, ",") + ")"
+		}
+		if nullable {
+			return "opt(" + base + ")"
+		}
+		return base
+	default:
+		return n.key(p)
+	}
+}
+
+// prepare parses what TypeNode keeps lazily (map value types), once, before
+// the description is shared between goroutines.
+func (n *TypeNode) prepare() {
+	if n == nil {
+		return
+	}
+	n.Of.prepare()
+	n.Key.prepare()
+	n.MapValue().prepare()
+	for _, item := range n.Items {
+		item.prepare()
+	}
+	for _, m := range n.Members {
+		m.prepare()
+	}
+}
+
+func (d *Description) prepare() {
+	for i := range d.Functions {
+		f := &d.Functions[i]
+		for _, param := range f.Params {
+			param.Type.prepare()
+		}
+		f.Returns.prepare()
+		f.Throws.prepare()
+	}
+	for i := range d.Types {
+		for _, field := range d.Types[i].Fields {
+			field.Type.prepare()
+		}
+	}
 }
 
 func (n *TypeNode) String() string {

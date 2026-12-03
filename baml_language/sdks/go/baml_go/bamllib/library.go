@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
-	"syscall"
+	"sync/atomic"
 )
 
 // Library is one loaded shared library: its C functions, its description,
@@ -27,20 +29,30 @@ type Library struct {
 	desc Description
 
 	syncPath bool
+	// syncSlots bounds the calls on the direct path at once: each holds an
+	// OS thread while it runs, and Go's thread limit is fatal. Calls over
+	// the bound go through baml_lib_call and wait on a channel instead.
+	syncSlots chan struct{}
 
 	mu      sync.Mutex
 	waiters map[uint64]chan event
 	early   map[uint64]event // events that arrived before their call registered
+	// pumpDead is set when the pump stopped: every waiting call got it, and
+	// every later waiting call fails with it at once.
+	pumpDead error
 
 	pumpOnce sync.Once
 	pumpErr  error
 	wake     *os.File
+
+	takes atomic.Int64 // results fetched with baml_lib_take (for tests)
 }
 
-// event is one finished async call.
+// event is one finished async call, or the pump's failure.
 type event struct {
 	status uint32
 	data   []byte
+	err    error
 }
 
 // Config is how the library is started.
@@ -51,7 +63,9 @@ type Config struct {
 	MaxCalls uint32
 	// AsyncOnly sends every call through baml_lib_call, also those
 	// `describe` says can never wait (which otherwise use
-	// baml_lib_call_sync on the calling thread). For measurements.
+	// baml_lib_call_sync on the calling thread). The environment variable
+	// BAML_LIBRARY_ASYNC_ONLY=1 sets it too. For measurements, and for a
+	// program that wants every call to hold no thread.
 	AsyncOnly bool
 }
 
@@ -60,11 +74,19 @@ var (
 	opened = map[string]*Library{}
 )
 
-// Open loads the library at path and starts it, once per process and path.
-// A second Open of the same path returns the same Library.
+// Open loads the library at path and starts it, once per process and file.
+// Every Open of the same file (by any path that resolves to it) returns the
+// same Library, so two generated packages that use one library share its
+// pump and its table of waiting calls. A second, different library is
+// refused.
 func Open(path string, cfg Config) (*Library, error) {
 	openMu.Lock()
 	defer openMu.Unlock()
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		if abs, err := filepath.Abs(resolved); err == nil {
+			path = abs
+		}
+	}
 	if lib, ok := opened[path]; ok {
 		return lib, nil
 	}
@@ -96,15 +118,17 @@ func Open(path string, cfg Config) (*Library, error) {
 		return nil, fmt.Errorf("BAML library %s: description changed size", path)
 	}
 	lib := &Library{
-		path:     path,
-		api:      api,
-		syncPath: !cfg.AsyncOnly,
-		waiters:  map[uint64]chan event{},
-		early:    map[uint64]event{},
+		path:      path,
+		api:       api,
+		syncPath:  !cfg.AsyncOnly,
+		syncSlots: make(chan struct{}, 4*runtime.GOMAXPROCS(0)),
+		waiters:   map[uint64]chan event{},
+		early:     map[uint64]event{},
 	}
 	if err := json.Unmarshal(ib.out, &lib.desc); err != nil {
 		return nil, fmt.Errorf("BAML library %s: bad description: %w", path, err)
 	}
+	lib.desc.prepare()
 	opened[path] = lib
 	return lib, nil
 }
@@ -115,10 +139,14 @@ func (l *Library) Description() *Description { return &l.desc }
 // Stats returns the library's counters as JSON.
 func (l *Library) Stats() []byte {
 	ib := newInitBuf()
-	n := l.api.stats(ib)
-	ib.out = make([]byte, n)
-	n = l.api.stats(ib)
-	return ib.out[:n]
+	for {
+		n := l.api.stats(ib)
+		if n <= uintptr(len(ib.out)) {
+			return append([]byte(nil), ib.out[:n]...)
+		}
+		// The counters grew between the calls: ask again with room to spare.
+		ib.out = make([]byte, n+64)
+	}
 }
 
 // startPump starts the event pump on first use.
@@ -129,22 +157,12 @@ func (l *Library) startPump() error {
 			l.pumpErr = errors.New("BAML library has no wake descriptor (not initialized)")
 			return
 		}
-		// A duplicate, so Go owns (and may close) its own descriptor while the
-		// library keeps its own. The non-blocking flag lives on the shared
-		// open file, which the library already set; set it again to be sure,
-		// since os.NewFile registers the descriptor with the poller only
-		// when it is non-blocking.
-		dup, err := syscall.Dup(int(fd))
+		wake, err := pollable(fd)
 		if err != nil {
-			l.pumpErr = fmt.Errorf("duplicate the BAML wake descriptor: %w", err)
+			l.pumpErr = err
 			return
 		}
-		syscall.CloseOnExec(dup)
-		if err := syscall.SetNonblock(dup, true); err != nil {
-			l.pumpErr = fmt.Errorf("make the BAML wake descriptor non-blocking: %w", err)
-			return
-		}
-		l.wake = os.NewFile(uintptr(dup), "baml-wake")
+		l.wake = wake
 		raw, err := l.wake.SyscallConn()
 		if err != nil {
 			l.pumpErr = fmt.Errorf("poll the BAML wake descriptor: %w", err)
@@ -156,13 +174,32 @@ func (l *Library) startPump() error {
 			// poller until the descriptor is readable again. The library keeps
 			// the descriptor readable exactly while events are queued, and
 			// baml_lib_next_event drains it, so the pump never reads it.
-			_ = raw.Read(func(uintptr) bool {
+			err := raw.Read(func(uintptr) bool {
 				l.drain(eb)
 				return false
 			})
+			// Read returns only when polling fails. Waiting calls would then
+			// wait forever: fail them, and every later one, with the cause.
+			if err == nil {
+				err = errors.New("stopped")
+			}
+			l.stopPump(fmt.Errorf("BAML library event pump stopped: %w", err))
 		}()
 	})
 	return l.pumpErr
+}
+
+// stopPump fails every waiting call and makes later waiting calls fail.
+func (l *Library) stopPump(err error) {
+	l.mu.Lock()
+	l.pumpDead = err
+	waiters := l.waiters
+	l.waiters = map[uint64]chan event{}
+	l.early = map[uint64]event{}
+	l.mu.Unlock()
+	for _, ch := range waiters {
+		ch <- event{err: err}
+	}
 }
 
 // drain takes every queued event and delivers it.
@@ -175,6 +212,10 @@ func (l *Library) drain(eb *eventBuf) {
 			}
 			data := append([]byte(nil), eb.out[:eb.ev.len]...)
 			l.deliver(eb.ev.call, event{status: eb.ev.status, data: data})
+			if len(eb.out) > 1<<20 {
+				// Do not keep the largest event's room forever.
+				eb.out = make([]byte, 4096)
+			}
 		case rcTooSmall:
 			eb.grow(eb.ev.len)
 		default:
@@ -202,10 +243,31 @@ func (l *Library) deliver(call uint64, ev event) {
 // (async path) and stay valid until b goes back to the pool.
 func (l *Library) call(ctx context.Context, id uint32, mayWait bool, b *callBuf) (uint32, []byte, error) {
 	if !mayWait && l.syncPath {
-		return l.callSync(id, b)
+		select {
+		case l.syncSlots <- struct{}{}:
+			status, data, err := l.callSync(id, b)
+			<-l.syncSlots
+			// The direct path cannot be interrupted. A deadline that passed
+			// while it ran still ends the call with the context's error, so
+			// both paths report a passed deadline alike; the work is done.
+			if err == nil {
+				if cerr := ctx.Err(); cerr != nil {
+					return 0, nil, cerr
+				}
+			}
+			return status, data, err
+		default:
+			// Too many direct calls at once: wait on a channel instead.
+		}
 	}
 	if err := l.startPump(); err != nil {
 		return 0, nil, err
+	}
+	l.mu.Lock()
+	dead := l.pumpDead
+	l.mu.Unlock()
+	if dead != nil {
+		return 0, nil, dead
 	}
 	var timeout uint64 // deadlines are refused by the library until step 2; see below
 	callID := l.api.call(uint64(id), b, timeout)
@@ -213,6 +275,12 @@ func (l *Library) call(ctx context.Context, id uint32, mayWait bool, b *callBuf)
 		return 0, nil, errors.New("BAML library refused to start the call (not initialized)")
 	}
 	l.mu.Lock()
+	if l.pumpDead != nil {
+		dead := l.pumpDead
+		l.mu.Unlock()
+		l.api.cancel(callID)
+		return 0, nil, dead
+	}
 	ev, arrived := l.early[callID]
 	if arrived {
 		delete(l.early, callID)
@@ -226,11 +294,11 @@ func (l *Library) call(ctx context.Context, id uint32, mayWait bool, b *callBuf)
 	done := ctx.Done()
 	if done == nil {
 		ev = <-b.ch
-		return ev.status, ev.data, nil
+		return ev.status, ev.data, ev.err
 	}
 	select {
 	case ev = <-b.ch:
-		return ev.status, ev.data, nil
+		return ev.status, ev.data, ev.err
 	case <-done:
 		// A cancelled context and a passed deadline both end the call here:
 		// the library cannot take a deadline yet (timeout_ms must be 0), so
@@ -249,6 +317,7 @@ func (l *Library) callSync(id uint32, b *callBuf) (uint32, []byte, error) {
 	case rcOK:
 	case rcTooSmall:
 		b.grow(b.res.len)
+		l.takes.Add(1)
 		if rc := l.api.take(b.res.call, b); rc != rcOK {
 			return 0, nil, fmt.Errorf("baml_lib_take returned %d", rc)
 		}

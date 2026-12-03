@@ -21,8 +21,14 @@ package bamllib
 // buffer types instead of raw pointers so no other memory can reach C.
 
 import (
+	"errors"
 	"unsafe"
 )
+
+// errUnsupported is what loading a library returns on a target where the
+// runtime cannot call C yet. Supported: darwin and linux, on amd64 and
+// arm64 (purego by default, or cgo with the bamllib_cgo build tag).
+var errUnsupported = errors.New("the native BAML runtime does not support this platform yet (darwin and linux on amd64 or arm64)")
 
 // Return codes and statuses (baml_lib.h).
 const (
