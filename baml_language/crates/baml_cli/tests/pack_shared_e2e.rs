@@ -4109,7 +4109,9 @@ fn shared_host_calls_belong_to_the_running_call() {
         h.sync("make_holder", &host_fn_arg(W::new(), 620).bytes()),
     ));
     let args = W::new().arg().u64(holder).arg().i64(3).bytes();
-    let (rc, res, out) = h.sync_rc("holder_run", &args, 0);
+    // A deadline, so a host call routed elsewhere fails the test instead of
+    // waiting for ever.
+    let (rc, res, out) = h.sync_rc("holder_run", &args, 30_000);
     assert_eq!(rc, HOST_CALL, "the host call came through another way");
     assert_eq!(res.host_fn, 620);
     assert_eq!(host_int_arg(&out), 3);
