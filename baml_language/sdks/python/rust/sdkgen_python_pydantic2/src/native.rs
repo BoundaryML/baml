@@ -314,9 +314,10 @@ pub(crate) fn render_codecs(
          # byte format of the native library (`bex2_boundary/README.md`). Type ids,\n\
          # function ids and union member orders belong to one build of the library,\n\
          # so they are looked up when it loads (`_bind_*`), never written here.\n\n\
-         import importlib\n\n\
+         import importlib\n\
+         from enum import Enum as _Enum\n\n\
          from . import _baml_native as _rt\n\
-         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    class_arg, d_any, is_int, is_str,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u,\n)\n\n\
+         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    class_arg, d_any, is_int, is_mapping, is_str,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u,\n)\n\n\
          # Per function: True once the library is loaded, its tables are bound\n\
          # and the library can run it (the runtime sets it).\n_OK = []\n\n\
          _new = object.__new__\n_osa = object.__setattr__\n_BOOL = {True: b\"\\x01\", False: b\"\\x00\"}\n",
@@ -782,7 +783,7 @@ impl Gen<'_> {
                 self.line(
                     ind,
                     &format!(
-                        "if type({expr}) is not int or {expr} not in ({},): raise TypeError(f\"expected {}, got {{{expr}!r}}\")",
+                        "if type({expr}) is not int or {expr} not in ({},): raise ArgError(f\"expected {}, got {{{expr}!r}}\")",
                         vals.join(", "),
                         vals.join(" or ")
                     ),
@@ -794,7 +795,7 @@ impl Gen<'_> {
             NTy::Null => self.line(
                 ind,
                 &format!(
-                    "if {expr} is not None: raise TypeError(f\"expected None, got {{{expr}!r}}\")"
+                    "if {expr} is not None: raise ArgError(f\"expected None, got {{{expr}!r}}\")"
                 ),
             ),
             NTy::Literal(lit) => {
@@ -815,7 +816,7 @@ impl Gen<'_> {
                 self.line(
                     ind,
                     &format!(
-                        "if {test}: raise TypeError(f\"expected {}, got {{{x}!r}}\")",
+                        "if {test}: raise ArgError(f\"expected {}, got {{{x}!r}}\")",
                         lit_s
                             .replace('"', "'")
                             .replace('{', "{{")
@@ -830,6 +831,15 @@ impl Gen<'_> {
             NTy::Enum(n) => {
                 let i = self.enum_idx(n);
                 let x = self.var("b");
+                // A member of another enum (or any str-enum member) compares
+                // equal to its value: the class is checked first, as today.
+                self.line(
+                    ind,
+                    &format!(
+                        "if type({expr}) is not E{i} and isinstance({expr}, _Enum): bad_value({}, {expr})",
+                        py_string(&format!("a {}", n.name()))
+                    ),
+                );
                 self.line(ind, &format!("{x} = E{i}_B.get({expr})"));
                 self.line(
                     ind,
@@ -851,6 +861,15 @@ impl Gen<'_> {
                     .map(|v| format!("{}.{v}", n.name()))
                     .collect::<Vec<_>>()
                     .join(" or ");
+                // A member of another enum (or any str-enum member) compares
+                // equal to its value: the class is checked first, as today.
+                self.line(
+                    ind,
+                    &format!(
+                        "if type({expr}) is not E{i} and isinstance({expr}, _Enum): bad_value({}, {expr})",
+                        py_string(&format!("a {}", n.name()))
+                    ),
+                );
                 self.line(ind, &format!("{x} = E{i}_B.get({expr})"));
                 self.line(
                     ind,
@@ -1080,7 +1099,7 @@ impl Gen<'_> {
                     format!("type({v}) is C{i}")
                 } else {
                     // A subclass, or a dict validated into the class (as today).
-                    format!("(isinstance({v}, C{i}) or type({v}) is dict)")
+                    format!("(isinstance({v}, C{i}) or is_mapping({v}))")
                 }
             }
             NTy::Enum(n) => {
@@ -1088,7 +1107,7 @@ impl Gen<'_> {
                 if exact {
                     format!("type({v}) is E{i}")
                 } else {
-                    format!("isinstance({v}, str) and {v} in E{i}_B")
+                    format!("is_str({v}) and {v} in E{i}_B")
                 }
             }
             NTy::EnumLit(n, vals) => {
@@ -1097,7 +1116,7 @@ impl Gen<'_> {
                 if exact {
                     format!("type({v}) is E{i} and E{i}_B[{v}] in {allowed}")
                 } else {
-                    format!("isinstance({v}, str) and E{i}_B.get({v}) in {allowed}")
+                    format!("is_str({v}) and E{i}_B.get({v}) in {allowed}")
                 }
             }
             NTy::Optional(inner) => {
@@ -1176,7 +1195,7 @@ impl Gen<'_> {
         self.line(
             1,
             &format!(
-                "raise TypeError(f\"{{type(v).__name__}} is not a member of {}\" + (\"\" if first is None else f\": {{first}}\"))",
+                "raise ArgError(f\"{{type(v).__name__}} is not a member of {}\" + (\"\" if first is None else f\": {{first}}\"))",
                 labels
                     .join(" | ")
                     .replace('"', "'")
@@ -1342,9 +1361,11 @@ impl Gen<'_> {
             }
             // A lone surrogate raises UnicodeEncodeError and a missing
             // argument BamlError, as today; any other failure a TypeError.
-            self.line(1, "except (UnicodeError, BamlError):");
-            self.line(2, "raise");
-            self.line(1, "except Exception as e:");
+            // Only the SDK's own refusals become an invalid-argument
+            // TypeError; anything user code raises (a property, a nested
+            // BAML call), a lone surrogate's UnicodeEncodeError and a
+            // missing argument's BamlError pass through unchanged.
+            self.line(1, "except ArgError as e:");
             self.line(
                 2,
                 &format!("raise bad_argument({}, e) from None", py_string(fqn)),

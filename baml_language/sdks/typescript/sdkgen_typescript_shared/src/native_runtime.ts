@@ -212,7 +212,9 @@ const ABORTED = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted"
 /** Checks a call's options object and reads its `$baml` controls once. Runs
  * before the arguments are encoded. */
 export function controls(opts: unknown, keys: readonly string[], fqn: string): Controls | null {
-  if (opts === null || opts === undefined) return null;
+  if (opts === undefined) return null;
+  // `null` is not an options object, as today.
+  if (opts === null) throw new TypeError(`${fqn}: options must be an object`);
   checkOptions(opts as object, keys, fqn);
   const b = own(opts, "$baml");
   if (b === null || b === undefined) return null;
@@ -581,16 +583,27 @@ export class State {
   /** Runs a call on this thread. The result is read straight from the shared
    * output buffer: the generated code decodes it before any other call (no
    * user code runs in between). */
+  /** Decodes running (a result's decoder assigns fields, which runs
+   * inherited setters, and one of those can call BAML): a sync call that
+   * starts meanwhile gets an output buffer of its own, so it cannot
+   * overwrite the bytes being decoded. */
+  decoding = 0;
+
   callSync(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string): Reader {
     const fid = this.fid(fi, fqn);
+    // Aborted while the arguments were encoded (a getter can abort).
+    if (ctl !== null && ctl.signal !== null && ABORTED.call(ctl.signal)) {
+      throw abortError(fqn, "aborted before the call started");
+    }
     if (ctl !== null && ctl.timeoutMs !== null) return this.callSyncTimeout(fid, args, ctl.timeoutMs, fqn);
     const res = this.res;
-    const rc = this.lib.callSync(0, fid, args, args.length, 0, this.out, OUT_CAP, res);
+    const out = this.decoding > 0 ? Buffer.allocUnsafe(OUT_CAP) : this.out;
+    const rc = this.lib.callSync(0, fid, args, args.length, 0, out, OUT_CAP, res);
     const status = res.readUInt32LE(8);
     const n = res.readUInt32LE(16) + res.readUInt32LE(20) * 4294967296;
     let data: Buffer;
     if (rc === OK) {
-      data = this.out.subarray(0, n);
+      data = out.subarray(0, n);
     } else if (rc === TOO_SMALL) {
       data = Buffer.alloc(n);
       const call = res.readUInt32LE(0) + res.readUInt32LE(4) * 4294967296;
@@ -599,7 +612,14 @@ export class State {
     } else {
       throw new Error(`baml_lib_call_sync failed (${rc})`);
     }
-    if (status !== RETURNED) throwStatus(status, data, fqn);
+    if (status !== RETURNED) {
+      this.decoding++;
+      try {
+        throwStatus(status, data, fqn);
+      } finally {
+        this.decoding--;
+      }
+    }
     return new Reader(data);
   }
 
@@ -783,7 +803,7 @@ const CONTROLS = new Set(["trace", "cancel", "timeoutMs", "signal"]);
 
 function checkTimeout(timeoutMs: unknown): number {
   if (typeof timeoutMs !== "number" || !Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647) {
-    throw new RangeError("timeoutMs must be an integer in 0…2147483647");
+    throw new TypeError("timeoutMs must be an integer in 0…2147483647");
   }
   return timeoutMs;
 }
@@ -840,7 +860,22 @@ let options = { path: null as string | null, workers: 0, maxCalls: 0 };
  * path does not cut it; a global `__dirname` (set by `node -e` and ESM
  * shims) is only a fallback. */
 function hereDir(): string {
-  const lines = (new Error().stack ?? "").split("\n");
+  // The stack as text, whatever the application set: a stack trace limit
+  // of 0, or a `prepareStackTrace` that returns call sites.
+  const E = Error as any;
+  const limit = E.stackTraceLimit;
+  const prepare = E.prepareStackTrace;
+  let stack = "";
+  try {
+    E.stackTraceLimit = 10;
+    E.prepareStackTrace = undefined;
+    const s = new Error().stack;
+    stack = typeof s === "string" ? s : "";
+  } finally {
+    E.stackTraceLimit = limit;
+    E.prepareStackTrace = prepare;
+  }
+  const lines = stack.split("\n");
   // This function's frame (the first one, if a minifier renamed it).
   const frame = lines.find((l) => l.includes("hereDir")) ?? lines[1];
   const m = frame?.match(/((?:file:\/\/)?\/.*):\d+:\d+\)?\s*$/);
@@ -895,6 +930,25 @@ export function prepare(fi: number, fqn: string): void {
 
 export function callSync(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string): Reader {
   return (state ?? ensure()).callSync(fi, args, ctl, fqn);
+}
+
+/** A sync call and the decode of its result, with the decode counted (see
+ * `State.decoding`). */
+export function callSyncDecode<T>(
+  fi: number,
+  args: Uint8Array,
+  ctl: Controls | null,
+  fqn: string,
+  decode: (r: Reader) => T,
+): T {
+  const st = state ?? ensure();
+  const r = st.callSync(fi, args, ctl, fqn);
+  st.decoding++;
+  try {
+    return decode(r);
+  } finally {
+    st.decoding--;
+  }
 }
 
 export function callAsync(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string): Promise<Reader> {

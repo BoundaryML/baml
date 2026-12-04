@@ -30,6 +30,7 @@ import sys
 import threading
 import typing
 import weakref
+from collections.abc import Mapping
 
 # ----------------------------------------------------------------------------
 # Names the generated tree imports
@@ -430,7 +431,7 @@ def e_any(v, w):
         prefix, index = _state_sd_enum[t]
         ix = index.get(v)
         if ix is None:
-            raise TypeError(f"{v!r}: the library's enum {t.__name__} has no such variant")
+            raise ArgError(f"{v!r}: the library's enum {t.__name__} has no such variant")
         w += prefix
         w += ix
     elif t is str or is_str(v):
@@ -453,7 +454,7 @@ def e_any(v, w):
         w += _U32p(len(v))
         for k, x in v.items():
             if type(k) is not str:
-                raise TypeError(f"a map key must be a str, got {type(k).__name__} {k!r}")
+                raise ArgError(f"a map key must be a str, got {type(k).__name__} {k!r}")
             e_any(k, w)
             e_any(x, w)
     elif isinstance(v, tuple):
@@ -464,7 +465,7 @@ def e_any(v, w):
     elif _state is not None and _state.encode_by_describe(v, w):
         pass
     else:
-        raise TypeError(
+        raise ArgError(
             f"{t.__name__} cannot cross as a self-described value: the library lists no class for it"
         )
 
@@ -1111,25 +1112,40 @@ class _State:
             return False
         t = self.type_by_name.get(qn)
         if t is None or t.get("kind") != "class":
-            raise TypeError(f"{qn} cannot cross as a self-described value: the library does not list it")
+            raise ArgError(f"{qn} cannot cross as a self-described value: the library does not list it")
         w.append(10)
         w += _U32p(t["id"])
         self.encode_instance(t, v, w)
         return True
 
     def encode_instance(self, t, v, w):
-        if isinstance(v, dict):
+        qn = t["qualified_name"]
+        lib_names = [f["name"] for f in t.get("fields", ())]
+        if isinstance(v, Mapping):
+            for k in v:
+                if k not in lib_names:
+                    raise ArgError(f"{qn} has no field {k!r} in the library")
             get = v.get
         elif hasattr(type(v), "model_fields"):
             by_alias = {(f.alias or n): n for n, f in type(v).model_fields.items()}
+            # An SDK class that differs from the library's (or reaches one
+            # that does) is never sent: a renamed field would arrive as null
+            # and a field the library lacks would be dropped, with no error.
+            if qn in self.bad or set(by_alias) != set(lib_names):
+                raise ArgError(
+                    f"{qn} cannot be sent: the library was built from another version of the "
+                    f"program (fields {lib_names} in the library, {list(by_alias)} in the SDK"
+                    + (f"; {self.bad[qn]}" if qn in self.bad else "")
+                    + ")"
+                )
             get = lambda name, default: getattr(v, by_alias.get(name, name), default)  # noqa: E731
         else:
-            bad_value(f"a {t['qualified_name']}", v)
+            bad_value(f"a {qn}", v)
         for f in t.get("fields", ()):
             x = get(f["name"], _MISSING)
             if x is _MISSING:
                 if f["type"]["kind"] not in ("optional", "null"):
-                    raise TypeError(f"{t['qualified_name']} requires field `{f['name']}`")
+                    raise ArgError(f"{t['qualified_name']} requires field `{f['name']}`")
                 x = None
             self.encode_typed(f["type"], x, w)
 
@@ -1169,7 +1185,7 @@ class _State:
         elif k == "literal":
             want = t["value"]
             if type(v) is not type(want) or v != want:
-                raise TypeError(f"expected {want!r}, got {v!r}")
+                raise ArgError(f"expected {want!r}, got {v!r}")
         elif k == "optional":
             if v is None:
                 w.append(0)
@@ -1203,11 +1219,11 @@ class _State:
             try:
                 w += _U32p(vt.get("variants", []).index(name))
             except ValueError:
-                raise TypeError(f"{v!r} is not a variant of {vt['qualified_name']}") from None
+                raise ArgError(f"{v!r} is not a variant of {vt['qualified_name']}") from None
         elif k in ("union", "unknown", "interface"):
             e_any(v, w)
         else:
-            raise TypeError(f"{type(v).__name__} cannot cross as {k}")
+            raise ArgError(f"{type(v).__name__} cannot cross as {k}")
 
     def enum_value(self, tid, idx):
         vals = self.enum_vals.get(tid)
@@ -1520,9 +1536,16 @@ def missing_argument(fqn, name):
     raise BamlError(value, class_name="baml.errors.InvalidArgument")
 
 
+class ArgError(TypeError):
+    """A value the SDK refuses while it encodes arguments (a wrong type, a
+    member that does not fit). A union tries the next member only on this,
+    and only this is reported as an invalid argument: an exception raised by
+    user code (a property, a nested BAML call) passes through unchanged."""
+
+
 # What a union member that does not fit the value raises while it is written:
 # the next member is tried.
-MISMATCH = (TypeError, ValueError, KeyError, OverflowError, struct.error)
+MISMATCH = (ArgError,)
 
 
 def bad_value(want, x) -> typing.NoReturn:
@@ -1530,7 +1553,7 @@ def bad_value(want, x) -> typing.NoReturn:
     text = repr(x)
     if len(text) > 60:
         text = text[:57] + "..."
-    raise TypeError(f"expected {want}, got {type(x).__name__} {text}")
+    raise ArgError(f"expected {want}, got {type(x).__name__} {text}")
 
 
 def is_int(x):
@@ -1577,15 +1600,27 @@ def class_arg(cls, v):
     the class, as today; an unrelated object with the right attributes is not."""
     if isinstance(v, cls):
         return v
-    if type(v) is dict:
-        # A key the class does not have is refused, as today.
-        fields = cls.model_fields
-        known = set(fields) | {f.alias for f in fields.values() if f.alias}
-        for k in v:
-            if k not in known:
-                raise TypeError(f"{cls.__name__} has no field {k!r}")
-        return cls.model_validate(v)
+    if isinstance(v, Mapping):
+        # By BAML name only (not the Python attribute name), every required
+        # field present, no other key; then built without validation, so the
+        # field encoders check each value exactly as for an instance (no
+        # pydantic coercion of "1" to 1), as today.
+        by_wire = {(f.alias or n): n for n, f in cls.model_fields.items()}
+        kw = {}
+        for k, x in v.items():
+            h = by_wire.get(k)
+            if h is None:
+                raise ArgError(f"{cls.__name__} has no field {k!r}")
+            kw[h] = x
+        for wire, h in by_wire.items():
+            if h not in kw and cls.model_fields[h].is_required():
+                raise ArgError(f"{cls.__name__} requires field {wire!r}")
+        return cls.model_construct(**kw)
     bad_value(f"a {cls.__name__}", v)
+
+
+def is_mapping(v):
+    return isinstance(v, Mapping)
 
 
 class _Cffi:

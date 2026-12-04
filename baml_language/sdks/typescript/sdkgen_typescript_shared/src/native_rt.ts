@@ -103,9 +103,16 @@ export function unavailable(what: string): never {
 }
 
 /** An argument the encoder could not write (wrong type, out of range). */
-export function badArgument(fqn: string, err: unknown): TypeError {
-  const msg = err instanceof Error ? err.message : String(err);
-  return new TypeError(`${fqn}: invalid argument: ${msg}`);
+/** A value the SDK refuses while it encodes arguments (a wrong type, a
+ * member that does not fit). Private: a union tries the next member only on
+ * this, and only this is reported as an invalid argument; an error thrown by
+ * user code (a getter, a proxy, a nested BAML call) passes through
+ * unchanged. */
+export class ArgError extends TypeError {}
+
+export function badArgument(fqn: string, err: unknown): unknown {
+  if (!(err instanceof ArgError)) return err;
+  return new TypeError(`${fqn}: invalid argument: ${err.message}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -126,8 +133,10 @@ const MASK32 = BigInt(4294967295);
 
 /** `v[k]` when `k` is `v`'s own property (never an inherited one such as
  * `toString`), else `undefined`. */
+/** An own enumerable property (as today's SDK reads fields and options:
+ * inherited and non-enumerable properties are not fields). */
 export function own(v: any, k: string): any {
-  return v !== null && v !== undefined && Object.prototype.hasOwnProperty.call(v, k) ? v[k] : undefined;
+  return v !== null && v !== undefined && Object.prototype.propertyIsEnumerable.call(v, k) ? v[k] : undefined;
 }
 
 export class Writer {
@@ -174,7 +183,7 @@ export class Writer {
   }
 
   bool(x: unknown): void {
-    if (typeof x !== "boolean") throw new TypeError(`expected a boolean, got ${describeValue(x)}`);
+    if (typeof x !== "boolean") throw new ArgError(`expected a boolean, got ${describeValue(x)}`);
     this.ensure(1);
     this.buf[this.p++] = x ? 1 : 0;
   }
@@ -193,7 +202,7 @@ export class Writer {
       x = BigInt(x);
     }
     if (typeof x === "bigint") {
-      if (x < I64_MIN || x > I64_MAX) throw new TypeError(`expected int, got ${x} (outside the 64-bit range)`);
+      if (x < I64_MIN || x > I64_MAX) throw new ArgError(`expected int, got ${x} (outside the 64-bit range)`);
       this.ensure(8);
       const u = BigInt.asUintN(64, x);
       this.dv.setUint32(this.p, Number(u & MASK32), true);
@@ -202,7 +211,7 @@ export class Writer {
       return;
     }
     if (typeof x !== "number" || !Number.isSafeInteger(x)) {
-      throw new TypeError(`expected int, got ${describeValue(x)}`);
+      throw new ArgError(`expected int, got ${describeValue(x)}`);
     }
     this.ensure(8);
     const dv = this.dv;
@@ -213,7 +222,7 @@ export class Writer {
   }
 
   f64(x: unknown): void {
-    if (typeof x !== "number") throw new TypeError(`expected a number, got ${describeValue(x)}`);
+    if (typeof x !== "number") throw new ArgError(`expected a number, got ${describeValue(x)}`);
     this.ensure(8);
     this.dv.setFloat64(this.p, x, true);
     this.p += 8;
@@ -222,7 +231,7 @@ export class Writer {
   /** `len` then UTF-8. An ASCII loop beats `utf8Write` 2x on short strings;
    * it falls back on the first non-ASCII character. */
   str(s: unknown): void {
-    if (typeof s !== "string") throw new TypeError(`expected a string, got ${describeValue(s)}`);
+    if (typeof s !== "string") throw new ArgError(`expected a string, got ${describeValue(s)}`);
     const n = s.length;
     this.ensure(4 + n * 3);
     const b = this.buf;
@@ -233,7 +242,7 @@ export class Writer {
       if (c >= 0x80) {
         // A lone surrogate is not text: refuse it, as today's SDK does.
         if (typeof (s as any).isWellFormed === "function" && !(s as any).isWellFormed()) {
-          throw new TypeError("expected a string, got one with a lone surrogate");
+          throw new ArgError("expected a string, got one with a lone surrogate");
         }
         p = start + (b as any).utf8Write(s, start);
         break;
@@ -245,7 +254,7 @@ export class Writer {
   }
 
   bytesValue(x: unknown): void {
-    if (!(x instanceof Uint8Array)) throw new TypeError(`expected a Uint8Array, got ${describeValue(x)}`);
+    if (!(x instanceof Uint8Array)) throw new ArgError(`expected a Uint8Array, got ${describeValue(x)}`);
     this.u32(x.length);
     this.ensure(x.length);
     this.buf.set(x, this.p);
@@ -255,7 +264,7 @@ export class Writer {
   /** `u8` sign, `len`, magnitude little-endian. A bigint parameter takes a
    * bigint, as today's SDK. */
   bigint(x: unknown): void {
-    if (typeof x !== "bigint") throw new TypeError(`expected a bigint, got ${describeValue(x)}`);
+    if (typeof x !== "bigint") throw new ArgError(`expected a bigint, got ${describeValue(x)}`);
     let v = x;
     const neg = v < B0;
     if (neg) v = -v;
@@ -434,11 +443,11 @@ function encodeTyped(t: any, v: any, w: Writer): void {
     case "bigint":
       return w.bigint(v);
     case "null":
-      if (v !== null && v !== undefined) throw new TypeError(`expected null, got ${describeValue(v)}`);
+      if (v !== null && v !== undefined) throw new ArgError(`expected null, got ${describeValue(v)}`);
       return;
     case "literal":
       if (!(v === t.value || (typeof t.value === "number" && typeof v === "bigint" && v === BigInt(t.value)))) {
-        throw new TypeError(`expected ${JSON.stringify(t.value)}, got ${describeValue(v)}`);
+        throw new ArgError(`expected ${JSON.stringify(t.value)}, got ${describeValue(v)}`);
       }
       return;
     case "optional":
@@ -446,7 +455,7 @@ function encodeTyped(t: any, v: any, w: Writer): void {
       w.u8(1);
       return encodeTyped(t.of, v, w);
     case "list": {
-      if (!Array.isArray(v)) throw new TypeError(`expected an array, got ${describeValue(v)}`);
+      if (!Array.isArray(v)) throw new ArgError(`expected an array, got ${describeValue(v)}`);
       const n = v.length;
       w.u32(n);
       for (let i = 0; i < n; i++) encodeTyped(t.of, v[i], w);
@@ -454,7 +463,7 @@ function encodeTyped(t: any, v: any, w: Writer): void {
     }
     case "map": {
       const proto = v !== null && typeof v === "object" ? Object.getPrototypeOf(v) : undefined;
-      if (proto !== Object.prototype && proto !== null) throw new TypeError(`expected a map, got ${describeValue(v)}`);
+      if (proto !== Object.prototype && proto !== null) throw new ArgError(`expected a map, got ${describeValue(v)}`);
       const keys = Object.keys(v);
       w.u32(keys.length);
       for (const k of keys) {
@@ -464,7 +473,7 @@ function encodeTyped(t: any, v: any, w: Writer): void {
       return;
     }
     case "tuple": {
-      if (!Array.isArray(v) || v.length !== t.items.length) throw new TypeError(`expected a tuple of ${t.items.length}`);
+      if (!Array.isArray(v) || v.length !== t.items.length) throw new ArgError(`expected a tuple of ${t.items.length}`);
       for (let i = 0; i < t.items.length; i++) encodeTyped(t.items[i], v[i], w);
       return;
     }
@@ -473,7 +482,7 @@ function encodeTyped(t: any, v: any, w: Writer): void {
     case "enum": {
       const vt = registry.types[t.id];
       const i = (vt.variants ?? []).indexOf(v);
-      if (i < 0) throw new TypeError(`${describeValue(v)} is not a variant of ${vt.qualified_name}`);
+      if (i < 0) throw new ArgError(`${describeValue(v)} is not a variant of ${vt.qualified_name}`);
       return w.u32(i);
     }
     case "union":
@@ -481,15 +490,27 @@ function encodeTyped(t: any, v: any, w: Writer): void {
     case "interface":
       return encAny(v, w);
   }
-  throw new TypeError(`${describeValue(v)} cannot cross as ${t.kind}`);
+  throw new ArgError(`${describeValue(v)} cannot cross as ${t.kind}`);
 }
 
 function encodeInstance(t: any, v: any, w: Writer): void {
-  if (v === null || typeof v !== "object") throw new TypeError(`expected a ${t.qualified_name}, got ${describeValue(v)}`);
+  if (v === null || typeof v !== "object") throw new ArgError(`expected a ${t.qualified_name}, got ${describeValue(v)}`);
+  // A class that differs in the library (or reaches one that does) is never
+  // sent, and neither is a value with a field the library's class lacks: a
+  // renamed field would arrive as null and the SDK's value would be dropped,
+  // with no error.
+  const libNames: string[] = (t.fields ?? []).map((f: any) => f.name);
+  const extra = Object.keys(v).filter((k) => !libNames.includes(k));
+  if (registry.bad.has(t.qualified_name) || extra.length > 0) {
+    throw new ArgError(
+      `${t.qualified_name} cannot be sent: the library was built from another version of the program ` +
+        `(fields [${libNames}] in the library, [${Object.keys(v)}] in this value)`,
+    );
+  }
   for (const f of t.fields ?? []) {
     const x = own(v, f.name);
     if (x === undefined && f.type.kind !== "optional" && f.type.kind !== "null") {
-      throw new TypeError(`${t.qualified_name} requires field \`${f.name}\``);
+      throw new ArgError(`${t.qualified_name} requires field \`${f.name}\``);
     }
     encodeTyped(f.type, x, w);
   }
@@ -533,9 +554,11 @@ export function encAny(v: unknown, w: Writer): void {
     return;
   }
   if (Array.isArray(v)) {
+    // By index: an Array subclass's own iterator is not what today reads.
+    const n = v.length;
     w.u8(7);
-    w.u32(v.length);
-    for (const x of v) encAny(x, w);
+    w.u32(n);
+    for (let i = 0; i < n; i++) encAny(v[i], w);
     return;
   }
   // The class comes from the prototype chain, never from an own property
@@ -557,7 +580,7 @@ export function encAny(v: unknown, w: Writer): void {
     if (qn !== undefined) {
       const t = describedType(qn);
       if (t === undefined || t.kind !== "class") {
-        throw new TypeError(`${qn} cannot cross as a self-described value: the library does not list it`);
+        throw new ArgError(`${qn} cannot cross as a self-described value: the library does not list it`);
       }
       w.u8(10);
       w.u32(t.id);
@@ -565,15 +588,7 @@ export function encAny(v: unknown, w: Writer): void {
       return;
     }
   }
-  if (v instanceof Map) {
-    w.u8(8);
-    w.u32(v.size);
-    for (const [k, x] of v) {
-      encAny(k, w);
-      encAny(x, w);
-    }
-    return;
-  }
+  // A Map is not a map here, as today: only a plain object is.
   if (own0 === Object.prototype || own0 === null) {
     const keys = Object.keys(v as object);
     w.u8(8);
@@ -584,7 +599,7 @@ export function encAny(v: unknown, w: Writer): void {
     }
     return;
   }
-  throw new TypeError(
+  throw new ArgError(
     `${describeValue(v)} cannot cross as a self-described value: the library lists no class for it`,
   );
 }

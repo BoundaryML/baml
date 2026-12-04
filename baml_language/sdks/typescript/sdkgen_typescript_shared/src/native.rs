@@ -174,9 +174,9 @@ pub(crate) fn root_preamble(taken: &std::collections::BTreeSet<String>) -> Strin
     } else {
         format!("export {{ initNative as {loader} }} from \"./_baml_native.js\";\n")
     };
-    let mut out = String::from(
+    let mut out = format!(
         "import \"./_baml_codecs.js\";\n\
-         // The library loads on the first call: from `initNative({ path })` when\n\
+         // The library loads on the first call: from `{loader}({{ path }})` when\n\
          // called first, else from $BAML_NATIVE_LIBRARY, else from\n\
          // `baml_program.<so|dylib|dll>` next to this file.\n",
     );
@@ -302,7 +302,7 @@ pub(crate) fn render_function(
     );
     Some(match f.mode {
         SyncAsync::Sync => format!(
-            "(({params}) => {{ {ctl} return $c.r{fi}($rt.callSync({fi}, $c.a{fi}({args}), $b, {fqn})); }}) as {sig}"
+            "(({params}) => {{ {ctl} return $rt.callSyncDecode({fi}, $c.a{fi}({args}), $b, {fqn}, $c.r{fi}); }}) as {sig}"
         ),
         SyncAsync::Async => format!(
             "(async ({params}) => {{ {ctl} return $c.r{fi}(await $rt.callAsync({fi}, $c.a{fi}({args}), $b, {fqn})); }}) as {sig}"
@@ -352,7 +352,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
          // function ids and union member orders belong to one build of the library,\n\
          // so they are looked up when it loads (`bindClasses`, `bindUnions`), never\n\
          // written here.\n\n\
-         import { Reader, Writer, badArgument, decAny, describeValue, encAny, own, registry } from \"./_baml_rt.js\";\n\
+         import { ArgError, Reader, Writer, badArgument, decAny, describeValue, encAny, own, registry } from \"./_baml_rt.js\";\n\
          import { prepare, registerCodecs, type State } from \"./_baml_native.js\";\n",
     );
     for (leaf, alias) in &modules {
@@ -372,14 +372,14 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
           * a nested one gets a writer of its own. */\n\
          let writing = 0;\n\
          function prefix(tag: number, id: number): Uint8Array {\n  const b = new Uint8Array(5);\n  b[0] = tag;\n  new DataView(b.buffer).setUint32(1, id, true);\n  return b;\n}\n\
-         function index(m: Map<unknown, number>, v: unknown, what: string): number {\n  const i = m.get(v);\n  if (i === undefined) throw new TypeError(`${describeValue(v)} is not a variant of ${what}`);\n  return i;\n}\n\
-         function listed(p: Uint8Array | null, what: string): Uint8Array {\n  if (p === null) throw new TypeError(`${what} cannot cross self-described: the library does not list it`);\n  return p;\n}\n\
-         function tupleOf(t: unknown, n: number): any[] {\n  if (!Array.isArray(t) || t.length !== n) throw new TypeError(`expected a tuple of ${n}`);\n  return t;\n}\n\
+         function index(m: Map<unknown, number>, v: unknown, what: string): number {\n  const i = m.get(v);\n  if (i === undefined) throw new ArgError(`${describeValue(v)} is not a variant of ${what}`);\n  return i;\n}\n\
+         function listed(p: Uint8Array | null, what: string): Uint8Array {\n  if (p === null) throw new ArgError(`${what} cannot cross self-described: the library does not list it`);\n  return p;\n}\n\
+         function tupleOf(t: unknown, n: number): any[] {\n  if (!Array.isArray(t) || t.length !== n) throw new ArgError(`expected a tuple of ${n}`);\n  return t;\n}\n\
          function hasKeys(v: any, keys: string[]): boolean {\n  if (v === null || typeof v !== \"object\") return false;\n  const proto = Object.getPrototypeOf(v);\n  if (proto !== Object.prototype && proto !== null) return false;\n  for (const k of keys) if (own(v, k) === undefined) return false;\n  return true;\n}\n\
-         function objectOf(v: unknown, what: string): any {\n  if (v === null || typeof v !== \"object\") throw new TypeError(`expected ${what}, got ${v === null ? \"null\" : typeof v}`);\n  return v;\n}\n\
-         function onlyKeys(v: any, keys: string[], what: string): void {\n  for (const k of Object.keys(v)) if (!keys.includes(k)) throw new TypeError(`${what} has no field \\`${k}\\``);\n}\n\
-         function missing(field: string): never {\n  throw new TypeError(`requires field \\`${field}\\``);\n}\n\
-         function plainObject(m: unknown): Record<string, unknown> {\n  const proto = m !== null && typeof m === \"object\" ? Object.getPrototypeOf(m) : undefined;\n  if (proto !== Object.prototype && proto !== null) throw new TypeError(\"expected a map (a plain object; a Map is not accepted)\");\n  return m as Record<string, unknown>;\n}\n\
+         function objectOf(v: unknown, what: string): any {\n  if (v === null || typeof v !== \"object\") throw new ArgError(`expected ${what}, got ${v === null ? \"null\" : typeof v}`);\n  return v;\n}\n\
+         function onlyKeys(v: any, keys: string[], what: string): void {\n  const proto = Object.getPrototypeOf(v);\n  if (proto !== Object.prototype && proto !== null) throw new ArgError(`expected a ${what}, got ${describeValue(v)}`);\n  for (const k of Object.keys(v)) if (!keys.includes(k)) throw new ArgError(`${what} has no field \\`${k}\\``);\n}\n\
+         function missing(field: string): never {\n  throw new ArgError(`requires field \\`${field}\\``);\n}\n\
+         function plainObject(m: unknown): Record<string, unknown> {\n  const proto = m !== null && typeof m === \"object\" ? Object.getPrototypeOf(m) : undefined;\n  if (proto !== Object.prototype && proto !== null) throw new ArgError(\"expected a map (a plain object; a Map is not accepted)\");\n  return m as Record<string, unknown>;\n}\n\
          function setKey(m: Record<string, unknown>, k: string, v: unknown): void {\n  if (k === \"__proto__\") Object.defineProperty(m, k, { value: v, enumerable: true, writable: true, configurable: true });\n  else m[k] = v;\n}\n\n",
     );
 
@@ -641,7 +641,7 @@ impl Gen<'_> {
         self.line(ind, &format!("const {k} = index(E{i}_B, {expr}, {what});"));
         self.line(
             ind,
-            &format!("if (!{allowed}.includes({k})) throw new TypeError({want});"),
+            &format!("if (!{allowed}.includes({k})) throw new ArgError({want});"),
         );
         self.line(ind, &format!("w.u32({k});"));
     }
@@ -739,7 +739,7 @@ impl Gen<'_> {
                 self.line(
                     ind,
                     &format!(
-                        "if (!({test})) throw new TypeError({});",
+                        "if (!({test})) throw new ArgError({});",
                         ts_string(&format!("expected {}", lits.join(" or ")))
                     ),
                 );
@@ -749,7 +749,7 @@ impl Gen<'_> {
             // value that is not that value must be refused here.
             NTy::Null => self.line(
                 ind,
-                &format!("if ({expr} !== null && {expr} !== undefined) throw new TypeError(\"expected null\");"),
+                &format!("if ({expr} !== null && {expr} !== undefined) throw new ArgError(\"expected null\");"),
             ),
             NTy::Literal(lit) => {
                 // An int literal takes the bigint of its value too, as `int`.
@@ -760,7 +760,7 @@ impl Gen<'_> {
                 let lit = ts_literal(lit);
                 self.line(
                     ind,
-                    &format!("if ({test}) throw new TypeError({});", ts_string(&format!("expected {lit}"))),
+                    &format!("if ({test}) throw new ArgError({});", ts_string(&format!("expected {lit}"))),
                 );
             }
             NTy::Class(n) => {
@@ -792,7 +792,7 @@ impl Gen<'_> {
                 self.line(
                     ind,
                     &format!(
-                        "if (!Array.isArray({l})) throw new TypeError(\"expected an array\");"
+                        "if (!Array.isArray({l})) throw new ArgError(\"expected an array\");"
                     ),
                 );
                 // By index: an iterator could yield another count than
@@ -845,7 +845,7 @@ impl Gen<'_> {
             NTy::Null => {
                 self.line(
                     ind,
-                    &format!("if ({expr} !== null && {expr} !== undefined) throw new TypeError(\"expected null\");"),
+                    &format!("if ({expr} !== null && {expr} !== undefined) throw new ArgError(\"expected null\");"),
                 );
                 self.line(ind, "w.u8(0);");
             }
@@ -865,7 +865,7 @@ impl Gen<'_> {
                 self.line(
                     ind,
                     &format!(
-                        "if (!({})) throw new TypeError({});",
+                        "if (!({})) throw new ArgError({});",
                         bigint_lit_test(&x, vals),
                         ts_string(&format!("expected {}", lits.join(" or ")))
                     ),
@@ -882,7 +882,7 @@ impl Gen<'_> {
                 self.line(
                     ind,
                     &format!(
-                        "if (!({test})) throw new TypeError({});",
+                        "if (!({test})) throw new ArgError({});",
                         ts_string(&format!("expected {}", ts_literal(lit)))
                     ),
                 );
@@ -937,9 +937,7 @@ impl Gen<'_> {
                 self.line(ind, &format!("const {l} = {expr};"));
                 self.line(
                     ind,
-                    &format!(
-                        "if (!Array.isArray({l})) throw new TypeError(\"expected an array\");"
-                    ),
+                    &format!("if (!Array.isArray({l})) throw new ArgError(\"expected an array\");"),
                 );
                 let count = self.var("n");
                 let idx = self.var("j");
@@ -1124,10 +1122,7 @@ impl Gen<'_> {
                 self.sd(m, "v", 3);
                 self.line(3, "return;");
                 self.line(2, "} catch (e) {");
-                self.line(
-                    3,
-                    "if (!(e instanceof TypeError || e instanceof RangeError)) throw e;",
-                );
+                self.line(3, "if (!(e instanceof ArgError)) throw e;");
                 self.line(3, "w.p = p0;");
                 self.line(3, "if (first === null) first = e;");
                 self.line(2, "}");
@@ -1137,7 +1132,7 @@ impl Gen<'_> {
         self.line(
             1,
             &format!(
-                "throw new TypeError(`${{describeValue(v)}} is not a member of {}${{first === null ? \"\" : `: ${{first.message}}`}}`);",
+                "throw new ArgError(`${{describeValue(v)}} is not a member of {}${{first === null ? \"\" : `: ${{first.message}}`}}`);",
                 members
                     .iter()
                     .map(|m| m.label(&self.ctx.plan))
@@ -1430,7 +1425,7 @@ mod tests {
         let sdk = generate(&pool());
         let root = file(&sdk, "index.ts");
         assert!(root.contains(
-            "export const birthday_sync = ((a0: any, $opts?: any) => { const $b = $rt.controls($opts, [], \"user.birthday\"); return $c.r0($rt.callSync(0, $c.a0(a0), $b, \"user.birthday\")); }) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Person;"
+            "export const birthday_sync = ((a0: any, $opts?: any) => { const $b = $rt.controls($opts, [], \"user.birthday\"); return $rt.callSyncDecode(0, $c.a0(a0), $b, \"user.birthday\", $c.r0); }) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Person;"
         ), "{root}");
         // Optional arguments come from the options object; undefined omits.
         assert!(root.contains("$c.a1(a0, $rt.own($opts, \"opt\"))"));
