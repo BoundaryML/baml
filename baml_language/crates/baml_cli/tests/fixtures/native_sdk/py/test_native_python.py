@@ -208,9 +208,11 @@ def test_arguments_the_encoder_or_library_refuses():
         echo_int_sync("seven")
     with pytest.raises(TypeError, match="pick"):
         pick_sync(1.5)
-    # The library refuses: a required argument omitted, a value nested too deep.
-    with pytest.raises(BamlRefusedError):
+    # A required argument omitted: an InvalidArgument, as today. The library
+    # refuses a value nested too deep.
+    with pytest.raises(BamlError) as e:
         with_default_sync(UNSET)
+    assert e.value.class_name == "baml.errors.InvalidArgument"
     deep = 1
     for _ in range(300):
         deep = [deep]
@@ -285,6 +287,21 @@ def test_a_library_from_another_version_of_the_program_disables_what_changed():
         "    assert e.value.code == 7 and e.value.message == 'boom', e.value\n"
         "assert s.echo_unknown_sync(s.Mood.Sad) is s.Mood.Sad\n"
         "assert s.echo_unknown_sync(s.Mood.Happy) is s.Mood.Happy\n"
+        # A changed class inside unchanged ones, and a renamed thrown field:
+        # read by name, never with the SDK's layout or class.
+        "try:\n"
+        "    s.throw_outer_sync(1)\n"
+        "    raise SystemExit('no error')\n"
+        "except BamlError as e:\n"
+        "    v = e.value\n"
+        "    assert v.inner.n == 1 and v.inner.s == 'x' and v.mood is s.Mood.Sad, v\n"
+        "o = s.make_outer_sync()\n"
+        "assert o.inner.n == 7 and o.inner.s == 'seven' and o.mood is s.Mood.Sad and o.tag == 't', o\n"
+        "try:\n"
+        "    s.throw_err3_sync(1)\n"
+        "    raise SystemExit('no error')\n"
+        "except BamlError as e:\n"
+        "    assert not isinstance(e.value, s.Err3) and e.value.new_name == 'x' and e.value.k == 1, e.value\n"
         "for f, a in [(s.birthday_sync, None), (s.with_default_sync, 1), (s.maybe_mood_sync, None)]:\n"
         "    try:\n"
         "        f(a)\n"

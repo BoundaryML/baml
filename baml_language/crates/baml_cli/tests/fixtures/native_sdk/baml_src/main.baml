@@ -96,3 +96,39 @@ function spin(n: int) -> int {
   }
   total
 }
+
+// A class the v2 library changes, inside classes it does not change: their
+// values (thrown, or through unknown) are read by name.
+class Inner2 {
+  n int
+  s string
+}
+
+class Outer2 {
+  inner Inner2
+  mood Mood
+  tag string
+}
+
+class Err2 {
+  inner Inner2
+  mood Mood
+}
+
+function make_outer() -> unknown {
+  Outer2 { inner: Inner2 { n: 7, s: "seven" }, mood: Mood.Sad, tag: "t" }
+}
+
+function throw_outer(x: int) -> int throws Err2 {
+  throw Err2 { inner: Inner2 { n: 1, s: "x" }, mood: Mood.Sad }
+}
+
+// A thrown class whose field the v2 library renames.
+class Err3 {
+  k int
+  old_name string
+}
+
+function throw_err3(x: int) -> int throws Err3 {
+  throw Err3 { k: 1, old_name: "x" }
+}

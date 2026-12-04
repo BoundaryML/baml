@@ -25,6 +25,7 @@
 mod common;
 
 use std::{
+    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -140,6 +141,9 @@ fn project() -> &'static Project {
             .replace("\"red\" | \"green\"", "\"green\" | \"red\"")
             .replace("  code int\n  message string", "  message string\n  code int")
             .replace("  Happy\n  Sad", "  Sad\n  Happy")
+            .replace("  n int\n  s string", "  s string\n  n int")
+            .replace("  old_name string\n}", "  new_name string\n}")
+            .replace("old_name: \"x\"", "new_name: \"x\"")
             .replace(
                 "function with_default(a: int, b: int = 10)",
                 "function with_default(b: int, a: int = 10)",
@@ -424,4 +428,225 @@ fn native_typescript_stress_project() {
             .env("BAML_NATIVE_LIBRARY", &p.lib),
         "vitest",
     );
+}
+
+// ============================================================================
+// The names of the packages' own files and modules, as function, class,
+// enum, alias and namespace names: one program per kind, holding every name.
+// A user symbol must never replace a module the package imports (Python
+// binds `_baml_codecs` and `_baml_native` as attributes of the root), and the
+// loader export must never clash with a user symbol (TypeScript
+// `initNative`, also next to a function `initNative_`).
+// ============================================================================
+
+const FILE_NAMES: &[&str] = &[
+    "_baml_codecs",
+    "_baml_native",
+    "_baml_rt",
+    "_baml_ffi",
+    "index",
+    "initNative",
+    "initNative_",
+    "init_native",
+    "init_native_",
+    "__init__",
+    "_baml_sources",
+    "_function_registry",
+    "_invocation_types",
+    "_inlinedbaml",
+    "_typemap",
+];
+
+fn file_name_program(kind: &str, dir: &Path) {
+    let src = dir.join("baml_src");
+    fs::create_dir_all(&src).unwrap();
+    let mut main = String::from("function ok(x: int) -> int { x }\n");
+    for (i, n) in FILE_NAMES.iter().enumerate() {
+        match kind {
+            "function" => {
+                let _ = writeln!(main, "function {n}(x: int) -> int {{ x + {i} }}");
+            }
+            "class" => {
+                let _ = writeln!(
+                    main,
+                    "class {n} {{\n  a int\n}}\nfunction f{i}(x: {n}) -> {n} {{ x }}"
+                );
+            }
+            "enum" => {
+                let _ = writeln!(
+                    main,
+                    "enum {n} {{\n  A\n  B\n}}\nfunction f{i}(x: {n}) -> {n} {{ x }}"
+                );
+            }
+            "alias" => {
+                let _ = writeln!(
+                    main,
+                    "type {n} = int | string\nfunction f{i}(x: {n}) -> {n} {{ x }}"
+                );
+            }
+            _ => {
+                let ns = src.join(format!("ns_{n}"));
+                fs::create_dir_all(&ns).unwrap();
+                fs::write(
+                    ns.join("main.baml"),
+                    format!("function g{i}(x: int) -> int {{ x + {i} }}\n"),
+                )
+                .unwrap();
+            }
+        }
+    }
+    fs::write(src.join("main.baml"), main).unwrap();
+    fs::write(
+        dir.join("baml.toml"),
+        "[package]\nname = \"names\"\n\n\
+         [generator.py]\noutput_type = \"python/pydantic\"\nnaming_convention = \"preserve-case\"\noutput_dir = \"py\"\nbackend = \"native\"\n\n\
+         [generator.ts]\noutput_type = \"typescript/node\"\nnaming_convention = \"preserve-case\"\noutput_dir = \"ts\"\nbackend = \"native\"\n",
+    )
+    .unwrap();
+}
+
+/// Finds every function by the value it returns, under whatever name the
+/// generator gave it (a reserved name gets `_` appended).
+const FILE_NAMES_PY: &str = r#"
+import sys
+import baml_sdk as pkg
+
+kind, names = sys.argv[1], sys.argv[2:]
+cands = lambda n: [n + "_" * k for k in range(4)]
+assert pkg.ok_sync(5) == 5
+callable(pkg.init_native)
+seen = set()
+for i, n in enumerate(names):
+    if kind == "function":
+        for c in cands(n):
+            f = getattr(pkg, c + "_sync", None)
+            if f is not None:
+                seen.add(f(0))
+    elif kind == "namespace":
+        for c in cands(n):
+            ns = getattr(pkg, c, None)
+            if ns is not None and hasattr(ns, f"g{i}_sync"):
+                seen.add(getattr(ns, f"g{i}_sync")(0))
+                break
+    else:
+        f = getattr(pkg, f"f{i}_sync")
+        if kind == "class":
+            assert f({"a": i}).a == i
+        elif kind == "enum":
+            assert f("B") == "B"
+        else:
+            assert f(i) == i
+        seen.add(i)
+assert seen >= set(range(len(names))), (kind, sorted(seen))
+print("ok")
+"#;
+
+const FILE_NAMES_TS: &str = r#"
+import { expect, it } from "vitest";
+import * as pkg from "./baml_sdk/index.js";
+
+it("every function is reachable", () => {
+  const p: any = pkg;
+  const [kind, ...names] = JSON.parse(process.env.NAMES_ARGS!);
+  const cands = (n: string) => [0, 1, 2, 3].map((k) => n + "_".repeat(k));
+  expect(p.ok_sync(5)).toBe(5);
+  expect(Object.keys(p).some((k) => k.startsWith("initNative") && typeof p[k] === "function")).toBe(true);
+  const seen = new Set<number>();
+  names.forEach((n: string, i: number) => {
+    if (kind === "function") {
+      for (const c of cands(n)) if (typeof p[`${c}_sync`] === "function") seen.add(p[`${c}_sync`](0));
+    } else if (kind === "namespace") {
+      for (const c of cands(n)) {
+        if (p[c] && typeof p[c][`g${i}_sync`] === "function") {
+          seen.add(p[c][`g${i}_sync`](0));
+          break;
+        }
+      }
+    } else {
+      const f = p[`f${i}_sync`];
+      if (kind === "class") expect(f({ a: i }).a).toBe(i);
+      else if (kind === "enum") expect(f("B")).toBe("B");
+      else expect(f(i)).toBe(i);
+      seen.add(i);
+    }
+  });
+  for (let i = 0; i < names.length; i++) expect(seen.has(i)).toBe(true);
+});
+"#;
+
+#[test]
+fn native_packages_take_their_own_file_names_as_symbol_names() {
+    let (Ok(python), Ok(modules)) = (
+        std::env::var("BAML_NATIVE_E2E_PYTHON"),
+        std::env::var("BAML_NATIVE_E2E_NODE_MODULES"),
+    ) else {
+        eprintln!("skipped: set BAML_NATIVE_E2E_PYTHON and BAML_NATIVE_E2E_NODE_MODULES");
+        return;
+    };
+    ensure_libs();
+    for kind in ["function", "class", "enum", "alias", "namespace"] {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("native_sdk_file_names")
+            .join(std::process::id().to_string())
+            .join(kind);
+        let _ = fs::remove_dir_all(&dir);
+        file_name_program(kind, &dir);
+        let out = cli(&["generate", "--project-dir", dir.to_str().unwrap()]);
+        assert!(
+            out.status.success(),
+            "{kind}: generate failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let lib = dir.join(if cfg!(target_os = "macos") {
+            "libnames.dylib"
+        } else {
+            "libnames.so"
+        });
+        pack(&dir, &lib);
+        let mut args = vec![kind.to_string()];
+        args.extend(FILE_NAMES.iter().map(ToString::to_string));
+        // Python: import and call.
+        fs::write(dir.join("py/check.py"), FILE_NAMES_PY).unwrap();
+        run(
+            Command::new(&python)
+                .arg("check.py")
+                .args(&args)
+                .current_dir(dir.join("py"))
+                .env("BAML_NATIVE_LIBRARY", &lib),
+            &format!("python, {kind} names"),
+        );
+        // TypeScript: strict tsc, then import and call.
+        let ts = dir.join("ts");
+        std::os::unix::fs::symlink(&modules, ts.join("node_modules")).unwrap();
+        fs::write(
+            ts.join("package.json"),
+            "{\"type\":\"module\",\"private\":true}",
+        )
+        .unwrap();
+        fs::write(
+            ts.join("tsconfig.json"),
+            "{\"compilerOptions\":{\"target\":\"ES2022\",\"module\":\"nodenext\",\"moduleResolution\":\"nodenext\",\"strict\":true,\"skipLibCheck\":true,\"noEmit\":true,\"types\":[\"node\"]},\"include\":[\"baml_sdk/**/*.ts\"]}",
+        )
+        .unwrap();
+        run(
+            Command::new("node")
+                .args(["node_modules/typescript/bin/tsc", "-p", "tsconfig.json"])
+                .current_dir(&ts),
+            &format!("tsc, {kind} names"),
+        );
+        fs::write(ts.join("check.test.ts"), FILE_NAMES_TS).unwrap();
+        fs::write(
+            ts.join("vitest.config.ts"),
+            "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { environment: \"node\", include: [\"*.test.ts\"], testTimeout: 20000 } });\n",
+        )
+        .unwrap();
+        run(
+            Command::new("node")
+                .args(["node_modules/vitest/vitest.mjs", "run"])
+                .current_dir(&ts)
+                .env("BAML_NATIVE_LIBRARY", &lib)
+                .env("NAMES_ARGS", serde_json::to_string(&args).unwrap()),
+            &format!("vitest, {kind} names"),
+        );
+    }
 }

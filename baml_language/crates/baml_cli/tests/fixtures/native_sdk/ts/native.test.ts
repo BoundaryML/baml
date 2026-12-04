@@ -175,6 +175,11 @@ describe("native back end", () => {
       "if (s.echo_lit_sync('green') !== 'green' || s.echo_lit_sync('red') !== 'red') throw new Error('lit');",
       "try { s.throw_my_error_sync(7); throw new Error('no error'); } catch (e) { if (e.value?.code !== 7 || e.value?.message !== 'boom') throw new Error('thrown: ' + JSON.stringify(e.value)); }",
       "if (s.echo_unknown_sync(s.Mood.Sad) !== s.Mood.Sad || s.echo_unknown_sync(s.Mood.Happy) !== s.Mood.Happy) throw new Error('mood');",
+      // A changed class inside unchanged ones, and a renamed thrown field:
+      // read by name, never with the SDK's layout or class.
+      "try { s.throw_outer_sync(1); throw new Error('no error'); } catch (e) { const v = e.value; if (v?.inner?.n !== 1 || v.inner.s !== 'x' || v.mood !== s.Mood.Sad) throw new Error('outer: ' + JSON.stringify(v)); }",
+      "{ const o = s.make_outer_sync(); if (o.inner.n !== 7 || o.inner.s !== 'seven' || o.mood !== s.Mood.Sad || o.tag !== 't') throw new Error('made: ' + JSON.stringify(o)); }",
+      "try { s.throw_err3_sync(1); throw new Error('no error'); } catch (e) { if (e.value instanceof s.Err3 || e.value?.new_name !== 'x' || e.value.k !== 1) throw new Error('err3: ' + JSON.stringify(e.value)); }",
       "for (const [f, a] of [[s.birthday_sync, null], [s.with_default_sync, 1], [s.maybe_mood_sync, null]]) {",
       "  try { f(a); throw new Error('no error'); } catch (e) { if (!/another version of the program/.test(String(e))) throw e; }",
       "}",

@@ -1,0 +1,132 @@
+// Values: the native back end accepts a value exactly when today's back end
+// accepts it, and gives the same value back (values.baml).
+import { describe, expect, it } from "vitest";
+import * as s from "./baml_sdk/index.js";
+import { BamlError, C0, Color, Lonely } from "./baml_sdk/index.js";
+
+const refused = (f: (x: any) => unknown, v: unknown) => expect(() => f(v)).toThrow(TypeError);
+
+describe("native values", () => {
+  it("a null inside a union member refuses other values", () => {
+    refused(s.mn_int_sync, { k: 5 });
+    refused(s.ln_int_sync, [5]);
+    refused(s.tn_int_sync, [5, 1]);
+    expect(s.mn_int_sync({ k: null })).toEqual({ k: null });
+    expect(s.ln_int_sync([null])).toEqual([null]);
+    expect(s.tn_int_sync([null, 1])).toEqual([null, 1]);
+    // A plain object that is not a map of nulls is the class, as today.
+    const c = s.mn_cls_sync({ a: 1 } as any);
+    expect(c).toBeInstanceOf(C0);
+    expect((c as C0).a).toBe(1);
+  });
+
+  it("elements inside a union member are checked", () => {
+    refused(s.u_truemap_sync, { k: 1 });
+    expect(s.u_truemap_sync({ k: true })).toEqual({ k: true });
+    refused(s.u_booltuple_sync, [1, 2]);
+    refused(s.u_bigintlit_sync, [5n]);
+    expect(s.u_bigintlit_sync([1n, 2n])).toEqual([1n, 2n]);
+    refused(s.u_intlist_sync, [true]);
+  });
+
+  it("a container with a tuple or class takes the member the value fits", () => {
+    const t = s.mk_lc_sync();
+    expect(s.lc_sync(t)).toEqual(t);
+    expect(s.lc_sync([1, 2])).toEqual([1, 2]);
+    expect(s.st_sync([7, 2] as any)).toEqual([7, 2]);
+    expect(s.st_sync(["a"])).toEqual(["a"]);
+    expect(s.msc_sync({ a: 1 } as any)).toBeInstanceOf(C0);
+    expect(s.msc_sync({ a: "x" })).toEqual({ a: "x" });
+    expect(s.mbc_sync({ a: 1 } as any)).toBeInstanceOf(C0);
+  });
+
+  it("integers today's back end accepts are accepted", () => {
+    expect(s.p_int_sync(2 ** 53)).toBe(2 ** 53);
+    expect(s.p_int_sync(2 ** 53 + 2)).toBe(2 ** 53 + 2);
+    expect(s.p_int_sync(-(2 ** 63))).toBe(-(2 ** 63));
+    refused(s.p_int_sync, 2 ** 63);
+    expect(s.p_int_or_str_sync(5n as any)).toBe(5);
+    expect(s.p_int_or_float_sync(5n as any)).toBe(5);
+    expect(s.p_lits_sync(1n as any)).toBe(1);
+  });
+
+  it("a bigint is a bigint through unknown, and an int a number", () => {
+    expect(s.kind_sync(5n)).toBe("bigint");
+    expect(s.kind_sync(2n ** 60n)).toBe("bigint");
+    expect(s.kind_sync(5)).toBe("int");
+    expect(s.kind_sync(1.5)).toBe("float");
+    expect(s.p_unknown_sync(5n)).toBe(5n);
+    expect(typeof s.big_unknown_sync()).toBe("number");
+  });
+
+  it("decoded maps have no prototype", () => {
+    const m = s.p_strmap_sync({ a: 1 });
+    expect(Object.getPrototypeOf(m)).toBe(null);
+    expect((m as any)["constructor"]).toBeUndefined();
+    expect(Object.getPrototypeOf(s.p_unknown_sync({ a: 1 }))).toBe(null);
+  });
+
+  it("an own constructor key does not decide the class", () => {
+    expect(s.p_unknown_sync({ constructor: "x", a: 1 })).toEqual({ constructor: "x", a: 1 });
+    expect(() => s.p_unknown_sync({ constructor: C0, a: 1 })).toThrow(TypeError);
+    class Sub extends C0 {}
+    expect(s.p_unknown_sync(new Sub({ a: 3 }))).toBeInstanceOf(C0);
+  });
+
+  it("bytes through unknown are a Buffer, as today", () => {
+    expect(Buffer.isBuffer(s.bytes_unknown_sync(new Uint8Array([104, 105])))).toBe(true);
+  });
+
+  it("undefined for an unknown parameter is null", () => {
+    expect(s.p_unknown_sync(undefined)).toBe(null);
+  });
+
+  it("wrong container types are refused", () => {
+    refused(s.p_strlist_sync, "abc");
+    refused(s.p_bytes_sync, 3);
+    refused(s.p_bytes_sync, [1, 2]);
+    refused(s.p_tup2_sync, "ab");
+  });
+
+  it("a class reached only through unknown crosses both ways", async () => {
+    const l = s.make_lonely_sync();
+    expect(l).toBeInstanceOf(Lonely);
+    const back = s.p_unknown_sync(new Lonely({ q: 4 }));
+    expect(back).toBeInstanceOf(Lonely);
+    expect((back as Lonely).q).toBe(4);
+    expect(await s.p_unknown(new Lonely({ q: 5 }))).toBeInstanceOf(Lonely);
+  });
+
+  it("a getter on the options that calls BAML does not change the arguments", async () => {
+    const opts = {
+      $baml: {
+        get timeoutMs() {
+          s.p_string_sync("evil".repeat(1000));
+          return undefined;
+        },
+      },
+    };
+    expect(s.p_string_sync("mine", opts as any)).toBe("mine");
+    const ctl = new AbortController();
+    const asyncOpts = {
+      $baml: {
+        get signal() {
+          s.p_string_sync("else");
+          return ctl.signal;
+        },
+      },
+    };
+    expect(await s.p_string("home", asyncOpts as any)).toBe("home");
+  });
+
+  it("a thrown enum names its enum", () => {
+    let err: any;
+    try {
+      s.throw_color_sync(1);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(BamlError);
+    expect(err.value).toBe(Color.Red);
+  });
+});
