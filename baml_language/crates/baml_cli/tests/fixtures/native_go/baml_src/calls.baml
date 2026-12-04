@@ -253,3 +253,58 @@ function churn(n: int) -> int {
 function reenter(f: (int) -> int, depth: int) -> int {
   f(depth)
 }
+
+// Values that cross as handles: an opaque class of the standard library.
+function new_token() -> baml.spawn.CancelToken throws never {
+  baml.spawn.CancelToken.new()
+}
+
+function fire_token(t: baml.spawn.CancelToken) -> int throws never {
+  t.cancel()
+}
+
+function token_fired(t: baml.spawn.CancelToken) -> bool throws never {
+  t.is_cancelled()
+}
+
+// Reads the token after a nap: the handle must stay valid while the call
+// runs, even when Go lets it go meanwhile.
+function token_fired_later(t: baml.spawn.CancelToken, ms: int) -> bool {
+  baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+  t.is_cancelled()
+}
+
+function tokens(n: int) -> baml.spawn.CancelToken[] throws never {
+  let out: baml.spawn.CancelToken[] = [];
+  for (let i = 0; i < n; i += 1) {
+    out.push(baml.spawn.CancelToken.new());
+  }
+  out
+}
+
+// Handles inside function types: an argument a callback receives (with a
+// value after it), the result a callback returns, the argument and the
+// result of a function value.
+function token_to_callback(f: (baml.spawn.CancelToken, int) -> int, t: baml.spawn.CancelToken, x: int) -> int {
+  f(t, x)
+}
+
+function token_from_callback(f: (int) -> baml.spawn.CancelToken, x: int) -> bool {
+  f(x).is_cancelled()
+}
+
+function make_token_reader() -> (t: baml.spawn.CancelToken, x: int) -> int throws never {
+  (t: baml.spawn.CancelToken, x: int) -> int {
+    if (t.is_cancelled()) {
+      x + 1000
+    } else {
+      x
+    }
+  }
+}
+
+function make_token_maker() -> (x: int) -> baml.spawn.CancelToken throws never {
+  (x: int) -> baml.spawn.CancelToken {
+    baml.spawn.CancelToken.new()
+  }
+}

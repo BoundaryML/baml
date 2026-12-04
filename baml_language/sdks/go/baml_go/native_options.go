@@ -140,3 +140,14 @@ func NativeThrownType(err error) (string, bool) {
 	}
 	return thrown.thrownGoType().String(), true
 }
+
+// NativeOpaqueValue is a Value holding the owner of a handle a native
+// library issued, for the BAMLDecode method of a generated opaque wrapper
+// (which keeps it as its OpaqueHandle).
+func NativeOpaqueValue(owner any) Value { return Value{native: owner} }
+
+// NativeOpaqueInputOwner reports the owner of a native handle that an
+// opaque wrapper's BAMLInput carries.
+func NativeOpaqueInputOwner(input Input) (any, bool) {
+	return input.native, input.native != nil
+}

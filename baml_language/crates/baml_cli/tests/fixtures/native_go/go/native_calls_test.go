@@ -19,6 +19,7 @@ import (
 	"time"
 
 	baml_sdk "baml.local/sdk/baml_sdk"
+	"baml.local/sdk/baml_sdk/baml"
 	"baml.local/sdk/baml_sdk/native"
 	baml_go "github.com/boundaryml/baml-go"
 	"github.com/boundaryml/baml-go/bamllib"
@@ -643,4 +644,128 @@ func TestCancelledCallsLeaveNothingBehind(t *testing.T) {
 	waitFor(t, "everything to be released", func() bool {
 		return l.HostFnCount() == 0 && l.HostValueCount() == 0
 	})
+}
+
+// ------------------------------------------------------------------ handles
+
+func handleOf(t *testing.T, token baml.SpawnCancelToken) *bamllib.Handle {
+	t.Helper()
+	owner, ok := baml_go.NativeOpaqueInputOwner(token.BAMLInput())
+	h, _ := owner.(*bamllib.Handle)
+	if !ok || h == nil {
+		t.Fatalf("token %#v holds no native handle", token)
+	}
+	return h
+}
+
+func TestHandles(t *testing.T) {
+	ctx := context.Background()
+	token, err := baml_sdk.NewToken(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fired, err := baml_sdk.TokenFired(ctx, token)
+	if err != nil || fired {
+		t.Fatalf("TokenFired before = %v, %v", fired, err)
+	}
+	if _, err := baml_sdk.FireToken(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	fired, err = baml_sdk.TokenFired(ctx, token)
+	if err != nil || !fired {
+		t.Fatalf("TokenFired after = %v, %v", fired, err)
+	}
+	many, err := baml_sdk.Tokens(ctx, 3)
+	if err != nil || len(many) != 3 {
+		t.Fatalf("Tokens = %v, %v", many, err)
+	}
+	if many[0].Equal(many[1]) || !many[0].Equal(many[0]) {
+		t.Fatal("Equal does not tell two instances apart")
+	}
+	// A wrapper the library did not issue is refused before the call.
+	if _, err := baml_sdk.TokenFired(ctx, baml.SpawnCancelToken{}); err == nil {
+		t.Fatal("a zero token was accepted")
+	}
+}
+
+func TestHandleReleasedWhileACallUsesIt(t *testing.T) {
+	ctx := context.Background()
+	token, err := baml_sdk.NewToken(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := baml_sdk.FireToken(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	h := handleOf(t, token)
+	done := make(chan error, 1)
+	go func() {
+		fired, err := baml_sdk.TokenFiredLater(ctx, token, 100)
+		if err == nil && !fired {
+			err = errors.New("the token was not fired")
+		}
+		done <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	h.Release() // waits for the call
+	if err := <-done; err != nil {
+		t.Fatalf("a handle released while a call uses it: %v", err)
+	}
+	if _, err := baml_sdk.TokenFired(ctx, token); err == nil {
+		t.Fatal("a released handle was accepted")
+	}
+}
+
+func TestHandlesInsideFunctionTypes(t *testing.T) {
+	ctx := context.Background()
+	token, err := baml_sdk.NewToken(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := baml_sdk.FireToken(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	got, err := baml_sdk.TokenToCallback(ctx, func(inner context.Context, tok baml.SpawnCancelToken, x int64) int64 {
+		fired, err := baml_sdk.TokenFired(inner, tok)
+		if err != nil {
+			panic(err)
+		}
+		if fired {
+			return x + 1
+		}
+		return x
+	}, token, 41)
+	if err != nil || got != 42 {
+		t.Fatalf("TokenToCallback = %d, %v", got, err)
+	}
+	fired, err := baml_sdk.TokenFromCallback(ctx, func(context.Context, int64) baml.SpawnCancelToken { return token }, 1)
+	if err != nil || !fired {
+		t.Fatalf("TokenFromCallback = %v, %v", fired, err)
+	}
+	reader, err := baml_sdk.MakeTokenReader(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reader.Call(ctx, token, 5); got != 1005 {
+		t.Fatalf("token reader = %d", got)
+	}
+	maker, err := baml_sdk.MakeTokenMaker(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := maker.Call(ctx, 1)
+	if fired, err := baml_sdk.TokenFired(ctx, fresh); err != nil || fired {
+		t.Fatalf("token from a function value = %v, %v", fired, err)
+	}
+}
+
+func TestHandlesAreReleased(t *testing.T) {
+	l := lib(t)
+	before := l.HandleCount()
+	for i := 0; i < 100; i++ {
+		if _, err := baml_sdk.Tokens(context.Background(), 5); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "handles to be released", func() bool { return l.HandleCount() <= before })
 }

@@ -320,9 +320,15 @@ fn supported(
         GoTy::Prompt(_) | GoTy::FunctionSpec { .. } | GoTy::Stream { .. } => {
             Err("LLM values do not compile natively yet".to_string())
         }
-        GoTy::Opaque(name, _) => Err(format!(
-            "`{name}` crosses as a handle, which the native library does not support yet"
-        )),
+        GoTy::Opaque(name, arguments) => {
+            if arguments.is_empty() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "generic class `{name}` needs type arguments, which the native library does not take yet"
+                ))
+            }
+        }
         GoTy::Function(_) => Err(
             "a function value nested in another value can be released, not called, natively"
                 .to_string(),
@@ -441,7 +447,7 @@ fn member_key(ty: &GoTy) -> String {
             format!("lit:f:{bits:x}")
         }
         GoTy::Enum(name) | GoTy::EnumVariant(name, _) => format!("enum:{}", describe_name(name)),
-        GoTy::Class(name, _) => format!("class:{}", describe_name(name)),
+        GoTy::Class(name, _) | GoTy::Opaque(name, _) => format!("class:{}", describe_name(name)),
         GoTy::List(inner) => format!("list({})", member_key(inner)),
         GoTy::Optional(inner) => format!("opt({})", member_key(inner)),
         GoTy::Map { key, value } => format!("map({},{})", member_key(key), member_key(value)),
@@ -703,6 +709,10 @@ enum TypeOut {
         name: String,
         variants: Vec<String>,
     },
+    /// An opaque class: it crosses as a handle.
+    Opaque {
+        name: String,
+    },
 }
 
 /// One function of the manifest.
@@ -937,7 +947,7 @@ impl<'a> NativeRenderer<'a> {
                     self.reach(&field, visited, out);
                 }
             }
-            GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
+            GoTy::Enum(name) | GoTy::EnumVariant(name, _) | GoTy::Opaque(name, _) => {
                 if visited.insert(name.clone()) {
                     out.push(self.type_slot(name));
                 }
@@ -978,6 +988,9 @@ impl<'a> NativeRenderer<'a> {
         }
         let index = self.types.len();
         let out = match &self.pool[name] {
+            Symbol::Class(class) if class.crossing == ClassCrossing::Opaque => TypeOut::Opaque {
+                name: describe_name(name),
+            },
             Symbol::Class(class) => TypeOut::Class {
                 name: describe_name(name),
                 fields: class
@@ -1355,6 +1368,11 @@ impl<'a> NativeRenderer<'a> {
                     "{tabs}if {value} == (baml_go.HostValue{{}}) {{\n{tabs}\t\u{1}w.Failf(\"uninitialized BAML host value\")\n{tabs}}} else {{\n{tabs}\t\u{1}w.HostValue({value}, {value})\n{tabs}}}\n"
                 )
             }
+            // An opaque instance: the handle the library issued for it.
+            GoTy::Opaque(..) => {
+                let owner_fn = self.opaque_owner_fn();
+                line(format!("\u{1}w.Handle({owner_fn}({value}.BAMLInput()))"))
+            }
             GoTy::Function(key) => match place {
                 Some(place) => {
                     let factory = self.host_fn_factory(key, owner, place);
@@ -1588,6 +1606,40 @@ impl<'a> NativeRenderer<'a> {
             self.helpers,
             "func {function}(w *{LIB}.Writer, v {go}, d int) {{\n\t{switch} {{\n{clauses}\tdefault:\n\t\t\u{1}w.Failf(\"zero or invalid {} union value\")\n\t}}\n}}\n",
             go.rsplit('.').next().unwrap_or(&go)
+        );
+        function
+    }
+
+    /// `_bamlNativeOpaqueOwner(input)`: the handle an opaque wrapper holds
+    /// (nil for one the library did not issue, which the writer refuses).
+    fn opaque_owner_fn(&mut self) -> String {
+        let function = "_bamlNativeOpaqueOwner".to_string();
+        if !self.helpers.contains("func _bamlNativeOpaqueOwner(") {
+            self.lib_import();
+            self.runtime_import();
+            let _ = writeln!(
+                self.helpers,
+                "func {function}(in baml_go.Input) *{LIB}.Handle {{\n\towner, _ := baml_go.NativeOpaqueInputOwner(in)\n\th, _ := owner.(*{LIB}.Handle)\n\treturn h\n}}\n"
+            );
+        }
+        function
+    }
+
+    /// A function that reads a handle (typed form: a u64) as the generated
+    /// wrapper of opaque class `ty`, which owns it from then on.
+    fn opaque_decoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+        let key = (ty.clone(), owner.clone());
+        if let Some(function) = self.decoders.get(&key) {
+            return function.clone();
+        }
+        self.lib_import();
+        self.runtime_import();
+        let function = self.fresh("DecodeOpaque");
+        self.decoders.insert(key, function.clone());
+        let go = self.go_type(ty, owner);
+        let _ = writeln!(
+            self.helpers,
+            "func {function}(r *{LIB}.Reader) (v {go}) {{\n\th := r.Handle()\n\tif h == nil {{\n\t\treturn v\n\t}}\n\tx, err := v.BAMLDecode(baml_go.NativeOpaqueValue(h))\n\tif err != nil {{\n\t\tr.Fail(err)\n\t\treturn v\n\t}}\n\tv, _ = x.({go})\n\treturn v\n}}\n"
         );
         function
     }
@@ -2008,6 +2060,14 @@ impl<'a> NativeRenderer<'a> {
                     "\tv, _ = \u{1}r.HostValue().(baml_go.HostValue)\n\treturn v\n}}\n"
                 );
             }
+            GoTy::Opaque(name, _) => {
+                let slot = self.type_slot(name);
+                let decoder = self.opaque_decoder(ty, owner);
+                let _ = writeln!(
+                    out,
+                    "\tif \u{1}r.Tag({LIB}.TagInstance) != {LIB}.TagInstance || !\u{1}r.TypeID({slot}) {{\n\t\treturn v\n\t}}\n\treturn {decoder}(\u{1}r)\n}}\n"
+                );
+            }
             GoTy::Optional(inner) => {
                 let expr = self.dyn_decode_expr(inner, owner, "d+1");
                 let tail = if matches!(inner.as_ref(), GoTy::Bigint) {
@@ -2202,6 +2262,14 @@ impl<'a> NativeRenderer<'a> {
                     "{tabs}if {value} == (baml_go.HostValue{{}}) {{\n{tabs}\t\u{1}w.Failf(\"uninitialized BAML host value\")\n{tabs}}} else {{\n{tabs}\t\u{1}w.HostValue({value}, {value})\n{tabs}}}\n"
                 )
             }
+            GoTy::Opaque(name, _) => {
+                self.native_import();
+                let slot = self.type_slot(name);
+                let owner_fn = self.opaque_owner_fn();
+                format!(
+                    "{tabs}\u{1}w.U8({LIB}.TagInstance)\n{tabs}\u{1}w.U32({NATIVE}.Program.TypeID({slot}))\n{tabs}\u{1}w.Handle({owner_fn}({value}.BAMLInput()))\n"
+                )
+            }
             GoTy::Optional(inner) => {
                 let deref = if matches!(inner.as_ref(), GoTy::Bigint) {
                     value.to_string()
@@ -2316,6 +2384,10 @@ impl<'a> NativeRenderer<'a> {
             GoTy::HostValue => {
                 self.runtime_import();
                 format!("{}(\u{1}r)", self.host_value_decoder())
+            }
+            GoTy::Opaque(..) => {
+                let decoder = self.opaque_decoder(ty, owner);
+                format!("{decoder}(\u{1}r)")
             }
             GoTy::Function(key) => self.closure_expr(key, owner, place),
             GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
@@ -2990,6 +3062,9 @@ impl<'a> NativeRenderer<'a> {
                         "\t\t{{Name: {name:?}, Enum: true, Variants: []string{{{}}}}},",
                         quoted(variants)
                     );
+                }
+                TypeOut::Opaque { name } => {
+                    let _ = writeln!(out, "\t\t{{Name: {name:?}, Opaque: true}},");
                 }
             }
         }

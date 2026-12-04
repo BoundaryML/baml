@@ -59,6 +59,7 @@ type FuncSpec struct {
 type TypeSpec struct {
 	Name       string
 	Enum       bool
+	Opaque     bool // an opaque class: crosses as a handle
 	Fields     []string
 	FieldTypes []string
 	Variants   []string
@@ -326,6 +327,12 @@ func (p *Program) checkFunc(spec FuncSpec) funcSlot {
 
 // checkType compares a class's fields, or an enum's variants, with the manifest.
 func (p *Program) checkType(spec TypeSpec, t *TypeDesc) error {
+	if spec.Opaque {
+		if t.Kind != "opaque" {
+			return mismatch("%s is a %s in the library, an opaque class here", spec.Name, t.Kind)
+		}
+		return nil
+	}
 	if spec.Enum {
 		if t.Kind != "enum" || strings.Join(t.Variants, ",") != strings.Join(spec.Variants, ",") {
 			return mismatch("enum %s has variants %v in the library, %v here", spec.Name, t.Variants, spec.Variants)
@@ -518,6 +525,33 @@ func (p *Program) resolveSite(i int, typeErr []error) {
 	}
 }
 
+// discardFor is how a result nobody waits for is read, so the handles it
+// holds are released; nil when its type cannot hold any.
+func (p *Program) discardFor(kind uint32, target uint64) func(uint32, []byte) {
+	if kind == targetCallable {
+		return func(status uint32, data []byte) {
+			if status == StatusReturned {
+				r := Reader{B: data, prog: p}
+				r.Any(0)
+			}
+		}
+	}
+	d := &p.lib.desc
+	if target >= uint64(len(d.Functions)) {
+		return nil
+	}
+	returns := d.Functions[target].Returns
+	if !returns.holdsHandles(p, nil) {
+		return nil
+	}
+	return func(status uint32, data []byte) {
+		if status == StatusReturned {
+			r := Reader{B: data, prog: p}
+			r.Node(returns, 0)
+		}
+	}
+}
+
 // TypeID is the library's id of type index t, for self-describing values.
 func (p *Program) TypeID(t int) uint32 { return p.typeIDs[t] }
 
@@ -652,6 +686,9 @@ func (c *Call) Run() (*Reader, error) {
 	lib := c.p.lib
 	c.read = lib.hv.beginRead()
 	c.reading = true
+	if c.mayWait || !lib.syncPath {
+		c.discard = c.p.discardFor(c.kind, c.target)
+	}
 	status, data, err := lib.call(c.ctx, c.kind, c.target, c.mayWait, c.timeoutMs, &c.callBuf)
 	if err != nil {
 		c.release()
@@ -685,6 +722,7 @@ func (c *Call) release() {
 	c.args.reset()
 	c.reply.reset()
 	c.reader = Reader{}
+	c.discard = nil
 	if c.cancel != nil {
 		c.cancel()
 		c.cancel = nil

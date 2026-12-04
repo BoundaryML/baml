@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Library is one loaded shared library: its C functions, its description,
@@ -69,6 +70,9 @@ type waiter struct {
 	ch   chan event
 	ctx  context.Context
 	pins []*Handle
+	// discard reads the result of a call nobody waits for any more, so the
+	// handles in it are released (nil: it cannot hold any).
+	discard func(status uint32, data []byte)
 }
 
 // event is one finished async call, or the pump's failure.
@@ -259,7 +263,7 @@ func (l *Library) drain(eb *eventBuf) {
 				fn := l.hostFn(ev.hostFn)
 				ctx := l.callContext(ev.call)
 				read := l.hv.beginRead()
-				go l.answerEvent(ctx, ev.reply, ev.hostFn, fn, data, read)
+				go l.answerEvent(ctx, ev.call, ev.reply, ev.hostFn, fn, data, read)
 			case eventHostFnDropped:
 				l.fnMu.Lock()
 				delete(l.hostFns, ev.hostFn)
@@ -298,6 +302,11 @@ func (l *Library) deliver(call uint64, ev event) {
 		for i, h := range w.pins {
 			h.unpin()
 			w.pins[i] = nil
+		}
+		if w.discard != nil {
+			// Nobody reads this result (the caller gave up): read it here,
+			// so its handles are owned, and released, by Go.
+			go w.discard(ev.status, ev.data)
 		}
 		w.ch <- ev // buffered: never blocks, also when the caller gave up
 	}
@@ -416,7 +425,7 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 		// until then, and b gets a fresh channel.
 		l.mu.Lock()
 		if _, ok := l.waiters[callID]; ok {
-			l.waiters[callID] = &waiter{ch: b.wt.ch, pins: append([]*Handle(nil), b.wt.pins...)}
+			l.waiters[callID] = &waiter{ch: b.wt.ch, pins: append([]*Handle(nil), b.wt.pins...), discard: b.discard}
 		} else {
 			// Delivered meanwhile: the pins are already given back.
 		}
@@ -473,5 +482,31 @@ func (l *Library) callSync(ctx context.Context, kind uint32, target uint64, time
 		status := <-done
 		w.commit()
 		rc = l.api.replySync(reply, status, b)
+		// reply_sync returned once the library took the answer: the
+		// handles it carried can go.
+		w.unpinAll()
+	}
+}
+
+// keepPins keeps the handles a host reply carried until the call that
+// made the host call ends (the library reads the reply when the waiting
+// task resumes). A call that already ended (a task it left running made
+// the host call) keeps them for a while instead.
+func (l *Library) keepPins(call uint64, pins []*Handle) {
+	if len(pins) == 0 {
+		return
+	}
+	l.mu.Lock()
+	w, ok := l.waiters[call]
+	if ok {
+		w.pins = append(w.pins, pins...)
+	}
+	l.mu.Unlock()
+	if !ok {
+		time.AfterFunc(10*time.Second, func() {
+			for _, h := range pins {
+				h.unpin()
+			}
+		})
 	}
 }

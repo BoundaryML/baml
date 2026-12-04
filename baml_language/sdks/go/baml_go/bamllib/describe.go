@@ -227,6 +227,54 @@ func (n *TypeNode) canonicalKey(p *Program) string {
 	}
 }
 
+// holdsHandles reports whether a value of this type can hold a handle (a
+// function value, a future, an opaque instance, or anything inside
+// `unknown`). seen holds the classes already looked into (nil to start).
+func (n *TypeNode) holdsHandles(p *Program, seen map[uint32]bool) bool {
+	if n == nil {
+		return false
+	}
+	switch n.Kind {
+	case "function", "future", "unknown", "interface":
+		return true
+	case "class":
+		if n.ID == nil || int(*n.ID) >= len(p.lib.desc.Types) {
+			return false
+		}
+		t := &p.lib.desc.Types[*n.ID]
+		if t.Kind == "opaque" {
+			return true
+		}
+		if seen == nil {
+			seen = map[uint32]bool{}
+		}
+		if seen[*n.ID] {
+			return false
+		}
+		seen[*n.ID] = true
+		for _, f := range t.Fields {
+			if f.Type.holdsHandles(p, seen) {
+				return true
+			}
+		}
+		return false
+	}
+	if n.Of.holdsHandles(p, seen) || n.Key.holdsHandles(p, seen) || n.MapValue().holdsHandles(p, seen) {
+		return true
+	}
+	for _, item := range n.Items {
+		if item.holdsHandles(p, seen) {
+			return true
+		}
+	}
+	for _, m := range n.Members {
+		if m.holdsHandles(p, seen) {
+			return true
+		}
+	}
+	return false
+}
+
 // prepare parses what TypeNode keeps lazily (map value types), once, before
 // the description is shared between goroutines.
 func (n *TypeNode) prepare() {

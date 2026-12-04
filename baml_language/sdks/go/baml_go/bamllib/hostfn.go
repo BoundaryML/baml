@@ -80,7 +80,7 @@ func (l *Library) HostFnCount() int {
 // answerEvent runs the host function of a HOST_CALL event and answers it
 // with baml_lib_host_reply. A reply the library no longer waits for (the
 // call was cancelled, or its deadline passed) is dropped.
-func (l *Library) answerEvent(ctx context.Context, reply, fnID uint64, fn *hostFn, args []byte, read epochRead) {
+func (l *Library) answerEvent(ctx context.Context, call, reply, fnID uint64, fn *hostFn, args []byte, read epochRead) {
 	rb := replyPool.Get().(*replyBuf)
 	rb.w.reset()
 	rb.w.lib = l
@@ -89,9 +89,15 @@ func (l *Library) answerEvent(ctx context.Context, reply, fnID uint64, fn *hostF
 		rc := l.api.hostReply(reply, status, rb)
 		if rc == rcOK {
 			rb.w.commit()
+			pins := append([]*Handle(nil), rb.w.pins...)
+			for i := range rb.w.pins {
+				rb.w.pins[i] = nil
+			}
+			rb.w.pins = rb.w.pins[:0]
+			l.keepPins(call, pins)
 		} else {
 			// Nothing was delivered: the host values it carried count no
-			// send.
+			// send, and its handles are not held.
 			rb.w.rollback()
 		}
 		rb.w.reset()
