@@ -807,14 +807,14 @@ mod contract_rules {
 
     #[test]
     fn a_rust_function_with_a_default_is_a_checker_error() {
-        // Only a builtin package may write `$rust_function`: one is added
+        // Only a builtin package may write `rust function`: one is added
         // under `<builtin>/`, without touching the standard library.
         let (mut db, _) = workspace_db();
         db.dependency("natives");
         let file = db.file(
             "<builtin>/natives/lib.baml",
-            "function f(a: int, b: int = 1) -> int {\n  $rust_function\n}\n\
-             function g(a: int, b: int) -> int {\n  $rust_function\n}\n",
+            "rust function f(a: int, b: int = 1) -> int\n\
+             rust function g(a: int, b: int) -> int\n",
         );
         let codes: Vec<String> = db
             .check_file(file)

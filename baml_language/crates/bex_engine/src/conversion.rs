@@ -586,7 +586,7 @@ impl BexEngine {
                     }),
                     // An instance no host reads into stays on the heap and
                     // crosses as a rooted reference: a standard-library
-                    // capability, a `@@rust_type` instance, or an instance of
+                    // capability, a `rust class` instance, or an instance of
                     // a declaration made at run time. The `ty` sent with it
                     // names its class and type arguments for the host; method
                     // generic substitution still recovers them from the
@@ -620,7 +620,7 @@ impl BexEngine {
                                 },
                             )
                         }),
-                    // A rendered prompt and a host's value are `@@rust_type`
+                    // A rendered prompt and a host's value are rust
                     // classes, whose instances are `RustInstance`s.
                     crossing @ (ClassCrossing::Prompt | ClassCrossing::HostValue) => {
                         Err(EngineError::VmInternalError(
@@ -744,7 +744,7 @@ impl BexEngine {
 }
 
 impl BexEngine {
-    /// The live reference a `@@rust_type` instance (`instance`, at `ptr`)
+    /// The live reference a `rust class` instance (`instance`, at `ptr`)
     /// crosses as: its state has no form outside the VM, so it crosses by
     /// reference, as an `Instance` of the same crossing does.
     pub(crate) fn rust_instance_reference(
@@ -799,13 +799,13 @@ impl BexEngine {
                 ),
             ClassCrossing::Stream => bex_external_types::TaggedHeapHandleKind::Stream,
             ClassCrossing::FunctionSpec => bex_external_types::TaggedHeapHandleKind::FunctionSpec,
-            // The compiler never gives a `@@rust_type` class a crossing by
+            // The compiler never gives a `rust class` a crossing by
             // its fields.
             crossing @ ClassCrossing::Fields => {
                 return Err(EngineError::VmInternalError(
                     bex_vm::errors::VmInternalError::BridgeFailure {
                         message: format!(
-                            "`{}` is a `@@rust_type` class but crosses as {crossing:?}",
+                            "`{}` is a `rust class` but crosses as {crossing:?}",
                             class.name()
                         ),
                     },

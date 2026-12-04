@@ -38,12 +38,12 @@ pub struct FunctionData {
     pub header_title: Option<String>,
     /// Set when the fn def had a `//baml:tagged_string` marker.
     pub is_tagged_template_tag: bool,
-    /// The `//baml:effects` declaration of a `$rust_io_function` (BEP-91).
+    /// The `//baml:effects` declaration of an IO `rust function` (BEP-91).
     pub effects: Option<ast::EffectTags>,
-    /// The `//baml:` directives a native function is declared with:
-    /// `may_yield` marks one that can call back into BAML code.
-    pub directives: ast::NativeDirectives,
-    /// For a `may_yield` native: the interface methods it calls on the values
+    /// The `//rust:` directives a rust function is declared with:
+    /// `//rust:gc` + `//rust:async` marks one that can call back into BAML code.
+    pub directives: ast::RustDirectives,
+    /// For an async GC native: the interface methods it calls on the values
     /// it is handed.
     pub dispatches: Option<ast::DispatchMethods>,
 }

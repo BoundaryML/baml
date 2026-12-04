@@ -1839,11 +1839,11 @@ pub struct FunctionDef {
     /// tags (a tag name immediately followed by a backtick literal), and
     /// their first parameter must be `body: (...) -> TaggedString`.
     pub is_tagged_template_tag: bool,
-    /// The `//baml:` directives a native function is declared with.
-    pub directives: NativeDirectives,
-    /// The `//baml:effects` declaration of a `$rust_io_function` (BEP-91).
+    /// The `//rust:` directives a rust function is declared with.
+    pub directives: RustDirectives,
+    /// The `//baml:effects` declaration of an IO `rust function` (BEP-91).
     pub effects: Option<EffectTags>,
-    /// The `//baml:dispatches` declaration of a `//baml:may_yield` native
+    /// The `//baml:dispatches` declaration of an async GC `rust function`
     /// (BEP-91).
     pub dispatches: Option<DispatchMethods>,
     /// Declaration-only trace policy; resolved in the declaration scope.
@@ -1852,50 +1852,38 @@ pub struct FunctionDef {
     pub name_span: TextRange,
 }
 
-/// A `//baml:` directive a native function is declared with, read by the
-/// builtin codegen: how its `$rust_function` glue is bound.
+/// A `//rust:` directive on a rust function: how its Rust method is bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NativeDirective {
-    /// `//baml:mut_self`: the glue takes `&mut self`.
-    MutSelf,
-    /// `//baml:vm`: the glue takes the VM.
-    Vm,
-    /// `//baml:mut_vm`: the glue takes the VM mutably.
-    MutVm,
-    /// `//baml:may_yield`: the glue may yield.
-    MayYield,
-    /// `//baml:fallible`: the glue may fail.
-    Fallible,
-    /// `//baml:local_twin`: the function has a local twin.
-    LocalTwin,
-    /// `//baml:runtime_only`: only the running engine calls the function, as
-    /// it takes state only the runtime builds.
-    RuntimeOnly,
+pub enum RustDirective {
+    /// `//rust:async`: the Rust method is async and may suspend the task.
+    Async,
+    /// `//rust:gc`: the Rust method receives the GC scope and rooted BAML
+    /// heap handles instead of marshaled Rust values.
+    Gc,
 }
 
-impl NativeDirective {
+impl RustDirective {
     const fn bit(self) -> u8 {
         1 << (self as u8)
     }
 }
 
-/// The set of [`NativeDirective`]s written on a function. Each is a fact of
-/// the declaration; the codegen combines them.
+/// The set of [`RustDirective`]s written on a rust function.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct NativeDirectives(u8);
+pub struct RustDirectives(u8);
 
-impl NativeDirectives {
+impl RustDirectives {
     /// No directives.
     pub const NONE: Self = Self(0);
 
     /// This set with `directive` in it.
     #[must_use]
-    pub const fn with(self, directive: NativeDirective) -> Self {
+    pub const fn with(self, directive: RustDirective) -> Self {
         Self(self.0 | directive.bit())
     }
 
     /// Whether `directive` was written.
-    pub const fn has(self, directive: NativeDirective) -> bool {
+    pub const fn has(self, directive: RustDirective) -> bool {
         self.0 & directive.bit() != 0
     }
 }
@@ -1921,7 +1909,7 @@ pub enum LambdaKind {
 /// Distinct from [`FunctionDef`], which describes a declared item. A lambda has
 /// no name, no generic parameters (the parser rejects them), no attributes, no
 /// docstring and no declarative metadata, and its body is always an expression
-/// body — never a `$rust_function` builtin. Carrying only those fields keeps
+/// body — never a `rust function` builtin. Carrying only those fields keeps
 /// those states unrepresentable rather than filling them with synthetic values
 /// that every reader then has to know to ignore.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1969,7 +1957,7 @@ impl FunctionDefaults {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FunctionBodyDef {
     Expr(ExprBody, AstSourceMap),
-    /// Body is `$rust_function` or `$rust_io_function` — Rust-bound implementation.
+    /// Body is `rust function` or IO `rust function` — Rust-bound implementation.
     Builtin(BuiltinKind),
 }
 
@@ -2042,6 +2030,9 @@ impl DefaultExprId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassDef {
     pub name: Name,
+    /// Declared `rust class`: an instance's state is a Rust value that BAML
+    /// code cannot inspect.
+    pub is_rust: bool,
     /// Generic type parameters (e.g., `["T"]` for `Array<T>`). Empty for non-generic classes.
     pub generic_params: Vec<GenericParam>,
     pub fields: Vec<FieldDef>,

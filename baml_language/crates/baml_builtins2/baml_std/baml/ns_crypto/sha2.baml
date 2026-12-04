@@ -22,21 +22,26 @@
 /// The compression state and the buffered tail of the message so far are
 /// runtime-owned; a hasher cannot be constructed from a literal, read back, or
 /// serialized.
-class Sha256 {
+rust class Sha256 {
     /// Creates a hasher with no data fed into it yet. Calling `finish` on it
     /// immediately returns the digest of the empty message.
-    //baml:mut_vm
-    function new() -> Sha256 throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function new() -> Sha256 throws never
+
+    /// (internal) The Rust implementation of `update`.
+    //rust:gc
+    rust function _update(self, data: uint8array) -> void throws never
+
+    /// (internal) The Rust implementation of `finish`.
+    //rust:gc
+    rust function _finish(self) -> uint8array throws never
 
     implements Hasher {
         /// Feeds `data` into the hasher. Splitting a message across several
         /// `update` calls gives the same digest as one call with the whole
         /// message.
-        //baml:vm
         function update(self, data: uint8array) -> void throws never {
-            $rust_function
+            self._update(data)
         }
 
         /// Returns the 32-byte SHA-256 digest of everything fed in since the
@@ -45,11 +50,9 @@ class Sha256 {
         /// This resets the hasher, so the next `update` starts a new message and
         /// calling `finish` twice in a row returns the digest of the empty
         /// message the second time.
-        //baml:vm
         function finish(self) -> uint8array throws never {
-            $rust_function
+            self._finish()
         }
     }
 
-    @@rust_type("Sha256")
 }

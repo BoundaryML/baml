@@ -844,16 +844,17 @@ fn builtin_analysis<'db>(
     let lang = baml_compiler2_hir::package::lang_roots(db);
     let params = &crate::lower::function_signature(db, function).params;
     let data = baml_compiler2_hir::item_data::function_data(db, function);
-    // Only a native that can call back into BAML code (`may_yield`) runs any
-    // of it: the callables it is handed, and the interface methods it
+    // Only a native that can call back into BAML code (`//rust:gc` + `//rust:async`)
+    // runs any of it: the callables it is handed, and the interface methods it
     // declares (`//baml:dispatches`).
     let may_yield = data
         .directives
-        .has(baml_compiler2_ast::NativeDirective::MayYield);
-    // Only a method whose glue takes `&mut self` stores into its receiver.
-    let mut_self = data
-        .directives
-        .has(baml_compiler2_ast::NativeDirective::MutSelf);
+        .has(baml_compiler2_ast::RustDirective::Gc)
+        && data
+            .directives
+            .has(baml_compiler2_ast::RustDirective::Async);
+    // Only a method that accesses the heap (`//rust:gc`) can store into its receiver.
+    let mut_self = data.directives.has(baml_compiler2_ast::RustDirective::Gc);
     let mut stored = Effects::default();
     for (index, param) in params.iter().enumerate() {
         if may_yield && may_call(&param.ty, lang) {

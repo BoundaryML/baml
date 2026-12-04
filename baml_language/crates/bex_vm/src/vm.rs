@@ -4310,7 +4310,7 @@ impl BexVm {
     }
 
     /// The class the instance at `ptr` belongs to and the type arguments it
-    /// was built at, for a field-backed or a `@@rust_type` instance alike.
+    /// was built at, for a field-backed or a `rust class` instance alike.
     pub fn class_instance(&self, ptr: HeapPtr) -> Option<(HeapPtr, &[bex_vm_types::RealizedTy])> {
         // SAFETY: as for `get_object`.
         unsafe { Object::class_instance_at(ptr) }
@@ -5301,7 +5301,7 @@ impl BexVm {
                     ObjectType::of(other)
                 ),
             },
-            // A `@@rust_type` class's instance is the class at its realized
+            // A `rust class`'s instance is the class at its realized
             // type arguments, exactly as a plain instance is.
             Object::RustInstance(instance) => match self.get_object(instance.class) {
                 Object::Class(class) => {
@@ -7035,9 +7035,9 @@ impl BexVm {
         Ok(Value::object(self.tlab.alloc(Object::Bigint(arc))))
     }
 
-    /// The foreign payload of the `@@rust_type` instance `value`, as a shared
+    /// The foreign payload of the `rust class` instance `value`, as a shared
     /// `Arc<T>`, so a native can keep it while it borrows `&mut BexVm` to
-    /// allocate. Only a bare `@@rust_type` class's payload is foreign; a kind
+    /// allocate. Only a bare `rust class`'s payload is foreign; a kind
     /// with a variant of its own is read through its class's view.
     pub fn foreign_payload<T: bex_vm_types::BexRustData>(
         &self,
@@ -7096,7 +7096,7 @@ impl BexVm {
     /// The instance `value` names, or a type error.
     ///
     /// Used by generated glue code to construct `view::` structs.
-    /// The `@@rust_type` instance `value` holds.
+    /// The `rust class` instance `value` holds.
     pub fn as_rust_instance(
         &self,
         value: &Value,
@@ -7112,7 +7112,7 @@ impl BexVm {
         }
     }
 
-    /// Allocate an instance of the `@@rust_type` class `class` at
+    /// Allocate an instance of the `rust class` `class` at
     /// `class_type_args`, holding `payload`.
     pub fn alloc_rust_instance(
         &mut self,
@@ -8846,7 +8846,7 @@ impl BexVm {
     /// Drain a sys-op's arguments off the eval stack and produce the
     /// [`VmExecState::SysOp`] yield that hands control to the engine.
     ///
-    /// This is the single implementation of "run a `$rust_io_function`",
+    /// This is the single implementation of "run a IO `rust function`",
     /// shared by the dedicated `OpCode::SysOp` handler (a statically-known
     /// direct call) and the general call funnel
     /// ([`Self::execute_call_from_locals_offset`], reached when a sys-op is

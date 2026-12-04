@@ -1,6 +1,6 @@
 // Runtime regression tests for the `baml.ops` bitwise interfaces (B-1075):
 // the OPERATOR path (specialized bytecode) and the GENERIC-BOUND path (the
-// `$rust_function` impls in `ops_bitwise.rs`) must agree - the impls define
+// `rust function` impls in `ops_bitwise.rs`) must agree - the impls define
 // the canonical semantics the opcodes match, like `math.baml`'s.
 
 // ─── operator path (specialized bytecode) ────────────────────────────────────
@@ -35,7 +35,7 @@ test "bitwise_mixed_widens_to_bigint" {
     assert.is_true(mixed_widens())
 }
 
-// ─── generic-bound path (native `$rust_function` dispatch) ───────────────────
+// ─── generic-bound path (native `rust function` dispatch) ───────────────────
 
 function band<T extends baml.ops.BitAnd<int>>(x: T, y: int) -> T.Output throws never {
     x.bit_and(y)

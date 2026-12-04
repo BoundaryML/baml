@@ -58,10 +58,8 @@ class UnknownError {
         }
     }
 
-    //baml:mut_vm
-    function _preserve_context(source: unknown, target: unknown) -> null throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function _preserve_context(source: unknown, target: unknown) -> null throws never
 
     implements root.ToString {
         function to_string(self) -> string throws never {

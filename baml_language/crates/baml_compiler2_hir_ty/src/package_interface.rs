@@ -1228,9 +1228,9 @@ fn lower_class_export<'db>(
     }
 
     let qtn = qualify_def(db, Definition::Class(class_loc), name);
-    // A `@@rust_type` class exports no fields: a field written on one is
+    // A `rust class` exports no fields: a field written on one is
     // already an error, and its state lives in Rust.
-    let body = match class_data.attrs.rust_type {
+    let body = match class_data.rust_type {
         Some(kind) => ExportedClassBody::RustType(kind),
         None => ExportedClassBody::Fields(fields),
     };

@@ -4,7 +4,7 @@
 ///
 /// Start one with `reflect.Interface.implementation<I>()` and link each
 /// interface field to the class field satisfying it with `field`.
-class Implementation {
+rust class Implementation {
     /// Links `interface_field` to the class field that satisfies it,
     /// defaulting to the field of the same name.
     ///
@@ -19,12 +19,8 @@ class Implementation {
     }
 
     /// (internal) The native backing `field`; every argument is materialized.
-    //baml:mut_vm
-    function _field(self, interface_field: string, class_field: string?) -> Implementation
+    //rust:gc
+    rust function _field(self, interface_field: string, class_field: string?) -> Implementation
         throws root.errors.CompilationError
-    {
-        $rust_function
-    }
 
-    @@rust_type("InterfaceWitness")
 }

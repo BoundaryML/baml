@@ -763,7 +763,7 @@ async fn application_read_cancellation_stays_cancelled_without_drop_on_the_wire(
     let BexExternalValue::Instance { fields, .. } = &response else {
         panic!("response");
     };
-    // The body is a `@@rust_type` instance the host holds by reference: its
+    // The body is a `rust class` instance the host holds by reference: its
     // payload reports the request it belongs to.
     let BexExternalValue::Adt(bex_external_types::BexExternalAdt::TaggedHeapHandle {
         heap_handle,

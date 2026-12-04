@@ -223,7 +223,7 @@ class _Headers {
 /// `ReaderOptions.null_values`; quoting a cell always makes it data. The one
 /// asymmetry: an empty cell read as `T = string` is `""`, not `null`, since an
 /// empty string is a perfectly good string and CSV cannot tell the two apart.
-class Record {
+rust class Record {
     /// Converts the cell under header `column` to `T`.
     ///
     /// # Returns
@@ -266,22 +266,16 @@ class Record {
     /// `null_values` is *not* applied, so a null cell still reads as whatever
     /// text spelled it. Padding and truncation under `ReaderOptions.ragged`
     /// are reflected here, so the length matches `length()`.
-    //baml:mut_vm
-    function fields(self) -> string[] throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function fields(self) -> string[] throws never
 
     /// Number of cells in this record.
-    //baml:vm
-    function length(self) -> int throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function length(self) -> int throws never
 
     /// The position of the start of this record in the source.
-    //baml:mut_vm
-    function position(self) -> Position throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function position(self) -> Position throws never
 
     /// Applies the full typed-decode rules to this one record — useful for
     /// routing heterogeneous rows.
@@ -316,22 +310,17 @@ class Record {
     ///
     /// - `Error { kind: Header }` when headers are unavailable or duplicated
     ///   — a duplicate name would silently lose a column.
-    //baml:mut_vm
-    function to_map(self) -> map<string, string> throws Error {
-        $rust_function
-    }
+    //rust:gc
+    rust function to_map(self) -> map<string, string> throws Error
 
-    @@rust_type("CsvRecord")
 }
 
 /// (internal) A `Reader`'s state: its options, its input and its position.
-class _ReaderState {
-    @@rust_type("CsvReader")
+rust class _ReaderState {
 }
 
 /// (internal) A `Writer`'s state: its options, its counts and its buffer.
-class _WriterState {
-    @@rust_type("CsvWriter")
+rust class _WriterState {
 }
 
 /// A streaming CSV reader. Create one with `baml.csv.open` or
@@ -478,26 +467,20 @@ class Reader {
     /// errors rather than the last, because the first ones usually explain the
     /// rest. Use `ReaderOptions.on_skip` to observe every skip, and
     /// `skipped_count()` for the true total.
-    //baml:mut_vm
-    function skipped(self) -> Error[] throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function skipped(self) -> Error[] throws never
 
     /// Exact count of records skipped under `on_error = "skip"`.
     ///
     /// Unaffected by `max_skipped` — the counter is kept even once retention
     /// stops.
-    //baml:vm
-    function skipped_count(self) -> int throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function skipped_count(self) -> int throws never
 
     /// The position of the start of the next unread record. Its `record`
     /// field counts all data records consumed so far, including skipped ones.
-    //baml:mut_vm
-    function position(self) -> Position throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function position(self) -> Position throws never
 
     /// Releases the reader. Idempotent.
     ///
@@ -524,40 +507,28 @@ class Reader {
     }
 
     /// (internal) Advance the native parser by one step.
-    //baml:mut_vm
-    function _poll(self) -> Record | _Skip | _NeedData | root.iter.Done throws Error {
-        $rust_function
-    }
+    //rust:gc
+    rust function _poll(self) -> Record | _Skip | _NeedData | root.iter.Done throws Error
 
     /// (internal) Resolve headers, or request more input.
-    //baml:mut_vm
-    function _poll_headers(self) -> _Headers | _NeedData throws Error {
-        $rust_function
-    }
+    //rust:gc
+    rust function _poll_headers(self) -> _Headers | _NeedData throws Error
 
     /// (internal) Append a chunk of source bytes to the parse buffer.
-    //baml:vm
-    function _feed(self, chunk: uint8array) -> null throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function _feed(self, chunk: uint8array) -> null throws never
 
     /// (internal) Mark the source as exhausted.
-    //baml:vm
-    function _feed_eof(self) -> null throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function _feed_eof(self) -> null throws never
 
     /// (internal) Mark the reader closed (idempotent).
-    //baml:vm
-    function _mark_closed(self) -> null throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function _mark_closed(self) -> null throws never
 
     /// (internal) Mark the iterator exhausted: subsequent polls return Done.
-    //baml:vm
-    function _mark_exhausted(self) -> null throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function _mark_exhausted(self) -> null throws never
 
     /// (internal) Pull the next chunk from the backing file, or mark EOF for
     /// in-memory sources.
@@ -715,10 +686,8 @@ class Writer {
     }
 
     /// Number of data records written so far, headers excluded.
-    //baml:vm
-    function records_written(self) -> int throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function records_written(self) -> int throws never
 
     /// The accumulated CSV text. Valid only on `buffer()` writers.
     ///
@@ -729,10 +698,8 @@ class Writer {
     ///
     /// - `Error { kind: Options }` on a file-backed writer, whose output has
     ///   already gone to the file and is not retained.
-    //baml:mut_vm
-    function text(self) -> string throws Error {
-        $rust_function
-    }
+    //rust:gc
+    rust function text(self) -> string throws Error
 
     /// Flushes pending output.
     ///
@@ -761,28 +728,20 @@ class Writer {
     }
 
     /// (internal) Encode one raw record, updating writer state.
-    //baml:mut_vm
-    function _encode_record(self, record: Value[]) -> string throws Error {
-        $rust_function
-    }
+    //rust:gc
+    rust function _encode_record(self, record: Value[]) -> string throws Error
 
     /// (internal) Encode an explicit header record, updating writer state.
-    //baml:mut_vm
-    function _encode_header(self, names: string[]) -> string throws Error {
-        $rust_function
-    }
+    //rust:gc
+    rust function _encode_header(self, names: string[]) -> string throws Error
 
     /// (internal) Total bytes encoded so far.
-    //baml:vm
-    function _bytes_written(self) -> int throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function _bytes_written(self) -> int throws never
 
     /// (internal) Mark the writer closed (idempotent).
-    //baml:vm
-    function _mark_closed(self) -> null throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function _mark_closed(self) -> null throws never
 
     /// (internal) Write encoded text to the backing file, if any. Buffer
     /// writers accumulate natively and receive `""` here.
@@ -1186,81 +1145,58 @@ function to_markdown_records(
 // ─── Internal natives ───────────────────────────────────────────────────────
 
 /// (internal) Construct a reader handle. Do not call directly; use `reader`.
-//baml:mut_vm
-function _reader(
+//rust:gc
+rust function _reader(
     source: string | uint8array | root.fs.File,
     options: ReaderOptions?,
     owns_file: bool,
-) -> Reader throws Error {
-    $rust_function
-}
+) -> Reader throws Error
 
 /// (internal) Construct a file-backed writer handle. Use `writer`.
-//baml:mut_vm
-function _writer(file: root.fs.File, options: WriterOptions?, owns_file: bool) -> Writer
+//rust:gc
+rust function _writer(file: root.fs.File, options: WriterOptions?, owns_file: bool) -> Writer
     throws Error
-{
-    $rust_function
-}
 
 /// (internal) Construct a buffer writer handle. Use `buffer`.
-//baml:mut_vm
-function _buffer(options: WriterOptions?) -> Writer throws Error {
-    $rust_function
-}
+//rust:gc
+rust function _buffer(options: WriterOptions?) -> Writer throws Error
 
 /// (internal) Check that every non-optional field of `T` is satisfiable by
 /// the reader's columns. Use `Reader.rows<T>`.
-//baml:mut_vm
-function _validate_columns<T>(r: Reader) -> void throws Error {
-    $rust_function
-}
+//rust:gc
+rust function _validate_columns<T>(r: Reader) -> void throws Error
 
 /// (internal) Decode one record into `T`, honoring the reader's `on_error`
 /// policy: returns `_Skip` instead of throwing under `"skip"`.
-//baml:mut_vm
-function _try_decode<T>(rec: Record, r: Reader) -> T | _Skip throws Error {
-    $rust_function
-}
+//rust:gc
+rust function _try_decode<T>(rec: Record, r: Reader) -> T | _Skip throws Error
 
 /// (internal) Decode one record into `T`, always throwing on failure. Use
 /// `Record.decode<T>`.
-//baml:mut_vm
-function _decode_record<T>(rec: Record) -> T throws Error {
-    $rust_function
-}
+//rust:gc
+rust function _decode_record<T>(rec: Record) -> T throws Error
 
 /// (internal) Convert one cell by header name. Use `Record.get<T>`.
-//baml:mut_vm
-function _cell_by_name<T>(rec: Record, column: string) -> T? throws Error {
-    $rust_function
-}
+//rust:gc
+rust function _cell_by_name<T>(rec: Record, column: string) -> T? throws Error
 
 /// (internal) Convert one cell by index. Use `Record.get_at<T>`.
-//baml:mut_vm
-function _cell_by_index<T>(rec: Record, index: int) -> T? throws Error {
-    $rust_function
-}
+//rust:gc
+rust function _cell_by_index<T>(rec: Record, index: int) -> T? throws Error
 
 /// (internal) Encode one typed row (plus auto-header). Use
 /// `Writer.write_row<T>`.
-//baml:mut_vm
-function _encode_row<T>(w: Writer, row: T) -> string throws Error {
-    $rust_function
-}
+//rust:gc
+rust function _encode_row<T>(w: Writer, row: T) -> string throws Error
 
 /// (internal) Encode many typed rows (plus auto-header). Use
 /// `Writer.write_rows<T>`.
-//baml:mut_vm
-function _encode_rows<T>(w: Writer, rows: T[]) -> string throws Error {
-    $rust_function
-}
+//rust:gc
+rust function _encode_rows<T>(w: Writer, rows: T[]) -> string throws Error
 
 /// (internal) Render typed rows as a Markdown table. Use `to_markdown`.
-//baml:mut_vm
-function _to_markdown<T>(rows: T[], max_rows: int) -> string throws never {
-    $rust_function
-}
+//rust:gc
+rust function _to_markdown<T>(rows: T[], max_rows: int) -> string throws never
 
 /// (internal) Construct an `Error` with no positional fields — for the
 /// input-scoped kinds (`NotFound`, `TooManyRows`) that no single record

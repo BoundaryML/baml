@@ -6,13 +6,13 @@ use crate::{BexVm, errors::VmRustFnError, vec_ext::VecExt};
 impl BamlClassType for PackageReflectImpl {
     /// `reflect.Type.of<T>()` — direct calls fold to `LoadType` in MIR; this
     /// native implementation handles first-class values (`let f = reflect.Type.of<T>; f()`).
-    fn of(vm: &mut BexVm) -> Value {
+    fn of(vm: &mut BexVm) -> Result<Value, VmRustFnError> {
         let ty = vm
             .current_call_type_args()
             .first()
             .cloned()
             .unwrap_or_else(bex_vm_types::RealizedTy::unknown);
-        Value::object(vm.tlab.alloc_type(TypeValue::new(ty)))
+        Ok(Value::object(vm.tlab.alloc_type(TypeValue::new(ty))))
     }
 
     /// BEP-066 K-13: `reflect.Type.of_value(v)` — the runtime `type` value describing
@@ -44,14 +44,18 @@ impl BamlClassType for PackageReflectImpl {
         Ok(Value::object(vm.tlab.alloc_type(TypeValue::new(ty))))
     }
 
-    fn array(vm: &mut BexVm, self_value: &Value) -> Value {
+    fn array(vm: &mut BexVm, self_value: &Value) -> Result<Value, VmRustFnError> {
         let type_value = cloned_type_value(vm, *self_value);
         let array_ty =
             alloc_runtime_type(vm, bex_vm_types::RealizedTy::List(Box::new(type_value.ty)));
-        super::type_kinds::alloc_kind_view(vm, baml_type::type_kind::TypeKind::Array, array_ty)
+        Ok(super::type_kinds::alloc_kind_view(
+            vm,
+            baml_type::type_kind::TypeKind::Array,
+            array_ty,
+        ))
     }
 
-    fn optional(vm: &mut BexVm, self_value: &Value) -> Value {
+    fn optional(vm: &mut BexVm, self_value: &Value) -> Result<Value, VmRustFnError> {
         let type_value = cloned_type_value(vm, *self_value);
         let mut members = match &type_value.ty {
             bex_vm_types::RealizedTy::Union(members) => members.to_vec(),
@@ -61,7 +65,11 @@ impl BamlClassType for PackageReflectImpl {
             members.push(bex_vm_types::RealizedTy::null());
         }
         let union_ty = alloc_runtime_type(vm, bex_vm_types::RealizedTy::Union(members.into()));
-        super::type_kinds::alloc_kind_view(vm, baml_type::type_kind::TypeKind::Union, union_ty)
+        Ok(super::type_kinds::alloc_kind_view(
+            vm,
+            baml_type::type_kind::TypeKind::Union,
+            union_ty,
+        ))
     }
 
     fn to_baml(vm: &mut BexVm, self_value: &Value) -> Result<bex_str::BexStr, VmRustFnError> {
@@ -73,11 +81,11 @@ impl BamlClassType for PackageReflectImpl {
         )))
     }
 
-    fn kind(vm: &mut BexVm, self_value: &Value) -> Value {
+    fn kind(vm: &mut BexVm, self_value: &Value) -> Result<Value, VmRustFnError> {
         let ty = type_value_ty(vm, *self_value)
             .unwrap_or_else(|| unreachable!("kind receiver must be Object::Type"));
         let kind = baml_type::type_kind::classify_type(&ty);
-        super::type_kinds::alloc_kind_view(vm, kind, *self_value)
+        Ok(super::type_kinds::alloc_kind_view(vm, kind, *self_value))
     }
 
     fn _validate_renderable(vm: &mut BexVm, self_value: &Value) -> Result<(), VmRustFnError> {
@@ -132,14 +140,17 @@ impl BamlClassType for PackageReflectImpl {
     /// This identity guarantee makes the result usable as a stable key in
     /// `map<string, V>` until generic-K interfaces enable a real
     /// `map<reflect.Type, V>`.
-    fn _to_string_impl(vm: &BexVm, self_value: &Value) -> bex_str::BexStr {
+    fn _to_string_impl(
+        vm: &mut BexVm,
+        self_value: &Value,
+    ) -> Result<bex_str::BexStr, VmRustFnError> {
         let Some(ptr) = self_value.as_object_ptr() else {
-            return bex_str::BexStr::from("<type: ?>");
+            return Ok(bex_str::BexStr::from("<type: ?>"));
         };
-        match vm.get_object(ptr) {
+        Ok(match vm.get_object(ptr) {
             Object::Type(type_value) => bex_str::BexStr::from(type_value.ty.to_string()),
             _ => bex_str::BexStr::from("<type: ?>"),
-        }
+        })
     }
 
     /// BEP-044: `t.implements(iface_t)`, for any concrete type `t` (a class,
@@ -163,18 +174,24 @@ impl BamlClassType for PackageReflectImpl {
     /// Both sides are `type` values: `implements` and `implemented_by` call
     /// `as_type()` on their `reflect.TypeView` argument in BAML, and
     /// `implemented_by` swaps the two before it gets here.
-    fn _implements(vm: &BexVm, self_value: &Value, other: &Value) -> bool {
+    fn _implements(
+        vm: &mut BexVm,
+        self_value: &Value,
+        other: &Value,
+    ) -> Result<bool, VmRustFnError> {
         let Some(self_ty) = type_value_ty(vm, *self_value) else {
-            return false;
+            return Ok(false);
         };
         let Some((iface_head, iface_args, iface_assoc)) = reflected_interface(vm, *other) else {
-            return false;
+            return Ok(false);
         };
-        resolve::ImplResolver::for_value(vm, *self_value).type_implements(
-            &self_ty,
-            iface_head,
-            &iface_args,
-            &iface_assoc,
+        Ok(
+            resolve::ImplResolver::for_value(vm, *self_value).type_implements(
+                &self_ty,
+                iface_head,
+                &iface_args,
+                &iface_assoc,
+            ),
         )
     }
 }

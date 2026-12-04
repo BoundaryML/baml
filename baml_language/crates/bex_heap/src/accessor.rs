@@ -261,7 +261,7 @@ impl<'a> BexValue<'a> {
         }
     }
 
-    /// The payload of a `@@rust_type` instance. A tagged instance lives only on
+    /// The payload of a `rust class` instance. A tagged instance lives only on
     /// the heap, so an external value is never one.
     pub fn as_rust_payload(
         self,

@@ -216,7 +216,7 @@ fn baml_package_inventory() {
         "Response should be in baml.http namespace"
     );
 
-    // baml.env has the low-level get ($rust_io_function)
+    // baml.env has the low-level get (IO rust function)
     let env_ns_path = vec![Name::new("env")];
     let env_ns = items.namespaces.get(&env_ns_path);
     assert!(env_ns.is_some(), "baml.env namespace should exist");

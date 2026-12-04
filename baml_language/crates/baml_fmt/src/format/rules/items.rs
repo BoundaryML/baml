@@ -64,6 +64,7 @@ impl FormatNode for HeaderLine {
 /// The signature a function definition and a method signature share.
 struct Signature {
     docs: List<AnyDoc>,
+    modifier: Option<Token![FunctionModifier]>,
     kw: Token!["function"],
     name: Id<Name>,
     generics: Option<Id<GenericParamList>>,
@@ -73,8 +74,8 @@ struct Signature {
 }
 
 impl Signature {
-    /// `function name<G>(params) -> R throws E`, the docs before it (see
-    /// [`signature`] for the layout).
+    /// `function name<G>(params) -> R throws E`, `rust` or `builtin` before
+    /// it for a bodiless function, and the docs before that (see [`signature`] for the layout).
     fn doc<'a>(&self, f: &Formatter<'a>) -> Doc<'a> {
         let d = f.docs;
         let ret = AnyNodeId::of(self.ret);
@@ -87,8 +88,11 @@ impl Signature {
             f.trailing_of(ret),
             self.throws,
         );
+        let head = self.modifier.map_or(self.kw.idx, |modifier| modifier.idx);
         d.concat([
-            f.docs(self.docs, self.kw.idx),
+            f.docs(self.docs, head),
+            self.modifier
+                .map_or(Doc::NIL, |modifier| d.concat([f.token(modifier), Doc::SPACE])),
             f.token(self.kw),
             Doc::SPACE,
             f.node(self.name),
@@ -167,6 +171,7 @@ impl FormatNode for FunctionDef {
         let node = f.tree.get(id);
         let signature = Signature {
             docs: node.docs,
+            modifier: node.modifier,
             kw: node.kw,
             name: f.tree.present(node.name),
             generics: node.generics,
@@ -174,7 +179,10 @@ impl FormatNode for FunctionDef {
             ret: f.tree.present(node.ret),
             throws: node.throws,
         };
-        let body = match f.tree.present(node.body) {
+        let Some(body) = node.body else {
+            return signature.doc(f);
+        };
+        let body = match f.tree.present(body) {
             AnyFunctionBody::Expr(block) => f.expanded_block(block),
             AnyFunctionBody::Llm(llm) => f.node(llm),
             AnyFunctionBody::Bogus(bogus) => f.tree.absent(bogus),
@@ -188,6 +196,7 @@ impl FormatNode for MethodSig {
         let node = f.tree.get(id);
         let signature = Signature {
             docs: node.docs,
+            modifier: None,
             kw: node.kw,
             name: f.tree.present(node.name),
             generics: node.generics,
@@ -376,8 +385,11 @@ impl FormatNode for ToolsField {
 impl FormatNode for ClassDef {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
+        let head = node.rust.map_or(node.kw.idx, |rust| rust.idx);
         f.docs.concat([
-            f.docs(node.docs, node.kw.idx),
+            f.docs(node.docs, head),
+            node.rust
+                .map_or(Doc::NIL, |rust| f.docs.concat([f.token(rust), Doc::SPACE])),
             f.token(node.kw),
             Doc::SPACE,
             f.node(f.tree.present(node.name)),

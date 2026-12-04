@@ -132,9 +132,9 @@ pub(crate) fn build_class_object<'db>(
         .collect::<Vec<_>>();
     // A tagged class declares no fields (the checker refuses any), so its
     // body is its kind alone.
-    let body = match class.attrs.rust_type {
+    let body = match class.rust_type {
         Some(kind) => {
-            debug_assert!(fields.is_empty(), "a `@@rust_type` class declared fields");
+            debug_assert!(fields.is_empty(), "a rust class declared fields");
             bex_vm_types::ClassBody::RustType(kind)
         }
         None => bex_vm_types::ClassBody::Fields(fields),
@@ -484,7 +484,7 @@ pub(crate) struct ImplRuleParts<'db> {
     /// declared generics, which for an in-class block ARE the class's.
     pub(crate) frame: Vec<TyTemplate>,
     /// The block's provided methods that have a compiled body, by name
-    /// (a `$compiler_intrinsic` / `$await_any` body is never pooled and
+    /// (a `builtin function` / `$await_any` body is never pooled and
     /// contributes no dispatch — see [`owns_no_slot`]).
     pub(crate) methods: Vec<(Name, FunctionLoc<'db>)>,
     /// Per declared interface field, in the interface's field order, the

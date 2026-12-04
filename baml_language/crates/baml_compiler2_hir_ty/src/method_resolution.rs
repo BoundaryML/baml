@@ -596,7 +596,7 @@ fn lookup_impl_member<'db>(
                         // The same discipline whichever lane the method comes
                         // from: an exported row supplies its OWN refined
                         // signature, `linkability` and `builtin_kind` (a
-                        // mounted `$rust_function` impl method stays reserved
+                        // mounted `rust function` impl method stays reserved
                         // through this row, not the interface's).
                         let frame_type_args = resolved.realized_frame();
                         member.ty = instantiate_callable_signature(db, callable, &frame_type_args);

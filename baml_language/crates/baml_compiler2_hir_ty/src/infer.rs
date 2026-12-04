@@ -1211,7 +1211,7 @@ enum PendingDiag<'db> {
         class_name: baml_type::DeclName,
         companion: baml_type::type_kind::BuiltinCompanion,
     },
-    /// A class literal for a `@@rust_type` class.
+    /// A class literal for a `rust class`.
     CannotConstructOpaqueClass {
         expr: ExprId,
         class_name: baml_type::DeclName,
@@ -9900,7 +9900,7 @@ impl<'db> InferenceContext<'db> {
             return Ty::error();
         }
         let class_data = baml_compiler2_hir::item_data::class_data(db, class);
-        if class_data.attrs.rust_type.is_some() {
+        if class_data.rust_type.is_some() {
             return self.refuse_opaque_construction(body, object, class_name, fields, spreads);
         }
         let field_types = crate::lower::class_field_types(db, class);
@@ -10010,7 +10010,7 @@ impl<'db> InferenceContext<'db> {
         object_ty
     }
 
-    /// A class literal for a `@@rust_type` class. Only the class's own native
+    /// A class literal for a `rust class`. Only the class's own native
     /// functions create its state, so the literal is refused. The members are
     /// still walked, so their own errors report.
     fn refuse_opaque_construction(

@@ -549,9 +549,7 @@ function Extract(client: string, text: string) -> string {
     #[test]
     fn ast_function_def_has_generic_params() {
         let source = r#"
-function deep_copy<T>(value: T) -> T {
-  $rust_function
-}
+rust function deep_copy<T>(value: T) -> T
 "#;
         let function = first_function(parse_and_lower(source));
 
@@ -1149,9 +1147,8 @@ function Broken(: int, b: string = "x") -> string {
 class Response {
   @@internal.uses(engine_ctx)
   //baml:effects Net
-  function text(self) -> string throws baml.errors.Io {
-    $rust_io_function
-  }
+  //rust:async
+  rust function text(self) -> string throws baml.errors.Io
 }
 "#;
         let items = parse_and_lower(source);
@@ -1298,9 +1295,7 @@ interface Response {
     fn ast_class_def_has_one_generic_param() {
         let source = r#"
 class Array<T> {
-  function at(self, index: int) -> T {
-    $rust_function
-  }
+  rust function at(self, index: int) -> T
 }
 "#;
         let items = parse_and_lower(source);
@@ -1323,9 +1318,7 @@ class Array<T> {
     fn ast_class_def_has_two_generic_params() {
         let source = r#"
 class Map<K, V> {
-  function has(self, key: K) -> bool {
-    $rust_function
-  }
+  rust function has(self, key: K) -> bool
 }
 "#;
         let items = parse_and_lower(source);
@@ -1367,15 +1360,13 @@ class User {
         assert!(class.generic_params.is_empty());
     }
 
-    // ── 4.4: FunctionBodyDef::Builtin is produced for $rust_function ─────────
+    // ── 4.4: FunctionBodyDef::Builtin is produced for a rust function ────────
 
     #[test]
     fn function_body_rust_function_produces_builtin_vm() {
         let source = r#"
 class Array<T> {
-  function at(self, index: int) -> T {
-    $rust_function
-  }
+  rust function at(self, index: int) -> T
 }
 "#;
         let items = parse_and_lower(source);
@@ -1403,12 +1394,15 @@ class Array<T> {
         let (items, diags) = parse_and_lower_with_diagnostics(
             r#"
 //baml:effects FsRead Net
-function tagged() -> string { $rust_io_function }
+//rust:async
+rust function tagged() -> string
 
 //baml:effects none
-function pure() -> string { $rust_io_function }
+//rust:async
+rust function pure() -> string
 
-function untagged() -> string { $rust_io_function }
+//rust:async
+rust function untagged() -> string
 "#,
         );
         let effects: Vec<_> = items
@@ -1444,7 +1438,8 @@ function untagged() -> string { $rust_io_function }
             r#"
 //baml:effects FsRead
 //baml:effects Net
-function twice(path: string) -> string { $rust_io_function }
+//rust:async
+rust function twice(path: string) -> string
 "#,
         );
         assert!(
@@ -1463,15 +1458,17 @@ function twice(path: string) -> string { $rust_io_function }
     fn a_native_that_can_call_back_declares_what_it_dispatches() {
         let (items, diags) = parse_and_lower_with_diagnostics(
             r#"
-//baml:may_yield
+//rust:gc
+//rust:async
 //baml:dispatches hash eq
-function declared(x: int) -> int { $rust_function }
+rust function declared(x: int) -> int
 
-//baml:may_yield
-function undeclared(x: int) -> int { $rust_function }
+//rust:gc
+//rust:async
+rust function undeclared(x: int) -> int
 
 //baml:dispatches to_string
-function cannot_call_back(x: int) -> string { $rust_function }
+rust function cannot_call_back(x: int) -> string
 "#,
         );
         let declared = items
@@ -1524,9 +1521,8 @@ function cannot_call_back(x: int) -> string { $rust_function }
     fn function_body_rust_io_function_produces_builtin_io() {
         let source = r#"
 //baml:effects Env
-function get(key: string) -> string? {
-  $rust_io_function
-}
+//rust:async
+rust function get(key: string) -> string?
 "#;
         let items = parse_and_lower(source);
         let func = items
@@ -1544,6 +1540,147 @@ function get(key: string) -> string? {
             Some(FunctionBodyDef::Builtin(BuiltinKind::Io)) => {}
             other => panic!("expected FunctionBodyDef::Builtin(Io), got {other:?}"),
         }
+    }
+
+    fn only_function(items: Vec<Item>) -> crate::ast::FunctionDef {
+        items
+            .into_iter()
+            .find_map(|item| match item {
+                Item::Function(f) => Some(f),
+                _ => None,
+            })
+            .expect("expected a FunctionDef")
+    }
+
+    #[test]
+    fn builtin_function_produces_builtin_intrinsic() {
+        let func = only_function(parse_and_lower(
+            "builtin function char_count(s: string) -> int\n",
+        ));
+        assert_eq!(
+            func.body,
+            Some(FunctionBodyDef::Builtin(BuiltinKind::Intrinsic))
+        );
+    }
+
+    #[test]
+    fn rust_function_in_class_and_at_top_level_keeps_rust_directives() {
+        let source = r#"
+//rust:gc
+//rust:async
+//baml:dispatches none
+rust function f(a: int) -> int throws never
+
+class C {
+  //baml:effects none
+  //rust:async
+  rust function g(self) -> int
+}
+"#;
+        let items = parse_and_lower(source);
+        let f = items
+            .iter()
+            .find_map(|item| match item {
+                Item::Function(f) => Some(f),
+                _ => None,
+            })
+            .expect("expected f");
+        assert_eq!(f.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)));
+        assert!(f.directives.has(crate::ast::RustDirective::Gc));
+        assert!(f.directives.has(crate::ast::RustDirective::Async));
+        let class = items
+            .iter()
+            .find_map(|item| match item {
+                Item::Class(c) => Some(c),
+                _ => None,
+            })
+            .expect("expected C");
+        let g = class.methods.first().expect("expected g");
+        assert_eq!(g.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Io)));
+        assert!(g.directives.has(crate::ast::RustDirective::Async));
+        assert!(!g.directives.has(crate::ast::RustDirective::Gc));
+    }
+
+    #[test]
+    fn bodiless_function_with_body_is_reported() {
+        let (_, diags) = parse_and_lower_with_diagnostics(
+            "rust function f() -> int {\n  1\n}\nbuiltin function g() -> int {\n  1\n}\n",
+        );
+        let keywords: Vec<&str> = diags
+            .iter()
+            .filter_map(|diag| match diag {
+                crate::LoweringDiagnostic::BodyOnBodilessFunction { keyword, .. } => Some(*keyword),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keywords, ["rust", "builtin"], "{diags:#?}");
+    }
+
+    #[test]
+    fn rust_directive_on_function_with_body_is_reported() {
+        let (_, diags) = parse_and_lower_with_diagnostics(
+            "//rust:async\nfunction f() -> int {\n  1\n}\n//rust:gc\nbuiltin function g() -> int\n",
+        );
+        let directives: Vec<&str> = diags
+            .iter()
+            .filter_map(|diag| match diag {
+                crate::LoweringDiagnostic::RustDirectiveWithoutRustFunction {
+                    directive, ..
+                } => Some(directive.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(directives, ["//rust:async", "//rust:gc"], "{diags:#?}");
+    }
+
+    #[test]
+    fn bodiless_function_in_block_is_reported() {
+        let (_, diags) = parse_and_lower_with_diagnostics(
+            "interface I {\n  rust function f(self) -> int\n}\nclass C {\n  implements I {\n    rust function f(self) -> int\n  }\n}\n",
+        );
+        let blocks: Vec<&str> = diags
+            .iter()
+            .filter_map(|diag| match diag {
+                crate::LoweringDiagnostic::BodilessFunctionInBlock { block, .. } => Some(*block),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(blocks.len(), 2, "{diags:#?}");
+    }
+
+    #[test]
+    fn open_throws_on_bodiless_function_is_reported() {
+        let (_, diags) = parse_and_lower_with_diagnostics(
+            "rust function f() -> int throws _\nbuiltin function g() -> int throws _\n",
+        );
+        let keywords: Vec<&str> = diags
+            .iter()
+            .filter_map(|diag| match diag {
+                crate::LoweringDiagnostic::OpenThrowsOnBodilessFunction { keyword, .. } => {
+                    Some(*keyword)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keywords, ["rust", "builtin"], "{diags:#?}");
+    }
+
+    #[test]
+    fn old_rust_function_marker_is_an_ordinary_path() {
+        let func = only_function(parse_and_lower("function f() -> int {\n  $rust_function\n}\n"));
+        assert!(
+            matches!(func.body, Some(FunctionBodyDef::Expr(..))),
+            "{:?}",
+            func.body
+        );
+    }
+
+    #[test]
+    fn rust_is_still_a_name() {
+        let func = only_function(parse_and_lower(
+            "function rust(rust: int) -> int {\n  rust\n}\n",
+        ));
+        assert_eq!(func.name.as_str(), "rust");
     }
 
     #[test]
@@ -1579,21 +1716,13 @@ function add(a: int, b: int) -> int {
         // The stub content uses -> void for methods with no return value.
         let source = r#"
 class Array<T> {
-  function length(self) -> int {
-    $rust_function
-  }
+  rust function length(self) -> int
 
-  function at(self, index: int) -> T {
-    $rust_function
-  }
+  rust function at(self, index: int) -> T
 
-  function push(self, item: T) -> int {
-    $rust_function
-  }
+  rust function push(self, item: T) -> int
 
-  function concat(self, other: T[]) -> T[] {
-    $rust_function
-  }
+  rust function concat(self, other: T[]) -> T[]
 }
 "#;
         let items = parse_and_lower(source);
@@ -1628,21 +1757,13 @@ class Array<T> {
     fn roundtrip_no_panic_on_map_stub() {
         let source = r#"
 class Map<K, V> {
-  function length(self) -> int {
-    $rust_function
-  }
+  rust function length(self) -> int
 
-  function has(self, key: K) -> bool {
-    $rust_function
-  }
+  rust function has(self, key: K) -> bool
 
-  function keys(self) -> K[] {
-    $rust_function
-  }
+  rust function keys(self) -> K[]
 
-  function values(self) -> V[] {
-    $rust_function
-  }
+  rust function values(self) -> V[]
 }
 "#;
         let items = parse_and_lower(source);

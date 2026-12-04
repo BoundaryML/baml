@@ -59,10 +59,10 @@ pub enum TokenKind {
     #[group(doc)]
     #[describe = "`///` doc comment"]
     DocComment,
-    /// `//baml:…`: a directive on the declaration it precedes — syntax, not
+    /// `//baml:…` or `//rust:…`: a directive on the declaration it precedes — syntax, not
     /// trivia.
     #[group(doc)]
-    #[describe = "`//baml:` directive"]
+    #[describe = "`//baml:` or `//rust:` directive"]
     DirectiveComment,
     /// `//#…`: a section heading — a statement in a block, or the title
     /// directly above a function. Syntax, not trivia; anywhere else it is an
@@ -263,6 +263,12 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("dynamic")]
     Dynamic,
+    #[group(contextual)]
+    #[token("rust")]
+    Rust,
+    #[group(contextual)]
+    #[token("builtin")]
+    Builtin,
 
     // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
     // ----- `crate::ops`); `${` is only produced inside template text.
@@ -655,6 +661,8 @@ pub mod sets {
         /// `->`, or `=>` accepted in its place.
         AnyArrow = Arrow | FatArrow;
         ImplementsKw = Implements | Implement;
+        /// `rust` or `builtin` before `function`: a function with no body.
+        FunctionModifier = Rust | Builtin;
         TestKw = Test | Testset;
         CatchKw = Catch | CatchAll | CatchAllPanics;
         /// The keyword of a removed item form, kept only for its diagnostic.

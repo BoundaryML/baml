@@ -2,7 +2,7 @@
 //! [`spawn_launch`], which reads what a `spawn` starts out of its `Plan`
 //! (including its `baml.sync.Semaphore`s).
 //!
-//! `CancelToken` is a `@@rust_type` class whose state is its payload.
+//! `CancelToken` is a `rust class` whose state is its payload.
 
 use std::sync::Arc;
 
@@ -13,7 +13,10 @@ use bex_vm_types::{
 };
 
 use super::{BamlClassSpawnCancelToken, BamlNamespaceSpawn, PackageBamlImpl, copy, view};
-use crate::{BexVm, errors::VmInternalError};
+use crate::{
+    BexVm,
+    errors::{VmInternalError, VmRustFnError},
+};
 
 /// The tokens a `baml.spawn.CancelToken` value fires on (see
 /// [`CancelTokenState`]), or `None` if the value is not a `CancelToken`
@@ -54,11 +57,11 @@ impl BamlClassSpawnCancelToken for PackageBamlImpl {
     // The generated trait fixes the return type as `Value` (the heap
     // `CancelToken` instance), so it cannot return `Self`.
     #[allow(clippy::new_ret_no_self)]
-    fn new(vm: &mut BexVm) -> Value {
-        alloc_cancel_token(vm, CancelTokenState::fresh())
+    fn new(vm: &mut BexVm) -> Result<Value, VmRustFnError> {
+        Ok(alloc_cancel_token(vm, CancelTokenState::fresh()))
     }
 
-    fn any(vm: &mut BexVm, tokens: &[Value]) -> Value {
+    fn any(vm: &mut BexVm, tokens: &[Value]) -> Result<Value, VmRustFnError> {
         // Holds its inputs instead of forwarding them (see `CancelTokenState`),
         // under a fresh own token so cancelling the composite stays one-way.
         let inputs = tokens
@@ -66,16 +69,27 @@ impl BamlClassSpawnCancelToken for PackageBamlImpl {
             .filter_map(|&token| cancel_token_members(vm, token))
             .flatten()
             .collect::<Vec<_>>();
-        alloc_cancel_token(vm, CancelTokenState::new(CancellationToken::new(), inputs))
+        Ok(alloc_cancel_token(
+            vm,
+            CancelTokenState::new(CancellationToken::new(), inputs),
+        ))
     }
 
-    fn cancel(_vm: &BexVm, canceltoken: &view::spawn::CancelToken<'_>) -> i64 {
-        // Best-effort under concurrent cancels (see `CancelTokenState::cancel`).
-        i64::from(canceltoken.payload().cancel())
+    fn cancel(vm: &mut BexVm, canceltoken: &Value) -> Result<i64, VmRustFnError> {
+        let canceltoken = view::spawn::CancelToken {
+            instance: vm.as_rust_instance(canceltoken)?,
+        };
+        Ok(
+            // Best-effort under concurrent cancels (see `CancelTokenState::cancel`).
+            i64::from(canceltoken.payload().cancel()),
+        )
     }
 
-    fn is_cancelled(_vm: &BexVm, canceltoken: &view::spawn::CancelToken<'_>) -> bool {
-        canceltoken.payload().is_cancelled()
+    fn is_cancelled(vm: &mut BexVm, canceltoken: &Value) -> Result<bool, VmRustFnError> {
+        let canceltoken = view::spawn::CancelToken {
+            instance: vm.as_rust_instance(canceltoken)?,
+        };
+        Ok(canceltoken.payload().is_cancelled())
     }
 }
 
