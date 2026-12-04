@@ -151,7 +151,11 @@ size_t baml_lib_describe(uint8_t *out, size_t cap);
 /*
  * Counters as JSON ("calls_in_flight", "max_calls", "sync_inline",
  * "sync_submitted", "refused_full", "guests", "events_queued",
- * "results_kept"), copied like baml_lib_describe. For monitoring and tests.
+ * "results_kept", "generation"), copied like baml_lib_describe. For
+ * monitoring and tests. "generation" is the number of this library's
+ * successful baml_lib_init in the process: it goes up at every successful
+ * init and never repeats within a process, so a thread that waited across a
+ * shutdown and a new init can tell (the wake fd's number may be reused).
  * The length can change between two calls: copy again while the returned
  * length is larger than `cap`.
  */

@@ -1903,6 +1903,10 @@ fn shared_shutdown_then_init_again() {
         host.sync("triple", &W::new().arg().i64(2).bytes()),
     );
     assert_eq!(v, json!(6));
+    let gen_before = host.stats()["generation"]
+        .as_u64()
+        .expect("stats has a generation");
+    assert!(gen_before >= 1);
     // SAFETY: the symbols have the declared C signatures; no other thread uses this copy.
     unsafe {
         let shutdown: ShutdownFn = *host.lib.get(b"baml_lib_shutdown").unwrap();
@@ -1945,6 +1949,9 @@ fn shared_shutdown_then_init_again() {
             3
         );
     }
+    // A new library: a new generation (a refused second init changes nothing).
+    let gen_after = host.stats()["generation"].as_u64().unwrap();
+    assert!(gen_after > gen_before, "{gen_before} then {gen_after}");
     let v = host.returned(
         "triple",
         host.sync("triple", &W::new().arg().i64(5).bytes()),
