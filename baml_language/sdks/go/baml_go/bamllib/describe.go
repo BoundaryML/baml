@@ -181,7 +181,12 @@ func (n *TypeNode) canonicalKey(p *Program) string {
 			keys[i] = m.canonicalKey(p)
 		}
 		sort.Strings(keys)
-		return "union(" + strings.Join(slices.Compact(keys), ",") + ")"
+		keys = slices.Compact(keys)
+		if len(keys) == 1 {
+			// As the generator's type_key: one key left is that key.
+			return keys[0]
+		}
+		return "union(" + strings.Join(keys, ",") + ")"
 	default:
 		return n.key(p)
 	}

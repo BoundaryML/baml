@@ -428,15 +428,19 @@ func (p *Program) resolveSite(i int, typeErr []error) {
 		s.node = node
 	}
 	if node != nil && node.Kind != "union" {
-		// The library can collapse a union whose members it carries alike
-		// (bigint literals are bigints): the generated code then picks the
-		// member by value.
+		// The library writes a union whose members it carries alike (an
+		// enum and its variants, bigint and bigint literals) as that one
+		// type, with no member index: the generated code then reads the
+		// type and picks the member by value. Only when every generated
+		// member has that key.
 		key := node.canonicalKey(p)
+		collapsed := len(spec.Members) > 0
 		for _, want := range spec.Members {
-			if want == key {
-				s.collapsed = true
-				return
-			}
+			collapsed = collapsed && want == key
+		}
+		if collapsed {
+			s.collapsed = true
+			return
 		}
 	}
 	if node == nil || node.Kind != "union" {

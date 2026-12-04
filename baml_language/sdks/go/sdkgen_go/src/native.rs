@@ -133,7 +133,8 @@ fn ambiguous_union(
 ) -> Option<String> {
     match ty {
         GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
-            let members = key.members();
+            // Members the library carries alike are one member there.
+            let members = &distinct_library_members(key.members());
             let lists = members
                 .iter()
                 .filter(|m| matches!(m, GoTy::List(_)))
@@ -286,18 +287,25 @@ fn supported(
             supported(value, pool, projection, visiting)
         }
         GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
-            // The library carries every variant of an enum as the enum, so
-            // two variants of one enum in a union cannot be told apart by
-            // member index.
-            let mut variant_enums = BTreeSet::new();
-            for member in key.members() {
-                if let GoTy::EnumVariant(name, _) = member
-                    && !variant_enums.insert(name.clone())
+            // Members the library carries alike (an enum and its variants,
+            // bigint and bigint literals, and containers of them) are one
+            // member there, or the whole union when nothing else is left:
+            // the generated code tells them apart by value, which it can do
+            // through lists, maps and optionals but not through tuples or
+            // unions.
+            for group in alike_groups(key.members()) {
+                if group.len() > 1
+                    && let Some(member) = group
+                        .iter()
+                        .find(|&&index| !pickable(&key.members()[index]))
                 {
                     return Err(format!(
-                        "a union of several variants of enum `{name}` is not supported natively yet"
+                        "union members that the native library carries as one type ({}) can only be told apart by value through lists, maps and optionals",
+                        type_key(&key.members()[*member])
                     ));
                 }
+            }
+            for member in key.members() {
                 supported(member, pool, projection, visiting)?;
             }
             Ok(())
@@ -474,6 +482,80 @@ fn split_top_level(keys: &str) -> Vec<String> {
     out
 }
 
+/// The indices of `members` grouped by [`type_key`], in order of first
+/// appearance: each group is one member of the library's union (the library
+/// carries enum variants as their enum and bigint literals as bigints, and
+/// removes duplicates).
+fn alike_groups(members: &[GoTy]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for (index, member) in members.iter().enumerate() {
+        let key = type_key(member);
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, group)) => group.push(index),
+            None => groups.push((key, vec![index])),
+        }
+    }
+    groups.into_iter().map(|(_, group)| group).collect()
+}
+
+/// One member per library member: the first of each group.
+fn distinct_library_members(members: &[GoTy]) -> Vec<GoTy> {
+    alike_groups(members)
+        .into_iter()
+        .map(|group| members[group[0]].clone())
+        .collect()
+}
+
+/// Whether the library writes a union of `members` as one plain type, with
+/// no member index (its members all carry alike).
+fn collapses(members: &[GoTy]) -> bool {
+    members.len() > 1 && alike_groups(members).len() == 1
+}
+
+/// The type the library carries for `ty`: enum variants are their enum and
+/// bigint literals are bigints, also inside lists, maps and optionals. Its
+/// Go type is the same as `ty`'s.
+fn erased(ty: &GoTy) -> GoTy {
+    match ty {
+        GoTy::EnumVariant(name, _) => GoTy::Enum(name.clone()),
+        GoTy::Literal(GoLiteral::Bigint(_)) => GoTy::Bigint,
+        GoTy::List(inner) => GoTy::List(Box::new(erased(inner))),
+        GoTy::Optional(inner) => GoTy::Optional(Box::new(erased(inner))),
+        GoTy::Map { key, value } => GoTy::Map {
+            key: Box::new(erased(key)),
+            value: Box::new(erased(value)),
+        },
+        other => other.clone(),
+    }
+}
+
+/// Whether a value of `ty` can be told from the other members of its
+/// group by looking at it (see [`erased`]).
+fn pickable(ty: &GoTy) -> bool {
+    match ty {
+        // `bigint` and an optional bigint have one Go type, so an optional
+        // bigint literal (`**big.Int`) has another than its erased type.
+        GoTy::Optional(inner) if matches!(inner.as_ref(), GoTy::Literal(GoLiteral::Bigint(_))) => {
+            false
+        }
+        GoTy::List(inner) | GoTy::Optional(inner) => pickable(inner),
+        GoTy::Map { key, value } => pickable(key) && pickable(value),
+        GoTy::Tuple(_) | GoTy::TypedUnion(_) | GoTy::DynamicUnion { .. } | GoTy::Json => false,
+        _ => true,
+    }
+}
+
+/// Whether `ty` holds an enum variant or a bigint literal, whose values a
+/// check must look at.
+fn narrower_than_erased(ty: &GoTy) -> bool {
+    match ty {
+        GoTy::EnumVariant(..) | GoTy::Literal(GoLiteral::Bigint(_)) => true,
+        GoTy::List(inner) | GoTy::Optional(inner) => narrower_than_erased(inner),
+        GoTy::Map { key, value } => narrower_than_erased(key) || narrower_than_erased(value),
+        _ => false,
+    }
+}
+
 /// Where a union site's path starts.
 #[derive(Clone, Copy)]
 enum SiteRoot {
@@ -561,6 +643,8 @@ pub(crate) struct NativeRenderer<'a> {
     encoders: HashMap<(GoTy, BaseName), String>,
     /// Self-describing encoders.
     dyn_encoders: HashMap<(GoTy, BaseName), String>,
+    /// Value checks of union members the library carries alike.
+    fits: HashMap<(GoTy, BaseName), String>,
     /// Decoders of values with no union inside (site-independent).
     decoders: HashMap<(GoTy, BaseName), String>,
     class_decoders: HashMap<Name, String>,
@@ -599,6 +683,7 @@ impl<'a> NativeRenderer<'a> {
             sites: Vec::new(),
             encoders: HashMap::new(),
             dyn_encoders: HashMap::new(),
+            fits: HashMap::new(),
             decoders: HashMap::new(),
             class_decoders: HashMap::new(),
             class_encoders: HashMap::new(),
@@ -798,6 +883,69 @@ impl<'a> NativeRenderer<'a> {
     // ------------------------------------------------------------ enums
 
     /// (index function, decode function) of an enum.
+    /// The Go constant of enum variant `variant` of `name`.
+    fn variant_ident(&self, name: &Name, variant: &BaseName) -> String {
+        self.names
+            .project(
+                &BamlFqn::symbol(name).member(variant),
+                GoNameKind::EnumVariant,
+                GoVisibility::Exported,
+            )
+            .identifier(self.root_go)
+            .to_string()
+    }
+
+    /// A function that reports whether a Go value of the erased type of
+    /// `ty` (see [`erased`]) is a value of `ty`: the variant, the literal,
+    /// every element. Only for types [`narrower_than_erased`].
+    fn fits_fn(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+        let key = (ty.clone(), owner.clone());
+        if let Some(function) = self.fits.get(&key) {
+            return function.clone();
+        }
+        let function = self.fresh("Fits");
+        self.fits.insert(key, function.clone());
+        let go = self.go_type(ty, owner);
+        let body = match ty {
+            GoTy::EnumVariant(name, variant) => {
+                format!("\treturn v == {}\n", self.variant_ident(name, variant))
+            }
+            GoTy::Literal(GoLiteral::Bigint(_)) => {
+                let literal = self.literal_value(ty);
+                format!("\treturn v != nil && v.Cmp({literal}) == 0\n")
+            }
+            GoTy::Optional(inner) => {
+                let inner_fn = self.fits_fn(inner, owner);
+                format!("\treturn v == nil || {inner_fn}(*v)\n")
+            }
+            GoTy::List(inner) => {
+                let inner_fn = self.fits_fn(inner, owner);
+                format!(
+                    "\tfor _, e := range v {{\n\t\tif !{inner_fn}(e) {{\n\t\t\treturn false\n\t\t}}\n\t}}\n\treturn true\n"
+                )
+            }
+            GoTy::Map { key, value } => {
+                let key_fn = narrower_than_erased(key).then(|| self.fits_fn(key, owner));
+                let value_fn = narrower_than_erased(value).then(|| self.fits_fn(value, owner));
+                let (header, check) = match (key_fn, value_fn) {
+                    (Some(k), Some(e)) => ("k, e", format!("!{k}(k) || !{e}(e)")),
+                    (Some(k), None) => ("k", format!("!{k}(k)")),
+                    (None, Some(e)) => ("_, e", format!("!{e}(e)")),
+                    (None, None) => unreachable!(),
+                };
+                format!(
+                    "\tfor {header} := range v {{\n\t\tif {check} {{\n\t\t\treturn false\n\t\t}}\n\t}}\n\treturn true\n"
+                )
+            }
+            _ => unreachable!(),
+        };
+        let _ = write!(
+            self.helpers,
+            "func {function}(v {go}) bool {{\n{body}}}\n\n"
+        );
+        function
+    }
+
     fn enum_codec(&mut self, name: &Name) -> (String, String) {
         if let Some(codec) = self.enum_codecs.get(name) {
             return codec.clone();
@@ -993,16 +1141,34 @@ impl<'a> NativeRenderer<'a> {
                     "{tabs}if {value} == nil {{\n{tabs}\t\u{1}w.Present(false)\n{tabs}}} else {{\n{tabs}\t\u{1}w.Present(true)\n{tabs}\t\u{1}w.Any({NATIVE}.Program, {value}, {depth})\n{tabs}}}\n"
                 )
             }
-            GoTy::DynamicUnion { key, .. }
-                if key.members().iter().all(|member| {
-                    matches!(member, GoTy::Bigint | GoTy::Literal(GoLiteral::Bigint(_)))
-                }) =>
-            {
-                // Collapsed to `bigint` by the library, as with a typed union.
-                self.imports
-                    .add_generator(GeneratorIdent::BigPackage, "math/big");
+            GoTy::DynamicUnion { key, .. } if collapses(key.members()) => {
+                // The library writes the union as the one type its members
+                // carry as (see `collapses`): the typed form of that type,
+                // once the value is one of the members.
+                let members = key.members();
+                let general = erased(&members[0]);
+                let go = self.go_type(&general, owner);
+                let mut checks = Vec::new();
+                let mut any_value = false;
+                for member in members {
+                    if narrower_than_erased(member) {
+                        checks.push(format!("{}(_bamlU_)", self.fits_fn(member, owner)));
+                    } else {
+                        any_value = true;
+                    }
+                }
+                let check = if any_value {
+                    String::new()
+                } else {
+                    format!(
+                        "{tabs}\tif !({}) {{\n{tabs}\t\t\u{1}w.FailMismatch(\"%v is none of the union's members\", _bamlU_)\n{tabs}\t}}\n",
+                        checks.join(" || ")
+                    )
+                };
+                let stmt = self.encode_stmt(&general, owner, "_bamlU_", depth, indent + 1);
                 format!(
-                    "{tabs}if _bamlBig_, ok := {value}.(*big.Int); ok {{\n{tabs}\t\u{1}w.Bigint(_bamlBig_)\n{tabs}}} else {{\n{tabs}\t\u{1}w.Failf(\"a Go %T is not a bigint\", {value})\n{tabs}}}\n"
+                    "{tabs}if _bamlU_, ok := {value}.({go}); ok {{\n{check}{stmt}{tabs}}} else {{\n{tabs}\t\u{1}w.Failf(\"a Go %T is not a {}\", {value})\n{tabs}}}\n",
+                    go.replace('"', "")
                 )
             }
             GoTy::DynamicUnion { key, .. } => {
@@ -1010,23 +1176,29 @@ impl<'a> NativeRenderer<'a> {
                 self.register_members(key.members(), owner);
                 line(format!("\u{1}w.Any({NATIVE}.Program, {value}, {depth})"))
             }
-            GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
+            GoTy::Enum(name) => {
                 let (index_fn, _) = self.enum_codec(name);
                 line(format!("\u{1}w.U32({index_fn}(\u{1}w, {value}))"))
+            }
+            // A variant crosses as its enum; another variant is an error, as
+            // for literals.
+            GoTy::EnumVariant(name, variant) => {
+                let (index_fn, _) = self.enum_codec(name);
+                let constant = self.variant_ident(name, variant);
+                format!(
+                    "{tabs}if {value} != {constant} {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the enum variant %v\", {value}, {constant})\n{tabs}}}\n{tabs}\u{1}w.U32({index_fn}(\u{1}w, {value}))\n"
+                )
             }
             GoTy::Class(name, _) => {
                 let encoder = self.class_encoder(name);
                 line(format!("{encoder}(\u{1}w, {value}, {depth}+1)"))
             }
-            GoTy::TypedUnion(union)
-                if union.members().iter().all(|member| {
-                    matches!(member, GoTy::Bigint | GoTy::Literal(GoLiteral::Bigint(_)))
-                }) =>
-            {
-                // The library carries bigint literals as bigints, so a union
-                // of them is a plain bigint there.
-                let encoder = self.big_union_encoder(ty, owner);
-                line(format!("{encoder}(\u{1}w, {value})"))
+            GoTy::TypedUnion(union) if collapses(union.members()) => {
+                // The library writes the union as the one type its members
+                // carry as (an enum and its variants, bigint and bigint
+                // literals): the typed form of the arm's value.
+                let encoder = self.collapsed_union_encoder(ty, owner);
+                line(format!("{encoder}(\u{1}w, {value}, {depth})"))
             }
             GoTy::TypedUnion(_) => {
                 // Host to library, a union is written self-describing.
@@ -1179,7 +1351,7 @@ impl<'a> NativeRenderer<'a> {
     }
 
     /// Writes a union of bigints and bigint literals as the bigint it holds.
-    fn big_union_encoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+    fn collapsed_union_encoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
         let key = (ty.clone(), owner.clone());
         if let Some(encoder) = self.encoders.get(&key) {
             return encoder.clone();
@@ -1189,7 +1361,7 @@ impl<'a> NativeRenderer<'a> {
         };
         self.lib_import();
         self.use_owner_package(owner);
-        let function = self.fresh("EncodeBigUnion");
+        let function = self.fresh("EncodeCollapsedUnion");
         self.encoders.insert(key, function.clone());
         let go = self.go_type(ty, owner);
         let names: &'a GoNames = self.names;
@@ -1202,13 +1374,16 @@ impl<'a> NativeRenderer<'a> {
                 .wrapper()
                 .identifier(self.root_go)
                 .to_string();
-            let value = if matches!(member, GoTy::Literal(_)) {
-                self.literal_value(member)
+            // A literal arm writes its literal; any other arm its value in
+            // the member's own typed form, which checks variants.
+            let stmt = if matches!(member, GoTy::Literal(_)) {
+                let literal = self.literal_value(member);
+                self.encode_stmt(&erased(member), owner, &literal, "d", 2)
             } else {
                 uses_value = true;
-                "a.Value".to_string()
+                self.encode_stmt(member, owner, "a.Value", "d", 2)
             };
-            let _ = writeln!(clauses, "\tcase {wrapper}:\n\t\t\u{1}w.Bigint({value})");
+            let _ = write!(clauses, "\tcase {wrapper}:\n{stmt}");
         }
         let switch = if uses_value {
             "switch a := v.Variant().(type)"
@@ -1217,7 +1392,7 @@ impl<'a> NativeRenderer<'a> {
         };
         let _ = writeln!(
             self.helpers,
-            "func {function}(w *{LIB}.Writer, v {go}) {{\n\t{switch} {{\n{clauses}\tdefault:\n\t\t\u{1}w.Failf(\"zero or invalid {} union value\")\n\t}}\n}}\n",
+            "func {function}(w *{LIB}.Writer, v {go}, d int) {{\n\t{switch} {{\n{clauses}\tdefault:\n\t\t\u{1}w.Failf(\"zero or invalid {} union value\")\n\t}}\n}}\n",
             go.rsplit('.').next().unwrap_or(&go)
         );
         function
@@ -1302,8 +1477,17 @@ impl<'a> NativeRenderer<'a> {
                 self.native_import();
                 let (index_fn, _) = self.enum_codec(name);
                 let slot = self.type_slot(name);
+                let check = match ty {
+                    GoTy::EnumVariant(_, variant) => {
+                        let constant = self.variant_ident(name, variant);
+                        format!(
+                            "{tabs}if {value} != {constant} {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the enum variant %v\", {value}, {constant})\n{tabs}}}\n"
+                        )
+                    }
+                    _ => String::new(),
+                };
                 format!(
-                    "{tabs}\u{1}w.U8({LIB}.TagEnum)\n{tabs}\u{1}w.U32({NATIVE}.Program.TypeID({slot}))\n{tabs}\u{1}w.U32({index_fn}(\u{1}w, {value}))\n"
+                    "{check}{tabs}\u{1}w.U8({LIB}.TagEnum)\n{tabs}\u{1}w.U32({NATIVE}.Program.TypeID({slot}))\n{tabs}\u{1}w.U32({index_fn}(\u{1}w, {value}))\n"
                 )
             }
             GoTy::Class(name, _) => {
@@ -1514,112 +1698,94 @@ impl<'a> NativeRenderer<'a> {
         } else {
             None
         };
-        // A bigint literal crosses as a bigint, and the library may collapse
-        // a union of them to `bigint`: such members are told apart by value.
-        let by_value = members
-            .iter()
-            .any(|member| matches!(member, GoTy::Literal(GoLiteral::Bigint(_))));
-        let wrap = |value: String| {
-            if typed && nullable {
-                format!("\t\tx := {value}\n\t\treturn &x\n")
-            } else {
-                format!("\t\treturn {value}\n")
-            }
-        };
-        let mut arms = String::new();
-        let mut big_arms = Vec::new();
-        for (index, member) in members.iter().enumerate() {
-            let is_big = matches!(member, GoTy::Bigint | GoTy::Literal(GoLiteral::Bigint(_)));
-            if by_value && is_big {
-                big_arms.push(index);
-                continue;
-            }
-            let expr = self.decode_expr(member, owner, &child.step(format!("m{index}")), "d+1");
-            let _ = writeln!(arms, "\tcase {index}:");
-            match union_names {
+        let root_go = self.root_go;
+        // The value of arm `index` holding `expr`, returned.
+        let ret = |index: usize, expr: &str, tabs: &str| {
+            let member = &members[index];
+            let value = match union_names {
                 Some(names) => {
                     let constructor = names
                         .arm(member)
                         .constructor()
-                        .identifier(self.root_go)
+                        .identifier(root_go)
                         .to_string();
-                    let value = if matches!(member, GoTy::Literal(_)) {
+                    if matches!(member, GoTy::Literal(_)) {
                         format!("{constructor}()")
                     } else {
                         format!("{constructor}({expr})")
-                    };
-                    arms.push_str(&wrap(value));
-                }
-                None => {
-                    let _ = writeln!(arms, "\t\treturn {expr}");
-                }
-            }
-        }
-        let mut big = String::new();
-        if by_value {
-            self.imports
-                .add_generator(GeneratorIdent::BigPackage, "math/big");
-            if !big_arms.is_empty() {
-                let list = big_arms
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let _ = writeln!(arms, "\tcase {list}:\n\t\tx = \u{1}r.Bigint()");
-            }
-            let mut fallback = None;
-            big.push_str("\tswitch {\n");
-            for &index in &big_arms {
-                let member = &members[index];
-                let value = match member {
-                    GoTy::Literal(literal) => {
-                        let literal_value = self.literal_value(&GoTy::Literal(literal.clone()));
-                        let _ = writeln!(big, "\tcase x != nil && x.Cmp({literal_value}) == 0:");
-                        match union_names {
-                            Some(names) => format!(
-                                "{}()",
-                                names.arm(member).constructor().identifier(self.root_go)
-                            ),
-                            None => "x".to_string(),
-                        }
                     }
-                    _ => {
-                        fallback = Some(index);
-                        continue;
-                    }
-                };
-                big.push_str(&wrap(value));
+                }
+                None => expr.to_string(),
+            };
+            if typed && nullable {
+                format!("{tabs}x := {value}\n{tabs}return &x\n")
+            } else {
+                format!("{tabs}return {value}\n")
             }
-            if let Some(index) = fallback {
-                big.push_str("\tcase x != nil:\n");
-                let value = match union_names {
-                    Some(names) => format!(
-                        "{}(x)",
-                        names
-                            .arm(&members[index])
-                            .constructor()
-                            .identifier(self.root_go)
-                    ),
-                    None => "x".to_string(),
-                };
-                big.push_str(&wrap(value));
-            }
-            big.push_str("\t}\n\tif x != nil {\n\t\t\u{1}r.Failf(\"bigint %s is none of the union's members\", x)\n\t}\n");
-            let _ = write!(
-                out,
-                "\tvar x *big.Int\n\tif \u{1}r.SiteCollapsed({site}) {{\n\t\tx = \u{1}r.Bigint()\n\t}} else {{\n"
+        };
+        // Members the library carries alike are one library member (or the
+        // whole union, written as that one type with no index): read the
+        // value once and pick the arm by value, narrower arms first.
+        let groups = alike_groups(&members);
+        let pick = |this: &mut Self, group: &[usize], tabs: &str| {
+            let general = erased(&members[group[0]]);
+            let expr = this.decode_expr(
+                &general,
+                owner,
+                &child.step(format!("m{}", group[0])),
+                "d+1",
             );
+            let mut out = format!("{tabs}u := {expr}\n");
+            let mut fallback = None;
+            for &index in group {
+                if narrower_than_erased(&members[index]) {
+                    let check = this.fits_fn(&members[index], owner);
+                    let _ = writeln!(out, "{tabs}if {check}(u) {{");
+                    out.push_str(&ret(index, "u", &format!("{tabs}\t")));
+                    let _ = writeln!(out, "{tabs}}}");
+                } else if fallback.is_none() {
+                    fallback = Some(index);
+                }
+            }
+            match fallback {
+                Some(index) => out.push_str(&ret(index, "u", tabs)),
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "{tabs}\u{1}r.Failf(\"%v is none of the union's members\", u)\n{tabs}return v"
+                    );
+                }
+            }
+            out
+        };
+        if groups.len() == 1 && members.len() > 1 {
+            let _ = writeln!(out, "\tif \u{1}r.SiteCollapsed({site}) {{");
+            let block = pick(self, &groups[0], "\t\t");
+            out.push_str(&block);
+            out.push_str("\t}\n");
         }
         // Null is the presence byte above (unions cross flat): an index
         // always names a member.
         let _ = writeln!(out, "\tswitch \u{1}r.Arm({site}) {{");
-        out.push_str(&arms);
-        out.push_str("\t}\n");
-        if by_value {
-            out.push_str("\t}\n");
-            out.push_str(&big);
+        for group in &groups {
+            let list = group
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(out, "\tcase {list}:");
+            if let [index] = group.as_slice()
+                && !narrower_than_erased(&members[*index])
+            {
+                let member = &members[*index];
+                let expr = self.decode_expr(member, owner, &child.step(format!("m{index}")), "d+1");
+                out.push_str(&ret(*index, &expr, "\t\t"));
+            } else {
+                let block = pick(self, group, "\t\t");
+                out.push_str(&block);
+            }
         }
-        out.push_str("\treturn v\n}\n\n");
+        out.push_str("\t}\n\treturn v\n}\n\n");
         self.helpers.push_str(&out);
         function
     }
@@ -2452,6 +2618,59 @@ mod tests {
         );
         assert!(!functions.contains("case -1"), "{functions}");
         assert!(functions.contains("_bamlW_.Present(false)"), "{functions}");
+    }
+
+    #[test]
+    fn unions_the_library_writes_as_one_type_pick_the_arm_by_value() {
+        // `E0 | E0.A`: the library carries the variant as its enum and
+        // writes the union as plain `E0`, with no member index. The decoder
+        // reads the enum when the site is collapsed and picks the variant
+        // arm when the value is that variant; arguments use the typed form.
+        let e0 = user("E0");
+        let enum_ = Symbol::Enum(baml_sdkgen_types::Enum {
+            name: e0.clone(),
+            docstring: None,
+            variants: ["A", "B"]
+                .iter()
+                .map(|variant| baml_sdkgen_types::EnumVariant {
+                    name: BaseName::new(*variant),
+                    docstring: None,
+                    value: (*variant).to_string(),
+                    json_rename: None,
+                })
+                .collect(),
+            origin: origin(),
+        });
+        let union = || {
+            Ty::Union(
+                vec![
+                    Ty::Enum(e0.clone()),
+                    Ty::EnumVariant(e0.clone(), BaseName::new("A")),
+                ]
+                .into(),
+            )
+        };
+        let two = Ty::Union(
+            vec![
+                Ty::EnumVariant(e0.clone(), BaseName::new("A")),
+                Ty::EnumVariant(e0.clone(), BaseName::new("B")),
+            ]
+            .into(),
+        );
+        let pool = SymbolPool::from([
+            (e0.clone(), enum_),
+            function(&user("pick"), vec![argument("value", union())], union()),
+            function(&user("two"), vec![argument("value", two.clone())], two),
+        ]);
+        let generated = native(&pool);
+        assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+        let functions = file(&generated, "native_functions.go");
+        assert!(functions.contains("if r.SiteCollapsed(0) {"), "{functions}");
+        assert!(functions.contains("\tcase 0, 1:\n\t\tu := "), "{functions}");
+        assert!(functions.contains("return v == E0A"), "{functions}");
+        assert!(functions.contains("EncodeCollapsedUnion"), "{functions}");
+        assert!(functions.contains("is not the enum variant"), "{functions}");
+        assert!(!functions.contains("EncodeAny"), "{functions}");
     }
 
     #[test]

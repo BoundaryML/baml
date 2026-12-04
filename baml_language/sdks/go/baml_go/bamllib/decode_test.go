@@ -66,6 +66,30 @@ func TestFlatUnionArms(t *testing.T) {
 	}
 }
 
+// A union whose members the library carries alike (E0 | E0.A, 1n | bigint)
+// is written as that one type, with no member index: the site is collapsed
+// only when every generated member has that key.
+func TestCollapsedSite(t *testing.T) {
+	p := &Program{lib: &Library{desc: Description{Functions: []FuncDesc{{QualifiedName: "f", Returns: node(t, `{"kind":"bigint"}`)}}}}}
+	p.funcs = []funcSlot{{id: 0}}
+	p.m.Sites = []SiteSpec{{Func: 0, Type: -1, Parent: -1, Members: []string{"bigint", "bigint"}}}
+	p.sites = make([]site, 1)
+	p.resolveSite(0, nil)
+	if s := p.sites[0]; s.err != nil || !s.collapsed {
+		t.Fatalf("bigint | 1n: collapsed=%v err=%v", s.collapsed, s.err)
+	}
+	p.m.Sites[0].Members = []string{"bigint", "int"}
+	p.sites[0] = site{}
+	p.resolveSite(0, nil)
+	if s := p.sites[0]; s.err == nil || s.collapsed {
+		t.Fatal("a plain bigint accepted where the generated code expects bigint | int")
+	}
+	// A union that reduces to one key has that key, as type_key says.
+	if got := node(t, `{"kind":"union","members":[{"kind":"int"},{"kind":"int"}]}`).canonicalKey(nil); got != "int" {
+		t.Fatalf("canonical key = %s", got)
+	}
+}
+
 // Review N4: a bigint at a literal position must be that literal.
 func TestBigintLiteral(t *testing.T) {
 	var w Writer
