@@ -707,7 +707,39 @@ fn stage_native_edges(crate_dir: &Path) {
         ty_bool(),
     ]);
     let nullable_alias = ty_union(vec![ty_alias(na.clone()), Ty::Null]);
+    // Unions the library writes as one type, with no member index: an enum
+    // next to its own variant (also nullable, and in a class field), two
+    // variants of one enum, and lists of an enum and of its variant.
+    let e0 = user("E0");
+    let variant = |name: &str| Ty::EnumVariant(e0.clone(), BaseName::new(name));
+    let enum_and_variant = || ty_union(vec![ty_enum(e0.clone()), variant("A")]);
+    let collapsed_holder = user("CollapsedHolder");
     let pool = SymbolPool::from([
+        synthetic_enum(e0.clone(), &["A", "B"]),
+        round_trip_function(user("enum_and_variant"), enum_and_variant()),
+        round_trip_function(
+            user("nullable_variant_and_enum"),
+            ty_union(vec![
+                ty_union(vec![variant("A"), Ty::Null]),
+                ty_enum(e0.clone()),
+            ]),
+        ),
+        round_trip_function(
+            user("two_variants"),
+            ty_union(vec![variant("A"), variant("B")]),
+        ),
+        round_trip_function(
+            user("enum_lists"),
+            ty_union(vec![
+                Ty::List(Box::new(ty_enum(e0.clone()))),
+                Ty::List(Box::new(variant("A"))),
+            ]),
+        ),
+        synthetic_class(collapsed_holder.clone(), vec![("v", enum_and_variant())]),
+        round_trip_function(
+            user("round_trip_collapsed_holder"),
+            ty_class(collapsed_holder, vec![]),
+        ),
         synthetic_type_alias(a1, ty_union(vec![ty_int(), ty_bool()]), false),
         synthetic_type_alias(na, ty_union(vec![ty_int(), Ty::Null]), false),
         round_trip_function(user("flat_repeated"), repeated),

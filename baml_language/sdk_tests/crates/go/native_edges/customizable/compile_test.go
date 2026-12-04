@@ -14,7 +14,8 @@ import (
 // `new`, a returned union with two list members (#5857 reviews), and the
 // flat-union cases of format 3: (int | bool)? | bool, A1 | bool with
 // A1 = int | bool, ((bool | null) | int) | bool, and NA | null with
-// NA = int?.
+// NA = int?; and unions the library writes as one type (E0 | E0.A, also
+// nullable and as a class field, E0.A | E0.B, E0[] | E0.A[]).
 var (
 	_ func(context.Context, *native_sdk.StringOrIntOrBool, ...baml_go.CallOption) (*native_sdk.StringOrIntOrBool, error) = native_sdk.Direct
 	_                                                                                                                    = native_sdk.RoundTripHolder
