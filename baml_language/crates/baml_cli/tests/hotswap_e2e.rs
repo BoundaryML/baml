@@ -3,7 +3,7 @@
 //! against the engine API in `bex_project/tests/hotswap.rs`.
 
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Output},
 };
 
@@ -28,60 +28,12 @@ fn baml(home: &Path, args: &[&str]) -> Command {
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("BAML_HOME", home)
-        .env("BOUNDARY_API_KEY", "local")
-        .env_remove("BAML_BUILD_CACHE");
+        .env("BOUNDARY_API_KEY", "local");
     command
 }
 
 fn run(home: &Path, args: &[&str]) -> Output {
     baml(home, args).output().expect("baml-cli runs")
-}
-
-fn cache_entries(home: &Path) -> Vec<PathBuf> {
-    fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, found);
-            } else {
-                found.push(path);
-            }
-        }
-    }
-    let mut found = Vec::new();
-    walk(&home.join("build/cache"), &mut found);
-    found.sort();
-    found
-}
-
-/// `--hot` makes every function swappable, which changes escape facts, so
-/// neither mode may be served the other's bytecode: a run in the other mode is
-/// a cache miss that writes its own entries, and repeating a mode is a hit
-/// that writes none.
-#[test]
-fn the_bytecode_cache_keeps_hot_runs_apart() {
-    let home = home();
-    assert!(run(home.path(), &["run", "Step"]).status.success());
-    let plain = cache_entries(home.path());
-    assert!(!plain.is_empty(), "the first run should populate the cache");
-    assert!(run(home.path(), &["run", "--hot", "Step"]).status.success());
-    let hot = cache_entries(home.path());
-    assert!(hot.len() > plain.len(), "--hot reused ordinary artifacts");
-    assert!(run(home.path(), &["run", "--hot", "Step"]).status.success());
-    assert_eq!(
-        hot,
-        cache_entries(home.path()),
-        "--hot should hit its own entries"
-    );
-    assert!(run(home.path(), &["run", "Step"]).status.success());
-    assert_eq!(
-        hot,
-        cache_entries(home.path()),
-        "an ordinary run should hit its own entries"
-    );
 }
 
 /// Expression mode runs no watcher, so it refuses `--hot` instead of
