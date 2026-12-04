@@ -26,7 +26,7 @@ use bex2_scheduler::snapshot_array_len_and_storage;
 use crate::{
     format::{MAX_DEPTH, Writer, dyn_tag, handle_kind},
     handles::{HandleTable, Origin},
-    hostvalue::host_value_token,
+    hostvalue::{Pins, host_value_token},
     program::{
         Program, bigint_is_literal, bigint_literal, class_fields, class_name, enum_variants,
         flatten, is_host_value_class, is_opaque_class, type_args,
@@ -94,6 +94,9 @@ pub struct Encoder<'a> {
     /// The declared type of the top-level value, recorded on a handle made
     /// for a top-level function value or future (see `handles::Origin`).
     origin: Origin,
+    /// A pin per host value written: the bytes hold back each token's
+    /// dropped event until they reach the host (see `hostvalue`).
+    pub pins: Pins,
 }
 
 impl<'a> Encoder<'a> {
@@ -106,6 +109,7 @@ impl<'a> Encoder<'a> {
             path: Vec::new(),
             added: Vec::new(),
             origin: Origin::UNKNOWN,
+            pins: Vec::new(),
         }
     }
 
@@ -184,10 +188,11 @@ impl<'a> Encoder<'a> {
     /// `v` is a live instance of `baml.host.Value`.
     unsafe fn put_host_value(&mut self, v: Value) -> Result<(), String> {
         // SAFETY: caller contract; encoding does not allocate.
-        let token = unsafe { host_value_token(v) }
+        let (token, pin) = unsafe { host_value_token(v) }
             .ok_or("a host value without its token (not made by this library)")?;
         self.out.put_u8(dyn_tag::HOST_VALUE);
         self.out.put_u64(token);
+        self.pins.push(pin);
         Ok(())
     }
 
@@ -329,13 +334,14 @@ impl<'a> Encoder<'a> {
                     // `is_type` does not see bigint literal values (`[2n]` passes
                     // as a `1n[]`): the encoding checks them at every depth, and
                     // a member it refuses is undone before the next is tried.
-                    let (mark, handles) = (self.out.len(), self.added.len());
+                    let (mark, handles, pins) = (self.out.len(), self.added.len(), self.pins.len());
                     self.out.put_u32(u32::try_from(i).unwrap_or(u32::MAX));
                     // SAFETY: forwarded contract.
                     match unsafe { self.encode(v, m, depth + 1) } {
                         Ok(()) => return Ok(()),
                         Err(e) => {
                             self.out.truncate(mark);
+                            self.pins.truncate(pins);
                             for h in self.added.drain(handles..) {
                                 self.handles.release(h);
                             }

@@ -34,6 +34,7 @@ use crate::{
         flatten, is_erased, is_host_value_class, is_opaque_class, sig_params, static_str,
         type_args,
     },
+    scan,
 };
 
 /// Decodes the argument bytes of exported function `func_id` into
@@ -60,7 +61,7 @@ pub unsafe fn decode_arguments(
     let mut d = Decoder::new(program, handles, host, true, worker, bytes);
     // SAFETY: forwarded contract.
     let r = unsafe { d.arguments(func_id, func, args) };
-    d.report_unkept_tokens();
+    d.report_unkept_tokens(r.is_err(), Shape::Export(func_id));
     r
 }
 
@@ -141,7 +142,7 @@ pub unsafe fn decode_callable_arguments(
     let mut d = Decoder::new(program, handles, host, false, worker, bytes);
     // SAFETY: forwarded contract.
     let r = unsafe { d.callable_arguments(sig, args, skip) };
-    d.report_unkept_tokens();
+    d.report_unkept_tokens(r.is_err(), Shape::Callable);
     r
 }
 
@@ -182,6 +183,14 @@ impl Decoder<'_, '_, '_> {
     }
 }
 
+/// The layout of the bytes a decoder reads, for the scan of refused bytes.
+#[derive(Clone, Copy)]
+enum Shape {
+    Export(u32),
+    Callable,
+    Reply(u32),
+}
+
 /// Where values made from host bytes report: the event sink (for the drop
 /// notices of host functions and host values) and the call whose bytes
 /// these are (host functions route their host calls by it; host values name
@@ -212,7 +221,7 @@ pub fn decode_result_value(
         // SAFETY: a running worker; the caller stores the value before allocating again.
         unsafe { d.build(&dv, ty, 0) }
     })();
-    d.report_unkept_tokens();
+    d.report_unkept_tokens(r.is_err(), Shape::Reply(0));
     r
 }
 
@@ -294,7 +303,7 @@ pub fn decode_host_error(
             language: field("language"),
         })
     })();
-    d.report_unkept_tokens();
+    d.report_unkept_tokens(r.is_err(), Shape::Reply(2));
     r
 }
 
@@ -371,6 +380,8 @@ struct Decoder<'p, 'w, 'a> {
     /// Host functions are accepted (exported functions' arguments only).
     host_fns: bool,
     worker: &'w mut OSWorker,
+    /// The whole input (for the scan of refused bytes).
+    bytes: &'a [u8],
     r: Reader<'a>,
     /// The declared type of the top-level parameter being decoded: function
     /// values and futures carry no type at run time, so one is accepted only
@@ -418,6 +429,7 @@ impl<'p, 'w, 'a> Decoder<'p, 'w, 'a> {
             host,
             host_fns,
             worker,
+            bytes,
             r: Reader::new(bytes),
             param: Origin::UNKNOWN,
             tokens: Vec::new(),
@@ -425,11 +437,31 @@ impl<'p, 'w, 'a> Decoder<'p, 'w, 'a> {
     }
 
     /// Reports every token read whose object was not made (see `tokens`).
-    fn report_unkept_tokens(&mut self) {
+    /// When the bytes were refused (`failed`), also every token after the
+    /// point where decoding stopped, found by a scan of the whole input (it
+    /// reads the same layout, so its first tokens are the ones read here).
+    fn report_unkept_tokens(&mut self, failed: bool, shape: Shape) {
+        let found = if failed {
+            match shape {
+                Shape::Export(id) => scan::export_arg_tokens(self.program, id, self.bytes),
+                Shape::Callable => scan::callable_arg_tokens(self.program, self.bytes),
+                Shape::Reply(status) => scan::reply_tokens(self.program, status, self.bytes),
+            }
+        } else {
+            Vec::new()
+        };
+        debug_assert!(
+            found.len() < self.tokens.len()
+                || found.iter().zip(&self.tokens).all(|(a, (b, _))| a == b),
+            "the scan reads the decoder's layout"
+        );
         for &(token, kept) in &self.tokens {
             if !kept {
                 report_unkept(&self.host.sink, token, self.host.call);
             }
+        }
+        for &token in found.iter().skip(self.tokens.len()) {
+            report_unkept(&self.host.sink, token, self.host.call);
         }
         self.tokens.clear();
     }

@@ -31,7 +31,9 @@ Format version: **5** (reported as `"format": 5` by `baml_lib_describe`). Versio
   counts one level per tag.
 - Every type a signature can carry is listed by `describe`: the program's own
   classes and enums, and those of other packages (`baml.time.Duration`) that an
-  exported signature names, with their qualified names.
+  exported signature names, with their qualified names. Two types can share
+  a `name` (a program's own `HostCallable` next to `baml.errors.HostCallable`):
+  hosts name classes and enums by `qualified_name`, which is unique.
 
 ## Two forms
 
@@ -263,17 +265,37 @@ it is a `u64` token the host chooses; the library never interprets it.
   `HOST_VALUE_DROPPED`: `host_fn` holds the token, `call` the call whose
   arguments or host reply brought it in.
 
-Counting rule: every time the host sends a token, the library makes one
-object and later sends exactly one `HOST_VALUE_DROPPED` for it. A token
-crossing back out changes nothing. So a host keeps a count per token: one up
-per send, one down per event, and forgets the token at zero. The same token
-sent twice is two objects and two events. Bytes the library refuses (a call
-refused at its arguments, a host reply it cannot accept) may stop before
-some token: every token it read still gets its one event, a token it did not
-read gets none, and a call refused before its arguments were read (too many
-calls in flight, an unknown function, shutting down) reads none. A host
-forgets every token at `baml_lib_shutdown`: objects still alive then send
-no event.
+Counting rule: every token in bytes the library accepted (a call that got
+a call id, a reply that got OK) gets exactly one dropped event, whatever
+then happened to those bytes; the dropped event for a token is the last
+event that names it. The only exception is malformed bytes: tokens after
+the point where parsing failed are not reported. Bytes whose layout the
+library cannot know count as malformed from their first byte: the
+arguments of a call to an unknown function id or target kind, and a reply
+with an unknown status.
+
+So a host keeps a count per token: one up per send, one down per event, and
+forgets the token (frees its object) at zero. A token crossing back out
+changes nothing. The same token sent twice is two sends and two events.
+"Whatever then happened" covers everything after acceptance: arguments the
+call decoded and kept, arguments it refused for their type (every token in
+them, also after the refused value), arguments never decoded because the
+call was refused (too many calls in flight, shutting down), cancelled or
+timed out before it started, and a reply dropped because its task stopped
+waiting (a cancel or deadline racing the reply, a `baml_lib_reply_sync`
+after the deadline) or refused as a contract violation. The library makes
+the token's object, or, when it does not, finds the token in the bytes
+without building anything and reports it.
+
+"The last event that names it": an event, a `call_sync` / `reply_sync`
+result or a result kept for `baml_lib_take` that carries a token holds back
+that token's dropped event until the host has it (the event is popped, the
+result is returned or taken). A failure nobody awaited (`UNHANDLED`) holds
+back the dropped events of the tokens in it until it is posted. So a host
+never sees a token after it freed the token's object.
+
+`baml_lib_shutdown` is outside the rule: a host forgets every token at
+shutdown, and objects still alive then send no event.
 
 ## Host errors
 
@@ -426,6 +448,7 @@ Each finished call has a status and bytes:
 | Exited | 3 | the code passed to `baml.sys.exit`, as `i64` |
 | Cancelled | 4 | nothing. The host's cancel ended the call: before it started, or where its code waited (sleep, I/O, an await, a host call) |
 | TimedOut | 5 | nothing. The call's deadline (`timeout_ms`) passed and ended the call where its code waited. Like cancellation, it acts where the code waits (sleep, I/O, await); code that only computes runs on. If the host also cancelled the call, the first of the two decides the status |
+| Refused | 6 | a UTF-8 message, not length-prefixed. The library did not run the call (bad arguments, an unknown function id, handle or target kind, too many calls in flight, a function that can wait on a platform that cannot switch tasks, an internal failure), or could not copy its result or thrown value (a cycle, more than 256 levels, a type object). In the last case the function did run |
 
 The status says what ended the call. A call whose code ran to its end
 reports Returned or Threw (or Panicked, Exited) with its value, whatever
@@ -437,7 +460,6 @@ cancellation that the cancel or the deadline raised where the code waited
 ended the call. A host reply the library could not accept is the exception:
 the call ends with the contract violation (see Host functions) however its
 code went on.
-| Refused | 6 | a UTF-8 message, not length-prefixed. The library did not run the call (bad arguments, an unknown function id, handle or target kind, too many calls in flight, a function that can wait on a platform that cannot switch tasks, an internal failure), or could not copy its result or thrown value (a cycle, more than 256 levels, a type object). In the last case the function did run |
 
 ## Limits and checks
 

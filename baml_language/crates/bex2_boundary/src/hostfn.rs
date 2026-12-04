@@ -125,6 +125,7 @@ unsafe extern "C" fn drop_notice(data: *mut c_void) {
             bytes: Vec::new(),
             reply: 0,
             host_fn: notice.host_fn,
+            pins: Vec::new(),
         });
     }
 }
@@ -363,7 +364,7 @@ unsafe fn call_host(
     }
     // 1. The arguments, self-describing (`u32` count, then values). Encoding
     //    reads the heap and never allocates on it.
-    let bytes = {
+    let (bytes, pins) = {
         // SAFETY: the running task's worker.
         let w = unsafe { &mut *worker };
         let mut enc = Encoder::new(&lib.program, lib.handles(), w);
@@ -389,7 +390,7 @@ unsafe fn call_host(
                 )
             };
         }
-        enc.out
+        (enc.out, std::mem::take(&mut enc.pins))
     };
     // 2. Register and post the call for the call this task is running (its
     //    call tag), not the one that made the closure.
@@ -405,7 +406,7 @@ unsafe fn call_host(
         // SAFETY: the calling worker.
         return unsafe { raise_cancelled(Some(lib), worker) };
     }
-    let slot = lib.post_host_call(task, generation, call, host_fn, bytes);
+    let slot = lib.post_host_call(task, generation, call, host_fn, bytes, pins);
     crate::library::debug_delay(crate::library::DebugPoint::Post);
     // 3. Wait. The reply stores the result and wakes us under the slot's lock,
     //    so a wake never outlives the wait it is for. The flag is cleared
@@ -447,6 +448,10 @@ unsafe fn call_host(
             sig.throws
         }
         REPLY_THREW => {
+            // Accepted bytes never decoded: their tokens are reported.
+            for t in crate::scan::reply_tokens(&lib.program, status, &data) {
+                crate::hostvalue::report_unkept(&ctx.sink, t, call);
+            }
             // SAFETY: the live worker of the running task.
             return unsafe {
                 violation(

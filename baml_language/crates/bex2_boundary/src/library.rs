@@ -45,7 +45,9 @@ use crate::{
     decode::{HostCtx, decode_arguments, decode_callable_arguments},
     encode::Encoder,
     handles::{HandleTable, Origin, visit_handles},
+    hostvalue::{Pins, report_unkept},
     program::{Program, static_str},
+    scan,
 };
 
 /// How a call ended. The numbers are part of the C ABI.
@@ -110,10 +112,18 @@ pub struct Event {
     pub bytes: Vec<u8>,
     pub reply: u64,
     pub host_fn: u64,
+    /// Pins of the host values in `bytes`: their dropped events wait until
+    /// this event has been popped (see `hostvalue`).
+    #[allow(dead_code, reason = "held only for its drop, when the event is popped")]
+    pub pins: Pins,
 }
 
 impl Event {
     pub fn finished(call: u64, status: Status, bytes: Vec<u8>) -> Self {
+        Self::finished_pinned(call, status, bytes, Vec::new())
+    }
+
+    pub fn finished_pinned(call: u64, status: Status, bytes: Vec<u8>, pins: Pins) -> Self {
         Self {
             call,
             kind: EVENT_FINISHED,
@@ -121,6 +131,7 @@ impl Event {
             bytes,
             reply: 0,
             host_fn: 0,
+            pins,
         }
     }
 
@@ -178,6 +189,10 @@ impl EventSink {
         if q.is_empty() {
             self.wake.drain();
         }
+        // The event's pins go after the lock: the last pin of a freed host
+        // value posts its dropped event, which takes the lock.
+        drop(q);
+        drop(ev);
         Ok(Some(header))
     }
 
@@ -194,6 +209,8 @@ pub struct HostCallMsg {
     pub reply: u64,
     pub host_fn: u64,
     pub args: Vec<u8>,
+    /// Pins of the host values in `args`, held until the host has them.
+    pub pins: Pins,
     /// The waiting task's slot: a queued host call whose task stopped
     /// waiting (cancelled, deadline) is dropped instead of handed over.
     slot: Arc<ReplySlot>,
@@ -201,7 +218,9 @@ pub struct HostCallMsg {
 
 /// How a `call_sync` (or `reply_sync`) returns.
 pub enum SyncOutcome {
-    Finished(Status, Vec<u8>),
+    /// The status, the bytes, and the pins of the host values in them (held
+    /// until the bytes are copied to the host, or kept for `take`).
+    Finished(Status, Vec<u8>, Pins),
     /// BAML called a host function; reply with `reply_sync`.
     HostCall(HostCallMsg),
 }
@@ -247,11 +266,13 @@ impl ReplySlot {
     /// Stores the answer and wakes the task, both under the slot's lock: the
     /// task takes the result under the same lock, so it cannot leave this
     /// wait (and start another) before the wake has landed. A wake is never
-    /// left over for a later wait.
-    fn answer(&self, runtime: &Arc<bex2_heap::Runtime>, status: u32, bytes: &[u8]) {
+    /// left over for a later wait. Returns `false` when the task had stopped
+    /// waiting: the answer was not stored, and the caller reports its tokens.
+    #[must_use]
+    fn answer(&self, runtime: &Arc<bex2_heap::Runtime>, status: u32, bytes: &[u8]) -> bool {
         let mut st = self.lock();
         if st.abandoned {
-            return;
+            return false;
         }
         st.result = Some((status, bytes.to_vec()));
         debug_delay(DebugPoint::ReplyWake);
@@ -261,8 +282,13 @@ impl ReplySlot {
         unsafe {
             bex2_scheduler::wake_task_from_io(Arc::as_ptr(runtime), self.task, self.generation);
         }
+        true
     }
 }
+
+/// A result (or host call's arguments) kept for `take`, with the pins of the
+/// host values in it.
+type Kept = (Status, Vec<u8>, Pins);
 
 /// Points where debug builds can sleep, to widen races in tests.
 #[derive(Clone, Copy)]
@@ -335,7 +361,7 @@ enum Delivery {
 
 #[derive(Default)]
 struct SyncState {
-    result: Option<(Status, Vec<u8>)>,
+    result: Option<(Status, Vec<u8>, Pins)>,
     host_calls: VecDeque<HostCallMsg>,
     /// Set when shutdown ended the call: the waiter must return without
     /// touching the library, which is being freed.
@@ -369,9 +395,9 @@ impl SyncSlot {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn fill(&self, status: Status, bytes: Vec<u8>, cut: bool) {
+    fn fill(&self, status: Status, bytes: Vec<u8>, pins: Pins, cut: bool) {
         let mut st = self.lock();
-        st.result = Some((status, bytes));
+        st.result = Some((status, bytes, pins));
         st.cut = cut;
         let wake = st.waiters != 0;
         drop(st);
@@ -466,7 +492,7 @@ pub struct Library {
     replies: Mutex<HashMap<u64, Arc<ReplySlot>>>,
     runtime: Arc<bex2_heap::Runtime>,
     /// Results of `call_sync` that did not fit the caller's buffer.
-    kept: Mutex<HashMap<u64, (Status, Vec<u8>)>>,
+    kept: Mutex<HashMap<u64, Kept>>,
     guests: Mutex<Vec<Guest>>,
     guest_count: AtomicU64,
     describe: Vec<u8>,
@@ -765,7 +791,10 @@ impl Library {
         timeout_ms: u64,
     ) -> u64 {
         let call = self.new_call_id();
+        // A call refused here has a call id: its argument tokens are
+        // reported, since it never decodes them.
         let Some(_active) = self.enter() else {
+            self.report_unread_args(call, target_kind, target, args);
             self.events.push(Event::finished(
                 call,
                 Status::Refused,
@@ -773,12 +802,14 @@ impl Library {
             ));
             return call;
         };
+        let target_id = target;
         let target = match self
             .resolve(target_kind, target, timeout_ms)
             .and_then(|t| self.admit().map(|()| t))
         {
             Ok(t) => t,
             Err(why) => {
+                self.report_unread_args(call, target_kind, target_id, args);
                 self.events
                     .push(Event::finished(call, Status::Refused, why.into_bytes()));
                 return call;
@@ -789,6 +820,7 @@ impl Library {
             && let Err(why) = self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms))
         {
             self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            self.report_unread_args(call, target_kind, target_id, args);
             self.events
                 .push(Event::finished(call, Status::Refused, why.into_bytes()));
             return call;
@@ -808,6 +840,7 @@ impl Library {
             args: args.to_vec(),
             delivery: Some(Delivery::Queue),
             ctl,
+            args_read: false,
         });
         self.sched().submit_service_call(req, token);
         call
@@ -826,20 +859,27 @@ impl Library {
         // Counted until the call is handed over (or its guest step returns):
         // `stop` waits for that, so it never stops a step that is running.
         let Some(active) = self.enter() else {
+            self.report_unread_args(call, target_kind, target, args);
             return (
                 call,
-                SyncOutcome::Finished(Status::Refused, b"the library is shutting down".to_vec()),
+                SyncOutcome::Finished(
+                    Status::Refused,
+                    b"the library is shutting down".to_vec(),
+                    Vec::new(),
+                ),
             );
         };
+        let target_id = target;
         let target = match self
             .resolve(target_kind, target, timeout_ms)
             .and_then(|t| self.admit().map(|()| t))
         {
             Ok(t) => t,
             Err(why) => {
+                self.report_unread_args(call, target_kind, target_id, args);
                 return (
                     call,
-                    SyncOutcome::Finished(Status::Refused, why.into_bytes()),
+                    SyncOutcome::Finished(Status::Refused, why.into_bytes(), Vec::new()),
                 );
             }
         };
@@ -853,9 +893,10 @@ impl Library {
             && let Err(why) = self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms))
         {
             self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            self.report_unread_args(call, target_kind, target_id, args);
             return (
                 call,
-                SyncOutcome::Finished(Status::Refused, why.into_bytes()),
+                SyncOutcome::Finished(Status::Refused, why.into_bytes(), Vec::new()),
             );
         }
         // One insertion, as before: the entry routes the call's host calls to
@@ -875,6 +916,7 @@ impl Library {
             args: args.to_vec(),
             delivery: Some(Delivery::Waiter(Arc::clone(&slot))),
             ctl,
+            args_read: false,
         });
         self.start_sync(req, token);
         drop(active);
@@ -888,20 +930,23 @@ impl Library {
         let mut st = slot.lock();
         loop {
             if st.shut_down {
-                let (status, bytes) = st.result.take().unwrap_or((Status::Cancelled, Vec::new()));
-                return SyncOutcome::Finished(status, bytes);
+                let (status, bytes, pins) =
+                    st.result
+                        .take()
+                        .unwrap_or((Status::Cancelled, Vec::new(), Vec::new()));
+                return SyncOutcome::Finished(status, bytes, pins);
             }
             if let Some(msg) = self.next_host_call(slot, &mut st) {
                 return SyncOutcome::HostCall(msg);
             }
-            if let Some((status, bytes)) = st.result.take() {
+            if let Some((status, bytes, pins)) = st.result.take() {
                 drop(st);
                 // Stop routing host calls here, then serve any that slipped in
                 // (they are pushed under the `running` lock).
                 let entry = self.running.lock().unwrap().remove(&call);
                 let mut st = slot.lock();
                 if let Some(msg) = self.next_host_call(slot, &mut st) {
-                    st.result = Some((status, bytes));
+                    st.result = Some((status, bytes, pins));
                     drop(st);
                     if let Some(entry) = entry {
                         self.running.lock().unwrap().insert(call, entry);
@@ -914,12 +959,13 @@ impl Library {
                 if wake {
                     slot.cv.notify_all();
                 }
-                return SyncOutcome::Finished(status, bytes);
+                return SyncOutcome::Finished(status, bytes, pins);
             }
             if st.done {
                 return SyncOutcome::Finished(
                     Status::Refused,
                     b"another thread waiting for this call took its result".to_vec(),
+                    Vec::new(),
                 );
             }
             st.waiters += 1;
@@ -957,8 +1003,34 @@ impl Library {
         };
         let slot = self.take_reply(reply, false)?;
         debug_delay(DebugPoint::Race);
-        slot.answer(&self.runtime, status, bytes);
+        if !slot.answer(&self.runtime, status, bytes) {
+            // Accepted, but the task stopped waiting: nothing will read it.
+            self.report_tokens(scan::reply_tokens(&self.program, status, bytes), slot.call);
+        }
         Ok(())
+    }
+
+    /// Reports `tokens` (found in bytes the library accepted and will not
+    /// decode) as dropped, for `call`.
+    fn report_tokens(&self, tokens: Vec<u64>, call: u64) {
+        for t in tokens {
+            report_unkept(&self.events, t, call);
+        }
+    }
+
+    /// Reports the tokens in the argument bytes of a call that got a call id
+    /// but whose arguments are never decoded (refused before it started,
+    /// cancelled or timed out first, shut down). An unknown function id or
+    /// target kind has no known layout: nothing is reported.
+    fn report_unread_args(&self, call: u64, target_kind: u32, target: u64, args: &[u8]) {
+        let tokens = match target_kind {
+            TARGET_EXPORT => u32::try_from(target)
+                .map(|id| scan::export_arg_tokens(&self.program, id, args))
+                .unwrap_or_default(),
+            TARGET_CALLABLE => scan::callable_arg_tokens(&self.program, args),
+            _ => Vec::new(),
+        };
+        self.report_tokens(tokens, call);
     }
 
     /// Answers a host call that `call_sync` or `reply_sync` returned, then
@@ -976,12 +1048,15 @@ impl Library {
             let slot = self.take_reply(reply, true)?;
             // Arguments `call_sync` kept for `take` (too big for the buffer)
             // are not needed once the host call is answered.
-            self.kept.lock().unwrap().remove(&reply);
+            let forgotten = self.kept.lock().unwrap().remove(&reply);
+            drop(forgotten);
             // After a cancel or a passed deadline nobody waits for the answer;
-            // the call's end is still collected below.
-            slot.answer(&self.runtime, status, bytes);
-            slot
+            // the call's end is still collected below, and the answer's
+            // tokens are reported.
+            let delivered = slot.answer(&self.runtime, status, bytes);
+            (slot, delivered)
         };
+        let (slot, delivered) = slot;
         // Not counted while waiting (as in `call_sync`): `stop` ends the wait.
         let sync = {
             let running = self.running.lock().unwrap();
@@ -990,6 +1065,9 @@ impl Library {
         let Some(sync) = sync else {
             return Err(ReplyError::Unknown);
         };
+        if !delivered {
+            self.report_tokens(scan::reply_tokens(&self.program, status, bytes), slot.call);
+        }
         Ok((slot.call, self.wait_sync(slot.call, &sync)))
     }
 
@@ -1017,6 +1095,7 @@ impl Library {
         call: u64,
         host_fn: u64,
         args: Vec<u8>,
+        pins: Pins,
     ) -> Arc<ReplySlot> {
         let reply = self.new_call_id();
         let running = self.running.lock().unwrap();
@@ -1036,6 +1115,7 @@ impl Library {
             reply,
             host_fn,
             args,
+            pins,
             slot: Arc::clone(&slot),
         };
         if let Some(sync) = sync {
@@ -1052,6 +1132,7 @@ impl Library {
             bytes: msg.args,
             reply: msg.reply,
             host_fn: msg.host_fn,
+            pins: msg.pins,
         });
         slot
     }
@@ -1063,7 +1144,15 @@ impl Library {
     /// and frees it.
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub fn abandon_reply(&self, slot: &Arc<ReplySlot>) {
-        slot.lock().abandoned = true;
+        let unread = {
+            let mut st = slot.lock();
+            st.abandoned = true;
+            st.result.take()
+        };
+        // An answer stored as the cancel landed: accepted, never read.
+        if let Some((status, bytes)) = unread {
+            self.report_tokens(scan::reply_tokens(&self.program, status, &bytes), slot.call);
+        }
         if !slot.sync {
             self.replies
                 .lock()
@@ -1214,21 +1303,29 @@ impl Library {
     }
 
     /// Keeps a `call_sync` result that did not fit the caller's buffer.
-    pub fn keep(&self, call: u64, status: Status, bytes: Vec<u8>) {
-        self.kept.lock().unwrap().insert(call, (status, bytes));
+    pub fn keep(&self, call: u64, status: Status, bytes: Vec<u8>, pins: Pins) {
+        let old = self
+            .kept
+            .lock()
+            .unwrap()
+            .insert(call, (status, bytes, pins));
+        drop(old);
     }
 
     /// Copies a kept result into `out` and forgets it, or returns the needed
     /// length (keeping it) when `out` is too small. `None`: unknown call.
     pub fn take(&self, call: u64, out: &mut [u8]) -> Option<Result<usize, usize>> {
         let mut kept = self.kept.lock().unwrap();
-        let (_, bytes) = kept.get(&call)?;
+        let (_, bytes, _) = kept.get(&call)?;
         if bytes.len() > out.len() {
             return Some(Err(bytes.len()));
         }
         let n = bytes.len();
         out[..n].copy_from_slice(bytes);
-        kept.remove(&call);
+        let taken = kept.remove(&call);
+        // Its pins go after the lock (see `hostvalue`).
+        drop(kept);
+        drop(taken);
         Some(Ok(n))
     }
 
@@ -1246,15 +1343,17 @@ impl Library {
         delivery: Delivery,
         status: Status,
         bytes: Vec<u8>,
+        pins: Pins,
     ) {
         self.in_flight.fetch_sub(1, Ordering::AcqRel);
         // The call is over: its deadline entry goes now, not when it is due.
         self.deadlines.disarm(ctl);
         match delivery {
-            Delivery::Waiter(slot) => slot.fill(status, bytes, ctl.cause() != CAUSE_NONE),
+            Delivery::Waiter(slot) => slot.fill(status, bytes, pins, ctl.cause() != CAUSE_NONE),
             Delivery::Queue => {
                 self.running.lock().unwrap().remove(&call);
-                self.events.push(Event::finished(call, status, bytes));
+                self.events
+                    .push(Event::finished_pinned(call, status, bytes, pins));
             }
         }
     }
@@ -1264,6 +1363,10 @@ impl Library {
     /// # Safety
     /// Runs on a `RUNNING_BAML` worker outside any task; `task` is the call's
     /// live slot, whose values stay rooted while this runs (it does not allocate).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the task, how to read its result, and where the pins go"
+    )]
     unsafe fn outcome(
         &self,
         worker: &mut OSWorker,
@@ -1272,6 +1375,7 @@ impl Library {
         origin: Origin,
         cause: u8,
         ctl: &CallControl,
+        pins: &mut Pins,
     ) -> (Status, Vec<u8>) {
         // SAFETY: live task slot.
         let t = unsafe { &*task };
@@ -1293,7 +1397,10 @@ impl Library {
             // SAFETY: `boot_out` is the rooted result; encoding does not allocate
             // (a null type means the self-describing form).
             return match unsafe { enc.encode(t.boot_out, return_ty, 0) } {
-                Ok(()) => (Status::Returned, enc.out),
+                Ok(()) => {
+                    *pins = std::mem::take(&mut enc.pins);
+                    (Status::Returned, enc.out)
+                }
                 Err(e) => {
                     enc.roll_back();
                     (
@@ -1321,7 +1428,10 @@ impl Library {
         };
         // SAFETY: as above.
         match unsafe { enc.encode_dynamic(e, 0) } {
-            Ok(()) => (status, enc.out),
+            Ok(()) => {
+                *pins = std::mem::take(&mut enc.pins);
+                (status, enc.out)
+            }
             Err(err) => {
                 enc.roll_back();
                 (
@@ -1521,6 +1631,8 @@ struct UnhandledNote {
     call: u64,
     status: Status,
     bytes: Vec<u8>,
+    /// Pins of the host values in `bytes` (see `hostvalue`).
+    pins: Pins,
 }
 
 /// The scheduler's failed-task hook (on a worker, outside any task): the
@@ -1544,6 +1656,7 @@ unsafe fn on_task_failed(
             call,
             status: Status::Panicked,
             bytes: std::mem::take(&mut enc.out),
+            pins: Vec::new(),
         }));
         worker.watch_future(
             future,
@@ -1579,11 +1692,21 @@ unsafe fn on_task_failed(
             )
         }
     };
+    // The report holds the pins of the host values in it until it is posted
+    // (or forgotten): their dropped events come after it, even when the
+    // collector frees a value in the same collection as the future, or
+    // earlier (see `hostvalue`).
+    let pins = if status == Status::Refused {
+        Vec::new()
+    } else {
+        std::mem::take(&mut enc.pins)
+    };
     let note = Box::into_raw(Box::new(UnhandledNote {
         sink: Arc::downgrade(&lib.events),
         call,
         status,
         bytes,
+        pins,
     }));
     worker.watch_future(
         future,
@@ -1597,6 +1720,7 @@ unsafe fn on_task_failed(
 unsafe extern "C" fn report_unhandled(data: *mut c_void) {
     // SAFETY: the `Box<UnhandledNote>` made in `on_task_failed`, used once.
     let note = unsafe { Box::from_raw(data.cast::<UnhandledNote>()) };
+    let note = *note;
     if let Some(sink) = note.sink.upgrade() {
         sink.push(Event {
             call: note.call,
@@ -1605,6 +1729,7 @@ unsafe extern "C" fn report_unhandled(data: *mut c_void) {
             bytes: note.bytes,
             reply: 0,
             host_fn: 0,
+            pins: note.pins,
         });
     }
 }
@@ -1661,10 +1786,31 @@ struct Request {
     /// never finished normally (a panic, or shutdown).
     delivery: Option<Delivery>,
     ctl: Arc<CallControl>,
+    /// The arguments were decoded (or their tokens reported): a call that
+    /// ends without decoding them reports their tokens instead.
+    args_read: bool,
+}
+
+impl Request {
+    /// Reports the tokens in the arguments if they were never decoded (the
+    /// call was cancelled, timed out or refused before it started, or shut
+    /// down): the host's count for them balances (see `scan`).
+    fn settle_args(&mut self) {
+        if std::mem::replace(&mut self.args_read, true) {
+            return;
+        }
+        let (kind, target) = match self.target {
+            Target::Export(_, id) => (TARGET_EXPORT, u64::from(id)),
+            Target::Callable(h) => (TARGET_CALLABLE, h),
+        };
+        self.lib
+            .report_unread_args(self.call, kind, target, &self.args);
+    }
 }
 
 impl Drop for Request {
     fn drop(&mut self) {
+        self.settle_args();
         let Some(delivery) = self.delivery.take() else {
             return;
         };
@@ -1672,7 +1818,7 @@ impl Drop for Request {
             // Shutdown: only a blocked `call_sync` thread hears about it.
             if let Delivery::Waiter(slot) = delivery {
                 slot.lock().shut_down = true;
-                slot.fill(Status::Cancelled, Vec::new(), true);
+                slot.fill(Status::Cancelled, Vec::new(), Vec::new(), true);
             }
             return;
         }
@@ -1682,6 +1828,7 @@ impl Drop for Request {
             delivery,
             Status::Refused,
             b"the library failed while running this call".to_vec(),
+            Vec::new(),
         );
     }
 }
@@ -1774,6 +1921,8 @@ impl ServiceCall for Request {
         args: *mut Value,
         _argc: usize,
     ) -> Result<(), String> {
+        // The decoder reports the tokens it reads, or those it cannot keep.
+        self.args_read = true;
         let (mark, ext_mark) = (worker.root_mark(), worker.external_root_mark());
         let (lib, bytes, layout) = (&*self.lib, &self.args, self.callable);
         let host = HostCtx {
@@ -1856,6 +2005,9 @@ impl ServiceCall for Request {
             self.lib.running.lock().unwrap().remove(&self.call);
         }
         let cause = self.ctl.cause();
+        // Arguments never decoded (cancelled, timed out or refused first).
+        self.settle_args();
+        let mut pins = Vec::new();
         let (status, bytes) = match outcome {
             ServiceOutcome::Refused(why) => ended_by(&self.lib.program, cause, &self.ctl)
                 .unwrap_or((Status::Refused, why.into_bytes())),
@@ -1879,13 +2031,13 @@ impl ServiceCall for Request {
                 // SAFETY: forwarded scheduler contract (live slot, no parking).
                 unsafe {
                     self.lib
-                        .outcome(worker, task, return_ty, origin, cause, &self.ctl)
+                        .outcome(worker, task, return_ty, origin, cause, &self.ctl, &mut pins)
                 }
             }
         };
         if let Some(delivery) = self.delivery.take() {
             self.lib
-                .deliver(self.call, &self.ctl, delivery, status, bytes);
+                .deliver(self.call, &self.ctl, delivery, status, bytes, pins);
         }
     }
 }
