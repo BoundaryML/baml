@@ -10,19 +10,14 @@ class Type {
     ///
     /// Direct calls are folded to a single `LoadType` instruction; first-class
     /// values invoke the native implementation.
-    //baml:mut_vm
-    function of<T>() -> root.Type throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function of<T>() -> root.Type throws never
 
     /// Return the concrete runtime type of `value`, never a literal type.
     ///
     /// Values with no reconstructable BAML type produce the `unknown` type.
-    //baml:mut_vm
-    //baml:fallible
-    function of_value(value: unknown) -> root.Type throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function of_value(value: unknown) -> root.Type throws never
 
     implements root.TypeView {
         function as_type(self) -> root.Type throws never {
@@ -31,30 +26,22 @@ class Type {
     }
 
     /// Construct an array type whose element is this type.
-    //baml:mut_vm
-    function array(self) -> root.Array throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function array(self) -> root.Array throws never
 
     /// Construct the canonical union of this type and null.
-    //baml:mut_vm
-    function optional(self) -> root.Union throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function optional(self) -> root.Union throws never
 
     /// Render deterministic canonical BAML source for this definition.
     /// Non-equivalent declarations with the same display name are rejected.
-    //baml:mut_vm
-    function to_baml(self) -> string throws root.errors.CompilationError {
-        $rust_function
-    }
+    //rust:gc
+    rust function to_baml(self) -> string throws root.errors.CompilationError
 
     /// Returns the precise kind view of this type value: a freshly
     /// allocated view instance wrapping the receiver in its `_ty` field.
-    //baml:mut_vm
-    function kind(self) -> root.TypeKind throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function kind(self) -> root.TypeKind throws never
 
     /// The class view of this type, or `null` when it does not describe
     /// a class.
@@ -136,10 +123,8 @@ class Type {
     }
 
     /// (internal) Internal shared-render-boundary guard for BEP-066 R-1 and R-3.
-    //baml:mut_vm
-    function _validate_renderable(self) -> void throws root.errors.CompilationError {
-        $rust_function
-    }
+    //rust:gc
+    rust function _validate_renderable(self) -> void throws root.errors.CompilationError
 
     /// Pair this type value with schema metadata without changing its identity.
     function meta(
@@ -165,10 +150,8 @@ class Type {
     /// (baml/conversions.baml): `baml` depends on `reflect`, never the reverse.
     /// Code inside `reflect` cannot see those implementations, so it calls this
     /// method directly.
-    //baml:vm
-    function _to_string_impl(self) -> string throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function _to_string_impl(self) -> string throws never
 
     /// True iff the receiver type nominally implements the interface `other`
     /// (BEP-044): an `implements other { ... }` block in the receiver's body,
@@ -199,8 +182,6 @@ class Type {
 
     /// (internal) Internal native backing `implements` and `implemented_by`;
     /// both sides are `type` values.
-    //baml:vm
-    function _implements(self, other: root.Type) -> bool throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function _implements(self, other: root.Type) -> bool throws never
 }

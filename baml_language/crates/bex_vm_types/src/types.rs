@@ -808,11 +808,11 @@ impl std::fmt::Display for SysOpPanicCategory {
 
 // System operations that run outside the VM.
 //
-// Generated from `.baml` `$rust_io_function` definitions in `baml_builtins2`.
+// Generated from `.baml` IO `rust function` definitions in `baml_builtins2`.
 // The enum, `path()`, `sys_op_for_path()`, and `Display` are all generated
 // by `baml_builtins2_codegen` at build time.
 // SysOp enum, path(), allowed_error_categories(), allowed_panic_categories(),
-// Display, and sys_op_for_path() — generated from .baml $rust_io_function definitions.
+// Display, and sys_op_for_path() — generated from .baml IO rust function definitions.
 include!(concat!(env!("OUT_DIR"), "/sys_op_generated.rs"));
 
 #[cfg(feature = "heap_debug")]

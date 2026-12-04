@@ -435,8 +435,7 @@ class InvalidArgumentError {
 }
 
 /// One-shot compiler output consumed by Package._finish.
-class CompileArtifact {
-    @@rust_type
+rust class CompileArtifact {
 }
 
 /// (internal) A value through which a package's tests are reached. The
@@ -452,16 +451,12 @@ class Package {
     _inner: unknown,
 
     /// The package lexically enclosing this call site.
-    function current() -> Package throws never {
-        $compiler_intrinsic
-    }
+    builtin function current() -> Package throws never
 
     /// The program's root package: the one the host loaded, whichever
     /// package the call is written in.
-    //baml:mut_vm
-    function root() -> Package throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function root() -> Package throws never
 
     /// Compiles `files` into an isolated package, resolving its dependencies
     /// against `packages`.
@@ -484,19 +479,14 @@ class Package {
         Package._finish(artifact, packages)
     }
 
-    function _compile(files: map<string, string>, packages: map<string, Package>) -> CompileArtifact
+    //rust:async
+    rust function _compile(files: map<string, string>, packages: map<string, Package>) -> CompileArtifact
         throws root.errors.CompilationError
-    {
-        $rust_io_function
-    }
 
-    //baml:mut_vm
-    //baml:may_yield
-    function _finish(artifact: CompileArtifact, packages: map<string, Package>) -> Package
+    //rust:gc
+    //rust:async
+    rust function _finish(artifact: CompileArtifact, packages: map<string, Package>) -> Package
         throws unknown
-    {
-        $rust_function
-    }
 
     /// The exported class called `name`. A name the package exports as some
     /// other kind of declaration is a miss. `find_class` returns `null`
@@ -517,11 +507,8 @@ class Package {
 
     /// The exported class called `name`, or `null` if the package exports
     /// none.
-    //baml:mut_vm
-    //baml:fallible
-    function find_class(self, name: string) -> root.Class? throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function find_class(self, name: string) -> root.Class? throws never
 
     /// The exported enum called `name`. A name the package exports as some
     /// other kind of declaration is a miss. `find_enum` returns `null` instead
@@ -541,11 +528,8 @@ class Package {
     }
 
     /// The exported enum called `name`, or `null` if the package exports none.
-    //baml:mut_vm
-    //baml:fallible
-    function find_enum(self, name: string) -> root.Enum? throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function find_enum(self, name: string) -> root.Enum? throws never
 
     /// The exported interface called `name`. A name the package exports as
     /// some other kind of declaration is a miss. `find_interface` returns
@@ -566,11 +550,8 @@ class Package {
 
     /// The exported interface called `name`, or `null` if the package exports
     /// none.
-    //baml:mut_vm
-    //baml:fallible
-    function find_interface(self, name: string) -> root.Interface? throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function find_interface(self, name: string) -> root.Interface? throws never
 
     /// A package that exports everything this one does, plus `types` under
     /// the given names, for a later `Package.compile` to mount: a bare class,
@@ -595,12 +576,9 @@ class Package {
 
     /// (internal) Internal native backing `with_types`; every type is a `type`
     /// value.
-    //baml:mut_vm
-    function _with_types(self, types: map<string, root.Type>) -> Package
+    //rust:gc
+    rust function _with_types(self, types: map<string, root.Type>) -> Package
         throws root.errors.CompilationError
-    {
-        $rust_function
-    }
     /// Extract an exported function through an ordinary function-type contract.
     /// `find_function` returns `null` for a missing name instead of throwing.
     ///
@@ -626,7 +604,6 @@ class Package {
         }
     }
 
-    //baml:mut_vm
     /// Extract an exported function through an ordinary function-type
     /// contract, or `null` if the package exports no function called `name`.
     ///
@@ -634,43 +611,31 @@ class Package {
     ///
     /// - `reflect.errors.CompilationError` if the function exists but is not
     ///   an `F`, or is an unspecialized generic.
-    function find_function<F>(self, name: string) -> F? throws root.errors.CompilationError {
-        $rust_function
-    }
+    //rust:gc
+    rust function find_function<F>(self, name: string) -> F? throws root.errors.CompilationError
 
     /// Exported class types, keyed by package-local name.
-    //baml:mut_vm
-    function classes(self) -> map<string, root.Class> throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function classes(self) -> map<string, root.Class> throws never
 
     /// Exported enum types, keyed by package-local name.
-    //baml:mut_vm
-    function enums(self) -> map<string, root.Enum> throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function enums(self) -> map<string, root.Enum> throws never
 
     /// Exported interface types, keyed by package-local name.
-    //baml:mut_vm
-    function interfaces(self) -> map<string, root.Interface> throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function interfaces(self) -> map<string, root.Interface> throws never
 
-    //baml:mut_vm
     /// Exported free-function signatures, keyed by package-local name.
-    function functions(self) -> map<string, root.Function> throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function functions(self) -> map<string, root.Function> throws never
 
-    //baml:mut_vm
     /// Global variables, keyed by package-local
     /// name, with their current values. Each value is the global itself,
     /// shared with every reader: changing its contents is visible everywhere.
-    function globals(self) -> map<string, unknown> throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function globals(self) -> map<string, unknown> throws never
 
-    //baml:mut_vm
     /// The value of the global variable called
     /// `name`, as `T`. `find_global` returns `null` for a missing name instead
     /// of throwing.
@@ -679,13 +644,10 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package has no global called `name`.
     /// - `reflect.errors.TypeMismatch` if the global's value is not a `T`.
-    function get_global<T>(self, name: string) -> T
+    //rust:gc
+    rust function get_global<T>(self, name: string) -> T
         throws root.errors.NotFound | root.errors.TypeMismatch
-    {
-        $rust_function
-    }
 
-    //baml:mut_vm
     /// The value of the global called `name` as `T`, or `null` if the package
     /// has none. With a nullable `T`, a global holding `null` also reads as
     /// `null`; use `get_global` to tell the two apart.
@@ -693,9 +655,8 @@ class Package {
     /// # Throws
     ///
     /// - `reflect.errors.TypeMismatch` if the global's value is not a `T`.
-    function find_global<T>(self, name: string) -> T? throws root.errors.TypeMismatch {
-        $rust_function
-    }
+    //rust:gc
+    rust function find_global<T>(self, name: string) -> T? throws root.errors.TypeMismatch
 
     /// Bundled tests as directly invocable zero-argument callables.
     function tests(self) -> map<string, () -> null throws unknown> throws unknown {
@@ -722,31 +683,24 @@ class Package {
     }
 
     /// Diagnostics produced while compiling this package.
-    //baml:mut_vm
-    function diagnostics(self) -> Diagnostic[] throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function diagnostics(self) -> Diagnostic[] throws never
 }
 
 /// (internal) Structural error rendering that keeps `reflect` a root
 /// package. This is the dependency-free counterpart of `string.from`: its VM
 /// implementation shares the same renderer without importing `baml`.
-//baml:mut_vm
-//baml:may_yield
-function _render_cause(value: unknown) -> string throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function _render_cause(value: unknown) -> string throws never
 
 /// Returns the runtime signature of `f`.
 ///
 /// Usage:
 ///   let sig = reflect.signature(f)
 ///   sig.returns.to_string()
-//baml:mut_vm
-//baml:fallible
-function signature(f: AnyFunction) -> Signature throws never {
-    $rust_function
-}
+//rust:gc
+rust function signature(f: AnyFunction) -> Signature throws never
 
 /// Calls `f` with `args`, every argument keyed by parameter name (a nameless
 /// positional is addressed by its `$argN` placeholder), checked at runtime
@@ -759,10 +713,7 @@ function signature(f: AnyFunction) -> Signature throws never {
 /// results and an exhaustive catch; a bare `AnyFunction` returns `unknown`
 /// and throws `unknown` (which covers `InvalidArgumentError` and
 /// `reflect.errors.CompilationError`).
-//baml:mut_vm
-//baml:may_yield
-function call_any<R, E>(f: AnyFunction<Returns = R, Throws = E>, args: map<string, unknown>) -> R
+//rust:gc
+//rust:async
+rust function call_any<R, E>(f: AnyFunction<Returns = R, Throws = E>, args: map<string, unknown>) -> R
     throws E | InvalidArgumentError | root.errors.CompilationError
-{
-    $rust_function
-}

@@ -1,0 +1,139 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+assertion_line: 25574
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [hir] E0016
+
+  × builtin-only syntax `rust class` is only allowed in builtin stdlib files
+   ╭─[rust_items.baml:8:1]
+ 8 │ rust class Bare {}
+   · ─────────┬────────
+   ·          ╰── builtin-only syntax
+   ╰────
+
+  [hir] E0016
+
+  × builtin-only syntax `rust class` is only allowed in builtin stdlib files
+    ╭─[rust_items.baml:10:1]
+ 10 │ ╭─▶ rust class WithFields {
+ 11 │ │       n: int,
+ 12 │ ├─▶ }
+    · ╰──── builtin-only syntax
+    ╰────
+
+  [hir] E0189
+
+  × `WithFields` is a rust class and cannot declare fields: its state is a Rust value
+    ╭─[rust_items.baml:11:5]
+ 11 │     n: int,
+    ·     ┬
+    ·     ╰── field on a rust class
+    ╰────
+
+  [type] E0173
+
+  × class `Bare` cannot be built with a class literal: it is a `rust class`, whose state only its own functions create
+    ╭─[rust_items.baml:15:5]
+ 15 │     Bare {}
+    ·     ───────
+    ╰────
+
+  [hir] E0016
+
+  × builtin-only syntax `rust function` is only allowed in builtin stdlib files
+    ╭─[rust_items.baml:18:1]
+ 18 │ rust function native_value() -> int
+    · ─────────────────┬─────────────────
+    ·                  ╰── builtin-only syntax
+    ╰────
+
+  [hir] E0016
+
+  × builtin-only syntax `builtin function` is only allowed in builtin stdlib files
+    ╭─[rust_items.baml:20:1]
+ 20 │ builtin function intrinsic_value() -> int
+    · ────────────────────┬────────────────────
+    ·                     ╰── builtin-only syntax
+    ╰────
+
+  [hir] E0010
+
+  × a `rust function` has no body: it is implemented outside BAML
+    ╭─[rust_items.baml:22:1]
+ 22 │ ╭─▶ rust function with_body() -> int {
+ 23 │ │       1
+ 24 │ ├─▶ }
+    · ╰──── remove this body
+    ╰────
+
+  [hir] E0016
+
+  × builtin-only syntax `rust function` is only allowed in builtin stdlib files
+    ╭─[rust_items.baml:26:1]
+ 26 │ rust function open_throws() -> int throws _
+    · ─────────────────────┬─────────────────────
+    ·                      ╰── builtin-only syntax
+    ╰────
+
+  [hir] E0010
+
+  × a `rust function` must declare every error it throws: it has no body to infer `_` from
+    ╭─[rust_items.baml:26:43]
+ 26 │ rust function open_throws() -> int throws _
+    ·                                           ┬
+    ·                                           ╰── name the errors, or write `throws never`
+    ╰────
+
+  [hir] E0010
+
+  × `//rust:gc` applies only to a `rust function`
+    ╭─[rust_items.baml:28:1]
+ 28 │ //rust:gc
+    · ────┬────
+    ·     ╰── this function is not a `rust function`
+    ╰────
+
+  [hir] E0010
+
+  × a `rust function` cannot be declared in an interface
+    ╭─[rust_items.baml:34:5]
+ 34 │     rust function area(self) -> float
+    ·     ──┬─
+    ·       ╰── give the method a body that calls a rust function declared outside the block
+    ╰────
+
+  [type] E0170
+
+  × interface method `area` on `Shape` must declare an explicit `throws` clause
+    ╭─[rust_items.baml:34:19]
+ 34 │     rust function area(self) -> float
+    ·                   ────
+    ╰────
+
+  [hir] E0010
+
+  × a `rust function` cannot be declared in an `implement` or `implements` block
+    ╭─[rust_items.baml:41:9]
+ 41 │         rust function area(self) -> float
+    ·         ──┬─
+    ·           ╰── give the method a body that calls a rust function declared outside the block
+    ╰────
+
+  [hir] E0016
+
+  × builtin-only syntax `rust function` is only allowed in builtin stdlib files
+    ╭─[rust_items.baml:41:9]
+ 41 │         rust function area(self) -> float
+    ·         ────────────────┬────────────────
+    ·                         ╰── builtin-only syntax
+    ╰────
+
+  [hir] E0015
+
+  × unknown attribute `@@rust_type`; valid on a class: `@@description`, `@@alias`, `@@stream.done`, `@@json.omit_nulls`, `@@trace.redact`
+    ╭─[rust_items.baml:47:5]
+ 47 │     @@rust_type
+    ·     ─────┬─────
+    ·          ╰── unknown attribute
+    ╰────

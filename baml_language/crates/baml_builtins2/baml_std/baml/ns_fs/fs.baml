@@ -3,7 +3,7 @@
 /// Read and write operations on a closed handle throw `Io`. `text()`
 /// additionally throws `ParseError` when the remaining bytes are not valid
 /// UTF-8.
-class File {
+rust class File {
     /// Reads the entire remaining file contents as a UTF-8 string.
     ///
     /// # Throws
@@ -23,6 +23,14 @@ class File {
         self.upcast<root.io.Read>().bytes()
     }
 
+    /// (internal) The Rust implementation of `read`.
+    //rust:async
+    rust function _read(self, limit: int) -> uint8array? throws root.errors.Io
+
+    /// (internal) The Rust implementation of `bytes`.
+    //rust:async
+    rust function _bytes(self) -> uint8array throws root.errors.Io
+
     implements root.io.Read {
         /// Reads up to `limit` bytes from the file.
         /// Returns `null` if the end of the file has already been reached.
@@ -31,13 +39,13 @@ class File {
         ///
         /// - `Io` if an I/O error occurs while reading (for example, the file is closed).
         function read(self, limit: int) -> uint8array? throws root.errors.Io {
-            $rust_io_function
+            self._read(limit)
         }
 
         // The default reads in chunks and joins them one at a time, which
         // copies what it has read so far for every chunk.
         function bytes(self) -> uint8array throws root.errors.Io {
-            $rust_io_function
+            self._bytes()
         }
     }
 
@@ -47,19 +55,24 @@ class File {
     /// # Throws
     ///
     /// - `Io` if an I/O error occurs while closing.
-    function close(self) -> null throws root.errors.Io {
-        $rust_io_function
-    }
+    //rust:async
+    rust function close(self) -> null throws root.errors.Io
 
     /// Moves the file cursor. `whence` is `"start"`, `"current"`, or `"end"`. Returns the new cursor position in bytes.
     ///
     /// Throws `InvalidArgument` if `offset` is negative when paired with
     /// `whence="start"` (the underlying syscall takes an unsigned offset).
-    function seek_from(self, whence: "start" | "current" | "end", offset: int) -> int
+    //rust:async
+    rust function seek_from(self, whence: "start" | "current" | "end", offset: int) -> int
         throws root.errors.Io | root.errors.InvalidArgument
-    {
-        $rust_io_function
-    }
+
+    /// (internal) The Rust implementation of `write_some`.
+    //rust:async
+    rust function _write_some(self, data: uint8array) -> int throws root.errors.Io
+
+    /// (internal) The Rust implementation of `flush`.
+    //rust:async
+    rust function _flush(self) -> void throws root.errors.Io
 
     implements root.io.Write {
         /// Writes as much of `data` as the handle accepts and settles it with
@@ -72,11 +85,11 @@ class File {
         /// - `Io` if the bytes cannot be written (for example, the file is
         ///   closed or was opened read-only).
         function write_some(self, data: uint8array) -> int throws root.errors.Io {
-            $rust_io_function
+            self._write_some(data)
         }
 
         function flush(self) -> void throws root.errors.Io {
-            $rust_io_function
+            self._flush()
         }
     }
 
@@ -91,42 +104,35 @@ class File {
         self.upcast<root.io.Write>().write(data)
     }
 
-    @@rust_type("File")
 }
 
 /// Opens the file at `path` with the given `mode`.
 ///
 /// Mode values: `"r"` (read), `"r+"` (read/write), `"w"` (write/truncate),
 /// `"w+"` (read/write/truncate), `"a"` (append), `"a+"` (read/append).
-function open(path: string, mode: "r" | "r+" | "w" | "w+" | "a" | "a+") -> File
+//rust:async
+rust function open(path: string, mode: "r" | "r+" | "w" | "w+" | "a" | "a+") -> File
     throws root.errors.Io | root.errors.InvalidArgument
-{
-    $rust_io_function
-}
 
 /// Returns `true` if a file or directory exists at `path`.
-function exists(path: string) -> bool throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function exists(path: string) -> bool throws root.errors.Io
 
 /// Removes the file at `path`. Throws `Io` if the file does not exist or cannot be deleted.
 ///
 /// This handles regular files only. To delete a directory use `remove_dir`
 /// (empty directories) or `remove_dir_all` (directory trees).
-function remove(path: string) -> null throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function remove(path: string) -> null throws root.errors.Io
 
 /// Returns the size of the file at `path` in bytes.
-function size(path: string) -> int throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function size(path: string) -> int throws root.errors.Io
 
 /// Reads the entire contents of the file at `path` as a UTF-8 string.
 /// Throws `ParseError` if the file's bytes are not valid UTF-8.
-function read(path: string) -> string throws root.errors.Io | root.errors.ParseError {
-    $rust_io_function
-}
+//rust:async
+rust function read(path: string) -> string throws root.errors.Io | root.errors.ParseError
 
 /// Writes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
 function write(path: string, content: string) -> int throws root.errors.Io {
@@ -134,9 +140,8 @@ function write(path: string, content: string) -> int throws root.errors.Io {
 }
 
 /// Writes raw bytes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
-function write_bytes(path: string, content: uint8array) -> int throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function write_bytes(path: string, content: uint8array) -> int throws root.errors.Io
 
 /// A single entry returned by `read_dir`.
 class DirEntry {
@@ -153,29 +158,25 @@ class MkdirOptions {
 }
 
 /// Returns an array of directory entries for the directory at `path`.
-function read_dir(path: string) -> DirEntry[] throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function read_dir(path: string) -> DirEntry[] throws root.errors.Io
 
 /// Creates the directory at `path`. Pass `MkdirOptions { recursive: true }` to create parent directories.
-function mkdir(path: string, options: MkdirOptions) -> null throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function mkdir(path: string, options: MkdirOptions) -> null throws root.errors.Io
 
 /// Removes the empty directory at `path`. Throws `Io` if `path` is not a
 /// directory, is not empty, or does not exist. Mirrors Bun's `fs.promises.rmdir`.
-function remove_dir(path: string) -> null throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function remove_dir(path: string) -> null throws root.errors.Io
 
 /// Recursively removes the directory at `path` and all of its contents.
 /// Idempotent: returns successfully if `path` does not exist. Like Bun's
 /// `fs.promises.rm(path, { recursive: true, force: true })` for directory trees
 /// and missing paths — but, unlike `rm -rf`, it targets directories only and
 /// throws `Io` if `path` is a regular file.
-function remove_dir_all(path: string) -> null throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function remove_dir_all(path: string) -> null throws root.errors.Io
 
 /// Changes the permissions of the file at `path` to `mode`.
 ///
@@ -196,11 +197,9 @@ function remove_dir_all(path: string) -> null throws root.errors.Io {
 /// read-only attribute and clearing it sets it. Every other bit, including the
 /// group and other digits, is accepted and ignored. `path` must exist on
 /// Windows even when the resulting attribute is unchanged.
-function chmod(path: string, mode: int) -> void
+//rust:async
+rust function chmod(path: string, mode: int) -> void
     throws root.errors.Io | root.errors.InvalidArgument
-{
-    $rust_io_function
-}
 
 /// Creates a symbolic link at `path` that points to `target`.
 ///
@@ -215,9 +214,8 @@ function chmod(path: string, mode: int) -> void
 /// always a file link), and creating one requires Developer Mode or
 /// `SeCreateSymbolicLinkPrivilege`; without it the OS refuses and this throws
 /// `Io`.
-function symlink(target: string, path: string) -> void throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function symlink(target: string, path: string) -> void throws root.errors.Io
 
 /// Filesystem metadata, following symlinks.
 class Metadata {
@@ -228,37 +226,30 @@ class Metadata {
     modified_ms: int?,
 }
 
-function metadata(path: string) -> Metadata throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function metadata(path: string) -> Metadata throws root.errors.Io
 
 /// Renames a file or directory using the OS operation. Replacement semantics are platform dependent.
-function rename(source: string, destination: string) -> void throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function rename(source: string, destination: string) -> void throws root.errors.Io
 
 /// Returns the physical absolute path, resolving symlinks. The path must exist.
-function canonicalize(path: string) -> string throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function canonicalize(path: string) -> string throws root.errors.Io
 
 /// Writes through a unique temporary file beside destination, then atomically replaces it.
 /// Readers observe either the old complete file or the new complete file.
-function write_atomic(path: string, content: uint8array) -> void throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function write_atomic(path: string, content: uint8array) -> void throws root.errors.Io
 
 /// An advisory cross-process lock. Keep the handle alive; close or process exit releases it.
 /// The lock file remains on disk and must not be deleted while other processes may use it.
-class Lock {
-    function close(self) -> void throws never {
-        $rust_io_function
-    }
+rust class Lock {
+    //rust:async
+    rust function close(self) -> void throws never
 
-    @@rust_type("Lock")
 }
 
 /// Acquires an exclusive advisory lock, waiting up to timeout_ms. Creates missing parent directories.
-function lock(path: string, timeout_ms: int) -> Lock throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function lock(path: string, timeout_ms: int) -> Lock throws root.errors.Io

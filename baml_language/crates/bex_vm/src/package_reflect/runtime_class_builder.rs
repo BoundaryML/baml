@@ -1,6 +1,6 @@
 //! BEP-066 recursive runtime-class builders.
 //!
-//! A builder's state is plain Rust data in a `@@rust_type` instance, and a
+//! A builder's state is plain Rust data in a `rust class` instance, and a
 //! pending type's op is a BAML enum variant. Every BAML heap value retained by
 //! a builder or pending expression is stored in an ordinary instance/array
 //! field, so existing GC tracing and relocation remain the single source of
@@ -506,8 +506,8 @@ impl BamlClassClassBuilder for PackageReflectImpl {
         Ok(*builder)
     }
 
-    fn type_(vm: &mut BexVm, builder: &Value) -> Value {
-        alloc_pending(vm, PendingOp::Direct, vec![*builder])
+    fn type_(vm: &mut BexVm, builder: &Value) -> Result<Value, VmRustFnError> {
+        Ok(alloc_pending(vm, PendingOp::Direct, vec![*builder]))
     }
 
     fn _build(
@@ -525,25 +525,29 @@ impl BamlClassClassBuilder for PackageReflectImpl {
 }
 
 impl BamlClassClassPendingType for PackageReflectImpl {
-    fn array(vm: &mut BexVm, pendingtype: &Value) -> Value {
-        alloc_pending(vm, PendingOp::Array, vec![*pendingtype])
+    fn array(vm: &mut BexVm, pendingtype: &Value) -> Result<Value, VmRustFnError> {
+        Ok(alloc_pending(vm, PendingOp::Array, vec![*pendingtype]))
     }
 
-    fn optional(vm: &mut BexVm, pendingtype: &Value) -> Value {
-        alloc_pending(vm, PendingOp::Optional, vec![*pendingtype])
+    fn optional(vm: &mut BexVm, pendingtype: &Value) -> Result<Value, VmRustFnError> {
+        Ok(alloc_pending(vm, PendingOp::Optional, vec![*pendingtype]))
     }
 
-    fn _union(vm: &mut BexVm, pendingtype: &Value, others: &[Value]) -> Value {
+    fn _union(
+        vm: &mut BexVm,
+        pendingtype: &Value,
+        others: &[Value],
+    ) -> Result<Value, VmRustFnError> {
         let mut roots = Vec::with_capacity(others.len() + 1);
         roots.push(*pendingtype);
         roots.extend_from_slice(others);
-        alloc_pending(vm, PendingOp::Union, roots)
+        Ok(alloc_pending(vm, PendingOp::Union, roots))
     }
 
-    fn resolved(vm: &mut BexVm, pendingtype: &Value) -> Option<Value> {
-        resolve_pending_if_ready(vm, *pendingtype, &[])
+    fn resolved(vm: &mut BexVm, pendingtype: &Value) -> Result<Option<Value>, VmRustFnError> {
+        Ok(resolve_pending_if_ready(vm, *pendingtype, &[])
             .ok()
-            .flatten()
+            .flatten())
     }
 }
 

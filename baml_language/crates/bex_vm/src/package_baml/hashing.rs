@@ -187,7 +187,7 @@ impl HashDriver {
                                 bytes.extend_from_slice(&(variant.index as u64).to_le_bytes());
                                 bytes
                             }
-                            // A `@@rust_type` class hashes only through an
+                            // A `rust class` hashes only through an
                             // explicit implementation (the checker refuses a
                             // structural hash of one), so no kind hashes here.
                             Object::RustInstance(instance) => match &instance.payload {

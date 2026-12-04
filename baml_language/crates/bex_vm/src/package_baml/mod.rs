@@ -410,10 +410,10 @@ const VM_NATIVE_PACKAGES: &[(&str, NativeResolver)] = &[
 /// Resolves native function pointers for `NativeUnresolved` functions at load.
 ///
 /// Dispatch keys on the function's `native_key` (minted by emit for every
-/// `$rust_function` body), never its display name. Two shapes fail HERE, at
+/// `rust function` body), never its display name. Two shapes fail HERE, at
 /// load, rather than at first call: an unkeyed native body (no key can ever
 /// resolve it) and a VM-owned key with no native behind it (the package's
-/// generated trait requires an implementation for every `$rust_function` it
+/// generated trait requires an implementation for every `rust function` it
 /// declares). Keyed functions from other stdlib packages (`assert.*`, …)
 /// stay `NativeUnresolved` for a future implementation to
 /// wire up, and fail only if actually called.
@@ -425,7 +425,7 @@ pub fn attach_builtins(object: Object) -> Result<Object, VmInternalError> {
                 bex_vm_types::FunctionKind::SysOp(op) => bex_vm_types::FunctionKind::SysOp(op),
                 bex_vm_types::FunctionKind::NativeUnresolved => {
                     // Dispatch through the dedicated `native_key` (minted by
-                    // emit for `$rust_function` bodies), never the display
+                    // emit for `rust function` bodies), never the display
                     // name. Every `NativeUnresolved` function IS such a body,
                     // and emit keys every one — an UNKEYED body can never
                     // resolve, so it fails here at load instead of crashing
@@ -451,7 +451,7 @@ pub fn attach_builtins(object: Object) -> Result<Object, VmInternalError> {
                             // A VM-owned key with no native is a build error,
                             // not a deferral: the package's generated trait
                             // requires an implementation for every
-                            // `$rust_function` it declares. Report the KEY —
+                            // `rust function` it declares. Report the KEY —
                             // it is what the generated dispatch matched on.
                             None => {
                                 return Err(VmInternalError::MissingNativeFunction {

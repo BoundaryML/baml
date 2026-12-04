@@ -18,7 +18,7 @@ use crate::loc::{FunctionLoc, LetLoc};
 pub enum FunctionBody {
     /// Expression body (semantic arena, no spans).
     Expr(ExprBody),
-    /// Rust-bound builtin implementation (`$rust_function` or `$rust_io_function`).
+    /// Rust-bound builtin implementation (`rust function` or IO `rust function`).
     Builtin(BuiltinKind),
     /// Body was omitted or could not be parsed.
     Missing,
@@ -58,11 +58,26 @@ pub fn function_body<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) ->
         Some(FunctionBodyDef::Expr(expr_body, _source_map)) => {
             FunctionBody::Expr(expr_body.clone())
         }
+        Some(FunctionBodyDef::Builtin(BuiltinKind::Intrinsic))
+            if is_spawn(db, file, &func_data.name) =>
+        {
+            FunctionBody::Builtin(BuiltinKind::Spawn)
+        }
         Some(FunctionBodyDef::Builtin(kind)) => FunctionBody::Builtin(*kind),
         None => FunctionBody::Missing,
     };
 
     Arc::new(body)
+}
+
+/// Whether the `builtin function` named `name` in `file` is
+/// `baml.spawn.__spawn`, which lowers to a task boundary rather than an
+/// operation in place.
+fn is_spawn(db: &dyn crate::Db, file: baml_base::SourceFile, name: &baml_base::Name) -> bool {
+    let package = crate::file_package::file_package(db, file);
+    name.as_str() == "__spawn"
+        && matches!(package.namespace_path.as_slice(), [namespace] if namespace.as_str() == "spawn")
+        && crate::package::lang_roots(db).is(baml_base::LangPackage::Baml, package.root)
 }
 
 /// Salsa query: function body source map (spans only).

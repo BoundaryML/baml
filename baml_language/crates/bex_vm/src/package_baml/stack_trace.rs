@@ -1,11 +1,23 @@
+use bex_vm_types::Value;
+
 use super::{BamlClassErrorsStackTrace, BamlNamespaceErrors, PackageBamlImpl, view};
-use crate::{BexVm, errors::format_traceback};
+use crate::{
+    BexVm,
+    errors::{VmRustFnError, format_traceback},
+};
 
 impl BamlNamespaceErrors for PackageBamlImpl {}
 
 impl BamlClassErrorsStackTrace for PackageBamlImpl {
     #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-    fn _to_string_impl(vm: &BexVm, stacktrace: &view::errors::StackTrace<'_>) -> bex_str::BexStr {
+    fn _to_string_impl(
+        vm: &mut BexVm,
+        stacktrace: &Value,
+    ) -> Result<bex_str::BexStr, VmRustFnError> {
+        let instance = vm.as_instance(stacktrace)?;
+        let stacktrace = view::errors::StackTrace {
+            instance: &instance,
+        };
         let frames = stacktrace.frames(vm);
 
         let frame_instances: Vec<_> = frames
@@ -28,6 +40,6 @@ impl BamlClassErrorsStackTrace for PackageBamlImpl {
             )
         }));
 
-        bex_str::BexStr::from(out.trim_end().to_string())
+        Ok(bex_str::BexStr::from(out.trim_end().to_string()))
     }
 }

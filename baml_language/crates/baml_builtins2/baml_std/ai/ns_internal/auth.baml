@@ -20,11 +20,9 @@
 ///
 /// Tokens are cached process-wide until shortly before expiry, so repeated
 /// calls with the same credentials and scope do not re-mint.
-function _gcp_access_token(credentials_json: string?, scope: string) -> string
+//rust:async
+rust function _gcp_access_token(credentials_json: string?, scope: string) -> string
     throws baml.errors.Io | baml.errors.AccessError
-{
-    $rust_io_function
-}
 
 /// (internal) Why the credential-file option `setting` names no readable
 /// file, from its `value` and the error `read_error` reading it raised.
@@ -34,14 +32,12 @@ function _gcp_access_token(credentials_json: string?, scope: string) -> string
 /// when it is plainly a path to a `.json` file. A document is named as one,
 /// with `document_option` as where it goes; anything else is described by its
 /// length.
-function _describe_unreadable_credential_file(
+rust function _describe_unreadable_credential_file(
     setting: string,
     value: string,
     read_error: string,
     document_option: string,
-) -> string throws never {
-    $rust_function
-}
+) -> string throws never
 
 /// (internal) Resolves the Google Cloud project id from `credentials_json`
 /// when it carries one, else from the google-auth chain
@@ -59,11 +55,9 @@ function _describe_unreadable_credential_file(
 ///
 /// The project id, or `null` when it is not discoverable — the caller decides
 /// whether that is fatal.
-function _gcp_project_id(credentials_json: string?) -> string?
+//rust:async
+rust function _gcp_project_id(credentials_json: string?) -> string?
     throws baml.errors.Io | baml.errors.AccessError
-{
-    $rust_io_function
-}
 
 /// (internal) Resolves the quota/billing project for the
 /// `x-goog-user-project` header, matching google-auth's `Credentials.apply`:
@@ -75,9 +69,8 @@ function _gcp_project_id(credentials_json: string?) -> string?
 /// # Returns
 ///
 /// The quota project id, or `null` when it is not discoverable.
-function _gcp_quota_project_id(credentials_json: string?) -> string? throws never {
-    $rust_io_function
-}
+//rust:async
+rust function _gcp_quota_project_id(credentials_json: string?) -> string? throws never
 
 /// (internal) SigV4-signs `request` for `service` and returns it with the signature
 /// headers applied (`authorization`, `x-amz-date`, and `x-amz-security-token`
@@ -93,7 +86,8 @@ function _gcp_quota_project_id(credentials_json: string?) -> string? throws neve
 /// `credential_process`, SSO cache), the container endpoint, then EC2 IMDS. A
 /// key pair missing a half, or a session token without one, raises
 /// `AccessError`.
-function _aws_sign_request(
+//rust:async
+rust function _aws_sign_request(
     request: baml.http.Request,
     service: string,
     region: string?,
@@ -101,9 +95,7 @@ function _aws_sign_request(
     access_key_id: string?,
     secret_access_key: string?,
     session_token: string?,
-) -> baml.http.Request throws baml.errors.Io | baml.errors.AccessError {
-    $rust_io_function
-}
+) -> baml.http.Request throws baml.errors.Io | baml.errors.AccessError
 
 /// (internal) Resolves the AWS region: `region` when set, else `AWS_REGION`,
 /// `AWS_DEFAULT_REGION`, or the active profile's `region` key.
@@ -113,6 +105,5 @@ function _aws_sign_request(
 /// # Returns
 ///
 /// The region, or `null` when it is not discoverable.
-function _aws_resolve_region(region: string?, profile: string?) -> string? throws never {
-    $rust_io_function
-}
+//rust:async
+rust function _aws_resolve_region(region: string?, profile: string?) -> string? throws never

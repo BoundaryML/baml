@@ -26,16 +26,32 @@
 /// key cannot be constructed, and key material stays unreachable from BAML. It
 /// cannot be read back, rendered by `string.from`, or serialized by
 /// `baml.json.from`.
-class Aes256GcmSiv {
+rust class Aes256GcmSiv {
     /// Creates a cipher from a 32-byte (256-bit) key.
     ///
     /// ## Throws
     ///
     /// - `baml.errors.InvalidArgument` if `key` is not exactly 32 bytes.
-    //baml:mut_vm
-    function new(key: uint8array) -> Aes256GcmSiv throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    //rust:gc
+    rust function new(key: uint8array) -> Aes256GcmSiv throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `encrypt`.
+    //rust:gc
+    rust function _encrypt(
+            self,
+            nonce: uint8array,
+            plaintext: uint8array,
+            aad: uint8array,
+        ) -> uint8array throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `decrypt`.
+    //rust:gc
+    rust function _decrypt(
+            self,
+            nonce: uint8array,
+            ciphertext: uint8array,
+            aad: uint8array,
+        ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure
 
     implements Aead {
         /// Encrypts `plaintext` under `nonce`, authenticating `aad` alongside
@@ -46,14 +62,13 @@ class Aes256GcmSiv {
         ///
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 12 bytes,
         ///   or `plaintext` / `aad` exceed the RFC 8452 limit of 2^36 bytes.
-        //baml:vm
         function encrypt(
             self,
             nonce: uint8array,
             plaintext: uint8array,
             aad: uint8array,
         ) -> uint8array throws root.errors.InvalidArgument {
-            $rust_function
+            self._encrypt(nonce, plaintext, aad)
         }
 
         /// Authenticates and decrypts `ciphertext`, which must have been
@@ -64,14 +79,13 @@ class Aes256GcmSiv {
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 12 bytes,
         ///   or `ciphertext` / `aad` exceed the RFC 8452 limits.
         /// - `DecryptionFailure` if the ciphertext does not authenticate.
-        //baml:mut_vm
         function decrypt(
             self,
             nonce: uint8array,
             ciphertext: uint8array,
             aad: uint8array,
         ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure {
-            $rust_function
+            self._decrypt(nonce, ciphertext, aad)
         }
     }
 
@@ -88,7 +102,6 @@ class Aes256GcmSiv {
         }
     }
 
-    @@rust_type("Aes256GcmSiv")
 }
 
 /// AES-128-GCM-SIV: nonce-misuse-resistant authenticated encryption (RFC 8452)
@@ -98,16 +111,32 @@ class Aes256GcmSiv {
 /// key. Prefer `Aes256GcmSiv` unless a 128-bit key is dictated by an existing
 /// format or peer. The key is runtime-owned and unreachable from BAML, as for
 /// `Aes256GcmSiv`.
-class Aes128GcmSiv {
+rust class Aes128GcmSiv {
     /// Creates a cipher from a 16-byte (128-bit) key.
     ///
     /// ## Throws
     ///
     /// - `baml.errors.InvalidArgument` if `key` is not exactly 16 bytes.
-    //baml:mut_vm
-    function new(key: uint8array) -> Aes128GcmSiv throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    //rust:gc
+    rust function new(key: uint8array) -> Aes128GcmSiv throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `encrypt`.
+    //rust:gc
+    rust function _encrypt(
+            self,
+            nonce: uint8array,
+            plaintext: uint8array,
+            aad: uint8array,
+        ) -> uint8array throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `decrypt`.
+    //rust:gc
+    rust function _decrypt(
+            self,
+            nonce: uint8array,
+            ciphertext: uint8array,
+            aad: uint8array,
+        ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure
 
     implements Aead {
         /// Encrypts `plaintext` under `nonce`, authenticating `aad` alongside
@@ -118,14 +147,13 @@ class Aes128GcmSiv {
         ///
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 12 bytes,
         ///   or `plaintext` / `aad` exceed the RFC 8452 limit of 2^36 bytes.
-        //baml:vm
         function encrypt(
             self,
             nonce: uint8array,
             plaintext: uint8array,
             aad: uint8array,
         ) -> uint8array throws root.errors.InvalidArgument {
-            $rust_function
+            self._encrypt(nonce, plaintext, aad)
         }
 
         /// Authenticates and decrypts `ciphertext`, which must have been
@@ -136,14 +164,13 @@ class Aes128GcmSiv {
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 12 bytes,
         ///   or `ciphertext` / `aad` exceed the RFC 8452 limits.
         /// - `DecryptionFailure` if the ciphertext does not authenticate.
-        //baml:mut_vm
         function decrypt(
             self,
             nonce: uint8array,
             ciphertext: uint8array,
             aad: uint8array,
         ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure {
-            $rust_function
+            self._decrypt(nonce, ciphertext, aad)
         }
     }
 
@@ -157,5 +184,4 @@ class Aes128GcmSiv {
         }
     }
 
-    @@rust_type("Aes128GcmSiv")
 }

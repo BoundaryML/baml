@@ -14,7 +14,7 @@ use sys_types::BexHeap;
 pub(crate) struct WasmRandom;
 
 impl io::IoClassRandomSystemRandom for WasmRandom {
-    fn random(
+    fn _random(
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,
@@ -44,7 +44,7 @@ impl io::IoClassRandomSystemRandom for WasmRandom {
         }
     }
 
-    fn random_int(
+    fn _random_int(
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,

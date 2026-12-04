@@ -318,7 +318,7 @@ async fn an_opaque_host_value_is_a_host_value_instance() {
 
 #[tokio::test]
 async fn a_class_holding_native_data_cannot_be_built_by_a_host() {
-    // `baml.media.Image` is a `@@rust_type` class: a host sends the media
+    // `baml.media.Image` is a `rust class`: a host sends the media
     // itself, never the class by its fields.
     let source = r#"
         function width(x: image) -> int { 1 }

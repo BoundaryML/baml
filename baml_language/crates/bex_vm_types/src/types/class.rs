@@ -63,7 +63,7 @@ pub enum ClassBody {
     /// with one slot per field, read through
     /// [`InstanceRef`](crate::InstanceRef).
     Fields(Vec<ClassField>),
-    /// `@@rust_type("Kind")`: an instance is a
+    /// `rust class("Kind")`: an instance is a
     /// [`RustInstance`](super::RustInstance) holding the kind's payload, which
     /// only the runtime builds.
     RustType(baml_base::RustPayloadKind),
@@ -72,7 +72,7 @@ pub enum ClassBody {
 /// Why an instance of a class cannot be built from field values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unbuildable {
-    /// A `@@rust_type` class: its state is Rust's, which only the runtime
+    /// A `rust class`: its state is Rust's, which only the runtime
     /// builds.
     RustType(baml_base::RustPayloadKind),
     /// A class with fields whose values are the runtime's own (a
@@ -91,7 +91,7 @@ pub struct Class {
     pub path: super::LocalName,
 
     /// What the class's instances are made of: BAML fields, or the Rust
-    /// state of a `@@rust_type` class.
+    /// state of a `rust class`.
     pub body: ClassBody,
 
     /// Class-level description for LLM prompt schema rendering.
@@ -214,7 +214,7 @@ impl Class {
     }
 
     /// The fields the class declares, for describing it (reflection,
-    /// telemetry, display): none for a `@@rust_type` class. Code that builds
+    /// telemetry, display): none for a `rust class`. Code that builds
     /// an instance asks [`Self::buildable_fields`] instead, which refuses one.
     pub fn declared_fields(&self) -> &[ClassField] {
         match &self.body {
@@ -232,7 +232,7 @@ impl Class {
         match &self.body {
             ClassBody::Fields(fields) => fields,
             ClassBody::RustType(kind) => panic!(
-                "`{}` is a `@@rust_type(\"{}\")` class, which has no `Instance`s",
+                "`{}` is a `rust class` of kind `{}`, which has no `Instance`s",
                 self.path,
                 kind.spelling().unwrap_or("Foreign"),
             ),

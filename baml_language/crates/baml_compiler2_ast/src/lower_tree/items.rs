@@ -216,19 +216,32 @@ impl<'t> Items<'t> {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    /// The native-binding directives among a function's docs.
-    fn native_directives(&self, docs: List<AnyDoc>) -> ast::NativeDirectives {
-        let mut directives = ast::NativeDirectives::NONE;
+    /// A `rust function` or `builtin function` declared in `block`, which
+    /// takes only functions with bodies, reported. A method there that is
+    /// implemented in Rust has a body that calls a rust function.
+    fn reject_bodiless_member(&mut self, id: Id<FunctionDef>, block: &'static str) {
+        let Some(modifier) = self.v.node(id).modifier else {
+            return;
+        };
+        self.diags.push(LoweringDiagnostic::BodilessFunctionInBlock {
+            keyword: if self.v.tree.tokens().kind(modifier.idx) == TokenKind::Builtin {
+                "builtin"
+            } else {
+                "rust"
+            },
+            block,
+            span: self.v.token_range(modifier.idx),
+        });
+    }
+
+    /// The `//rust:` directives among a function's docs.
+    fn rust_directives(&self, docs: List<AnyDoc>) -> ast::RustDirectives {
+        let mut directives = ast::RustDirectives::NONE;
         for doc in self.v.tree.list(docs) {
             let AnyDoc::Directive(id) = doc else { continue };
             let directive = match self.v.node(*id).kind {
-                DirectiveKind::MutSelf => ast::NativeDirective::MutSelf,
-                DirectiveKind::Vm => ast::NativeDirective::Vm,
-                DirectiveKind::MutVm => ast::NativeDirective::MutVm,
-                DirectiveKind::MayYield => ast::NativeDirective::MayYield,
-                DirectiveKind::Fallible => ast::NativeDirective::Fallible,
-                DirectiveKind::LocalTwin => ast::NativeDirective::LocalTwin,
-                DirectiveKind::RuntimeOnly => ast::NativeDirective::RuntimeOnly,
+                DirectiveKind::RustAsync => ast::RustDirective::Async,
+                DirectiveKind::RustGc => ast::RustDirective::Gc,
                 DirectiveKind::TaggedString
                 | DirectiveKind::TracePassthrough
                 | DirectiveKind::InClassOnly
@@ -237,6 +250,22 @@ impl<'t> Items<'t> {
             directives = directives.with(directive);
         }
         directives
+    }
+
+    /// Each `//rust:` directive among the docs of a function that is not a
+    /// rust function, reported: it applies only to a rust function.
+    fn reject_rust_directives(&mut self, docs: List<AnyDoc>) {
+        for doc in self.v.tree.list(docs) {
+            let AnyDoc::Directive(id) = doc else { continue };
+            let directive = *self.v.node(*id);
+            if directive.kind.is_rust() {
+                self.diags
+                    .push(LoweringDiagnostic::RustDirectiveWithoutRustFunction {
+                        directive: self.v.text(directive.token.idx).trim_end().to_string(),
+                        span: self.v.range_of(*id),
+                    });
+            }
+        }
     }
 
     /// Whether a `//baml:<kind>` directive is among the declaration's docs.
@@ -409,7 +438,8 @@ impl<'t> Items<'t> {
     ) -> Option<ast::FunctionDef> {
         let v = self.v;
         let func = *v.node(id);
-        let span = span_from(v.token_range(func.kw.idx), v.range_of(id));
+        let head = func.modifier.map_or(func.kw.idx, |modifier| modifier.idx);
+        let span = span_from(v.token_range(head), v.range_of(id));
         let Ok(name_id) = func.name else {
             // The parser reported the missing name.
             return None;
@@ -442,8 +472,52 @@ impl<'t> Items<'t> {
                 expr.with_span(te_span)
             });
 
-        let (body, declarative_meta) = match func.body {
-            Ok(AnyFunctionBody::Llm(llm)) => self.llm_function(
+        let modifier = func
+            .modifier
+            .map(|modifier| match v.tree.tokens().kind(modifier.idx) {
+                TokenKind::Builtin => FunctionModifier::Builtin,
+                _ => FunctionModifier::Rust,
+            });
+        let directives = match modifier {
+            Some(FunctionModifier::Rust) => self.rust_directives(func.docs),
+            Some(FunctionModifier::Builtin) | None => {
+                self.reject_rust_directives(func.docs);
+                ast::RustDirectives::NONE
+            }
+        };
+        if let (Some(modifier), Some(throws)) = (modifier, &throws)
+            && throws_is_open(throws)
+        {
+            self.diags.push(LoweringDiagnostic::OpenThrowsOnBodilessFunction {
+                keyword: modifier.keyword(),
+                span: throws.span,
+            });
+        }
+
+        let (body, declarative_meta) = match (func.body, modifier) {
+            (None, Some(FunctionModifier::Rust)) => (
+                Some(FunctionBodyDef::Builtin(
+                    if directives.has(ast::RustDirective::Async)
+                        && !directives.has(ast::RustDirective::Gc)
+                    {
+                        BuiltinKind::Io
+                    } else {
+                        BuiltinKind::Vm
+                    },
+                )),
+                None,
+            ),
+            (None, Some(FunctionModifier::Builtin)) => {
+                (Some(FunctionBodyDef::Builtin(BuiltinKind::Intrinsic)), None)
+            }
+            (Some(_), Some(modifier)) => {
+                self.diags.push(LoweringDiagnostic::BodyOnBodilessFunction {
+                    keyword: modifier.keyword(),
+                    span,
+                });
+                (None, None)
+            }
+            (Some(Ok(AnyFunctionBody::Llm(llm))), None) => self.llm_function(
                 llm,
                 &name,
                 &generic_params,
@@ -452,23 +526,19 @@ impl<'t> Items<'t> {
                 return_type.clone(),
                 class_method,
             ),
-            Ok(AnyFunctionBody::Expr(block)) => match builtin_kind(v, block) {
-                Some(kind) => (Some(FunctionBodyDef::Builtin(kind)), None),
-                None => {
-                    let (expr_body, source_map, diags, env) = body::lower_body(v.tree, block);
-                    self.diags.extend(diags);
-                    self.env_var_refs.extend(env);
-                    (Some(FunctionBodyDef::Expr(expr_body, source_map)), None)
-                }
-            },
-            Ok(AnyFunctionBody::Bogus(_)) | Err(_) => (None, None),
+            (Some(Ok(AnyFunctionBody::Expr(block))), None) => {
+                let (expr_body, source_map, diags, env) = body::lower_body(v.tree, block);
+                self.diags.extend(diags);
+                self.env_var_refs.extend(env);
+                (Some(FunctionBodyDef::Expr(expr_body, source_map)), None)
+            }
+            (Some(Ok(AnyFunctionBody::Bogus(_)) | Err(_)), None) | (None, None) => (None, None),
         };
 
         let attributes = Vec::new();
         let docstring = self.docstring(func.docs);
         let header_title = self.header_title(func.docs);
         let is_tagged_template_tag = self.has_directive(func.docs, DirectiveKind::TaggedString);
-        let directives = self.native_directives(func.docs);
         let trace_hook = self.trace_hook(func.docs);
         let explicit_trace_passthrough =
             self.has_directive(func.docs, DirectiveKind::TracePassthrough);
@@ -792,7 +862,8 @@ impl<'t> Items<'t> {
     fn class(&mut self, id: Id<ClassDef>) -> Option<(ast::ClassDef, Vec<ImplementsForDef>)> {
         let v = self.v;
         let class = *v.node(id);
-        let span = span_from(v.token_range(class.kw.idx), v.range_of(id));
+        let head = class.rust.map_or(class.kw.idx, |rust| rust.idx);
+        let span = span_from(v.token_range(head), v.range_of(id));
         let Ok(name_id) = class.name else {
             // The parser reported the missing name.
             return None;
@@ -840,6 +911,7 @@ impl<'t> Items<'t> {
         }
         let class_def = ast::ClassDef {
             name: class_name.clone(),
+            is_rust: class.rust.is_some(),
             generic_params,
             fields,
             methods,
@@ -976,7 +1048,10 @@ impl<'t> Items<'t> {
                 AnyInterfaceMember::AssocType(id) => {
                     associated_types.extend(self.associated_type_decl(id));
                 }
-                AnyInterfaceMember::Method(id) => default_methods.extend(self.function(id, None)),
+                AnyInterfaceMember::Method(id) => {
+                    self.reject_bodiless_member(id, "an interface");
+                    default_methods.extend(self.function(id, None));
+                }
                 AnyInterfaceMember::BlockAttr(id) => attributes.extend(self.block_attribute(id)),
                 AnyInterfaceMember::Bogus(_) => {}
             }
@@ -1105,7 +1180,10 @@ impl<'t> Items<'t> {
                 AnyImplMember::AssocType(id) => {
                     associated_type_bindings.extend(self.associated_type_binding(id));
                 }
-                AnyImplMember::Method(id) => methods.extend(self.function(id, None)),
+                AnyImplMember::Method(id) => {
+                    self.reject_bodiless_member(id, "an `implement` or `implements` block");
+                    methods.extend(self.function(id, None));
+                }
                 AnyImplMember::Bogus(_) => {}
             }
         }
@@ -1371,27 +1449,33 @@ impl<'t> Items<'t> {
     }
 }
 
-/// A `$rust_function`-style body: a block whose only content is one of the
-/// builtin markers.
-fn builtin_kind(v: View<'_>, block: Id<Block>) -> Option<BuiltinKind> {
-    let node = *v.node(block);
-    if !v.tree.list(node.stmts).is_empty() {
-        return None;
+/// The keyword before `function` that leaves a function without a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FunctionModifier {
+    /// `rust function`: implemented in Rust.
+    Rust,
+    /// `builtin function`: implemented by the compiler.
+    Builtin,
+}
+
+impl FunctionModifier {
+    const fn keyword(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Builtin => "builtin",
+        }
     }
-    let AnyExpr::Path(path) = node.tail? else {
-        return None;
-    };
-    let path = *v.node(path);
-    if !v.tree.list(path.segments).is_empty() {
-        return None;
+}
+
+/// Whether a `throws` clause leaves an open `_` slot to infer.
+fn throws_is_open(throws: &TypeExpr) -> bool {
+    match &throws.kind {
+        TypeExprKind::Infer => true,
+        TypeExprKind::Union { variants, .. } => variants
+            .iter()
+            .any(|variant| matches!(variant.kind, TypeExprKind::Infer)),
+        _ => false,
     }
-    Some(match v.text(v.node(path.head).token.idx) {
-        "$rust_function" => BuiltinKind::Vm,
-        "$rust_io_function" => BuiltinKind::Io,
-        "$compiler_intrinsic" => BuiltinKind::Intrinsic,
-        "$spawn" => BuiltinKind::Spawn,
-        _ => return None,
-    })
 }
 
 /// Every `${…}` interpolation's range in a template, nested ones included.

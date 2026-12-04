@@ -1,5 +1,6 @@
 ---
 source: crates/baml_tests/src/generated_tests.rs
+assertion_line: 28693
 ---
 === COMPILER2 DIAGNOSTICS ===
   [type] E0001
@@ -77,7 +78,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0173
 
-  × class `trace.Options` cannot be built with a class literal: it is a `@@rust_type` class, whose state only its own functions create
+  × class `trace.Options` cannot be built with a class literal: it is a `rust class`, whose state only its own functions create
     ╭─[trace.baml:34:3]
  34 │   trace.Options {}
     ·   ────────────────
@@ -85,7 +86,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0173
 
-  × class `trace.ReservedSpan` cannot be built with a class literal: it is a `@@rust_type` class, whose state only its own functions create
+  × class `trace.ReservedSpan` cannot be built with a class literal: it is a `rust class`, whose state only its own functions create
     ╭─[trace.baml:38:3]
  38 │   trace.ReservedSpan {}
     ·   ─────────────────────
@@ -93,7 +94,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0173
 
-  × class `trace.SpanId` cannot be built with a class literal: it is a `@@rust_type` class, whose state only its own functions create
+  × class `trace.SpanId` cannot be built with a class literal: it is a `rust class`, whose state only its own functions create
     ╭─[trace.baml:42:3]
  42 │   trace.SpanId {}
     ·   ───────────────

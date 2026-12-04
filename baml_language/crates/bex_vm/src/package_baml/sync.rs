@@ -159,11 +159,11 @@ impl BamlNamespaceSync for PackageBamlImpl {
         Ok(())
     }
 
-    fn _admitted(vm: &BexVm, permit: &Value) -> bool {
+    fn _admitted(vm: &mut BexVm, permit: &Value) -> Result<bool, VmRustFnError> {
         let instance = vm
             .as_rust_instance(permit)
             .unwrap_or_else(|_| unreachable!("`_admitted` takes a `Permit`"));
-        view::sync::Permit { instance }.payload().is_admitted()
+        Ok(view::sync::Permit { instance }.payload().is_admitted())
     }
 }
 
@@ -186,30 +186,43 @@ impl BamlClassSyncSemaphore for PackageBamlImpl {
         .to_value(vm))
     }
 
-    fn capacity(_vm: &BexVm, semaphore: &view::sync::Semaphore<'_>) -> i64 {
-        clamp_to_i64(semaphore.payload().capacity().get())
+    fn capacity(vm: &mut BexVm, semaphore: &Value) -> Result<i64, VmRustFnError> {
+        let semaphore = view::sync::Semaphore {
+            instance: vm.as_rust_instance(semaphore)?,
+        };
+        Ok(clamp_to_i64(semaphore.payload().capacity().get()))
     }
 
-    fn active_count(_vm: &BexVm, semaphore: &view::sync::Semaphore<'_>) -> i64 {
-        clamp_to_i64(semaphore.payload().active_count())
+    fn active_count(vm: &mut BexVm, semaphore: &Value) -> Result<i64, VmRustFnError> {
+        let semaphore = view::sync::Semaphore {
+            instance: vm.as_rust_instance(semaphore)?,
+        };
+        Ok(clamp_to_i64(semaphore.payload().active_count()))
     }
 
-    fn queued_count(_vm: &BexVm, semaphore: &view::sync::Semaphore<'_>) -> i64 {
-        clamp_to_i64(semaphore.payload().queued_count())
+    fn queued_count(vm: &mut BexVm, semaphore: &Value) -> Result<i64, VmRustFnError> {
+        let semaphore = view::sync::Semaphore {
+            instance: vm.as_rust_instance(semaphore)?,
+        };
+        Ok(clamp_to_i64(semaphore.payload().queued_count()))
     }
 
-    fn _admit(vm: &mut BexVm, semaphore: &Value) -> Value {
+    fn _admit(vm: &mut BexVm, semaphore: &Value) -> Result<Value, VmRustFnError> {
         let limit = limit_inner(vm, *semaphore)
             .unwrap_or_else(|_| unreachable!("a `Semaphore` holds its admission state"));
-        copy::sync::Permit {
+        Ok(copy::sync::Permit {
             payload: Arc::new(PermitState::admit(&limit)),
         }
-        .to_value(vm)
+        .to_value(vm))
     }
 }
 
 impl BamlClassSyncPermit for PackageBamlImpl {
-    fn release(_vm: &BexVm, permit: &view::sync::Permit<'_>) {
+    fn release(vm: &mut BexVm, permit: &Value) -> Result<(), VmRustFnError> {
+        let permit = view::sync::Permit {
+            instance: vm.as_rust_instance(permit)?,
+        };
         permit.payload().release();
+        Ok(())
     }
 }
