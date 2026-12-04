@@ -4740,9 +4740,11 @@ fn shared_bigint_literal_reply_names_the_literal() {
 #[test]
 fn shared_sync_deadline_drops_queued_host_calls() {
     let h = main_host();
-    let (rc, res, _) = h.sync_rc("two_hosts", &host_fn_arg(W::new(), 682).bytes(), 200);
+    // A deadline long enough for the first host call to arrive under the
+    // stress modes; the sleep takes the call past it.
+    let (rc, res, _) = h.sync_rc("two_hosts", &host_fn_arg(W::new(), 682).bytes(), 3_000);
     assert_eq!(rc, HOST_CALL);
-    thread::sleep(Duration::from_millis(600));
+    thread::sleep(Duration::from_millis(3_500));
     let (rc, res2, _) = h.reply_sync_rc(res.reply, 0, &dyn_int(1));
     assert_eq!(
         (rc, res2.status, res2.kind),

@@ -353,6 +353,9 @@ struct SyncState {
 struct SyncSlot {
     state: Mutex<SyncState>,
     cv: Condvar,
+    /// The call's control: once a cause fired (deadline, cancel, refused
+    /// reply), queued host calls belong to cancelled tasks.
+    ctl: Arc<CallControl>,
 }
 
 impl SyncSlot {
@@ -836,11 +839,12 @@ impl Library {
                 );
             }
         };
+        let (ctl, token) = CallControl::new(timeout_ms != 0);
         let slot = Arc::new(SyncSlot {
             state: Mutex::new(SyncState::default()),
             cv: Condvar::new(),
+            ctl: Arc::clone(&ctl),
         });
-        let (ctl, token) = CallControl::new(timeout_ms != 0);
         if timeout_ms != 0
             && let Err(why) = self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms))
         {
@@ -883,7 +887,7 @@ impl Library {
                 let (status, bytes) = st.result.take().unwrap_or((Status::Cancelled, Vec::new()));
                 return SyncOutcome::Finished(status, bytes);
             }
-            if let Some(msg) = self.next_host_call(&mut st) {
+            if let Some(msg) = self.next_host_call(slot, &mut st) {
                 return SyncOutcome::HostCall(msg);
             }
             if let Some((status, bytes)) = st.result.take() {
@@ -892,7 +896,7 @@ impl Library {
                 // (they are pushed under the `running` lock).
                 let entry = self.running.lock().unwrap().remove(&call);
                 let mut st = slot.lock();
-                if let Some(msg) = self.next_host_call(&mut st) {
+                if let Some(msg) = self.next_host_call(slot, &mut st) {
                     st.result = Some((status, bytes));
                     drop(st);
                     if let Some(entry) = entry {
@@ -927,9 +931,11 @@ impl Library {
     /// stopped waiting, or any once the call was ended by its deadline (or a
     /// cancel or refused reply: its tasks are cancelled), is never handed to
     /// the host: it is forgotten, and the call's end is returned instead.
-    fn next_host_call(&self, st: &mut SyncState) -> Option<HostCallMsg> {
+    fn next_host_call(&self, slot: &SyncSlot, st: &mut SyncState) -> Option<HostCallMsg> {
         while let Some(msg) = st.host_calls.pop_front() {
-            let cut = st.cut && st.result.is_some();
+            // The cause, not the result: the deadline may have fired while
+            // the call's tasks have not yet run to notice it.
+            let cut = st.cut || slot.ctl.cause() != CAUSE_NONE;
             if !cut && !msg.slot.lock().abandoned {
                 return Some(msg);
             }
