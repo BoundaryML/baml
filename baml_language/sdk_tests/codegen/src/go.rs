@@ -633,7 +633,9 @@ fn synthetic_capability_class(
 /// shared fixture happened to contain (review of #5857): a union holding an
 /// optional union, also through an alias and as a class field; a doc
 /// comment that mentions `big.` above a function that does not spell
-/// `big.Int`; and a function with two defaulted parameters. Its
+/// `big.Int`; a function with two defaulted parameters; a parameter named
+/// `new`; and a union with two list members (generated when returned,
+/// skipped when taken). Its
 /// `native_vet` test type-checks the native package.
 fn stage_native_edges(crate_dir: &Path) {
     let user = |name: &str| Name::new(BaseName::new("user"), vec![], BaseName::new(name));
@@ -664,6 +666,32 @@ fn stage_native_edges(crate_dir: &Path) {
         )
         .arguments;
     }
+    // A parameter named `new`: the body must not call Go's `new`.
+    let mut with_new = round_trip_function(user("with_new"), Ty::List(Box::new(ty_int())));
+    if let Symbol::Function(function) = &mut with_new.1 {
+        function.arguments =
+            synthetic_method("with_new", vec![("new", ty_int(), false)], ty_int()).arguments;
+    }
+    // A union with two list members: returned, it is generated; taken, it
+    // is skipped (the library cannot pick the member of a list).
+    let ambiguous_lists = ty_union(vec![
+        Ty::List(Box::new(ty_int())),
+        Ty::List(Box::new(ty_string())),
+    ]);
+    let mut gives_lists = round_trip_function(user("gives_lists"), ambiguous_lists.clone());
+    if let Symbol::Function(function) = &mut gives_lists.1 {
+        function.arguments =
+            synthetic_method("gives_lists", vec![("n", ty_int(), false)], ty_int()).arguments;
+    }
+    let mut takes_lists = round_trip_function(user("takes_lists"), ty_int());
+    if let Symbol::Function(function) = &mut takes_lists.1 {
+        function.arguments = synthetic_method(
+            "takes_lists",
+            vec![("x", ambiguous_lists.clone(), false)],
+            ty_int(),
+        )
+        .arguments;
+    }
     let pool = SymbolPool::from([
         synthetic_type_alias(ab.clone(), ty_union(vec![ty_int(), ty_string()]), false),
         synthetic_class(holder.clone(), vec![("v", nested())]),
@@ -673,6 +701,9 @@ fn stage_native_edges(crate_dir: &Path) {
         round_trip_function(user("nested_list"), Ty::List(Box::new(nested()))),
         documented,
         def_two,
+        with_new,
+        gives_lists,
+        takes_lists,
     ]);
     let output = sdkgen_go::to_source_code_with_bytecode(
         &pool,
