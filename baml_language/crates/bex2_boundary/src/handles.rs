@@ -151,6 +151,15 @@ impl HandleTable {
         (slot.used && slot.counter == counter).then_some((slot.value, slot.origin))
     }
 
+    /// The declared type a live handle was issued under (Rust data only: any
+    /// thread may ask).
+    pub fn origin(&self, handle: u64) -> Option<Origin> {
+        let (index, counter) = self.split(handle)?;
+        let t = self.lock();
+        let slot = t.slots.get(index)?;
+        (slot.used && slot.counter == counter).then_some(slot.origin)
+    }
+
     /// The value a live handle names. Call only on a `RUNNING_BAML` worker,
     /// and store the result into a GC root before the next allocation.
     pub fn get(&self, handle: u64) -> Option<Value> {

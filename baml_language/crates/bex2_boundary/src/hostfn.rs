@@ -41,7 +41,7 @@
 
 use std::{
     ffi::c_void,
-    sync::{Arc, Weak, atomic::Ordering},
+    sync::{Arc, atomic::Ordering},
 };
 
 use bex2_heap::OSWorker;
@@ -54,10 +54,10 @@ use bex2_scheduler::{BexTask, task_io_wait};
 
 use crate::{
     deadline::Refusal,
-    decode::{HostCtx, decode_host_error, decode_result_value},
+    decode::{HostCtx, decode_host_error, decode_panic_reply, decode_result_value},
     encode::Encoder,
     format::Writer,
-    library::{EVENT_HOST_FN_DROPPED, Event, EventSink, Library, Status, active_library},
+    library::{EventSink, Library, active_library},
 };
 
 /// Status of a host reply: the function returned (bytes = one self-describing value).
@@ -67,6 +67,10 @@ pub const REPLY_THREW: u32 = 1;
 /// Status of a host reply: the host raised an exception of its own (bytes = a
 /// `baml.errors.HostCallable` in the typed form, thrown in BAML).
 pub const REPLY_HOST_ERROR: u32 = 2;
+/// Status of a host reply: the host function panicked (bytes = one
+/// self-describing value: a string or a `baml.panics` instance, raised in
+/// BAML as a panic whatever the throws type).
+pub const REPLY_PANIC: u32 = 3;
 
 /// Creates the closure for host function `host_fn`, made by call `call`.
 pub fn new_host_closure(
@@ -76,12 +80,11 @@ pub fn new_host_closure(
     call: u64,
     sig: *const FnSig,
 ) -> Value {
-    let notice = Box::into_raw(Box::new(DropNotice {
-        sink: Arc::downgrade(sink),
-        host_fn,
-        call,
-    }));
-    let owned = worker.alloc_owned(notice.cast::<c_void>(), Some(drop_notice));
+    // Its drop notice is a pin: a host call to this function holds another
+    // until the host has it, so `HOST_FN_DROPPED` comes after every host call
+    // that names the id (see `hostvalue`).
+    let notice = crate::hostvalue::host_fn_pin(sink, host_fn, call);
+    let owned = worker.alloc_owned(notice, Some(crate::hostvalue::drop_pin));
     // `alloc_closure` roots its captures across its own allocation.
     worker.alloc_closure(
         (host_fn_entry as *const ()).cast::<u8>(),
@@ -100,33 +103,6 @@ pub fn new_host_closure(
 /// The trampoline address of host closures (to recognise them).
 pub fn is_host_closure_entry(fn_ptr: *const u8) -> bool {
     std::ptr::eq(fn_ptr, (host_fn_entry as *const ()).cast::<u8>())
-}
-
-struct DropNotice {
-    sink: Weak<EventSink>,
-    host_fn: u64,
-    /// The call that created the closure (the event's call id).
-    call: u64,
-}
-
-/// Runs after the collection that found the closure's owned capture
-/// unreachable (or at shutdown), outside the stop-the-world pause.
-unsafe extern "C" fn drop_notice(data: *mut c_void) {
-    if data.is_null() {
-        return;
-    }
-    // SAFETY: `data` is the `Box<DropNotice>` made in `new_host_closure`, dropped once.
-    let notice = unsafe { Box::from_raw(data.cast::<DropNotice>()) };
-    if let Some(sink) = notice.sink.upgrade() {
-        sink.push(Event {
-            call: notice.call,
-            kind: EVENT_HOST_FN_DROPPED,
-            status: Status::Returned,
-            bytes: Vec::new(),
-            reply: 0,
-            host_fn: notice.host_fn,
-        });
-    }
 }
 
 /// `x0` worker, `x1` args, `x2` argc, `x3` out (the trampoline convention).
@@ -337,14 +313,17 @@ unsafe fn call_host(
     }
     // SAFETY: `args[0]` is the closure (indirect-call convention); its captures
     // are the ones `new_host_closure` wrote.
-    let (host_fn, sig) = unsafe {
+    let (host_fn, sig, fn_pin) = unsafe {
         let clo = (*args).as_ptr_unchecked().cast::<ClosureObject>();
         let caps = ClosureObject::captures_ptr(clo);
         let id = atomic_load_value_relaxed(caps).as_int().unwrap_or(0);
         let sig = atomic_load_value_relaxed(caps.add(2)).as_int().unwrap_or(0);
+        // The closure's drop notice, pinned by the host call below.
+        let pin = crate::hostvalue::owned_pin(atomic_load_value_relaxed(caps.add(1)));
         (
             id.cast_unsigned(),
             sig.cast_unsigned() as usize as *const FnSig,
+            pin,
         )
     };
     // SAFETY: `new_host_closure` only stores a checked, static signature.
@@ -363,7 +342,7 @@ unsafe fn call_host(
     }
     // 1. The arguments, self-describing (`u32` count, then values). Encoding
     //    reads the heap and never allocates on it.
-    let bytes = {
+    let (bytes, pins) = {
         // SAFETY: the running task's worker.
         let w = unsafe { &mut *worker };
         let mut enc = Encoder::new(&lib.program, lib.handles(), w);
@@ -389,7 +368,11 @@ unsafe fn call_host(
                 )
             };
         }
-        enc.out
+        let mut pins = std::mem::take(&mut enc.pins);
+        // The host call names the host function: its `HOST_FN_DROPPED` waits
+        // until the host has the call.
+        pins.extend(fn_pin);
+        (enc.out, pins)
     };
     // 2. Register and post the call for the call this task is running (its
     //    call tag), not the one that made the closure.
@@ -405,7 +388,15 @@ unsafe fn call_host(
         // SAFETY: the calling worker.
         return unsafe { raise_cancelled(Some(lib), worker) };
     }
-    let slot = lib.post_host_call(task, generation, call, host_fn, bytes);
+    let slot = lib.post_host_call(
+        task,
+        generation,
+        call,
+        host_fn,
+        bytes,
+        pins,
+        (sig.ret, sig.throws),
+    );
     crate::library::debug_delay(crate::library::DebugPoint::Post);
     // 3. Wait. The reply stores the result and wakes us under the slot's lock,
     //    so a wake never outlives the wait it is for. The flag is cleared
@@ -447,6 +438,14 @@ unsafe fn call_host(
             sig.throws
         }
         REPLY_THREW => {
+            // Accepted bytes never decoded: their tokens are reported.
+            let found = crate::scan::reply_tokens(&lib.program, status, sig.throws, &data);
+            for t in found.tokens {
+                crate::hostvalue::report_unkept(&ctx.sink, t, call);
+            }
+            for id in found.fns {
+                crate::hostvalue::report_unkept_fn(&ctx.sink, id, call);
+            }
             // SAFETY: the live worker of the running task.
             return unsafe {
                 violation(
@@ -458,6 +457,30 @@ unsafe fn call_host(
                     None,
                     None,
                 )
+            };
+        }
+        REPLY_PANIC => {
+            // SAFETY: the live worker of the running task.
+            let lw = unsafe { &mut *w };
+            return match decode_panic_reply(&lib.program, lib.handles(), &ctx, lw, &data) {
+                // Marked as a panic: catch-all arms skip it, as compiled code
+                // expects of any panic; it never stands for the throws type.
+                Ok(v) => {
+                    lw.set_exception(v);
+                    w
+                }
+                // SAFETY: as above.
+                Err(e) => unsafe {
+                    violation(
+                        lib,
+                        w,
+                        task,
+                        host_fn,
+                        &format!("the host's panic: {e}"),
+                        None,
+                        None,
+                    )
+                },
             };
         }
         REPLY_HOST_ERROR => {

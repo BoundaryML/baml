@@ -27,13 +27,14 @@ use crate::{
         dyn_tag, handle_kind,
     },
     handles::{HandleTable, Origin},
-    hostvalue::{new_host_value, report_unkept},
+    hostvalue::{new_host_value, report_unkept, report_unkept_fn},
     library::EventSink,
     program::{
         Program, bigint_is_literal, bigint_literal, class_fields, class_name, enum_variants,
         flatten, is_erased, is_host_value_class, is_opaque_class, sig_params, static_str,
         type_args,
     },
+    scan,
 };
 
 /// Decodes the argument bytes of exported function `func_id` into
@@ -60,7 +61,7 @@ pub unsafe fn decode_arguments(
     let mut d = Decoder::new(program, handles, host, true, worker, bytes);
     // SAFETY: forwarded contract.
     let r = unsafe { d.arguments(func_id, func, args) };
-    d.report_unkept_tokens();
+    d.report_unkept_tokens(r.is_err(), Shape::Export(func_id));
     r
 }
 
@@ -141,7 +142,7 @@ pub unsafe fn decode_callable_arguments(
     let mut d = Decoder::new(program, handles, host, false, worker, bytes);
     // SAFETY: forwarded contract.
     let r = unsafe { d.callable_arguments(sig, args, skip) };
-    d.report_unkept_tokens();
+    d.report_unkept_tokens(r.is_err(), Shape::Callable(sig));
     r
 }
 
@@ -166,7 +167,9 @@ impl Decoder<'_, '_, '_> {
             if ty.is_null() {
                 return Err(format!("argument {i}: the parameter type is not known"));
             }
-            let dv = d.read_dyn(0).map_err(|e| format!("argument {i}: {e}"))?;
+            let dv = d
+                .read_dyn_as(ty, 0)
+                .map_err(|e| format!("argument {i}: {e}"))?;
             // SAFETY: forwarded contract.
             let v = unsafe { d.build(&dv, ty, 0) }.map_err(|e| format!("argument {i}: {e}"))?;
             // SAFETY: `skip + i < skip + expected`; nothing allocated since `v` was built.
@@ -180,6 +183,15 @@ impl Decoder<'_, '_, '_> {
         }
         Ok(())
     }
+}
+
+/// The layout of the bytes a decoder reads, for the scan of refused bytes.
+#[derive(Clone, Copy)]
+enum Shape<'s> {
+    Export(u32),
+    Callable(&'s FnSig),
+    /// A reply's status and the declared type its value is read against.
+    Reply(u32, *const TypeObject),
 }
 
 /// Where values made from host bytes report: the event sink (for the drop
@@ -205,14 +217,14 @@ pub fn decode_result_value(
 ) -> Result<Value, String> {
     let mut d = Decoder::new(program, handles, host, false, worker, bytes);
     let r = (|| {
-        let dv = d.read_dyn(0)?;
+        let dv = d.read_dyn_as(ty, 0)?;
         if d.r.remaining() != 0 {
             return Err(format!("{} trailing bytes", d.r.remaining()));
         }
         // SAFETY: a running worker; the caller stores the value before allocating again.
         unsafe { d.build(&dv, ty, 0) }
     })();
-    d.report_unkept_tokens();
+    d.report_unkept_tokens(r.is_err(), Shape::Reply(0, ty));
     r
 }
 
@@ -294,7 +306,52 @@ pub fn decode_host_error(
             language: field("language"),
         })
     })();
-    d.report_unkept_tokens();
+    d.report_unkept_tokens(r.is_err(), Shape::Reply(2, std::ptr::null()));
+    r
+}
+
+/// Decodes a host function's panic reply (one self-describing value) on
+/// `worker`, which must be running a task: a string, marked as a panic, or
+/// an instance of a listed `baml.panics` class (instances of those classes
+/// carry the panic mark from their class). Anything else is refused.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub fn decode_panic_reply(
+    program: &Program,
+    handles: &HandleTable,
+    host: &HostCtx,
+    worker: &mut OSWorker,
+    bytes: &[u8],
+) -> Result<Value, String> {
+    let mut d = Decoder::new(program, handles, host, false, worker, bytes);
+    let r = (|| {
+        let dv = d.read_dyn(0)?;
+        if d.r.remaining() != 0 {
+            return Err(format!("{} trailing bytes", d.r.remaining()));
+        }
+        match &dv {
+            Dyn::Str(s) => {
+                let v = d.worker.alloc_string(s);
+                if let Some(p) = v.as_ptr() {
+                    let hdr = p.cast::<bex2_heap_types::value::ObjectHeader>();
+                    // SAFETY: a fresh string object starting with its header;
+                    // nothing allocated since.
+                    unsafe { *hdr = (*hdr).with_panic() };
+                }
+                Ok(v)
+            }
+            // SAFETY: a listed class object (checked when read).
+            Dyn::Instance(c, _) if unsafe { (**c).is_panic } != 0 => {
+                // SAFETY: a running worker; the caller stores the value
+                // before allocating again.
+                unsafe { d.build_dynamic(&dv, 0) }
+            }
+            other => Err(format!(
+                "a panic must be a string or an instance of a `baml.panics` class, found {}",
+                value_text(other)
+            )),
+        }
+    })();
+    d.report_unkept_tokens(r.is_err(), Shape::Reply(3, std::ptr::null()));
     r
 }
 
@@ -332,7 +389,7 @@ enum Dyn<'a> {
     /// A handle, with the tag and class (for an instance) of its value when read.
     Handle(u64, u32, *const ClassObject),
     /// A host function id, and the exact signature it is called with.
-    HostFn(u64, *const FnSig),
+    HostFn(usize, *const FnSig),
     Enum(*const ClassObject, u32),
     /// A union value the host gave with its member index (tag 16), read in
     /// that member's typed form.
@@ -371,6 +428,8 @@ struct Decoder<'p, 'w, 'a> {
     /// Host functions are accepted (exported functions' arguments only).
     host_fns: bool,
     worker: &'w mut OSWorker,
+    /// The whole input (for the scan of refused bytes).
+    bytes: &'a [u8],
     r: Reader<'a>,
     /// The declared type of the top-level parameter being decoded: function
     /// values and futures carry no type at run time, so one is accepted only
@@ -381,6 +440,9 @@ struct Decoder<'p, 'w, 'a> {
     /// value was dropped) is reported dropped at the end, so the host's count
     /// for it balances.
     tokens: Vec<(u64, bool)>,
+    /// Every host function id read, and whether its closure was made (the
+    /// same rule as `tokens`, with `HOST_FN_DROPPED`).
+    fns: Vec<(u64, bool)>,
 }
 
 fn arg(t: &TypeObject, i: usize) -> *const TypeObject {
@@ -418,20 +480,62 @@ impl<'p, 'w, 'a> Decoder<'p, 'w, 'a> {
             host,
             host_fns,
             worker,
+            bytes,
             r: Reader::new(bytes),
             param: Origin::UNKNOWN,
             tokens: Vec::new(),
+            fns: Vec::new(),
         }
     }
 
     /// Reports every token read whose object was not made (see `tokens`).
-    fn report_unkept_tokens(&mut self) {
+    /// When the bytes were refused (`failed`), also every token after the
+    /// point where decoding stopped, found by a scan of the whole input (it
+    /// reads the same layout, so its first tokens are the ones read here).
+    fn report_unkept_tokens(&mut self, failed: bool, shape: Shape) {
+        let found = if failed {
+            match shape {
+                Shape::Export(id) => scan::export_arg_tokens(self.program, id, self.bytes),
+                Shape::Callable(sig) => {
+                    scan::callable_arg_tokens(self.program, Some(sig_params(sig)), self.bytes)
+                }
+                Shape::Reply(status, ty) => {
+                    scan::reply_tokens(self.program, status, ty, self.bytes)
+                }
+            }
+        } else {
+            scan::Found::default()
+        };
+        debug_assert!(
+            found.tokens.len() < self.tokens.len()
+                || found
+                    .tokens
+                    .iter()
+                    .zip(&self.tokens)
+                    .all(|(a, (b, _))| a == b),
+            "the scan reads the decoder's layout"
+        );
+        let (sink, call) = (&self.host.sink, self.host.call);
         for &(token, kept) in &self.tokens {
             if !kept {
-                report_unkept(&self.host.sink, token, self.host.call);
+                report_unkept(sink, token, call);
             }
         }
+        for &token in found.tokens.iter().skip(self.tokens.len()) {
+            report_unkept(sink, token, call);
+        }
+        // Host function ids the same way: one made into a closure gets its
+        // `HOST_FN_DROPPED` from the collector, any other at once.
+        for &(id, made) in &self.fns {
+            if !made {
+                report_unkept_fn(sink, id, call);
+            }
+        }
+        for &id in found.fns.iter().skip(self.fns.len()) {
+            report_unkept_fn(sink, id, call);
+        }
         self.tokens.clear();
+        self.fns.clear();
     }
 
     /// Reads a host value (tag 17 and its token), records the token and
@@ -742,6 +846,9 @@ impl<'a> Decoder<'_, '_, 'a> {
     /// Reads a host function id (`u64`) at `depth`.
     fn read_host_fn(&mut self, depth: usize) -> Result<Dyn<'a>, String> {
         let id = self.r.u64()?;
+        // Recorded: an id read and not made a closure is reported dropped.
+        self.fns.push((id, false));
+        let idx = self.fns.len() - 1;
         if !cfg!(target_arch = "aarch64") {
             return Err("host functions need task switching, which this platform lacks".into());
         }
@@ -759,7 +866,7 @@ impl<'a> Decoder<'_, '_, 'a> {
                     .into(),
             );
         }
-        Ok(Dyn::HostFn(id, sig))
+        Ok(Dyn::HostFn(idx, sig))
     }
 
     /// The value of a handle read earlier (it may have been released since).
@@ -840,6 +947,90 @@ impl<'a> Decoder<'_, '_, 'a> {
         let out = self.worker.get_root(r_inst);
         self.worker.pop_roots_to(mark);
         Ok(out)
+    }
+
+    /// Reads one self-describing value whose declared type is `ty` (a host
+    /// function's result or thrown value, an argument of a call through a
+    /// function value). Like [`Self::read_dyn`], but at every position whose
+    /// declared type is a union with two or more flat members, at any depth
+    /// the self-describing form reaches (list and tuple items, map keys and
+    /// values; class fields are typed already), it also takes the member
+    /// form (tag 16, then the member's typed form). Where the type is
+    /// `unknown` or not a union, tag 16 stays refused.
+    fn read_dyn_as(&mut self, ty: *const TypeObject, depth: usize) -> Result<Dyn<'a>, String> {
+        let Some(t) = ty_ref(ty) else {
+            return self.read_dyn(depth);
+        };
+        if is_erased(t) {
+            return self.read_dyn(depth);
+        }
+        let next = self.r.peek_u8();
+        match t.kind {
+            TypeKind::Optional | TypeKind::Union => {
+                let flat = flatten(t);
+                match flat.members.as_slice() {
+                    ms @ [_, _, ..] if next == Some(dyn_tag::MEMBER) => {
+                        if depth >= MAX_DEPTH {
+                            return Err(format!("value is nested deeper than {MAX_DEPTH} levels"));
+                        }
+                        let ms = ms.to_vec();
+                        self.enter(depth)?;
+                        let (idx, member) = self.read_member_type(&ms)?;
+                        let inner = self.read_typed_dyn(member, depth + 1)?;
+                        Ok(Dyn::Member(idx, Box::new(inner)))
+                    }
+                    // `T?`: null, or a value of `T` (guided by `T`).
+                    [only] if next != Some(dyn_tag::NULL) => self.read_dyn_as(*only, depth),
+                    _ => self.read_dyn(depth),
+                }
+            }
+            TypeKind::Array if matches!(next, Some(dyn_tag::LIST | dyn_tag::TUPLE)) => {
+                self.enter(depth)?;
+                let tag = self.r.u8()?;
+                let elem = arg(t, 0);
+                let (n, cap) = self.r.count()?;
+                let mut items = Vec::with_capacity(cap);
+                for _ in 0..n {
+                    items.push(self.read_dyn_as(elem, depth + 1)?);
+                }
+                Ok(if tag == dyn_tag::LIST {
+                    Dyn::List(items)
+                } else {
+                    Dyn::Tuple(items)
+                })
+            }
+            TypeKind::Tuple if matches!(next, Some(dyn_tag::LIST | dyn_tag::TUPLE)) => {
+                self.enter(depth)?;
+                let tag = self.r.u8()?;
+                let types = type_args(t);
+                let (n, cap) = self.r.count()?;
+                let mut items = Vec::with_capacity(cap);
+                for i in 0..n {
+                    // Past the declared items the value does not fit; `build` says so.
+                    let ty = types.get(i).copied().unwrap_or(ptr::null());
+                    items.push(self.read_dyn_as(ty, depth + 1)?);
+                }
+                Ok(if tag == dyn_tag::LIST {
+                    Dyn::List(items)
+                } else {
+                    Dyn::Tuple(items)
+                })
+            }
+            TypeKind::Map if next == Some(dyn_tag::MAP) => {
+                self.enter(depth)?;
+                let _ = self.r.u8()?;
+                let (kt, vt) = (arg(t, 0), arg(t, 1));
+                let (n, cap) = self.r.count()?;
+                let mut entries = Vec::with_capacity(cap / 2);
+                for _ in 0..n {
+                    let k = self.read_dyn_as(kt, depth + 1)?;
+                    let v = self.read_dyn_as(vt, depth + 1)?;
+                    entries.push((k, v));
+                }
+                Ok(Dyn::Map(entries))
+            }
+            _ => self.read_dyn(depth),
+        }
     }
 
     /// Reads one self-describing value (no heap allocation).
@@ -1253,12 +1444,17 @@ impl<'a> Decoder<'_, '_, 'a> {
             Dyn::Handle(id, ..) => self.handle_value(*id)?,
             // SAFETY: forwarded contract.
             Dyn::Member(_, inner) => unsafe { self.build_dynamic(inner, depth + 1)? },
-            Dyn::HostFn(id, sig) => {
+            Dyn::HostFn(idx, sig) => {
                 if !self.host_fns {
                     return Err("a host function cannot be passed here".to_string());
                 }
                 let host = self.host;
-                crate::hostfn::new_host_closure(self.worker, &host.sink, *id, host.call, *sig)
+                let (id, made) = self.fns[*idx];
+                if made {
+                    return Err("a host function was used twice".to_string());
+                }
+                self.fns[*idx].1 = true;
+                crate::hostfn::new_host_closure(self.worker, &host.sink, id, host.call, *sig)
             }
             Dyn::HostValue(idx) => self.make_host_value(*idx)?,
         })
