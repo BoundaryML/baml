@@ -699,9 +699,11 @@ function timeoutError(fqn: string, timeoutMs: number): BamlAbortError {
 const CONTROLS = new Set(["trace", "cancel", "timeoutMs", "signal"]);
 
 /** `$baml` controls, checked as today's SDK checks them: `timeoutMs` and
- * `signal` are honoured; `trace` is accepted and ignored (tracing is not
- * wired to the native library); a `cancel` token needs handles, which the
- * library does not have yet. */
+ * `signal` are honoured; a `cancel` token needs handles, which the library
+ * does not have yet. `trace` must be null: a trace context comes from
+ * `trace.current_context`, which the native back end does not have yet, so
+ * any other value is refused as today's SDK refuses a value that is not a
+ * trace context. */
 function checkControls(opts: CallOptions): void {
   if (typeof opts !== "object" || Array.isArray(opts)) throw new TypeError("$baml must be an object");
   for (const k of Object.keys(opts)) {
@@ -709,6 +711,9 @@ function checkControls(opts: CallOptions): void {
   }
   if (opts.cancel !== null && opts.cancel !== undefined) {
     unavailable("`$baml.cancel` (cancel tokens are handles)");
+  }
+  if (opts.trace !== null && opts.trace !== undefined) {
+    throw new TypeError("$baml.trace must be a trace context (the native back end has none yet: trace.current_context is not available)");
   }
   if (opts.signal !== null && opts.signal !== undefined && !(opts.signal instanceof AbortSignal)) {
     throw new TypeError("$baml.signal must be an AbortSignal");

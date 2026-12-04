@@ -97,6 +97,13 @@ describe("native back end", () => {
     expect(nap_sync(1, { $baml: { timeoutMs: 5000 } })).toBe(1);
   });
 
+  it("invalid controls are refused as today's SDK refuses them", () => {
+    for (const options of [[], 3, { trace: {} }, { unknown: 1 }]) {
+      expect(() => echo_int_sync(1, { $baml: options as any })).toThrow(TypeError);
+    }
+    expect(echo_int_sync(1, { $baml: { trace: null } })).toBe(1);
+  });
+
   it("a thrown class is the generated class", async () => {
     let caught: unknown;
     try {
