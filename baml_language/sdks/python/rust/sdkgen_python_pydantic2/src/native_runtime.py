@@ -2297,13 +2297,16 @@ class _State:
                     f"the callable's return value does not inhabit its declared type: result: {why}"
                 )
         if isinstance(exc, BamlPanic):
-            for v in (exc.value, str(exc)):
+            raw = getattr(exc, "_baml_bytes", None)
+            if raw is not None:
+                return _REPLY_PANIC, raw
+            w = bytearray()
+            try:
+                e_any(exc.value, w)
+                return _REPLY_PANIC, bytes(w)
+            except Exception:  # noqa: BLE001 - not a panic BAML can read: a host error
+                _rollback(m)
                 w = bytearray()
-                try:
-                    e_any(v, w)
-                    return _REPLY_PANIC, bytes(w)
-                except Exception:  # noqa: BLE001 - the message then
-                    _rollback(m)
         if isinstance(exc, BamlError) and exc.value is not None:
             for write in (h.spec.throws, e_any):
                 if not write:
@@ -2931,7 +2934,11 @@ def raise_status(status, data, fqn, asynchronous=False, timeout_ms=None):
         raise BamlError(value, class_name=_class_name(value))
     if status == PANICKED:
         value, _ = d_any(data, 0)
-        raise BamlPanic(value, class_name=_class_name(value))
+        panic = BamlPanic(value, class_name=_class_name(value))
+        # The bytes it came in: a callback it passes through sends them back
+        # unchanged (a PANIC reply), so the caller sees the same panic.
+        panic._baml_bytes = bytes(data)
+        raise panic
     if status in (CANCELLED, TIMED_OUT):
         cls = BamlCancelledError if status == CANCELLED else BamlTimeoutError
         what = "cancelled" if status == CANCELLED else (

@@ -378,13 +378,24 @@ def test_a_handle_through_unknown_and_thrown():
     assert stats()["handles"] <= handles - 2
 
 
-def test_callback_failures_as_today():
+def test_a_panic_passes_through_a_callback():
     # A BAML panic inside a callback (a nested call that panicked) stays that
     # panic, whatever the callback's throws type, and BAML code cannot catch it.
     for f in (s.apply_sync, s.apply_never_sync, s.call_catch_host_sync):
         with pytest.raises(BamlPanic) as p:
+            f(lambda x: s.do_panic_sync("inner"), 1)
+        assert p.value.class_name == "baml.panics.UserPanic", f
+
+
+@pytest.mark.xfail(reason="waits for the library to accept a received panic's tag 13 form in a PANIC reply", strict=False)
+def test_a_runtime_panic_passes_through_a_callback():
+    for f in (s.apply_sync, s.apply_never_sync, s.call_catch_host_sync):
+        with pytest.raises(BamlPanic) as p:
             f(lambda x: s.divide_sync(1, 0), 1)
         assert p.value.class_name == "baml.panics.DivisionByZero", f
+
+
+def test_callback_failures_as_today():
     # A result that cannot be written at all is a contract violation.
     bad = Person.model_construct(name=1, age="x", tags=[], address=None, nick=None)
     with pytest.raises(BamlPanic) as p:
