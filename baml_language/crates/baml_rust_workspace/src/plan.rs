@@ -1,0 +1,1519 @@
+//! Pass 1: Lower `(&BcuModule, &[&BcuMeta])` into a resolved [`RustWorkspacePlan`].
+//!
+//! All semantic decisions — crate grouping, module/type path resolution, owned-struct
+//! eligibility, 2x2 (`async` x `gc`) calling modes, `throws` error shapes, visible
+//! `Panic` classes, and collision-free C symbol names — happen here once and are
+//! shared by all emitters (`common_bindings`, `bindings_<crate>`, `glue_<crate>`,
+//! and `crates/<crate>` scaffolds).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use baml_base::{LangPackage, Name, RustDirective};
+use baml_bcu::{
+    BcuMeta, BcuModule, ExportedClassBody, ExportedType, FuncKey, LocalClassDecl, LocalTypeDecl,
+    LocalTypeDef, RustFnMeta, TypeDefId, TypeDefRef, mangle_rust_free_fn, mangle_rust_method,
+    mir::{MirFunctionKind, RuntimeSignature, TyTemplate},
+};
+use baml_type::{
+    Ty, WireName,
+    wire::{DepSlot, Locator},
+};
+
+use crate::{
+    CodegenError, CodegenOptions,
+    ident::{cargo_slug, to_pascal_case},
+};
+
+/// Default crate name when `rust "<crate>"` is omitted.
+pub const DEFAULT_CRATE_NAME: &str = "default";
+
+/// Canonical Rust module + item path inside `common_bindings` / `bindings_<crate>`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TypePath {
+    /// Module path segments from crate root (empty for root-level items).
+    pub modules: Vec<String>,
+    /// Type name (e.g. `Point`, `Counter`, `Color`).
+    pub name: String,
+}
+
+impl TypePath {
+    pub fn new(modules: Vec<String>, name: String) -> Self {
+        Self { modules, name }
+    }
+
+    pub fn display_dotted(&self) -> String {
+        if self.modules.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}.{}", self.modules.join("."), self.name)
+        }
+    }
+}
+
+/// Resolved BAML type used by all emitters.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PlannedTy {
+    Int,
+    Float,
+    Bool,
+    Null,
+    Never,
+    String,
+    Uint8Array,
+    Bigint,
+    Enum(TypePath),
+    Class {
+        path: TypePath,
+        is_rust_class: bool,
+        has_owned: bool,
+    },
+    List(Box<PlannedTy>),
+    Map {
+        key: Box<PlannedTy>,
+        value: Box<PlannedTy>,
+    },
+    Tuple(Vec<PlannedTy>),
+    Option(Box<PlannedTy>),
+    TypeHandle,
+    Func {
+        params: Vec<PlannedTy>,
+        ret: Box<PlannedTy>,
+    },
+    Any,
+}
+
+impl PlannedTy {
+    /// Whether this type has an owned Rust representation (no GC handles).
+    pub fn has_owned(&self) -> bool {
+        match self {
+            Self::Int
+            | Self::Float
+            | Self::Bool
+            | Self::Null
+            | Self::Never
+            | Self::String
+            | Self::Uint8Array
+            | Self::Bigint
+            | Self::Enum(_) => true,
+            Self::Class { has_owned, .. } => *has_owned,
+            Self::List(inner) | Self::Option(inner) => inner.has_owned(),
+            Self::Map { key, value } => key.has_owned() && value.has_owned(),
+            Self::Tuple(elems) => elems.iter().all(Self::has_owned),
+            Self::TypeHandle | Self::Func { .. } | Self::Any => false,
+        }
+    }
+
+    /// Whether this type can pass directly across a bare scalar `extern "C"` boundary
+    /// without `BamlCtx` or `RawVal` marshaling.
+    pub fn is_ffi_scalar(&self) -> bool {
+        matches!(self, Self::Int | Self::Float | Self::Bool | Self::Null)
+    }
+
+    /// Whether this type is passed as a scalar (unrooted) even in `//rust:gc` mode.
+    pub fn is_gc_scalar(&self) -> bool {
+        matches!(
+            self,
+            Self::Int | Self::Float | Self::Bool | Self::Null | Self::Never | Self::Enum(_)
+        )
+    }
+
+    /// Short `PascalCase` label used for error enum variant names.
+    pub fn variant_short_name(&self) -> String {
+        match self {
+            Self::Int => "Int".into(),
+            Self::Float => "Float".into(),
+            Self::Bool => "Bool".into(),
+            Self::Null => "Null".into(),
+            Self::Never => "Never".into(),
+            Self::String => "String".into(),
+            Self::Uint8Array => "Bytes".into(),
+            Self::Bigint => "Bigint".into(),
+            Self::Enum(p) | Self::Class { path: p, .. } => to_pascal_case(&p.name),
+            Self::List(_) => "List".into(),
+            Self::Map { .. } => "Map".into(),
+            Self::Tuple(_) => "Tuple".into(),
+            Self::Option(inner) => format!("Opt{}", inner.variant_short_name()),
+            Self::TypeHandle => "Type".into(),
+            Self::Func { .. } => "Func".into(),
+            Self::Any => "Dynamic".into(),
+        }
+    }
+
+    /// Qualified `PascalCase` fallback name used when two error variants share a short name.
+    pub fn variant_qualified_name(&self) -> String {
+        match self {
+            Self::Enum(p) | Self::Class { path: p, .. } => {
+                let mut parts: Vec<String> = p.modules.iter().map(|m| to_pascal_case(m)).collect();
+                parts.push(to_pascal_case(&p.name));
+                parts.join("")
+            }
+            _ => self.variant_short_name(),
+        }
+    }
+}
+
+/// Type definition emitted into `common_bindings`.
+#[derive(Debug, Clone)]
+pub enum PlannedTypeDef {
+    Class {
+        path: TypePath,
+        is_rust_class: bool,
+        is_panic: bool,
+        /// `Some(fields)` iff `C::Owned` should be generated.
+        owned_fields: Option<Vec<(String, PlannedTy)>>,
+    },
+    Enum {
+        path: TypePath,
+        variants: Vec<String>,
+    },
+}
+
+/// One variant of the generated `Panic<'s>` / `OwnedPanic` enums.
+#[derive(Debug, Clone)]
+pub struct PanicVariantPlan {
+    pub variant_name: String,
+    pub path: TypePath,
+    pub has_owned: bool,
+}
+
+/// The 2x2 (`async` x `gc`) calling convention mode for a `rust function`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallMode {
+    /// Default owned sync. `bare_scalar == true` means bare C call (no `BamlCtx`).
+    OwnedSync { bare_scalar: bool },
+    /// `//rust:async` (owned inputs & output, `impl Future + Send`).
+    OwnedAsync,
+    /// `//rust:gc` (`cx: &mut Scope<'s>`, rooted handles, `Result<R, ...>`).
+    GcSync,
+    /// `//rust:gc` + `//rust:async` (`cx: &mut AsyncScope<'s>`, `impl Future<Output = Result<R, ...>> + Send`).
+    GcAsync,
+}
+
+impl CallMode {
+    pub const fn is_gc(self) -> bool {
+        matches!(self, Self::GcSync | Self::GcAsync)
+    }
+
+    pub const fn is_async(self) -> bool {
+        matches!(self, Self::OwnedAsync | Self::GcAsync)
+    }
+}
+
+/// One concrete variant in a generated multi-error enum (`throws E1 | E2`).
+#[derive(Debug, Clone)]
+pub struct ErrorVariantPlan {
+    pub variant_name: String,
+    pub ty: PlannedTy,
+}
+
+/// Resolved `throws` surface of a `rust function`.
+#[derive(Debug, Clone)]
+pub enum ThrowsPlan {
+    /// `throws never` (or omitted).
+    Never,
+    /// Single concrete error type (`OwnedThrow<E>` / `GcThrow<'s, E>`).
+    Single(PlannedTy),
+    /// Generated per-function error enum (`<FnName>Error` / `<FnName>Error<'s>`).
+    Union {
+        enum_name: String,
+        variants: Vec<ErrorVariantPlan>,
+        has_dynamic: bool,
+    },
+}
+
+/// One parameter of a planned `rust function` (excluding `self` on a `rust class`).
+#[derive(Debug, Clone)]
+pub struct PlannedParam {
+    pub name: String,
+    pub ty: PlannedTy,
+}
+
+/// Where a generated `Rust` trait lives (extensible for future `ImplMethod` support).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TraitOwner {
+    /// Free functions in a BAML namespace (empty = crate root).
+    Namespace(Vec<String>),
+    /// Inherent methods on a class (plain class or `rust class`).
+    Class { path: TypePath, is_rust_class: bool },
+}
+
+/// One planned `rust function` (free function or class method).
+#[derive(Debug, Clone)]
+pub struct PlannedRustFn {
+    /// BAML function / method name.
+    pub name: String,
+    /// Human-readable dotted BAML path for `todo!("implement ...")` messages.
+    pub display_path: String,
+    /// Collision-free `extern "C"` symbol name from `baml_bcu::mangle`.
+    pub symbol_name: String,
+    /// Calling convention mode (2x2 `async` x `gc`).
+    pub mode: CallMode,
+    /// True iff this is an instance (`self`) method on a `rust class` (passes `&self`).
+    pub is_rust_class_self_method: bool,
+    /// True iff this is a static/instance method on a `rust class` whose non-GC return
+    /// type is the enclosing `rust class` itself (returns `Self` in owned mode).
+    pub returns_own_rust_class: bool,
+    /// In-scope generic type parameter names (passed as `Type<'s>` args under `//rust:gc`).
+    pub type_param_names: Vec<String>,
+    /// Regular parameters (for a plain class `self` method, `this` is param 0;
+    /// for a `rust class` `self` method, `&self` is NOT in this vec).
+    pub params: Vec<PlannedParam>,
+    /// Return type.
+    pub return_ty: PlannedTy,
+    /// Resolved `throws` surface.
+    pub throws: ThrowsPlan,
+}
+
+/// One generated `pub trait Rust` inside `bindings_<crate>`.
+#[derive(Debug, Clone)]
+pub struct TraitPlan {
+    pub owner: TraitOwner,
+    pub methods: Vec<PlannedRustFn>,
+}
+
+/// Everything belonging to a single target crate (`"default"`, `"http"`, ...).
+#[derive(Debug, Clone)]
+pub struct CratePlan {
+    pub crate_name: String,
+    pub bindings_pkg_name: String,
+    pub glue_pkg_name: String,
+    pub user_pkg_name: String,
+    pub needs_natives_struct: bool,
+    pub rust_classes: Vec<TypePath>,
+    pub traits: Vec<TraitPlan>,
+}
+
+/// Full resolved plan for generating a package's `baml_native/` workspace.
+#[derive(Debug, Clone)]
+pub struct RustWorkspacePlan {
+    pub pkg_name: String,
+    pub pkg_slug: String,
+    pub common_pkg_name: String,
+    pub common_types: BTreeMap<TypePath, PlannedTypeDef>,
+    pub panics: Vec<PanicVariantPlan>,
+    pub crates: BTreeMap<String, CratePlan>,
+}
+
+/// Build a [`RustWorkspacePlan`] from a package's `.bcu` and its dependency `.bmeta`s.
+pub fn build_plan(
+    pkg_name: &str,
+    bcu: &BcuModule,
+    dep_metas: &[&BcuMeta],
+    opts: &CodegenOptions,
+) -> Result<RustWorkspacePlan, CodegenError> {
+    if dep_metas.len() != bcu.dependencies.len() {
+        return Err(CodegenError::DepMetaCountMismatch {
+            expected: bcu.dependencies.len(),
+            actual: dep_metas.len(),
+        });
+    }
+
+    let mut planner = Planner::new(pkg_name, bcu, dep_metas, opts);
+    planner.collect_all_types();
+    planner.compute_owned_eligibility();
+    planner.collect_panics();
+    planner.collect_crates()?;
+    Ok(planner.finish())
+}
+
+// ── Internal Planner ─────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+enum RawTypeInfo {
+    LocalClass {
+        path: TypePath,
+        is_rust_class: bool,
+        is_panic: bool,
+        generic_param_count: u32,
+        fields: Vec<(String, TyTemplate)>,
+    },
+    LocalEnum {
+        path: TypePath,
+        variants: Vec<String>,
+    },
+    ImportedClass {
+        path: TypePath,
+        dep_idx: usize,
+        is_rust_class: bool,
+        is_panic: bool,
+        generic_param_count: usize,
+        fields: Vec<(String, Ty<WireName>)>,
+    },
+    ImportedEnum {
+        path: TypePath,
+        variants: Vec<String>,
+    },
+}
+
+struct Planner<'a> {
+    pkg_name: &'a str,
+    pkg_slug: String,
+    bcu: &'a BcuModule,
+    dep_metas: &'a [&'a BcuMeta],
+    opts: &'a CodegenOptions,
+
+    /// Dep slot (0-based into `dep_metas`) -> Rust module root prefix for that dep.
+    dep_module_roots: Vec<Vec<String>>,
+    /// Map `(dep_idx, nested_dep_slot)` -> index into `dep_metas` (when resolvable).
+    nested_dep_map: HashMap<(usize, DepSlot), Option<usize>>,
+
+    /// Canonical `TypePath` -> raw info (local + imported classes & enums).
+    raw_types: BTreeMap<TypePath, RawTypeInfo>,
+    /// Local `TypeDefId` -> `TypePath` (for classes & enums only).
+    type_def_paths: HashMap<TypeDefId, TypePath>,
+    /// Resolved `has_owned` flag per `TypePath` (classes).
+    class_has_owned: HashMap<TypePath, bool>,
+    /// Resolved `is_rust_class` flag per `TypePath` (classes).
+    class_is_rust: HashMap<TypePath, bool>,
+
+    /// Finalized common type definitions.
+    common_types: BTreeMap<TypePath, PlannedTypeDef>,
+    /// Finalized visible panic variants.
+    panics: Vec<PanicVariantPlan>,
+    /// Finalized per-crate plans.
+    crates: BTreeMap<String, CratePlan>,
+}
+
+impl<'a> Planner<'a> {
+    fn new(
+        pkg_name: &'a str,
+        bcu: &'a BcuModule,
+        dep_metas: &'a [&'a BcuMeta],
+        opts: &'a CodegenOptions,
+    ) -> Self {
+        let pkg_slug = cargo_slug(pkg_name);
+
+        let dep_module_roots: Vec<Vec<String>> = bcu
+            .dependencies
+            .iter()
+            .zip(dep_metas.iter())
+            .map(|(loc, meta)| dep_root_modules(pkg_name, loc, meta))
+            .collect();
+
+        // Build lookup from `(dep_idx, nested_slot)` to top-level `dep_metas` index
+        // by matching `Locator::Prelude` or claimed package name.
+        let mut by_prelude: HashMap<LangPackage, usize> = HashMap::new();
+        let mut by_name: HashMap<String, usize> = HashMap::new();
+        for (idx, (loc, meta)) in bcu.dependencies.iter().zip(dep_metas.iter()).enumerate() {
+            if let Locator::Prelude(lp) = loc {
+                by_prelude.insert(*lp, idx);
+            }
+            by_name.insert(dep_package_name(loc, meta), idx);
+        }
+
+        let mut nested_dep_map = HashMap::new();
+        for (dep_idx, meta) in dep_metas.iter().enumerate() {
+            nested_dep_map.insert((dep_idx, DepSlot::SELF), Some(dep_idx));
+            for (slot_zero, loc) in meta.dependencies.iter().enumerate() {
+                let slot = DepSlot(u32::try_from(slot_zero + 1).expect("dep slot fits u32"));
+                let resolved = match loc {
+                    Locator::Prelude(lp) => by_prelude.get(lp).copied(),
+                    Locator::Direct { edge, .. } | Locator::Transitive { edge, .. } => {
+                        by_name.get(edge.as_str()).copied()
+                    }
+                };
+                nested_dep_map.insert((dep_idx, slot), resolved);
+            }
+        }
+
+        Self {
+            pkg_name,
+            pkg_slug,
+            bcu,
+            dep_metas,
+            opts,
+            dep_module_roots,
+            nested_dep_map,
+            raw_types: BTreeMap::new(),
+            type_def_paths: HashMap::new(),
+            class_has_owned: HashMap::new(),
+            class_is_rust: HashMap::new(),
+            common_types: BTreeMap::new(),
+            panics: Vec::new(),
+            crates: BTreeMap::new(),
+        }
+    }
+
+    fn collect_all_types(&mut self) {
+        // 1. All local nominal type definitions in `bcu.type_defs.locals()`.
+        for (local_idx, def) in self.bcu.type_defs.locals().iter().enumerate() {
+            let td_id = TypeDefId::new(u32::try_from(local_idx).expect("TypeDefId fits u32"));
+            let path = local_type_path(def);
+            match &def.decl {
+                LocalTypeDecl::Class(cls) => {
+                    let is_rust_class = cls.rust.is_some();
+                    self.type_def_paths.insert(td_id, path.clone());
+                    self.class_is_rust.insert(path.clone(), is_rust_class);
+                    let fields = cls
+                        .fields
+                        .iter()
+                        .map(|f| (f.name.as_str().to_string(), f.template.clone()))
+                        .collect();
+                    self.raw_types.insert(
+                        path.clone(),
+                        RawTypeInfo::LocalClass {
+                            path,
+                            is_rust_class,
+                            is_panic: cls.is_panic,
+                            generic_param_count: cls.generic_param_count,
+                            fields,
+                        },
+                    );
+                }
+                LocalTypeDecl::Enum(enm) => {
+                    self.type_def_paths.insert(td_id, path.clone());
+                    let variants = enm
+                        .variants
+                        .iter()
+                        .map(|v| v.name.as_str().to_string())
+                        .collect();
+                    self.raw_types
+                        .insert(path.clone(), RawTypeInfo::LocalEnum { path, variants });
+                }
+                LocalTypeDecl::Interface(_) | LocalTypeDecl::RecursiveTypeAlias { .. } => {}
+            }
+        }
+
+        // 2. All imported types from `dep_metas` (including every visible `is_panic` class)
+        //    and map every `bcu.type_defs.imports()` `TypeDefId` to its `TypePath`.
+        for (dep_idx, meta) in self.dep_metas.iter().enumerate() {
+            for (ns, items) in &meta.rows.types {
+                for (name, exported) in items {
+                    let path = self.imported_type_path(dep_idx, ns, name);
+                    match exported {
+                        ExportedType::Class {
+                            body,
+                            generic_params,
+                            is_panic,
+                            ..
+                        } => {
+                            let is_rust_class = matches!(body, ExportedClassBody::RustType(_));
+                            self.class_is_rust.insert(path.clone(), is_rust_class);
+                            let fields = match body {
+                                ExportedClassBody::Fields(fields) => fields
+                                    .iter()
+                                    .map(|(fname, ty, _)| (fname.as_str().to_string(), ty.clone()))
+                                    .collect(),
+                                ExportedClassBody::RustType(_) => Vec::new(),
+                            };
+                            self.raw_types.insert(
+                                path.clone(),
+                                RawTypeInfo::ImportedClass {
+                                    path,
+                                    dep_idx,
+                                    is_rust_class,
+                                    is_panic: *is_panic,
+                                    generic_param_count: generic_params.len(),
+                                    fields,
+                                },
+                            );
+                        }
+                        ExportedType::Enum { variants, .. } => {
+                            let variants =
+                                variants.iter().map(|v| v.as_str().to_string()).collect();
+                            self.raw_types
+                                .insert(path.clone(), RawTypeInfo::ImportedEnum { path, variants });
+                        }
+                        ExportedType::TypeAlias { .. } | ExportedType::Interface { .. } => {}
+                    }
+                }
+            }
+        }
+
+        // Map imported `TypeDefId`s in `bcu.type_defs.imports()` -> `TypePath`.
+        let local_len = self.bcu.type_defs.local_len();
+        for (imp_idx, imp_ref) in self.bcu.type_defs.imports().iter().enumerate() {
+            let td_id =
+                TypeDefId::new(u32::try_from(local_len + imp_idx).expect("TypeDefId fits u32"));
+            if let Some(path) = self.resolve_type_def_ref(imp_ref) {
+                self.type_def_paths.insert(td_id, path);
+            }
+        }
+    }
+
+    fn resolve_type_def_ref(&self, imp_ref: &TypeDefRef) -> Option<TypePath> {
+        let wire = &imp_ref.0;
+        let slot = *wire.key();
+        if slot == DepSlot::SELF {
+            return Some(TypePath::new(
+                wire.namespace()
+                    .iter()
+                    .map(|n| n.as_str().to_string())
+                    .collect(),
+                wire.name().as_str().to_string(),
+            ));
+        }
+        let dep_idx = (slot.0 as usize).checked_sub(1)?;
+        if dep_idx >= self.dep_metas.len() {
+            return None;
+        }
+        Some(self.imported_type_path(dep_idx, wire.namespace(), wire.name()))
+    }
+
+    fn imported_type_path(&self, dep_idx: usize, ns: &[Name], name: &Name) -> TypePath {
+        let mut modules = self.dep_module_roots[dep_idx].clone();
+        modules.extend(ns.iter().map(|n| n.as_str().to_string()));
+        TypePath::new(modules, name.as_str().to_string())
+    }
+
+    fn resolve_wire_name(&self, owner_dep_idx: usize, wire: &WireName) -> Option<TypePath> {
+        let target_dep = self
+            .nested_dep_map
+            .get(&(owner_dep_idx, *wire.key()))
+            .copied()
+            .flatten()?;
+        Some(self.imported_type_path(target_dep, wire.namespace(), wire.name()))
+    }
+
+    /// Compute owned eligibility for every class (preventing infinite recursion on
+    /// cyclic classes by marking cycle edges as non-owned).
+    fn compute_owned_eligibility(&mut self) {
+        let all_paths: Vec<TypePath> = self.raw_types.keys().cloned().collect();
+        let mut visiting = HashSet::new();
+        for path in &all_paths {
+            self.compute_class_has_owned(path, &mut visiting);
+        }
+
+        // Now materialize `common_types` with resolved `PlannedTy` fields.
+        let raw_snapshot: Vec<RawTypeInfo> = self.raw_types.values().cloned().collect();
+        for info in raw_snapshot {
+            match info {
+                RawTypeInfo::LocalClass {
+                    path,
+                    is_rust_class,
+                    is_panic,
+                    fields,
+                    ..
+                } => {
+                    let has_owned = self.class_has_owned.get(&path).copied().unwrap_or(false);
+                    let owned_fields = if has_owned {
+                        Some(
+                            fields
+                                .iter()
+                                .map(|(fname, tmpl)| (fname.clone(), self.lower_template(tmpl)))
+                                .collect(),
+                        )
+                    } else {
+                        None
+                    };
+                    self.common_types.insert(
+                        path.clone(),
+                        PlannedTypeDef::Class {
+                            path,
+                            is_rust_class,
+                            is_panic,
+                            owned_fields,
+                        },
+                    );
+                }
+                RawTypeInfo::ImportedClass {
+                    path,
+                    dep_idx,
+                    is_rust_class,
+                    is_panic,
+                    fields,
+                    ..
+                } => {
+                    let has_owned = self.class_has_owned.get(&path).copied().unwrap_or(false);
+                    let owned_fields = if has_owned {
+                        Some(
+                            fields
+                                .iter()
+                                .map(|(fname, ty)| (fname.clone(), self.lower_wire_ty(dep_idx, ty)))
+                                .collect(),
+                        )
+                    } else {
+                        None
+                    };
+                    self.common_types.insert(
+                        path.clone(),
+                        PlannedTypeDef::Class {
+                            path,
+                            is_rust_class,
+                            is_panic,
+                            owned_fields,
+                        },
+                    );
+                }
+                RawTypeInfo::LocalEnum { path, variants }
+                | RawTypeInfo::ImportedEnum { path, variants } => {
+                    self.common_types
+                        .insert(path.clone(), PlannedTypeDef::Enum { path, variants });
+                }
+            }
+        }
+    }
+
+    fn compute_class_has_owned(
+        &mut self,
+        path: &TypePath,
+        visiting: &mut HashSet<TypePath>,
+    ) -> bool {
+        if let Some(&cached) = self.class_has_owned.get(path) {
+            return cached;
+        }
+        if !visiting.insert(path.clone()) {
+            // Cyclic class: non-owned in v1 (avoids infinite-size Rust structs).
+            return false;
+        }
+
+        let Some(info) = self.raw_types.get(path).cloned() else {
+            visiting.remove(path);
+            return false;
+        };
+
+        let result = match info {
+            RawTypeInfo::LocalClass {
+                is_rust_class,
+                generic_param_count,
+                fields,
+                ..
+            } => {
+                if is_rust_class || generic_param_count > 0 {
+                    false
+                } else {
+                    fields
+                        .iter()
+                        .all(|(_, tmpl)| self.template_has_owned(tmpl, visiting))
+                }
+            }
+            RawTypeInfo::ImportedClass {
+                dep_idx,
+                is_rust_class,
+                generic_param_count,
+                fields,
+                ..
+            } => {
+                if is_rust_class || generic_param_count > 0 {
+                    false
+                } else {
+                    fields
+                        .iter()
+                        .all(|(_, ty)| self.wire_ty_has_owned(dep_idx, ty, visiting))
+                }
+            }
+            RawTypeInfo::LocalEnum { .. } | RawTypeInfo::ImportedEnum { .. } => true,
+        };
+
+        visiting.remove(path);
+        self.class_has_owned.insert(path.clone(), result);
+        result
+    }
+
+    fn template_has_owned(&mut self, tmpl: &TyTemplate, visiting: &mut HashSet<TypePath>) -> bool {
+        match tmpl {
+            TyTemplate::Int
+            | TyTemplate::Float
+            | TyTemplate::Bool
+            | TyTemplate::Null
+            | TyTemplate::Never
+            | TyTemplate::String
+            | TyTemplate::Uint8Array
+            | TyTemplate::Bigint
+            | TyTemplate::Literal(..)
+            | TyTemplate::Enum(_)
+            | TyTemplate::EnumVariant(_, _) => true,
+            TyTemplate::Class(td_id, _) => {
+                let Some(path) = self.type_def_paths.get(td_id).cloned() else {
+                    return false;
+                };
+                self.compute_class_has_owned(&path, visiting)
+            }
+            TyTemplate::List(inner) => self.template_has_owned(inner, visiting),
+            TyTemplate::Map { key, value } => {
+                self.template_has_owned(key, visiting) && self.template_has_owned(value, visiting)
+            }
+            TyTemplate::Tuple(elems) => elems.iter().all(|e| self.template_has_owned(e, visiting)),
+            TyTemplate::Union(members) => {
+                if is_string_literal_union_template(members) {
+                    return true;
+                }
+                if members.iter().any(|m| matches!(m, TyTemplate::Null)) {
+                    let non_null: Vec<&TyTemplate> = members
+                        .iter()
+                        .filter(|m| !matches!(m, TyTemplate::Null))
+                        .collect();
+                    if non_null.len() == 1 {
+                        return self.template_has_owned(non_null[0], visiting);
+                    }
+                    if non_null.is_empty() {
+                        return true;
+                    }
+                }
+                false
+            }
+            TyTemplate::Interface(..)
+            | TyTemplate::Function { .. }
+            | TyTemplate::Future(..)
+            | TyTemplate::Type
+            | TyTemplate::Resource
+            | TyTemplate::PromptAst
+            | TyTemplate::TypeAlias(_)
+            | TyTemplate::TypeArgRef(_)
+            | TyTemplate::AssociatedTypeProjection { .. }
+            | TyTemplate::Unknown => false,
+        }
+    }
+
+    fn wire_ty_has_owned(
+        &mut self,
+        dep_idx: usize,
+        ty: &Ty<WireName>,
+        visiting: &mut HashSet<TypePath>,
+    ) -> bool {
+        match ty {
+            Ty::Int
+            | Ty::Float
+            | Ty::Bool
+            | Ty::Null
+            | Ty::Never
+            | Ty::String
+            | Ty::Uint8Array
+            | Ty::Bigint
+            | Ty::Literal(..)
+            | Ty::Enum(_)
+            | Ty::EnumVariant(_, _) => true,
+            Ty::Class(wire, _) => {
+                let Some(path) = self.resolve_wire_name(dep_idx, wire) else {
+                    return false;
+                };
+                self.compute_class_has_owned(&path, visiting)
+            }
+            Ty::List(inner) => self.wire_ty_has_owned(dep_idx, inner, visiting),
+            Ty::Map { key, value } => {
+                self.wire_ty_has_owned(dep_idx, key, visiting)
+                    && self.wire_ty_has_owned(dep_idx, value, visiting)
+            }
+            Ty::Tuple(elems) => elems
+                .iter()
+                .all(|e| self.wire_ty_has_owned(dep_idx, e, visiting)),
+            Ty::Union(members) => {
+                if is_string_literal_union_ty(members) {
+                    return true;
+                }
+                if members.iter().any(Ty::is_null) {
+                    let non_null: Vec<&Ty<WireName>> =
+                        members.iter().filter(|m| !m.is_null()).collect();
+                    if non_null.len() == 1 {
+                        return self.wire_ty_has_owned(dep_idx, non_null[0], visiting);
+                    }
+                    if non_null.is_empty() {
+                        return true;
+                    }
+                }
+                false
+            }
+            Ty::Interface(..)
+            | Ty::Function { .. }
+            | Ty::Future(..)
+            | Ty::Type
+            | Ty::Resource
+            | Ty::PromptAst
+            | Ty::TypeAlias(_)
+            | Ty::TypeVar(_)
+            | Ty::AssociatedTypeProjection { .. }
+            | Ty::Unknown
+            | Ty::Error => false,
+        }
+    }
+
+    fn lower_template(&self, tmpl: &TyTemplate) -> PlannedTy {
+        match tmpl {
+            TyTemplate::Int => PlannedTy::Int,
+            TyTemplate::Float => PlannedTy::Float,
+            TyTemplate::Bool => PlannedTy::Bool,
+            TyTemplate::Null => PlannedTy::Null,
+            TyTemplate::Never => PlannedTy::Never,
+            TyTemplate::String => PlannedTy::String,
+            TyTemplate::Uint8Array => PlannedTy::Uint8Array,
+            TyTemplate::Bigint => PlannedTy::Bigint,
+            TyTemplate::Literal(lit, _) => match lit {
+                baml_type::Literal::Int(_) => PlannedTy::Int,
+                baml_type::Literal::Bigint(_) => PlannedTy::Bigint,
+                baml_type::Literal::Float(_) => PlannedTy::Float,
+                baml_type::Literal::String(_) => PlannedTy::String,
+                baml_type::Literal::Bool(_) => PlannedTy::Bool,
+            },
+            TyTemplate::Enum(td_id) | TyTemplate::EnumVariant(td_id, _) => self
+                .type_def_paths
+                .get(td_id)
+                .cloned()
+                .map_or(PlannedTy::Any, PlannedTy::Enum),
+            TyTemplate::Class(td_id, _) => {
+                let Some(path) = self.type_def_paths.get(td_id).cloned() else {
+                    return PlannedTy::Any;
+                };
+                let is_rust_class = self.class_is_rust.get(&path).copied().unwrap_or(false);
+                let has_owned = self.class_has_owned.get(&path).copied().unwrap_or(false);
+                PlannedTy::Class {
+                    path,
+                    is_rust_class,
+                    has_owned,
+                }
+            }
+            TyTemplate::List(inner) => PlannedTy::List(Box::new(self.lower_template(inner))),
+            TyTemplate::Map { key, value } => PlannedTy::Map {
+                key: Box::new(self.lower_template(key)),
+                value: Box::new(self.lower_template(value)),
+            },
+            TyTemplate::Tuple(elems) => {
+                PlannedTy::Tuple(elems.iter().map(|e| self.lower_template(e)).collect())
+            }
+            TyTemplate::Union(members) => {
+                if is_string_literal_union_template(members) {
+                    return PlannedTy::String;
+                }
+                if members.iter().any(|m| matches!(m, TyTemplate::Null)) {
+                    let non_null: Vec<&TyTemplate> = members
+                        .iter()
+                        .filter(|m| !matches!(m, TyTemplate::Null))
+                        .collect();
+                    return match non_null.len() {
+                        0 => PlannedTy::Null,
+                        1 => match self.lower_template(non_null[0]) {
+                            PlannedTy::Option(inner) => PlannedTy::Option(inner),
+                            other => PlannedTy::Option(Box::new(other)),
+                        },
+                        _ => PlannedTy::Option(Box::new(PlannedTy::Any)),
+                    };
+                }
+                PlannedTy::Any
+            }
+            TyTemplate::Type => PlannedTy::TypeHandle,
+            TyTemplate::Function { params, ret, .. } => PlannedTy::Func {
+                params: params.iter().map(|p| self.lower_template(&p.ty)).collect(),
+                ret: Box::new(self.lower_template(ret)),
+            },
+            TyTemplate::Interface(..)
+            | TyTemplate::Future(..)
+            | TyTemplate::Resource
+            | TyTemplate::PromptAst
+            | TyTemplate::TypeAlias(_)
+            | TyTemplate::TypeArgRef(_)
+            | TyTemplate::AssociatedTypeProjection { .. }
+            | TyTemplate::Unknown => PlannedTy::Any,
+        }
+    }
+
+    fn lower_wire_ty(&self, dep_idx: usize, ty: &Ty<WireName>) -> PlannedTy {
+        match ty {
+            Ty::Int => PlannedTy::Int,
+            Ty::Float => PlannedTy::Float,
+            Ty::Bool => PlannedTy::Bool,
+            Ty::Null => PlannedTy::Null,
+            Ty::Never => PlannedTy::Never,
+            Ty::String => PlannedTy::String,
+            Ty::Uint8Array => PlannedTy::Uint8Array,
+            Ty::Bigint => PlannedTy::Bigint,
+            Ty::Literal(lit, _) => match lit {
+                baml_type::Literal::Int(_) => PlannedTy::Int,
+                baml_type::Literal::Bigint(_) => PlannedTy::Bigint,
+                baml_type::Literal::Float(_) => PlannedTy::Float,
+                baml_type::Literal::String(_) => PlannedTy::String,
+                baml_type::Literal::Bool(_) => PlannedTy::Bool,
+            },
+            Ty::Enum(wire) | Ty::EnumVariant(wire, _) => self
+                .resolve_wire_name(dep_idx, wire)
+                .map_or(PlannedTy::Any, PlannedTy::Enum),
+            Ty::Class(wire, _) => {
+                let Some(path) = self.resolve_wire_name(dep_idx, wire) else {
+                    return PlannedTy::Any;
+                };
+                let is_rust_class = self.class_is_rust.get(&path).copied().unwrap_or(false);
+                let has_owned = self.class_has_owned.get(&path).copied().unwrap_or(false);
+                PlannedTy::Class {
+                    path,
+                    is_rust_class,
+                    has_owned,
+                }
+            }
+            Ty::List(inner) => PlannedTy::List(Box::new(self.lower_wire_ty(dep_idx, inner))),
+            Ty::Map { key, value } => PlannedTy::Map {
+                key: Box::new(self.lower_wire_ty(dep_idx, key)),
+                value: Box::new(self.lower_wire_ty(dep_idx, value)),
+            },
+            Ty::Tuple(elems) => PlannedTy::Tuple(
+                elems
+                    .iter()
+                    .map(|e| self.lower_wire_ty(dep_idx, e))
+                    .collect(),
+            ),
+            Ty::Union(members) => {
+                if is_string_literal_union_ty(members) {
+                    return PlannedTy::String;
+                }
+                if members.iter().any(Ty::is_null) {
+                    let non_null: Vec<&Ty<WireName>> =
+                        members.iter().filter(|m| !m.is_null()).collect();
+                    return match non_null.len() {
+                        0 => PlannedTy::Null,
+                        1 => match self.lower_wire_ty(dep_idx, non_null[0]) {
+                            PlannedTy::Option(inner) => PlannedTy::Option(inner),
+                            other => PlannedTy::Option(Box::new(other)),
+                        },
+                        _ => PlannedTy::Option(Box::new(PlannedTy::Any)),
+                    };
+                }
+                PlannedTy::Any
+            }
+            Ty::Type => PlannedTy::TypeHandle,
+            Ty::Function { params, ret, .. } => PlannedTy::Func {
+                params: params
+                    .iter()
+                    .map(|p| self.lower_wire_ty(dep_idx, &p.ty))
+                    .collect(),
+                ret: Box::new(self.lower_wire_ty(dep_idx, ret)),
+            },
+            Ty::Interface(..)
+            | Ty::Future(..)
+            | Ty::Resource
+            | Ty::PromptAst
+            | Ty::TypeAlias(_)
+            | Ty::TypeVar(_)
+            | Ty::AssociatedTypeProjection { .. }
+            | Ty::Unknown
+            | Ty::Error => PlannedTy::Any,
+        }
+    }
+
+    fn collect_panics(&mut self) {
+        let mut raw_panics: Vec<(TypePath, bool)> = Vec::new();
+        for def in self.common_types.values() {
+            if let PlannedTypeDef::Class {
+                path,
+                is_panic: true,
+                owned_fields,
+                ..
+            } = def
+            {
+                raw_panics.push((path.clone(), owned_fields.is_some()));
+            }
+        }
+
+        // Count short-name frequencies to disambiguate any collisions cleanly.
+        let mut short_counts: HashMap<String, usize> = HashMap::new();
+        for (path, _) in &raw_panics {
+            *short_counts.entry(to_pascal_case(&path.name)).or_default() += 1;
+        }
+
+        let mut used_names = HashSet::new();
+        for (path, has_owned) in raw_panics {
+            let short = to_pascal_case(&path.name);
+            let mut variant_name = if short_counts.get(&short).copied().unwrap_or(0) == 1 {
+                short
+            } else {
+                let mut parts: Vec<String> =
+                    path.modules.iter().map(|m| to_pascal_case(m)).collect();
+                parts.push(to_pascal_case(&path.name));
+                parts.join("")
+            };
+            while !used_names.insert(variant_name.clone()) {
+                variant_name.push('_');
+            }
+            self.panics.push(PanicVariantPlan {
+                variant_name,
+                path,
+                has_owned,
+            });
+        }
+    }
+
+    fn collect_crates(&mut self) -> Result<(), CodegenError> {
+        let mut crate_rust_classes: BTreeMap<String, Vec<TypePath>> = BTreeMap::new();
+        let mut crate_traits: BTreeMap<String, BTreeMap<TraitOwner, Vec<PlannedRustFn>>> =
+            BTreeMap::new();
+
+        // 1. Collect every local `rust class` into its target crate.
+        for def in self.bcu.type_defs.locals() {
+            if let LocalTypeDecl::Class(cls) = &def.decl
+                && let Some(rust_cls) = &cls.rust
+            {
+                let crate_name = rust_cls.crate_name.as_ref().map_or_else(
+                    || DEFAULT_CRATE_NAME.to_string(),
+                    |n| n.as_str().to_string(),
+                );
+                if self.opts.external_crates.contains(crate_name.as_str()) {
+                    continue;
+                }
+                let path = local_type_path(def);
+                crate_rust_classes.entry(crate_name).or_default().push(path);
+            }
+        }
+
+        // 2. Collect every local `rust function` into its target crate & trait owner.
+        for local_func in self.bcu.funcs.locals() {
+            let MirFunctionKind::Builtin {
+                rust: Some(rust_meta),
+                ..
+            } = &local_func.body.kind
+            else {
+                continue;
+            };
+
+            let crate_name = rust_meta.crate_name.as_ref().map_or_else(
+                || DEFAULT_CRATE_NAME.to_string(),
+                |n| n.as_str().to_string(),
+            );
+            if self.opts.external_crates.contains(crate_name.as_str()) {
+                continue;
+            }
+
+            let Some(sig) = &local_func.body.signature else {
+                return Err(CodegenError::MissingSignature {
+                    func: format!("{:?}", local_func.key),
+                });
+            };
+
+            let (owner, fn_name, display_path, symbol_name, enclosing_rust_class) =
+                match &local_func.key {
+                    FuncKey::Free(wire) => {
+                        let ns: Vec<String> = wire
+                            .namespace()
+                            .iter()
+                            .map(|n| n.as_str().to_string())
+                            .collect();
+                        let fn_name = wire.name().as_str().to_string();
+                        let display_path = if ns.is_empty() {
+                            format!("{}.{fn_name}", self.pkg_name)
+                        } else {
+                            format!("{}.{}.{fn_name}", self.pkg_name, ns.join("."))
+                        };
+                        let sym = mangle_rust_free_fn(self.pkg_name, &ns, &fn_name);
+                        (TraitOwner::Namespace(ns), fn_name, display_path, sym, None)
+                    }
+                    FuncKey::Method { class, name } => {
+                        let cls_def = self
+                            .bcu
+                            .type_defs
+                            .is_local(*class)
+                            .then(|| &self.bcu.type_defs.locals()[class.as_usize()]);
+                        let Some(cls_def) = cls_def else {
+                            return Err(CodegenError::UnknownMethodOwner {
+                                method: name.as_str().to_string(),
+                            });
+                        };
+                        let LocalTypeDecl::Class(cls_decl) = &cls_def.decl else {
+                            return Err(CodegenError::UnknownMethodOwner {
+                                method: name.as_str().to_string(),
+                            });
+                        };
+                        let cls_path = local_type_path(cls_def);
+                        let is_rust_class = cls_decl.rust.is_some();
+                        let method_name = name.as_str().to_string();
+                        let display_path = format!(
+                            "{}.{}.{method_name}",
+                            self.pkg_name,
+                            cls_path.display_dotted()
+                        );
+                        let sym = mangle_rust_method(
+                            self.pkg_name,
+                            &cls_path.modules,
+                            &cls_path.name,
+                            &method_name,
+                        );
+                        (
+                            TraitOwner::Class {
+                                path: cls_path.clone(),
+                                is_rust_class,
+                            },
+                            method_name,
+                            display_path,
+                            sym,
+                            is_rust_class.then_some(cls_path),
+                        )
+                    }
+                    // BEP-092 v4 forbids rust functions in interface / impl blocks.
+                    FuncKey::InterfaceDefault { .. }
+                    | FuncKey::ImplMethod { .. }
+                    | FuncKey::GlobalInit(_)
+                    | FuncKey::PackageInit
+                    | FuncKey::TestInit => continue,
+                };
+
+            let planned_fn = self.plan_rust_fn(
+                &owner,
+                fn_name,
+                display_path,
+                symbol_name,
+                rust_meta,
+                sig,
+                enclosing_rust_class.as_ref(),
+            )?;
+
+            crate_traits
+                .entry(crate_name)
+                .or_default()
+                .entry(owner)
+                .or_default()
+                .push(planned_fn);
+        }
+
+        // 3. Assemble final `CratePlan` for every discovered crate.
+        let all_crate_names: BTreeSet<String> = crate_rust_classes
+            .keys()
+            .chain(crate_traits.keys())
+            .cloned()
+            .collect();
+
+        for crate_name in all_crate_names {
+            let rust_classes = crate_rust_classes.remove(&crate_name).unwrap_or_default();
+            let traits_map = crate_traits.remove(&crate_name).unwrap_or_default();
+            let traits: Vec<TraitPlan> = traits_map
+                .into_iter()
+                .map(|(owner, methods)| TraitPlan { owner, methods })
+                .collect();
+
+            let needs_natives_struct = traits.iter().any(|t| {
+                matches!(
+                    t.owner,
+                    TraitOwner::Namespace(_)
+                        | TraitOwner::Class {
+                            is_rust_class: false,
+                            ..
+                        }
+                )
+            });
+
+            let crate_slug = cargo_slug(&crate_name);
+            let bindings_pkg_name = format!("baml_bindings_{}_{}", self.pkg_slug, crate_slug);
+            let glue_pkg_name = format!("baml_glue_{}_{}", self.pkg_slug, crate_slug);
+            let user_pkg_name = format!("baml_native_{}_{}", self.pkg_slug, crate_slug);
+
+            self.crates.insert(
+                crate_name.clone(),
+                CratePlan {
+                    crate_name,
+                    bindings_pkg_name,
+                    glue_pkg_name,
+                    user_pkg_name,
+                    needs_natives_struct,
+                    rust_classes,
+                    traits,
+                },
+            );
+        }
+
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_rust_fn(
+        &self,
+        owner: &TraitOwner,
+        fn_name: String,
+        display_path: String,
+        symbol_name: String,
+        rust_meta: &RustFnMeta,
+        sig: &RuntimeSignature,
+        enclosing_rust_class: Option<&TypePath>,
+    ) -> Result<PlannedRustFn, CodegenError> {
+        let is_async = rust_meta.directives.has(RustDirective::Async);
+        let explicit_gc = rust_meta.directives.has(RustDirective::Gc);
+
+        // Determine if param 0 is `self`.
+        let has_self_param = sig.param_names.first().is_some_and(|p| p == "self");
+        let is_rust_class_self_method = enclosing_rust_class.is_some() && has_self_param;
+
+        let mut params = Vec::new();
+        for (idx, (pname, pty)) in sig
+            .param_names
+            .iter()
+            .zip(sig.param_types.iter())
+            .enumerate()
+        {
+            if idx == 0 && is_rust_class_self_method {
+                continue;
+            }
+            let rust_param_name = if idx == 0 && pname == "self" {
+                // `self` on a plain BAML class becomes `this` on `Natives`.
+                "this".to_string()
+            } else {
+                pname.clone()
+            };
+            params.push(PlannedParam {
+                name: rust_param_name,
+                ty: self.lower_template(pty),
+            });
+        }
+
+        let return_ty = self.lower_template(&sig.return_type);
+        let returns_own_rust_class = matches!(
+            (&return_ty, enclosing_rust_class),
+            (
+                PlannedTy::Class {
+                    path,
+                    is_rust_class: true,
+                    ..
+                },
+                Some(enclosing),
+            ) if path == enclosing
+        );
+
+        let throws = self.plan_throws(owner, &fn_name, &sig.throws_type);
+
+        // Determine if this signature is eligible for Owned (non-GC) mode.
+        let mut gc_reason: Option<String> = None;
+        if !explicit_gc {
+            if !sig.type_param_names.is_empty() {
+                // Generic params require `//rust:gc` if any param/return/throw isn't owned,
+                // or if type_params are present at all (BEP-092 passes `Type<'s>` under `//rust:gc`).
+                gc_reason = Some("generic type parameters require //rust:gc".to_string());
+            }
+            if gc_reason.is_none() {
+                for p in &params {
+                    if !p.ty.has_owned() {
+                        gc_reason = Some(format!(
+                            "parameter `{}` has no owned Rust form (requires //rust:gc)",
+                            p.name
+                        ));
+                        break;
+                    }
+                }
+            }
+            if gc_reason.is_none() && !returns_own_rust_class && !return_ty.has_owned() {
+                gc_reason = Some("return type has no owned Rust form (requires //rust:gc)".into());
+            }
+            if gc_reason.is_none() {
+                match &throws {
+                    ThrowsPlan::Never => {}
+                    ThrowsPlan::Single(ty) => {
+                        if !ty.has_owned() {
+                            gc_reason = Some(
+                                "thrown type has no owned Rust form (requires //rust:gc)".into(),
+                            );
+                        }
+                    }
+                    ThrowsPlan::Union {
+                        variants,
+                        has_dynamic,
+                        ..
+                    } => {
+                        if *has_dynamic || variants.iter().any(|v| !v.ty.has_owned()) {
+                            gc_reason = Some(
+                                "dynamic or non-owned throws clause requires //rust:gc".into(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let use_gc = if explicit_gc {
+            true
+        } else if let Some(reason) = gc_reason {
+            if self.opts.implicit_gc_fallback {
+                true
+            } else {
+                return Err(CodegenError::RequiresGcDirective {
+                    fn_path: display_path,
+                    reason,
+                });
+            }
+        } else {
+            false
+        };
+
+        let mode = match (use_gc, is_async) {
+            (true, true) => CallMode::GcAsync,
+            (true, false) => CallMode::GcSync,
+            (false, true) => CallMode::OwnedAsync,
+            (false, false) => {
+                let bare_scalar = !is_rust_class_self_method
+                    && !returns_own_rust_class
+                    && matches!(throws, ThrowsPlan::Never)
+                    && params.iter().all(|p| p.ty.is_ffi_scalar())
+                    && return_ty.is_ffi_scalar();
+                CallMode::OwnedSync { bare_scalar }
+            }
+        };
+
+        // Under GC mode, `returns_own_rust_class` is false (returns `Root<'s, C::Instance>`).
+        let returns_own_rust_class = !mode.is_gc() && returns_own_rust_class;
+
+        Ok(PlannedRustFn {
+            name: fn_name,
+            display_path,
+            symbol_name,
+            mode,
+            is_rust_class_self_method,
+            returns_own_rust_class,
+            type_param_names: sig.type_param_names.clone(),
+            params,
+            return_ty,
+            throws,
+        })
+    }
+
+    fn plan_throws(
+        &self,
+        owner: &TraitOwner,
+        fn_name: &str,
+        throws_tmpl: &TyTemplate,
+    ) -> ThrowsPlan {
+        let mut raw_leaves = Vec::new();
+        flatten_throws_leaves(throws_tmpl, &mut raw_leaves);
+        if raw_leaves.is_empty() {
+            return ThrowsPlan::Never;
+        }
+
+        let mut concrete: Vec<PlannedTy> = Vec::new();
+        let mut has_dynamic = false;
+        for leaf in raw_leaves {
+            let lowered = self.lower_template(leaf);
+            match lowered {
+                PlannedTy::Never => {}
+                PlannedTy::Any | PlannedTy::TypeHandle | PlannedTy::Func { .. } => {
+                    has_dynamic = true;
+                }
+                other => {
+                    if !concrete.contains(&other) {
+                        concrete.push(other);
+                    }
+                }
+            }
+        }
+
+        if !has_dynamic && concrete.is_empty() {
+            return ThrowsPlan::Never;
+        }
+        if !has_dynamic && concrete.len() == 1 {
+            return ThrowsPlan::Single(concrete.pop().expect("len == 1"));
+        }
+
+        // Default to `<FnName>Error`, falling back to `<FnName>Throws` if a BAML
+        // class/enum in the same namespace already claims that name (e.g.
+        // `baml.json.decode` vs `class baml.json.DecodeError`).
+        let base_pascal = to_pascal_case(fn_name);
+        let default_name = format!("{base_pascal}Error");
+        let collides_with_type = |candidate: &str| match owner {
+            TraitOwner::Namespace(ns) => self
+                .common_types
+                .contains_key(&TypePath::new(ns.clone(), candidate.to_string())),
+            TraitOwner::Class { .. } => {
+                matches!(candidate, "Instance" | "Owned" | "Rust")
+            }
+        };
+        let mut enum_name = if collides_with_type(&default_name) {
+            format!("{base_pascal}Throws")
+        } else {
+            default_name
+        };
+        while collides_with_type(&enum_name) {
+            enum_name.push('_');
+        }
+
+        // Disambiguate short variant names across concrete leaves.
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for ty in &concrete {
+            *counts.entry(ty.variant_short_name()).or_default() += 1;
+        }
+        let mut used = HashSet::new();
+        used.insert("Panic".to_string());
+        if has_dynamic {
+            used.insert("Dynamic".to_string());
+        }
+
+        let mut variants = Vec::with_capacity(concrete.len());
+        for ty in concrete {
+            let short = ty.variant_short_name();
+            let mut vname =
+                if counts.get(&short).copied().unwrap_or(0) == 1 && !used.contains(&short) {
+                    short
+                } else {
+                    ty.variant_qualified_name()
+                };
+            while !used.insert(vname.clone()) {
+                vname.push('_');
+            }
+            variants.push(ErrorVariantPlan {
+                variant_name: vname,
+                ty,
+            });
+        }
+
+        ThrowsPlan::Union {
+            enum_name,
+            variants,
+            has_dynamic,
+        }
+    }
+
+    fn finish(self) -> RustWorkspacePlan {
+        let common_pkg_name = format!("baml_common_bindings_{}", self.pkg_slug);
+        RustWorkspacePlan {
+            pkg_name: self.pkg_name.to_string(),
+            pkg_slug: self.pkg_slug,
+            common_pkg_name,
+            common_types: self.common_types,
+            panics: self.panics,
+            crates: self.crates,
+        }
+    }
+}
+
+fn local_type_path(def: &LocalTypeDef) -> TypePath {
+    TypePath::new(
+        def.namespace
+            .iter()
+            .map(|n| n.as_str().to_string())
+            .collect(),
+        def.name.as_str().to_string(),
+    )
+}
+
+fn dep_package_name(loc: &Locator, meta: &BcuMeta) -> String {
+    if let Some(name) = &meta.claimed.name {
+        return name.clone();
+    }
+    match loc {
+        Locator::Prelude(lp) => lp.manifest_name().to_string(),
+        Locator::Direct { edge, .. } | Locator::Transitive { edge, .. } => {
+            edge.as_str().to_string()
+        }
+    }
+}
+
+/// Match `baml_sdkgen_types/src/routing.rs`: core language packages (`baml`, `ai`,
+/// `reflect`) sit at the bindings root; all other dependencies sit under `vendor/<pkg>`.
+fn dep_root_modules(self_pkg_name: &str, loc: &Locator, meta: &BcuMeta) -> Vec<String> {
+    let dep_name = dep_package_name(loc, meta);
+    if let Locator::Prelude(lp) = loc {
+        if matches!(
+            lp,
+            LangPackage::Baml | LangPackage::Ai | LangPackage::Reflect
+        ) && dep_name != self_pkg_name
+        {
+            return vec![dep_name];
+        }
+    }
+    vec!["vendor".to_string(), dep_name]
+}
+
+fn flatten_throws_leaves<'a>(tmpl: &'a TyTemplate, out: &mut Vec<&'a TyTemplate>) {
+    match tmpl {
+        TyTemplate::Never => {}
+        TyTemplate::Union(members) => {
+            for m in members {
+                flatten_throws_leaves(m, out);
+            }
+        }
+        other => out.push(other),
+    }
+}
+
+fn is_string_literal_union_template(members: &[TyTemplate]) -> bool {
+    !members.is_empty()
+        && members
+            .iter()
+            .all(|m| matches!(m, TyTemplate::Literal(baml_type::Literal::String(_), _)))
+}
+
+fn is_string_literal_union_ty(members: &[Ty<WireName>]) -> bool {
+    !members.is_empty()
+        && members
+            .iter()
+            .all(|m| matches!(m, Ty::Literal(baml_type::Literal::String(_), _)))
+}
+
+#[allow(dead_code)]
+fn _assert_local_class_decl_used(_: &LocalClassDecl) {}

@@ -1,0 +1,7 @@
+---
+source: crates/baml_rust_workspace/tests/codegen_e2e.rs
+expression: "&ws1.workspace_manifest"
+---
+[workspace]
+resolver = "2"
+members = ["crates/*", "generated/*"]
