@@ -43,7 +43,7 @@ async fn net_connect_and_read() {
         load_const <omitted>
         call baml.net.TcpStream.connect
         load_const 1024
-        sys_op baml.<(baml.net.TcpStream as baml.io.Read)>.read
+        call baml.<(baml.net.TcpStream as baml.io.Read)>.read
         return
     }
     "#);
@@ -70,7 +70,7 @@ async fn net_connect_failure() {
         load_const <omitted>
         call baml.net.TcpStream.connect
         load_const 1024
-        sys_op baml.<(baml.net.TcpStream as baml.io.Read)>.read
+        call baml.<(baml.net.TcpStream as baml.io.Read)>.read
         return
     }
     "#);
@@ -139,11 +139,11 @@ async fn net_multiple_reads() {
         store_var sock
         load_var sock
         load_const 1024
-        sys_op baml.<(baml.net.TcpStream as baml.io.Read)>.read
+        call baml.<(baml.net.TcpStream as baml.io.Read)>.read
         store_var first
         load_var sock
         load_const 1024
-        sys_op baml.<(baml.net.TcpStream as baml.io.Read)>.read
+        call baml.<(baml.net.TcpStream as baml.io.Read)>.read
         store_var second
         load_var first
         return
