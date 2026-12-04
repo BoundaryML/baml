@@ -27,7 +27,7 @@ use crate::{
         dyn_tag, handle_kind,
     },
     handles::{HandleTable, Origin},
-    hostvalue::{new_host_value, report_unkept},
+    hostvalue::{new_host_value, report_unkept, report_unkept_fn},
     library::EventSink,
     program::{
         Program, bigint_is_literal, bigint_literal, class_fields, class_name, enum_variants,
@@ -389,7 +389,7 @@ enum Dyn<'a> {
     /// A handle, with the tag and class (for an instance) of its value when read.
     Handle(u64, u32, *const ClassObject),
     /// A host function id, and the exact signature it is called with.
-    HostFn(u64, *const FnSig),
+    HostFn(usize, *const FnSig),
     Enum(*const ClassObject, u32),
     /// A union value the host gave with its member index (tag 16), read in
     /// that member's typed form.
@@ -440,6 +440,9 @@ struct Decoder<'p, 'w, 'a> {
     /// value was dropped) is reported dropped at the end, so the host's count
     /// for it balances.
     tokens: Vec<(u64, bool)>,
+    /// Every host function id read, and whether its closure was made (the
+    /// same rule as `tokens`, with `HOST_FN_DROPPED`).
+    fns: Vec<(u64, bool)>,
 }
 
 fn arg(t: &TypeObject, i: usize) -> *const TypeObject {
@@ -481,6 +484,7 @@ impl<'p, 'w, 'a> Decoder<'p, 'w, 'a> {
             r: Reader::new(bytes),
             param: Origin::UNKNOWN,
             tokens: Vec::new(),
+            fns: Vec::new(),
         }
     }
 
@@ -500,22 +504,38 @@ impl<'p, 'w, 'a> Decoder<'p, 'w, 'a> {
                 }
             }
         } else {
-            Vec::new()
+            scan::Found::default()
         };
         debug_assert!(
-            found.len() < self.tokens.len()
-                || found.iter().zip(&self.tokens).all(|(a, (b, _))| a == b),
+            found.tokens.len() < self.tokens.len()
+                || found
+                    .tokens
+                    .iter()
+                    .zip(&self.tokens)
+                    .all(|(a, (b, _))| a == b),
             "the scan reads the decoder's layout"
         );
+        let (sink, call) = (&self.host.sink, self.host.call);
         for &(token, kept) in &self.tokens {
             if !kept {
-                report_unkept(&self.host.sink, token, self.host.call);
+                report_unkept(sink, token, call);
             }
         }
-        for &token in found.iter().skip(self.tokens.len()) {
-            report_unkept(&self.host.sink, token, self.host.call);
+        for &token in found.tokens.iter().skip(self.tokens.len()) {
+            report_unkept(sink, token, call);
+        }
+        // Host function ids the same way: one made into a closure gets its
+        // `HOST_FN_DROPPED` from the collector, any other at once.
+        for &(id, made) in &self.fns {
+            if !made {
+                report_unkept_fn(sink, id, call);
+            }
+        }
+        for &id in found.fns.iter().skip(self.fns.len()) {
+            report_unkept_fn(sink, id, call);
         }
         self.tokens.clear();
+        self.fns.clear();
     }
 
     /// Reads a host value (tag 17 and its token), records the token and
@@ -826,6 +846,9 @@ impl<'a> Decoder<'_, '_, 'a> {
     /// Reads a host function id (`u64`) at `depth`.
     fn read_host_fn(&mut self, depth: usize) -> Result<Dyn<'a>, String> {
         let id = self.r.u64()?;
+        // Recorded: an id read and not made a closure is reported dropped.
+        self.fns.push((id, false));
+        let idx = self.fns.len() - 1;
         if !cfg!(target_arch = "aarch64") {
             return Err("host functions need task switching, which this platform lacks".into());
         }
@@ -843,7 +866,7 @@ impl<'a> Decoder<'_, '_, 'a> {
                     .into(),
             );
         }
-        Ok(Dyn::HostFn(id, sig))
+        Ok(Dyn::HostFn(idx, sig))
     }
 
     /// The value of a handle read earlier (it may have been released since).
@@ -1421,12 +1444,17 @@ impl<'a> Decoder<'_, '_, 'a> {
             Dyn::Handle(id, ..) => self.handle_value(*id)?,
             // SAFETY: forwarded contract.
             Dyn::Member(_, inner) => unsafe { self.build_dynamic(inner, depth + 1)? },
-            Dyn::HostFn(id, sig) => {
+            Dyn::HostFn(idx, sig) => {
                 if !self.host_fns {
                     return Err("a host function cannot be passed here".to_string());
                 }
                 let host = self.host;
-                crate::hostfn::new_host_closure(self.worker, &host.sink, *id, host.call, *sig)
+                let (id, made) = self.fns[*idx];
+                if made {
+                    return Err("a host function was used twice".to_string());
+                }
+                self.fns[*idx].1 = true;
+                crate::hostfn::new_host_closure(self.worker, &host.sink, id, host.call, *sig)
             }
             Dyn::HostValue(idx) => self.make_host_value(*idx)?,
         })

@@ -267,7 +267,13 @@ late `baml_lib_reply_sync` returns how the call ended (TimedOut, ...), and
 nothing of the call is left after it. When the collector frees the closure,
 the host gets `HOST_FN_DROPPED` with the id and the id of the call that
 created it, and may forget the function once it has answered the host calls
-to it that it holds (one can still be waiting). Host functions need task
+to it that it holds (one handed over earlier can still be waiting). Host
+function ids follow the counting rule of host value tokens (see Host
+values): every id in bytes the library accepted gets exactly one
+`HOST_FN_DROPPED`, also when the library made no closure for it (the call
+was cancelled, timed out or refused before its arguments were decoded, or
+refused them, or a reply carried one), and it comes after every host call
+that names the id. Host functions need task
 switching (aarch64 only for now).
 
 ## Host values
@@ -287,7 +293,8 @@ it is a `u64` token the host chooses; the library never interprets it.
   `HOST_VALUE_DROPPED`: `host_fn` holds the token, `call` the call whose
   arguments or host reply brought it in.
 
-Counting rule: every token in bytes the library accepted (a call that got
+Counting rule (the same for host function ids and `HOST_FN_DROPPED`, see
+Host functions): every token in bytes the library accepted (a call that got
 a call id, a reply that got OK) gets exactly one dropped event, whatever
 then happened to those bytes; the dropped event for a token is the last
 event that names it. The only exception is malformed bytes: tokens after

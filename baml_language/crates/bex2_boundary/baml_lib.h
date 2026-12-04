@@ -100,11 +100,20 @@ extern "C" {
                                            with baml_lib_host_reply(reply, ...). `call` is the
                                            call whose code made the host call (see
                                            baml_lib_event.call) */
-#define BAML_LIB_EVENT_HOST_FN_DROPPED 3 /* the closure for host function `host_fn` was
-                                           collected: the host may forget that function once
+#define BAML_LIB_EVENT_HOST_FN_DROPPED 3 /* the library let go of host function `host_fn`:
+                                           its closure was collected, or the library never
+                                           made one for an id in bytes it accepted. The same
+                                           counting rule as HOST_VALUE_DROPPED: every host
+                                           function id in bytes the library accepted (a call
+                                           that got a call id, a reply that got OK) gets
+                                           exactly one HOST_FN_DROPPED, whatever then happened
+                                           to those bytes, and it is the last event that
+                                           names the id (only malformed bytes are an
+                                           exception). The host may forget that function once
                                            it has answered every host call to it it holds (a
-                                           host call can still be waiting: answer it). `call`
-                                           is the call that created the closure */
+                                           host call handed over earlier can still be
+                                           waiting: answer it). `call` is the call that
+                                           created the closure, or whose bytes carried the id */
 #define BAML_LIB_EVENT_UNHANDLED 4      /* a task call `call` started failed and nobody
                                            awaited it; status THREW or PANICKED, bytes = the
                                            error self-describing (REFUSED: a message) */

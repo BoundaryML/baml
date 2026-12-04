@@ -1,4 +1,5 @@
-//! Finds the host value tokens in bytes the library accepted but does not
+//! Finds the host value tokens (and host function ids) in bytes the library
+//! accepted but does not
 //! decode (or stopped decoding): a host reply dropped because its call was
 //! cancelled, arguments of a call that never started, the rest of bytes the
 //! decoder refused. Every such token is then reported dropped, so the host's
@@ -16,7 +17,7 @@
 use bex2_heap_types::object::{ClassObject, TypeKind, TypeObject};
 
 use crate::{
-    format::{ARG_OMITTED, ARG_PRESENT, MAX_DEPTH, Reader, dyn_tag},
+    format::{ARG_OMITTED, ARG_PRESENT, FUNCTION_ARG_HOST, MAX_DEPTH, Reader, dyn_tag},
     program::{Program, class_fields, flatten, is_host_value_class, is_opaque_class, type_args},
 };
 
@@ -30,12 +31,7 @@ const REPLY_PANIC: u32 = 3;
 /// the declared type the value is read against (the result type for status
 /// 0, the throws type for 1; null when not known). An unknown status has no
 /// known layout: none.
-pub fn reply_tokens(
-    program: &Program,
-    status: u32,
-    ty: *const TypeObject,
-    bytes: &[u8],
-) -> Vec<u64> {
+pub fn reply_tokens(program: &Program, status: u32, ty: *const TypeObject, bytes: &[u8]) -> Found {
     let mut s = Scan::new(program, bytes);
     let _ = match status {
         REPLY_RETURNED | REPLY_THREW => s.dynamic_as(ty, 0),
@@ -45,13 +41,16 @@ pub fn reply_tokens(
         }
         _ => Ok(()),
     };
-    s.tokens
+    Found {
+        tokens: s.tokens,
+        fns: s.fns,
+    }
 }
 
 /// The tokens in the argument bytes of exported function `func_id` (a
 /// presence byte, then the typed form, per parameter). An unknown function
 /// has no known layout: none.
-pub fn export_arg_tokens(program: &Program, func_id: u32, bytes: &[u8]) -> Vec<u64> {
+pub fn export_arg_tokens(program: &Program, func_id: u32, bytes: &[u8]) -> Found {
     let mut s = Scan::new(program, bytes);
     if let Some(f) = program.func(func_id) {
         for p in Program::params(f) {
@@ -65,7 +64,10 @@ pub fn export_arg_tokens(program: &Program, func_id: u32, bytes: &[u8]) -> Vec<u
             }
         }
     }
-    s.tokens
+    Found {
+        tokens: s.tokens,
+        fns: s.fns,
+    }
 }
 
 /// The tokens in the arguments of a call through a function value (`u32`
@@ -74,7 +76,7 @@ pub fn callable_arg_tokens(
     program: &Program,
     params: Option<&[*const TypeObject]>,
     bytes: &[u8],
-) -> Vec<u64> {
+) -> Found {
     let mut s = Scan::new(program, bytes);
     if let Ok(n) = s.r.u32() {
         for i in 0..n as usize {
@@ -86,13 +88,25 @@ pub fn callable_arg_tokens(
             }
         }
     }
-    s.tokens
+    Found {
+        tokens: s.tokens,
+        fns: s.fns,
+    }
+}
+
+/// What a scan found, each in byte order: host value tokens and host
+/// function ids.
+#[derive(Default)]
+pub struct Found {
+    pub tokens: Vec<u64>,
+    pub fns: Vec<u64>,
 }
 
 struct Scan<'p, 'a> {
     program: &'p Program,
     r: Reader<'a>,
     tokens: Vec<u64>,
+    fns: Vec<u64>,
 }
 
 type Step = Result<(), ()>;
@@ -103,6 +117,7 @@ impl<'p, 'a> Scan<'p, 'a> {
             program,
             r: Reader::new(bytes),
             tokens: Vec::new(),
+            fns: Vec::new(),
         }
     }
 
@@ -237,7 +252,11 @@ impl<'p, 'a> Scan<'p, 'a> {
             }
             dyn_tag::ENUM => self.skip(8),
             dyn_tag::HANDLE => self.skip(9),
-            dyn_tag::HOST_FUNCTION => self.skip(8),
+            dyn_tag::HOST_FUNCTION => {
+                let id = self.r.u64().map_err(|_| ())?;
+                self.fns.push(id);
+                Ok(())
+            }
             dyn_tag::HOST_VALUE => self.token(),
             // Library → host only, or only in a typed union position.
             _ => Err(()),
@@ -340,7 +359,14 @@ impl<'p, 'a> Scan<'p, 'a> {
                 }
                 Ok(())
             }
-            TypeKind::Function => self.skip(9),
+            TypeKind::Function => {
+                let kind = self.u8()?;
+                let id = self.r.u64().map_err(|_| ())?;
+                if kind == FUNCTION_ARG_HOST {
+                    self.fns.push(id);
+                }
+                Ok(())
+            }
             TypeKind::Future => self.skip(8),
             TypeKind::Type
             | TypeKind::Never

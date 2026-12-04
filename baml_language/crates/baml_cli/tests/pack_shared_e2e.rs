@@ -5107,6 +5107,16 @@ impl Host {
         v["fields"].clone()
     }
 
+    /// How many `HOST_FN_DROPPED` events named host function `id`.
+    fn fn_drops(&self, id: u64) -> usize {
+        self.dropped
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|&&d| d == id)
+            .count()
+    }
+
     /// How many `HOST_VALUE_DROPPED` events named `token`.
     fn hv_drops(&self, token: u64) -> usize {
         self.hv_dropped
@@ -5942,6 +5952,8 @@ fn shared_host_value_counting_soak() {
         next
     };
     let mut sent: Vec<u64> = Vec::new();
+    let mut next_fn = 190_000u64;
+    let mut fns_sent: Vec<u64> = Vec::new();
     let waits = cfg!(target_arch = "aarch64");
     if waits {
         h.add_host_fn(900, |_| Some((2, he_bytes("c", "E", "python", None, 0))));
@@ -5993,37 +6005,50 @@ fn shared_host_value_counting_soak() {
         if !waits {
             continue;
         }
+        // Fresh host function ids for this round: each gets exactly one
+        // HOST_FN_DROPPED, whatever happens to its call.
+        let [f1, f2, f3, f4, f5, f6, f7] = [(); 7].map(|()| {
+            next_fn += 1;
+            next_fn
+        });
+        fns_sent.extend([f1, f2, f3, f4, f5, f6, f7]);
+        // A host function in a call cancelled at once (never answered: if
+        // the call got to calling it, the cancel ends that wait).
+        h.add_host_fn(f7, |_| None);
+        let c = h.call("he_uncaught", &host_fn_arg(W::new(), f7).bytes());
+        h.cancel(c);
+        let _ = h.wait(c, Duration::from_secs(30));
         // Host errors: caught, refused by the throws type, through reply_sync.
         let t = tok();
-        h.add_host_fn(901, move |_| {
+        h.add_host_fn(f1, move |_| {
             Some((2, he_bytes("c", "E", "python", None, t)))
         });
-        let _ = h.run("he_fields", &host_fn_arg(W::new(), 901).bytes());
+        let _ = h.run("he_fields", &host_fn_arg(W::new(), f1).bytes());
         sent.push(t);
         let t = tok();
-        h.add_host_fn(902, move |_| {
+        h.add_host_fn(f2, move |_| {
             Some((2, he_bytes("n", "E", "python", None, t)))
         });
-        let _ = h.run("he_never", &host_fn_arg(W::new(), 902).bytes());
+        let _ = h.run("he_never", &host_fn_arg(W::new(), f2).bytes());
         sent.push(t);
         // Bad replies with a token: a host value where `int` is declared, a
         // throw under `throws never`.
         let t = tok();
-        h.add_host_fn(903, move |_| Some((0, hv(W::new(), t).bytes())));
-        let _ = h.run("he_fields", &host_fn_arg(W::new(), 903).bytes());
+        h.add_host_fn(f3, move |_| Some((0, hv(W::new(), t).bytes())));
+        let _ = h.run("he_fields", &host_fn_arg(W::new(), f3).bytes());
         sent.push(t);
         let t = tok();
-        h.add_host_fn(904, move |_| Some((1, hv(W::new(), t).bytes())));
-        let _ = h.run("he_never", &host_fn_arg(W::new(), 904).bytes());
+        h.add_host_fn(f4, move |_| Some((1, hv(W::new(), t).bytes())));
+        let _ = h.run("he_never", &host_fn_arg(W::new(), f4).bytes());
         sent.push(t);
         // Unhandled failures.
         let (a, b) = (tok(), tok());
         let pair = Arc::new(Mutex::new(vec![b, a]));
-        h.add_host_fn(905, move |_| {
+        h.add_host_fn(f5, move |_| {
             let t = pair.lock().unwrap().pop().unwrap_or(0);
             Some((2, he_bytes("s", "E", "python", None, t)))
         });
-        let _ = h.run("h_spawned", &host_fn_arg(W::new(), 905).bytes());
+        let _ = h.run("h_spawned", &host_fn_arg(W::new(), f5).bytes());
         sent.extend([a, b]);
         // Deadlines and cancels on a call holding a token.
         let t = tok();
@@ -6040,8 +6065,8 @@ fn shared_host_value_counting_soak() {
         let _ = h.wait(c, Duration::from_secs(30));
         sent.push(t);
         // A reply racing a cancel.
-        h.add_host_fn(906, |_| None);
-        let c = h.call("he_uncaught", &host_fn_arg(W::new(), 906).bytes());
+        h.add_host_fn(f6, |_| None);
+        let c = h.call("he_uncaught", &host_fn_arg(W::new(), f6).bytes());
         let found = h.wait_for(Duration::from_secs(30), |h| {
             h.seen_calls.lock().unwrap().iter().any(|x| x.0 == c)
         });
@@ -6063,6 +6088,18 @@ fn shared_host_value_counting_soak() {
     }
     let want: Vec<(u64, usize)> = sent.iter().map(|&t| (t, 1)).collect();
     h.collect_until_dropped(&want);
+    let ok = h.wait_for(Duration::from_secs(60), |h| {
+        let _ = h.sync("collect", &[]);
+        fns_sent.iter().all(|&f| h.fn_drops(f) >= 1)
+    });
+    assert!(ok, "missing HOST_FN_DROPPED events");
+    for &f in &fns_sent {
+        assert_eq!(
+            h.fn_drops(f),
+            1,
+            "HOST_FN_DROPPED events for host function {f}"
+        );
+    }
     let dropped = h.hv_dropped.lock().unwrap().clone();
     let ours = dropped
         .iter()
@@ -6448,4 +6485,66 @@ fn member_arg(m: u32, typed: W) -> Vec<u8> {
     let mut w = W::new().arg();
     w.0.extend(member(m, typed));
     w.bytes()
+}
+
+/// Host function ids follow the counting rule of tokens: every id in bytes
+/// the library accepted gets exactly one `HOST_FN_DROPPED`, also when no
+/// closure was made for it (a call cancelled or timed out before its
+/// arguments were decoded, an id in a reply or in a function value's
+/// arguments, which are refused).
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_function_ids_are_counted_like_tokens() {
+    let h = hv_host();
+    let mut sent = Vec::new();
+    for i in 0..60u64 {
+        let id = 300_000 + i;
+        h.add_host_fn(id, |_| None);
+        let args = host_fn_arg(W::new(), id).bytes();
+        let c = if i % 2 == 0 {
+            // 1 to 3 ms (0 would mean no deadline, and nobody answers).
+            h.call_t("he_uncaught", &args, 1 + i % 3)
+        } else {
+            let c = h.call("he_uncaught", &args);
+            h.cancel(c);
+            c
+        };
+        let _ = h.wait(c, Duration::from_secs(30));
+        sent.push(id);
+    }
+    // An id in a host reply (a host function cannot be passed there).
+    h.add_host_fn(300_100, |_| Some((0, W::new().u8(15).u64(300_101).bytes())));
+    let v = h.violation(&h.run("ap_unknown", &host_fn_arg(W::new(), 300_100).bytes()));
+    assert!(
+        v["message"].as_str().unwrap().contains("host function"),
+        "{v}"
+    );
+    sent.extend([300_100, 300_101]);
+    // An id in a function value's arguments (refused there too).
+    let f = handle_of(&h.returned("make_u", h.sync("make_u", &[])));
+    let r = h.call_value_sync(f, &W::new().u32(1).u8(15).u64(300_102).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert_eq!(h.release(f), OK);
+    sent.push(300_102);
+    let ok = h.wait_for(Duration::from_secs(60), |h| {
+        let _ = h.sync("collect", &[]);
+        sent.iter().all(|&f| h.fn_drops(f) >= 1)
+    });
+    let missing: Vec<u64> = sent
+        .iter()
+        .copied()
+        .filter(|&f| h.fn_drops(f) == 0)
+        .collect();
+    assert!(
+        ok,
+        "no HOST_FN_DROPPED for {} of {}: {missing:?}",
+        missing.len(),
+        sent.len()
+    );
+    for _ in 0..3 {
+        let _ = h.sync("collect", &[]);
+    }
+    for &f in &sent {
+        assert_eq!(h.fn_drops(f), 1, "HOST_FN_DROPPED events for {f}");
+    }
 }

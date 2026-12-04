@@ -45,7 +45,7 @@ use crate::{
     decode::{HostCtx, decode_arguments, decode_callable_arguments},
     encode::Encoder,
     handles::{HandleTable, Origin, visit_handles},
-    hostvalue::{Pins, report_unkept},
+    hostvalue::{Pins, report_unkept, report_unkept_fn},
     program::{Program, static_str},
     scan,
 };
@@ -243,7 +243,7 @@ pub struct ReplySlot {
 
 impl ReplySlot {
     /// The tokens in an answer this slot accepted but nobody will read.
-    fn unread_tokens(&self, program: &Program, status: u32, bytes: &[u8]) -> Vec<u64> {
+    fn unread_tokens(&self, program: &Program, status: u32, bytes: &[u8]) -> scan::Found {
         let ty = match status {
             0 => self.ret,
             1 => self.throws,
@@ -1026,11 +1026,15 @@ impl Library {
         Ok(())
     }
 
-    /// Reports `tokens` (found in bytes the library accepted and will not
-    /// decode) as dropped, for `call`.
-    fn report_tokens(&self, tokens: Vec<u64>, call: u64) {
-        for t in tokens {
+    /// Reports what a scan found in bytes the library accepted and will not
+    /// decode: each token as `HOST_VALUE_DROPPED`, each host function id as
+    /// `HOST_FN_DROPPED`, for `call`.
+    fn report_tokens(&self, found: scan::Found, call: u64) {
+        for t in found.tokens {
             report_unkept(&self.events, t, call);
+        }
+        for id in found.fns {
+            report_unkept_fn(&self.events, id, call);
         }
     }
 
@@ -1053,7 +1057,7 @@ impl Library {
                     .and_then(|o| unsafe { o.sig.as_ref() });
                 scan::callable_arg_tokens(&self.program, sig.map(crate::program::sig_params), args)
             }
-            _ => Vec::new(),
+            _ => scan::Found::default(),
         };
         self.report_tokens(tokens, call);
     }
