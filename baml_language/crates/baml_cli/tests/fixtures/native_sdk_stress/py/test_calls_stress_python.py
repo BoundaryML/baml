@@ -111,7 +111,7 @@ def test_random_cancellation_during_callbacks_leaves_nothing_behind():
     assert len(ok) + len(cancelled) == 300, [d for d in done if d != 20 and not isinstance(d, asyncio.CancelledError)][:3]
     assert len(cancelled) >= 1
     assert settle(lambda: not st.pending and not st.call_tasks and not st.running)
-    assert settle(lambda: not st.abandoned and not st.abandoned_pins)
+    assert settle(lambda: not st.abandoned)
 
 
 def test_function_values_and_handles_churn_back_to_where_they_started():

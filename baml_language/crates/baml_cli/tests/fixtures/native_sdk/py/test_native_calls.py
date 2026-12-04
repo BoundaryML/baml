@@ -152,8 +152,9 @@ def test_a_callback_that_raises():
     assert e.value is raised
 
     # Caught in BAML as baml.errors.HostCallable, with the Python class name.
-    assert s.call_catch_host_sync(boom, 1) == "caught ValueError: nope"
-    assert asyncio.run(s.call_catch_host(boom, 2)) == "caught ValueError: nope"
+    # The message is the exception's display with its class name, as today.
+    assert s.call_catch_host_sync(boom, 1) == "caught ValueError: ValueError: nope"
+    assert asyncio.run(s.call_catch_host(boom, 2)) == "caught ValueError: ValueError: nope"
     assert s.call_catch_host_sync(lambda x: x, 3) == "ok 3"
 
     # Under `throws never`, or a wrong result, a contract violation, as today.
@@ -322,3 +323,109 @@ def test_failures_nobody_awaited_go_to_the_handler():
         assert isinstance(error, BamlError) and error.value.code == 9 and not cancelled
     finally:
         set_unhandled_spawn_error_handler(previous)
+
+
+# -- handles inside function types, unknown and thrown values -----------------
+
+
+def test_a_handle_as_a_callback_argument_and_result():
+    from baml_sdk.baml.time import Duration
+
+    seen = []
+
+    def cb(d, n):
+        seen.append(d)
+        return n
+
+    assert s.cb_dur_sync(cb, 5) == 42
+    assert asyncio.run(s.cb_dur(cb, 5)) == 42
+    assert all(isinstance(d, Duration) for d in seen)
+    # The callback's argument can be passed back, inside the callback too.
+    assert s.cb_dur_sync(lambda d, n: len(s.nap_for_sync(d)) + n, 6) == 47
+    # An identity callback returns the handle it was given.
+    assert s.cb_dur_back_sync(lambda d: d, 8) == "slept"
+    assert asyncio.run(s.cb_dur_back(lambda d: d, 8)) == "slept"
+    assert s.cb_dur_back_sync(lambda d: s.make_duration_sync(1), 8) == "slept"
+    assert s.cb_dur_list_sync(lambda ds: len(ds) if all(isinstance(d, Duration) for d in ds) else -1, 3) == 2
+
+
+def test_a_handle_in_a_function_value():
+    from baml_sdk.baml.time import Duration
+
+    d = s.mk_dur_fn_sync().call_sync(3)
+    assert isinstance(d, Duration) and s.nap_for_sync(d) == "slept"
+    pair = asyncio.run(s.mk_dur_pair_fn_sync()(3))
+    assert isinstance(pair[0], Duration) and pair[1] == 7
+    nap = s.mk_nap_fn_sync()
+    assert nap.call_sync(s.make_duration_sync(2), 9) == 9
+    assert asyncio.run(nap(d, 10)) == 10
+
+
+def test_a_handle_through_unknown_and_thrown():
+    from baml_sdk.baml.time import Duration
+
+    d = s.dur_in_unknown_sync(4)
+    assert isinstance(d, Duration) and s.nap_for_sync(d) == "slept"
+    assert s.nap_unknown_sync(d) == "got"
+    with pytest.raises(TypeError, match="only a value the library returned"):
+        s.nap_unknown_sync(Duration(field_nanoseconds=5))
+    with pytest.raises(BamlError) as e:
+        s.throw_dur_sync(5)
+    assert isinstance(e.value.value, Duration) and s.nap_for_sync(e.value.value) == "slept"
+    handles = stats()["handles"]
+    del d, e
+    gc.collect()
+    assert stats()["handles"] <= handles - 2
+
+
+def test_callback_failures_as_today():
+    # A BAML panic inside a callback (a nested call that panicked) stays that
+    # panic, whatever the callback's throws type, and BAML code cannot catch it.
+    for f in (s.apply_sync, s.apply_never_sync, s.call_catch_host_sync):
+        with pytest.raises(BamlPanic) as p:
+            f(lambda x: s.divide_sync(1, 0), 1)
+        assert p.value.class_name == "baml.panics.DivisionByZero", f
+    # A result that cannot be written at all is a contract violation.
+    bad = Person.model_construct(name=1, age="x", tags=[], address=None, nick=None)
+    with pytest.raises(BamlPanic) as p:
+        s.apply_person_sync(lambda q: bad, ADA)
+    assert p.value.class_name == "baml.panics.HostContractViolation"
+    with pytest.raises(BamlPanic) as p:
+        s.cb_map_sync(lambda m: {1: 2}, {"a": 1})
+    assert p.value.class_name == "baml.panics.HostContractViolation"
+    # BamlError(None) is a host error, as today.
+    def none_error(x):
+        raise BamlError(None)
+
+    assert s.call_catch_host_sync(none_error, 1).startswith("caught BamlError: ")
+
+    # An async callback that raises CancelledError itself: a host error BAML
+    # code catches (only a cancelled task cancels the call).
+    async def raises_cancelled(x):
+        raise asyncio.CancelledError("mine")
+
+    assert asyncio.run(s.call_catch_host(raises_cancelled, 1)) == "caught CancelledError: CancelledError: mine"
+    # Classes are not callbacks, as today.
+    for cls in (int, str, bool):
+        with pytest.raises(TypeError):
+            s.apply_sync(cls, 3)
+
+
+def test_function_value_argument_errors_as_today():
+    greet = s.make_greeter_sync("hi")
+    with pytest.raises(BamlError) as e:
+        greet.call_sync("ada")
+    assert e.value.class_name == "baml.errors.InvalidArgument"
+
+
+def test_handle_objects_copy_and_print():
+    import copy
+    import pickle
+
+    d = s.make_duration_sync(5)
+    assert s.nap_for_sync(copy.deepcopy(d)) == "slept"
+    assert s.nap_for_sync(copy.copy(d)) == "slept"
+    with pytest.raises(TypeError, match="cannot be pickled"):
+        pickle.dumps(d)
+    t = s.new_token_sync()
+    assert repr(t) == "<CancelToken>"

@@ -261,12 +261,12 @@ pub(crate) fn render_function(f: &PyFunction, ctx: &NativeCtx) -> Option<String>
     );
     Some(match f.mode {
         SyncAsync::Sync => format!(
-            "def {name}({params}):\n{check}    return _baml_c.r{fi}(_baml_rt.call_sync({fi}, _baml_c.a{fi}({args}), _baml, {fqn}))\n",
+            "def {name}({params}):\n{check}    _baml = _baml_rt.start(_baml)\n    return _baml_rt.call_sync({fi}, _baml_c.a{fi}({args}), _baml, {fqn}, _baml_c.r{fi})\n",
             name = f.py_name,
             params = params.join(", "),
         ),
         SyncAsync::Async => format!(
-            "async def {name}({params}):\n{check}    return _baml_c.r{fi}(await _baml_rt.call_async({fi}, _baml_c.a{fi}({args}), _baml, {fqn}))\n",
+            "async def {name}({params}):\n{check}    _baml = _baml_rt.start(_baml)\n    return await _baml_rt.call_async({fi}, _baml_c.a{fi}({args}), _baml, {fqn}, _baml_c.r{fi})\n",
             name = f.py_name,
             params = params.join(", "),
         ),
@@ -537,11 +537,12 @@ pub(crate) fn render_codecs(
             py_string(&pc.py_name)
         )
         .unwrap();
-        // A value of an opaque class through `unknown` is tag 10, its type
-        // id, then the handle.
+        // Self-described (through `unknown`, a function type's arguments
+        // and results, a thrown value): tag 10, its type id, then the
+        // handle; decoded by type id like any class.
         writeln!(
             out,
-            "    t = by_name.get({})\n    if t is not None and t.get(\"kind\") == \"opaque\":\n        P_h{i} = b\"\\x0a\" + _U32p(t[\"id\"])",
+            "    t = by_name.get({})\n    if t is not None and t.get(\"kind\") == \"opaque\":\n        P_h{i} = b\"\\x0a\" + _U32p(t[\"id\"])\n        SD_CLASS[H{i}] = (P_h{i}, e_h{i})\n        st.class_dec[t[\"id\"]] = d_h{i}",
             py_string(&describe_name(h))
         )
         .unwrap();
@@ -572,6 +573,14 @@ pub(crate) fn render_codecs(
     // Class codecs.
     for (i, c) in plan.classes.iter().enumerate() {
         g.class_codec(i, c);
+    }
+    // Opaque classes: the handle, in the typed form.
+    for i in 0..plan.handles.len() {
+        writeln!(
+            g.out,
+            "def e_h{i}(v, w):\n    w += _U64p(handle_of(v, H{i}))\n\ndef d_h{i}(b, p):\n    return handle_obj(H{i}, _U64u(b, p)[0]), p + 8\n"
+        )
+        .unwrap();
     }
     // Union encoders (self-describing: function types' values, `unknown`).
     for i in 0..plan.unions.len() {
@@ -1328,6 +1337,9 @@ impl Gen<'_> {
         let keys: Vec<String> = members.iter().map(|m| m.key(&self.ctx.plan)).collect();
         writeln!(self.out, "def s_u{i}(v, w):  # {}", keys.join(" | ")).unwrap();
         self.line(1, "p0 = len(w)");
+        // A member that fails after registering a host function, pinning a
+        // handle or sending a host value rolls back to here too.
+        self.line(1, "m0 = _rt._mark()");
         self.line(1, "first = None");
         let lists = members.iter().filter(|m| matches!(m, NTy::List(_))).count();
         let maps = members.iter().filter(|m| matches!(m, NTy::Map(..))).count();
@@ -1356,6 +1368,7 @@ impl Gen<'_> {
                 self.line(2, "except MISMATCH as e:");
                 self.line(3, "if isinstance(e, UnicodeError): raise");
                 self.line(3, "del w[p0:]");
+                self.line(3, "_rt._rollback(m0)");
                 self.line(3, "if first is None: first = e");
             }
         }
@@ -1556,11 +1569,17 @@ impl Gen<'_> {
             // TypeError; anything user code raises (a property, a nested
             // BAML call), a lone surrogate's UnicodeEncodeError and a
             // missing argument's BamlError pass through unchanged.
+            // Nothing reaches the library: what the arguments registered
+            // (host functions, pinned handles, host values) is let go.
             self.line(1, "except ArgError as e:");
+            self.line(2, "_rt._drop_pending()");
             self.line(
                 2,
                 &format!("raise bad_argument({}, e) from None", py_string(fqn)),
             );
+            self.line(1, "except BaseException:");
+            self.line(2, "_rt._drop_pending()");
+            self.line(2, "raise");
         }
         self.line(1, "return bytes(w)");
         self.out.push('\n');
@@ -1717,10 +1736,10 @@ mod tests {
         let sdk = generate(&pool());
         let root = file(&sdk, "__init__.py");
         assert!(root.contains(
-            "def birthday_sync(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_c.r0(_baml_rt.call_sync(0, _baml_c.a0(p), _baml, \"user.birthday\"))\n"
+            "def birthday_sync(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    _baml = _baml_rt.start(_baml)\n    return _baml_rt.call_sync(0, _baml_c.a0(p), _baml, \"user.birthday\", _baml_c.r0)\n"
         ));
         assert!(root.contains(
-            "async def birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_c.r0(await _baml_rt.call_async(0, _baml_c.a0(p), _baml, \"user.birthday\"))\n"
+            "async def birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    _baml = _baml_rt.start(_baml)\n    return await _baml_rt.call_async(0, _baml_c.a0(p), _baml, \"user.birthday\", _baml_c.r0)\n"
         ));
         // Defaulted parameters are keyword-only and omitted as UNSET.
         assert!(root.contains(
@@ -1770,9 +1789,9 @@ mod tests {
         let codecs = file(&sdk, "_baml_codecs.py");
         // Members in order; one whose contents do not fit is rolled back.
         assert!(codecs.contains(
-            "def s_u0(v, w):  # int | string\n    p0 = len(w)\n    first = None\n    if (type(v) is int or is_int(v)):\n        try:\n            w.append(2)\n"
+            "def s_u0(v, w):  # int | string\n    p0 = len(w)\n    m0 = _rt._mark()\n    first = None\n    if (type(v) is int or is_int(v)):\n        try:\n            w.append(2)\n"
         ), "{codecs}");
-        assert!(codecs.contains("        except MISMATCH as e:\n            if isinstance(e, UnicodeError): raise\n            del w[p0:]\n"), "{codecs}");
+        assert!(codecs.contains("        except MISMATCH as e:\n            if isinstance(e, UnicodeError): raise\n            del w[p0:]\n            _rt._rollback(m0)\n"), "{codecs}");
         // The result union reads through a decoder the runtime builds from
         // the library's layout in `describe`.
         assert!(codecs.contains("u1, p = UD[0](b, p)"));

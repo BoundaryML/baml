@@ -164,3 +164,51 @@ function call_catch_host(f: (int) -> int throws baml.errors.HostCallable, x: int
 function pass_host_error(f: (int) -> int throws baml.errors.HostCallable, x: int) -> int throws baml.errors.HostCallable {
   f(x)
 }
+
+// Handles inside function types: as a callback's argument (before another
+// argument), as its result, as a function value's result and argument, in a
+// tuple result; through unknown; thrown.
+function cb_dur(f: (baml.time.Duration, int) -> int, ms: int) -> int {
+  f(baml.time.Duration.from_milliseconds(ms), 42)
+}
+
+function cb_dur_back(f: (baml.time.Duration) -> baml.time.Duration, ms: int) -> string {
+  let d = f(baml.time.Duration.from_milliseconds(ms));
+  baml.sys.sleep(d);
+  "slept"
+}
+
+function cb_dur_list(f: (baml.time.Duration[]) -> int, ms: int) -> int {
+  f([baml.time.Duration.from_milliseconds(ms), baml.time.Duration.from_milliseconds(ms)])
+}
+
+function mk_dur_fn() -> (int) -> baml.time.Duration throws never {
+  (ms: int) -> baml.time.Duration { baml.time.Duration.from_milliseconds(ms) }
+}
+
+function mk_dur_pair_fn() -> (int) -> (baml.time.Duration, int) throws never {
+  (ms: int) -> (baml.time.Duration, int) { (baml.time.Duration.from_milliseconds(ms), 7) }
+}
+
+function mk_nap_fn() -> (baml.time.Duration, int) -> int throws never {
+  (d: baml.time.Duration, n: int) -> int {
+    baml.sys.sleep(d);
+    n
+  }
+}
+
+function dur_in_unknown(ms: int) -> unknown {
+  baml.time.Duration.from_milliseconds(ms)
+}
+
+function nap_unknown(d: unknown) -> string {
+  "got"
+}
+
+function throw_dur(ms: int) -> int throws baml.time.Duration {
+  throw baml.time.Duration.from_milliseconds(ms)
+}
+
+function cb_map(f: (map<string, int>) -> map<string, int>, m: map<string, int>) -> int {
+  f(m).length()
+}
