@@ -1049,12 +1049,6 @@ pub enum Instruction {
 
     /// Pop the condition on both edges and branch when true.
     PopJumpIfTrue(isize),
-    /// Keep a false value on the taken edge; pop on fallthrough.
-    JumpIfFalseOrPop(isize),
-    /// Keep a true value on the taken edge; pop on fallthrough.
-    JumpIfTrueOrPop(isize),
-    /// Keep a non-null value on the taken edge; pop on fallthrough.
-    JumpIfNotNullOrPop(isize),
 
     /// Pop tracing configuration for the immediately following call.
     SetCallTrace,
@@ -1133,29 +1127,12 @@ pub enum Instruction {
     LoadFieldLocal(usize),
     /// [`Self::StoreField`] into a thread-local instance: a relaxed store.
     StoreFieldLocal(usize),
-    /// One step of `for` over an array, compiled as an index walk: with the
-    /// array in local `iterator` and the next index in local `index`, push
-    /// the element and advance, or push a `baml.iter.Done` at the end. The
-    /// length is re-read each step, as `ArrayIterator.next` does.
-    ArrayIterNext {
-        iterator: usize,
-        index: usize,
-    },
-    /// [`Self::ArrayIterNext`] over a thread-local array, without its lock.
-    ArrayIterNextLocal {
-        iterator: usize,
-        index: usize,
-    },
     /// `x == null`: pops a value and pushes whether it is `null`. `null` is
     /// the one value of its kind and never equal to anything else, so this is
     /// the whole of `baml.ops.equals_equals(x, null)`.
     ///
     /// Stack: `[value]` -> `[bool]`
     IsNull,
-    /// `x != null`: [`Self::IsNull`], negated.
-    ///
-    /// Stack: `[value]` -> `[bool]`
-    IsNotNull,
     /// `a == b` through `callee`, the `baml.ops.equals_equals` driver, with
     /// the pairs that need no driver decided in place: identical values,
     /// primitives, strings, floats, operands of different kinds, and two
@@ -1215,6 +1192,12 @@ pub enum Instruction {
         enum_obj: ObjectIndex,
         variant: usize,
     },
+    /// `int` to `float`: pops an `int` and pushes the `float` nearest to it,
+    /// as an `int` operand of the generic arithmetic converts. Raises the
+    /// generic operators' type error for any other value.
+    ///
+    /// Stack: `[int]` -> `[float]`
+    IntToFloat,
 }
 
 /// Compact bytecode opcodes.
@@ -1408,9 +1391,6 @@ pub enum OpCode {
 
     // Conditional branches, appended to preserve serialized discriminants.
     PopJumpIfTrue,
-    JumpIfFalseOrPop,
-    JumpIfTrueOrPop,
-    JumpIfNotNullOrPop,
 
     /// Load-time specialization of `Call` for a plain bytecode function whose
     /// arguments already match its parameters and that receives every type
@@ -1453,12 +1433,8 @@ pub enum OpCode {
     // u32 field index, like `LoadField` / `StoreField`.
     LoadFieldLocal,
     StoreFieldLocal,
-    // u32 iterator slot + u32 index slot; appended to preserve discriminants.
-    ArrayIterNext,
-    ArrayIterNextLocal,
-    // `== null` / `!= null`, no operands; appended to preserve discriminants.
+    // `== null`, no operands.
     IsNull,
-    IsNotNull,
     // `==` with inline fast paths: u32 driver global, like `SysOp`.
     CallEquals,
     // Local-operand superinstructions, appended to preserve discriminants.
@@ -1478,6 +1454,7 @@ pub enum OpCode {
     // `Status.X` in one step: u32 enum object index + u32 variant index.
     // Appended to preserve discriminants.
     LoadVariant,
+    IntToFloat,
 }
 
 impl OpCode {
@@ -1613,9 +1590,6 @@ impl OpCode {
             | Self::PopJumpIfFalse
             | Self::JumpIfFalse
             | Self::PopJumpIfTrue
-            | Self::JumpIfFalseOrPop
-            | Self::JumpIfTrueOrPop
-            | Self::JumpIfNotNullOrPop
             | Self::VirtualLoadField
             | Self::VirtualStoreField
             | Self::CallEquals => 5,
@@ -1644,7 +1618,7 @@ impl OpCode {
             | Self::StoreArrayElementLocal
             | Self::ContainerLenLocal
             | Self::IsNull
-            | Self::IsNotNull => 1,
+            | Self::IntToFloat => 1,
             Self::AllocInstance
             | Self::Call
             | Self::CallExactArgs
@@ -1658,12 +1632,7 @@ impl OpCode {
             Self::JumpTable => 9,
 
             // 9-byte: opcode + u32 + u32 (operand-movement superinstructions)
-            Self::LoadVar2
-            | Self::StoreVar2
-            | Self::NarrowBind
-            | Self::ArrayIterNext
-            | Self::ArrayIterNextLocal
-            | Self::LoadVariant => 9,
+            Self::LoadVar2 | Self::StoreVar2 | Self::NarrowBind | Self::LoadVariant => 9,
 
             // 7-byte: opcode + u32 field + u16 field site
             Self::LoadField | Self::StoreField | Self::LoadFieldLocal | Self::StoreFieldLocal => 7,
@@ -1800,9 +1769,6 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::PopJumpIfFalse as u8 => Ok(Self::PopJumpIfFalse),
             x if x == Self::JumpIfFalse as u8 => Ok(Self::JumpIfFalse),
             x if x == Self::PopJumpIfTrue as u8 => Ok(Self::PopJumpIfTrue),
-            x if x == Self::JumpIfFalseOrPop as u8 => Ok(Self::JumpIfFalseOrPop),
-            x if x == Self::JumpIfTrueOrPop as u8 => Ok(Self::JumpIfTrueOrPop),
-            x if x == Self::JumpIfNotNullOrPop as u8 => Ok(Self::JumpIfNotNullOrPop),
             x if x == Self::JumpTable as u8 => Ok(Self::JumpTable),
             x if x == Self::MakeClosure as u8 => Ok(Self::MakeClosure),
             x if x == Self::MakeGenericFunction as u8 => Ok(Self::MakeGenericFunction),
@@ -1832,8 +1798,6 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::ContainerLenLocal as u8 => Ok(Self::ContainerLenLocal),
             x if x == Self::CallLocal as u8 => Ok(Self::CallLocal),
             x if x == Self::LoadFieldLocal as u8 => Ok(Self::LoadFieldLocal),
-            x if x == Self::ArrayIterNext as u8 => Ok(Self::ArrayIterNext),
-            x if x == Self::ArrayIterNextLocal as u8 => Ok(Self::ArrayIterNextLocal),
             x if x == Self::AddLocalSmall as u8 => Ok(Self::AddLocalSmall),
             x if x == Self::LoadVarField as u8 => Ok(Self::LoadVarField),
             x if x == Self::LoadVarFieldLocal as u8 => Ok(Self::LoadVarFieldLocal),
@@ -1841,7 +1805,6 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::JumpIfLocalConstCmp as u8 => Ok(Self::JumpIfLocalConstCmp),
             x if x == Self::StoreFieldLocal as u8 => Ok(Self::StoreFieldLocal),
             x if x == Self::IsNull as u8 => Ok(Self::IsNull),
-            x if x == Self::IsNotNull as u8 => Ok(Self::IsNotNull),
             x if x == Self::CallEquals as u8 => Ok(Self::CallEquals),
 
             x if x == Self::CallExactArgs as u8 => Ok(Self::CallExactArgs),
@@ -1849,6 +1812,7 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::AllocTuple as u8 => Ok(Self::AllocTuple),
             x if x == Self::LoadTupleField as u8 => Ok(Self::LoadTupleField),
             x if x == Self::LoadVariant as u8 => Ok(Self::LoadVariant),
+            x if x == Self::IntToFloat as u8 => Ok(Self::IntToFloat),
             _ => Err(byte),
         }
     }
@@ -1871,8 +1835,6 @@ impl std::fmt::Display for OpCode {
             Self::ContainerLenLocal => "CONTAINER_LEN_LOCAL",
             Self::CallLocal => "CALL_LOCAL",
             Self::LoadFieldLocal => "LOAD_FIELD_LOCAL",
-            Self::ArrayIterNext => "ARRAY_ITER_NEXT",
-            Self::ArrayIterNextLocal => "ARRAY_ITER_NEXT_LOCAL",
             Self::AddLocalSmall => "ADD_LOCAL_SMALL",
             Self::LoadVarField => "LOAD_VAR_FIELD",
             Self::LoadVarFieldLocal => "LOAD_VAR_FIELD_LOCAL",
@@ -1880,7 +1842,6 @@ impl std::fmt::Display for OpCode {
             Self::JumpIfLocalConstCmp => "JUMP_IF_LOCAL_CONST_CMP",
             Self::StoreFieldLocal => "STORE_FIELD_LOCAL",
             Self::IsNull => "IS_NULL",
-            Self::IsNotNull => "IS_NOT_NULL",
             Self::CallEquals => "CALL_EQUALS",
 
             Self::Return => "RETURN",
@@ -1984,6 +1945,7 @@ impl std::fmt::Display for OpCode {
             Self::ConcatStrings => "CONCAT_STRINGS",
             Self::AllocTuple => "ALLOC_TUPLE",
             Self::LoadTupleField => "LOAD_TUPLE_FIELD",
+            Self::IntToFloat => "INT_TO_FLOAT",
             Self::AllocMap => "ALLOC_MAP",
             Self::AllocInstance => "ALLOC_INSTANCE",
             Self::InitInstance => "INIT_INSTANCE",
@@ -2009,9 +1971,6 @@ impl std::fmt::Display for OpCode {
             Self::PopJumpIfFalse => "POP_JUMP_IF_FALSE",
             Self::JumpIfFalse => "JUMP_IF_FALSE",
             Self::PopJumpIfTrue => "POP_JUMP_IF_TRUE",
-            Self::JumpIfFalseOrPop => "JUMP_IF_FALSE_OR_POP",
-            Self::JumpIfTrueOrPop => "JUMP_IF_TRUE_OR_POP",
-            Self::JumpIfNotNullOrPop => "JUMP_IF_NOT_NULL_OR_POP",
             Self::JumpTable => "JUMP_TABLE",
             Self::MakeClosure => "MAKE_CLOSURE",
             Self::MakeGenericFunction => "MAKE_GENERIC_FUNCTION",
@@ -2180,9 +2139,6 @@ impl std::fmt::Display for Instruction {
             Instruction::PopJumpIfFalse(o) => write!(f, "POP_JUMP_IF_FALSE {o:+}"),
             Instruction::JumpIfFalse(o) => write!(f, "JUMP_IF_FALSE {o:+}"),
             Instruction::PopJumpIfTrue(o) => write!(f, "POP_JUMP_IF_TRUE {o:+}"),
-            Instruction::JumpIfFalseOrPop(o) => write!(f, "JUMP_IF_FALSE_OR_POP {o:+}"),
-            Instruction::JumpIfTrueOrPop(o) => write!(f, "JUMP_IF_TRUE_OR_POP {o:+}"),
-            Instruction::JumpIfNotNullOrPop(o) => write!(f, "JUMP_IF_NOT_NULL_OR_POP {o:+}"),
             Instruction::BinOp(op) => write!(f, "BIN_OP {op}"),
             Instruction::CmpOp(op) => write!(f, "CMP_OP {op}"),
             Instruction::AddInt => f.write_str("ADD_INT"),
@@ -2339,15 +2295,9 @@ impl std::fmt::Display for Instruction {
             Instruction::StoreArrayElementLocal => f.write_str("STORE_ARRAY_ELEMENT_LOCAL"),
             Instruction::ContainerLenLocal => f.write_str("CONTAINER_LEN_LOCAL"),
             Instruction::LoadVar2(a, b) => write!(f, "LOAD_VAR2 {a} {b}"),
-            Instruction::ArrayIterNext { iterator, index } => {
-                write!(f, "ARRAY_ITER_NEXT {iterator} {index}")
-            }
-            Instruction::ArrayIterNextLocal { iterator, index } => {
-                write!(f, "ARRAY_ITER_NEXT_LOCAL {iterator} {index}")
-            }
             Instruction::StoreVar2(a, b) => write!(f, "STORE_VAR2 {a} {b}"),
             Instruction::IsNull => f.write_str("IS_NULL"),
-            Instruction::IsNotNull => f.write_str("IS_NOT_NULL"),
+            Instruction::IntToFloat => f.write_str("INT_TO_FLOAT"),
             Instruction::CallEquals(callee) => write!(f, "CALL_EQUALS {callee}"),
             Instruction::AddLocalSmall(dst, src, value) => {
                 write!(f, "ADD_LOCAL_SMALL {dst} {src} {value}")
@@ -2999,7 +2949,7 @@ impl Bytecode {
                 | Instruction::StoreArrayElementLocal
                 | Instruction::ContainerLenLocal
                 | Instruction::IsNull
-                | Instruction::IsNotNull
+                | Instruction::IntToFloat
                 | Instruction::Spawn
                 | Instruction::AwaitAny => {}
 
@@ -3196,10 +3146,7 @@ impl Bytecode {
                 Instruction::Jump(offset)
                 | Instruction::PopJumpIfFalse(offset)
                 | Instruction::JumpIfFalse(offset)
-                | Instruction::PopJumpIfTrue(offset)
-                | Instruction::JumpIfFalseOrPop(offset)
-                | Instruction::JumpIfTrueOrPop(offset)
-                | Instruction::JumpIfNotNullOrPop(offset) => {
+                | Instruction::PopJumpIfTrue(offset) => {
                     // In the old VM, offset is relative to the instruction
                     // itself (IP was pre-incremented before step() ran, and
                     // the jump uses instruction_ptr.checked_add_signed(offset)
@@ -3285,15 +3232,7 @@ impl Bytecode {
                 Instruction::LoadVar2(a, b)
                 | Instruction::StoreVar2(a, b)
                 | Instruction::LoadVarField(a, b)
-                | Instruction::LoadVarFieldLocal(a, b)
-                | Instruction::ArrayIterNext {
-                    iterator: a,
-                    index: b,
-                }
-                | Instruction::ArrayIterNextLocal {
-                    iterator: a,
-                    index: b,
-                } => {
+                | Instruction::LoadVarFieldLocal(a, b) => {
                     code.extend_from_slice(
                         &u32::try_from(*a).expect("operand fits u32").to_le_bytes(),
                     );
@@ -3516,8 +3455,6 @@ impl Bytecode {
             Instruction::ContainerLenLocal => OpCode::ContainerLenLocal,
             Instruction::CallLocal { .. } => OpCode::CallLocal,
             Instruction::LoadFieldLocal(_) => OpCode::LoadFieldLocal,
-            Instruction::ArrayIterNext { .. } => OpCode::ArrayIterNext,
-            Instruction::ArrayIterNextLocal { .. } => OpCode::ArrayIterNextLocal,
             Instruction::AddLocalSmall(..) => OpCode::AddLocalSmall,
             Instruction::LoadVarField(..) => OpCode::LoadVarField,
             Instruction::LoadVarFieldLocal(..) => OpCode::LoadVarFieldLocal,
@@ -3588,7 +3525,7 @@ impl Bytecode {
             Instruction::LoadVariant { .. } => OpCode::LoadVariant,
             Instruction::SysOp(_) => OpCode::SysOp,
             Instruction::IsNull => OpCode::IsNull,
-            Instruction::IsNotNull => OpCode::IsNotNull,
+            Instruction::IntToFloat => OpCode::IntToFloat,
             Instruction::CallEquals(_) => OpCode::CallEquals,
 
             Instruction::Spawn => OpCode::Spawn,
@@ -3660,9 +3597,6 @@ impl Bytecode {
             Instruction::PopJumpIfFalse(_) => OpCode::PopJumpIfFalse,
             Instruction::JumpIfFalse(_) => OpCode::JumpIfFalse,
             Instruction::PopJumpIfTrue(_) => OpCode::PopJumpIfTrue,
-            Instruction::JumpIfFalseOrPop(_) => OpCode::JumpIfFalseOrPop,
-            Instruction::JumpIfTrueOrPop(_) => OpCode::JumpIfTrueOrPop,
-            Instruction::JumpIfNotNullOrPop(_) => OpCode::JumpIfNotNullOrPop,
 
             // Two-operand variants
             Instruction::JumpTable(_) => OpCode::JumpTable,
@@ -4002,15 +3936,10 @@ mod compact_tests {
 
     #[test]
     fn conditional_branches_encode_both_directions_and_round_trip() {
-        let branches = [
-            (
-                Instruction::PopJumpIfTrue as fn(isize) -> Instruction,
-                OpCode::PopJumpIfTrue,
-            ),
-            (Instruction::JumpIfFalseOrPop, OpCode::JumpIfFalseOrPop),
-            (Instruction::JumpIfTrueOrPop, OpCode::JumpIfTrueOrPop),
-            (Instruction::JumpIfNotNullOrPop, OpCode::JumpIfNotNullOrPop),
-        ];
+        let branches = [(
+            Instruction::PopJumpIfTrue as fn(isize) -> Instruction,
+            OpCode::PopJumpIfTrue,
+        )];
         for (branch, opcode) in branches {
             assert_eq!(opcode.encoded_size(), 5);
             assert_eq!(OpCode::try_from(opcode as u8).unwrap(), opcode);
@@ -4089,20 +4018,6 @@ mod compact_tests {
             (Instruction::LoadField(1), OpCode::LoadField),
             (Instruction::StoreField(1), OpCode::StoreField),
             (Instruction::LoadFieldLocal(1), OpCode::LoadFieldLocal),
-            (
-                Instruction::ArrayIterNext {
-                    iterator: 2,
-                    index: 3,
-                },
-                OpCode::ArrayIterNext,
-            ),
-            (
-                Instruction::ArrayIterNextLocal {
-                    iterator: 2,
-                    index: 3,
-                },
-                OpCode::ArrayIterNextLocal,
-            ),
             (Instruction::StoreFieldLocal(1), OpCode::StoreFieldLocal),
             (Instruction::AddLocalSmall(1, 2, -3), OpCode::AddLocalSmall),
             (Instruction::LoadVarField(1, 2), OpCode::LoadVarField),
@@ -4145,7 +4060,6 @@ mod compact_tests {
                 OpCode::CallLocal,
             ),
             (Instruction::IsNull, OpCode::IsNull),
-            (Instruction::IsNotNull, OpCode::IsNotNull),
             (
                 Instruction::CallEquals(GlobalIndex::from_raw(3)),
                 OpCode::CallEquals,
@@ -4159,6 +4073,7 @@ mod compact_tests {
                 },
                 OpCode::LoadVariant,
             ),
+            (Instruction::IntToFloat, OpCode::IntToFloat),
         ] {
             let bc = make_bytecode(vec![instruction], Vec::new());
             let op = bc.instruction_to_opcode(&instruction);

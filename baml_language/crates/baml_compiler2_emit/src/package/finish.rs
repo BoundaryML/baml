@@ -5,18 +5,17 @@ use std::collections::HashMap;
 
 use baml_base::{SourceFile, SourceRoot, SourceRootKind};
 use baml_compiler2_hir::{
-    contributions::Definition,
     item_data::{
         class_data, file_classes, file_impls, file_interfaces, function_data, interface_data,
     },
-    loc::{DeclRef, FunctionLoc, LetLoc},
+    loc::FunctionLoc,
     package::edge_table,
 };
 use baml_compiler2_hir_ty::{
     cleanup::{CleanupMethod, cleanup_method},
     package_interface::{COMPILER_VERSION, export_interface, interface_digest},
 };
-use baml_compiler2_mir::{definition_display_name, impl_rule};
+use baml_compiler2_mir::impl_rule;
 use baml_linker_types::{
     CompilationUnit, EmittedPackage, ExportTable, InitTail, LocalRef, PackageRecord,
     ProgramImplRuleFrag, ProgramMethodImplFrag,
@@ -34,7 +33,7 @@ use super::{
 };
 use crate::{
     ClassFieldSnapshot, LoweringError, OptLevel,
-    items::{InitStep, anchor_impl_rule, build_init_function, compile_let_helper},
+    items::{anchor_impl_rule, compile_let_helper, compile_package_init},
     refs::{LocalTables, Own, PackageRefs},
 };
 
@@ -57,7 +56,6 @@ pub(super) fn finish<'db>(
         aliases,
         mut exports,
         slotted,
-        lets,
     } = types;
     let BodyPass {
         code,
@@ -74,7 +72,7 @@ pub(super) fn finish<'db>(
     fill_class_methods(db, &files, &tables, &mut classes, &placed);
     let mut refs = refs.attach(db, root, Own::Unit(&tables));
     let impl_rules = bake_rules(db, &files, &offsets, &mut refs);
-    let tail = emit_tail(db, class_fields, root, &lets, opt)?
+    let tail = emit_tail(db, class_fields, root, opt)?
         .map(|parts| seal_tail(db, (parts.tail, parts.refs)));
 
     let unit = CompilationUnit {
@@ -356,7 +354,6 @@ fn emit_tail<'db>(
     db: &'db dyn crate::Db,
     class_fields: &ClassFieldSnapshot<'db>,
     root: SourceRoot,
-    lets: &[LetLoc<'db>],
     opt: OptLevel,
 ) -> Result<Option<TailParts>, LoweringError> {
     let mut refs = PackageRefs::new(db, root, Own::Tail);
@@ -371,36 +368,19 @@ fn emit_tail<'db>(
     };
 
     // The init part: one helper per `let` in dependency order (see
-    // `baml_compiler2_hir_ty::globals`), then `$init`. A cycle is a reported
-    // compile error; its members are still placed, so emit never fails on one.
-    let sorted: Vec<(String, LetLoc<'db>)> =
-        baml_compiler2_hir_ty::globals::plan_global_init(db, lets)
-            .order
-            .into_iter()
-            .map(|binding| {
-                (
-                    definition_display_name(db, Definition::Let(binding)),
-                    binding,
-                )
-            })
-            .collect();
-    let mut init = None;
-    if !sorted.is_empty() {
-        let mut steps = Vec::with_capacity(sorted.len());
-        for (fq_name, binding) in &sorted {
-            let helper =
-                compile_let_helper(db, *binding, &mut refs, class_fields, &mut objects, 0, opt)?;
-            let (_, helper_slot) = pool(&mut objects, &mut slot_objects, helper);
-            let target = refs.let_global(DeclRef::Source(*binding));
-            steps.push(InitStep {
-                helper: GlobalIndex::from_raw(helper_slot as usize),
-                target,
-                target_name: fq_name.clone(),
-            });
-        }
-        let (index, _) = pool(&mut objects, &mut slot_objects, build_init_function(&steps));
-        init = Some(index);
+    // `baml_compiler2_hir_ty::globals`), then `$init`, which calls them. A
+    // cycle is a reported compile error; its members are still placed, so
+    // emit never fails on one.
+    let order = &baml_compiler2_hir_ty::globals::package_global_init_plan(db, root).order;
+    for &binding in order {
+        let helper =
+            compile_let_helper(db, binding, &mut refs, class_fields, &mut objects, 0, opt)?;
+        let (_, helper_slot) = pool(&mut objects, &mut slot_objects, helper);
+        refs.initializers
+            .insert(binding, GlobalIndex::from_raw(helper_slot as usize));
     }
+    let init = compile_package_init(db, root, &mut refs, class_fields, &mut objects, opt)?
+        .map(|init| pool(&mut objects, &mut slot_objects, init).0);
 
     if objects.is_empty() {
         return Ok(None);

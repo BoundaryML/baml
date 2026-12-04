@@ -17,7 +17,7 @@ fn user.f(t: reflect.Type, value: unknown) -> bool {
     let _0: bool // _0 // return
     let _1: reflect.Type // t // param
     let _2: unknown // value // param
-    let _3: unknown
+    let _3: unknown // checked unknown
     let _4: T // x
     let _5: T
     let _6: bool
@@ -34,7 +34,7 @@ fn user.f(t: reflect.Type, value: unknown) -> bool {
     }
 
     bb2: {
-        _4 = copy _3;
+        _4 = narrow copy _3;
         goto -> bb3;
     }
 

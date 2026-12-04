@@ -40,9 +40,7 @@ async fn shell_with_pipe() {
         load_const true
         call baml.sys.shell
         load_field .stdout
-        load_type baml.ToString
-        load_const "to_string"
-        virtual_call nargs=1 ntypeargs=0 self_arg=0
+        call baml.<(uint8array as baml.ToString)>.to_string
         return
     }
     "#);

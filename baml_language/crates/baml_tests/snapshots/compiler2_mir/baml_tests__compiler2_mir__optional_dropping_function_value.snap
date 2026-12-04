@@ -5,35 +5,47 @@ fn user.combine(x: int, a: int, b: int) -> int {
     // Locals:
     let _0: int // _0 // return
     let _1: int // x // param
-    let _2: int // a // param
-    let _3: int // b // param
-    let _4: bool
+    let _2: int [maybe omitted] // param
+    let _3: int [maybe omitted] // param
+    let _4: int // a
     let _5: bool
-    let _6: int
+    let _6: int // b
+    let _7: bool
+    let _8: int
 
     bb0: {
-        _4 = copy _2 == const <omitted>;
-        branch copy _4 -> [bb1, bb2];
+        _5 = is_omitted(_2);
+        branch copy _5 -> [bb2, bb1];
     }
 
     bb1: {
-        _2 = const 10_i64;
-        goto -> bb2;
+        _4 = take(_2);
+        goto -> bb3;
     }
 
     bb2: {
-        _5 = copy _3 == const <omitted>;
-        branch copy _5 -> [bb3, bb4];
+        _4 = const 10_i64;
+        goto -> bb3;
     }
 
     bb3: {
-        _3 = const 100_i64;
-        goto -> bb4;
+        _7 = is_omitted(_3);
+        branch copy _7 -> [bb5, bb4];
     }
 
     bb4: {
-        _6 = copy _1 + copy _2;
-        _0 = copy _6 + copy _3;
+        _6 = take(_3);
+        goto -> bb6;
+    }
+
+    bb5: {
+        _6 = const 100_i64;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _8 = int_add copy _1, copy _4;
+        _0 = int_add copy _8, copy _6;
         return;
     }
 }

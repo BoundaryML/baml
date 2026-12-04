@@ -103,8 +103,23 @@ fn nonmatching_argument_layout_stays_general() {
     let Object::Function(main) = &mut (*program.objects)[index] else {
         unreachable!()
     };
-    for layout in main.bytecode.call_layouts.values_mut() {
-        *layout = CallLayout(vec![Some(Name::new("n"))]);
+    // A direct call's arguments are already in its callee's parameter
+    // order, so the compiler records no layout for it: one that is not the
+    // callee's is recorded here.
+    let calls: Vec<usize> = main
+        .bytecode
+        .instructions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, instruction)| {
+            matches!(instruction, Instruction::Call { .. }).then_some(index)
+        })
+        .collect();
+    assert_eq!(calls.len(), 2);
+    for index in calls {
+        main.bytecode
+            .call_layouts
+            .insert(index, CallLayout(vec![Some(Name::new("n"))]));
     }
     main.bytecode.compact = None;
     let program = convert_program(program).unwrap();

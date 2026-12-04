@@ -25,7 +25,7 @@ fn .<lambda(test_capture, 0)>(x: int) -> int {
 
     bb0: {
         _2 = copy *capture[0];
-        _0 = copy _1 + copy _2;
+        _0 = int_add copy _1, copy _2;
         return;
     }
 }
@@ -39,7 +39,7 @@ fn user.fixtures.lambda_basic.test_nested() -> int {
     bb0: {
         _1 = make_closure lambda[0]();
         _2 = copy _1;
-        _0 = call copy _2(const 41_i64) -> [bb1];
+        _0 = call_value copy _2(const 41_i64) -> [bb1];
     }
 
     bb1: {
@@ -58,7 +58,7 @@ fn .<lambda(test_nested, 0)>(x: int) -> int {
     }
 
     bb1 [inlined .<lambda(<lambda(test_nested, 0)>, 1)>]: {
-        _0 = copy _1 + const 1_i64;
+        _0 = int_add copy _1, const 1_i64;
         return;
     }
 }
@@ -72,7 +72,7 @@ fn .<lambda(<lambda(test_nested, 0)>, 1)>(y: int) -> int {
 
     bb0: {
         _2 = copy *capture[0];
-        _0 = copy _2 + copy _1;
+        _0 = int_add copy _2, copy _1;
         return;
     }
 }

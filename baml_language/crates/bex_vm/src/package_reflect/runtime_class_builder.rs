@@ -547,7 +547,7 @@ impl BamlClassClassPendingType for PackageReflectImpl {
             .flatten()
     }
 
-    fn meta(
+    fn _meta(
         vm: &mut BexVm,
         pendingtype: &Value,
         alias: Option<&bex_str::BexStr>,

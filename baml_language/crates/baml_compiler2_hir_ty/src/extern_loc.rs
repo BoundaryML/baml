@@ -1033,8 +1033,21 @@ pub fn extern_owner_generics<'db>(
                 ),
             }
         }
-        ExternRowAddr::Declared(ExternalCallTarget::Free { .. })
-        | ExternRowAddr::ImplProvided { .. } => (Cow::Borrowed(&[]), Cow::Borrowed(&[])),
+        // A provided method's owner frame is its impl's generics, the
+        // identity's canonical frame, as for a source impl's body.
+        ExternRowAddr::ImplProvided { identity, .. } => (
+            Cow::Owned(identity.frame()),
+            Cow::Owned(
+                identity
+                    .bounds
+                    .iter()
+                    .map(|bounds| bounds.iter().map(ClosedInterface::to_plain).collect())
+                    .collect(),
+            ),
+        ),
+        ExternRowAddr::Declared(ExternalCallTarget::Free { .. }) => {
+            (Cow::Borrowed(&[]), Cow::Borrowed(&[]))
+        }
     }
 }
 
@@ -1139,6 +1152,33 @@ pub fn extern_interface_method<'db>(
             method: method.clone(),
         },
     )
+}
+
+/// The default body served interface `interface` gives its method `method`,
+/// if it declares one with a body.
+pub fn extern_interface_default<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: &DeclName,
+    method: &Name,
+) -> Option<ExternFunctionLoc<'db>> {
+    let ExportedType::Interface {
+        default_methods, ..
+    } = type_row_at(db, interface)?
+    else {
+        return None;
+    };
+    default_methods
+        .iter()
+        .any(|row| row.name == *method)
+        .then(|| {
+            ExternFunctionLoc::new(
+                db,
+                ExternRowAddr::Declared(ExternalCallTarget::Interface {
+                    interface: interface.clone(),
+                    method: method.clone(),
+                }),
+            )
+        })
 }
 
 /// The method `method` the exported impl `block` provides, if any.

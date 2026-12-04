@@ -7,24 +7,15 @@
 class OutputFormat {
     function _render(
         self,
-        prefix: string | null | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        or_splitter: string | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        enum_value_prefix: string | null | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        hoisted_class_prefix: string | null | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        always_hoist_enums: bool | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        quote_class_fields: bool | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        hoist_classes: bool | "auto" | string[] | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        map_style: "angle" | "object" | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        render_null_as: string | null | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
+        prefix: string | null | root.internal.OutputFormatDefault,
+        or_splitter: string | root.internal.OutputFormatDefault,
+        enum_value_prefix: string | null | root.internal.OutputFormatDefault,
+        hoisted_class_prefix: string | null | root.internal.OutputFormatDefault,
+        always_hoist_enums: bool | root.internal.OutputFormatDefault,
+        quote_class_fields: bool | root.internal.OutputFormatDefault,
+        hoist_classes: bool | "auto" | string[] | root.internal.OutputFormatDefault,
+        map_style: "angle" | "object" | root.internal.OutputFormatDefault,
+        render_null_as: string | null | root.internal.OutputFormatDefault,
     ) -> string throws never {
         $rust_io_function
     }
@@ -76,15 +67,15 @@ class Context {
             root.internal.OutputFormatDefault.Auto,
     ) -> string throws never {
         self._output_format._render(
-            prefix = prefix,
-            or_splitter = or_splitter,
-            enum_value_prefix = enum_value_prefix,
-            hoisted_class_prefix = hoisted_class_prefix,
-            always_hoist_enums = always_hoist_enums,
-            quote_class_fields = quote_class_fields,
-            hoist_classes = hoist_classes,
-            map_style = map_style,
-            render_null_as = render_null_as,
+            prefix,
+            or_splitter,
+            enum_value_prefix,
+            hoisted_class_prefix,
+            always_hoist_enums,
+            quote_class_fields,
+            hoist_classes,
+            map_style,
+            render_null_as,
         )
     }
 }

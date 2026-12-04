@@ -19,19 +19,19 @@ fn user.fixtures.parser_statements.simple_while_loop() -> int {
 
     bb1: {
         _3 = copy _1;
-        _2 = copy _3 < const 10_i64;
+        _2 = int_lt copy _3, const 10_i64;
         branch copy _2 -> [bb2, bb4];
     }
 
     bb2: {
         _4 = copy _1;
-        _1 = copy _4 + const 1_i64;
+        _1 = int_add copy _4, const 1_i64;
         goto -> bb3;
     }
 
     bb3: {
         _6 = copy _1;
-        _5 = copy _6 < const 10_i64;
+        _5 = int_lt copy _6, const 10_i64;
         branch copy _5 -> [bb2, bb4];
     }
 

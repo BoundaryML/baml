@@ -568,7 +568,7 @@ function count_up(n: int) -> int {
 function entry(n: int) -> int { count_up(n) + 1 }
 function main() -> int { entry(5) }
 "#;
-    let tests = |mir: &str| mir.lines().filter(|line| line.contains(" < ")).count();
+    let tests = |mir: &str| mir.lines().filter(|line| line.contains("int_lt ")).count();
     let (callee, _) = lowered(source, "count_up", OptLevel::Two);
     let (caller, calls) = lowered(source, "entry", OptLevel::Two);
     assert_eq!(calls, 0, "{caller}");

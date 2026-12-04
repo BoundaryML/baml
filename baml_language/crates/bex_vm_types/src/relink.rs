@@ -80,8 +80,6 @@ macro_rules! visit_bytecode_index_operands {
             | I::LoadFieldLocal(..)
             | I::LoadVarField(..)
             | I::LoadVarFieldLocal(..)
-            | I::ArrayIterNext { .. }
-            | I::ArrayIterNextLocal { .. }
             | I::StoreFieldLocal(..)
             | I::VirtualLoadField(..)
             | I::VirtualStoreField(..)
@@ -111,9 +109,6 @@ macro_rules! visit_bytecode_index_operands {
             | I::PopJumpIfFalse(..)
             | I::JumpIfFalse(..)
             | I::PopJumpIfTrue(..)
-            | I::JumpIfFalseOrPop(..)
-            | I::JumpIfTrueOrPop(..)
-            | I::JumpIfNotNullOrPop(..)
             | I::BinOp(..)
             | I::CmpOp(..)
             | I::AddInt
@@ -152,7 +147,7 @@ macro_rules! visit_bytecode_index_operands {
             | I::StoreArrayElementLocal
             | I::ContainerLenLocal
             | I::IsNull
-            | I::IsNotNull
+            | I::IntToFloat
             | I::StoreMapElement
             | I::Spawn
             | I::Await

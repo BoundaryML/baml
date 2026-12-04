@@ -3,12 +3,22 @@ source: crates/baml_tests/src/corpus.rs
 ---
 function fixtures.short_circuit_locals.chained_and(a: bool, b: bool, c: bool) -> bool {
     load_var a
-    jump_if_false_or_pop L0
-    load_var b
-    jump_if_false_or_pop L0
-    load_var c
+    pop_jump_if_true L0
+    load_const false
+    jump L1
 
   L0:
+    load_var b
+
+  L1:
+    pop_jump_if_true L2
+    load_const false
+    jump L3
+
+  L2:
+    load_var c
+
+  L3:
     return
 }
 
@@ -17,6 +27,8 @@ function fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> boo
     load_type int
     alloc_map 0
     store_var _3
+    load_type string
+    load_type int
     load_var _3
     load_const "a"
     load_const 1
@@ -32,56 +44,61 @@ function fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> boo
     pop_jump_if_true L0
     load_var items
     container_len_local
+    store_var _12
     jump L1
 
   L0:
     load_const null
+    store_var _12
 
   L1:
-    jump_if_not_null_or_pop L2
+    load_var _12
+    is_null
+    pop_jump_if_true L2
+    load_var _12
+    store_var _11
     jump L3
 
   L2:
-    store_var _9
-    jump L4
+    load_const -1
+    store_var _11
 
   L3:
-    load_const -1
-    store_var _9
-
-  L4:
     load_var tags
     is_null
-    pop_jump_if_true L5
+    pop_jump_if_true L4
     load_var tags
     container_len_local
-    jump L6
+    store_var _23
+    jump L5
+
+  L4:
+    load_const null
+    store_var _23
 
   L5:
-    load_const null
+    load_var _23
+    is_null
+    pop_jump_if_true L6
+    load_var _23
+    store_var _22
+    jump L7
 
   L6:
-    jump_if_not_null_or_pop L7
-    jump L8
+    load_const 0
+    store_var _22
 
   L7:
-    store_var _16
+    jump_if_local_const_cmp 4 == 0 L8
+    load_const false
     jump L9
 
   L8:
-    load_const 0
-    store_var _16
-
-  L9:
-    load_var _9
-    load_const 0
-    cmp_int_op ==
-    jump_if_false_or_pop L10
-    load_var _16
+    load_var _22
     load_const 1
     cmp_int_op ==
 
-  L10:
+  L9:
     return
 }
 
@@ -89,15 +106,19 @@ function fixtures.short_circuit_locals.conditional_short_circuit(a: bool, b: boo
     load_const false
     store_var x
     load_var cond
-    pop_jump_if_false L1
+    pop_jump_if_false L2
     load_var a
-    jump_if_false_or_pop L0
-    load_var b
+    pop_jump_if_true L0
+    load_const false
+    jump L1
 
   L0:
-    store_var x
+    load_var b
 
   L1:
+    store_var x
+
+  L2:
     load_var x
     return
 }
@@ -107,38 +128,48 @@ function fixtures.short_circuit_locals.conditional_short_circuit_in_loop(items: 
     store_var x
     load_const 0
     store_var hits
+    load_type int
     load_var items
+    call_hooked baml.<(#0[] as baml.iter.Iterable)>.iter
     store_var _6
-    load_const 0
-    store_var ?8
-    array_iter_next 6 8
+    load_var _6
+    load_type baml.iter.Iterator
+    load_const "next"
+    virtual_call nargs=1 ntypeargs=0 self_arg=0
     store_var _7
     load_var _7
     is_type baml.iter.Done
-    pop_jump_if_true L4
+    pop_jump_if_true L5
 
   L0:
-    jump_if_local_const_cmp 7 <= 0 L2
+    jump_if_local_const_cmp 7 <= 0 L3
     load_var a
-    jump_if_false_or_pop L1
-    load_var b
+    pop_jump_if_true L1
+    load_const false
+    jump L2
 
   L1:
-    store_var x
+    load_var b
 
   L2:
-    load_var x
-    pop_jump_if_false L3
-    add_local_small 5 5 1
+    store_var x
 
   L3:
-    array_iter_next 6 8
+    load_var x
+    pop_jump_if_false L4
+    add_local_small 5 5 1
+
+  L4:
+    load_var _6
+    load_type baml.iter.Iterator
+    load_const "next"
+    virtual_call nargs=1 ntypeargs=0 self_arg=0
     store_var _7
     load_var _7
     is_type baml.iter.Done
     pop_jump_if_false L0
 
-  L4:
+  L5:
     load_var hits
     return
 }
@@ -146,11 +177,14 @@ function fixtures.short_circuit_locals.conditional_short_circuit_in_loop(items: 
 function fixtures.short_circuit_locals.initialized_local_in_branch_loop(items: int[]) -> int {
     load_const 0
     store_var total
+    load_type int
     load_var items
+    call_hooked baml.<(#0[] as baml.iter.Iterable)>.iter
     store_var _3
-    load_const 0
-    store_var ?5
-    array_iter_next 3 5
+    load_var _3
+    load_type baml.iter.Iterator
+    load_const "next"
+    virtual_call nargs=1 ntypeargs=0 self_arg=0
     store_var _4
     load_var _4
     is_type baml.iter.Done
@@ -166,9 +200,12 @@ function fixtures.short_circuit_locals.initialized_local_in_branch_loop(items: i
 
   L2:
     load_var total
-    bin_op +
+    add_int
     store_var total
-    array_iter_next 3 5
+    load_var _3
+    load_type baml.iter.Iterator
+    load_const "next"
+    virtual_call nargs=1 ntypeargs=0 self_arg=0
     store_var _4
     load_var _4
     is_type baml.iter.Done
@@ -183,13 +220,17 @@ function fixtures.short_circuit_locals.mixed_join(a: bool, b: bool, cond: bool) 
     load_var cond
     pop_jump_if_true L0
     load_const false
-    jump L1
+    jump L2
 
   L0:
     load_var a
-    jump_if_false_or_pop L1
-    load_var b
+    pop_jump_if_true L1
+    load_const false
+    jump L2
 
   L1:
+    load_var b
+
+  L2:
     return
 }
