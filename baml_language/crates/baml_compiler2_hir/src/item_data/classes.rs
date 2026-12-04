@@ -21,6 +21,9 @@ pub struct ClassData<'db> {
     /// `Some` for a `rust class`, with the kind of its Rust state: it
     /// declares no fields, and only its own functions create an instance.
     pub rust_type: Option<baml_base::RustPayloadKind>,
+    /// Optional crate name from `rust "<crate>" class ...`. `None` for bare
+    /// `rust class` (default crate) and plain classes.
+    pub rust_crate: Option<Name>,
     /// Every type reference in this class's *signature* — bounds and field
     /// types. Scoped to the item, so edits to sibling items cannot renumber
     /// these ids.
@@ -96,6 +99,7 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
             rust_type: data
                 .is_rust
                 .then(|| rust_payload_kind(db, file, &data.name)),
+            rust_crate: data.rust_crate.clone(),
             type_refs: store,
             fields,
             methods: data

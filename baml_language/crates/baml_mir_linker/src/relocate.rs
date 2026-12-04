@@ -908,7 +908,8 @@ impl Relocator<'_> {
                 is_panic: c.is_panic,
                 declared_crossing: c.declared_crossing,
                 media: c.media,
-                rust_type: c.rust_type,
+                rust_type__vm_only: c.rust_type__vm_only,
+                rust: c.rust.clone(),
                 generic_param_count: c.generic_param_count,
                 methods: c
                     .methods
@@ -1077,9 +1078,14 @@ impl Relocator<'_> {
             MirFunctionKind::Bytecode(body) => {
                 MirFunctionKind::Bytecode(self.relocate_mir_body(body))
             }
-            MirFunctionKind::Builtin { kind, native_key } => MirFunctionKind::Builtin {
+            MirFunctionKind::Builtin {
+                kind,
+                native_key__vm_only: native_key,
+                rust,
+            } => MirFunctionKind::Builtin {
                 kind: *kind,
-                native_key: native_key.clone(),
+                native_key__vm_only: native_key.clone(),
+                rust: rust.clone(),
             },
         };
         MirFunction {

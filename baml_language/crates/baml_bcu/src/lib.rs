@@ -25,8 +25,9 @@ pub use meta::{
     ExternalCallTarget, ExternalLinkability, FunctionThrowSets, PackageInterface, ReExport,
     ThrowFact, throw_set_key,
 };
+pub use mir::RustFnMeta;
 pub use module::{
     BcuModule, BcuValidationError, FuncKey, LocalClassDecl, LocalClassField, LocalEnumDecl,
     LocalEnumVariant, LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField,
-    LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef,
+    LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef, RustClassMeta,
 };

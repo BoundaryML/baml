@@ -151,7 +151,8 @@ fn class_decl(
         is_panic: false,
         declared_crossing: ClassCrossing::Fields,
         media: None,
-        rust_type: None,
+        rust_type__vm_only: None,
+        rust: None,
         generic_param_count: 0,
         methods: methods
             .into_iter()
