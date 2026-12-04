@@ -180,27 +180,3 @@ test "witness_still_rejects_interfaces_with_required_methods" {
         throw "required-method interface did not throw"
     }
 }
-
-test "session_interface_default_methods_are_bound_and_inherited" {
-    let s = reflect.Session.new();
-    s.eval(
-        `interface Greeter { who: string  function greet(self) -> string throws never { "hello" } }`,
-    );
-    // Keep construction inside a session-declared function: a top-level session
-    // `let` combining a map literal and keyword argument is a known parser seam.
-    s.eval(
-        `
-            function build() -> reflect.Type {
-                let witness = reflect.Interface.implementation<Greeter>().field("who")
-                let person_t = reflect.Class.new(
-                    "SessionPerson",
-                    { "who": string.type() },
-                    implementations = [witness],
-                )
-                person_t.as_type()
-            }
-        `,
-    );
-    // `implemented_by` avoids the known session parser issue around `.implements`.
-    assert.is_true(s.eval<bool>(`reflect.Type.of<Greeter>().implemented_by(build())`))
-}

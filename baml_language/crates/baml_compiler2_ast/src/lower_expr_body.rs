@@ -30,18 +30,6 @@ pub struct EnvVarRef {
     pub range: TextRange,
 }
 
-/// Which surface a file-scope binding belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TopLevelLetSurface {
-    /// A global variable written in an ordinary source file.
-    Source,
-    /// One compiler-generated persistent binding of a `Session.eval`
-    /// submission. Sessions use the global representation internally so each
-    /// committed binding can be re-imported by later submissions; their
-    /// generated source never annotates a binding.
-    Session,
-}
-
 /// The type a `const NAME: …` sub-pattern denotes when it is a pure type
 /// ascription: a type pattern, or an alternation of them (`const V: int |
 /// string` parses its annotation as an or-pattern of types, which is the union

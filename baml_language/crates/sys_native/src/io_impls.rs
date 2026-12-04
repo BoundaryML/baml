@@ -52,23 +52,6 @@ impl io::IoClassReflectPackage for NativeSysOps {
     }
 }
 
-impl io::IoClassReflectSession for NativeSysOps {
-    fn _compile(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        _session: io::owned::reflect::Session,
-        _source: String,
-        _type_arg_0: ::sys_types::SapTy,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::reflect::CompileArtifact> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "runtime-compiler".to_string(),
-            message: "runtime compiler is not installed".to_string(),
-        })
-    }
-}
-
 impl io::IoNamespaceReflect for NativeSysOps {}
 
 // ============================================================================

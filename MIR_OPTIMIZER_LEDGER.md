@@ -190,9 +190,9 @@ can be lifted later.
   standard library. The standard library was added after the coordinator
   confirmed the package cache key holds the compiler build, which the
   standard library is part of. Other dependencies stay calls.
-- **No inlining in packages loaded at run time** (`SourceRootKind::Dynamic`:
-  eval sessions and runtime mounts). A later submission can redefine a
-  function an earlier one calls. This is what stands in for D4. **D4 itself
+- **Packages loaded at run time** need no rule of their own: a runtime
+  compile emits at O1, where nothing is inlined, and a runtime mount's
+  `SourceRootKind::Dynamic` root holds no functions. **D4 itself
   could not be implemented: there is no hot swap flag in this tree.** There
   is no `baml_env::hotswap_enabled()` and no `--hot`. When hot swapping
   lands, add one check to `eligible_call`.

@@ -3353,7 +3353,6 @@ function scalar_replaced_alias() -> int {
             source.to_string(),
             std::path::PathBuf::from("test.baml"),
             FileId::new(0),
-            false,
             root,
         );
         root.set_files(&mut db).to(vec![file]);

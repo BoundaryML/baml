@@ -3,8 +3,8 @@ package baml_bridge;
 /**
  * An instance of a standard-library class that crosses the boundary as a
  * reference to the engine's own instance (a compiled {@code reflect.Package},
- * a {@code reflect.Session}): its fields are the runtime's internals, so a host
- * holds it and passes it back, but never reads into it or builds one.
+ * a {@code reflect.CompileArtifact}): its fields are the runtime's internals,
+ * so a host holds it and passes it back, but never reads into it or builds one.
  *
  * <p>Each generated wrapper is a {@code final} subclass with a private
  * constructor that binds itself as the decoder's factory

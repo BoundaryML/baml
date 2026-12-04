@@ -175,7 +175,11 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// `baml.media.Media`, and compiler and runtime types have no media variant
 /// (tag 7 is reserved): media is the `baml.media` classes. `RustPayloadKind`
 /// loses its four media kinds, and the kinds after them move up.
-pub const FORMAT_VERSION: u32 = 40;
+///
+/// Version 41: `reflect.Session` is gone. The generated `SysOp` enum, which a
+/// pooled function's kind stores, loses `ReflectSessionCompile`, so the tags
+/// after it move up.
+pub const FORMAT_VERSION: u32 = 41;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

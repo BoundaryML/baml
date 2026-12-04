@@ -2384,9 +2384,9 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
     /// The global slot `func` links as, or `None` when this program slots
     /// nothing for it — [`Self::slots`] is the one registry, keyed by
     /// declaration identity on both lanes. A `None` is a callee the program
-    /// cannot direct-call: a required interface method (no body), an
-    /// intrinsic (never a `Call`), or a served row nothing slots; callers
-    /// fall back or panic per their own law. An interface body
+    /// cannot direct-call: a required interface method (no body) or an
+    /// intrinsic (never a `Call`); callers fall back or panic per their own
+    /// law. An interface body
     /// reaching codegen unslotted is a loud panic, never a fallback.
     fn try_function_global_index(&mut self, func: FunctionRef<'ctx>) -> Option<usize> {
         let slot = self.refs.function_slot(func).map(GlobalIndex::raw);
@@ -2396,20 +2396,6 @@ impl<'db: 'ctx, 'ctx, 'obj, 'w> StackifyCodegen<'db, 'ctx, 'obj, 'w> {
         {
             panic!(
                 "interface body has no Pass-1 slot: {}",
-                baml_compiler2_mir::function_display_name(self.db, func)
-            );
-        }
-        // A method an impl of a SERVED package provides is slotted by no lane:
-        // it is reached only through its impl rule, by dispatch. One arriving
-        // here was lowered as a direct reference, which nothing can link.
-        if slot.is_none()
-            && let DeclRef::External(row) = func
-            && row.impl_block(self.db).is_some()
-        {
-            panic!(
-                "internal compiler error: `{}` is provided by an impl of a package served from \
-                 its interface, so no lane slots it; it must be reached through its impl rule, \
-                 never referenced directly",
                 baml_compiler2_mir::function_display_name(self.db, func)
             );
         }

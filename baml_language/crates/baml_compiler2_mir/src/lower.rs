@@ -4635,8 +4635,7 @@ impl<'db> LoweringContext<'db> {
     }
 
     /// The **top-level `let`** this path expression's root names, if any: a
-    /// global variable, a `client` declaration, or a Session submission's
-    /// persisted root binding — all the same item. The checker records every
+    /// global variable or a `client` declaration — the same item. The checker records every
     /// such root (`InferenceResult::global_roots`), qualified (`root.ns.x`,
     /// lowered here as the bare `x` it names — see `with_bare_global_paths`)
     /// or bare.
@@ -4656,13 +4655,13 @@ impl<'db> LoweringContext<'db> {
     /// Materialize a **top-level `let`**'s current value into a temp, when
     /// `name` resolves to one at this expression's position.
     ///
-    /// Session submissions persist their root bindings as initialized globals,
-    /// not as lexical locals, so such a name has no binding id and no `Place`
-    /// of its own — `place_for_path` correctly reports nothing. Every road that
-    /// wants to *use* the value (project a field off it, dispatch a method on
-    /// it) has to load it first, and reporting "no place" as a null operand is
-    /// how a method call on a session binding became a VM type error naming
-    /// `any`: `Type::of` reads a null value as the top of the object lattice.
+    /// A top-level binding is an initialized global, not a lexical local, so
+    /// such a name has no binding id and no `Place` of its own —
+    /// `place_for_path` correctly reports nothing. Every road that wants to
+    /// *use* the value (project a field off it, dispatch a method on it) has
+    /// to load it first; reporting "no place" as a null operand made a method
+    /// call on such a binding a VM type error naming `any`: `Type::of` reads a
+    /// null value as the top of the object lattice.
     ///
     /// The temp takes TIR's recorded root type when there is one. A method
     /// call's callee path is typed by the callee road, which does not record a
@@ -8766,9 +8765,9 @@ impl<'db> LoweringContext<'db> {
             //
             // The segment just before the method name may be a real field
             // access (`r.a.b.c.d.e.speak()`) whose static type is an interface.
-            // A Session's top-level `let` is a global, so it has no local of its
-            // own; load it into one. Container and interface dispatch both start
-            // here, which is why `v.length()` on a session binding never reached
+            // A top-level `let` is a global, so it has no local of its own;
+            // load it into one. Container and interface dispatch both start
+            // here, which is why `v.length()` on such a binding never reached
             // a receiver at all while `v[0]` and `v.field` did.
             //
             // When this block declines the call, the load it emitted is a dead
@@ -8912,7 +8911,7 @@ impl<'db> LoweringContext<'db> {
                 // Type-name bases like `Label<int>.method` can have concrete
                 // TIR types (`Interface`, `Class`) but are not runtime values.
                 let base_is_value = match &self.body.exprs[*base] {
-                    // A Session's top-level `let` is a value like any other,
+                    // A top-level `let` is a value like any other,
                     // it just lives in a global rather than a local — without
                     // this it read as a bare type/package path and the receiver
                     // was dropped from the call entirely.
@@ -11641,9 +11640,10 @@ impl<'db> LoweringContext<'db> {
         };
         use baml_type::interned::{InferInterface, Ty};
 
-        // Concrete nominal types are not closed: a later Session submission
-        // can add an impl while retaining previously compiled callers. Only
-        // builtin types with recursively closed components can be devirtualized.
+        // Only builtin types with recursively closed components are
+        // devirtualized here. Nominal types (classes, enums) and types built
+        // from them keep the dynamic call even when their implementation is
+        // known at compile time.
         fn has_closed_implementations(ty: &Tir2Ty) -> bool {
             match ty {
                 Tir2Ty::List(inner) => has_closed_implementations(inner),

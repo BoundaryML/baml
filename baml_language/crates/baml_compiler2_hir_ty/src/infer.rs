@@ -494,7 +494,7 @@ pub struct ResolvedPath<'db, T = baml_type::Ty> {
 }
 
 /// A path expression whose leading written segments name a top-level `let`
-/// (a global variable, a client, or a Session's persisted binding): bare
+/// (a global variable or a client): bare
 /// `x` in the binding's own namespace, `root.ns.x` / `dep.ns.x`
 /// elsewhere. Recorded by the checker so MIR loads the global without
 /// re-resolving the spelling, and so the initialization-order analysis reads
@@ -1898,9 +1898,9 @@ fn infer_function_body<'db>(
     infer_body_impl(db, BodyOwnerId::Function(function))
 }
 
-/// TRACKED (S2/S3): top-level `let` bodies. Session submissions can retain
-/// mutually recursive lets, so the query has an error-typed cycle seed while
-/// the explicit in-flight set normally diagnoses before Salsa must recover.
+/// TRACKED (S2/S3): top-level `let` bodies. Mutually recursive lets are an
+/// error, so the query has an error-typed cycle seed while the explicit
+/// in-flight set normally diagnoses before Salsa must recover.
 #[salsa::tracked(returns(ref), cycle_initial = infer_let_body_cycle_initial)]
 fn infer_let_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -2279,7 +2279,7 @@ struct InferenceContext<'db> {
     /// with these rigid parameters.
     scoped_type_bindings: Vec<ScopedTypeBinding>,
     /// The body this run infers. The full identity, not just its function,
-    /// lets a Session top-level let's malformed self-reference fail closed
+    /// lets a top-level let's malformed self-reference fail closed
     /// instead of recursively asking Salsa for the inference result being
     /// built, and tells a defaults arena from its function's body.
     owner: BodyOwnerId<'db>,
@@ -6313,7 +6313,6 @@ impl<'db> InferenceContext<'db> {
         self.seed_implicit_llm_schema(body, call, callee, args);
         let ret = self.check_call_args(body, call, callee, &callee_fn_ty, bound_receiver, args);
         self.report_constant_regex_pattern(body, call, callee);
-        self.default_uncontracted_session_eval(body, call, callee);
         ret
     }
 
@@ -6636,65 +6635,6 @@ impl<'db> InferenceContext<'db> {
         let _ = self
             .table
             .unify(&schema_arg, &crate::impls::interned_ty(&target_ret));
-    }
-
-    fn default_uncontracted_session_eval(&mut self, body: &ExprBody, call: ExprId, callee: ExprId) {
-        let callee_name = match &body.exprs[callee] {
-            Expr::Path(segments) => segments.last(),
-            Expr::MemberAccess { member, .. } | Expr::OptionalMemberAccess { member, .. } => {
-                Some(member)
-            }
-            _ => None,
-        };
-        if callee_name.is_none_or(|name| name.as_str() != "eval") {
-            return;
-        }
-        if self.type_refs.expr_type_args.contains_key(&call) {
-            return;
-        }
-        let Some(MemberResolution::Method {
-            callee: MethodCallee::Inherent(DeclRef::Source(func)),
-            receiver: Receiver::Bound,
-        }) = self.result.member_resolutions.get(&callee).cloned()
-        else {
-            return;
-        };
-        let Some(qtn) = callable_owner_type(self.db, DeclRef::Source(func)) else {
-            return;
-        };
-        if !self.lang().is(baml_base::LangPackage::Reflect, qtn.root())
-            || !qtn.namespace().is_empty()
-            || qtn.name().as_str() != "Session"
-            || baml_compiler2_hir::item_data::function_data(self.db, func)
-                .name
-                .as_str()
-                != "eval"
-        {
-            return;
-        }
-        let signature = function_signature(self.db, func);
-        let owner_count = callable_generic_frame(self.db, DeclRef::Source(func)).own_start;
-        let Some((index, _)) = signature
-            .generic_params
-            .iter()
-            .enumerate()
-            .skip(owner_count)
-            .find(|(_, param)| !baml_type::is_synthetic_effect_param(param.name()))
-        else {
-            return;
-        };
-        let Some(arg) = self
-            .result
-            .call_plans
-            .get(&call)
-            .and_then(|plan| plan.type_args.get(index))
-            .cloned()
-        else {
-            return;
-        };
-        if arg.has_infer() {
-            let _ = self.table.unify(&arg, &Ty::intern(InferTy::Unknown));
-        }
     }
 
     /// The argument/return half of a call, shared by ordinary calls and
@@ -8085,8 +8025,8 @@ impl<'db> InferenceContext<'db> {
             });
             return Ty::error();
         }
-        // A top-level `let` — a global variable, a client, or a Session's
-        // persisted binding — named by the path's leading segments: bare
+        // A top-level `let` — a global variable or a client — named by the
+        // path's leading segments: bare
         // (`x`) in its own namespace, qualified from a package head
         // (`root.ns.x`, `dep.x`) anywhere else; the remaining segments are
         // member accesses on its value. Every other value tier runs first
@@ -11529,7 +11469,7 @@ impl<'db> InferenceContext<'db> {
 
     /// The head an ITEM reading of a value path is read from: HIR's
     /// recorded reading when no binding claims the path. A binding-headed
-    /// path is read as an item in exactly one case — a session root `let`
+    /// path is read as an item in exactly one case — a top-level `let`
     /// spelled like a package path (`qualified_path_root_is_top_level_let`)
     /// — and then the head is the one its name has.
     fn item_head(&self, expr: ExprId, segments: &[baml_type::Name]) -> PathHead {

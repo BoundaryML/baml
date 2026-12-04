@@ -22,24 +22,30 @@ use baml_compiler2_hir::{
         MethodOwner, class_data, enum_data, function_data, interface_data, let_data, method_owner,
     },
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
-    package::{DependencyTable, edge_spelling},
+    package::{DependencyTable, edge_spelling, located_head},
 };
 use baml_compiler2_hir_ty::{
     callable::ExternalCallTarget,
-    extern_loc::{ClassRef, EnumRef, ExternFunctionLoc, ExternRowAddr, FunctionRef, InterfaceRef},
+    extern_loc::{
+        ClassRef, EnumRef, ExternFunctionLoc, ExternRowAddr, FunctionRef, ImplIdentity,
+        InterfaceRef, impl_identity,
+    },
+    impls::{ResolvedImplFacts, impl_facts},
     layout,
     lower::qualify_def,
     package_interface::interface_digest,
 };
-use baml_compiler2_mir::impl_rule;
+use baml_compiler2_mir::{
+    RuntimeInterfaceBound, RuntimeLowering, bound_sort_key, tir2_to_template,
+};
 use baml_linker_types::{DeclKey, ImportEntry, Locator, import_operand};
 use baml_type::DeclName;
 use bex_vm_types::{
-    BodyKey, DeclPath, FnPath, GlobalIndex, ImplBodyKey, InterfaceKey, ObjectIndex, TypeHead,
-    bytecode::SwitchKey, types::LocalName,
+    BodyKey, DeclPath, FnPath, GlobalIndex, ImplBodyCoherence, ImplBodyKey, InterfaceKey,
+    ObjectIndex, TypeHead, bytecode::SwitchKey, types::LocalName,
 };
 
-use crate::items::{coherence_key, owns_no_slot};
+use crate::items::{located_bound, owns_no_slot};
 
 // ── Declaration coordinates ──────────────────────────────────────────────────
 
@@ -125,26 +131,85 @@ pub fn function_path<'db>(
         }),
         Some(MethodOwner::Impl(block)) => {
             let body_root = file_package(db, block.file(db)).root;
-            // The rule is `None` when its target fails to resolve or the
-            // block's field table is partial; both are diagnosed programs,
-            // which never reach emit.
-            let rule = impl_rule(db, block)
-                .as_ref()
-                .unwrap_or_else(|| unreachable!("an accepted `implements` block has a rule"));
-            let interface = interface_head(db, rule.interface);
-            DeclPath::InterfaceBody(BodyKey::ImplMethod(Box::new(ImplBodyKey {
-                // Located from the body's package by edge path: the interface
-                // may be one a dependency re-exports, whose own package no
-                // edge of the body's names directly.
-                interface: InterfaceKey {
-                    package: edge_spelling(db, body_root, interface.root()),
-                    path: item_path(&interface),
-                },
-                coherence: coherence_key(db, rule, body_root),
-                method: name,
-            })))
+            // The facts are unresolved only for a header the checker
+            // rejected, a diagnosed program, which never reaches emit.
+            let facts = impl_facts(db, block)
+                .resolved()
+                .unwrap_or_else(|| unreachable!("an accepted `implements` block has facts"));
+            let identity = impl_identity(&ResolvedImplFacts::Source { block, facts });
+            impl_body_path(db, body_root, &identity, name)
         }
     }
+}
+
+/// The path of the body `method` that the `implements` block `identity` of
+/// `package` provides: the one derivation, which the package that exports
+/// the body ([`function_path`]) and every package that imports it (from the
+/// row its interface serves) both call, so the two cannot spell one body
+/// differently. Everything it reads is in the block's coherence identity,
+/// which is in the package's interface digest; every head is located from
+/// the body's own package by edge path, so it is the same in every database
+/// the package is compiled or served in (a tie between equally short edge
+/// paths is broken by edge name, [`baml_compiler2_hir::package::edge_path`]).
+///
+/// The path is part of the package format: a unit compiled by one release
+/// imports a body exported by another. A change to this function's output
+/// is a format change and needs a bump of the artifact `FORMAT_VERSION`.
+pub fn impl_body_path(
+    db: &dyn baml_compiler2_mir::Db,
+    package: SourceRoot,
+    identity: &ImplIdentity,
+    method: Name,
+) -> DeclPath {
+    let resolved = RuntimeLowering::of(db, package);
+    let frame = identity.frame();
+    let template = |ty: &baml_type::Ty| tir2_to_template(ty, &resolved, &frame);
+    let mut locate = |decl: &DeclName| located_head(db, package, decl);
+    let generic_param_bounds = identity
+        .bounds
+        .iter()
+        .map(|bounds| {
+            let mut bounds: Vec<RuntimeInterfaceBound> = bounds
+                .iter()
+                .map(|bound| {
+                    let bound = bound.to_plain();
+                    RuntimeInterfaceBound {
+                        interface: bound.name.clone(),
+                        args: bound.generics.iter().map(template).collect(),
+                        assoc: bound
+                            .associated_types
+                            .iter()
+                            .map(|(name, ty)| (name.clone(), template(ty)))
+                            .collect(),
+                    }
+                })
+                .collect();
+            bounds.sort_by_cached_key(|bound| bound_sort_key(db, package, bound));
+            bounds
+                .iter()
+                .map(|bound| located_bound(db, package, bound))
+                .collect()
+        })
+        .collect();
+    DeclPath::InterfaceBody(BodyKey::ImplMethod(Box::new(ImplBodyKey {
+        // Located from the body's package by edge path: the interface may be
+        // one a dependency re-exports, whose own package no edge of the
+        // body's names directly.
+        interface: InterfaceKey {
+            package: edge_spelling(db, package, identity.interface.root()),
+            path: item_path(&identity.interface),
+        },
+        coherence: ImplBodyCoherence {
+            for_ty_pattern: template(&identity.for_ty_pattern.to_plain()).map_heads(&mut locate),
+            interface_args: identity
+                .interface_args
+                .iter()
+                .map(|arg| template(&arg.to_plain()).map_heads(&mut locate))
+                .collect(),
+            generic_param_bounds,
+        },
+        method,
+    })))
 }
 
 /// The runtime identity of a MIR function ([`bex_vm_types::types::FunctionIdentity`]):
@@ -203,8 +268,7 @@ pub fn function_identity<'db>(
 }
 
 /// The root that declares a served callable row and the path the row is
-/// exported under. An impl-provided row has no path: such a body is reached
-/// rule-relatively, never by a direct call across packages.
+/// exported under.
 fn extern_function_coords<'db>(
     db: &'db dyn crate::Db,
     row: ExternFunctionLoc<'db>,
@@ -230,9 +294,14 @@ fn extern_function_coords<'db>(
                 }),
             ),
         },
-        ExternRowAddr::ImplProvided { .. } => {
-            unreachable!("an impl-provided row is dispatched, never called directly")
-        }
+        ExternRowAddr::ImplProvided {
+            package,
+            identity,
+            method,
+        } => (
+            *package,
+            impl_body_path(db, *package, identity, method.clone()),
+        ),
     }
 }
 
@@ -374,10 +443,6 @@ impl<'db> LocalTables<'db> {
 pub(crate) enum Own<'w, 'db> {
     /// A package's unit: every declaration of the package is a local.
     Unit(&'w LocalTables<'db>),
-    /// A session submission's unit: the submission's declarations are
-    /// locals, and the package's others — earlier submissions, live in the
-    /// session package — are imports at `SELF`.
-    Session(&'w LocalTables<'db>),
     Tail,
 }
 
@@ -459,11 +524,6 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
                             unreachable!("the package's own {path} was not pooled")
                         });
                 }
-                Own::Session(tables) => {
-                    if let Some(k) = local(tables) {
-                        return ObjectIndex::from_raw(k as usize);
-                    }
-                }
                 Own::Tail => {}
             }
         }
@@ -544,11 +604,6 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
                             });
                             return Some(GlobalIndex::from_raw(slot as usize));
                         }
-                        Own::Session(tables) => {
-                            if let Some(slot) = tables.function_slot(function) {
-                                return Some(GlobalIndex::from_raw(slot as usize));
-                            }
-                        }
                         Own::Tail => {}
                     }
                 }
@@ -617,11 +672,6 @@ impl<'db> PackageRefs<'_, 'db> {
                         .let_slot(binding)
                         .unwrap_or_else(|| unreachable!("a `let` of this package was not slotted"));
                     return GlobalIndex::from_raw(slot as usize);
-                }
-                Own::Session(tables) => {
-                    if let Some(slot) = tables.let_slot(binding) {
-                        return GlobalIndex::from_raw(slot as usize);
-                    }
                 }
                 Own::Tail => {}
             }

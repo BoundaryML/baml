@@ -1488,25 +1488,6 @@ impl io::IoClassReflectPackage for DefaultIoOps {
     }
 }
 
-impl io::IoClassReflectSession for DefaultIoOps {
-    fn _compile(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        _session: io::owned::reflect::Session,
-        _source: String,
-        _type_arg_0: ::sys_types::SapTy,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::reflect::CompileArtifact> {
-        // BexEngine intercepts Session compilation for the same reason as
-        // Package.compile: the concrete compiler is injected above sys_ops.
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "runtime-compiler".to_string(),
-            message: "runtime compiler is not installed".to_string(),
-        })
-    }
-}
-
 impl io::IoNamespaceReflect for DefaultIoOps {}
 
 impl io::IoNamespaceFs for DefaultIoOps {

@@ -502,7 +502,7 @@ mod tests {
     use baml_base::{Dependency, Name, SourceRoot, SourceRootKind, SourceRootTable};
     use salsa::Setter;
 
-    use super::{PathHead, dependency_named, package_dependency_closure, path_head};
+    use super::{PathHead, dependency_named, edge_spelling, package_dependency_closure, path_head};
     use crate::Db;
 
     #[salsa::db]
@@ -601,6 +601,49 @@ mod tests {
         assert_eq!(package_dependency_closure(&db, leaf), &[]);
     }
 
+    /// Two equally short edge paths reach `l` from an app that depends on
+    /// `b` and `c`, both of which depend on `l`. The spelling is the one
+    /// whose edge names come first, whichever order the app lists its edges
+    /// in, so two databases that list them differently agree.
+    #[test]
+    fn a_tie_between_equally_short_edge_paths_is_broken_by_edge_name() {
+        let mut db = TestDb::default();
+        let leaf = db.add_root("/l", Some("l"), SourceRootKind::Dependency, Vec::new());
+        let on_leaf = || {
+            vec![Dependency {
+                name: Name::new("l"),
+                root: leaf,
+            }]
+        };
+        let b = db.add_root("/b", Some("b"), SourceRootKind::Dependency, on_leaf());
+        let c = db.add_root("/c", Some("c"), SourceRootKind::Dependency, on_leaf());
+        let edge = |name: &str, root| Dependency {
+            name: Name::new(name),
+            root,
+        };
+        let c_first = db.add_root(
+            "/app1",
+            None,
+            SourceRootKind::Workspace,
+            vec![edge("c", c), edge("b", b)],
+        );
+        let b_first = db.add_root(
+            "/app2",
+            None,
+            SourceRootKind::Workspace,
+            vec![edge("b", b), edge("c", c)],
+        );
+        let spelled = |owner| {
+            edge_spelling(&db, owner, leaf)
+                .0
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spelled(c_first), ["b", "l"]);
+        assert_eq!(spelled(b_first), ["b", "l"]);
+    }
+
     #[test]
     fn a_path_head_is_root_an_edge_or_a_plain_name() {
         let mut db = TestDb::default();
@@ -657,8 +700,11 @@ mod tests {
 
 /// The shortest edge path from `owner` to `target`, as `(parent, edge name,
 /// child)` hops in order — breadth-first over the edge tables, so the located
-/// root is always the nearest one. `None` when no edge path from `owner`
-/// reaches `target`.
+/// root is always the nearest one. Among equally short paths it is the one
+/// whose edge names come first in name order: each package's edges are
+/// followed sorted by name, so the answer depends on the edges' names and
+/// targets alone, never on the order a database lists them in. `None` when
+/// no edge path from `owner` reaches `target`.
 pub fn edge_path(
     db: &dyn crate::Db,
     owner: SourceRoot,
@@ -670,7 +716,9 @@ pub fn edge_path(
         if current == target {
             break;
         }
-        for (edge, root) in edge_table(db, current) {
+        let mut edges: Vec<&(Name, SourceRoot)> = edge_table(db, current).iter().collect();
+        edges.sort_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
+        for (edge, root) in edges {
             let root = *root;
             if root == owner || parents.contains_key(&root) {
                 continue;

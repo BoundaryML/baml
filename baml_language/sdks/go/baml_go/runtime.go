@@ -730,14 +730,6 @@ type CompilationError struct {
 
 func (failure *CompilationError) Error() string { return renderBamlError(&failure.BamlError) }
 
-type EvaluationError struct{ BamlError }
-
-func (failure *EvaluationError) Error() string { return renderBamlError(&failure.BamlError) }
-
-type SessionBusy struct{ BamlError }
-
-func (failure *SessionBusy) Error() string { return renderBamlError(&failure.BamlError) }
-
 // NotFound is a reflection lookup by name that found nothing.
 type NotFound struct{ BamlError }
 
@@ -758,10 +750,6 @@ func outboundFailure(kind string, value *cffi.BamlOutboundValue, trace []string)
 	switch className {
 	case "reflect.errors.CompilationError":
 		return &CompilationError{BamlError: base, Diagnostics: decodeDiagnostics(decoded)}
-	case "reflect.errors.EvaluationError":
-		return &EvaluationError{BamlError: base}
-	case "reflect.errors.SessionBusy":
-		return &SessionBusy{BamlError: base}
 	case "reflect.errors.NotFound":
 		return &NotFound{BamlError: base}
 	default:
