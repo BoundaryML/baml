@@ -317,7 +317,7 @@ pub(crate) fn render_codecs(
          import importlib\n\
          from enum import Enum as _Enum\n\n\
          from . import _baml_native as _rt\n\
-         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    class_arg, d_any, is_int, is_mapping, is_str,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u,\n)\n\n\
+         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    NOFIELD, class_arg, d_any, is_int, is_mapping, is_str, missing_field,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u,\n)\n\n\
          # Per function: True once the library is loaded, its tables are bound\n\
          # and the library can run it (the runtime sets it).\n_OK = []\n\n\
          _new = object.__new__\n_osa = object.__setattr__\n_BOOL = {True: b\"\\x01\", False: b\"\\x00\"}\n",
@@ -673,8 +673,16 @@ impl Gen<'_> {
             &format!("if type(v) is not C{i}: v = class_arg(C{i}, v)"),
         );
         let before = self.out.len();
-        for ((_, t), h) in c.fields.iter().zip(&host) {
-            self.enc(t, &format!("v.{h}"), 1);
+        for ((wire, t), h) in c.fields.iter().zip(&host) {
+            // A missing field is the SDK's refusal (an ArgError), as today,
+            // not an AttributeError.
+            let f = self.var("f");
+            self.line(1, &format!("{f} = getattr(v, {}, NOFIELD)", py_string(h)));
+            self.line(
+                1,
+                &format!("if {f} is NOFIELD: missing_field({})", py_string(wire)),
+            );
+            self.enc(t, &f, 1);
         }
         let _ = before;
         self.out.push('\n');
@@ -1555,10 +1563,14 @@ mod tests {
         let codecs = file(&sdk, "_baml_codecs.py");
         // An instance or a dict, then each field checked as today does.
         assert!(codecs.contains(
-            "def e_c0(v, w):  # user.Person\n    if type(v) is not C0: v = class_arg(C0, v)\n    x1 = v.name\n    if type(x1) is not str: x1 = as_str(x1)\n"
+            "def e_c0(v, w):  # user.Person\n    if type(v) is not C0: v = class_arg(C0, v)\n    f1 = getattr(v, \"name\", NOFIELD)\n    if f1 is NOFIELD: missing_field(\"name\")\n"
         ), "{codecs}");
+        assert!(
+            codecs.contains("if type(x2) is not str: x2 = as_str(x2)\n"),
+            "{codecs}"
+        );
         assert!(codecs.contains(
-            "    x3 = v.age\n    if type(x3) is not int: x3 = as_int(x3)\n    if not -9223372036854775808 <= x3 <= 9223372036854775807: bad_value(\"int\", x3)\n    w += _I64p(x3)\n"
+            "    f4 = getattr(v, \"age\", NOFIELD)\n    if f4 is NOFIELD: missing_field(\"age\")\n    x5 = f4\n    if type(x5) is not int: x5 = as_int(x5)\n"
         ), "{codecs}");
         // Decoding builds the model without validation.
         assert!(codecs.contains("    o = _new(C0)\n    _osa(o, \"__dict__\", {\"name\": s1, \"age\": i2, \"nick\": o3})\n"));

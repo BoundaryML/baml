@@ -1619,6 +1619,13 @@ def class_arg(cls, v):
     bad_value(f"a {cls.__name__}", v)
 
 
+NOFIELD = object()
+
+
+def missing_field(name) -> typing.NoReturn:
+    raise ArgError(f"requires field `{name}`")
+
+
 def is_mapping(v):
     return isinstance(v, Mapping)
 
