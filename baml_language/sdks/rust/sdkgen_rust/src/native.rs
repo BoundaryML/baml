@@ -677,6 +677,34 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
     expr
 }
 
+/// The value of `ty` (an expression of its Rust type) that is member `j` of
+/// its own flat member list, read after the index (and after the presence
+/// byte, which a nullable union has once, for the whole value).
+fn member_value(ty: &Ty, j: u32, ctx: &TyCtx<'_>) -> TokenStream {
+    let Ty::Union(items) = resolve(ty, ctx.analysis) else {
+        return decode(ty, ctx);
+    };
+    let (arms, had_null) = unions::strip_null(items);
+    let value = match arms.as_slice() {
+        [only] => member_value(only, j, ctx),
+        _ => {
+            let rust = translate_ty::translate(ty, ctx)
+                .unwrap_or_else(|u| panic!("native back end: union member: {}", u.reason));
+            let enum_ty = if had_null {
+                quote! { <#rust as ::baml_bridge::codec::NullableUnion>::Inner }
+            } else {
+                rust
+            };
+            quote! { <#enum_ty as ::baml_bridge::codec::DecodeMember>::decode_member(#j, r)? }
+        }
+    };
+    if had_null {
+        quote! { ::std::option::Option::Some(#value) }
+    } else {
+        value
+    }
+}
+
 /// The value of `ty`, a nullable union, once its one presence byte said
 /// present: every `Option` layer it has is `Some`.
 fn decode_present(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
@@ -1202,7 +1230,6 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
     }
     for (k, arm) in union_enum.arms.iter().enumerate() {
         let variant = idents::ident(&arm.variant);
-        let own_count = own_members[k].len();
         match &arm.kind {
             UnionArmKind::Payload(ty) if nullable_member(ty, analysis) => {
                 let inner_arms: Vec<Ty> = flat_arms(std::slice::from_ref(ty), analysis)
@@ -1224,38 +1251,17 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                 });
                 null_value
                     .get_or_insert_with(|| quote! { Self::#variant(::std::option::Option::None) });
-                if own_count > 1 {
-                    let payload = translate_ty::translate(ty, ctx)
-                        .unwrap_or_else(|u| panic!("native back end: union member: {}", u.reason));
-                    for (i, j) in &owned[k] {
-                        decode_arms.push(quote! {
-                            #i => Self::#variant(::std::option::Option::Some(
-                                <<#payload as ::baml_bridge::codec::NullableUnion>::Inner as ::baml_bridge::codec::DecodeMember>::decode_member(#j, r)?,
-                            ))
-                        });
-                    }
-                } else if let [(i, _)] = owned[k].as_slice() {
-                    let value = decode(&inner_ty, ctx);
-                    decode_arms
-                        .push(quote! { #i => Self::#variant(::std::option::Option::Some(#value)) });
+                for (i, j) in &owned[k] {
+                    let value = member_value(ty, *j, ctx);
+                    decode_arms.push(quote! { #i => Self::#variant(#value) });
                 }
             }
             UnionArmKind::Payload(ty) => {
                 let dynamic = encode_dynamic(ty, &quote! { __value }, ctx);
                 dyn_arms.push(quote! { Self::#variant(__value) => { #dynamic } });
                 typed_arms.push(quote! { Self::#variant(__value) => { w.bool(true); #dynamic } });
-                if own_count > 1 {
-                    let payload = translate_ty::translate(ty, ctx)
-                        .unwrap_or_else(|u| panic!("native back end: union member: {}", u.reason));
-                    for (i, j) in &owned[k] {
-                        decode_arms.push(quote! {
-                            #i => Self::#variant(
-                                <#payload as ::baml_bridge::codec::DecodeMember>::decode_member(#j, r)?,
-                            )
-                        });
-                    }
-                } else if let [(i, _)] = owned[k].as_slice() {
-                    let value = decode(ty, ctx);
+                for (i, j) in &owned[k] {
+                    let value = member_value(ty, *j, ctx);
                     decode_arms.push(quote! { #i => Self::#variant(#value) });
                 }
             }

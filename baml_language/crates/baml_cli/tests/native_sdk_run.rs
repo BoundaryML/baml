@@ -5,7 +5,9 @@
 //!
 //! Each test holds the programs of a review finding: thrown values that
 //! reach a changed class or enum (they must be refused, never decoded
-//! wrongly), and thrown tuples.
+//! wrongly), thrown tuples, unions nested and repeated through aliases and
+//! optionals (format 3 lists them flat), `unknown` inside such values, and
+//! a library shut down and started again with async calls in flight.
 #![cfg(all(unix, not(target_env = "musl")))]
 #![allow(clippy::missing_panics_doc)]
 
@@ -241,7 +243,8 @@ fn build_host(name: &str, sdk_dir: &Path, main_rs: &str) -> PathBuf {
         format!(
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n\
              [workspace]\n\n[dependencies]\nbaml_sdk = {{ path = \"{}\" }}\n\
-             futures = {{ version = \"0.3\", features = [\"executor\"] }}\n",
+             futures = {{ version = \"0.3\", features = [\"executor\"] }}\n\
+             libloading = \"0.8\"\n",
             sdk_dir.join("sdk/baml_sdk").display()
         ),
     )
@@ -275,8 +278,15 @@ fn build_host(name: &str, sdk_dir: &Path, main_rs: &str) -> PathBuf {
 /// Runs `host` on `library`; returns its output, one `label: value` line
 /// per call. The host gets 120 s.
 fn run_host(host: &Path, library: &Path) -> String {
+    run_host_with(host, library, &[])
+}
+
+/// [`run_host`] with more arguments after the library path.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+fn run_host_with(host: &Path, library: &Path, args: &[&str]) -> String {
     let mut child = Command::new(host)
         .arg(library)
+        .args(args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -483,4 +493,309 @@ fn unions_with_repeated_members_and_nested_nulls_decode() {
         "Ok([None, Some(Some(5))])",
         "{out}"
     );
+}
+
+/// The reviewer's `n` program (unions holding optional unions, `unknown`
+/// around them), and the unions the library lists flat with a member
+/// repeated or a null deep inside.
+const NESTED: &str = r#"
+class A { x int }
+class B { x int }
+type OAB = (A | B)?
+class N { v OAB | int }
+class H { u unknown  v OAB | int }
+type OIS = (int | string)?
+type L2 = (OIS | bool)?
+type L3 = L2 | float
+
+function mk_v(k: int) -> OAB | int {
+  if (k == 0) { return A { x: 1 } }
+  if (k == 1) { return B { x: 2 } }
+  if (k == 2) { return 3 }
+  null
+}
+function mk_n(k: int) -> N { N { v: mk_v(k) } }
+function mk_h(k: int) -> H { H { u: N { v: mk_v(k) }, v: mk_v(k) } }
+function mk_hu(k: int) -> unknown { N { v: mk_v(k) } }
+function th_u(k: int) -> int throws unknown { let u: unknown = N { v: mk_v(k) }; throw u }
+function th_h(k: int) -> int throws H { throw H { u: N { v: mk_v(k) }, v: mk_v(k) } }
+function th_n(k: int) -> int throws N { throw N { v: mk_v(k) } }
+function mk_list(k: int) -> N[] { [N { v: mk_v(k) }, N { v: mk_v(k) }] }
+function mk_tuple(k: int) -> (N, OAB | int) { (N { v: mk_v(k) }, mk_v(k)) }
+function id_n(x: N) -> N { x }
+function mk_l3(k: int) -> L3 {
+  if (k == 0) { return 1 }
+  if (k == 1) { return "s" }
+  if (k == 2) { return true }
+  if (k == 3) { return 2.5 }
+  null
+}
+function id_l3(x: L3) -> L3 { x }
+function id_l3s(x: L3[]) -> L3[] { x }
+
+function rep_opt(k: int) -> (int | bool)? | bool {
+  if (k == 0) { return true }
+  if (k == 1) { return null }
+  k
+}
+function id_rep_opt(x: (int | bool)? | bool) -> (int | bool)? | bool { x }
+function deep_null(k: int) -> ((bool | null) | int) | bool {
+  if (k == 0) { return true }
+  if (k == 1) { return null }
+  k
+}
+function id_deep_null(x: ((bool | null) | int) | bool) -> ((bool | null) | int) | bool { x }
+"#;
+
+const NESTED_HOST: &str = r#"
+use baml_sdk::*;
+fn show<T: std::fmt::Debug, E: std::fmt::Debug>(label: &str, r: Result<T, baml_bridge::Error<E>>) {
+    match r {
+        Ok(v) => println!("{label}: Ok({v:?})"),
+        Err(baml_bridge::Error::Thrown { value, .. }) => println!("{label}: Thrown({value:?})"),
+        Err(e) => println!("{label}: Err({e:?})"),
+    }
+}
+fn main() {
+    init_with_path(std::env::args().nth(1).unwrap()).unwrap();
+    for k in 0..4 {
+        show(&format!("mk_v {k}"), mk_v_sync(k));
+        show(&format!("mk_n {k}"), mk_n_sync(k));
+        show(&format!("mk_h {k}"), mk_h_sync(k));
+        show(&format!("mk_h async {k}"), futures::executor::block_on(mk_h(k)));
+        show(&format!("mk_hu {k}"), mk_hu_sync(k));
+        show(&format!("th_u {k}"), th_u_sync(k));
+        show(&format!("th_h {k}"), th_h_sync(k));
+        show(&format!("th_n {k}"), th_n_sync(k));
+        show(&format!("mk_list {k}"), mk_list_sync(k));
+        show(&format!("mk_tuple {k}"), mk_tuple_sync(k));
+        let n = mk_n_sync(k).unwrap();
+        println!("id_n {k}: {}", id_n_sync(&n).unwrap() == n);
+    }
+    let mut all = Vec::new();
+    for k in 0..5 {
+        let v = mk_l3_sync(k).unwrap();
+        println!("mk_l3 {k}: {v:?}");
+        println!("id_l3 {k}: {}", id_l3_sync(v.clone()).unwrap() == v);
+        all.push(v);
+    }
+    println!("id_l3s: {}", id_l3s_sync(all.clone()).unwrap() == all);
+    for k in [0, 1, 5] {
+        let v = rep_opt_sync(k).unwrap();
+        println!("rep_opt {k}: {v:?}");
+        println!("id_rep_opt {k}: {}", id_rep_opt_sync(v.clone()).unwrap() == v);
+        let v = deep_null_sync(k).unwrap();
+        println!("deep_null {k}: {v:?}");
+        println!("id_deep_null {k}: {}", id_deep_null_sync(v.clone()).unwrap() == v);
+    }
+}
+"#;
+
+#[test]
+fn nested_and_repeated_unions_round_trip() {
+    let dir = scratch("nested");
+    let log = generate(&dir, NESTED);
+    assert!(!log.contains("skipped `"), "nothing may be skipped:\n{log}");
+    let library = pack(&scratch("nested-lib"), NESTED);
+    let host = build_host("nested_host", &dir, NESTED_HOST);
+    let out = run_host(&host, &library);
+    let v = [
+        (
+            "OAB(Some(A(A { x: 1 })))",
+            r#"Instance { class: "A", fields: [("x", Int(1))] }"#,
+        ),
+        (
+            "OAB(Some(B(B { x: 2 })))",
+            r#"Instance { class: "B", fields: [("x", Int(2))] }"#,
+        ),
+        ("Int(3)", "Int(3)"),
+        ("OAB(None)", "Null"),
+    ];
+    for (k, (typed, dynamic)) in v.iter().enumerate() {
+        let n = format!("N {{ v: {typed} }}");
+        let u = format!(r#"Instance {{ class: "N", fields: [("v", {dynamic})] }}"#);
+        assert_eq!(
+            line(&out, &format!("mk_v {k}")),
+            format!("Ok({typed})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("mk_n {k}")),
+            format!("Ok({n})"),
+            "{out}"
+        );
+        let h = format!("H {{ u: {u}, v: {typed} }}");
+        assert_eq!(
+            line(&out, &format!("mk_h {k}")),
+            format!("Ok({h})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("mk_h async {k}")),
+            format!("Ok({h})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("mk_hu {k}")),
+            format!("Ok({u})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("th_u {k}")),
+            format!("Thrown({u})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("th_h {k}")),
+            format!("Thrown({h})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("th_n {k}")),
+            format!("Thrown({n})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("mk_list {k}")),
+            format!("Ok([{n}, {n}])"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("mk_tuple {k}")),
+            format!("Ok(({n}, {typed}))"),
+            "{out}"
+        );
+        assert_eq!(line(&out, &format!("id_n {k}")), "true", "{out}");
+    }
+    for (k, value) in [
+        "L2(Some(OIS(Some(Int(1)))))",
+        "L2(Some(OIS(Some(String(\"s\")))))",
+        "L2(Some(Bool(true)))",
+        "Float(2.5)",
+        "L2(None)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(line(&out, &format!("mk_l3 {k}")), *value, "{out}");
+        assert_eq!(line(&out, &format!("id_l3 {k}")), "true", "{out}");
+    }
+    assert_eq!(line(&out, "id_l3s"), "true", "{out}");
+    for (k, rep, deep) in [
+        (0, "Some(Bool(true))", "Some(Bool(true))"),
+        (1, "None", "None"),
+        (5, "Some(Int(5))", "Some(Int(5))"),
+    ] {
+        assert_eq!(line(&out, &format!("rep_opt {k}")), rep, "{out}");
+        assert_eq!(line(&out, &format!("id_rep_opt {k}")), "true", "{out}");
+        assert_eq!(line(&out, &format!("deep_null {k}")), deep, "{out}");
+        assert_eq!(line(&out, &format!("id_deep_null {k}")), "true", "{out}");
+    }
+}
+
+/// The reviewer's `lhost`: the host shuts the library down and starts it
+/// again through the C functions (the SDK has no shutdown), with async
+/// calls in flight. Those calls must fail, not hang, and async calls must
+/// work again on the new start.
+#[cfg(target_arch = "aarch64")]
+const RESTART: &str = r#"
+function nap(ms: int) -> int { baml.sys.sleep(baml.time.Duration.from_milliseconds(ms)); ms }
+"#;
+
+#[cfg(target_arch = "aarch64")]
+const RESTART_HOST: &str = r#"
+use std::{path::PathBuf, sync::mpsc, time::{Duration, Instant}};
+type InitFn = unsafe extern "C" fn(*const u8, *mut u8, usize, *mut usize) -> i32;
+struct C { shutdown: unsafe extern "C" fn(), init: InitFn }
+fn c(lib: &PathBuf) -> C {
+    unsafe {
+        let l = libloading::Library::new(lib).unwrap();
+        let r = C { shutdown: *l.get(b"baml_lib_shutdown").unwrap(), init: *l.get(b"baml_lib_init").unwrap() };
+        std::mem::forget(l);
+        r
+    }
+}
+fn reinit(c: &C) -> i32 { unsafe { (c.init)(std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut()) } }
+fn pending(n: usize, ms: i64) -> mpsc::Receiver<(Vec<bool>, Duration)> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let t = Instant::now();
+        let r = futures::executor::block_on(futures::future::join_all((0..n).map(|_| baml_sdk::nap(ms))));
+        let _ = tx.send((r.iter().map(Result::is_ok).collect(), t.elapsed()));
+    });
+    rx
+}
+fn wait(label: &str, rx: mpsc::Receiver<(Vec<bool>, Duration)>, secs: u64) {
+    match rx.recv_timeout(Duration::from_secs(secs)) {
+        Ok((ok, _)) => println!("{label}: {ok:?}"),
+        Err(_) => println!("{label}: HANG"),
+    }
+}
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let lib = PathBuf::from(&a[1]);
+    baml_sdk::init_with_path(&lib).unwrap();
+    let c = c(&lib);
+    assert_eq!(futures::executor::block_on(baml_sdk::nap(1)).unwrap(), 1);
+    match a[2].as_str() {
+        "fast" => {
+            let rx = pending(3, 3000);
+            std::thread::sleep(Duration::from_millis(300));
+            unsafe { (c.shutdown)() };
+            println!("init: {}", reinit(&c));
+            wait("in flight", rx, 8);
+            wait("new async", pending(1, 1), 5);
+            println!("new sync: {:?}", baml_sdk::nap_sync(1).is_ok());
+        }
+        "slow" => {
+            let rx = pending(3, 3000);
+            std::thread::sleep(Duration::from_millis(300));
+            unsafe { (c.shutdown)() };
+            wait("in flight", rx, 8);
+            std::thread::sleep(Duration::from_millis(1500));
+            println!("init: {}", reinit(&c));
+            wait("new async", pending(1, 1), 5);
+            println!("new sync: {:?}", baml_sdk::nap_sync(1).is_ok());
+        }
+        "cycles" => {
+            let mut bad = 0;
+            for _ in 0..10 {
+                let rx = pending(2, 200);
+                std::thread::sleep(Duration::from_millis(20));
+                unsafe { (c.shutdown)() };
+                let rc = reinit(&c);
+                let old = rx.recv_timeout(Duration::from_secs(5));
+                let new = pending(1, 1).recv_timeout(Duration::from_secs(5));
+                if rc != 0 || old.is_err() || !matches!(new, Ok((ref ok, _)) if ok == &[true]) {
+                    bad += 1;
+                }
+            }
+            println!("bad cycles: {bad}");
+        }
+        _ => unreachable!(),
+    }
+}
+"#;
+
+// `nap` waits, and bex2 switches tasks only on aarch64.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn a_library_shut_down_and_started_again_serves_async_calls() {
+    let dir = scratch("restart");
+    generate(&dir, RESTART);
+    let library = pack(&scratch("restart-lib"), RESTART);
+    let host = build_host("restart_host", &dir, RESTART_HOST);
+    for mode in ["fast", "slow"] {
+        let out = run_host_with(&host, &library, &[mode]);
+        assert_eq!(line(&out, "init"), "0", "{mode}:\n{out}");
+        assert_eq!(
+            line(&out, "in flight"),
+            "[false, false, false]",
+            "{mode}:\n{out}"
+        );
+        assert_eq!(line(&out, "new async"), "[true]", "{mode}:\n{out}");
+        assert_eq!(line(&out, "new sync"), "true", "{mode}:\n{out}");
+    }
+    let out = run_host_with(&host, &library, &["cycles"]);
+    assert_eq!(line(&out, "bad cycles"), "0", "{out}");
 }

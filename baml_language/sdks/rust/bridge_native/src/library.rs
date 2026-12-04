@@ -67,7 +67,7 @@ const TARGET_EXPORT: u32 = 0;
 const EVENT_FINISHED: u32 = 1;
 
 /// The byte format this crate reads and writes (`bex2_boundary/README.md`).
-const FORMAT: u64 = 2;
+const FORMAT: u64 = 3;
 
 #[repr(C)]
 struct Config {
@@ -141,9 +141,6 @@ pub struct FunctionDecl {
 /// A function of the SDK linked to the library.
 pub(crate) struct FunctionLink {
     id: u64,
-    /// The library's return type, when its bytes need rewriting to the
-    /// SDK's flat union layout before they are decoded.
-    transcode: Option<DescribedTy>,
 }
 
 /// A class or enum of the loaded library.
@@ -165,8 +162,6 @@ pub(crate) struct Linked {
     /// The SDK type number of every library type listed under an SDK
     /// type's name, whatever its shape.
     sdk_index_of_lib: HashMap<u32, usize>,
-    /// Library classes whose values hold a nested union (see `check`).
-    nested_classes: std::collections::HashSet<u32>,
     type_ids: Vec<Option<u32>>,
     /// Why a type the library lists under the SDK's name cannot be used
     /// (its shape differs), by SDK type number.
@@ -255,7 +250,6 @@ impl Linked {
             functions: Vec::new(),
             type_errors: vec![None; type_ids.len()],
             sdk_index_of_lib: HashMap::new(),
-            nested_classes: std::collections::HashSet::new(),
             type_ids,
             sdk_types,
             described,
@@ -310,25 +304,6 @@ impl Linked {
                 })
             })
             .collect();
-        // Classes whose values hold a union the library nests (and the SDK
-        // reads flat), directly or through another class.
-        let mut nested: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        loop {
-            let before = nested.len();
-            for (id, def) in linked.described.iter().enumerate() {
-                let id = u32::try_from(id).unwrap_or(u32::MAX);
-                if let TypeKind::Class(fields) = &def.kind
-                    && !nested.contains(&id)
-                    && fields.iter().any(|(_, t)| check::has_nesting(t, &nested))
-                {
-                    nested.insert(id);
-                }
-            }
-            if nested.len() == before {
-                break;
-            }
-        }
-        linked.nested_classes = nested;
         linked.functions = program
             .functions
             .iter()
@@ -359,14 +334,14 @@ impl Linked {
                     let lib = DescribedTy::parse(&p["type"]);
                     if p["name"].as_str() != Some(name.as_str())
                         || p["has_default"].as_bool().unwrap_or(false) != *has_default
-                        || check::same(&lib, ty, &linked).is_none()
+                        || !check::same(&lib, ty, &linked)
                     {
                         return Err(mismatch());
                     }
                     check::mentions(&lib, &mut mentioned);
                 }
                 let returns = DescribedTy::parse(&f["returns"]);
-                if check::same(&returns, &sdk.returns, &linked).is_none() {
+                if !check::same(&returns, &sdk.returns, &linked) {
                     return Err(mismatch());
                 }
                 check::mentions(&returns, &mut mentioned);
@@ -378,8 +353,7 @@ impl Linked {
                 let id = f["id"]
                     .as_u64()
                     .ok_or_else(|| format!("`{}` has no id", decl.name))?;
-                let transcode = check::has_nesting(&returns, &linked.nested_classes).then_some(returns);
-                Ok(FunctionLink { id, transcode })
+                Ok(FunctionLink { id })
             })
             .collect();
         linked
@@ -397,7 +371,7 @@ impl Linked {
                         .iter()
                         .zip(&sdk)
                         .all(|((name, lib), (sdk_name, sdk_ty))| {
-                            name == sdk_name && check::same(lib, sdk_ty, self).is_some()
+                            name == sdk_name && check::same(lib, sdk_ty, self)
                         })
             }
             (TypeKind::Enum(variants), Some(check::TypeShape::Enum(sdk))) => *variants == sdk,
@@ -425,10 +399,6 @@ impl Linked {
             }
         }
         None
-    }
-
-    pub(crate) fn has_nested_classes(&self) -> bool {
-        !self.nested_classes.is_empty()
     }
 
     /// Whether the library type `id` is the SDK's type number `index`: an
@@ -1076,7 +1046,7 @@ impl Library {
             };
             let len = usize::try_from(res.len).unwrap_or(usize::MAX);
             match rc {
-                OK => self.finish(link, res.status, &out[..len.min(out.len())], decode, thrown),
+                OK => self.finish(res.status, &out[..len.min(out.len())], decode, thrown),
                 TOO_SMALL => {
                     let mut big = vec![0u8; len];
                     let mut got = 0usize;
@@ -1089,7 +1059,7 @@ impl Library {
                     }
                     big.truncate(got);
                     // Keep the larger buffer for the next call on this thread.
-                    let result = self.finish(link, res.status, &big, decode, thrown);
+                    let result = self.finish(res.status, &big, decode, thrown);
                     if big.capacity() <= 1 << 20 {
                         big.resize(big.capacity(), 0);
                         *out = big;
@@ -1134,12 +1104,11 @@ impl Library {
             call: None,
         }
         .await?;
-        self.finish(link, status, &bytes, decode, thrown)
+        self.finish(status, &bytes, decode, thrown)
     }
 
     fn finish<T, E>(
         &self,
-        link: &FunctionLink,
         status: u32,
         bytes: &[u8],
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
@@ -1147,19 +1116,6 @@ impl Library {
     ) -> Result<T, Error<E>> {
         match status {
             RETURNED => {
-                // The library nests a union the SDK reads flat: rewrite first.
-                let rewritten;
-                let bytes = match &link.transcode {
-                    Some(ty) => {
-                        let mut out = Vec::with_capacity(bytes.len());
-                        let mut r = Reader::new(bytes, &self.linked);
-                        check::transcode(ty, &mut r, &mut out, &self.linked, 0)?;
-                        r.finish()?;
-                        rewritten = out;
-                        &rewritten[..]
-                    }
-                    None => bytes,
-                };
                 let mut r = Reader::new(bytes, &self.linked);
                 let value = decode(&mut r)?;
                 r.finish()?;
@@ -1167,22 +1123,7 @@ impl Library {
             }
             THREW => {
                 let value = self.dynamic(bytes);
-                let rewritten;
-                let typed = if self.linked.has_nested_classes() {
-                    let mut out = Vec::with_capacity(bytes.len());
-                    let mut r = Reader::new(bytes, &self.linked);
-                    match check::transcode(&DescribedTy::Dynamic, &mut r, &mut out, &self.linked, 0)
-                    {
-                        Ok(()) => {
-                            rewritten = out;
-                            &rewritten[..]
-                        }
-                        Err(_) => bytes,
-                    }
-                } else {
-                    bytes
-                };
-                let mut r = Reader::new(typed, &self.linked);
+                let mut r = Reader::new(bytes, &self.linked);
                 match thrown(&mut r) {
                     Ok(Some(e)) if r.finish().is_ok() => Err(Error::Thrown {
                         value: Box::new(e),

@@ -15,7 +15,7 @@ use crate::{
 
 fn describe() -> serde_json::Value {
     json!({
-        "format": 2,
+        "format": 3,
         "functions": [
             {"id": 0, "name": "walk", "qualified_name": "walk",
              "params": [
@@ -274,24 +274,26 @@ fn a_function_that_reaches_a_changed_class_is_disabled() {
 }
 
 #[test]
-fn shapes_parse_and_compare_modulo_union_nesting() {
+fn shapes_parse_and_compare_exactly() {
     use crate::{check, value::DescribedTy};
     let l = linked(WALK);
-    // The library nests a nullable member union; the SDK reads it flat.
-    let lib = DescribedTy::parse(
-        &json!({"kind": "optional", "of": {"kind": "union", "members": [
-        {"kind": "union", "members": [{"kind": "int"}, {"kind": "string"}]},
-        {"kind": "bool"}]}}),
-    );
-    let sdk = check::parse_function("(x:<int|string|bool>?)-><int|string|bool>?").unwrap();
-    assert_eq!(check::same(&lib, &sdk.params[0].2, &l), Some(true));
+    // Format 3: the library lists every union flat, as the SDK does.
     let flat = DescribedTy::parse(
         &json!({"kind": "optional", "of": {"kind": "union", "members": [
         {"kind": "int"}, {"kind": "string"}, {"kind": "bool"}]}}),
     );
-    assert_eq!(check::same(&flat, &sdk.returns, &l), Some(false));
+    let sdk = check::parse_function("(x:<int|string|bool>?)-><int|string|bool>?").unwrap();
+    assert!(check::same(&flat, &sdk.params[0].2, &l));
+    assert!(check::same(&flat, &sdk.returns, &l));
+    // A nested union is another type (no library writes one any more).
+    let nested = DescribedTy::parse(
+        &json!({"kind": "optional", "of": {"kind": "union", "members": [
+        {"kind": "union", "members": [{"kind": "int"}, {"kind": "string"}]},
+        {"kind": "bool"}]}}),
+    );
+    assert!(!check::same(&nested, &sdk.returns, &l));
     let other = check::parse_function("(x:<int|bool>?)->null").unwrap();
-    assert_eq!(check::same(&lib, &other.params[0].2, &l), None);
+    assert!(!check::same(&flat, &other.params[0].2, &l));
     assert_eq!(
         check::parse_type(r#"{a:lit:"x,|y",b:map<string,@Node[]>}"#),
         Some(check::TypeShape::Class(vec![
@@ -309,41 +311,6 @@ fn shapes_parse_and_compare_modulo_union_nesting() {
     );
 }
 
-#[test]
-fn nested_union_bytes_are_rewritten_to_the_flat_layout() {
-    use crate::{check, value::DescribedTy};
-    let l = linked(WALK);
-    let lib = DescribedTy::parse(
-        &json!({"kind": "optional", "of": {"kind": "union", "members": [
-        {"kind": "union", "members": [{"kind": "int"}, {"kind": "string"}]},
-        {"kind": "bool"}]}}),
-    );
-    // present, member 0 (the nested union), its member 1 (string) "hi".
-    let mut bytes = vec![1u8];
-    bytes.extend_from_slice(&0u32.to_le_bytes());
-    bytes.extend_from_slice(&1u32.to_le_bytes());
-    bytes.extend_from_slice(&2u32.to_le_bytes());
-    bytes.extend_from_slice(b"hi");
-    let mut out = Vec::new();
-    check::transcode(&lib, &mut Reader::new(&bytes, &l), &mut out, &l, 0).unwrap();
-    // present, flat member 1 (string), "hi".
-    let mut want = vec![1u8];
-    want.extend_from_slice(&1u32.to_le_bytes());
-    want.extend_from_slice(&2u32.to_le_bytes());
-    want.extend_from_slice(b"hi");
-    assert_eq!(out, want);
-    // member 1 of the outer union (bool) is flat member 2.
-    let mut bytes = vec![1u8];
-    bytes.extend_from_slice(&1u32.to_le_bytes());
-    bytes.push(1);
-    let mut out = Vec::new();
-    check::transcode(&lib, &mut Reader::new(&bytes, &l), &mut out, &l, 0).unwrap();
-    let mut want = vec![1u8];
-    want.extend_from_slice(&2u32.to_le_bytes());
-    want.push(1);
-    assert_eq!(out, want);
-}
-
 /// The reviewer's NC1 programs: the library's `Inner` has its fields
 /// reordered and `Col` its variants; classes that only reach them, through a
 /// field, a list, a map, an optional or another class, are unusable too.
@@ -351,7 +318,7 @@ fn nested_union_bytes_are_rewritten_to_the_flat_layout() {
 fn a_class_that_reaches_a_changed_class_or_enum_is_unusable() {
     let inner = |id: u32| json!({"kind": "class", "id": id, "name": "Inner"});
     let describe = json!({
-        "format": 2,
+        "format": 3,
         "functions": [],
         "types": [
             {"id": 0, "kind": "class", "name": "Inner", "qualified_name": "Inner", "fields": [
