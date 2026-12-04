@@ -1031,6 +1031,11 @@ function u_amb(x: Ua | Ub) -> Ua | Ub throws never { x }
 function u_str_lists(x: int[] | string[]) -> int[] | string[] throws never { x }
 function u_color_int(x: Color | int) -> Color | int throws never { x }
 function u_opts(x: int? | string?) -> int? | string? throws never { x }
+class Cm {
+    v: int | string,
+}
+function u_cm(x: Cm | bool) -> Cm | bool throws never { x }
+function u_nat_lists(x: (int | string)[] | (int | string | bool)[]) -> (int | string)[] | (int | string | bool)[] throws never { x }
 function call_many(f: (int) -> int, n: int) -> int {
     let i = 0;
     let s = 0;
@@ -1181,6 +1186,7 @@ function oob(i: int) -> int {
     let a = [1, 2, 3];
     a[i]
 }
+function throw_str(s: string) -> int { throw s }
 function missing_key(k: string) -> int {
     let m: map<string, int> = { "a": 1 };
     m[k]
@@ -1251,6 +1257,10 @@ function throw_ou(x: (int | string)? | bool) -> int throws (int | string)? | boo
 
 const OTHER_SRC: &str = r#"
 function which() -> string throws never { "other" }
+function make_token() -> baml.spawn.CancelToken throws never {
+    baml.spawn.CancelToken.new()
+}
+function token_cancelled(t: baml.spawn.CancelToken) -> bool throws never { t.is_cancelled() }
 function triple(x: int) -> int throws never { x * 3 }
 function late(ms: int) -> string {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
@@ -3674,8 +3684,10 @@ fn shared_bigint_literal_types() {
     );
 }
 
-/// Panics the runtime raises as message strings reach the host as instances
-/// of their `baml.panics` class, with status Panicked, like `baml.sys.panic`.
+/// Panics the runtime raises as message strings marked as panics
+/// (`DivisionByZero`, `StackOverflow`) reach the host as instances of their
+/// `baml.panics` class, with status Panicked. Unmarked strings, from the
+/// runtime or from user code, cross as thrown strings.
 #[test]
 fn shared_runtime_panics_are_classes() {
     let h = main_host();
@@ -3684,15 +3696,31 @@ fn shared_runtime_panics_are_classes() {
         assert_eq!(r.0, PANICKED, "{f}: {}", text(&r));
         h.dyn_dec(&mut Rd::new(&r.1))
     };
-    let v = panic_of("oob", W::new().arg().i64(7).bytes());
-    assert_eq!(v["class"], "baml.panics.IndexOutOfBounds", "{v}");
+    let threw = |f: &str, args: Vec<u8>| {
+        let r = h.sync(f, &args);
+        assert_eq!(r.0, THREW, "{f}: {}", text(&r));
+        h.dyn_dec(&mut Rd::new(&r.1))
+    };
+    // Not marked as panics by the runtime (compiled catch-all arms catch them
+    // as strings): they cross as the strings they are.
+    let v = threw("oob", W::new().arg().i64(7).bytes());
     assert_eq!(
-        (v["fields"]["index"].clone(), v["fields"]["length"].clone()),
-        (json!(7), json!(3))
+        v,
+        json!("IndexOutOfBounds: index 7 out of range for length 3")
     );
-    let v = panic_of("missing_key", W::new().arg().str("zz").bytes());
-    assert_eq!(v["class"], "baml.panics.MapKeyNotFound", "{v}");
-    assert_eq!(v["fields"]["key"], "zz");
+    let v = threw("missing_key", W::new().arg().str("zz").bytes());
+    assert_eq!(v, json!("MapKeyNotFound: key `zz` not found"));
+    // Item 7: a string user code throws is never read as a panic by its text.
+    for msg in [
+        "panic: DivisionByZero",
+        "panic: StackOverflow: fake",
+        "IndexOutOfBounds: whatever",
+    ] {
+        assert_eq!(
+            threw("throw_str", W::new().arg().str(msg).bytes()),
+            json!(msg)
+        );
+    }
     let v = panic_of("divide", W::new().arg().i64(1).arg().i64(0).bytes());
     assert_eq!(v["class"], "baml.panics.DivisionByZero", "{v}");
     if cfg!(target_arch = "aarch64") {
@@ -4492,4 +4520,113 @@ fn shared_bigint_literals_compare_by_limbs() {
         ]
         .concat()
     );
+}
+
+/// Item 8: a handle id names an object only in the library and init that
+/// issued it. After shutdown and a new init, an old id stays refused even
+/// once the new library has issued handles (it used to name the new
+/// object), and an id from another library loaded in the process is refused
+/// there.
+#[test]
+fn shared_handle_ids_belong_to_one_library_and_init() {
+    type ShutdownFn = unsafe extern "C" fn();
+    let path = pack_shared("boundary_handle_ids", OTHER_SRC);
+    let host = Host::load(&path, false);
+    let tok = |h: &Host| handle_of(&h.returned("make_token", h.sync("make_token", &[])));
+    let old = tok(&host);
+    let r = host.sync("token_cancelled", &W::new().arg().u64(old).bytes());
+    assert_eq!(host.returned("token_cancelled", r), json!(false));
+    // SAFETY: the symbols have the declared C signatures; this copy is ours.
+    unsafe {
+        let shutdown: ShutdownFn = *host.lib.get(b"baml_lib_shutdown").unwrap();
+        shutdown();
+    }
+    let host = Host::load(&path, false);
+    let new = tok(&host);
+    assert_ne!(new, old);
+    let r = host.sync("token_cancelled", &W::new().arg().u64(old).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert_eq!(host.release(old), 5, "UNKNOWN_HANDLE");
+    // An id of the main library, in this one.
+    let main = main_host();
+    let theirs = handle_of(&main.returned("make_token", main.sync("make_token", &[])));
+    let r = host.sync("token_cancelled", &W::new().arg().u64(theirs).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert_eq!(host.release(theirs), 5);
+    assert_eq!(main.release(theirs), OK);
+    assert_eq!(host.release(new), OK);
+    // SAFETY: as above.
+    unsafe {
+        let shutdown: ShutdownFn = *host.lib.get(b"baml_lib_shutdown").unwrap();
+        shutdown();
+    }
+}
+
+/// Item 11: a call that finishes removes its deadline entry at once. Calls
+/// with a one-hour deadline used to keep about 80 bytes each for the hour.
+#[test]
+fn shared_finished_calls_leave_no_deadline_entry() {
+    let path = pack_shared("boundary_deadline_entries", OTHER_SRC);
+    let host = Host::load(&path, false);
+    let args = W::new().arg().i64(2).bytes();
+    for _ in 0..2000 {
+        let r = host.sync_raw(0, host.id("triple"), &args, 3_600_000);
+        assert_eq!(r.0, RETURNED);
+    }
+    for _ in 0..200 {
+        // SAFETY: valid argument buffer.
+        let c =
+            unsafe { (host.call_fn)(0, host.id("triple"), args.as_ptr(), args.len(), 3_600_000) };
+        assert_ne!(c, 0);
+    }
+    assert!(
+        host.wait_for(Duration::from_secs(30), |h| h.stats()["calls_in_flight"]
+            == 0)
+    );
+    assert_eq!(host.stats()["deadlines"], 0, "{}", host.stats());
+}
+
+/// Item 12: the union rule follows today's SDK on two more cases. An int
+/// converts to a float only when the float is exactly that int (`2^53 + 1`
+/// is refused, not rounded; `2^53` and `-2^63` convert, `i64::MAX` does
+/// not), and `[1, "a"]` under `(int | string)[] | (int | string | bool)[]` is
+/// the first member, whose element union is the list's natural type.
+#[test]
+fn shared_union_rule_follows_the_sdk() {
+    let h = main_host();
+    let float_of = |i: i64| h.sync("u_float_str", &W::new().arg().u8(2).i64(i).bytes());
+    for i in [(1i64 << 53) + 1, i64::MAX, i64::MAX - 1] {
+        let r = float_of(i);
+        assert_eq!(r.0, REFUSED, "{i}: {}", text(&r));
+    }
+    for (i, f) in [
+        (1i64 << 53, 9_007_199_254_740_992.0),
+        (i64::MIN, -9_223_372_036_854_775_808.0),
+        (-7, -7.0),
+    ] {
+        let r = float_of(i);
+        assert_eq!(
+            h.returned("u_float_str", r),
+            json!({ "member": 0, "value": f }),
+            "{i}"
+        );
+    }
+    let list = W::new().arg().u8(7).u32(2).u8(2).i64(1).u8(4).str("a");
+    let r = h.sync("u_nat_lists", &list.bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(&r.1[..4], &0u32.to_le_bytes(), "the first member");
+}
+
+/// From the automated review: a field that names its union member (tag 16) inside a
+/// self-describing instance still fits when the instance itself is a union
+/// member (`Cm | bool`, field `v: int | string` sent as member 0).
+#[test]
+fn shared_member_form_inside_a_union_member() {
+    let h = main_host();
+    let id = h.type_id("Cm");
+    let args = W::new().arg().u8(10).u32(id).u8(16).u32(0).i64(7).bytes();
+    let r = h.sync("u_cm", &args);
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let plain = W::new().arg().u8(10).u32(id).u8(2).i64(7).bytes();
+    assert_eq!(h.sync("u_cm", &plain).1, r.1);
 }

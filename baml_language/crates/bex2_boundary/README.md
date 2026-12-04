@@ -165,7 +165,12 @@ passed back.
 
 `baml_lib_release(handle)` forgets a handle. A released or unknown handle is
 refused wherever it is used (status Refused, or `BAML_LIB_UNKNOWN_HANDLE` from
-`release`); ids are never reused for another object. Handles a host never
+`release`); ids are never reused for another object: an id carries a tag
+of its library (which loaded copy, and which successful init of it), a
+counter that changes each time its slot is released (a slot is retired
+before its counter wraps), and the slot index, so an id from another
+library, or from before a shutdown and init, names nothing. At most
+2^24 - 1 handles are live at once. Handles a host never
 releases live until `baml_lib_shutdown`. If the library fails to copy a result
 after creating handles for parts of it, it releases them again.
 
@@ -332,7 +337,7 @@ Each finished call has a status and bytes:
 |---|---|---|
 | Returned | 0 | the result in the typed form of the return type |
 | Threw | 1 | the thrown value, self-describing |
-| Panicked | 2 | the panic value, self-describing: an instance of a `baml.panics` class (tag 10 when listed, else tag 13). The runtime raises some panics as message strings (index out of bounds, a missing map key, division by zero, stack overflow); the library reports them as tag 13 instances of their class with the fields the message carries: `IndexOutOfBounds { index, length }`, `MapKeyNotFound { key }`, `DivisionByZero` (no field: the runtime does not record the dividend), `StackOverflow { message }`. Any other panic the runtime raises as a string stays a string |
+| Panicked | 2 | the panic value, self-describing: an instance of a `baml.panics` class (tag 10 when listed, else tag 13). The runtime raises division by zero and stack overflow as message strings marked as panics; the library reports them as tag 13 instances of their class: `DivisionByZero` (no field: the runtime does not record the dividend), `StackOverflow { message }`. Only a value the runtime marked is read this way: a string user code throws is Threw, whatever it says. An index out of bounds and a missing map key are raised as plain strings, which compiled code's catch-all arms catch (the interpreter raises panic classes there), so they arrive as Threw strings (for example `IndexOutOfBounds: index 7 out of range for length 3`). Any other panic the runtime raises as a string stays a string |
 | Exited | 3 | the code passed to `baml.sys.exit`, as `i64` |
 | Cancelled | 4 | nothing. Reported whenever the host cancelled the call, even if BAML code caught the cancellation and returned |
 | TimedOut | 5 | nothing. The call's deadline (`timeout_ms`) passed. Like cancellation, it acts where the code waits (sleep, I/O, await); code that only computes runs on. If the host also cancelled the call, the first of the two decides the status |

@@ -5,14 +5,14 @@
 //! task's own token is linked to both, so either one cancels the call where it
 //! waits. The status at the end comes from the first cause.
 //!
-//! Deadlines run on one library thread (started on first use): a min-heap of
-//! `(deadline, call)` entries and a condition variable. Firing a token is safe
+//! Deadlines run on one library thread (started on first use): an ordered
+//! map of `(deadline, seq) → call` entries and a condition variable. A call
+//! that finishes removes its entry, so finished calls hold no memory here. Firing a token is safe
 //! from any thread and touches no BAML memory. This keeps bex2 unchanged; its
 //! own timers are polled by workers, which are late when every worker computes.
 
 use std::{
-    cmp::Reverse,
-    collections::BinaryHeap,
+    collections::BTreeMap,
     sync::{
         Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -39,6 +39,8 @@ pub struct CallControl {
     cause: AtomicU8,
     /// Why the call was refused (`CAUSE_REFUSED`).
     refusal: Mutex<String>,
+    /// The call's entry in the deadline timer, while armed.
+    armed: Mutex<Option<Key>>,
 }
 
 impl CallControl {
@@ -55,6 +57,7 @@ impl CallControl {
             deadline,
             cause: AtomicU8::new(CAUSE_NONE),
             refusal: Mutex::new(String::new()),
+            armed: Mutex::new(None),
         });
         (ctl, task_token)
     }
@@ -107,31 +110,11 @@ impl CallControl {
     }
 }
 
-type Entry = Reverse<(Instant, u64, WeakCall)>;
-
-/// A weak reference ordered only by the fields before it in the tuple.
-struct WeakCall(Weak<CallControl>);
-
-impl PartialEq for WeakCall {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-impl Eq for WeakCall {}
-impl PartialOrd for WeakCall {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for WeakCall {
-    fn cmp(&self, _: &Self) -> std::cmp::Ordering {
-        std::cmp::Ordering::Equal
-    }
-}
+type Key = (Instant, u64);
 
 #[derive(Default)]
 struct State {
-    heap: BinaryHeap<Entry>,
+    entries: BTreeMap<Key, Weak<CallControl>>,
     seq: u64,
     thread: Option<JoinHandle<()>>,
 }
@@ -154,25 +137,61 @@ impl DeadlineTimer {
         })
     }
 
-    /// Fires `ctl`'s deadline token `after` from now (the timer thread starts on first use).
-    pub fn arm(self: &Arc<Self>, ctl: &Arc<CallControl>, after: Duration) {
-        let at = Instant::now() + after;
+    /// Fires `ctl`'s deadline token `after` from now (the timer thread starts
+    /// on first use). Fails, arming nothing, when that thread cannot start:
+    /// the caller refuses the call rather than run it with no deadline.
+    pub fn arm(self: &Arc<Self>, ctl: &Arc<CallControl>, after: Duration) -> Result<(), String> {
+        // A deadline past what `Instant` holds never fires: no entry.
+        let Some(at) = Instant::now().checked_add(after) else {
+            return Ok(());
+        };
         let mut st = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        st.seq += 1;
-        let seq = st.seq;
-        st.heap
-            .push(Reverse((at, seq, WeakCall(Arc::downgrade(ctl)))));
         if st.thread.is_none() {
             let me = Arc::clone(self);
-            st.thread = std::thread::Builder::new()
-                .name("baml-lib-deadlines".into())
-                .spawn(move || me.run())
-                .ok();
+            st.thread = Some(
+                std::thread::Builder::new()
+                    .name("baml-lib-deadlines".into())
+                    .spawn(move || me.run())
+                    .map_err(|e| format!("cannot start the deadline thread: {e}"))?,
+            );
         }
+        st.seq += 1;
+        let key = (at, st.seq);
+        st.entries.insert(key, Arc::downgrade(ctl));
+        *ctl.armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
+        drop(st);
         self.cv.notify_one();
+        Ok(())
+    }
+
+    /// Calls whose deadline is armed and not yet due.
+    pub fn armed(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .len()
+    }
+
+    /// Removes `ctl`'s entry (its call finished).
+    pub fn disarm(&self, ctl: &CallControl) {
+        let key = ctl
+            .armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(key) = key {
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entries
+                .remove(&key);
+        }
     }
 
     fn run(&self) {
@@ -185,9 +204,9 @@ impl DeadlineTimer {
                 return;
             }
             let now = Instant::now();
-            match st.heap.peek() {
-                Some(Reverse((at, _, _))) if *at <= now => {
-                    let Some(Reverse((_, _, WeakCall(w)))) = st.heap.pop() else {
+            match st.entries.first_key_value().map(|(k, _)| *k) {
+                Some((at, seq)) if at <= now => {
+                    let Some(w) = st.entries.remove(&(at, seq)) else {
                         continue;
                     };
                     drop(st);
@@ -199,8 +218,8 @@ impl DeadlineTimer {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
-                Some(Reverse((at, _, _))) => {
-                    let wait = *at - now;
+                Some((at, _)) => {
+                    let wait = at - now;
                     st = self
                         .cv
                         .wait_timeout(st, wait)

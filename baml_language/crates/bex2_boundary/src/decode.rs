@@ -976,8 +976,9 @@ impl<'a> Decoder<'_, '_, 'a> {
                         self.build_map(entries, Some((arg(t, 0), arg(t, 1))), depth)
                     },
                     // Conversions of scalars.
-                    #[allow(clippy::cast_precision_loss)]
-                    (Dyn::Int(i), TypeKind::Float) => Ok(Value::float(*i as f64)),
+                    (Dyn::Int(i), TypeKind::Float) => exact_float(*i)
+                        .map(Value::float)
+                        .ok_or_else(|| format!("the int {i} has no exact float")),
                     (Dyn::Int(i), TypeKind::Bigint) if int_fits_bigint_literal(*i, t) => {
                         Ok(self.worker.alloc_bigint_i128(i128::from(*i)))
                     }
@@ -1080,6 +1081,7 @@ impl<'a> Decoder<'_, '_, 'a> {
         if is_opaque_class(cls) {
             return Err(format!("a map cannot become a `{}`", class_name(class)));
         }
+        self.refuse_generic(cls, class)?;
         let descs = class_fields(cls);
         map_keys_are_fields(entries, descs)
             .map_err(|k| format!("`{}` has no field `{k}`", class_name(class)))?;
@@ -1283,6 +1285,11 @@ fn rank(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> Option<Rank> {
     }
     match (d, t.kind) {
         (_, TypeKind::Unknown | TypeKind::Interface) => Some(Rank::Open),
+        // A value that names its member: that member decides.
+        (Dyn::Member(idx, inner), TypeKind::Optional | TypeKind::Union) => {
+            let m = flatten(t).members.get(*idx as usize).copied()?;
+            rank(inner, m, depth + 1)
+        }
         (_, TypeKind::Optional | TypeKind::Union) => {
             let flat = flatten(t);
             if matches!(d, Dyn::Null) && (flat.nullable || flat.members.is_empty()) {
@@ -1305,7 +1312,8 @@ fn rank(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> Option<Rank> {
         (Dyn::Int(i), TypeKind::Bigint) => {
             int_fits_bigint_literal(*i, t).then_some(Rank::Conversion)
         }
-        (Dyn::Int(_), TypeKind::Float) | (Dyn::Str(_), TypeKind::Enum) => Some(Rank::Conversion),
+        (Dyn::Int(i), TypeKind::Float) => exact_float(*i).map(|_| Rank::Conversion),
+        (Dyn::Str(_), TypeKind::Enum) => Some(Rank::Conversion),
         (Dyn::Enum(c, _), TypeKind::Enum) | (Dyn::Instance(c, _), TypeKind::Class)
             if ptr::eq(*c, t.class) =>
         {
@@ -1344,6 +1352,10 @@ fn fits(d: &Dyn<'_>, ty: *const TypeObject, depth: usize) -> Option<usize> {
     };
     match (d, t.kind) {
         (_, TypeKind::Unknown | TypeKind::Interface) => Some(0),
+        (Dyn::Member(idx, inner), TypeKind::Optional | TypeKind::Union) => {
+            let m = flatten(t).members.get(*idx as usize).copied()?;
+            fits(inner, m, depth + 1)
+        }
         (_, TypeKind::Optional | TypeKind::Union) => {
             let flat = flatten(t);
             if matches!(d, Dyn::Null) && (flat.nullable || flat.members.is_empty()) {
@@ -1370,7 +1382,8 @@ fn fits(d: &Dyn<'_>, ty: *const TypeObject, depth: usize) -> Option<usize> {
             }
             // SAFETY: static class object.
             let cls = unsafe { &*t.class };
-            if is_opaque_class(cls) {
+            // The builder refuses these (generic classes: no type arguments).
+            if is_opaque_class(cls) || cls.generic_count != 0 {
                 return None;
             }
             let descs = class_fields(cls);
@@ -1409,7 +1422,7 @@ fn fits(d: &Dyn<'_>, ty: *const TypeObject, depth: usize) -> Option<usize> {
                 .map(|(k, v)| Some(fits(k, kt, depth + 1)? + fits(v, vt, depth + 1)?))
                 .sum()
         }
-        (Dyn::Int(_), TypeKind::Float) => Some(0),
+        (Dyn::Int(i), TypeKind::Float) => exact_float(*i).map(|_| 0),
         (Dyn::Int(i), TypeKind::Bigint) => int_fits_bigint_literal(*i, t).then_some(0),
         (Dyn::Str(name), TypeKind::Enum) => enum_by_name(t.class, name).ok().map(|_| 0),
         _ if own_type_matches(d, t) => Some(0),
@@ -1446,6 +1459,10 @@ fn natural(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> bool {
         return false;
     }
     match (d, t.kind) {
+        (Dyn::Member(idx, inner), TypeKind::Optional | TypeKind::Union) => flatten(t)
+            .members
+            .get(*idx as usize)
+            .is_some_and(|&m| natural(inner, m, depth + 1)),
         // A union is natural when null is (for `null`) or some member is.
         (_, TypeKind::Optional | TypeKind::Union) => {
             let flat = flatten(t);
@@ -1619,6 +1636,17 @@ fn check_bigint_literal(t: &TypeObject, negative: bool, limbs: &[u64]) -> Result
         }
         _ => Ok(()),
     }
+}
+
+/// An int as a float, when the float is exactly that int (as today's SDK,
+/// `bridge_encode`'s `exact_float`): `2^53 + 1` has none, so it is refused
+/// rather than rounded. `as i64` saturates, so `i64::MAX`, which rounds up to
+/// `2^63`, would compare equal; the half-open bound rules that out.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn exact_float(i: i64) -> Option<f64> {
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    let f = i as f64;
+    ((-LIMIT..LIMIT).contains(&f) && f as i64 == i).then_some(f)
 }
 
 /// Whether int `i` converts to the bigint type `t` (for a literal, `i` must be its value).

@@ -374,7 +374,9 @@ impl Scheduler {
     /// Sets (or clears) the hook for failed spawned tasks of service calls.
     ///
     /// # Safety
-    /// `ctx` must stay valid until the hook is cleared (or the scheduler dropped).
+    /// `ctx` must stay valid until the hook is cleared (or the scheduler
+    /// dropped). Clearing waits for a hook that is running; the hook must not
+    /// call this.
     pub unsafe fn set_task_failed_hook(&self, hook: Option<(TaskFailedHook, *const c_void)>) {
         *self.task_failed_hook.lock().unwrap() = hook.map(|(f, c)| (f, c as usize));
         self.has_task_failed_hook
@@ -391,8 +393,11 @@ impl Scheduler {
         if t.call_tag == 0 {
             return;
         }
-        let hook = *self.task_failed_hook.lock().unwrap();
-        if let Some((f, ctx)) = hook {
+        // Held through the call: `set_task_failed_hook(None)` then cannot
+        // return (and its caller free `ctx`) while a hook still runs. A hook
+        // must not set the hook itself.
+        let hook = self.task_failed_hook.lock().unwrap();
+        if let Some((f, ctx)) = *hook {
             unsafe { f(ctx as *const c_void, worker, t.call_tag, t.future, error) };
         }
     }

@@ -34,41 +34,22 @@ use crate::{
 
 /// A field of a runtime panic, as reported to the host.
 pub enum PanicField {
-    Int(i64),
     Str(String),
 }
 
-/// A panic the runtime raises as a message string, not as an instance of its
-/// `baml.panics` class (natives have no class objects to build one):
-/// - `IndexOutOfBounds: index 7 out of range for length 3` (not marked as a panic),
-/// - `MapKeyNotFound: key `k` not found` (not marked as a panic),
-/// - `panic: DivisionByZero: ...`, `panic: StackOverflow: ...` (marked).
+/// A panic the runtime raises as a message string marked as a panic, not
+/// as an instance of its `baml.panics` class (natives have no class objects
+/// to build one): `panic: DivisionByZero: ...`, `panic: StackOverflow: ...`.
+/// Only a string the runtime marked is read this way (see
+/// [`Encoder::encode_runtime_panic`]): a string user code throws stays a
+/// string, whatever it says. `IndexOutOfBounds: ...` and `MapKeyNotFound:
+/// ...` are not marked (compiled code's catch-all arms catch them as
+/// strings, unlike the interpreter's panic classes), so they cross as the
+/// thrown strings they are.
 ///
 /// Returns the class and the fields the message carries (fields it does not
 /// carry, such as `DivisionByZero.dividend`, are left out).
 pub fn runtime_panic(msg: &str) -> Option<(&'static str, Vec<(&'static str, PanicField)>)> {
-    if let Some(rest) = msg.strip_prefix("IndexOutOfBounds: ") {
-        let fields = rest
-            .strip_prefix("index ")
-            .and_then(|r| r.split_once(" out of range for length "))
-            .and_then(|(i, n)| Some((i.parse::<i64>().ok()?, n.parse::<i64>().ok()?)))
-            .map(|(i, n)| {
-                vec![
-                    ("index", PanicField::Int(i)),
-                    ("length", PanicField::Int(n)),
-                ]
-            })
-            .unwrap_or_default();
-        return Some(("baml.panics.IndexOutOfBounds", fields));
-    }
-    if let Some(rest) = msg.strip_prefix("MapKeyNotFound: ") {
-        let fields = rest
-            .strip_prefix("key `")
-            .and_then(|r| r.strip_suffix("` not found"))
-            .map(|k| vec![("key", PanicField::Str(k.to_string()))])
-            .unwrap_or_default();
-        return Some(("baml.panics.MapKeyNotFound", fields));
-    }
     let rest = msg.strip_prefix("panic: ")?;
     if rest.starts_with("DivisionByZero") {
         return Some(("baml.panics.DivisionByZero", Vec::new()));
@@ -142,6 +123,17 @@ impl<'a> Encoder<'a> {
     /// # Safety
     /// `e` is a live value.
     pub unsafe fn encode_runtime_panic(&mut self, e: Value) -> Result<bool, String> {
+        // Only a value the runtime marked as a panic; never by its text alone.
+        let marked = match e.as_ptr() {
+            // SAFETY: a heap value points at a live object starting with its header.
+            Some(p) if tag::is_heap_tag(e.type_id()) => unsafe {
+                (*p.cast::<ObjectHeader>()).is_panic()
+            },
+            _ => false,
+        };
+        if !marked {
+            return Ok(false);
+        }
         // SAFETY: caller contract; string bytes are read in place.
         let Some(bytes) = (unsafe { bex2_runtime::ops::read_string_bytes(e) }) else {
             return Ok(false);
@@ -154,16 +146,9 @@ impl<'a> Encoder<'a> {
         self.out.put_count(fields.len())?;
         for (name, value) in fields {
             self.out.put_blob(name.as_bytes())?;
-            match value {
-                PanicField::Int(i) => {
-                    self.out.put_u8(dyn_tag::INT);
-                    self.out.extend_from_slice(&i.to_le_bytes());
-                }
-                PanicField::Str(s) => {
-                    self.out.put_u8(dyn_tag::STRING);
-                    self.out.put_blob(s.as_bytes())?;
-                }
-            }
+            let PanicField::Str(s) = value;
+            self.out.put_u8(dyn_tag::STRING);
+            self.out.put_blob(s.as_bytes())?;
         }
         Ok(true)
     }
@@ -181,10 +166,14 @@ impl<'a> Encoder<'a> {
 
     /// Writes a new handle for `v` (a live value; the worker is running, so it
     /// cannot move before the table holds it).
-    fn put_handle(&mut self, v: Value, origin: Origin) {
-        let h = self.handles.insert(v, origin);
+    fn put_handle(&mut self, v: Value, origin: Origin) -> Result<(), String> {
+        let h = self
+            .handles
+            .insert(v, origin)
+            .ok_or("too many live handles (2^24 - 1): release some")?;
         self.added.push(h);
         self.out.put_u64(h);
+        Ok(())
     }
 
     /// Enters a container: checks the depth and that the container is not
@@ -393,8 +382,7 @@ impl<'a> Encoder<'a> {
                 } else {
                     Origin::UNKNOWN
                 };
-                self.put_handle(v, origin);
-                Ok(())
+                self.put_handle(v, origin)
             }
             TypeKind::Future => {
                 if v.type_id() != tag::FUTURE {
@@ -405,8 +393,7 @@ impl<'a> Encoder<'a> {
                 } else {
                     Origin::UNKNOWN
                 };
-                self.put_handle(v, origin);
-                Ok(())
+                self.put_handle(v, origin)
             }
             TypeKind::Type => Err(format!(
                 "a value of type {} cannot cross the boundary",
@@ -522,13 +509,13 @@ impl<'a> Encoder<'a> {
             }
             t if tag::is_callable_tag(t) => {
                 self.out.put_u8(dyn_tag::HANDLE);
-                self.put_handle(v, Origin::UNKNOWN);
+                self.put_handle(v, Origin::UNKNOWN)?;
                 self.out.put_u8(handle_kind::FUNCTION);
                 Ok(())
             }
             tag::FUTURE => {
                 self.out.put_u8(dyn_tag::HANDLE);
-                self.put_handle(v, Origin::UNKNOWN);
+                self.put_handle(v, Origin::UNKNOWN)?;
                 self.out.put_u8(handle_kind::FUTURE);
                 Ok(())
             }
@@ -568,8 +555,7 @@ impl<'a> Encoder<'a> {
         let class: &ClassObject = unsafe { &*(*inst).class };
         if is_opaque_class(class) {
             // The typed form of an opaque object is its handle.
-            self.put_handle(v, Origin::UNKNOWN);
-            return Ok(());
+            return self.put_handle(v, Origin::UNKNOWN);
         }
         self.enter(v, depth)?;
         let generic = class.generic_count as usize;
@@ -600,7 +586,7 @@ impl<'a> Encoder<'a> {
         let cls = unsafe { &*class };
         if is_opaque_class(cls) {
             self.out.put_u8(dyn_tag::HANDLE);
-            self.put_handle(v, Origin::UNKNOWN);
+            self.put_handle(v, Origin::UNKNOWN)?;
             self.out.put_u8(handle_kind::OBJECT);
             return Ok(());
         }
@@ -844,20 +830,6 @@ mod tests {
 
     #[test]
     fn runtime_panic_messages_become_classes() {
-        let (c, f) = runtime_panic("IndexOutOfBounds: index 7 out of range for length 3").unwrap();
-        assert_eq!(c, "baml.panics.IndexOutOfBounds");
-        assert!(matches!(
-            f.as_slice(),
-            [
-                ("index", PanicField::Int(7)),
-                ("length", PanicField::Int(3))
-            ]
-        ));
-        let (c, f) = runtime_panic("IndexOutOfBounds: null array storage").unwrap();
-        assert_eq!((c, f.len()), ("baml.panics.IndexOutOfBounds", 0));
-        let (c, f) = runtime_panic("MapKeyNotFound: key `zz` not found").unwrap();
-        assert_eq!(c, "baml.panics.MapKeyNotFound");
-        assert!(matches!(f.as_slice(), [("key", PanicField::Str(k))] if k == "zz"));
         let (c, f) = runtime_panic("panic: DivisionByZero: integer division by zero").unwrap();
         assert_eq!((c, f.len()), ("baml.panics.DivisionByZero", 0));
         let (c, f) = runtime_panic("panic: StackOverflow: call stack limit exceeded").unwrap();
@@ -866,6 +838,7 @@ mod tests {
             matches!(f.as_slice(), [("message", PanicField::Str(m))] if m == "call stack limit exceeded")
         );
         assert!(runtime_panic("boom").is_none());
+        assert!(runtime_panic("IndexOutOfBounds: index 7 out of range for length 3").is_none());
         assert!(runtime_panic("panic: something else").is_none());
     }
 }

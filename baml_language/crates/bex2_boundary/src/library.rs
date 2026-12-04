@@ -512,7 +512,9 @@ impl Library {
                 return Err(format!("program initialization failed: {msg}"));
             }
         }
-        let handles = Box::<HandleTable>::default();
+        // Ids carry this init's number (taken below once nothing can fail;
+        // inits are serialized, so it is the current count plus one).
+        let handles = Box::new(HandleTable::new(GENERATION.load(Ordering::Relaxed) + 1));
         // SAFETY: the table is boxed (a stable address) and removed from the
         // scheduler in `stop` before it is dropped; the visitor never allocates.
         unsafe {
@@ -658,6 +660,7 @@ impl Library {
             "host_calls_waiting": self.replies.lock().unwrap().len(),
             "results_kept": self.kept.lock().unwrap().len(),
             "handles": self.handles.live(),
+            "deadlines": self.deadlines.armed(),
         });
         serde_json::to_vec(&doc).unwrap_or_default()
     }
@@ -753,8 +756,13 @@ impl Library {
             }
         };
         let (ctl, token) = CallControl::new(timeout_ms != 0);
-        if timeout_ms != 0 {
-            self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms));
+        if timeout_ms != 0
+            && let Err(why) = self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms))
+        {
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            self.events
+                .push(Event::finished(call, Status::Refused, why.into_bytes()));
+            return call;
         }
         self.running.lock().unwrap().insert(
             call,
@@ -811,8 +819,14 @@ impl Library {
             cv: Condvar::new(),
         });
         let (ctl, token) = CallControl::new(timeout_ms != 0);
-        if timeout_ms != 0 {
-            self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms));
+        if timeout_ms != 0
+            && let Err(why) = self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms))
+        {
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            return (
+                call,
+                SyncOutcome::Finished(Status::Refused, why.into_bytes()),
+            );
         }
         // One insertion, as before: the entry routes the call's host calls to
         // this thread and lets a refused host reply end the call.
@@ -1154,8 +1168,17 @@ impl Library {
     }
 
     /// Routes a finished call's result to its waiter or the event queue.
-    fn deliver(&self, call: u64, delivery: Delivery, status: Status, bytes: Vec<u8>) {
+    fn deliver(
+        &self,
+        call: u64,
+        ctl: &CallControl,
+        delivery: Delivery,
+        status: Status,
+        bytes: Vec<u8>,
+    ) {
         self.in_flight.fetch_sub(1, Ordering::AcqRel);
+        // The call is over: its deadline entry goes now, not when it is due.
+        self.deadlines.disarm(ctl);
         match delivery {
             Delivery::Waiter(slot) => slot.fill(status, bytes),
             Delivery::Queue => {
@@ -1504,6 +1527,7 @@ impl Drop for Request {
         }
         self.lib.deliver(
             self.call,
+            &self.ctl,
             delivery,
             Status::Refused,
             b"the library failed while running this call".to_vec(),
@@ -1709,7 +1733,8 @@ impl ServiceCall for Request {
             }
         };
         if let Some(delivery) = self.delivery.take() {
-            self.lib.deliver(self.call, delivery, status, bytes);
+            self.lib
+                .deliver(self.call, &self.ctl, delivery, status, bytes);
         }
     }
 }

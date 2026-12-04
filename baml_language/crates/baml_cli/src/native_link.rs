@@ -851,8 +851,12 @@ pub(crate) fn link_shared_library(
         fs::write(&script_path, format!("{{ global: {globals}local: *; }};\n"))
             .context("failed to write the version script")?;
         cmd.arg("-shared");
+        // `--require-defined` (also `-u`): an archive that lacks one of the C
+        // functions (built before it existed) fails the link instead of
+        // producing a library without it. On macOS the exported symbols
+        // list already fails for an undefined name.
         for name in BOUNDARY_EXPORTS {
-            cmd.arg(format!("-Wl,-u,{name}"));
+            cmd.arg(format!("-Wl,--require-defined={name}"));
         }
         cmd.arg(&safe_obj).arg("-Wl,--start-group");
         if let Some(io_path) = &safe_io {

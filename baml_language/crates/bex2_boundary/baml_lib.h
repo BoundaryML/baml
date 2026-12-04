@@ -24,6 +24,14 @@
  * dlclose after baml_lib_shutdown is not supported (a runtime thread for I/O
  * outlives shutdown).
  *
+ * Versions: there is no binary compatibility between library versions yet.
+ * Build a host with the baml_lib.h of the library it loads: the records and
+ * function signatures change between versions (baml_lib_result and
+ * baml_lib_event are 40 bytes since "format" 4; baml_lib_call takes a
+ * deadline), and the library cannot tell an older host. A host checks
+ * `"format"` in baml_lib_describe (4 here) and the interface digest right
+ * after baml_lib_init, before any call, as generated code does.
+ *
  * Out-parameters: on an error return (a negative code), out-parameters hold
  * zeros where the function documents it, and are otherwise left untouched.
  *
@@ -190,8 +198,10 @@ size_t baml_lib_describe(uint8_t *out, size_t cap);
 /*
  * Counters as JSON ("calls_in_flight", "max_calls", "sync_inline",
  * "sync_submitted", "refused_full", "guests", "events_queued",
- * "results_kept", "host_calls_waiting", "handles", "generation"), copied like baml_lib_describe. For
- * monitoring and tests. "generation" is the number of this library's
+ * "results_kept", "host_calls_waiting", "handles", "deadlines", "generation"),
+ * copied like baml_lib_describe. For monitoring and tests. "deadlines" counts
+ * calls whose deadline is armed (a call that finishes removes its own).
+ * "generation" is the number of this library's
  * successful baml_lib_init in the process: it goes up at every successful
  * init and never repeats within a process, so a thread that waited across a
  * shutdown and a new init can tell (the wake fd's number may be reused).
