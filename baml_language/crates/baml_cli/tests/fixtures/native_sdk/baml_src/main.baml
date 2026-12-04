@@ -132,3 +132,14 @@ class Err3 {
 function throw_err3(x: int) -> int throws Err3 {
   throw Err3 { k: 1, old_name: "x" }
 }
+
+// A class only `unknown` reaches, whose optional field the v2 library
+// renames: an SDK instance of it is not sent to that library.
+class OptRen {
+  a int?
+  b string
+}
+
+function make_optren() -> unknown {
+  OptRen { a: 1, b: "x" }
+}

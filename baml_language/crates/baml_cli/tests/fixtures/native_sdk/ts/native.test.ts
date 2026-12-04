@@ -180,6 +180,9 @@ describe("native back end", () => {
       "try { s.throw_outer_sync(1); throw new Error('no error'); } catch (e) { const v = e.value; if (v?.inner?.n !== 1 || v.inner.s !== 'x' || v.mood !== s.Mood.Sad) throw new Error('outer: ' + JSON.stringify(v)); }",
       "{ const o = s.make_outer_sync(); if (o.inner.n !== 7 || o.inner.s !== 'seven' || o.mood !== s.Mood.Sad || o.tag !== 't') throw new Error('made: ' + JSON.stringify(o)); }",
       "try { s.throw_err3_sync(1); throw new Error('no error'); } catch (e) { if (e.value instanceof s.Err3 || e.value?.new_name !== 'x' || e.value.k !== 1) throw new Error('err3: ' + JSON.stringify(e.value)); }",
+      // An SDK instance of a class the library changed is not sent.
+      "try { s.echo_unknown_sync(new s.OptRen({ a: 5, b: 'o' })); throw new Error('no error'); } catch (e) { if (!/cannot be sent/.test(String(e))) throw e; }",
+      "{ const o = s.make_optren_sync(); if (o.c !== 1 || o.b !== 'x') throw new Error('optren: ' + JSON.stringify(o)); }",
       "for (const [f, a] of [[s.birthday_sync, null], [s.with_default_sync, 1], [s.maybe_mood_sync, null]]) {",
       "  try { f(a); throw new Error('no error'); } catch (e) { if (!/another version of the program/.test(String(e))) throw e; }",
       "}",

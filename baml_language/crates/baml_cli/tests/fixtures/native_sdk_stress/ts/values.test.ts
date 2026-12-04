@@ -163,6 +163,50 @@ describe("native values", () => {
     refused(s.p_cls_or_int_sync, { a: 1, b: 2 });
   });
 
+  it("a setter that calls BAML while a result is decoded does not change it", () => {
+    let guard = false;
+    Object.defineProperty(C0.prototype, "a", {
+      configurable: true,
+      set(v) {
+        Object.defineProperty(this, "a", { value: v, enumerable: true, writable: true, configurable: true });
+        if (!guard) {
+          guard = true;
+          s.c0_list_sync([1000, 1001, 1002, 1003, 1004].map((a) => new C0({ a })));
+          guard = false;
+        }
+      },
+    });
+    try {
+      const r = s.c0_list_sync([0, 1, 2, 3, 4].map((a) => new C0({ a })));
+      expect(r.map((c) => c.a)).toEqual([0, 1, 2, 3, 4]);
+    } finally {
+      delete (C0.prototype as any).a;
+    }
+  });
+
+  it("errors thrown by user code pass through unchanged", () => {
+    const ranged = { get a() { throw new RangeError("user range"); } };
+    expect(() => s.p_cls_sync(ranged as any)).toThrow(RangeError);
+    const typed = { get a() { throw new TypeError("mine"); } };
+    expect(() => s.p_cls_or_int_sync(typed as any)).toThrow(/^mine$/);
+    const nested = { get a() { return s.p_int_sync("notint" as any); } };
+    expect(() => s.p_cls_sync(nested as any)).toThrow(/^user\.p_int:/);
+  });
+
+  it("values today's back end refuses are refused", () => {
+    class Lookalike { a = 1; }
+    refused(s.p_cls_sync, new Lookalike());
+    const nonenum = Object.defineProperty({}, "a", { value: 1, enumerable: false });
+    refused(s.p_cls_sync, nonenum);
+    refused(s.p_unknown_sync, new Map([["a", 1]]));
+    expect(() => s.p_int_sync(1, null as any)).toThrow(TypeError);
+  });
+
+  it("a list through unknown is matched element by element", () => {
+    // A deliberate difference: today's back end gives -1 here.
+    expect(s.len_unknown_sync([1, 2])).toBe(2);
+  });
+
   it("a thrown enum names its enum", () => {
     let err: any;
     try {

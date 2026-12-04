@@ -302,6 +302,15 @@ def test_a_library_from_another_version_of_the_program_disables_what_changed():
         "    raise SystemExit('no error')\n"
         "except BamlError as e:\n"
         "    assert not isinstance(e.value, s.Err3) and e.value.new_name == 'x' and e.value.k == 1, e.value\n"
+        # An SDK instance of a class the library changed is not sent (its
+        # renamed field would arrive as null).
+        "try:\n"
+        "    s.echo_unknown_sync(s.OptRen(a=5, b='o'))\n"
+        "    raise SystemExit('no error')\n"
+        "except TypeError as e:\n"
+        "    assert 'cannot be sent' in str(e), e\n"
+        "o = s.make_optren_sync()\n"
+        "assert o.c == 1 and o.b == 'x', o\n"
         "for f, a in [(s.birthday_sync, None), (s.with_default_sync, 1), (s.maybe_mood_sync, None)]:\n"
         "    try:\n"
         "        f(a)\n"

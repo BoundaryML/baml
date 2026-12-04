@@ -144,6 +144,8 @@ fn project() -> &'static Project {
             .replace("  n int\n  s string", "  s string\n  n int")
             .replace("  old_name string\n}", "  new_name string\n}")
             .replace("old_name: \"x\"", "new_name: \"x\"")
+            .replace("  a int?\n  b string", "  c int?\n  b string")
+            .replace("OptRen { a: 1", "OptRen { c: 1")
             .replace(
                 "function with_default(a: int, b: int = 10)",
                 "function with_default(b: int, a: int = 10)",

@@ -174,3 +174,70 @@ def test_enum_variant_types_extra_keys_and_tuples_as_today():
     assert t == (7, 2) and isinstance(t, tuple)
     l = s.lt_sync([7, 2])
     assert l == [7, 2] and isinstance(l, list)
+
+
+def test_a_mapping_for_a_class_is_checked_like_an_instance():
+    import collections
+    class MyDict(dict):
+        pass
+
+    # No pydantic coercion: each value is checked as for an instance.
+    for bad in [{"a": "1"}, {"a": True}, {"a": 1.0}, {}]:
+        refused(s.p_cls_sync, bad)
+    assert s.p_cls_sync(collections.OrderedDict(a=1)) == C0(a=1)
+    assert s.p_cls_sync(MyDict(a=2)) == C0(a=2)
+    # BAML field names, not Python attribute names.
+    assert s.p_aliased_sync({"model_config": "x"}).model_dump(by_alias=True) == {"model_config": "x"}
+    refused(s.p_aliased_sync, {"model_config_": "x"})
+
+
+def test_a_member_of_another_enum_is_not_this_enum():
+    class Shade(str, enum.Enum):
+        Red = "Red"
+
+    assert s.p_color_sync(Color.Red) == Color.Red
+    assert s.p_color_sync("Red") == Color.Red
+    refused(s.p_color_sync, Shade.Red)
+    refused(s.p_color_or_str_sync, Shade.Red)
+    refused(s.p_color_map_sync, {Shade.Red: 1})
+    assert s.p_color_map_sync({Color.Red: 1}) == {Color.Red: 1}
+
+
+def test_user_exceptions_pass_through_unchanged():
+    from collections.abc import Mapping
+
+    class Raising(Mapping):
+        def __getitem__(self, k):
+            raise LookupError("mine")
+
+        def __iter__(self):
+            raise LookupError("mine")
+
+        def __len__(self):
+            return 1
+
+    with pytest.raises(LookupError, match="mine"):
+        s.p_cls_sync(Raising())
+    # Not taken for "the member does not fit": the union does not swallow it.
+    with pytest.raises(LookupError, match="mine"):
+        s.p_cls_or_int_sync(Raising())
+
+    class Nested(Mapping):
+        def __getitem__(self, k):
+            return s.p_int_sync("notint")
+
+        def __iter__(self):
+            return iter(["a"])
+
+        def __len__(self):
+            return 1
+
+    # The nested call's own error, not wrapped by the outer call.
+    with pytest.raises(TypeError) as e:
+        s.p_cls_sync(Nested())
+    assert str(e.value).startswith("user.p_int:"), e.value
+
+
+def test_a_list_through_unknown_is_matched_element_by_element():
+    # A deliberate difference: today's back end gives -1 here.
+    assert s.len_unknown_sync([1, 2]) == 2

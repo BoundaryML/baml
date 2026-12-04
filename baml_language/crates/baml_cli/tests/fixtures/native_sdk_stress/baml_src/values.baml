@@ -84,3 +84,24 @@ function p_variant(x: Color.Red) -> Color.Red { x }
 function p_variants(x: Color.Red | int) -> Color.Red | int { x }
 // A tuple takes the tuple member, a list the list member.
 function lt(x: int[] | (int, int)) -> int[] | (int, int) { x }
+
+// A class whose BAML field name is not a Python attribute name.
+class Aliased {
+  model_config string
+}
+function p_aliased(x: Aliased) -> Aliased { x }
+// Enums: a member of another enum is not this enum.
+function p_color(x: Color) -> Color { x }
+function p_color_or_str(x: Color | string) -> Color | string { x }
+function p_color_map(x: map<Color, int>) -> map<Color, int> { x }
+
+// A list of classes, for a setter that calls BAML while it is decoded.
+function c0_list(x: C0[]) -> C0[] { x }
+// A list through `unknown`: the library matches it element by element (a
+// deliberate difference: today's back end types the list from its contents).
+function len_unknown(x: unknown) -> int {
+  match (x) {
+    let l: unknown[] => l.length(),
+    _ => -1
+  }
+}
