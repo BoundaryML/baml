@@ -174,7 +174,7 @@ const EMPTY = 2;
 const ALREADY = 3;
 const EVENT_FINISHED = 1;
 /** The byte format this runtime reads (`"format"` in describe). */
-const FORMAT = 4;
+const FORMAT = 5;
 const OUT_CAP = 4096;
 const STALE =
   "the library was built from another version of the program (regenerate the SDK or repack the library): ";

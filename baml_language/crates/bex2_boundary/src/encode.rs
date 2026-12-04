@@ -26,9 +26,10 @@ use bex2_scheduler::snapshot_array_len_and_storage;
 use crate::{
     format::{MAX_DEPTH, Writer, dyn_tag, handle_kind},
     handles::{HandleTable, Origin},
+    hostvalue::host_value_token,
     program::{
         Program, bigint_is_literal, bigint_literal, class_fields, class_name, enum_variants,
-        flatten, is_opaque_class, type_args,
+        flatten, is_host_value_class, is_opaque_class, type_args,
     },
 };
 
@@ -173,6 +174,20 @@ impl<'a> Encoder<'a> {
             .ok_or("too many live handles (2^24 - 1): release some")?;
         self.added.push(h);
         self.out.put_u64(h);
+        Ok(())
+    }
+
+    /// Writes a host value (tag 17 and its token), the same in the typed and
+    /// the self-describing form. No handle: the host owns the value.
+    ///
+    /// # Safety
+    /// `v` is a live instance of `baml.host.Value`.
+    unsafe fn put_host_value(&mut self, v: Value) -> Result<(), String> {
+        // SAFETY: caller contract; encoding does not allocate.
+        let token = unsafe { host_value_token(v) }
+            .ok_or("a host value without its token (not made by this library)")?;
+        self.out.put_u8(dyn_tag::HOST_VALUE);
+        self.out.put_u64(token);
         Ok(())
     }
 
@@ -476,6 +491,10 @@ impl<'a> Encoder<'a> {
                 let inst = v.as_ptr_unchecked().cast::<InstanceObject>();
                 // SAFETY: `v` is a live instance; its class is a static object.
                 let class = unsafe { (*inst).class };
+                if is_host_value_class(class) {
+                    // SAFETY: an instance of `baml.host.Value`.
+                    return unsafe { self.put_host_value(v) };
+                }
                 if let Some(id) = self.program.type_id_of(class) {
                     self.out.put_u8(dyn_tag::INSTANCE);
                     self.out.put_u32(id);
@@ -553,6 +572,10 @@ impl<'a> Encoder<'a> {
         let inst = v.as_ptr_unchecked().cast::<InstanceObject>();
         // SAFETY: `v` is a live instance with a static class.
         let class: &ClassObject = unsafe { &*(*inst).class };
+        if is_host_value_class(std::ptr::from_ref(class)) {
+            // SAFETY: an instance of `baml.host.Value`.
+            return unsafe { self.put_host_value(v) };
+        }
         if is_opaque_class(class) {
             // The typed form of an opaque object is its handle.
             return self.put_handle(v, Origin::UNKNOWN);

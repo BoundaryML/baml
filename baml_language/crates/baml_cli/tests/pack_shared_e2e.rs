@@ -299,6 +299,8 @@ struct Host {
     dropped: Mutex<Vec<u64>>,
     /// `(call, status, bytes)` of every `Unhandled` event.
     unhandled: Mutex<Vec<(u64, u32, Vec<u8>)>>,
+    /// `(call, token)` of every `HOST_VALUE_DROPPED` event.
+    hv_dropped: Mutex<Vec<(u64, u64)>>,
 }
 
 impl Host {
@@ -337,6 +339,8 @@ impl Host {
             let mut buf = vec![0u8; n];
             assert_eq!(describe(buf.as_mut_ptr(), n), n);
             let describe: Json = serde_json::from_slice(&buf).expect("describe JSON");
+            // A host is built for one format and refuses any other.
+            assert_eq!(describe["format"], 5, "a library of another format");
             let ids = describe["functions"]
                 .as_array()
                 .unwrap()
@@ -365,6 +369,7 @@ impl Host {
                 seen_calls: Mutex::new(Vec::new()),
                 dropped: Mutex::new(Vec::new()),
                 unhandled: Mutex::new(Vec::new()),
+                hv_dropped: Mutex::new(Vec::new()),
             }
         };
         let host = Arc::new(host);
@@ -438,6 +443,10 @@ impl Host {
                                 .lock()
                                 .unwrap()
                                 .push((ev.call, ev.status, bytes)),
+                            5 => {
+                                assert!(bytes.is_empty(), "HOST_VALUE_DROPPED has no bytes");
+                                self.hv_dropped.lock().unwrap().push((ev.call, ev.host_fn));
+                            }
                             _ => {
                                 self.done
                                     .lock()
@@ -636,6 +645,10 @@ impl Host {
                 }
             }
             "function" | "future" => json!({ "handle": r.u64() }),
+            "host_value" => {
+                assert_eq!(r.u8(), 17, "a host value starts with tag 17");
+                json!({ "host_value": r.u64() })
+            }
             "enum" => {
                 let def = self.type_def(ty["id"].as_u64().unwrap());
                 def["variants"][r.u32() as usize].clone()
@@ -739,6 +752,7 @@ impl Host {
                 let h = r.u64();
                 json!({ "handle": h, "kind": r.u8() })
             }
+            17 => json!({ "host_value": r.u64() }),
             t => panic!("unknown dynamic tag {t}"),
         }
     }
@@ -1549,7 +1563,7 @@ fn shared_erased_types_are_refused() {
 #[test]
 fn shared_describe_lists_functions_and_types() {
     let h = main_host();
-    assert_eq!(h.describe["format"], 4);
+    assert_eq!(h.describe["format"], 5);
     let f = h.func("with_default");
     assert_eq!(f["params"][0]["name"], "a");
     assert_eq!(f["params"][0]["has_default"], false);
@@ -2092,11 +2106,13 @@ fn shared_cancel_sleeping_call() {
     assert_eq!(r.0, CANCELLED);
     assert!(t.elapsed() < Duration::from_secs(10));
     assert_eq!(h.cancel(c), UNKNOWN_CALL);
-    // BAML code that catches the cancellation still reports `Cancelled`.
+    // BAML code that catches the cancellation and returns reports what it
+    // returned: the status says what ended the call.
     let c = h.call("nap_catch", &W::new().arg().i64(60_000).bytes());
     thread::sleep(Duration::from_millis(30));
     assert_eq!(h.cancel(c), OK);
-    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    let r = h.wait(c, Duration::from_secs(30));
+    assert_eq!(h.returned("nap_catch", r), json!("caught"));
     // Cancelling before the call starts.
     let c = h.call("nap", &W::new().arg().i64(60_000).bytes());
     h.cancel(c);
@@ -3088,9 +3104,11 @@ fn shared_sleeping_call_times_out() {
     let r = h.sync_raw(0, h.id("nap"), &W::new().arg().i64(60_000).bytes(), 100);
     assert_eq!(r.0, TIMED_OUT);
     assert!(t.elapsed() < Duration::from_secs(20));
-    // BAML code that catches the cancellation still reports `TimedOut`.
+    // BAML code that catches the cancellation and returns reports what it
+    // returned: the status says what ended the call.
     let c = h.call_t("nap_catch", &W::new().arg().i64(60_000).bytes(), 100);
-    assert_eq!(h.wait(c, Duration::from_secs(30)).0, TIMED_OUT);
+    let r = h.wait(c, Duration::from_secs(30));
+    assert_eq!(h.returned("nap_catch", r), json!("caught"));
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -3297,10 +3315,10 @@ fn shared_union_rule() {
             .bytes(),
     );
     assert_eq!(r.0, REFUSED);
-    assert!(text(&r).contains("ambiguous"), "{}", text(&r));
+    assert!(text(&r).contains("fits more than one of"), "{}", text(&r));
     let r = h.sync("u_str_lists", &W::new().arg().u8(7).u32(0).bytes());
     assert_eq!(r.0, REFUSED);
-    assert!(text(&r).contains("ambiguous"), "{}", text(&r));
+    assert!(text(&r).contains("fits more than one of"), "{}", text(&r));
     // An instance of one of them (tag 10) is not ambiguous: identity.
     let ub = h.type_id("Ub");
     let v = one("u_amb", W::new().arg().u8(10).u32(ub).i64(5));
@@ -3561,11 +3579,14 @@ fn shared_function_values_are_checked_against_their_types() {
             "exact",
         );
         // A reply of the wrong type is never given to BAML code (a catch-all
-        // arm would read it as the declared type): the call is refused.
+        // arm would read it as the declared type): a contract violation.
         h.add_host_fn(601, |_| Some((0, W::new().u8(4).str("not an int").bytes())));
         let r = h.run("call_catch", &host_fn_arg(W::new(), 601).bytes());
-        assert_eq!(r.0, REFUSED, "{}", text(&r));
-        assert!(text(&r).contains("host function 601"), "{}", text(&r));
+        let v = h.violation(&r);
+        assert!(
+            v["message"].as_str().unwrap().contains("host function 601"),
+            "{v}"
+        );
     }
     assert_eq!(h.release(add10), OK);
 }
@@ -3657,6 +3678,15 @@ fn shared_union_member_index_form() {
     let h = main_host();
     let r = h.sync("echo_lists", &W::new().arg().u8(7).u32(0).bytes());
     assert_eq!(r.0, REFUSED, "{}", text(&r));
+    // Today's SDK's words, then how this format names the member.
+    assert!(
+        text(&r).starts_with(
+            "argument `x`: list of length 0 fits more than one of string[] | int[]; the host \
+             names the member it means with tag 16"
+        ),
+        "{}",
+        text(&r)
+    );
     let r = h.sync("echo_lists", &W::new().arg().u8(16).u32(1).u32(0).bytes());
     assert_eq!(r.0, RETURNED, "{}", text(&r));
     let r = h.sync(
@@ -4072,8 +4102,9 @@ fn shared_throws_type_is_part_of_a_function_type() {
 /// Item 1: a host function's answer is checked against the whole function
 /// type. A thrown value must fit the declared throws type; a throw where the
 /// type declares none, a result or thrown value of the wrong type, and bytes
-/// that do not parse are never given to BAML code: the call ends Refused,
-/// naming the host function, through events and through `call_sync` alike.
+/// that do not parse are never given to BAML code: the call ends Panicked
+/// with `baml.panics.HostContractViolation` (a contract violation), naming
+/// the host function, through events and through `call_sync` alike.
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn shared_host_replies_are_checked_against_the_function_type() {
@@ -4085,12 +4116,14 @@ fn shared_host_replies_are_checked_against_the_function_type() {
     );
     assert_eq!(v, json!(7));
     let refused = |r: (u32, Vec<u8>), id: u64, why: &str| {
-        assert_eq!(r.0, REFUSED, "{}", text(&r));
-        let t = text(&r);
+        let v = h.violation(&r);
+        let t = v["message"].as_str().unwrap();
         assert!(
             t.contains(&format!("host function {id}")) && t.contains(why),
             "{t}"
         );
+        assert_eq!(v["class_name"], Json::Null);
+        assert_eq!(v["language"], Json::Null);
     };
     // A thrown int where `throws Boom` is declared (it crashed the process).
     h.add_host_fn(611, |_| Some((1, dyn_int(0x4141_4141_4141))));
@@ -4673,7 +4706,11 @@ fn shared_union_rule_follows_the_sdk() {
     for f in ["u_fl_is", "u_is_fl", "u_if_fl", "u_fl_if"] {
         let r = h.sync(f, &one());
         assert_eq!(r.0, REFUSED, "{f}: {}", text(&r));
-        assert!(text(&r).contains("ambiguous"), "{f}: {}", text(&r));
+        assert!(
+            text(&r).contains("fits more than one of"),
+            "{f}: {}",
+            text(&r)
+        );
     }
     // Where a member is the natural type it is taken (`int[]` here; the value
     // built is the same list either way, and a result names the first member
@@ -4762,8 +4799,11 @@ fn shared_refused_task_makes_no_more_host_calls() {
     let h = main_host();
     h.add_host_fn(680, |_| Some((0, W::new().u8(4).str("not an int").bytes())));
     let r = h.run("host_loop", &host_fn_arg(W::new(), 680).bytes());
-    assert_eq!(r.0, REFUSED, "{}", text(&r));
-    assert!(text(&r).contains("host function 680"), "{}", text(&r));
+    let v = h.violation(&r);
+    assert!(
+        v["message"].as_str().unwrap().contains("host function 680"),
+        "{v}"
+    );
     let n = h
         .seen_calls
         .lock()
@@ -4782,8 +4822,8 @@ fn shared_bigint_literal_reply_names_the_literal() {
     let h = main_host();
     h.add_host_fn(681, |_| Some((0, W::new().u8(6).u8(0).blob(&[6]).bytes())));
     let r = h.run("apply_big", &host_fn_arg(W::new(), 681).bytes());
-    assert_eq!(r.0, REFUSED, "{}", text(&r));
-    assert!(text(&r).contains("literal 5n"), "{}", text(&r));
+    let v = h.violation(&r);
+    assert!(v["message"].as_str().unwrap().contains("literal 5n"), "{v}");
 }
 
 /// A sync call whose deadline passes while two host calls of its tasks are
@@ -4804,4 +4844,784 @@ fn shared_sync_deadline_drops_queued_host_calls() {
         (OK, TIMED_OUT, 1),
         "a queued host call came back"
     );
+}
+
+// ============================================================================
+// Host values, host errors, contract violations (format 5)
+// ============================================================================
+
+const HV_SRC: &str = r#"
+class Box {
+    v: baml.host.Value,
+    n: int,
+}
+
+class Keeper {
+    _v: baml.host.Value,
+}
+
+class Boom {
+    code: int,
+}
+
+function hv_echo(v: baml.host.Value) -> baml.host.Value throws never { v }
+function hv_list(vs: baml.host.Value[]) -> baml.host.Value[] throws never { vs }
+function hv_box(b: Box) -> Box throws never { b }
+function hv_make_box(v: baml.host.Value) -> Box throws never { Box { v: v, n: 7 } }
+function hv_map(m: map<string, baml.host.Value>) -> map<string, baml.host.Value> throws never { m }
+function hv_opt(v: baml.host.Value?) -> baml.host.Value? throws never { v }
+function hv_tuple(t: (baml.host.Value, int)) -> (baml.host.Value, int) throws never { t }
+function hv_union(u: baml.host.Value | int) -> baml.host.Value | int throws never { u }
+function hv_unknown(u: unknown) -> unknown throws never { u }
+function hv_as_unknown(v: baml.host.Value) -> unknown throws never {
+    let u: unknown = v;
+    u
+}
+function hv_throw(v: baml.host.Value) -> int throws baml.host.Value { throw v }
+function hv_drop(v: baml.host.Value) -> int throws never { 0 }
+function hv_keeper(v: baml.host.Value) -> Keeper throws never { Keeper { _v: v } }
+function hv_from_keeper(k: Keeper) -> baml.host.Value throws never { k._v }
+function hv_churn(v: baml.host.Value, n: int) -> baml.host.Value throws never {
+    let b = Box { v: v, n: 0 };
+    let i = 0;
+    while (i < n) {
+        let junk = [Box { v: b.v, n: i }, Box { v: b.v, n: i + 1 }];
+        b = junk[1];
+        baml.sys.collect_garbage();
+        i += 1;
+    }
+    b.v
+}
+function collect() -> int {
+    baml.sys.collect_garbage();
+    0
+}
+function spin(n: int) -> int throws never {
+    let i = 0;
+    let s = 0;
+    while (i < n) {
+        s += i % 7;
+        i += 1;
+    }
+    s
+}
+function he_fields(f: () -> int throws baml.errors.HostCallable) -> string {
+    let r = {
+        let x = f();
+        `returned ${x}`
+    } catch (e) {
+        _ => {
+            let tb = match (e.traceback) {
+                let t: string => t,
+                _ => "none",
+            };
+            `${e.class_name}|${e.message}|${e.language}|${tb}`
+        },
+    };
+    r
+}
+function he_union(f: () -> int throws baml.errors.HostCallable | Boom) -> string {
+    let r = {
+        let x = f();
+        `returned ${x}`
+    } catch (e) {
+        _ => {
+            let bound = e;
+            match (bound) {
+                let h: baml.errors.HostCallable => `host ${h.class_name}`,
+                let b: Boom => `boom ${b.code}`,
+            }
+        },
+    };
+    r
+}
+function he_any(f: () -> int) -> string {
+    let r = {
+        let x = f();
+        `returned ${x}`
+    } catch (e) {
+        _ => {
+            let bound = e;
+            match (bound) {
+                let h: baml.errors.HostCallable => `host ${h.class_name}`,
+                _ => "other",
+            }
+        },
+    };
+    r
+}
+function he_uncaught(f: () -> int throws baml.errors.HostCallable) -> int { f() }
+function he_never(f: () -> int throws never) -> int { f() }
+function he_other(f: () -> int throws Boom) -> int {
+    f() catch (e) { _ => e.code }
+}
+function he_return(f: () -> int throws baml.errors.HostCallable) -> baml.errors.HostCallable? {
+    let r: baml.errors.HostCallable? = {
+        let _ = f();
+        null
+    } catch (e) {
+        _ => e,
+    };
+    r
+}
+function he_unknown(f: () -> int throws baml.errors.HostCallable) -> unknown {
+    let r: unknown = {
+        let _ = f();
+        null
+    } catch (e) {
+        _ => e,
+    };
+    r
+}
+"#;
+
+fn hv_host() -> Arc<Host> {
+    static HOST: OnceLock<Arc<Host>> = OnceLock::new();
+    Arc::clone(HOST.get_or_init(|| Host::load(&pack_shared("boundary_hv", HV_SRC), true)))
+}
+
+/// A host value in its typed (and self-describing) form: tag 17, the token.
+fn hv(w: W, token: u64) -> W {
+    w.u8(17).u64(token)
+}
+
+/// A host error reply: `baml.errors.HostCallable` in the typed form.
+fn he_bytes(msg: &str, class: &str, lang: &str, tb: Option<&str>, token: u64) -> Vec<u8> {
+    let w = W::new().str(msg).str(class).str(lang);
+    let w = match tb {
+        Some(t) => w.u8(1).str(t),
+        None => w.u8(0),
+    };
+    hv(w, token).bytes()
+}
+
+/// `sum(i % 7 for i in 0..n)`, what `spin(n)` returns.
+fn spin_value(n: i64) -> i64 {
+    (n / 7) * 21 + (0..n % 7).sum::<i64>()
+}
+
+impl Host {
+    /// The fields of a `baml.panics.HostContractViolation` a call ended with.
+    fn violation(&self, r: &(u32, Vec<u8>)) -> Json {
+        assert_eq!(r.0, PANICKED, "{}", text(r));
+        let v = self.dyn_dec(&mut Rd::new(&r.1));
+        assert_eq!(v["class"], "HostContractViolation", "{v}");
+        v["fields"].clone()
+    }
+
+    /// How many `HOST_VALUE_DROPPED` events named `token`.
+    fn hv_drops(&self, token: u64) -> usize {
+        self.hv_dropped
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, t)| *t == token)
+            .count()
+    }
+
+    /// Collects until every token in `want` has `n` drop events (or the time
+    /// is up), then collects a few times more so a second event would show.
+    fn collect_until_dropped(&self, want: &[(u64, usize)]) {
+        let ok = self.wait_for(Duration::from_secs(60), |h| {
+            let _ = h.sync("collect", &[]);
+            want.iter().all(|&(t, n)| h.hv_drops(t) >= n)
+        });
+        assert!(ok, "missing HOST_VALUE_DROPPED events: {want:?}");
+        for _ in 0..3 {
+            let _ = self.sync("collect", &[]);
+            thread::sleep(Duration::from_millis(20));
+        }
+        for &(t, n) in want {
+            assert_eq!(self.hv_drops(t), n, "events for token {t}");
+        }
+    }
+}
+
+/// `describe` says what a host needs: `baml.host.Value` is kind
+/// `host_value`, `baml.errors.HostCallable` is a class with its five fields
+/// (not opaque, although `_handle` is private), and the three classes the
+/// boundary builds are listed where host functions or host values can enter,
+/// and left out of a library where they cannot.
+#[test]
+fn shared_host_types_are_listed() {
+    let h = hv_host();
+    assert_eq!(
+        h.func("hv_echo")["params"][0]["type"],
+        json!({ "kind": "host_value" })
+    );
+    let ty = |q: &str| {
+        h.describe["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["qualified_name"] == q)
+            .unwrap_or_else(|| panic!("{q} is not listed"))
+            .clone()
+    };
+    assert_eq!(ty("baml.host.Value")["kind"], "host_value");
+    let hc = ty("baml.errors.HostCallable");
+    assert_eq!(hc["kind"], "class", "{hc}");
+    let fields: Vec<(String, Json)> = hc["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["name"].as_str().unwrap().to_string(), f["type"].clone()))
+        .collect();
+    assert_eq!(
+        fields,
+        vec![
+            ("message".to_string(), json!({ "kind": "string" })),
+            ("class_name".to_string(), json!({ "kind": "string" })),
+            ("language".to_string(), json!({ "kind": "string" })),
+            (
+                "traceback".to_string(),
+                json!({ "kind": "optional", "of": { "kind": "string" } })
+            ),
+            ("_handle".to_string(), json!({ "kind": "host_value" })),
+        ]
+    );
+    assert_eq!(ty("baml.panics.HostContractViolation")["kind"], "class");
+    // A class with a private host value field stays opaque.
+    assert_eq!(ty("Keeper")["kind"], "opaque");
+    // Nothing in this program can carry a host function or host value.
+    let other = Host::load(&pack_shared("boundary_no_host_types", OTHER_SRC), false);
+    for t in other.describe["types"].as_array().unwrap() {
+        let q = t["qualified_name"].as_str().unwrap();
+        assert!(
+            ![
+                "baml.host.Value",
+                "baml.errors.HostCallable",
+                "baml.panics.HostContractViolation"
+            ]
+            .contains(&q),
+            "{q} listed in a library that cannot need it"
+        );
+    }
+}
+
+/// A host value crosses in every position as tag 17 and its token, and comes
+/// back as the same token: whole, in a list, a class field, a map, an
+/// optional, a tuple, a union, inside `unknown`, and thrown.
+#[test]
+fn shared_host_values_cross_in_every_position() {
+    let h = hv_host();
+    let tok = |t: u64| json!({ "host_value": t });
+    let v = h.returned(
+        "hv_echo",
+        h.sync("hv_echo", &hv(W::new().arg(), 11).bytes()),
+    );
+    assert_eq!(v, tok(11));
+    let v = h.returned(
+        "hv_list",
+        h.sync("hv_list", &hv(hv(W::new().arg().u32(2), 12), 13).bytes()),
+    );
+    assert_eq!(v, json!([tok(12), tok(13)]));
+    let v = h.returned(
+        "hv_box",
+        h.sync("hv_box", &hv(W::new().arg(), 14).i64(3).bytes()),
+    );
+    assert_eq!(v, json!({ "v": tok(14), "n": 3 }));
+    let v = h.returned(
+        "hv_make_box",
+        h.sync("hv_make_box", &hv(W::new().arg(), 15).bytes()),
+    );
+    assert_eq!(v, json!({ "v": tok(15), "n": 7 }));
+    let v = h.returned(
+        "hv_map",
+        h.sync("hv_map", &hv(W::new().arg().u32(1).str("k"), 16).bytes()),
+    );
+    assert_eq!(v, json!([["k", tok(16)]]));
+    let v = h.returned(
+        "hv_opt",
+        h.sync("hv_opt", &hv(W::new().arg().u8(1), 17).bytes()),
+    );
+    assert_eq!(v, tok(17));
+    let v = h.returned("hv_opt", h.sync("hv_opt", &W::new().arg().u8(0).bytes()));
+    assert_eq!(v, Json::Null);
+    let v = h.returned(
+        "hv_tuple",
+        h.sync("hv_tuple", &hv(W::new().arg(), 18).i64(9).bytes()),
+    );
+    assert_eq!(v, json!([tok(18), 9]));
+    // A union picks the host value member for tag 17 (identity).
+    let v = h.returned(
+        "hv_union",
+        h.sync("hv_union", &hv(W::new().arg(), 19).bytes()),
+    );
+    assert_eq!(v, json!({ "member": 0, "value": tok(19) }));
+    let v = h.returned(
+        "hv_union",
+        h.sync("hv_union", &W::new().arg().u8(2).i64(5).bytes()),
+    );
+    assert_eq!(v, json!({ "member": 1, "value": 5 }));
+    // Inside `unknown`, at depth.
+    let v = h.returned(
+        "hv_unknown",
+        h.sync("hv_unknown", &hv(W::new().arg().u8(7).u32(1), 20).bytes()),
+    );
+    assert_eq!(v, json!([tok(20)]));
+    let v = h.returned(
+        "hv_as_unknown",
+        h.sync("hv_as_unknown", &hv(W::new().arg(), 21).bytes()),
+    );
+    assert_eq!(v, tok(21));
+    // Thrown: self-describing, tag 17.
+    let r = h.sync("hv_throw", &hv(W::new().arg(), 22).bytes());
+    assert_eq!(r.0, THREW, "{}", text(&r));
+    assert_eq!(r.1, hv(W::new(), 22).bytes());
+    // The typed form needs the tag, and a host value is never an instance (tag 10).
+    let r = h.sync("hv_echo", &W::new().arg().u64(23).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(
+        text(&r).contains("expected a host value (tag 17)"),
+        "{}",
+        text(&r)
+    );
+    let value_id = h.describe["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["qualified_name"] == "baml.host.Value")
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap() as u32;
+    let r = h.sync(
+        "hv_unknown",
+        &W::new().arg().u8(10).u32(value_id).u64(24).bytes(),
+    );
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(text(&r).contains("tag 17"), "{}", text(&r));
+}
+
+/// Every token the host sends becomes one object and one `HOST_VALUE_DROPPED`
+/// event once the collector frees it: the same token sent twice is two
+/// events, a token crossing back out adds none, and the event names the call
+/// that brought it in.
+#[test]
+fn shared_host_values_are_dropped_once_per_send() {
+    let h = hv_host();
+    let mut calls = Vec::new();
+    for i in 0..20 {
+        let c = h.call("hv_drop", &hv(W::new().arg(), 1000 + i).bytes());
+        calls.push((c, 1000 + i));
+    }
+    for &(c, _) in &calls {
+        assert_eq!(h.wait(c, Duration::from_secs(60)).0, RETURNED);
+    }
+    // The same token twice, and returned each time.
+    for _ in 0..2 {
+        let v = h.returned(
+            "hv_echo",
+            h.run("hv_echo", &hv(W::new().arg(), 1100).bytes()),
+        );
+        assert_eq!(v, json!({ "host_value": 1100 }));
+    }
+    // Three tokens in one call.
+    let r = h.run(
+        "hv_list",
+        &hv(hv(hv(W::new().arg().u32(3), 1101), 1102), 1101).bytes(),
+    );
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let mut want: Vec<(u64, usize)> = (0..20).map(|i| (1000 + i, 1)).collect();
+    want.extend([(1100, 2), (1101, 2), (1102, 1)]);
+    h.collect_until_dropped(&want);
+    let dropped = h.hv_dropped.lock().unwrap().clone();
+    for (c, t) in calls {
+        assert!(
+            dropped.contains(&(c, t)),
+            "event for {t} names call {c}: {dropped:?}"
+        );
+    }
+}
+
+/// A host value kept in a BAML object stays alive across collections (no
+/// event while the object is reachable), through a handle the host holds or
+/// inside a call that collects, and is reported once after it is freed.
+#[test]
+fn shared_host_values_kept_across_collections() {
+    let h = hv_host();
+    let keeper = handle_of(&h.returned(
+        "hv_keeper",
+        h.sync("hv_keeper", &hv(W::new().arg(), 3000).bytes()),
+    ));
+    for _ in 0..5 {
+        let _ = h.sync("collect", &[]);
+    }
+    let v = h.returned(
+        "hv_from_keeper",
+        h.sync("hv_from_keeper", &W::new().arg().u64(keeper).bytes()),
+    );
+    assert_eq!(v, json!({ "host_value": 3000 }));
+    let v = h.returned(
+        "hv_churn",
+        h.sync("hv_churn", &hv(W::new().arg(), 3001).arg().i64(20).bytes()),
+    );
+    assert_eq!(v, json!({ "host_value": 3001 }));
+    for _ in 0..3 {
+        let _ = h.sync("collect", &[]);
+    }
+    assert_eq!(h.hv_drops(3000), 0, "dropped while the keeper holds it");
+    assert_eq!(h.release(keeper), OK);
+    h.collect_until_dropped(&[(3000, 1), (3001, 1)]);
+}
+
+/// Bytes the library refuses: a token it read gets its one event (the object
+/// it made is freed, or the token is reported at once when no object was
+/// made), so the host's count balances.
+#[test]
+fn shared_host_values_in_refused_bytes() {
+    let h = hv_host();
+    // The first element became an object; the second is not a host value.
+    let r = h.sync(
+        "hv_list",
+        &hv(W::new().arg().u32(2), 4000).u8(4).str("x").bytes(),
+    );
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    // Read, then a bad tag before any object was made.
+    let r = h.sync(
+        "hv_unknown",
+        &hv(W::new().arg().u8(7).u32(2), 4001).u8(99).bytes(),
+    );
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    // Truncated token: never read, no event.
+    let r = h.sync("hv_echo", &W::new().arg().u8(17).u32(4002).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    h.collect_until_dropped(&[(4000, 1), (4001, 1)]);
+    assert_eq!(h.hv_drops(4002), 0);
+}
+
+/// A host value still alive at shutdown sends no event, during shutdown or
+/// after a new init.
+#[test]
+fn shared_host_values_alive_at_shutdown() {
+    type ShutdownFn = unsafe extern "C" fn();
+    let path = pack_shared("boundary_hv_restart", HV_SRC);
+    let host = Host::load(&path, false);
+    let drain = |host: &Host| -> Vec<(u32, u64)> {
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 1024];
+        loop {
+            let mut ev = Ev::default();
+            // SAFETY: valid event and buffer.
+            let rc = unsafe { (host.next_event_fn)(&raw mut ev, buf.as_mut_ptr(), buf.len()) };
+            match rc {
+                OK => out.push((ev.kind, ev.host_fn)),
+                TOO_SMALL => buf.resize(ev.len as usize, 0),
+                _ => return out,
+            }
+        }
+    };
+    // Sanity: a freed one is reported.
+    let _ = host.sync("hv_drop", &hv(W::new().arg(), 5001).bytes());
+    let ok = host.wait_for(Duration::from_secs(60), |h| {
+        let _ = h.sync("collect", &[]);
+        drain(h).contains(&(5, 5001))
+    });
+    assert!(ok, "no event for 5001");
+    // Kept alive by a handle the host never releases.
+    let keeper = handle_of(&host.returned(
+        "hv_keeper",
+        host.sync("hv_keeper", &hv(W::new().arg(), 5000).bytes()),
+    ));
+    assert_ne!(keeper, 0);
+    // SAFETY: the symbols have the declared C signatures; no other thread uses this copy.
+    unsafe {
+        let shutdown: ShutdownFn = *host.lib.get(b"baml_lib_shutdown").unwrap();
+        let init: InitFn = *host.lib.get(b"baml_lib_init").unwrap();
+        shutdown();
+        assert_eq!(
+            init(
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut()
+            ),
+            OK
+        );
+    }
+    for _ in 0..5 {
+        let _ = host.sync("collect", &[]);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let evs = drain(&host);
+    assert!(
+        !evs.iter().any(|e| e.0 == 5),
+        "an event after shutdown: {evs:?}"
+    );
+    // SAFETY: as above.
+    unsafe {
+        let shutdown: ShutdownFn = *host.lib.get(b"baml_lib_shutdown").unwrap();
+        shutdown();
+    }
+}
+
+/// A host error becomes a `baml.errors.HostCallable` BAML code catches and
+/// reads, under `throws HostCallable`, a union with it, and no declared
+/// throws; its token is reported once when the error is freed.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_errors_are_caught_in_baml() {
+    let h = hv_host();
+    h.add_host_fn(701, |_| {
+        Some((
+            2,
+            he_bytes("boom", "RuntimeError", "python", Some("tb line"), 7001),
+        ))
+    });
+    let v = h.returned(
+        "he_fields",
+        h.run("he_fields", &host_fn_arg(W::new(), 701).bytes()),
+    );
+    assert_eq!(v, json!("RuntimeError|boom|python|tb line"));
+    h.add_host_fn(702, |_| {
+        Some((2, he_bytes("m", "KeyError", "python", None, 7002)))
+    });
+    let v = h.returned(
+        "he_fields",
+        h.run("he_fields", &host_fn_arg(W::new(), 702).bytes()),
+    );
+    assert_eq!(v, json!("KeyError|m|python|none"));
+    h.add_host_fn(703, |_| {
+        Some((2, he_bytes("u", "TypeError", "typescript", None, 7003)))
+    });
+    let v = h.returned(
+        "he_union",
+        h.run("he_union", &host_fn_arg(W::new(), 703).bytes()),
+    );
+    assert_eq!(v, json!("host TypeError"));
+    h.add_host_fn(704, |_| {
+        Some((2, he_bytes("a", "OSError", "python", None, 7004)))
+    });
+    let v = h.returned(
+        "he_any",
+        h.run("he_any", &host_fn_arg(W::new(), 704).bytes()),
+    );
+    assert_eq!(v, json!("host OSError"));
+    // A host can also send the class itself (tag 10) as a thrown value.
+    let hc = h.type_id("HostCallable");
+    h.add_host_fn(705, move |_| {
+        let mut w = W::new().u8(10).u32(hc);
+        w.0.extend(he_bytes("t10", "ValueError", "python", None, 7005));
+        Some((1, w.bytes()))
+    });
+    let v = h.returned(
+        "he_fields",
+        h.run("he_fields", &host_fn_arg(W::new(), 705).bytes()),
+    );
+    assert_eq!(v, json!("ValueError|t10|python|none"));
+    h.collect_until_dropped(&[(7001, 1), (7002, 1), (7003, 1), (7004, 1), (7005, 1)]);
+}
+
+/// A host error nobody catches leaves the call as `Threw` with the
+/// `HostCallable`, its `_handle` the host's token, so the host can give its
+/// caller the original exception back; returned or inside `unknown` the
+/// same.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_errors_come_back_out() {
+    let h = hv_host();
+    let fields = |msg: &str, token: u64| {
+        json!({
+            "message": msg, "class_name": "RuntimeError", "language": "python",
+            "traceback": "tb", "_handle": { "host_value": token },
+        })
+    };
+    h.add_host_fn(710, |_| {
+        Some((
+            2,
+            he_bytes("out", "RuntimeError", "python", Some("tb"), 7010),
+        ))
+    });
+    let r = h.run("he_uncaught", &host_fn_arg(W::new(), 710).bytes());
+    assert_eq!(r.0, THREW, "{}", text(&r));
+    let v = h.dyn_dec(&mut Rd::new(&r.1));
+    assert_eq!(
+        v,
+        json!({ "class": "HostCallable", "fields": fields("out", 7010) })
+    );
+    h.add_host_fn(711, |_| {
+        Some((
+            2,
+            he_bytes("ret", "RuntimeError", "python", Some("tb"), 7011),
+        ))
+    });
+    let v = h.returned(
+        "he_return",
+        h.run("he_return", &host_fn_arg(W::new(), 711).bytes()),
+    );
+    assert_eq!(v, fields("ret", 7011));
+    h.add_host_fn(712, |_| {
+        Some((
+            2,
+            he_bytes("unk", "RuntimeError", "python", Some("tb"), 7012),
+        ))
+    });
+    let v = h.returned(
+        "he_unknown",
+        h.run("he_unknown", &host_fn_arg(W::new(), 712).bytes()),
+    );
+    assert_eq!(
+        v,
+        json!({ "class": "HostCallable", "fields": fields("unk", 7012) })
+    );
+    h.collect_until_dropped(&[(7010, 1), (7011, 1), (7012, 1)]);
+}
+
+/// A host error through `call_sync` and `reply_sync`.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_errors_through_reply_sync() {
+    let h = hv_host();
+    let (rc, res, _) = h.sync_rc("he_fields", &host_fn_arg(W::new(), 720).bytes(), 0);
+    assert_eq!(rc, HOST_CALL);
+    let (rc, res, out) = h.reply_sync_rc(
+        res.reply,
+        2,
+        &he_bytes("s", "SyncError", "python", None, 7020),
+    );
+    assert_eq!(rc, OK);
+    let v = h.returned("he_fields", (res.status, out));
+    assert_eq!(v, json!("SyncError|s|python|none"));
+    h.collect_until_dropped(&[(7020, 1)]);
+}
+
+/// A host error where the throws type does not take `HostCallable` (`throws
+/// never`, another class) is a contract violation: the call ends Panicked
+/// with `HostContractViolation` carrying the host exception's class and
+/// language, and the token, read but never kept, is reported at once.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_errors_refused_by_the_throws_type() {
+    let h = hv_host();
+    h.add_host_fn(730, |_| {
+        Some((2, he_bytes("n", "ValueError", "python", None, 7030)))
+    });
+    let v = h.violation(&h.run("he_never", &host_fn_arg(W::new(), 730).bytes()));
+    assert_eq!(v["class_name"], "ValueError");
+    assert_eq!(v["language"], "python");
+    let m = v["message"].as_str().unwrap();
+    assert!(
+        m.contains("host function 730") && m.contains("does not accept"),
+        "{m}"
+    );
+    h.add_host_fn(731, |_| {
+        Some((2, he_bytes("o", "IOError", "typescript", None, 7031)))
+    });
+    let v = h.violation(&h.run("he_other", &host_fn_arg(W::new(), 731).bytes()));
+    assert_eq!(v["class_name"], "IOError");
+    assert_eq!(v["language"], "typescript");
+    h.collect_until_dropped(&[(7030, 1), (7031, 1)]);
+}
+
+/// Garbage, truncated and oversized host error records are contract
+/// violations, never a crash; a large one that parses is accepted.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_error_payloads() {
+    let h = hv_host();
+    let full = he_bytes("x", "E", "python", Some("tb"), 7040);
+    let bad: Vec<(&str, Vec<u8>)> = vec![
+        ("garbage", vec![0xff; 13]),
+        ("empty", Vec::new()),
+        ("truncated", full[..full.len() - 3].to_vec()),
+        ("trailing", [&full[..], &[0u8]].concat()),
+        ("huge length", W::new().u32(u32::MAX).str("x").bytes()),
+        ("bad presence byte", {
+            let mut b = W::new().str("x").str("E").str("python").u8(2).bytes();
+            b.extend(hv(W::new(), 7041).bytes());
+            b
+        }),
+        (
+            "no tag before the token",
+            W::new().str("x").str("E").str("py").u8(0).u64(7042).bytes(),
+        ),
+    ];
+    for (i, (what, bytes)) in bad.into_iter().enumerate() {
+        let id = 740 + i as u64;
+        h.add_host_fn(id, move |_| Some((2, bytes.clone())));
+        let v = h.violation(&h.run("he_fields", &host_fn_arg(W::new(), id).bytes()));
+        assert!(
+            v["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("host function {id}")),
+            "{what}: {v}"
+        );
+    }
+    // 1 MiB message and traceback: accepted.
+    let big = "m".repeat(1 << 20);
+    let bytes = he_bytes(&big, "BigError", "python", Some(&big), 7050);
+    h.add_host_fn(750, move |_| Some((2, bytes.clone())));
+    let v = h.returned(
+        "he_fields",
+        h.run("he_fields", &host_fn_arg(W::new(), 750).bytes()),
+    );
+    assert_eq!(
+        v.as_str().unwrap().len(),
+        2 * (1 << 20) + "BigError|".len() + "|python|".len()
+    );
+    // Unknown reply status: a violation too.
+    h.add_host_fn(751, |_| Some((3, dyn_int(1))));
+    let v = h.violation(&h.run("he_fields", &host_fn_arg(W::new(), 751).bytes()));
+    assert!(
+        v["message"].as_str().unwrap().contains("unknown status 3"),
+        "{v}"
+    );
+    h.collect_until_dropped(&[(7050, 1)]);
+}
+
+/// A host error that comes after the call was cancelled, or its deadline
+/// passed, is dropped (`UNKNOWN_REPLY`) and its token never counted.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_error_after_cancel_or_deadline() {
+    let h = hv_host();
+    h.add_host_fn(760, |_| None);
+    let reply_of = |h: &Host, c: u64| {
+        assert!(h.wait_for(Duration::from_secs(30), |h| {
+            h.seen_calls.lock().unwrap().iter().any(|x| x.0 == c)
+        }));
+        h.seen_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|x| x.0 == c)
+            .unwrap()
+            .1
+    };
+    let c = h.call("he_uncaught", &host_fn_arg(W::new(), 760).bytes());
+    let reply = reply_of(&h, c);
+    assert_eq!(h.cancel(c), OK);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    let late = he_bytes("late", "E", "python", None, 7060);
+    assert_eq!(h.host_reply(reply, 2, &late), UNKNOWN_REPLY);
+    let c = h.call_t("he_uncaught", &host_fn_arg(W::new(), 760).bytes(), 300);
+    let reply = reply_of(&h, c);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, TIMED_OUT);
+    let late = he_bytes("late", "E", "python", None, 7061);
+    assert_eq!(h.host_reply(reply, 2, &late), UNKNOWN_REPLY);
+    for _ in 0..5 {
+        let _ = h.sync("collect", &[]);
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(h.hv_drops(7060) + h.hv_drops(7061), 0);
+}
+
+/// The status says what ended the call: one that only computes past its
+/// deadline, or after `baml_lib_cancel`, runs to its end and reports its
+/// value, as today's back end does (it returned 5000000 for a 1 ms deadline).
+#[test]
+fn shared_compute_past_deadline_or_cancel_returns_its_value() {
+    let h = hv_host();
+    let n = 20_000_000;
+    let c = h.call_t("spin", &W::new().arg().i64(n).bytes(), 1);
+    let v = h.returned("spin", h.wait(c, Duration::from_secs(120)));
+    assert_eq!(v, json!(spin_value(n)));
+    let n = 300_000_000;
+    let c = h.call("spin", &W::new().arg().i64(n).bytes());
+    thread::sleep(Duration::from_millis(20));
+    let rc = h.cancel(c);
+    assert!(rc == OK || rc == UNKNOWN_CALL, "cancel returned {rc}");
+    let v = h.returned("spin", h.wait(c, Duration::from_secs(120)));
+    assert_eq!(v, json!(spin_value(n)));
 }

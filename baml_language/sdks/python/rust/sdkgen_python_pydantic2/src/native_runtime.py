@@ -323,7 +323,7 @@ _REPLY_RETURNED, _REPLY_THREW = 0, 1
 # the call Refused without giving anything to BAML code.
 _UNPARSEABLE = b"\xff"
 # The byte format this runtime reads (`"format"` in describe).
-_FORMAT = 4
+_FORMAT = 5
 
 
 def e_bigint(v, w):
