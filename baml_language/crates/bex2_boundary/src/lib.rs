@@ -42,6 +42,9 @@ mod decode;
 mod encode;
 mod format;
 mod handles;
+// Host functions wait for their reply, which needs task switching (aarch64).
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code, unused_imports))]
+mod hostfn;
 mod library;
 mod program;
 #[cfg(target_arch = "aarch64")]

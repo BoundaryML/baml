@@ -11,13 +11,13 @@ use std::{
     ptr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicPtr, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
 use bex2_heap_types::exports::{ExportExt, ExportTable, UnwindTable};
 
-use crate::library::{Config, Library, ProgramTables, Status};
+use crate::library::{Config, EventHeader, Library, ProgramTables, Status, SyncOutcome};
 
 pub const BAML_LIB_OK: i32 = 0;
 pub const BAML_LIB_TOO_SMALL: i32 = 1;
@@ -25,13 +25,16 @@ pub const BAML_LIB_EMPTY: i32 = 2;
 pub const BAML_LIB_ALREADY: i32 = 3;
 pub const BAML_LIB_UNKNOWN_CALL: i32 = 4;
 pub const BAML_LIB_UNKNOWN_HANDLE: i32 = 5;
+pub const BAML_LIB_HOST_CALL: i32 = 6;
+pub const BAML_LIB_UNKNOWN_REPLY: i32 = 7;
 pub const BAML_LIB_ERR_NOT_INITIALIZED: i32 = -1;
 pub const BAML_LIB_ERR_INVALID_ARGUMENT: i32 = -2;
 pub const BAML_LIB_ERR_INIT_FAILED: i32 = -3;
 pub const BAML_LIB_ERR_INTERNAL: i32 = -4;
 
-/// Event kind: a call finished.
-pub const BAML_LIB_EVENT_FINISHED: u32 = 1;
+pub use crate::library::{
+    EVENT_FINISHED as BAML_LIB_EVENT_FINISHED, EVENT_HOST_CALL as BAML_LIB_EVENT_HOST_CALL,
+};
 
 /// `baml_lib_config`.
 #[repr(C)]
@@ -49,8 +52,24 @@ pub struct BamlLibConfig {
 pub struct BamlLibResult {
     pub call: u64,
     pub status: u32,
-    pub reserved: u32,
+    /// `BAML_LIB_EVENT_FINISHED` or `BAML_LIB_EVENT_HOST_CALL`.
+    pub kind: u32,
     pub len: u64,
+    /// For a host call: the id to answer with `baml_lib_reply_sync`.
+    pub reply: u64,
+    /// For a host call: the host function id the host passed.
+    pub host_fn: u64,
+}
+
+impl BamlLibResult {
+    const ZERO: Self = Self {
+        call: 0,
+        status: 0,
+        kind: 0,
+        len: 0,
+        reply: 0,
+        host_fn: 0,
+    };
 }
 
 /// `baml_lib_event`.
@@ -60,6 +79,10 @@ pub struct BamlLibEvent {
     pub kind: u32,
     pub status: u32,
     pub len: u64,
+    /// `BAML_LIB_EVENT_HOST_CALL`: the id to answer with `baml_lib_host_reply`.
+    pub reply: u64,
+    /// `BAML_LIB_EVENT_HOST_CALL` / `BAML_LIB_EVENT_HOST_FN_DROPPED`: the host function id.
+    pub host_fn: u64,
 }
 
 unsafe extern "C" {
@@ -72,7 +95,7 @@ unsafe extern "C" {
 }
 
 /// The running library (`Arc::into_raw`), until `baml_lib_shutdown`.
-static LIB: AtomicPtr<Library> = AtomicPtr::new(ptr::null_mut());
+use crate::library::ACTIVE as LIB;
 /// Threads between loading `LIB` and counting their reference (`lib_arc`).
 static ENTERING: AtomicUsize = AtomicUsize::new(0);
 /// Serializes `init` and `shutdown`.
@@ -321,14 +344,7 @@ pub unsafe extern "C" fn baml_lib_call_sync(
     if !result.is_null() {
         // Defined contents on every error return.
         // SAFETY: caller contract.
-        unsafe {
-            *result = BamlLibResult {
-                call: 0,
-                status: 0,
-                reserved: 0,
-                len: 0,
-            };
-        }
+        unsafe { *result = BamlLibResult::ZERO };
     }
     guard(BAML_LIB_ERR_INTERNAL, || {
         // Counted: shutdown may run while this thread computes or waits.
@@ -344,22 +360,150 @@ pub unsafe extern "C" fn baml_lib_call_sync(
         }) else {
             return BAML_LIB_ERR_INVALID_ARGUMENT;
         };
-        let (call, status, data) = lib.call_sync(target_kind, target, bytes, timeout_ms);
+        let (call, outcome) = lib.call_sync(target_kind, target, bytes, timeout_ms);
         // SAFETY: caller contract.
-        unsafe {
-            *result = BamlLibResult {
+        unsafe { report_sync(&lib, call, outcome, buf, result) }
+    })
+}
+
+/// Fills `*result` and `out` for a `call_sync` / `reply_sync` outcome.
+///
+/// # Safety
+/// `result` is writable.
+unsafe fn report_sync(
+    lib: &Library,
+    call: u64,
+    outcome: SyncOutcome,
+    buf: &mut [u8],
+    result: *mut BamlLibResult,
+) -> i32 {
+    let (res, data, keep_id, ok) = match outcome {
+        SyncOutcome::Finished(status, data) => (
+            BamlLibResult {
                 call,
                 status: status as u32,
-                reserved: 0,
+                kind: BAML_LIB_EVENT_FINISHED,
                 len: data.len() as u64,
-            };
-        }
-        if data.len() <= buf.len() {
-            buf[..data.len()].copy_from_slice(&data);
+                reply: 0,
+                host_fn: 0,
+            },
+            data,
+            call,
+            BAML_LIB_OK,
+        ),
+        SyncOutcome::HostCall(msg) => (
+            BamlLibResult {
+                call,
+                status: 0,
+                kind: BAML_LIB_EVENT_HOST_CALL,
+                len: msg.args.len() as u64,
+                reply: msg.reply,
+                host_fn: msg.host_fn,
+            },
+            msg.args,
+            msg.reply,
+            BAML_LIB_HOST_CALL,
+        ),
+    };
+    let status = res.status;
+    // SAFETY: caller contract.
+    unsafe { *result = res };
+    if data.len() <= buf.len() {
+        buf[..data.len()].copy_from_slice(&data);
+        ok
+    } else {
+        let status = if status == 0 {
+            Status::Returned
+        } else {
+            status_from(status)
+        };
+        lib.keep(keep_id, status, data);
+        BAML_LIB_TOO_SMALL
+    }
+}
+
+fn status_from(code: u32) -> Status {
+    match code {
+        1 => Status::Threw,
+        2 => Status::Panicked,
+        3 => Status::Exited,
+        4 => Status::Cancelled,
+        5 => Status::TimedOut,
+        6 => Status::Refused,
+        _ => Status::Returned,
+    }
+}
+
+/// Answers a host call (a `BAML_LIB_EVENT_HOST_CALL` event) from any thread:
+/// `status` 0 = the host function returned, 1 = it threw; `bytes` is one
+/// self-describing value (the result, or the error to throw in BAML).
+/// `BAML_LIB_UNKNOWN_REPLY` when the id is unknown or already answered (for
+/// example, the call was cancelled meanwhile); the answer is then dropped.
+///
+/// # Safety
+/// `bytes` is null (with `len == 0`) or `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_host_reply(
+    reply: u64,
+    status: u32,
+    bytes: *const u8,
+    len: usize,
+) -> i32 {
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        // SAFETY: caller contract.
+        let Some(data) = (unsafe { input(bytes, len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        if lib.host_reply(reply, status, data) {
             BAML_LIB_OK
         } else {
-            lib.keep(call, status, data);
-            BAML_LIB_TOO_SMALL
+            BAML_LIB_UNKNOWN_REPLY
+        }
+    })
+}
+
+/// Answers a host call that `baml_lib_call_sync` returned (`BAML_LIB_HOST_CALL`),
+/// then keeps waiting for that call: returns like `baml_lib_call_sync`.
+/// `BAML_LIB_UNKNOWN_REPLY` when the id is unknown or its call no longer waits.
+///
+/// # Safety
+/// As [`baml_lib_host_reply`] and [`baml_lib_call_sync`].
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn baml_lib_reply_sync(
+    reply: u64,
+    status: u32,
+    bytes: *const u8,
+    len: usize,
+    out: *mut u8,
+    out_cap: usize,
+    result: *mut BamlLibResult,
+) -> i32 {
+    if !result.is_null() {
+        // SAFETY: caller contract.
+        unsafe { *result = BamlLibResult::ZERO };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        // Counted, as in `call_sync`: this thread keeps waiting for that call.
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if result.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        // SAFETY: caller contract.
+        let (Some(data), Some(buf)) = (unsafe { input(bytes, len) }, unsafe {
+            output(out, out_cap)
+        }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match lib.reply_sync(reply, status, data) {
+            // SAFETY: caller contract.
+            Some((call, outcome)) => unsafe { report_sync(&lib, call, outcome, buf, result) },
+            None => BAML_LIB_UNKNOWN_REPLY,
         }
     })
 }
@@ -443,14 +587,16 @@ pub unsafe extern "C" fn baml_lib_next_event(
         let Some(buf) = (unsafe { output(out, cap) }) else {
             return BAML_LIB_ERR_INVALID_ARGUMENT;
         };
-        let fill = |(call, status, len): (u64, Status, usize)| {
+        let fill = |h: EventHeader| {
             // SAFETY: caller contract.
             unsafe {
                 *ev = BamlLibEvent {
-                    call,
-                    kind: BAML_LIB_EVENT_FINISHED,
-                    status: status as u32,
-                    len: len as u64,
+                    call: h.call,
+                    kind: h.kind,
+                    status: h.status as u32,
+                    len: h.len as u64,
+                    reply: h.reply,
+                    host_fn: h.host_fn,
                 };
             }
         };

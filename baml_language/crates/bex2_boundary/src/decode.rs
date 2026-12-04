@@ -11,11 +11,11 @@
 //! of values is bounded by the input size (see [`Reader`]). Arbitrary bytes
 //! produce an error, never a crash.
 
-use std::ptr;
+use std::{ptr, sync::Arc};
 
 use bex2_heap::OSWorker;
 use bex2_heap_types::{
-    exports::ExportedFunc,
+    exports::{ExportedFunc, FnSig},
     object::{ClassObject, FieldDesc, InstanceObject, TypeKind, TypeObject},
     value::{Value, atomic_store_value_pub, tag},
 };
@@ -26,14 +26,16 @@ use crate::{
         ARG_OMITTED, ARG_PRESENT, FUNCTION_ARG_HANDLE, FUNCTION_ARG_HOST, MAX_DEPTH, Reader,
         dyn_tag, handle_kind,
     },
-    handles::HandleTable,
+    handles::{HandleTable, Origin},
+    library::EventSink,
     program::{
-        Program, class_fields, class_name, enum_variants, is_erased, is_opaque_class, static_str,
-        type_args,
+        Program, class_fields, class_name, enum_variants, is_erased, is_opaque_class, sig_params,
+        static_str, type_args,
     },
 };
 
-/// Decodes the argument bytes of `func` into `args[0..param_count]`.
+/// Decodes the argument bytes of exported function `func_id` into
+/// `args[0..param_count]`.
 ///
 /// Each parameter is preceded by a presence byte: [`ARG_PRESENT`] then the
 /// value, or [`ARG_OMITTED`] (only for a parameter with a default).
@@ -44,18 +46,35 @@ use crate::{
 pub unsafe fn decode_arguments(
     program: &Program,
     handles: &HandleTable,
+    host: Option<&HostCtx>,
     worker: &mut OSWorker,
-    func: &'static ExportedFunc,
+    func_id: u32,
     bytes: &[u8],
     args: *mut Value,
 ) -> Result<(), String> {
+    let func: &'static ExportedFunc = program
+        .func(func_id)
+        .ok_or_else(|| format!("no function with id {func_id}"))?;
+    let info = program.info(func_id);
     let mut d = Decoder {
         program,
         handles,
+        host,
         worker,
         r: Reader::new(bytes),
+        param: Origin::UNKNOWN,
     };
     for (i, p) in Program::params(func).iter().enumerate() {
+        // What a function value or future passed here must have been issued as.
+        d.param = Origin {
+            type_hash: info.param_hashes.get(i).copied().unwrap_or(0),
+            sig: info
+                .param_sigs
+                .get(i)
+                .copied()
+                .flatten()
+                .map_or(ptr::null(), ptr::from_ref),
+        };
         // SAFETY: parameter names are static strings.
         let name = unsafe { static_str(p.name_ptr, p.name_len) };
         let marker =
@@ -88,36 +107,43 @@ pub unsafe fn decode_arguments(
 
 /// Decodes the arguments of a call through a function value: `u32 count`,
 /// then `count` self-describing values, into `args[skip..skip + count]`.
-/// `count` must equal `expected`.
+/// Each is checked against the value's declared parameter type (`sig`, which
+/// must be exact: see [`FnSig::checked`]).
 ///
 /// # Safety
-/// As [`decode_arguments`]; `args` has `skip + expected` GC-scanned slots.
+/// As [`decode_arguments`]; `args` has `skip + param_count` GC-scanned slots.
 pub unsafe fn decode_callable_arguments(
     program: &Program,
     handles: &HandleTable,
     worker: &mut OSWorker,
+    sig: &FnSig,
     bytes: &[u8],
     args: *mut Value,
     skip: usize,
-    expected: usize,
 ) -> Result<(), String> {
     let mut d = Decoder {
         program,
         handles,
+        host: None,
         worker,
         r: Reader::new(bytes),
+        param: Origin::UNKNOWN,
     };
+    let params = sig_params(sig);
     let count = d.r.u32()? as usize;
-    if count != expected {
+    if count != params.len() {
         return Err(format!(
-            "this function value takes {expected} arguments, got {count}"
+            "this function value takes {} arguments, got {count}",
+            params.len()
         ));
     }
-    for i in 0..count {
+    for (i, &ty) in params.iter().enumerate() {
+        if ty.is_null() {
+            return Err(format!("argument {i}: the parameter type is not known"));
+        }
         let dv = d.read_dyn(0).map_err(|e| format!("argument {i}: {e}"))?;
         // SAFETY: forwarded contract.
-        let v =
-            unsafe { d.build(&dv, ptr::null(), 0) }.map_err(|e| format!("argument {i}: {e}"))?;
+        let v = unsafe { d.build(&dv, ty, 0) }.map_err(|e| format!("argument {i}: {e}"))?;
         // SAFETY: `skip + i < skip + expected`; nothing allocated since `v` was built.
         unsafe { *args.add(skip + i) = v };
     }
@@ -128,6 +154,41 @@ pub unsafe fn decode_callable_arguments(
         ));
     }
     Ok(())
+}
+
+/// Where host functions passed as arguments report: the event sink (for
+/// their drop notice) and the call that created them (for routing).
+pub struct HostCtx {
+    pub sink: Arc<EventSink>,
+    pub call: u64,
+}
+
+/// Decodes one self-describing value (a host function's reply) on `worker`,
+/// which must be running a task, as a value of the exact type `ty` (the
+/// declared return or throws type the compiled caller assumes). No trailing bytes.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub fn decode_result_value(
+    program: &Program,
+    handles: &HandleTable,
+    worker: &mut OSWorker,
+    bytes: &[u8],
+    ty: *const TypeObject,
+) -> Result<Value, String> {
+    let mut d = Decoder {
+        program,
+        handles,
+        host: None,
+        worker,
+        r: Reader::new(bytes),
+        param: Origin::UNKNOWN,
+    };
+    let dv = d.read_dyn(0)?;
+    // SAFETY: a running worker; the caller stores the value before allocating again.
+    let v = unsafe { d.build(&dv, ty, 0) }?;
+    if d.r.remaining() != 0 {
+        return Err(format!("{} trailing bytes", d.r.remaining()));
+    }
+    Ok(v)
 }
 
 /// A value read in the self-describing form, before it is built on the heap.
@@ -147,6 +208,8 @@ enum Dyn<'a> {
     Instance(*const ClassObject, Vec<Dyn<'a>>),
     /// A handle, with the tag and class (for an instance) of its value when read.
     Handle(u64, u32, *const ClassObject),
+    /// A host function id, and the exact signature it is called with.
+    HostFn(u64, *const FnSig),
     Enum(*const ClassObject, u32),
 }
 
@@ -166,6 +229,7 @@ impl Dyn<'_> {
             Dyn::Instance(..) => "class instance",
             Dyn::Enum(..) => "enum value",
             Dyn::Handle(..) => "handle",
+            Dyn::HostFn(..) => "host function",
         }
     }
 }
@@ -173,8 +237,13 @@ impl Dyn<'_> {
 struct Decoder<'p, 'w, 'a> {
     program: &'p Program,
     handles: &'p HandleTable,
+    host: Option<&'p HostCtx>,
     worker: &'w mut OSWorker,
     r: Reader<'a>,
+    /// The declared type of the top-level parameter being decoded: function
+    /// values and futures carry no type at run time, so one is accepted only
+    /// as a whole parameter whose type equals the one it was issued under.
+    param: Origin,
 }
 
 fn arg(t: &TypeObject, i: usize) -> *const TypeObject {
@@ -371,6 +440,11 @@ impl<'a> Decoder<'_, '_, 'a> {
     /// Reads a `u64` handle and records what its value is (on the worker).
     fn read_handle(&mut self) -> Result<Dyn<'a>, String> {
         let id = self.r.u64()?;
+        self.handle_dyn(id)
+    }
+
+    /// What handle `id`'s value is (on the worker).
+    fn handle_dyn(&self, id: u64) -> Result<Dyn<'a>, String> {
         let v = self
             .handles
             .get(id)
@@ -382,6 +456,50 @@ impl<'a> Decoder<'_, '_, 'a> {
             ptr::null()
         };
         Ok(Dyn::Handle(id, v.type_id(), class))
+    }
+
+    /// Reads a function or future handle at `depth`: only a whole parameter
+    /// (depth 0) whose declared type is the one the handle was issued under.
+    fn read_typed_handle(&mut self, depth: usize, what: &str) -> Result<Dyn<'a>, String> {
+        let id = self.r.u64()?;
+        let (_, origin) = self
+            .handles
+            .get_with_origin(id)
+            .ok_or_else(|| format!("unknown or released handle {id:#x}"))?;
+        if depth != 0 {
+            return Err(format!(
+                "a {what} can only be passed as a whole parameter of its exact type"
+            ));
+        }
+        if origin.type_hash == 0 || origin.type_hash != self.param.type_hash {
+            return Err(format!(
+                "the {what} was not issued with this parameter's exact type"
+            ));
+        }
+        self.handle_dyn(id)
+    }
+
+    /// Reads a host function id (`u64`) at `depth`.
+    fn read_host_fn(&mut self, depth: usize) -> Result<Dyn<'a>, String> {
+        let id = self.r.u64()?;
+        if !cfg!(target_arch = "aarch64") {
+            return Err("host functions need task switching, which this platform lacks".into());
+        }
+        if self.host.is_none() {
+            return Err("a host function cannot be passed here".into());
+        }
+        // The library checks every reply against the declared result type, so
+        // that type must be exact.
+        let sig = self.param.sig;
+        // SAFETY: a non-null signature is static `.rodata`.
+        if depth != 0 || sig.is_null() || unsafe { (*sig).checked } != 1 {
+            return Err(
+                "a host function can only be passed as a whole parameter whose function type \
+                 is exact (no type parameters, function values or futures)"
+                    .into(),
+            );
+        }
+        Ok(Dyn::HostFn(id, sig))
     }
 
     /// The value of a handle read earlier (it may have been released since).
@@ -552,8 +670,18 @@ impl<'a> Decoder<'_, '_, 'a> {
                 if kind > handle_kind::OBJECT {
                     return Err(format!("invalid handle kind {kind}"));
                 }
+                // Function values and futures carry no type to check here.
+                if matches!(d, Dyn::Handle(_, tg, _) if tg == tag::FUTURE || tag::is_callable_tag(tg))
+                {
+                    return Err(
+                        "a function value or future can only be passed as a whole parameter of \
+                         its exact type"
+                            .to_string(),
+                    );
+                }
                 d
             }
+            dyn_tag::HOST_FUNCTION => self.read_host_fn(depth)?,
             dyn_tag::UNLISTED_INSTANCE | dyn_tag::UNLISTED_ENUM => {
                 return Err(
                     "a host cannot send a value of a type that is not in the export table"
@@ -669,19 +797,17 @@ impl<'a> Decoder<'_, '_, 'a> {
             }
             TypeKind::Function => match self.r.u8()? {
                 FUNCTION_ARG_HANDLE => {
-                    let d = self.read_handle()?;
+                    let d = self.read_typed_handle(depth, "function value")?;
                     if !matches!(d, Dyn::Handle(_, tg, _) if tag::is_callable_tag(tg)) {
                         return Err("the handle does not name a function".to_string());
                     }
                     d
                 }
-                FUNCTION_ARG_HOST => {
-                    return Err("host functions are not supported yet".to_string());
-                }
+                FUNCTION_ARG_HOST => self.read_host_fn(depth)?,
                 other => return Err(format!("invalid function argument kind {other}")),
             },
             TypeKind::Future => {
-                let d = self.read_handle()?;
+                let d = self.read_typed_handle(depth, "future")?;
                 if !matches!(d, Dyn::Handle(_, tg, _) if tg == tag::FUTURE) {
                     return Err("the handle does not name a future".to_string());
                 }
@@ -799,6 +925,10 @@ impl<'a> Decoder<'_, '_, 'a> {
             Dyn::Instance(class, fields) => unsafe { self.build_instance(*class, fields, depth)? },
             Dyn::Enum(class, idx) => enum_value(*class, *idx)?,
             Dyn::Handle(id, ..) => self.handle_value(*id)?,
+            Dyn::HostFn(id, sig) => {
+                let host = self.host.ok_or("a host function cannot be passed here")?;
+                crate::hostfn::new_host_closure(self.worker, &host.sink, *id, host.call, *sig)
+            }
         })
     }
 
@@ -1082,6 +1212,7 @@ fn rank(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> Option<Rank> {
         (Dyn::Handle(_, tg, _), TypeKind::Function) if tag::is_callable_tag(*tg) => {
             Some(Rank::Natural)
         }
+        (Dyn::HostFn(..), TypeKind::Function) => Some(Rank::Natural),
         _ => None,
     }
 }
@@ -1226,7 +1357,9 @@ fn natural(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> bool {
             | TypeKind::Bigint
             | TypeKind::Null,
         )
-        | (Dyn::Instance(..) | Dyn::Enum(..) | Dyn::Handle(..), _) => own_type_matches(d, t),
+        | (Dyn::Instance(..) | Dyn::Enum(..) | Dyn::Handle(..) | Dyn::HostFn(..), _) => {
+            own_type_matches(d, t)
+        }
         _ => false,
     }
 }
@@ -1373,6 +1506,7 @@ fn own_type_matches(d: &Dyn<'_>, t: &TypeObject) -> bool {
         }
         (Dyn::Handle(_, tg, c), TypeKind::Class) => *tg == tag::INSTANCE && ptr::eq(*c, t.class),
         (Dyn::Handle(_, tg, _), TypeKind::Function) => tag::is_callable_tag(*tg),
+        (Dyn::HostFn(..), TypeKind::Function) => true,
         (Dyn::Handle(_, tg, _), TypeKind::Future) => *tg == tag::FUTURE,
         _ => false,
     }

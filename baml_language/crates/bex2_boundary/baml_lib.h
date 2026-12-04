@@ -49,6 +49,8 @@ extern "C" {
 #define BAML_LIB_ALREADY 3               /* already initialized */
 #define BAML_LIB_UNKNOWN_CALL 4          /* no such call (finished, or never started) */
 #define BAML_LIB_UNKNOWN_HANDLE 5        /* no such handle (released, or never given out) */
+#define BAML_LIB_HOST_CALL 6             /* call_sync / reply_sync: BAML called a host function */
+#define BAML_LIB_UNKNOWN_REPLY 7         /* no such host call waiting (answered, or cancelled) */
 #define BAML_LIB_ERR_NOT_INITIALIZED (-1)
 #define BAML_LIB_ERR_INVALID_ARGUMENT (-2) /* null pointer with a non-zero length */
 #define BAML_LIB_ERR_INIT_FAILED (-3)      /* init failed: program init threw, or a worker
@@ -71,8 +73,17 @@ extern "C" {
                                       self-describing (see README.md, "Calls through a
                                       function value") */
 
-/* Event kinds. */
-#define BAML_LIB_EVENT_FINISHED 1
+/* Event kinds (also `baml_lib_result.kind`). */
+#define BAML_LIB_EVENT_FINISHED 1       /* a call finished: status and bytes as in README.md */
+#define BAML_LIB_EVENT_HOST_CALL 2      /* BAML called host function `host_fn`; bytes = u32
+                                           count, then the arguments self-describing; answer
+                                           with baml_lib_host_reply(reply, ...) */
+#define BAML_LIB_EVENT_HOST_FN_DROPPED 3 /* the closure for host function `host_fn` was
+                                           collected: the host may forget that function */
+
+/* Status of a host function's answer (baml_lib_host_reply, baml_lib_reply_sync). */
+#define BAML_LIB_REPLY_RETURNED 0       /* bytes = the result, self-describing */
+#define BAML_LIB_REPLY_THREW 1          /* bytes = a value BAML code receives as thrown */
 
 typedef struct {
     uint32_t size;      /* sizeof(baml_lib_config); fields beyond it are not read */
@@ -83,16 +94,21 @@ typedef struct {
 
 typedef struct {
     uint64_t call;     /* call id (for baml_lib_take) */
-    uint32_t status;   /* BAML_LIB_RETURNED, ... */
-    uint32_t reserved;
-    uint64_t len;      /* length of the result bytes */
+    uint32_t status;   /* BAML_LIB_RETURNED, ... (kind FINISHED) */
+    uint32_t kind;     /* BAML_LIB_EVENT_FINISHED or BAML_LIB_EVENT_HOST_CALL */
+    uint64_t len;      /* length of the bytes (the result, or the host call's arguments) */
+    uint64_t reply;    /* HOST_CALL: the id to answer with baml_lib_reply_sync */
+    uint64_t host_fn;  /* HOST_CALL: the host function id */
 } baml_lib_result;
 
 typedef struct {
-    uint64_t call;     /* call id returned by baml_lib_call */
-    uint32_t kind;     /* BAML_LIB_EVENT_FINISHED */
-    uint32_t status;   /* BAML_LIB_RETURNED, ... */
+    uint64_t call;     /* call id returned by baml_lib_call (or of the call_sync, for a host
+                          call made while it runs) */
+    uint32_t kind;     /* BAML_LIB_EVENT_* */
+    uint32_t status;   /* FINISHED, UNHANDLED: BAML_LIB_RETURNED, ... */
     uint64_t len;      /* length of the event bytes */
+    uint64_t reply;    /* HOST_CALL: the id to answer with baml_lib_host_reply */
+    uint64_t host_fn;  /* HOST_CALL, HOST_FN_DROPPED: the host function id */
 } baml_lib_event;
 
 /*
@@ -203,6 +219,12 @@ uint64_t baml_lib_call(uint32_t target_kind, uint64_t target, const uint8_t *arg
  * were copied into `out`, or BAML_LIB_TOO_SMALL when they did not fit: then
  * `result->len` is the needed length and the bytes are kept for
  * baml_lib_take(result->call, ...). On a negative return `*result` is zeroed.
+ * Returns BAML_LIB_HOST_CALL when the call needs a host function the host
+ * passed: `result->kind` is BAML_LIB_EVENT_HOST_CALL, `host_fn` and `reply`
+ * say which, and `out` holds the arguments. When they do not fit, the return
+ * is BAML_LIB_TOO_SMALL with that same `result`, and the arguments are kept
+ * for baml_lib_take(result->reply, ...). Answer with baml_lib_reply_sync,
+ * which then keeps waiting for the call.
  */
 int32_t baml_lib_call_sync(uint32_t target_kind, uint64_t target, const uint8_t *args,
                            size_t args_len, uint64_t timeout_ms, uint8_t *out, size_t out_cap,
@@ -225,6 +247,26 @@ int32_t baml_lib_take(uint64_t call, uint8_t *out, size_t cap, size_t *len);
  * when it returns).
  */
 int32_t baml_lib_cancel(uint64_t call);
+
+/*
+ * Answers a host call (a BAML_LIB_EVENT_HOST_CALL event), from any thread:
+ * `status` BAML_LIB_REPLY_RETURNED or BAML_LIB_REPLY_THREW, `bytes` one
+ * self-describing value. A returned value is checked against the function
+ * type the BAML code declared; one that does not fit is thrown in BAML as an
+ * error. Returns BAML_LIB_UNKNOWN_REPLY when the id is unknown or already
+ * answered (the call was cancelled meanwhile, for example): the answer is
+ * dropped. A host that never answers can cancel the call.
+ */
+int32_t baml_lib_host_reply(uint64_t reply, uint32_t status, const uint8_t *bytes, size_t len);
+
+/*
+ * Answers a host call that baml_lib_call_sync (or this function) returned
+ * with BAML_LIB_HOST_CALL, then keeps waiting for that call: returns and
+ * fills `*result` / `out` like baml_lib_call_sync. BAML_LIB_UNKNOWN_REPLY
+ * when the id is unknown or its call no longer waits.
+ */
+int32_t baml_lib_reply_sync(uint64_t reply, uint32_t status, const uint8_t *bytes, size_t len,
+                            uint8_t *out, size_t out_cap, baml_lib_result *result);
 
 /*
  * A file descriptor that is readable exactly while at least one event is

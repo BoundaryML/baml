@@ -25,7 +25,7 @@ use bex2_scheduler::snapshot_array_len_and_storage;
 
 use crate::{
     format::{MAX_DEPTH, Writer, dyn_tag, handle_kind},
-    handles::HandleTable,
+    handles::{HandleTable, Origin},
     program::{Program, class_fields, class_name, enum_variants, is_opaque_class, type_args},
 };
 
@@ -38,6 +38,9 @@ pub struct Encoder<'a> {
     path: Vec<usize>,
     /// Handles created by this encoding, released again if it fails.
     added: Vec<u64>,
+    /// The declared type of the top-level value, recorded on a handle made
+    /// for a top-level function value or future (see `handles::Origin`).
+    origin: Origin,
 }
 
 impl<'a> Encoder<'a> {
@@ -49,7 +52,14 @@ impl<'a> Encoder<'a> {
             out: Vec::with_capacity(64),
             path: Vec::new(),
             added: Vec::new(),
+            origin: Origin::UNKNOWN,
         }
+    }
+
+    /// Records `origin` on a handle made for the top-level value.
+    pub fn with_origin(mut self, origin: Origin) -> Self {
+        self.origin = origin;
+        self
     }
 
     /// Releases the handles this encoding created (after an error: the host
@@ -62,8 +72,8 @@ impl<'a> Encoder<'a> {
 
     /// Writes a new handle for `v` (a live value; the worker is running, so it
     /// cannot move before the table holds it).
-    fn put_handle(&mut self, v: Value) {
-        let h = self.handles.insert(v);
+    fn put_handle(&mut self, v: Value, origin: Origin) {
+        let h = self.handles.insert(v, origin);
         self.added.push(h);
         self.out.put_u64(h);
     }
@@ -232,14 +242,25 @@ impl<'a> Encoder<'a> {
                 if !tag::is_callable_tag(v.type_id()) {
                     return Err(mismatch("function", v.type_id()));
                 }
-                self.put_handle(v);
+                // Only a top-level value has a known declared type.
+                let origin = if depth == 0 {
+                    self.origin
+                } else {
+                    Origin::UNKNOWN
+                };
+                self.put_handle(v, origin);
                 Ok(())
             }
             TypeKind::Future => {
                 if v.type_id() != tag::FUTURE {
                     return Err(mismatch("future", v.type_id()));
                 }
-                self.put_handle(v);
+                let origin = if depth == 0 {
+                    self.origin
+                } else {
+                    Origin::UNKNOWN
+                };
+                self.put_handle(v, origin);
                 Ok(())
             }
             TypeKind::Type => Err(format!(
@@ -356,13 +377,13 @@ impl<'a> Encoder<'a> {
             }
             t if tag::is_callable_tag(t) => {
                 self.out.put_u8(dyn_tag::HANDLE);
-                self.put_handle(v);
+                self.put_handle(v, Origin::UNKNOWN);
                 self.out.put_u8(handle_kind::FUNCTION);
                 Ok(())
             }
             tag::FUTURE => {
                 self.out.put_u8(dyn_tag::HANDLE);
-                self.put_handle(v);
+                self.put_handle(v, Origin::UNKNOWN);
                 self.out.put_u8(handle_kind::FUTURE);
                 Ok(())
             }
@@ -402,7 +423,7 @@ impl<'a> Encoder<'a> {
         let class: &ClassObject = unsafe { &*(*inst).class };
         if is_opaque_class(class) {
             // The typed form of an opaque object is its handle.
-            self.put_handle(v);
+            self.put_handle(v, Origin::UNKNOWN);
             return Ok(());
         }
         self.enter(v, depth)?;
@@ -434,7 +455,7 @@ impl<'a> Encoder<'a> {
         let cls = unsafe { &*class };
         if is_opaque_class(cls) {
             self.out.put_u8(dyn_tag::HANDLE);
-            self.put_handle(v);
+            self.put_handle(v, Origin::UNKNOWN);
             self.out.put_u8(handle_kind::OBJECT);
             return Ok(());
         }

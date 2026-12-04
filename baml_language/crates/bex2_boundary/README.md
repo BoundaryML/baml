@@ -68,7 +68,7 @@ A value is written in one of two forms.
 | `unknown`, interface | the self-describing form |
 | erased (`"kind": "erased"`: a type parameter, the self-reference of a recursive alias, a resource or prompt type) | host → library: refused, whatever the value. Compiled code still assumes the declared type there, which the library cannot know (a `Box<T>`'s field `value`, read as a `Person` by `Box<Person>` code). Library → host: the value's own type decides (the self-describing form), which is always safe to read; such values reach a host only through `unknown` |
 | function, library → host | `u64` handle |
-| function, host → library | `u8` kind, then `u64`: kind `0` = a handle the host got from the library (it must name a function); kind `1` = a host function id (not supported yet; refused) |
+| function, host → library | `u8` kind, then `u64`: kind `0` = a handle the host got from the library (it must name a function issued under exactly this type, see Handles); kind `1` = a host function id (see Host functions) |
 | future | `u64` handle (both directions; host to library it must name a future) |
 | type | refused |
 
@@ -115,7 +115,8 @@ A tag byte, then:
 | 9 | tuple | `len`, then each item self-describing |
 | 10 | instance of a listed class | `u32` type id, then the fields in the **typed** form |
 | 11 | value of a listed enum | `u32` type id, `u32` variant index |
-| 12 | handle | `u64` handle, then `u8` kind: `0` function, `1` future, `2` object. Same layout both ways; the library ignores the kind it receives. Instances of listed opaque classes use tag 10 instead (type id, then the handle) |
+| 12 | handle | `u64` handle, then `u8` kind: `0` function, `1` future, `2` object. Same layout both ways; the library ignores the kind it receives. Host → library, a function or future handle is refused here (it carries no type to check, see Handles). Instances of listed opaque classes use tag 10 instead (type id, then the handle) |
+| 15 | host function | `u64` host function id. Host → library only, and refused wherever the value is self-describing (it has no declared function type there) |
 | 13 | instance of a class that is not listed | class name (`len`, UTF-8), `len` field count, then per field: name (`len`, UTF-8) and the value self-describing. Library → host only (thrown runtime errors, for example) |
 | 14 | value of an enum that is not listed | enum name, variant name (each `len`, UTF-8). Library → host only |
 
@@ -145,6 +146,15 @@ passed back, including across garbage collections. Every time the library
 returns such a value it creates a new handle, even for an object the host
 already holds.
 
+Function values and futures carry no type at run time, so the library
+checks them against the type it issued them under: a handle for one is
+accepted only as a whole parameter (not inside a list, a class or an
+optional, and not where the value is self-describing) whose declared type is
+the same type as the one it was issued under, which is the declared return
+type when an exported function returned it as its whole result (parameter
+names and throws types do not count). A function value or future returned
+inside another value can be released, not called or passed back.
+
 `baml_lib_release(handle)` forgets a handle. A released or unknown handle is
 refused wherever it is used (status Refused, or `BAML_LIB_UNKNOWN_HANDLE` from
 `release`); ids are never reused for another object. Handles a host never
@@ -154,11 +164,35 @@ after creating handles for parts of it, it releases them again.
 ## Calls through a function value
 
 `baml_lib_call` / `baml_lib_call_sync` with target kind `1` and a handle that
-names a function value. A function value carries no signature at run time,
-so its arguments and result are self-describing: the argument bytes are a
-`u32` count, then that many self-describing values (no presence bytes); the
-count must equal the function's number of parameters. The result (status
-Returned) is one self-describing value.
+names a function value. The argument bytes are a `u32` count, then that many
+self-describing values (no presence bytes); the count must equal the
+function's number of parameters, and each value is checked (and converted, as
+for union arguments) against the declared parameter type. So only a function
+value whose declared type is exact can be called: one returned as the whole
+result of an exported function whose return type is a function type with no
+type parameter, function value or future in it. The result (status Returned)
+is one self-describing value.
+
+## Host functions
+
+A function-typed parameter can take a host function: kind `1`, then a `u64`
+id the host chose. The library makes it a BAML closure. It is accepted only
+where the parameter's function type is exact (no type parameter, function
+value or future in it), because every answer is checked against it.
+
+When BAML code calls it, the host gets a host call: an event of kind
+`HOST_CALL` (or, while the call runs inside `baml_lib_call_sync`, that
+function returns `BAML_LIB_HOST_CALL`). Its bytes are a `u32` count, then
+the arguments, self-describing; it carries the host function id and a reply
+id. The host answers with `baml_lib_host_reply` (or `baml_lib_reply_sync`):
+status `0` with the result, or `1` with a value BAML code receives as thrown,
+one self-describing value either way. A result that does not fit the declared
+return type is thrown in BAML as an error. The BAML task waits for the
+answer; cancelling the call (or its deadline) ends the wait with Cancelled
+(or TimedOut), and a late answer is refused with `BAML_LIB_UNKNOWN_REPLY`.
+When the collector frees the closure, the host gets `HOST_FN_DROPPED` with
+the id, and may forget the function. Host functions need task switching
+(aarch64 only for now).
 
 ## Arguments
 
@@ -211,7 +245,7 @@ Each finished call has a status and bytes:
 | Exited | 3 | the code passed to `baml.sys.exit`, as `i64` |
 | Cancelled | 4 | nothing. Reported whenever the host cancelled the call, even if BAML code caught the cancellation and returned |
 | TimedOut | 5 | nothing. The call's deadline (`timeout_ms`) passed. Like cancellation, it acts where the code waits (sleep, I/O, await); code that only computes runs on. If the host also cancelled the call, the first of the two decides the status |
-| Refused | 6 | a UTF-8 message, not length-prefixed. The library did not run the call (bad arguments, an unknown function id, handle or target kind, too many calls in flight, a function that can wait on a platform that cannot switch tasks, an internal failure), or could not copy its result or thrown value (a cycle, more than 256 levels, a value that needs a handle). In the last case the function did run |
+| Refused | 6 | a UTF-8 message, not length-prefixed. The library did not run the call (bad arguments, an unknown function id, handle or target kind, too many calls in flight, a function that can wait on a platform that cannot switch tasks, an internal failure), or could not copy its result or thrown value (a cycle, more than 256 levels, a type object). In the last case the function did run |
 
 ## Limits and checks
 

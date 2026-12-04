@@ -13,7 +13,7 @@ use std::{
     mem::ManuallyDrop,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering},
     },
     thread::{self, Thread},
     time::Duration,
@@ -23,7 +23,7 @@ use bex2_heap::{OSWorker, StackMaps};
 use bex2_heap_types::{
     exports::{
         CALLABLE_FLAG_CLOSURE, CALLABLE_FLAG_MAY_WAIT, EXPORT_TABLE_VERSION, ExportExt,
-        ExportTable, ExportedFunc, ProgramInitFn, TrampolineFn, UnwindTable,
+        ExportTable, ExportedFunc, FnSig, ProgramInitFn, TrampolineFn, UnwindTable,
     },
     object::{
         BoundMethodObject, ClosureObject, InstanceObject, RawFunctionObject,
@@ -39,9 +39,9 @@ use serde_json::json;
 
 use crate::{
     deadline::{CAUSE_CANCELLED, CAUSE_TIMED_OUT, CallControl, DeadlineTimer},
-    decode::{decode_arguments, decode_callable_arguments},
+    decode::{HostCtx, decode_arguments, decode_callable_arguments},
     encode::Encoder,
-    handles::{HandleTable, visit_handles},
+    handles::{HandleTable, Origin, visit_handles},
     program::{Program, static_str},
 };
 
@@ -76,14 +76,151 @@ pub const TARGET_CALLABLE: u32 = 1;
 /// keeps a library far from Linux's default limit of 65,530 mappings.
 pub const DEFAULT_MAX_CALLS: usize = 16_384;
 
-/// `(call id, status, byte length)` of an event.
-pub type EventHeader = (u64, Status, usize);
+/// Event kinds. Part of the C ABI.
+pub const EVENT_FINISHED: u32 = 1;
+/// BAML called a host function; the host must answer with `host_reply`.
+pub const EVENT_HOST_CALL: u32 = 2;
+/// The collector freed a host function value; the host may free its side.
+pub const EVENT_HOST_FN_DROPPED: u32 = 3;
+/// A task a call started ended with an error nobody awaited.
+#[allow(dead_code)]
+pub const EVENT_UNHANDLED: u32 = 4;
+
+/// What `next_event` reports about an event (its bytes are copied separately).
+#[derive(Clone, Copy)]
+pub struct EventHeader {
+    pub call: u64,
+    pub kind: u32,
+    pub status: Status,
+    pub len: usize,
+    pub reply: u64,
+    pub host_fn: u64,
+}
 
 /// An event for the host's event loop.
 pub struct Event {
     pub call: u64,
+    pub kind: u32,
     pub status: Status,
     pub bytes: Vec<u8>,
+    pub reply: u64,
+    pub host_fn: u64,
+}
+
+impl Event {
+    pub fn finished(call: u64, status: Status, bytes: Vec<u8>) -> Self {
+        Self {
+            call,
+            kind: EVENT_FINISHED,
+            status,
+            bytes,
+            reply: 0,
+            host_fn: 0,
+        }
+    }
+
+    fn header(&self) -> EventHeader {
+        EventHeader {
+            call: self.call,
+            kind: self.kind,
+            status: self.status,
+            len: self.bytes.len(),
+            reply: self.reply,
+            host_fn: self.host_fn,
+        }
+    }
+}
+
+/// The event queue and its wake pipe. Shared (`Arc`) so that a notice from
+/// the collector (a host function value freed) can be posted even while the
+/// library shuts down.
+pub struct EventSink {
+    events: Mutex<VecDeque<Event>>,
+    wake: WakePipe,
+}
+
+impl EventSink {
+    pub fn push(&self, ev: Event) {
+        let mut q = self
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let was_empty = q.is_empty();
+        q.push_back(ev);
+        if was_empty {
+            // Under the queue lock, so "pipe readable" tracks "queue non-empty".
+            self.wake.signal();
+        }
+    }
+
+    /// Pops the next event when its bytes fit `out`. `Ok(None)`: no event.
+    /// `Err(header)`: too small; the event stays queued.
+    fn next(&self, out: &mut [u8]) -> Result<Option<EventHeader>, EventHeader> {
+        let mut q = self
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(front) = q.front() else {
+            self.wake.drain();
+            return Ok(None);
+        };
+        let header = front.header();
+        if front.bytes.len() > out.len() {
+            return Err(header);
+        }
+        let ev = q.pop_front().expect("front exists");
+        out[..ev.bytes.len()].copy_from_slice(&ev.bytes);
+        if q.is_empty() {
+            self.wake.drain();
+        }
+        Ok(Some(header))
+    }
+
+    fn len(&self) -> usize {
+        self.events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+}
+
+/// A host-function call waiting for the host.
+pub struct HostCallMsg {
+    pub reply: u64,
+    pub host_fn: u64,
+    pub args: Vec<u8>,
+}
+
+/// How a `call_sync` (or `reply_sync`) returns.
+pub enum SyncOutcome {
+    Finished(Status, Vec<u8>),
+    /// BAML called a host function; reply with `reply_sync`.
+    HostCall(HostCallMsg),
+}
+
+/// A task waiting for a host function's result.
+pub struct ReplySlot {
+    task: *mut BexTask,
+    generation: u32,
+    call: u64,
+    result: Mutex<Option<(u32, Vec<u8>)>>,
+}
+
+// SAFETY: `task` is only an id for `wake_task_from_io`, which checks the
+// generation and is safe from any thread; nothing here dereferences it.
+unsafe impl Send for ReplySlot {}
+// SAFETY: as above; `result` is behind a mutex.
+unsafe impl Sync for ReplySlot {}
+
+impl ReplySlot {
+    /// The host's answer, when it has come.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub fn take_result(&self) -> Option<(u32, Vec<u8>)> {
+        self.result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
 }
 
 /// Where a finished call's result goes.
@@ -94,18 +231,36 @@ enum Delivery {
     Waiter(Arc<SyncSlot>),
 }
 
-/// Result slot of one `call_sync`.
+#[derive(Default)]
+struct SyncState {
+    result: Option<(Status, Vec<u8>)>,
+    host_calls: VecDeque<HostCallMsg>,
+    /// Set when shutdown ended the call: the waiter must return without
+    /// touching the library, which is being freed.
+    shut_down: bool,
+}
+
+/// Result slot of one `call_sync`, and the host calls it must serve.
 struct SyncSlot {
-    result: Mutex<Option<(Status, Vec<u8>)>>,
+    state: Mutex<SyncState>,
     thread: Thread,
 }
 
 impl SyncSlot {
-    fn fill(&self, status: Status, bytes: Vec<u8>) {
-        *self
-            .result
+    fn lock(&self) -> std::sync::MutexGuard<'_, SyncState> {
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((status, bytes));
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn fill(&self, status: Status, bytes: Vec<u8>) {
+        self.lock().result = Some((status, bytes));
+        self.thread.unpark();
+    }
+
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    fn push_host_call(&self, msg: HostCallMsg) {
+        self.lock().host_calls.push_back(msg);
         self.thread.unpark();
     }
 }
@@ -140,6 +295,22 @@ pub struct Config {
     pub max_calls: u32,
 }
 
+/// The running library of this copy of the code (one per loaded shared
+/// library): an `Arc::into_raw` pointer, set by `baml_lib_init` and cleared by
+/// `baml_lib_shutdown`. Host closures find their library through it.
+pub static ACTIVE: AtomicPtr<Library> = AtomicPtr::new(std::ptr::null_mut());
+
+/// The running library, if any. For host closures, which run inside tasks:
+/// shutdown clears `ACTIVE`, then waits for inline steps and joins the
+/// workers before it releases its reference, so the library outlives every
+/// such use.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub fn active_library() -> Option<&'static Library> {
+    let p = ACTIVE.load(Ordering::Acquire);
+    // SAFETY: see above; the reference never outlives the task step using it.
+    (!p.is_null()).then(|| unsafe { &*p })
+}
+
 /// Library-wide state. One per loaded library, shared through an `Arc` by
 /// the C functions and by every request in flight, so a thread still
 /// finishing a call after shutdown never touches freed memory.
@@ -157,8 +328,12 @@ pub struct Library {
     /// Async calls in flight: call id → host cancel token.
     calls: Mutex<HashMap<u64, Arc<CallControl>>>,
     deadlines: Arc<DeadlineTimer>,
-    events: Mutex<VecDeque<Event>>,
-    wake: WakePipe,
+    events: Arc<EventSink>,
+    /// `call_sync` calls whose thread waits: their host calls go to that thread.
+    sync_calls: Mutex<HashMap<u64, Arc<SyncSlot>>>,
+    /// Host-function calls waiting for `host_reply`: reply id → slot.
+    replies: Mutex<HashMap<u64, Arc<ReplySlot>>>,
+    runtime: Arc<bex2_heap::Runtime>,
     /// Results of `call_sync` that did not fit the caller's buffer.
     kept: Mutex<HashMap<u64, (Status, Vec<u8>)>>,
     guests: Mutex<Vec<Guest>>,
@@ -255,14 +430,20 @@ impl Library {
             worker: boot,
             stack: BexTaskStack::try_allocate(GUEST_STACK),
         };
+        let runtime = Arc::clone(&sched.runtime);
         Ok(Self {
             program,
             sched: UnsafeCell::new(ManuallyDrop::new(sched)),
             active: AtomicUsize::new(0),
             calls: Mutex::new(HashMap::new()),
             deadlines,
-            events: Mutex::new(VecDeque::new()),
-            wake,
+            events: Arc::new(EventSink {
+                events: Mutex::new(VecDeque::new()),
+                wake,
+            }),
+            sync_calls: Mutex::new(HashMap::new()),
+            replies: Mutex::new(HashMap::new()),
+            runtime,
             kept: Mutex::new(HashMap::new()),
             guests: Mutex::new(vec![boot_guest]),
             guest_count: AtomicU64::new(1),
@@ -334,7 +515,7 @@ impl Library {
     }
 
     pub fn wake_fd(&self) -> i32 {
-        self.wake.read_fd()
+        self.events.wake.read_fd()
     }
 
     /// Counters for monitoring and tests, as JSON.
@@ -346,7 +527,8 @@ impl Library {
             "sync_submitted": self.stat_sync_submitted.load(Ordering::Relaxed),
             "refused_full": self.stat_refused_full.load(Ordering::Relaxed),
             "guests": self.guest_count.load(Ordering::Relaxed),
-            "events_queued": self.events.lock().unwrap().len(),
+            "events_queued": self.events.len(),
+            "host_calls_waiting": self.replies.lock().unwrap().len(),
             "results_kept": self.kept.lock().unwrap().len(),
             "handles": self.handles.live(),
         });
@@ -388,7 +570,7 @@ impl Library {
                         ),
                     });
                 }
-                Ok(Target::Export(f))
+                Ok(Target::Export(f, id))
             }
             TARGET_CALLABLE => {
                 if self.handles.contains(target) {
@@ -425,11 +607,11 @@ impl Library {
     ) -> u64 {
         let call = self.new_call_id();
         let Some(_active) = self.enter() else {
-            self.push_event(Event {
+            self.events.push(Event::finished(
                 call,
-                status: Status::Refused,
-                bytes: b"the library is shutting down".to_vec(),
-            });
+                Status::Refused,
+                b"the library is shutting down".to_vec(),
+            ));
             return call;
         };
         let target = match self
@@ -438,11 +620,8 @@ impl Library {
         {
             Ok(t) => t,
             Err(why) => {
-                self.push_event(Event {
-                    call,
-                    status: Status::Refused,
-                    bytes: why.into_bytes(),
-                });
+                self.events
+                    .push(Event::finished(call, Status::Refused, why.into_bytes()));
                 return call;
             }
         };
@@ -472,15 +651,14 @@ impl Library {
         target: u64,
         args: &[u8],
         timeout_ms: u64,
-    ) -> (u64, Status, Vec<u8>) {
+    ) -> (u64, SyncOutcome) {
         let call = self.new_call_id();
         // Counted until the call is handed over (or its guest step returns):
         // `stop` waits for that, so it never stops a step that is running.
         let Some(active) = self.enter() else {
             return (
                 call,
-                Status::Refused,
-                b"the library is shutting down".to_vec(),
+                SyncOutcome::Finished(Status::Refused, b"the library is shutting down".to_vec()),
             );
         };
         let target = match self
@@ -488,12 +666,21 @@ impl Library {
             .and_then(|t| self.admit().map(|()| t))
         {
             Ok(t) => t,
-            Err(why) => return (call, Status::Refused, why.into_bytes()),
+            Err(why) => {
+                return (
+                    call,
+                    SyncOutcome::Finished(Status::Refused, why.into_bytes()),
+                );
+            }
         };
         let slot = Arc::new(SyncSlot {
-            result: Mutex::new(None),
+            state: Mutex::new(SyncState::default()),
             thread: thread::current(),
         });
+        self.sync_calls
+            .lock()
+            .unwrap()
+            .insert(call, Arc::clone(&slot));
         let (ctl, token) = CallControl::new(timeout_ms != 0);
         if timeout_ms != 0 {
             self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms));
@@ -509,17 +696,123 @@ impl Library {
         });
         self.start_sync(req, token);
         drop(active);
+        (call, self.wait_sync(call, &slot))
+    }
+
+    /// Waits until the sync call finishes or needs a host function, whichever
+    /// comes first (host calls first: they hold a task).
+    fn wait_sync(&self, call: u64, slot: &Arc<SyncSlot>) -> SyncOutcome {
         loop {
-            if let Some((status, bytes)) = slot
-                .result
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
             {
-                return (call, status, bytes);
+                let mut st = slot.lock();
+                if st.shut_down {
+                    let (status, bytes) =
+                        st.result.take().unwrap_or((Status::Cancelled, Vec::new()));
+                    return SyncOutcome::Finished(status, bytes);
+                }
+                if let Some(msg) = st.host_calls.pop_front() {
+                    return SyncOutcome::HostCall(msg);
+                }
+                if let Some((status, bytes)) = st.result.take() {
+                    drop(st);
+                    // Stop routing host calls here, then serve any that slipped in.
+                    self.sync_calls.lock().unwrap().remove(&call);
+                    let mut st = slot.lock();
+                    if let Some(msg) = st.host_calls.pop_front() {
+                        st.result = Some((status, bytes));
+                        self.sync_calls
+                            .lock()
+                            .unwrap()
+                            .insert(call, Arc::clone(slot));
+                        return SyncOutcome::HostCall(msg);
+                    }
+                    return SyncOutcome::Finished(status, bytes);
+                }
             }
             thread::park();
         }
+    }
+
+    /// Answers a host call (any thread). Returns `false` for an unknown or
+    /// already answered reply id (for example, the call was cancelled).
+    pub fn host_reply(&self, reply: u64, status: u32, bytes: &[u8]) -> bool {
+        let Some(slot) = self.replies.lock().unwrap().remove(&reply) else {
+            return false;
+        };
+        *slot
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((status, bytes.to_vec()));
+        // SAFETY: the runtime is alive (the library is); the wake is generation-checked
+        // and safe from any thread; it touches no BAML heap memory.
+        unsafe {
+            bex2_scheduler::wake_task_from_io(
+                Arc::as_ptr(&self.runtime),
+                slot.task,
+                slot.generation,
+            );
+        }
+        true
+    }
+
+    /// Answers a host call made during a `call_sync`, then keeps waiting for
+    /// that call. `None`: the reply id is unknown, or its call is not a waiting
+    /// sync call (the answer was still delivered when the id was known).
+    pub fn reply_sync(&self, reply: u64, status: u32, bytes: &[u8]) -> Option<(u64, SyncOutcome)> {
+        let call = self.replies.lock().unwrap().get(&reply).map(|s| s.call)?;
+        if !self.host_reply(reply, status, bytes) {
+            return None;
+        }
+        let slot = self.sync_calls.lock().unwrap().get(&call).cloned()?;
+        Some((call, self.wait_sync(call, &slot)))
+    }
+
+    /// Registers a task waiting for a host function (on the task's worker).
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub fn register_reply(
+        &self,
+        task: *mut BexTask,
+        generation: u32,
+        call: u64,
+    ) -> (u64, Arc<ReplySlot>) {
+        let reply = self.new_call_id();
+        let slot = Arc::new(ReplySlot {
+            task,
+            generation,
+            call,
+            result: Mutex::new(None),
+        });
+        self.replies
+            .lock()
+            .unwrap()
+            .insert(reply, Arc::clone(&slot));
+        (reply, slot)
+    }
+
+    /// Forgets a reply nobody will wait for (the task was cancelled).
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub fn forget_reply(&self, reply: u64) {
+        self.replies.lock().unwrap().remove(&reply);
+    }
+
+    /// Hands a host call to the thread blocked in `call_sync` for `call`, or
+    /// to the event queue.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub fn deliver_host_call(&self, call: u64, msg: HostCallMsg) {
+        let map = self.sync_calls.lock().unwrap();
+        if let Some(slot) = map.get(&call) {
+            slot.push_host_call(msg);
+            return;
+        }
+        drop(map);
+        self.events.push(Event {
+            call,
+            kind: EVENT_HOST_CALL,
+            status: Status::Returned,
+            bytes: msg.args,
+            reply: msg.reply,
+            host_fn: msg.host_fn,
+        });
     }
 
     /// Runs the first step of a sync call through a guest worker on the
@@ -602,6 +895,11 @@ impl Library {
         }
     }
 
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub fn handles(&self) -> &HandleTable {
+        &self.handles
+    }
+
     /// Forgets a handle. Returns `false` for an unknown or released handle.
     pub fn release(&self, handle: u64) -> bool {
         self.handles.release(handle)
@@ -626,34 +924,10 @@ impl Library {
         Some(Ok(n))
     }
 
-    fn push_event(&self, ev: Event) {
-        let mut q = self.events.lock().unwrap();
-        let was_empty = q.is_empty();
-        q.push_back(ev);
-        if was_empty {
-            // Under the queue lock, so "pipe readable" tracks "queue non-empty".
-            self.wake.signal();
-        }
-    }
-
     /// Pops the next event when its bytes fit `out`. `Ok(None)`: no event.
-    /// `Err(event header)`: too small; the event stays queued.
+    /// `Err(header)`: too small; the event stays queued.
     pub fn next_event(&self, out: &mut [u8]) -> Result<Option<EventHeader>, EventHeader> {
-        let mut q = self.events.lock().unwrap();
-        let Some(front) = q.front() else {
-            self.wake.drain();
-            return Ok(None);
-        };
-        let header = (front.call, front.status, front.bytes.len());
-        if front.bytes.len() > out.len() {
-            return Err(header);
-        }
-        let ev = q.pop_front().expect("front exists");
-        out[..ev.bytes.len()].copy_from_slice(&ev.bytes);
-        if q.is_empty() {
-            self.wake.drain();
-        }
-        Ok(Some(header))
+        self.events.next(out)
     }
 
     /// Routes a finished call's result to its waiter or the event queue.
@@ -663,11 +937,7 @@ impl Library {
             Delivery::Waiter(slot) => slot.fill(status, bytes),
             Delivery::Queue => {
                 self.calls.lock().unwrap().remove(&call);
-                self.push_event(Event {
-                    call,
-                    status,
-                    bytes,
-                });
+                self.events.push(Event::finished(call, status, bytes));
             }
         }
     }
@@ -682,6 +952,7 @@ impl Library {
         worker: &mut OSWorker,
         task: *mut BexTask,
         return_ty: *const TypeObject,
+        origin: Origin,
         cause: u8,
     ) -> (Status, Vec<u8>) {
         // A cancelled or timed-out call reports so even if BAML code caught the
@@ -694,7 +965,7 @@ impl Library {
         }
         // SAFETY: live task slot.
         let t = unsafe { &*task };
-        let mut enc = Encoder::new(&self.program, &self.handles, worker);
+        let mut enc = Encoder::new(&self.program, &self.handles, worker).with_origin(origin);
         if t.has_exception == 0 {
             // SAFETY: `boot_out` is the rooted result; encoding does not allocate
             // (a null type means the self-describing form).
@@ -846,8 +1117,8 @@ unsafe impl Send for Library {}
 
 /// What a call runs.
 enum Target {
-    /// An exported function (typed arguments and result).
-    Export(&'static ExportedFunc),
+    /// An exported function and its id (typed arguments and result).
+    Export(&'static ExportedFunc, u32),
     /// A function value the host holds by handle (self-describing arguments and result).
     Callable(u64),
 }
@@ -860,8 +1131,9 @@ struct CallableLayout {
     closure: bool,
     /// The bound receiver goes in `args[0]` (a bound method).
     bound: bool,
-    /// Arguments the host passes.
-    expected: usize,
+    /// The function value's exact declared signature (the host's arguments
+    /// are checked against it).
+    sig: &'static FnSig,
 }
 
 /// One host call, as handed to the scheduler. Plain data: no BAML values.
@@ -885,6 +1157,7 @@ impl Drop for Request {
         if self.lib.stopped.load(Ordering::SeqCst) {
             // Shutdown: only a blocked `call_sync` thread hears about it.
             if let Delivery::Waiter(slot) = delivery {
+                slot.lock().shut_down = true;
                 slot.fill(Status::Cancelled, Vec::new());
             }
             return;
@@ -901,21 +1174,38 @@ impl Drop for Request {
 impl ServiceCall for Request {
     fn entry(&mut self, _worker: &mut OSWorker) -> Result<(TrampolineFn, usize), String> {
         let handle = match self.target {
-            Target::Export(f) => return Ok((f.trampoline, f.param_count)),
+            Target::Export(f, _) => return Ok((f.trampoline, f.param_count)),
             Target::Callable(h) => h,
         };
         // On the worker: reading the function object is allowed, and nothing
         // allocates before `decode` stores it into the task's arguments.
-        let v = self
+        let (v, origin) = self
             .lib
             .handles
-            .get(handle)
+            .get_with_origin(handle)
             .ok_or_else(|| format!("unknown or released handle {handle:#x}"))?;
+        // A function value carries no signature at run time: the library only
+        // calls one whose exact declared type it issued the handle under.
+        // SAFETY: a non-null signature is static `.rodata`.
+        let sig = unsafe { origin.sig.as_ref() }
+            .filter(|s| s.checked == 1)
+            .ok_or(
+                "this function value's type is not known exactly (it was not returned as a \
+                 whole result of an exact function type), so the library cannot check its \
+                 arguments",
+            )?;
         let p = v.as_ptr_unchecked();
         // SAFETY: the tag says which object `p` is; each has its trampoline at a
         // fixed field. The objects are live (the worker is running).
         let (fn_ptr, bound) = unsafe {
             match v.type_id() {
+                tag::CLOSURE
+                    if crate::hostfn::is_host_closure_entry(
+                        (*p.cast::<ClosureObject>()).fn_ptr,
+                    ) =>
+                {
+                    return Err("a host function cannot be called through the library".into());
+                }
                 tag::CLOSURE => ((*p.cast::<ClosureObject>()).fn_ptr, false),
                 tag::BOUND_METHOD => ((*p.cast::<BoundMethodObject>()).fn_ptr, true),
                 tag::RAW_FUNCTION => ((*p.cast::<RawFunctionObject>()).fn_ptr, false),
@@ -945,10 +1235,13 @@ impl ServiceCall for Request {
         } else {
             (arity, arity)
         };
+        if expected != sig.param_count {
+            return Err("the function value does not match its declared type".into());
+        }
         self.callable = Some(CallableLayout {
             closure,
             bound,
-            expected,
+            sig,
         });
         // SAFETY: `fn_ptr` is one of the program's trampolines (it is in the
         // table the compiler emitted), all of which have this signature.
@@ -964,17 +1257,27 @@ impl ServiceCall for Request {
     ) -> Result<(), String> {
         let (mark, ext_mark) = (worker.root_mark(), worker.external_root_mark());
         let (lib, bytes, layout) = (&*self.lib, &self.args, self.callable);
+        let host = HostCtx {
+            sink: Arc::clone(&self.lib.events),
+            call: self.call,
+        };
         let target = match self.target {
-            Target::Export(f) => Ok(f),
+            Target::Export(_, id) => Ok(id),
             Target::Callable(h) => Err(h),
         };
         // SAFETY: the scheduler passes `argc` GC-scanned slots and calls this on a
         // RUNNING_BAML worker outside any task.
         let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             match (target, layout) {
-                (Ok(func), _) => {
-                    decode_arguments(&lib.program, &lib.handles, &mut *worker, func, bytes, args)
-                }
+                (Ok(func), _) => decode_arguments(
+                    &lib.program,
+                    &lib.handles,
+                    Some(&host),
+                    &mut *worker,
+                    func,
+                    bytes,
+                    args,
+                ),
                 (Err(handle), Some(layout)) => {
                     let mut skip = 0;
                     if layout.closure || layout.bound {
@@ -999,10 +1302,10 @@ impl ServiceCall for Request {
                         &lib.program,
                         &lib.handles,
                         &mut *worker,
+                        layout.sig,
                         bytes,
                         args,
                         skip,
-                        layout.expected,
                     )
                 }
                 (Err(_), None) => Err("call layout missing".to_string()),
@@ -1043,11 +1346,23 @@ impl ServiceCall for Request {
             ServiceOutcome::Refused(why) => (Status::Refused, why.into_bytes()),
             ServiceOutcome::Completed => {
                 let return_ty = match self.target {
-                    Target::Export(f) => f.return_ty,
+                    Target::Export(f, _) => f.return_ty,
                     Target::Callable(_) => std::ptr::null(),
                 };
+                // A function value or future returned as the whole result is
+                // issued under the declared return type (so it can be passed back).
+                let origin = match self.target {
+                    Target::Export(_, id) => {
+                        let info = self.lib.program.info(id);
+                        Origin {
+                            type_hash: info.return_hash,
+                            sig: info.return_sig.map_or(std::ptr::null(), std::ptr::from_ref),
+                        }
+                    }
+                    Target::Callable(_) => Origin::UNKNOWN,
+                };
                 // SAFETY: forwarded scheduler contract (live slot, no parking).
-                unsafe { self.lib.outcome(worker, task, return_ty, cause) }
+                unsafe { self.lib.outcome(worker, task, return_ty, origin, cause) }
             }
         };
         if let Some(delivery) = self.delivery.take() {

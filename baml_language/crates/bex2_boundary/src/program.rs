@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use bex2_heap_types::{
     exports::{
         EXPORT_EXT_VERSION, EXPORT_FLAG_MAY_WAIT, EXPORT_FLAG_METHOD, ExportExt, ExportTable,
-        ExportedFunc, ExportedParam, TYPE_PARAM_MARK_NESTED, TYPE_PARAM_MARK_NONE,
+        ExportedFunc, ExportedParam, FnSig, TYPE_PARAM_MARK_NESTED, TYPE_PARAM_MARK_NONE,
     },
     object::{ClassObject, EnumVariantObject, FieldDesc, TYPE_FLAG_ERASED, TypeKind, TypeObject},
 };
@@ -40,6 +40,12 @@ pub struct FuncInfo {
     /// index of the type parameter that is the parameter's whole type.
     pub param_marks: Vec<u32>,
     pub return_mark: u32,
+    /// Hash of each parameter's exact declared type (0 when unknown).
+    pub param_hashes: Vec<u64>,
+    pub return_hash: u64,
+    /// Declared signature of each function-typed parameter.
+    pub param_sigs: Vec<Option<&'static FnSig>>,
+    pub return_sig: Option<&'static FnSig>,
 }
 
 /// Static tables of one compiled program.
@@ -118,7 +124,20 @@ impl Program {
                 // SAFETY: static array with `param_count` marks when non-null.
                 let param_marks =
                     unsafe { static_slice(fx.param_marks_ptr, f.param_count) }.to_vec();
+                // SAFETY: static arrays with `param_count` entries when non-null.
+                let param_hashes =
+                    unsafe { static_slice(fx.param_type_hashes_ptr, f.param_count) }.to_vec();
+                // SAFETY: as above; each non-null entry is a static `FnSig`.
+                let param_sigs = unsafe { static_slice(fx.param_sigs_ptr, f.param_count) }
+                    .iter()
+                    .map(|&p| (!p.is_null()).then(|| unsafe { &*p }))
+                    .collect();
                 infos.push(FuncInfo {
+                    param_hashes,
+                    return_hash: fx.return_type_hash,
+                    param_sigs,
+                    // SAFETY: a static `FnSig` when non-null.
+                    return_sig: (!fx.return_sig.is_null()).then(|| unsafe { &*fx.return_sig }),
                     param_marks,
                     return_mark: fx.return_mark,
                     // SAFETY: static name bytes.
@@ -487,6 +506,12 @@ pub fn interface_digest(describe: &Json) -> [u8; 32] {
     }
     let canonical = serde_json::to_vec(&strip(describe)).unwrap_or_default();
     Sha256::digest(&canonical).into()
+}
+
+/// The parameter types of a signature (an entry is null when it has no object).
+pub fn sig_params(sig: &FnSig) -> &'static [*const TypeObject] {
+    // SAFETY: a static array with `param_count` entries when non-null.
+    unsafe { static_slice(sig.params_ptr, sig.param_count) }
 }
 
 /// Type arguments of a type object (`list` element, `map` key and value, tuple

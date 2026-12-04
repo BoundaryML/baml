@@ -20,13 +20,34 @@
 use std::{ffi::c_void, sync::Mutex};
 
 use bex2_heap::RootVisitor;
-use bex2_heap_types::value::Value;
+use bex2_heap_types::{exports::FnSig, value::Value};
 
 struct Slot {
     value: Value,
     generation: u32,
     used: bool,
+    origin: Origin,
 }
+
+/// The declared type a handle was issued under, when the library knows it:
+/// the exact type's hash, and its signature for a function value. Function
+/// values and futures carry no type at run time, so this is the only way to
+/// check one the host passes back.
+#[derive(Clone, Copy)]
+pub struct Origin {
+    pub type_hash: u64,
+    pub sig: *const FnSig,
+}
+
+impl Origin {
+    pub const UNKNOWN: Self = Self {
+        type_hash: 0,
+        sig: std::ptr::null(),
+    };
+}
+
+// SAFETY: `sig` points to static `.rodata` of the program.
+unsafe impl Send for Origin {}
 
 #[derive(Default)]
 struct Inner {
@@ -57,13 +78,14 @@ impl HandleTable {
     ///
     /// Call only on a registered worker that is `RUNNING_BAML` (the value must
     /// not move while it is stored), with `value` live.
-    pub fn insert(&self, value: Value) -> u64 {
+    pub fn insert(&self, value: Value, origin: Origin) -> u64 {
         let mut t = self.lock();
         t.live += 1;
         if let Some(index) = t.free.pop() {
             let slot = &mut t.slots[index as usize];
             slot.value = value;
             slot.used = true;
+            slot.origin = origin;
             return (u64::from(slot.generation) << 32) | (u64::from(index) + 1);
         }
         let index = u32::try_from(t.slots.len()).expect("too many handles");
@@ -71,8 +93,17 @@ impl HandleTable {
             value,
             generation: 1,
             used: true,
+            origin,
         });
         (1u64 << 32) | (u64::from(index) + 1)
+    }
+
+    /// The value and issuing type of a live handle (worker only, as `get`).
+    pub fn get_with_origin(&self, handle: u64) -> Option<(Value, Origin)> {
+        let (index, generation) = split(handle)?;
+        let t = self.lock();
+        let slot = t.slots.get(index)?;
+        (slot.used && slot.generation == generation).then_some((slot.value, slot.origin))
     }
 
     /// The value a live handle names. Call only on a `RUNNING_BAML` worker,
@@ -142,13 +173,13 @@ mod tests {
     #[test]
     fn stale_and_unknown_handles_are_refused() {
         let t = HandleTable::default();
-        let a = t.insert(Value::int(1));
+        let a = t.insert(Value::int(1), Origin::UNKNOWN);
         assert_eq!(t.get(a), Some(Value::int(1)));
         assert!(t.release(a));
         assert!(!t.release(a));
         assert_eq!(t.get(a), None);
         // The slot is reused under a new generation; the old id stays dead.
-        let b = t.insert(Value::int(2));
+        let b = t.insert(Value::int(2), Origin::UNKNOWN);
         assert_ne!(a, b);
         assert_eq!(t.get(a), None);
         assert_eq!(t.get(b), Some(Value::int(2)));

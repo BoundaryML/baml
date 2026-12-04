@@ -244,8 +244,10 @@ struct Config {
 struct Res {
     call: u64,
     status: u32,
-    reserved: u32,
+    kind: u32,
     len: u64,
+    reply: u64,
+    host_fn: u64,
 }
 
 #[repr(C)]
@@ -255,7 +257,13 @@ struct Ev {
     kind: u32,
     status: u32,
     len: u64,
+    reply: u64,
+    host_fn: u64,
 }
+
+/// A host function for tests: gets the argument bytes, returns `(status,
+/// bytes)` to reply, or `None` to never reply.
+type HostFnImpl = Arc<dyn Fn(&[u8]) -> Option<(u32, Vec<u8>)> + Send + Sync>;
 
 type InitFn = unsafe extern "C" fn(*const Config, *mut u8, usize, *mut usize) -> i32;
 type DescribeFn = unsafe extern "C" fn(*mut u8, usize) -> usize;
@@ -283,6 +291,12 @@ struct Host {
     /// Finished async calls, filled by the dispatcher thread.
     done: Mutex<HashMap<u64, (u32, Vec<u8>)>>,
     done_cv: Condvar,
+    /// Host functions the dispatcher answers, by id.
+    fn_impls: Mutex<HashMap<u64, HostFnImpl>>,
+    /// `(call, reply, host_fn)` of every host call the dispatcher saw.
+    seen_calls: Mutex<Vec<(u64, u64, u64)>>,
+    /// Host function ids whose closures the collector freed.
+    dropped: Mutex<Vec<u64>>,
 }
 
 impl Host {
@@ -345,6 +359,9 @@ impl Host {
                 ids,
                 done: Mutex::new(HashMap::new()),
                 done_cv: Condvar::new(),
+                fn_impls: Mutex::new(HashMap::new()),
+                seen_calls: Mutex::new(Vec::new()),
+                dropped: Mutex::new(Vec::new()),
             }
         };
         let host = Arc::new(host);
@@ -394,10 +411,25 @@ impl Host {
                 match rc {
                     OK => {
                         let bytes = buf[..ev.len as usize].to_vec();
-                        self.done
-                            .lock()
-                            .unwrap()
-                            .insert(ev.call, (ev.status, bytes));
+                        match ev.kind {
+                            2 => {
+                                self.seen_calls
+                                    .lock()
+                                    .unwrap()
+                                    .push((ev.call, ev.reply, ev.host_fn));
+                                let f = self.fn_impls.lock().unwrap().get(&ev.host_fn).cloned();
+                                if let Some((st, out)) = f.and_then(|f| f(&bytes)) {
+                                    self.host_reply(ev.reply, st, &out);
+                                }
+                            }
+                            3 => self.dropped.lock().unwrap().push(ev.host_fn),
+                            _ => {
+                                self.done
+                                    .lock()
+                                    .unwrap()
+                                    .insert(ev.call, (ev.status, bytes));
+                            }
+                        }
                         self.done_cv.notify_all();
                     }
                     TOO_SMALL => buf.resize(ev.len as usize, 0),
@@ -483,6 +515,35 @@ impl Host {
 
     fn sync(&self, name: &str, args: &[u8]) -> (u32, Vec<u8>) {
         self.sync_raw(0, self.id(name), args, 0)
+    }
+
+    fn host_reply(&self, reply: u64, status: u32, bytes: &[u8]) -> i32 {
+        // SAFETY: the symbol has this C signature; valid buffer.
+        unsafe {
+            let f: unsafe extern "C" fn(u64, u32, *const u8, usize) -> i32 =
+                *self.lib.get(b"baml_lib_host_reply").unwrap();
+            f(reply, status, bytes.as_ptr(), bytes.len())
+        }
+    }
+
+    fn add_host_fn(
+        &self,
+        id: u64,
+        f: impl Fn(&[u8]) -> Option<(u32, Vec<u8>)> + Send + Sync + 'static,
+    ) {
+        self.fn_impls.lock().unwrap().insert(id, Arc::new(f));
+    }
+
+    /// Waits until `cond` holds on the dispatcher's records.
+    fn wait_for(&self, timeout: Duration, mut cond: impl FnMut(&Self) -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if cond(self) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        cond(self)
     }
 
     fn release(&self, handle: u64) -> i32 {
@@ -962,7 +1023,31 @@ function u_amb(x: Ua | Ub) -> Ua | Ub throws never { x }
 function u_str_lists(x: int[] | string[]) -> int[] | string[] throws never { x }
 function u_color_int(x: Color | int) -> Color | int throws never { x }
 function u_opts(x: int? | string?) -> int? | string? throws never { x }
+function call_many(f: (int) -> int, n: int) -> int {
+    let i = 0;
+    let s = 0;
+    while (i < n) {
+        s += f(i);
+        i += 1;
+    }
+    s
+}
+function call_in_task(f: (int) -> int, x: int) -> int {
+    let fut = spawn { f(x) };
+    await fut
+}
+function call_catch(f: (int) -> int) -> string {
+    let r = {
+        let _ = f(1);
+        "no"
+    } catch (e) {
+        _ => "caught",
+    };
+    r
+}
+function hold_fn(f: (int) -> int) -> int throws never { 0 }
 function make_token() -> baml.spawn.CancelToken throws never {
+
     baml.spawn.CancelToken.new()
 }
 function cancel_token(t: baml.spawn.CancelToken) -> int throws never { t.cancel() }
@@ -983,6 +1068,12 @@ function make_adder(n: int) -> (int) -> int throws never {
 }
 function get_add2() -> (int, int) -> int throws never { add2 }
 function apply(f: (int) -> int, x: int) -> int { f(x) }
+function apply_str(f: (string) -> string, s: string) -> string { f(s) }
+function apply_first(fs: ((int) -> int throws never)[], x: int) -> int { fs[0](x) }
+function apply_hof(g: ((int) -> int throws never) -> int) -> int { g((x: int) -> int { x + 1 }) }
+function make_adders(n: int) -> ((int) -> int throws never)[] throws never {
+    [(x: int) -> int { x + n }]
+}
 function collect() -> int {
     baml.sys.collect_garbage();
     0
@@ -2520,8 +2611,10 @@ fn shared_out_parameters_on_errors() {
     let mut res = Res {
         call: 0xabab,
         status: 0xabab,
-        reserved: 0,
+        kind: 0xabab,
         len: 0xabab,
+        reply: 0xabab,
+        host_fn: 0xabab,
     };
     // SAFETY: valid pointers; a null `out` with a non-zero capacity is invalid.
     let rc = unsafe {
@@ -2537,7 +2630,10 @@ fn shared_out_parameters_on_errors() {
         )
     };
     assert_eq!(rc, -2);
-    assert_eq!((res.call, res.status, res.len), (0, 0, 0));
+    assert_eq!(
+        (res.call, res.status, res.len, res.kind, res.reply),
+        (0, 0, 0, 0, 0)
+    );
 }
 
 // ============================================================================
@@ -3014,4 +3110,262 @@ fn shared_union_rule() {
         &dyn_map(W::new().arg(), &[("text", "x"), ("zzz", "y")]).bytes(),
     );
     assert_eq!(r.0, REFUSED);
+}
+
+// ============================================================================
+// Part 5: host functions called from BAML (aarch64: they need task switching)
+// ============================================================================
+
+/// The single int argument of a host call (`u32 count`, then values).
+fn host_int_arg(bytes: &[u8]) -> i64 {
+    let mut r = Rd::new(bytes);
+    assert_eq!(r.u32(), 1);
+    assert_eq!(r.u8(), 2, "an int argument");
+    r.i64()
+}
+
+fn dyn_int(v: i64) -> Vec<u8> {
+    W::new().u8(2).i64(v).bytes()
+}
+
+/// A function-typed argument that is host function `id` (kind 1).
+fn host_fn_arg(w: W, id: u64) -> W {
+    w.arg().u8(1).u64(id)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_function_called_once_and_many_times() {
+    let h = main_host();
+    h.add_host_fn(501, |args| Some((0, dyn_int(host_int_arg(args) * 2))));
+    let v = h.returned(
+        "apply",
+        h.run("apply", &host_fn_arg(W::new(), 501).arg().i64(7).bytes()),
+    );
+    assert_eq!(v, json!(14));
+    let v = h.returned(
+        "call_many",
+        h.run(
+            "call_many",
+            &host_fn_arg(W::new(), 501).arg().i64(100).bytes(),
+        ),
+    );
+    assert_eq!(v, json!(9900));
+    // From a task the call spawned.
+    let v = h.returned(
+        "call_in_task",
+        h.run(
+            "call_in_task",
+            &host_fn_arg(W::new(), 501).arg().i64(5).bytes(),
+        ),
+    );
+    assert_eq!(v, json!(10));
+    // Several calls at once, each answered.
+    let calls: Vec<u64> = (0..20)
+        .map(|i| h.call("apply", &host_fn_arg(W::new(), 501).arg().i64(i).bytes()))
+        .collect();
+    for (i, c) in calls.into_iter().enumerate() {
+        assert_eq!(
+            h.returned("apply", h.wait(c, Duration::from_secs(60))),
+            json!(2 * i64::try_from(i).unwrap())
+        );
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_function_throws_into_baml() {
+    let h = main_host();
+    h.add_host_fn(502, |_| Some((1, W::new().u8(4).str("nope").bytes())));
+    let r = h.run("apply", &host_fn_arg(W::new(), 502).arg().i64(1).bytes());
+    assert_eq!(r.0, THREW);
+    assert_eq!(h.dyn_dec(&mut Rd::new(&r.1)), json!("nope"));
+    let v = h.returned(
+        "call_catch",
+        h.run("call_catch", &host_fn_arg(W::new(), 502).bytes()),
+    );
+    assert_eq!(v, json!("caught"));
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_sync_call_that_needs_a_host_call() {
+    type ReplySyncFn =
+        unsafe extern "C" fn(u64, u32, *const u8, usize, *mut u8, usize, *mut Res) -> i32;
+    let h = main_host();
+    let args = host_fn_arg(W::new(), 503).arg().i64(20).bytes();
+    let mut out = vec![0u8; 256];
+    let mut res = Res::default();
+    // SAFETY: valid buffers; the symbols have these C signatures.
+    unsafe {
+        let reply_sync: ReplySyncFn = *h.lib.get(b"baml_lib_reply_sync").unwrap();
+        let mut rc = (h.call_sync_fn)(
+            0,
+            h.id("call_many"),
+            args.as_ptr(),
+            args.len(),
+            0,
+            out.as_mut_ptr(),
+            out.len(),
+            &raw mut res,
+        );
+        let mut answered = 0;
+        let mut last_reply = 0;
+        // One thread serves every host call of its own sync call.
+        while rc == 6 {
+            assert_eq!(res.kind, 2);
+            assert_eq!(res.host_fn, 503);
+            let x = host_int_arg(&out[..res.len as usize]);
+            let ans = dyn_int(x + 1);
+            answered += 1;
+            last_reply = res.reply;
+            rc = reply_sync(
+                res.reply,
+                0,
+                ans.as_ptr(),
+                ans.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut res,
+            );
+        }
+        assert_eq!(rc, OK);
+        assert_eq!(res.kind, 1);
+        assert_eq!(answered, 20);
+        // sum(i + 1 for i in 0..20) = 210
+        assert_eq!(&out[..res.len as usize], &210i64.to_le_bytes()[..]);
+        // A stale reply id is refused, not a crash.
+        let ans = dyn_int(0);
+        let rc = reply_sync(
+            last_reply,
+            0,
+            ans.as_ptr(),
+            ans.len(),
+            out.as_mut_ptr(),
+            out.len(),
+            &raw mut res,
+        );
+        assert_eq!(rc, 7);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_never_replies_and_the_call_is_cancelled() {
+    let h = main_host();
+    h.add_host_fn(504, |_| None);
+    let c = h.call("apply", &host_fn_arg(W::new(), 504).arg().i64(1).bytes());
+    assert!(h.wait_for(Duration::from_secs(30), |h| {
+        h.seen_calls.lock().unwrap().iter().any(|x| x.0 == c)
+    }));
+    let reply = h
+        .seen_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|x| x.0 == c)
+        .unwrap()
+        .1;
+    assert_eq!(h.cancel(c), OK);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    // The late answer is dropped with a return code.
+    assert_eq!(h.host_reply(reply, 0, &dyn_int(1)), 7);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_function_dropped_notice() {
+    let h = main_host();
+    let v = h.returned(
+        "hold_fn",
+        h.run("hold_fn", &host_fn_arg(W::new(), 505).bytes()),
+    );
+    assert_eq!(v, json!(0));
+    let freed = h.wait_for(Duration::from_secs(60), |h| {
+        // Collections free the closure; its drop notice becomes an event.
+        let _ = h.sync("collect", &[]);
+        h.dropped.lock().unwrap().contains(&505)
+    });
+    assert!(freed, "no HostFnDropped event for 505");
+}
+
+/// Function values carry no type at run time, so every one that enters from
+/// the host is checked against the exact type compiled code will assume: a
+/// handle only as a whole parameter of the type it was issued under, a host
+/// function only where that type is exact, a host reply against the declared
+/// result, a call through a handle only when its signature is known exactly.
+#[test]
+fn shared_function_values_are_checked_against_their_types() {
+    let h = main_host();
+    let add10 = handle_of(&h.returned(
+        "make_adder",
+        h.sync("make_adder", &W::new().arg().i64(10).bytes()),
+    ));
+    let refused = |r: (u32, Vec<u8>), why: &str| {
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        // Off aarch64, `apply_*` (calls through a function value) are refused
+        // earlier, as functions that can wait.
+        let waits = text(&r).contains("cannot switch tasks");
+        assert!(
+            text(&r).contains(why) || (waits && !cfg!(target_arch = "aarch64")),
+            "{}",
+            text(&r)
+        );
+    };
+    // A `(int) -> int` where `(string) -> string` is declared.
+    refused(
+        h.sync(
+            "apply_str",
+            &W::new().arg().u8(0).u64(add10).arg().str("x").bytes(),
+        ),
+        "not issued with this parameter's exact type",
+    );
+    // Inside a list, or through `unknown`: no declared type to check against.
+    refused(
+        h.sync(
+            "apply_first",
+            &W::new().arg().u32(1).u8(0).u64(add10).arg().i64(1).bytes(),
+        ),
+        "whole parameter",
+    );
+    refused(
+        h.sync(
+            "echo_unknown",
+            &W::new().arg().u8(12).u64(add10).u8(0).bytes(),
+        ),
+        "whole parameter",
+    );
+    // A function value returned inside a list has no known signature: it can
+    // be released, not called.
+    let v = h.returned(
+        "make_adders",
+        h.sync("make_adders", &W::new().arg().i64(1).bytes()),
+    );
+    let inner = handle_of(&v[0]);
+    refused(
+        h.call_value_sync(inner, &W::new().u32(1).u8(2).i64(5).bytes()),
+        "not known exactly",
+    );
+    // Arguments of a call through a handle are checked against its signature.
+    refused(
+        h.call_value_sync(add10, &W::new().u32(1).u8(4).str("five").bytes()),
+        "expected int",
+    );
+    assert_eq!(h.release(inner), OK);
+    if cfg!(target_arch = "aarch64") {
+        // A host function where the function type is not exact (its parameter
+        // is itself a function).
+        refused(
+            h.sync("apply_hof", &host_fn_arg(W::new(), 600).bytes()),
+            "exact",
+        );
+        // A reply of the wrong type is an error in BAML, not a wrong value.
+        h.add_host_fn(601, |_| Some((0, W::new().u8(4).str("not an int").bytes())));
+        let v = h.returned(
+            "call_catch",
+            h.run("call_catch", &host_fn_arg(W::new(), 601).bytes()),
+        );
+        assert_eq!(v, json!("caught"));
+    }
+    assert_eq!(h.release(add10), OK);
 }

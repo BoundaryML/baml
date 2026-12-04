@@ -31,6 +31,8 @@ pub mod dyn_tag {
     pub const UNLISTED_INSTANCE: u8 = 13;
     /// A variant of an enum not listed in the export table: enum name, variant name.
     pub const UNLISTED_ENUM: u8 = 14;
+    /// Host to library only: a host function, `u64` host function id.
+    pub const HOST_FUNCTION: u8 = 15;
 }
 
 /// What a dynamic handle (tag 12) names.
