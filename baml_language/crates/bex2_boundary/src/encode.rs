@@ -1,0 +1,637 @@
+//! BAML → host: encodes a heap value into bytes (see the crate README).
+//!
+//! Encoding runs on a registered `RUNNING_BAML` worker outside any task. It
+//! reads the heap and never allocates on it, so no collection can move an
+//! object while it walks (a collection waits for this worker). It recurses at
+//! most [`MAX_DEPTH`] levels, and refuses a value that contains itself.
+//!
+//! The value may be shared with tasks a call left running, which may mutate it
+//! concurrently. Every read goes through atomic loads and is bounded by the
+//! capacity of the storage it reads, so a race gives a stale or mixed snapshot,
+//! never an out-of-bounds read.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use bex2_heap::OSWorker;
+use bex2_heap_types::{
+    object::{
+        ArrayObject, ArrayStorageObject, BigintObject, ClassObject, EnumVariantObject,
+        InstanceObject, MapEntriesObject, MapEntry, MapObject, TupleObject, TypeKind, TypeObject,
+    },
+    value::{ObjectHeader, Value, atomic_load_value_relaxed, tag},
+};
+use bex2_runtime::ops::{is_type, read_bytes_slice, read_string_bytes};
+use bex2_scheduler::snapshot_array_len_and_storage;
+
+use crate::{
+    format::{MAX_DEPTH, Writer, dyn_tag},
+    program::{
+        Program, class_fields, class_name, enum_variants, flatten, is_opaque_class, type_args,
+    },
+};
+
+/// Encoder state: the output buffer and the containers on the current path.
+pub struct Encoder<'a> {
+    program: &'a Program,
+    worker: &'a mut OSWorker,
+    pub out: Vec<u8>,
+    path: Vec<usize>,
+}
+
+impl<'a> Encoder<'a> {
+    pub fn new(program: &'a Program, worker: &'a mut OSWorker) -> Self {
+        Self {
+            program,
+            worker,
+            out: Vec::with_capacity(64),
+            path: Vec::new(),
+        }
+    }
+
+    /// Enters a container: checks the depth and that the container is not
+    /// already on the path (a cycle).
+    fn enter(&mut self, v: Value, depth: usize) -> Result<(), String> {
+        if depth >= MAX_DEPTH {
+            return Err(format!("value is nested deeper than {MAX_DEPTH} levels"));
+        }
+        let addr = v.as_ptr_unchecked() as usize;
+        if self.path.contains(&addr) {
+            return Err("value contains itself (a cycle); it cannot be copied".to_string());
+        }
+        self.path.push(addr);
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.path.pop();
+    }
+
+    /// Encodes `v` as a value of static type `ty`.
+    ///
+    /// # Safety
+    /// `v` must be a live heap value (or immediate) and `ty` a valid type object.
+    pub unsafe fn encode(
+        &mut self,
+        v: Value,
+        ty: *const TypeObject,
+        depth: usize,
+    ) -> Result<(), String> {
+        if ty.is_null() {
+            // SAFETY: forwarded contract.
+            return unsafe { self.encode_dynamic(v, depth) };
+        }
+        // SAFETY: `ty` is a static type object.
+        let t = unsafe { &*ty };
+        match t.kind {
+            TypeKind::Int => match v.type_id() {
+                tag::INT => {
+                    self.out.put_u64(v.payload.0 as u64);
+                    Ok(())
+                }
+                other => Err(mismatch("int", other)),
+            },
+            TypeKind::Float => match v.type_id() {
+                tag::FLOAT => {
+                    self.out.put_u64(v.payload.0 as u64);
+                    Ok(())
+                }
+                #[allow(clippy::cast_precision_loss)]
+                tag::INT => {
+                    let f = (v.payload.0 as u64).cast_signed() as f64;
+                    self.out.put_u64(f.to_bits());
+                    Ok(())
+                }
+                other => Err(mismatch("float", other)),
+            },
+            TypeKind::Bool => match v.as_bool() {
+                Some(b) => {
+                    self.out.put_u8(u8::from(b));
+                    Ok(())
+                }
+                None => Err(mismatch("bool", v.type_id())),
+            },
+            TypeKind::Null
+            | TypeKind::LiteralInt
+            | TypeKind::LiteralBool
+            | TypeKind::LiteralFloat
+            | TypeKind::LiteralString => Ok(()),
+            TypeKind::String => {
+                // SAFETY: `v` is live; string bytes are read without allocating.
+                let bytes = unsafe { read_string_bytes(v) }
+                    .ok_or_else(|| mismatch("string", v.type_id()))?;
+                self.out.put_blob(bytes)
+            }
+            TypeKind::Bytes => {
+                // SAFETY: as above, for a `BytesObject`.
+                let bytes =
+                    unsafe { read_bytes_slice(v) }.ok_or_else(|| mismatch("bytes", v.type_id()))?;
+                self.out.put_blob(bytes)
+            }
+            // SAFETY: forwarded contract.
+            TypeKind::Bigint => unsafe { self.encode_bigint(v) },
+            TypeKind::Class => {
+                if v.type_id() != tag::INSTANCE {
+                    return Err(mismatch("class instance", v.type_id()));
+                }
+                // SAFETY: forwarded contract; `v` is an instance.
+                unsafe { self.encode_instance_fields(v, depth) }
+            }
+            TypeKind::Enum => {
+                if v.type_id() != tag::ENUM_VARIANT {
+                    return Err(mismatch("enum value", v.type_id()));
+                }
+                // SAFETY: `v` is an enum variant (static object).
+                let idx = unsafe { variant_index(v) }?;
+                self.out.put_u32(idx);
+                Ok(())
+            }
+            TypeKind::Optional | TypeKind::Union => {
+                // The flat view: one presence byte when null is in the type,
+                // then one member index when more than one member is left.
+                let flat = flatten(t);
+                if flat.members.is_empty() {
+                    return if v.is_null() {
+                        Ok(())
+                    } else {
+                        Err(mismatch("null", v.type_id()))
+                    };
+                }
+                if flat.nullable {
+                    if v.is_null() {
+                        self.out.put_u8(0);
+                        return Ok(());
+                    }
+                    self.out.put_u8(1);
+                }
+                if let [only] = flat.members.as_slice() {
+                    // SAFETY: forwarded contract.
+                    return unsafe { self.encode(v, *only, depth + 1) };
+                }
+                for (i, &m) in flat.members.iter().enumerate() {
+                    // SAFETY: `is_type` reads the value and static types; it does not allocate.
+                    if unsafe { is_type(self.worker, v, m) } {
+                        self.out.put_u32(u32::try_from(i).unwrap_or(u32::MAX));
+                        // SAFETY: forwarded contract.
+                        return unsafe { self.encode(v, m, depth + 1) };
+                    }
+                }
+                Err(format!(
+                    "value (tag {}) matches no member of its union type",
+                    v.type_id()
+                ))
+            }
+            TypeKind::Array => {
+                if v.type_id() != tag::ARRAY {
+                    return Err(mismatch("list", v.type_id()));
+                }
+                let elem = type_args(t).first().copied().unwrap_or(std::ptr::null());
+                self.enter(v, depth)?;
+                // SAFETY: `v` is a live array.
+                let r = unsafe { self.encode_array(v, Some(elem), depth) };
+                self.leave();
+                r
+            }
+            TypeKind::Map => {
+                if v.type_id() != tag::MAP {
+                    return Err(mismatch("map", v.type_id()));
+                }
+                let args = type_args(t);
+                let k = args.first().copied().unwrap_or(std::ptr::null());
+                let val = args.get(1).copied().unwrap_or(std::ptr::null());
+                self.enter(v, depth)?;
+                // SAFETY: `v` is a live map.
+                let r = unsafe { self.encode_map(v, Some((k, val)), depth) };
+                self.leave();
+                r
+            }
+            TypeKind::Tuple => {
+                if v.type_id() != tag::TUPLE {
+                    return Err(mismatch("tuple", v.type_id()));
+                }
+                let items = type_args(t);
+                self.enter(v, depth)?;
+                // SAFETY: `v` is a live tuple.
+                let r = unsafe { self.encode_tuple(v, Some(items), depth) };
+                self.leave();
+                r
+            }
+            // SAFETY: forwarded contract.
+            TypeKind::Unknown | TypeKind::Interface => unsafe { self.encode_dynamic(v, depth) },
+            TypeKind::Function | TypeKind::Future | TypeKind::Type => Err(format!(
+                "a value of type {} needs a handle, which this library does not support yet",
+                kind_name(t.kind)
+            )),
+            TypeKind::Never => Err("a value of type `never` cannot exist".to_string()),
+        }
+    }
+
+    /// Encodes `v` in the self-describing form.
+    ///
+    /// # Safety
+    /// `v` must be a live heap value or an immediate.
+    pub unsafe fn encode_dynamic(&mut self, v: Value, depth: usize) -> Result<(), String> {
+        if depth >= MAX_DEPTH {
+            return Err(format!("value is nested deeper than {MAX_DEPTH} levels"));
+        }
+        match v.type_id() {
+            tag::NULL => {
+                self.out.put_u8(dyn_tag::NULL);
+                Ok(())
+            }
+            tag::BOOL => {
+                self.out.put_u8(dyn_tag::BOOL);
+                self.out.put_u8(u8::from(v.as_bool().unwrap_or(false)));
+                Ok(())
+            }
+            tag::INT => {
+                self.out.put_u8(dyn_tag::INT);
+                self.out.put_u64(v.payload.0 as u64);
+                Ok(())
+            }
+            tag::FLOAT => {
+                self.out.put_u8(dyn_tag::FLOAT);
+                self.out.put_u64(v.payload.0 as u64);
+                Ok(())
+            }
+            tag::STRING | tag::STRING_SLICE | tag::EXTERNAL_STRING => {
+                self.out.put_u8(dyn_tag::STRING);
+                // SAFETY: `v` is a live string.
+                let bytes = unsafe { read_string_bytes(v) }.unwrap_or(&[]);
+                self.out.put_blob(bytes)
+            }
+            tag::BYTES => {
+                self.out.put_u8(dyn_tag::BYTES);
+                // SAFETY: `v` is a live bytes object.
+                let bytes = unsafe { read_bytes_slice(v) }.unwrap_or(&[]);
+                self.out.put_blob(bytes)
+            }
+            tag::BIGINT => {
+                self.out.put_u8(dyn_tag::BIGINT);
+                // SAFETY: `v` is a live bigint.
+                unsafe { self.encode_bigint(v) }
+            }
+            tag::ARRAY => {
+                self.out.put_u8(dyn_tag::LIST);
+                self.enter(v, depth)?;
+                // SAFETY: `v` is a live array.
+                let r = unsafe { self.encode_array(v, None, depth) };
+                self.leave();
+                r
+            }
+            tag::MAP => {
+                self.out.put_u8(dyn_tag::MAP);
+                self.enter(v, depth)?;
+                // SAFETY: `v` is a live map.
+                let r = unsafe { self.encode_map(v, None, depth) };
+                self.leave();
+                r
+            }
+            tag::TUPLE => {
+                self.out.put_u8(dyn_tag::TUPLE);
+                self.enter(v, depth)?;
+                // SAFETY: `v` is a live tuple.
+                let r = unsafe { self.encode_tuple(v, None, depth) };
+                self.leave();
+                r
+            }
+            tag::INSTANCE => {
+                let inst = v.as_ptr_unchecked().cast::<InstanceObject>();
+                // SAFETY: `v` is a live instance; its class is a static object.
+                let class = unsafe { (*inst).class };
+                if let Some(id) = self.program.type_id_of(class) {
+                    self.out.put_u8(dyn_tag::INSTANCE);
+                    self.out.put_u32(id);
+                    // SAFETY: forwarded contract.
+                    unsafe { self.encode_instance_fields(v, depth) }
+                } else {
+                    // SAFETY: forwarded contract.
+                    unsafe { self.encode_unlisted_instance(v, class, depth) }
+                }
+            }
+            tag::ENUM_VARIANT => {
+                let ev = v.as_ptr_unchecked().cast::<EnumVariantObject>();
+                // SAFETY: enum variants are static objects.
+                let class = unsafe { (*ev).enum_class };
+                if let Some(id) = self.program.type_id_of(class) {
+                    self.out.put_u8(dyn_tag::ENUM);
+                    self.out.put_u32(id);
+                    // SAFETY: as above.
+                    let idx = unsafe { variant_index(v) }?;
+                    self.out.put_u32(idx);
+                } else {
+                    self.out.put_u8(dyn_tag::UNLISTED_ENUM);
+                    self.out
+                        .put_blob(self.program.qualified_name(class).as_bytes())?;
+                    // SAFETY: static variant name.
+                    let name =
+                        unsafe { crate::program::static_str((*ev).name_ptr, (*ev).name_len) };
+                    self.out.put_blob(name.as_bytes())?;
+                }
+                Ok(())
+            }
+            other => Err(format!(
+                "a value of kind `{}` needs a handle, which this library does not support yet",
+                tag_name(other)
+            )),
+        }
+    }
+
+    unsafe fn encode_bigint(&mut self, v: Value) -> Result<(), String> {
+        if v.type_id() != tag::BIGINT {
+            return Err(mismatch("bigint", v.type_id()));
+        }
+        let b = v.as_ptr_unchecked().cast::<BigintObject>();
+        // SAFETY: `v` is a live bigint; limbs are inline and immutable.
+        let (negative, limbs) = unsafe {
+            let hdr: ObjectHeader = (*b).header;
+            let n = usize::try_from((*b).limb_count).unwrap_or(0);
+            (
+                hdr.payload_27() != 0,
+                std::slice::from_raw_parts(BigintObject::limbs_ptr(b), n),
+            )
+        };
+        let mut mag: Vec<u8> = limbs.iter().flat_map(|l| l.to_le_bytes()).collect();
+        while mag.last() == Some(&0) {
+            mag.pop();
+        }
+        self.out.put_u8(u8::from(negative && !mag.is_empty()));
+        self.out.put_blob(&mag)
+    }
+
+    /// Typed fields of an instance, in declaration order.
+    unsafe fn encode_instance_fields(&mut self, v: Value, depth: usize) -> Result<(), String> {
+        let inst = v.as_ptr_unchecked().cast::<InstanceObject>();
+        // SAFETY: `v` is a live instance with a static class.
+        let class: &ClassObject = unsafe { &*(*inst).class };
+        if is_opaque_class(class) {
+            return Err(format!(
+                "a `{}` needs a handle, which this library does not support yet",
+                self.program.qualified_name(class)
+            ));
+        }
+        self.enter(v, depth)?;
+        let generic = class.generic_count as usize;
+        // SAFETY: the instance has `generic + field_count` slots.
+        let slots = unsafe { InstanceObject::slots_ptr(inst) };
+        for (i, fd) in class_fields(class).iter().enumerate() {
+            // SAFETY: slot index within the instance's slot count.
+            let fv = unsafe { atomic_load_value_relaxed(slots.add(generic + i)) };
+            // SAFETY: `fv` is reachable from a live instance.
+            if let Err(e) = unsafe { self.encode(fv, fd.ty, depth + 1) } {
+                self.leave();
+                // SAFETY: static field name.
+                let name = unsafe { crate::program::static_str(fd.name_ptr, fd.name_len) };
+                return Err(format!("field `{name}`: {e}"));
+            }
+        }
+        self.leave();
+        Ok(())
+    }
+
+    unsafe fn encode_unlisted_instance(
+        &mut self,
+        v: Value,
+        class: *const ClassObject,
+        depth: usize,
+    ) -> Result<(), String> {
+        // SAFETY: static class object.
+        let cls = unsafe { &*class };
+        if is_opaque_class(cls) {
+            return Err(format!(
+                "a `{}` needs a handle, which this library does not support yet",
+                self.program.qualified_name(class)
+            ));
+        }
+        self.out.put_u8(dyn_tag::UNLISTED_INSTANCE);
+        self.out
+            .put_blob(self.program.qualified_name(class).as_bytes())?;
+        let fields = class_fields(cls);
+        self.out.put_count(fields.len())?;
+        self.enter(v, depth)?;
+        let inst = v.as_ptr_unchecked().cast::<InstanceObject>();
+        // SAFETY: live instance with `generic + field_count` slots.
+        let slots = unsafe { InstanceObject::slots_ptr(inst) };
+        let generic = cls.generic_count as usize;
+        for (i, fd) in fields.iter().enumerate() {
+            // SAFETY: static field name; slot index within bounds.
+            let name = unsafe { crate::program::static_str(fd.name_ptr, fd.name_len) };
+            if let Err(e) = self.out.put_blob(name.as_bytes()) {
+                self.leave();
+                return Err(e);
+            }
+            // SAFETY: as above.
+            let fv = unsafe { atomic_load_value_relaxed(slots.add(generic + i)) };
+            // SAFETY: reachable from a live instance.
+            if let Err(e) = unsafe { self.encode_dynamic(fv, depth + 1) } {
+                self.leave();
+                return Err(format!("field `{name}`: {e}"));
+            }
+        }
+        self.leave();
+        Ok(())
+    }
+
+    /// `elem = None` means self-describing elements.
+    unsafe fn encode_array(
+        &mut self,
+        v: Value,
+        elem: Option<*const TypeObject>,
+        depth: usize,
+    ) -> Result<(), String> {
+        let arr = v.as_ptr_unchecked().cast::<ArrayObject>();
+        // SAFETY: `(len, storage)` is published with one 128-bit store; the snapshot is consistent.
+        let (len, storage) = unsafe { snapshot_array_len_and_storage(arr) };
+        let len = if storage.is_null() {
+            0
+        } else {
+            // SAFETY: live storage object; never read past its capacity.
+            len.min(unsafe { (*storage).cap })
+        };
+        self.out.put_count(len)?;
+        if len == 0 {
+            return Ok(());
+        }
+        // SAFETY: `storage` holds `cap >= len` values.
+        let data = unsafe { ArrayStorageObject::data_ptr(storage) };
+        for i in 0..len {
+            // SAFETY: `i < len <= cap`.
+            let x = unsafe { atomic_load_value_relaxed(data.add(i)) };
+            // SAFETY: reachable from a live array.
+            let r = unsafe {
+                match elem {
+                    Some(t) => self.encode(x, t, depth + 1),
+                    None => self.encode_dynamic(x, depth + 1),
+                }
+            };
+            r.map_err(|e| format!("[{i}]: {e}"))?;
+        }
+        Ok(())
+    }
+
+    unsafe fn encode_map(
+        &mut self,
+        v: Value,
+        kv: Option<(*const TypeObject, *const TypeObject)>,
+        depth: usize,
+    ) -> Result<(), String> {
+        let map = v.as_ptr_unchecked().cast::<MapObject>();
+        // SAFETY: live map; the fields are word-sized and read atomically.
+        let (entries, used, live) = unsafe {
+            (
+                load_word((&raw const (*map).entries).cast::<usize>()) as *mut MapEntriesObject,
+                load_word(&raw const (*map).used),
+                load_word(&raw const (*map).len),
+            )
+        };
+        let used = if entries.is_null() {
+            0
+        } else {
+            // SAFETY: live entries object; never read past its capacity.
+            used.min(unsafe { (*entries).cap })
+        };
+        // Collect the occupied entries first so the count is exact.
+        let mut occupied: Vec<(Value, Value)> = Vec::with_capacity(live.min(used));
+        if used > 0 {
+            // SAFETY: `entries` holds `cap >= used` records.
+            let base = unsafe { MapEntriesObject::entries_ptr(entries) };
+            for i in 0..used {
+                // SAFETY: `i < used <= cap`.
+                let e: *mut MapEntry = unsafe { base.add(i) };
+                // SAFETY: as above; key and value are read atomically.
+                let (occ, key, val) = unsafe {
+                    (
+                        load_word((&raw const (*e).occupied).cast::<usize>()),
+                        atomic_load_value_relaxed(&raw const (*e).key),
+                        atomic_load_value_relaxed(&raw const (*e).val),
+                    )
+                };
+                if occ != 0 {
+                    occupied.push((key, val));
+                }
+            }
+        }
+        self.out.put_count(occupied.len())?;
+        for (key, val) in occupied {
+            // SAFETY: reachable from a live map (no allocation happened since the read).
+            unsafe {
+                match kv {
+                    Some((kt, vt)) => {
+                        self.encode(key, kt, depth + 1)?;
+                        self.encode(val, vt, depth + 1)?;
+                    }
+                    None => {
+                        self.encode_dynamic(key, depth + 1)?;
+                        self.encode_dynamic(val, depth + 1)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn encode_tuple(
+        &mut self,
+        v: Value,
+        items: Option<&[*const TypeObject]>,
+        depth: usize,
+    ) -> Result<(), String> {
+        let tup = v.as_ptr_unchecked().cast::<TupleObject>();
+        // SAFETY: live tuple; `len` is immutable.
+        let len = unsafe { (*tup).len };
+        // SAFETY: the tuple holds `len` slots.
+        let slots = unsafe { TupleObject::slots_ptr(tup) };
+        match items {
+            Some(items) => {
+                if items.len() != len {
+                    return Err(format!(
+                        "tuple has {len} items, its type has {}",
+                        items.len()
+                    ));
+                }
+                for (i, &t) in items.iter().enumerate() {
+                    // SAFETY: `i < len`; reachable from a live tuple.
+                    unsafe { self.encode(atomic_load_value_relaxed(slots.add(i)), t, depth + 1) }?;
+                }
+            }
+            None => {
+                self.out.put_count(len)?;
+                for i in 0..len {
+                    // SAFETY: as above.
+                    unsafe {
+                        self.encode_dynamic(atomic_load_value_relaxed(slots.add(i)), depth + 1)
+                    }?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Reads a word that other workers may update concurrently.
+///
+/// # Safety
+/// `p` must point to a live, 8-byte-aligned word.
+unsafe fn load_word(p: *const usize) -> usize {
+    // SAFETY: `AtomicUsize` has the same layout as `usize`; the word is aligned and live.
+    unsafe { (*p.cast::<AtomicUsize>()).load(Ordering::Relaxed) }
+}
+
+/// Position of an enum value among its enum's variants.
+///
+/// # Safety
+/// `v` must be an `ENUM_VARIANT` value pointing at a static variant object.
+pub unsafe fn variant_index(v: Value) -> Result<u32, String> {
+    let ev = v.as_ptr_unchecked().cast::<EnumVariantObject>();
+    // SAFETY: static variant object with a static enum class.
+    let class = unsafe { &*(*ev).enum_class };
+    let variants = enum_variants(class);
+    if let Some(i) = variants.iter().position(|&p| std::ptr::eq(p, ev)) {
+        return Ok(u32::try_from(i).unwrap_or(u32::MAX));
+    }
+    // SAFETY: as above.
+    let d = unsafe { (*ev).discriminant };
+    if (d as usize) < variants.len() {
+        Ok(d)
+    } else {
+        Err(format!(
+            "enum value of `{}` has no known variant",
+            class_name(class)
+        ))
+    }
+}
+
+fn mismatch(expected: &str, found: u32) -> String {
+    format!("expected {expected}, found a {}", tag_name(found))
+}
+
+pub fn tag_name(t: u32) -> &'static str {
+    match t {
+        tag::NULL => "null",
+        tag::BOOL => "bool",
+        tag::INT => "int",
+        tag::FLOAT => "float",
+        tag::STRING | tag::STRING_SLICE | tag::EXTERNAL_STRING => "string",
+        tag::INSTANCE => "class instance",
+        tag::ENUM_VARIANT => "enum value",
+        tag::ARRAY => "list",
+        tag::MAP => "map",
+        tag::TUPLE => "tuple",
+        tag::BIGINT => "bigint",
+        tag::BYTES => "bytes",
+        tag::FUTURE => "future",
+        tag::CLOSURE | tag::BOUND_METHOD | tag::RAW_FUNCTION | tag::REALIZED_FUNCTION => "function",
+        tag::HOST_CLOSURE => "host function",
+        tag::TYPE => "type",
+        tag::OWNED => "native object",
+        _ => "runtime object",
+    }
+}
+
+fn kind_name(k: TypeKind) -> &'static str {
+    match k {
+        TypeKind::Function => "function",
+        TypeKind::Future => "future",
+        TypeKind::Type => "type",
+        _ => "this kind",
+    }
+}

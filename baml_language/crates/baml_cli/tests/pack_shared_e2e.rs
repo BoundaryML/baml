@@ -1,0 +1,2607 @@
+//! End-to-end tests for `baml pack --native --shared`: a BAML project built
+//! into a shared library through the real `baml pack` path, loaded with
+//! `libloading`, and called through the `baml_lib_*` C functions.
+//!
+//! Tests that wait (sleep, spawn, await) need task switching, which bex2 has
+//! only on aarch64; they are compiled out elsewhere.
+//!
+//! Run the whole file again with `BAML_GC_STRESS=1` (a collection on every
+//! allocation) and `BAML_MIGRATE_STRESS=1` (tasks bounce between workers).
+//!
+//! Not built for musl: a statically linked musl test binary cannot `dlopen`.
+//! (CI covers glibc x86-64 in the compiler, CLI and snapshot job.)
+#![cfg(all(unix, not(target_env = "musl")))]
+// Some helpers serve only the tests that need task switching (aarch64).
+#![cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+// The tests call the library's C functions through raw FFI.
+#![allow(
+    unsafe_code,
+    clippy::missing_panics_doc,
+    clippy::cast_possible_truncation
+)]
+
+mod common;
+
+use std::{
+    collections::{HashMap, hash_map::DefaultHasher},
+    fs::{self, OpenOptions},
+    hash::{Hash, Hasher},
+    io::{ErrorKind, Write},
+    path::{Component, Path, PathBuf},
+    process::Command,
+    sync::{Arc, Condvar, Mutex, OnceLock},
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+use serde_json::{Value as Json, json};
+
+// ============================================================================
+// Building the boundary library and packing projects
+// ============================================================================
+
+struct BuiltPaths {
+    baml_cli: PathBuf,
+}
+
+static BUILT: OnceLock<BuiltPaths> = OnceLock::new();
+
+struct BuildLock {
+    path: PathBuf,
+}
+
+impl BuildLock {
+    fn acquire(lock_path: PathBuf) -> Self {
+        if let Some(parent) = lock_path.parent() {
+            fs::create_dir_all(parent).expect("create lock directory");
+        }
+        let deadline = Instant::now() + Duration::from_mins(15);
+        loop {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(mut file) => {
+                    let _ = writeln!(file, "pid={}", std::process::id());
+                    return Self { path: lock_path };
+                }
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                    if let Ok(meta) = fs::metadata(&lock_path)
+                        && let Ok(modified) = meta.modified()
+                        && SystemTime::now()
+                            .duration_since(modified)
+                            .is_ok_and(|age| age > Duration::from_mins(20))
+                    {
+                        let _ = fs::remove_file(&lock_path);
+                        continue;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for build lock"
+                    );
+                    thread::sleep(Duration::from_millis(100));
+                }
+                Err(err) => panic!("lock {}: {err}", lock_path.display()),
+            }
+        }
+    }
+}
+
+impl Drop for BuildLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn detect_target_and_profile(bin_dir: &Path, target_root: &Path) -> (Option<String>, String) {
+    let norm_bin = fs::canonicalize(bin_dir).unwrap_or_else(|_| bin_dir.to_path_buf());
+    let norm_root = fs::canonicalize(target_root).unwrap_or_else(|_| target_root.to_path_buf());
+    if let Ok(rel) = norm_bin.strip_prefix(&norm_root) {
+        let parts: Vec<String> = rel
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => s.to_str().map(str::to_string),
+                _ => None,
+            })
+            .collect();
+        match parts.as_slice() {
+            [profile] => return (None, profile.clone()),
+            [triple, profile] => return (Some(triple.clone()), profile.clone()),
+            _ => {}
+        }
+    }
+    let profile = bin_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .expect("profile dir")
+        .to_string();
+    (None, profile)
+}
+
+/// Builds `libbex2_boundary.a` (`library,checks`) and `libbex2_io.a`
+/// (`checks`) next to `baml-cli`, so `pack --shared` finds them as siblings.
+fn ensure_built() -> &'static BuiltPaths {
+    BUILT.get_or_init(|| {
+        let baml_cli = common::baml_cli();
+        let bin_dir = baml_cli.parent().expect("bin dir").to_path_buf();
+        let boundary = bin_dir.join("libbex2_boundary.a");
+        let io = bin_dir.join("libbex2_io.a");
+        let prebuilt = std::env::var("BAML_BOUNDARY_LIB_PREBUILT").is_ok_and(|v| v == "1");
+        if !(prebuilt && boundary.is_file() && io.is_file()) {
+            let tmpdir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+            let target_root = tmpdir.parent().expect("target dir");
+            let (triple, profile) = detect_target_and_profile(&bin_dir, target_root);
+            let mut hasher = DefaultHasher::new();
+            bin_dir.hash(&mut hasher);
+            let _lock = BuildLock::acquire(
+                tmpdir.join(format!("baml-runtime-lib-{:016x}.lock", hasher.finish())),
+            );
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+            let build = |pkg: &str, features: &str| {
+                let mut cmd = Command::new(&cargo);
+                cmd.args(["build", "-p", pkg, "--features", features]);
+                if let Some(t) = &triple {
+                    cmd.args(["--target", t]);
+                }
+                match profile.as_str() {
+                    "debug" => {}
+                    "release" => {
+                        cmd.arg("--release");
+                    }
+                    other => {
+                        cmd.args(["--profile", other]);
+                    }
+                }
+                let status = cmd.status().expect("spawn cargo build");
+                assert!(status.success(), "cargo build -p {pkg} failed");
+            };
+            build("bex2_boundary", "library,checks");
+            build("bex2_io", "checks");
+        }
+        assert!(boundary.is_file(), "missing {}", boundary.display());
+        BuiltPaths { baml_cli }
+    })
+}
+
+/// Packs `source` as a project into a shared library and returns its path.
+fn pack_shared(name: &str, source: &str) -> PathBuf {
+    let (out, res) = pack_shared_with(name, source, &[]);
+    assert!(
+        res.status.success(),
+        "pack --shared failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&res.stdout),
+        String::from_utf8_lossy(&res.stderr)
+    );
+    out
+}
+
+/// Runs `baml pack --native --shared` with `extra` arguments; returns the
+/// library path and the command's output (success or not).
+fn pack_shared_with(name: &str, source: &str, extra: &[&str]) -> (PathBuf, std::process::Output) {
+    let built = ensure_built();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("pack_shared_e2e")
+        .join(format!("{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    common::write_project(&dir, source);
+    let ext = if cfg!(target_os = "macos") {
+        "dylib"
+    } else {
+        "so"
+    };
+    let out = dir.join(format!("lib{name}.{ext}"));
+    let res = Command::new(&built.baml_cli)
+        .args([
+            "pack",
+            "--native",
+            "--shared",
+            "--project-dir",
+            dir.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .args(extra)
+        .env("BAML_HOME", common::shared_baml_home())
+        .env("BAML_CLI_ALLOW_DIRECT", "1")
+        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+        .env("DO_NOT_TRACK", "1")
+        .env("BAML_TELEMETRY", "off")
+        .env_remove("BAML_BOUNDARY_LIB")
+        .env_remove("BAML_IO_LIB")
+        .output()
+        .expect("run baml pack --native --shared");
+    (out, res)
+}
+
+// ============================================================================
+// A small host: the C functions, an event dispatcher, a generic decoder
+// ============================================================================
+
+const OK: i32 = 0;
+const TOO_SMALL: i32 = 1;
+const EMPTY: i32 = 2;
+const UNKNOWN_CALL: i32 = 4;
+
+const RETURNED: u32 = 0;
+const THREW: u32 = 1;
+const PANICKED: u32 = 2;
+const EXITED: u32 = 3;
+const CANCELLED: u32 = 4;
+const REFUSED: u32 = 6;
+
+#[repr(C)]
+struct Config {
+    size: u32,
+    workers: u32,
+    max_calls: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Res {
+    call: u64,
+    status: u32,
+    reserved: u32,
+    len: u64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Ev {
+    call: u64,
+    kind: u32,
+    status: u32,
+    len: u64,
+}
+
+type InitFn = unsafe extern "C" fn(*const Config, *mut u8, usize, *mut usize) -> i32;
+type DescribeFn = unsafe extern "C" fn(*mut u8, usize) -> usize;
+type CallFn = unsafe extern "C" fn(u32, u64, *const u8, usize, u64) -> u64;
+type CallSyncFn =
+    unsafe extern "C" fn(u32, u64, *const u8, usize, u64, *mut u8, usize, *mut Res) -> i32;
+type TakeFn = unsafe extern "C" fn(u64, *mut u8, usize, *mut usize) -> i32;
+type CancelFn = unsafe extern "C" fn(u64) -> i32;
+type WakeFdFn = unsafe extern "C" fn() -> i32;
+type NextEventFn = unsafe extern "C" fn(*mut Ev, *mut u8, usize) -> i32;
+
+struct Host {
+    /// Never closed: the C API does not support `dlclose` (a runtime thread
+    /// for I/O outlives shutdown), so the mapping stays for the process.
+    lib: std::mem::ManuallyDrop<libloading::Library>,
+    call_fn: CallFn,
+    call_sync_fn: CallSyncFn,
+    take_fn: TakeFn,
+    cancel_fn: CancelFn,
+    wake_fd_fn: WakeFdFn,
+    next_event_fn: NextEventFn,
+    stats_fn: DescribeFn,
+    describe: Json,
+    ids: HashMap<String, u64>,
+    /// Finished async calls, filled by the dispatcher thread.
+    done: Mutex<HashMap<u64, (u32, Vec<u8>)>>,
+    done_cv: Condvar,
+}
+
+impl Host {
+    /// Loads and initializes a library. `dispatch`: start a thread that drains
+    /// events into `done` (tests that read events by hand pass `false`).
+    fn load(path: &Path, dispatch: bool) -> Arc<Self> {
+        Self::load_with(path, dispatch, 4, 0)
+    }
+
+    fn load_with(path: &Path, dispatch: bool, workers: u32, max_calls: u32) -> Arc<Self> {
+        // SAFETY: loading a library we just built; its initializers are Rust's.
+        let lib = unsafe { libloading::Library::new(path) }.expect("load library");
+        // SAFETY: the symbols have the declared C signatures (see baml_lib.h).
+        let host = unsafe {
+            let init: InitFn = *lib.get(b"baml_lib_init").unwrap();
+            let describe: DescribeFn = *lib.get(b"baml_lib_describe").unwrap();
+            let cfg = Config {
+                size: 12,
+                workers,
+                max_calls,
+            };
+            let mut err = vec![0u8; 1024];
+            let mut err_len = 0usize;
+            let rc = init(
+                &raw const cfg,
+                err.as_mut_ptr(),
+                err.len(),
+                &raw mut err_len,
+            );
+            assert!(
+                rc == OK || rc == 3,
+                "init failed ({rc}): {}",
+                String::from_utf8_lossy(&err[..err_len.min(err.len())])
+            );
+            let n = describe(std::ptr::null_mut(), 0);
+            let mut buf = vec![0u8; n];
+            assert_eq!(describe(buf.as_mut_ptr(), n), n);
+            let describe: Json = serde_json::from_slice(&buf).expect("describe JSON");
+            let ids = describe["functions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| {
+                    (
+                        f["name"].as_str().unwrap().to_string(),
+                        f["id"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            Host {
+                call_fn: *lib.get(b"baml_lib_call").unwrap(),
+                call_sync_fn: *lib.get(b"baml_lib_call_sync").unwrap(),
+                take_fn: *lib.get(b"baml_lib_take").unwrap(),
+                cancel_fn: *lib.get(b"baml_lib_cancel").unwrap(),
+                wake_fd_fn: *lib.get(b"baml_lib_wake_fd").unwrap(),
+                next_event_fn: *lib.get(b"baml_lib_next_event").unwrap(),
+                stats_fn: *lib.get(b"baml_lib_stats").unwrap(),
+                lib: std::mem::ManuallyDrop::new(lib),
+                describe,
+                ids,
+                done: Mutex::new(HashMap::new()),
+                done_cv: Condvar::new(),
+            }
+        };
+        let host = Arc::new(host);
+        if dispatch {
+            let h = Arc::clone(&host);
+            thread::Builder::new()
+                .name("event-dispatcher".into())
+                .spawn(move || h.dispatch_loop())
+                .unwrap();
+        }
+        host
+    }
+
+    fn stats(&self) -> Json {
+        // SAFETY: plain C calls with a valid buffer.
+        unsafe {
+            let n = (self.stats_fn)(std::ptr::null_mut(), 0);
+            let mut buf = vec![0u8; n];
+            (self.stats_fn)(buf.as_mut_ptr(), n);
+            serde_json::from_slice(&buf).unwrap()
+        }
+    }
+
+    fn id(&self, name: &str) -> u64 {
+        *self
+            .ids
+            .get(name)
+            .unwrap_or_else(|| panic!("no function `{name}`"))
+    }
+
+    fn dispatch_loop(&self) {
+        // SAFETY: plain C call.
+        let fd = unsafe { (self.wake_fd_fn)() };
+        let mut buf = vec![0u8; 64];
+        loop {
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid pollfd.
+            unsafe { libc::poll(&raw mut pfd, 1, 1000) };
+            loop {
+                let mut ev = Ev::default();
+                // SAFETY: valid event and buffer.
+                let rc = unsafe { (self.next_event_fn)(&raw mut ev, buf.as_mut_ptr(), buf.len()) };
+                match rc {
+                    OK => {
+                        let bytes = buf[..ev.len as usize].to_vec();
+                        self.done
+                            .lock()
+                            .unwrap()
+                            .insert(ev.call, (ev.status, bytes));
+                        self.done_cv.notify_all();
+                    }
+                    TOO_SMALL => buf.resize(ev.len as usize, 0),
+                    EMPTY => break,
+                    other => panic!("next_event returned {other}"),
+                }
+            }
+        }
+    }
+
+    fn call(&self, name: &str, args: &[u8]) -> u64 {
+        // SAFETY: valid argument buffer.
+        let id = unsafe { (self.call_fn)(0, self.id(name), args.as_ptr(), args.len(), 0) };
+        assert_ne!(id, 0);
+        id
+    }
+
+    fn wait(&self, call: u64, timeout: Duration) -> (u32, Vec<u8>) {
+        let deadline = Instant::now() + timeout;
+        let mut done = self.done.lock().unwrap();
+        loop {
+            if let Some(r) = done.remove(&call) {
+                return r;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "call {call} did not finish in {timeout:?}");
+            done = self.done_cv.wait_timeout(done, left).unwrap().0;
+        }
+    }
+
+    fn run(&self, name: &str, args: &[u8]) -> (u32, Vec<u8>) {
+        let c = self.call(name, args);
+        self.wait(c, Duration::from_secs(120))
+    }
+
+    fn sync_raw(&self, kind: u32, target: u64, args: &[u8], timeout_ms: u64) -> (u32, Vec<u8>) {
+        let mut out = vec![0u8; 256];
+        let mut res = Res::default();
+        // SAFETY: valid buffers.
+        let rc = unsafe {
+            (self.call_sync_fn)(
+                kind,
+                target,
+                args.as_ptr(),
+                args.len(),
+                timeout_ms,
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut res,
+            )
+        };
+        match rc {
+            OK => {
+                out.truncate(res.len as usize);
+                (res.status, out)
+            }
+            TOO_SMALL => {
+                let mut big = vec![0u8; res.len as usize];
+                let mut n = 0usize;
+                // SAFETY: valid buffer.
+                let rc2 =
+                    unsafe { (self.take_fn)(res.call, big.as_mut_ptr(), big.len(), &raw mut n) };
+                assert_eq!(rc2, OK);
+                assert_eq!(n, big.len());
+                (res.status, big)
+            }
+            other => panic!("call_sync returned {other}"),
+        }
+    }
+
+    fn sync(&self, name: &str, args: &[u8]) -> (u32, Vec<u8>) {
+        self.sync_raw(0, self.id(name), args, 0)
+    }
+
+    fn cancel(&self, call: u64) -> i32 {
+        // SAFETY: plain C call.
+        unsafe { (self.cancel_fn)(call) }
+    }
+
+    fn func(&self, name: &str) -> &Json {
+        &self.describe["functions"][self.id(name) as usize]
+    }
+
+    /// Decodes a `Returned` result of `name` with the generic decoder.
+    fn returned(&self, name: &str, (status, bytes): (u32, Vec<u8>)) -> Json {
+        assert_eq!(
+            status,
+            RETURNED,
+            "{name}: status {status}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let ret = self.func(name)["returns"].clone();
+        let mut r = Rd::new(&bytes);
+        let v = self.dec(&mut r, &ret);
+        assert!(r.done(), "{name}: trailing result bytes");
+        v
+    }
+
+    fn type_def(&self, id: u64) -> &Json {
+        &self.describe["types"][id as usize]
+    }
+
+    fn type_id(&self, name: &str) -> u32 {
+        self.describe["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("no type `{name}`"))["id"]
+            .as_u64()
+            .unwrap() as u32
+    }
+
+    /// Generic typed decoder (library → host), driven by `describe`.
+    fn dec(&self, r: &mut Rd<'_>, ty: &Json) -> Json {
+        match ty["kind"].as_str().unwrap() {
+            "int" => json!(r.i64()),
+            "float" => json!(r.f64()),
+            "bool" => json!(r.u8() != 0),
+            "null" => Json::Null,
+            "literal" => ty["value"].clone(),
+            "string" => json!(r.str()),
+            "bytes" => json!(r.blob()),
+            "bigint" => {
+                let neg = r.u8() != 0;
+                json!({ "neg": neg, "mag": r.blob() })
+            }
+            "class" => {
+                let def = self.type_def(ty["id"].as_u64().unwrap()).clone();
+                self.dec_fields(r, &def)
+            }
+            "enum" => {
+                let def = self.type_def(ty["id"].as_u64().unwrap());
+                def["variants"][r.u32() as usize].clone()
+            }
+            "optional" => {
+                if r.u8() == 0 {
+                    Json::Null
+                } else {
+                    self.dec(r, &ty["of"])
+                }
+            }
+            "list" => {
+                let n = r.u32();
+                Json::Array((0..n).map(|_| self.dec(r, &ty["of"])).collect())
+            }
+            "map" => {
+                let n = r.u32();
+                Json::Array(
+                    (0..n)
+                        .map(|_| json!([self.dec(r, &ty["key"]), self.dec(r, &ty["value"])]))
+                        .collect(),
+                )
+            }
+            "tuple" => Json::Array(
+                ty["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| self.dec(r, t))
+                    .collect(),
+            ),
+            "union" => {
+                let i = r.u32() as usize;
+                json!({ "member": i, "value": self.dec(r, &ty["members"][i]) })
+            }
+            "unknown" | "interface" => self.dyn_dec(r),
+            other => panic!("cannot decode kind {other}"),
+        }
+    }
+
+    fn dec_fields(&self, r: &mut Rd<'_>, def: &Json) -> Json {
+        let mut obj = serde_json::Map::new();
+        for f in def["fields"].as_array().unwrap() {
+            obj.insert(
+                f["name"].as_str().unwrap().to_string(),
+                self.dec(r, &f["type"]),
+            );
+        }
+        Json::Object(obj)
+    }
+
+    /// Generic self-describing decoder.
+    fn dyn_dec(&self, r: &mut Rd<'_>) -> Json {
+        match r.u8() {
+            0 => Json::Null,
+            1 => json!(r.u8() != 0),
+            2 => json!(r.i64()),
+            3 => json!(r.f64()),
+            4 => json!(r.str()),
+            5 => json!({ "bytes": r.blob() }),
+            6 => {
+                let neg = r.u8() != 0;
+                json!({ "neg": neg, "mag": r.blob() })
+            }
+            7 => {
+                let n = r.u32();
+                Json::Array((0..n).map(|_| self.dyn_dec(r)).collect())
+            }
+            8 => {
+                let n = r.u32();
+                json!({ "map": (0..n).map(|_| json!([self.dyn_dec(r), self.dyn_dec(r)])).collect::<Vec<_>>() })
+            }
+            9 => {
+                let n = r.u32();
+                json!({ "tuple": (0..n).map(|_| self.dyn_dec(r)).collect::<Vec<_>>() })
+            }
+            10 => {
+                let def = self.type_def(u64::from(r.u32())).clone();
+                json!({ "class": def["name"], "fields": self.dec_fields(r, &def) })
+            }
+            11 => {
+                let def = self.type_def(u64::from(r.u32())).clone();
+                json!({ "enum": def["name"], "variant": def["variants"][r.u32() as usize] })
+            }
+            13 => {
+                let name = r.str();
+                let n = r.u32();
+                let mut fields = serde_json::Map::new();
+                for _ in 0..n {
+                    let k = r.str();
+                    fields.insert(k, self.dyn_dec(r));
+                }
+                json!({ "class": name, "fields": fields })
+            }
+            14 => json!({ "enum": r.str(), "variant": r.str() }),
+            t => panic!("unknown dynamic tag {t}"),
+        }
+    }
+}
+
+/// Byte writer (host → library).
+#[derive(Default)]
+struct W(Vec<u8>);
+
+impl W {
+    fn new() -> Self {
+        Self::default()
+    }
+    /// Presence byte before a top-level argument.
+    fn arg(mut self) -> Self {
+        self.0.push(1);
+        self
+    }
+    fn omit(mut self) -> Self {
+        self.0.push(0);
+        self
+    }
+    fn u8(mut self, v: u8) -> Self {
+        self.0.push(v);
+        self
+    }
+    fn u32(mut self, v: u32) -> Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn i64(mut self, v: i64) -> Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn f64(mut self, v: f64) -> Self {
+        self.0.extend_from_slice(&v.to_bits().to_le_bytes());
+        self
+    }
+    fn blob(self, b: &[u8]) -> Self {
+        let mut s = self.u32(b.len() as u32);
+        s.0.extend_from_slice(b);
+        s
+    }
+    fn str(self, s: &str) -> Self {
+        self.blob(s.as_bytes())
+    }
+    fn bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+/// Encodes `Person { name, age, tags, address { street, zip }, nick }`.
+fn person(
+    w: W,
+    name: &str,
+    age: i64,
+    tags: &[&str],
+    street: &str,
+    zip: i64,
+    nick: Option<&str>,
+) -> W {
+    let mut w = w.str(name).i64(age).u32(tags.len() as u32);
+    for t in tags {
+        w = w.str(t);
+    }
+    w = w.str(street).i64(zip);
+    match nick {
+        Some(n) => w.u8(1).str(n),
+        None => w.u8(0),
+    }
+}
+
+fn person_json(
+    name: &str,
+    age: i64,
+    tags: &[&str],
+    street: &str,
+    zip: i64,
+    nick: Option<&str>,
+) -> Json {
+    json!({
+        "name": name, "age": age, "tags": tags,
+        "address": { "street": street, "zip": zip },
+        "nick": nick,
+    })
+}
+
+/// Byte reader (library → host). Panics on short input: the library is trusted here.
+struct Rd<'a> {
+    b: &'a [u8],
+    p: usize,
+}
+
+impl<'a> Rd<'a> {
+    fn new(b: &'a [u8]) -> Self {
+        Self { b, p: 0 }
+    }
+    fn take(&mut self, n: usize) -> &'a [u8] {
+        let s = &self.b[self.p..self.p + n];
+        self.p += n;
+        s
+    }
+    fn u8(&mut self) -> u8 {
+        self.take(1)[0]
+    }
+    fn u32(&mut self) -> u32 {
+        u32::from_le_bytes(self.take(4).try_into().unwrap())
+    }
+    fn i64(&mut self) -> i64 {
+        i64::from_le_bytes(self.take(8).try_into().unwrap())
+    }
+    fn f64(&mut self) -> f64 {
+        f64::from_bits(u64::from_le_bytes(self.take(8).try_into().unwrap()))
+    }
+    fn blob(&mut self) -> Vec<u8> {
+        let n = self.u32() as usize;
+        self.take(n).to_vec()
+    }
+    fn str(&mut self) -> String {
+        String::from_utf8(self.blob()).unwrap()
+    }
+    fn done(&self) -> bool {
+        self.p == self.b.len()
+    }
+}
+
+fn text(r: &(u32, Vec<u8>)) -> String {
+    String::from_utf8_lossy(&r.1).into_owned()
+}
+
+// ============================================================================
+// The test program
+// ============================================================================
+
+const MAIN_SRC: &str = r#"
+class Address {
+    street: string,
+    zip: int,
+}
+
+class Person {
+    name: string,
+    age: int,
+    tags: string[],
+    address: Address,
+    nick: string?,
+}
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+class Boom {
+    code: int,
+    msg: string,
+}
+
+class Node {
+    label: string,
+    next: Node?,
+}
+
+function echo_int(x: int) -> int throws never { x }
+function echo_float(x: float) -> float throws never { x }
+function echo_bool(x: bool) -> bool throws never { x }
+function echo_string(x: string) -> string throws never { x }
+function echo_bytes(x: uint8array) -> uint8array throws never { x }
+function echo_bigint(x: bigint) -> bigint throws never { x }
+function bigint_double(x: bigint) -> bigint throws never { x * 2n }
+function echo_null(x: null) -> null throws never { x }
+function echo_person(p: Person) -> Person throws never { p }
+function birthday(p: Person) -> Person throws never {
+    Person { name: p.name, age: p.age + 1, tags: p.tags, address: p.address, nick: p.nick }
+}
+function echo_color(c: Color) -> Color throws never { c }
+function next_color(c: Color) -> Color throws never {
+    match (c) {
+        Color.Red => Color.Green,
+        Color.Green => Color.Blue,
+        Color.Blue => Color.Red,
+    }
+}
+function echo_opt(x: int?) -> int? throws never { x }
+function echo_list(xs: int[]) -> int[] throws never { xs }
+function echo_people(xs: Person[]) -> Person[] throws never { xs }
+function echo_map(m: map<string, int>) -> map<string, int> throws never { m }
+function echo_tuple(t: (int, string)) -> (int, string) throws never { t }
+function echo_union(x: int | string | Person) -> int | string | Person throws never { x }
+function pick(flag: bool) -> int | string throws never {
+    if (flag) { 1 } else { "one" }
+}
+function echo_unknown(x: unknown) -> unknown throws never { x }
+function make_unknown() -> unknown throws never {
+    let m: map<string, unknown> = { "n": 1, "s": "two", "c": Color.Blue };
+    let xs: unknown[] = [1, 2.5, true, null, "x", m, Address { street: "Main", zip: 7 }];
+    xs
+}
+function with_default(a: int, b: int = 10) -> int throws never { a + b }
+function throws_boom(code: int) -> int throws Boom {
+    throw Boom { code: code, msg: "kaboom" }
+}
+function panics() -> int {
+    baml.sys.panic("bad")
+}
+function divide(a: int, b: int) -> int {
+    a / b
+}
+function exits(code: int) -> int {
+    baml.sys.exit(code)
+}
+function nap(ms: int) -> int {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+    ms
+}
+function nap_catch(ms: int) -> string {
+    let r = {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+        "slept"
+    } catch_all_panics (e) {
+        _ => "caught",
+    };
+    r
+}
+function deep(n: int) -> unknown {
+    let v: unknown = 0;
+    let i = 0;
+    while (i < n) {
+        let next: unknown[] = [v];
+        v = next;
+        i += 1;
+    }
+    v
+}
+function cyclic() -> unknown {
+    let xs: unknown[] = [];
+    xs.push(xs);
+    xs
+}
+function chain(n: int) -> Node {
+    let head = Node { label: "0", next: null };
+    let i = 1;
+    while (i < n) {
+        head = Node { label: `${i}`, next: head };
+        i += 1;
+    }
+    head
+}
+function spin(n: int) -> int throws never {
+    let i = 0;
+    let s = 0;
+    while (i < n) {
+        s += i % 7;
+        i += 1;
+    }
+    s
+}
+function dur(ms: int) -> baml.time.Duration throws never {
+    baml.time.Duration.from_milliseconds(ms)
+}
+function fanout(n: int) -> int {
+    let fs: baml.future.Future<int, never>[] = [];
+    let i = 0;
+    while (i < n) {
+        let k = i;
+        fs.push(spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            k
+        });
+        i += 1;
+    }
+    let total = 0;
+    for (let f in fs) {
+        total += await f;
+    }
+    total
+}
+function opt_union(x: (int | string)?) -> (int | string)? throws never { x }
+function union_opt_member(x: (int | string)? | bool) -> (int | string)? | bool throws never { x }
+type OptUnionOrBool = (int | string)? | bool;
+function alias_ou(x: OptUnionOrBool) -> OptUnionOrBool throws never { x }
+class HoldsOU {
+    v: (int | string)? | bool,
+}
+function holds_ou(h: HoldsOU) -> HoldsOU throws never { h }
+function list_ou(xs: ((int | string)? | bool)[]) -> ((int | string)? | bool)[] throws never { xs }
+function dup_member(x: (int | bool)? | bool) -> (int | bool)? | bool throws never { x }
+type A1 = int | bool;
+function alias_dup(x: A1 | bool) -> A1 | bool throws never { x }
+function null_nested(x: ((bool | null) | int) | bool) -> ((bool | null) | int) | bool throws never { x }
+function throw_ou(x: (int | string)? | bool) -> int throws (int | string)? | bool { throw x }
+"#;
+
+const OTHER_SRC: &str = r#"
+function which() -> string throws never { "other" }
+function triple(x: int) -> int throws never { x * 3 }
+function late(ms: int) -> string {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+    `late ${ms}`
+}
+function spawn_one(x: int) -> int {
+    let f = spawn { x + 1 };
+    await f
+}
+function count_up(n: int) -> int throws never {
+    let i = 0;
+    let s = 0;
+    while (i < n) {
+        s += i % 7;
+        i += 1;
+    }
+    s
+}
+"#;
+
+fn main_host() -> Arc<Host> {
+    static HOST: OnceLock<Arc<Host>> = OnceLock::new();
+    Arc::clone(HOST.get_or_init(|| Host::load(&pack_shared("boundary_e2e", MAIN_SRC), true)))
+}
+
+// ============================================================================
+// Data: every kind of value, as argument and as result
+// ============================================================================
+
+/// Types the compiled code erases (type parameters, recursive aliases): the
+/// functions and inputs of the adversarial review that crashed the host.
+const ERASED_SRC: &str = r#"
+class Box<T> {
+    value: T,
+}
+
+class Person {
+    name: string,
+    age: int,
+}
+
+enum Color {
+    Red
+    Green
+}
+
+type IntTree = int | IntTree[];
+type PT = Person | PT[];
+
+function box_name(b: Box<Person>) -> string throws never { b.value.name }
+function box_get(b: Box<int>) -> int throws never { b.value }
+function box_color(b: Box<Color>) -> int throws never {
+    match (b.value) {
+        Color.Red => 1,
+        Color.Green => 2,
+    }
+}
+function tree_sum(t: IntTree) -> int throws never {
+    match (t) {
+        let n: int => n,
+        let xs: IntTree[] => {
+            let s = 0;
+            for (let x in xs) { s += tree_sum(x); }
+            s
+        },
+    }
+}
+function pt_name(t: PT) -> string throws never {
+    match (t) {
+        let xs: PT[] => {
+            let s = "";
+            for (let x in xs) { s = s + pt_name(x); }
+            s
+        },
+        let p: Person => p.name,
+    }
+}
+function gfirst<T>(xs: T[]) -> T throws never { xs[0] }
+function unk_box(x: unknown) -> int throws never {
+    match (x) {
+        let b: Box<int> => b.value + 1,
+        _ => 0,
+    }
+}
+function make_box() -> unknown throws never {
+    let b: unknown = Box<int> { value: 41 };
+    b
+}
+function echo_int(x: int) -> int throws never { x }
+"#;
+
+/// A generic class whose type parameter is in no field (the second review's
+/// N1): compiled code reads `T` from the instance (here through a generic
+/// interface impl), so a host-built instance with empty type arguments
+/// crashed the host. Every generic class is refused now.
+const GENERIC_SRC: &str = r#"
+class Person {
+    name: string,
+    age: int,
+}
+
+class JParser<T> {
+    src: string,
+}
+
+interface Getter<T> {
+    function get(self) -> T throws unknown;
+}
+
+implements<T> Getter<T> for JParser<T> {
+    function get(self) -> T {
+        baml.json.decode<T>(self.src)
+    }
+}
+
+function parser_name(p: JParser<Person>) -> string {
+    let g: Getter<Person> = p;
+    g.get().name
+}
+function iface_name(g: Getter<Person>) -> string { g.get().name }
+function unk_iface(x: unknown) -> string {
+    match (x) {
+        let g: Getter<Person> => g.get().name,
+        _ => "no",
+    }
+}
+function hidden_is<T>(x: int) -> int { x }
+function echo_int(x: int) -> int throws never { x }
+"#;
+
+#[test]
+fn shared_generic_classes_are_refused() {
+    let (_, res) = pack_shared_with("generic_named", GENERIC_SRC, &["-f", "parser_name"]);
+    let err =
+        String::from_utf8_lossy(&res.stderr).to_string() + &String::from_utf8_lossy(&res.stdout);
+    assert!(!res.status.success(), "parser_name must be refused: {err}");
+    assert!(err.contains("class `JParser` is generic"), "{err}");
+
+    let (path, res) = pack_shared_with("generic", GENERIC_SRC, &[]);
+    let out =
+        String::from_utf8_lossy(&res.stderr).to_string() + &String::from_utf8_lossy(&res.stdout);
+    assert!(res.status.success(), "{out}");
+    assert!(out.contains("`parser_name`"), "{out}");
+    assert!(out.contains("`hidden_is` is generic"), "{out}");
+    let h = Host::load(&path, false);
+    for f in ["parser_name", "hidden_is"] {
+        assert!(!h.ids.contains_key(f), "{f} must not be exported");
+    }
+    let jp = h.type_id("JParser");
+    assert_eq!(h.type_def(u64::from(jp))["type_params"], 1);
+    // The reviewer's inputs, by type id through an interface and `unknown`:
+    // refused, whatever `src` holds.
+    for src in ["5", "\"hello\"", "{}", "[1]"] {
+        for f in ["iface_name", "unk_iface"] {
+            let args = W::new().arg().u8(10).u32(jp).str(src).bytes();
+            let r = h.sync(f, &args);
+            assert_eq!(r.0, REFUSED, "{f}({src}): {}", text(&r));
+            // Off aarch64 the call is refused earlier: interface calls can wait.
+            if cfg!(target_arch = "aarch64") {
+                assert!(text(&r).contains("generic class"), "{}", text(&r));
+            }
+        }
+    }
+    let v = h.returned(
+        "echo_int",
+        h.sync("echo_int", &W::new().arg().i64(3).bytes()),
+    );
+    assert_eq!(v, json!(3));
+}
+
+#[test]
+fn shared_erased_types_are_refused() {
+    // Named on the command line: the pack fails and names the function and type.
+    let (_, res) = pack_shared_with("erased_named", ERASED_SRC, &["-f", "box_name"]);
+    let err =
+        String::from_utf8_lossy(&res.stderr).to_string() + &String::from_utf8_lossy(&res.stdout);
+    assert!(!res.status.success(), "box_name must be refused: {err}");
+    assert!(
+        err.contains("box_name") && err.contains("class `Box` is generic"),
+        "{err}"
+    );
+
+    // By default such functions are left out, with a warning.
+    let (path, res) = pack_shared_with("erased", ERASED_SRC, &[]);
+    let out =
+        String::from_utf8_lossy(&res.stderr).to_string() + &String::from_utf8_lossy(&res.stdout);
+    assert!(res.status.success(), "{out}");
+    for f in [
+        "box_name",
+        "box_get",
+        "box_color",
+        "tree_sum",
+        "pt_name",
+        "gfirst",
+    ] {
+        assert!(out.contains(&format!("`{f}`")), "no warning for {f}: {out}");
+    }
+    let h = Host::load(&path, false);
+    let names: Vec<&str> = h.describe["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    for f in [
+        "box_name",
+        "box_get",
+        "box_color",
+        "tree_sum",
+        "pt_name",
+        "gfirst",
+    ] {
+        assert!(!names.contains(&f), "{f} must not be exported: {names:?}");
+    }
+    assert!(names.contains(&"unk_box") && names.contains(&"echo_int"));
+
+    // Through `unknown`: an instance of a generic class (tag 10) is refused
+    // whatever its field holds: a string here, which `unk_box` would have
+    // added 1 to as an int (the review leaked a heap address that way).
+    let boxes: Vec<u32> = h.describe["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["name"] == "Box")
+        .map(|t| t["id"].as_u64().unwrap() as u32)
+        .collect();
+    for id in boxes {
+        let fields = &h.type_def(u64::from(id))["fields"];
+        assert_eq!(fields[0]["type"]["kind"], "erased", "{fields}");
+        let args = W::new().arg().u8(10).u32(id).u8(4).str("AAAA").bytes();
+        let r = h.sync("unk_box", &args);
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        assert!(text(&r).contains("generic class"), "{}", text(&r));
+        let args = W::new().arg().u8(10).u32(id).u8(2).i64(5).bytes();
+        let r = h.sync("unk_box", &args);
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+    }
+    // Results are encoded by the value's own type, which is safe to read: a
+    // generic instance returned through `unknown` still reaches the host.
+    let r = h.sync("make_box", &W::new().bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let v = h.returned(
+        "echo_int",
+        h.sync("echo_int", &W::new().arg().i64(3).bytes()),
+    );
+    assert_eq!(v, json!(3));
+}
+
+#[test]
+fn shared_describe_lists_functions_and_types() {
+    let h = main_host();
+    let f = h.func("with_default");
+    assert_eq!(f["params"][0]["name"], "a");
+    assert_eq!(f["params"][0]["has_default"], false);
+    assert_eq!(f["params"][1]["has_default"], true);
+    assert_eq!(f["returns"], json!({ "kind": "int" }));
+    let person = h.type_def(u64::from(h.type_id("Person")));
+    assert_eq!(person["kind"], "class");
+    assert_eq!(person["fields"][3]["type"]["name"], "Address");
+    let color = h.type_def(u64::from(h.type_id("Color")));
+    assert_eq!(color["variants"], json!(["Red", "Green", "Blue"]));
+}
+
+#[test]
+fn shared_scalars_round_trip() {
+    let h = main_host();
+    for x in [0, 1, -1, i64::MIN, i64::MAX, 42] {
+        let v = h.returned(
+            "echo_int",
+            h.sync("echo_int", &W::new().arg().i64(x).bytes()),
+        );
+        assert_eq!(v, json!(x));
+    }
+    for x in [0.0, -0.0, 1.5, f64::INFINITY, f64::MIN_POSITIVE, -1e300] {
+        let (st, bytes) = h.sync("echo_float", &W::new().arg().f64(x).bytes());
+        assert_eq!(st, RETURNED);
+        assert_eq!(bytes, x.to_bits().to_le_bytes(), "float {x}");
+    }
+    let nan = f64::from_bits(0x7ff8_0000_0000_1234);
+    let (_, bytes) = h.sync("echo_float", &W::new().arg().f64(nan).bytes());
+    assert!(f64::from_bits(u64::from_le_bytes(bytes.try_into().unwrap())).is_nan());
+    for b in [true, false] {
+        let v = h.returned(
+            "echo_bool",
+            h.sync("echo_bool", &W::new().arg().u8(u8::from(b)).bytes()),
+        );
+        assert_eq!(v, json!(b));
+    }
+    let long = "λx.".repeat(3000);
+    for s in ["", "Ada", "héllo wörld 🚀", long.as_str()] {
+        let v = h.returned(
+            "echo_string",
+            h.sync("echo_string", &W::new().arg().str(s).bytes()),
+        );
+        assert_eq!(v, json!(s));
+    }
+    let big: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+    for b in [&[][..], &[0, 1, 255][..], &big[..]] {
+        let v = h.returned(
+            "echo_bytes",
+            h.sync("echo_bytes", &W::new().arg().blob(b).bytes()),
+        );
+        assert_eq!(v, json!(b));
+    }
+    let null = h.returned("echo_null", h.sync("echo_null", &W::new().arg().bytes()));
+    assert_eq!(null, Json::Null);
+}
+
+#[test]
+fn shared_bigint_round_trip() {
+    let h = main_host();
+    // Zero, small, negative, and a 30-byte magnitude (not a multiple of 8).
+    let mag30: Vec<u8> = (1..=30).collect();
+    for (neg, mag) in [
+        (false, vec![]),
+        (false, vec![5]),
+        (true, vec![1, 2, 3]),
+        (false, mag30),
+    ] {
+        let v = h.returned(
+            "echo_bigint",
+            h.sync(
+                "echo_bigint",
+                &W::new().arg().u8(u8::from(neg)).blob(&mag).bytes(),
+            ),
+        );
+        assert_eq!(v, json!({ "neg": neg, "mag": mag }));
+    }
+    // Non-canonical input (trailing zero bytes, negative zero) comes back canonical.
+    let v = h.returned(
+        "echo_bigint",
+        h.sync(
+            "echo_bigint",
+            &W::new().arg().u8(1).blob(&[0, 0, 0]).bytes(),
+        ),
+    );
+    assert_eq!(v, json!({ "neg": false, "mag": [] }));
+    // Arithmetic on the BAML side: 2^64 * 2 = 2^65.
+    let v = h.returned(
+        "bigint_double",
+        h.sync(
+            "bigint_double",
+            &W::new()
+                .arg()
+                .u8(0)
+                .blob(&[0, 0, 0, 0, 0, 0, 0, 0, 1])
+                .bytes(),
+        ),
+    );
+    assert_eq!(
+        v,
+        json!({ "neg": false, "mag": [0, 0, 0, 0, 0, 0, 0, 0, 2] })
+    );
+}
+
+#[test]
+fn shared_classes_enums_and_containers() {
+    let h = main_host();
+    let args = person(
+        W::new().arg(),
+        "Ada",
+        36,
+        &["math", "engines"],
+        "Main St",
+        12345,
+        Some("Countess"),
+    );
+    let v = h.returned("echo_person", h.sync("echo_person", &args.bytes()));
+    assert_eq!(
+        v,
+        person_json(
+            "Ada",
+            36,
+            &["math", "engines"],
+            "Main St",
+            12345,
+            Some("Countess")
+        )
+    );
+    let args = person(W::new().arg(), "Lin", 7, &[], "", 0, None);
+    let v = h.returned("birthday", h.sync("birthday", &args.bytes()));
+    assert_eq!(v, person_json("Lin", 8, &[], "", 0, None));
+
+    let mut w = W::new().arg().u32(3);
+    for i in 0..3 {
+        w = person(w, &format!("p{i}"), i, &["t"], "s", i, None);
+    }
+    let v = h.returned("echo_people", h.sync("echo_people", &w.bytes()));
+    assert_eq!(v.as_array().unwrap().len(), 3);
+    assert_eq!(v[2]["name"], "p2");
+
+    let v = h.returned(
+        "echo_color",
+        h.sync("echo_color", &W::new().arg().u32(1).bytes()),
+    );
+    assert_eq!(v, "Green");
+    let v = h.returned(
+        "next_color",
+        h.sync("next_color", &W::new().arg().u32(2).bytes()),
+    );
+    assert_eq!(v, "Red");
+
+    let v = h.returned(
+        "echo_opt",
+        h.sync("echo_opt", &W::new().arg().u8(1).i64(9).bytes()),
+    );
+    assert_eq!(v, json!(9));
+    let v = h.returned(
+        "echo_opt",
+        h.sync("echo_opt", &W::new().arg().u8(0).bytes()),
+    );
+    assert_eq!(v, Json::Null);
+
+    let v = h.returned(
+        "echo_list",
+        h.sync(
+            "echo_list",
+            &W::new().arg().u32(4).i64(1).i64(2).i64(3).i64(-4).bytes(),
+        ),
+    );
+    assert_eq!(v, json!([1, 2, 3, -4]));
+    let v = h.returned(
+        "echo_list",
+        h.sync("echo_list", &W::new().arg().u32(0).bytes()),
+    );
+    assert_eq!(v, json!([]));
+
+    // Maps keep insertion order; a repeated key keeps the last value.
+    let w = W::new()
+        .arg()
+        .u32(3)
+        .str("z")
+        .i64(1)
+        .str("a")
+        .i64(2)
+        .str("z")
+        .i64(3);
+    let v = h.returned("echo_map", h.sync("echo_map", &w.bytes()));
+    assert_eq!(v, json!([["z", 3], ["a", 2]]));
+
+    let v = h.returned(
+        "echo_tuple",
+        h.sync("echo_tuple", &W::new().arg().i64(5).str("five").bytes()),
+    );
+    assert_eq!(v, json!([5, "five"]));
+}
+
+#[test]
+fn shared_unions_and_unknown_values() {
+    let h = main_host();
+    // Union arguments are self-describing; the result names its member.
+    let v = h.returned(
+        "echo_union",
+        h.sync("echo_union", &W::new().arg().u8(2).i64(7).bytes()),
+    );
+    assert_eq!(v, json!({ "member": 0, "value": 7 }));
+    let v = h.returned(
+        "echo_union",
+        h.sync("echo_union", &W::new().arg().u8(4).str("s").bytes()),
+    );
+    assert_eq!(v, json!({ "member": 1, "value": "s" }));
+    let pid = h.type_id("Person");
+    let w = person(W::new().arg().u8(10).u32(pid), "Ada", 1, &[], "x", 2, None);
+    let v = h.returned("echo_union", h.sync("echo_union", &w.bytes()));
+    assert_eq!(
+        v,
+        json!({ "member": 2, "value": person_json("Ada", 1, &[], "x", 2, None) })
+    );
+    // A float is not a member: refused with a clear message.
+    let r = h.sync("echo_union", &W::new().arg().u8(3).f64(1.0).bytes());
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("not one of the union"), "{}", text(&r));
+
+    let v = h.returned("pick", h.sync("pick", &W::new().arg().u8(1).bytes()));
+    assert_eq!(v, json!({ "member": 0, "value": 1 }));
+    let v = h.returned("pick", h.sync("pick", &W::new().arg().u8(0).bytes()));
+    assert_eq!(v, json!({ "member": 1, "value": "one" }));
+
+    // `unknown` both ways: a list holding a map, a bigint, bytes, a tuple, an
+    // enum value and a class instance.
+    let aid = h.type_id("Address");
+    let cid = h.type_id("Color");
+    let w = W::new()
+        .arg()
+        .u8(7)
+        .u32(6)
+        .u8(8)
+        .u32(1)
+        .u8(4)
+        .str("k")
+        .u8(1)
+        .u8(1)
+        .u8(6)
+        .u8(1)
+        .blob(&[9])
+        .u8(5)
+        .blob(&[1, 2])
+        .u8(9)
+        .u32(2)
+        .u8(0)
+        .u8(3)
+        .f64(0.5)
+        .u8(11)
+        .u32(cid)
+        .u32(2)
+        .u8(10)
+        .u32(aid)
+        .str("Elm")
+        .i64(3);
+    let v = h.returned("echo_unknown", h.sync("echo_unknown", &w.bytes()));
+    assert_eq!(
+        v,
+        json!([
+            { "map": [["k", true]] },
+            { "neg": true, "mag": [9] },
+            { "bytes": [1, 2] },
+            { "tuple": [null, 0.5] },
+            { "enum": "Color", "variant": "Blue" },
+            { "class": "Address", "fields": { "street": "Elm", "zip": 3 } },
+        ])
+    );
+    let v = h.returned("make_unknown", h.sync("make_unknown", &[]));
+    assert_eq!(
+        v,
+        json!([1, 2.5, true, null, "x",
+            { "map": [["n", 1], ["s", "two"], ["c", { "enum": "Color", "variant": "Blue" }]] },
+            { "class": "Address", "fields": { "street": "Main", "zip": 7 } }])
+    );
+}
+
+// ============================================================================
+// Arguments the library must refuse
+// ============================================================================
+
+#[test]
+fn shared_defaults_and_refused_arguments() {
+    let h = main_host();
+    let v = h.returned(
+        "with_default",
+        h.sync("with_default", &W::new().arg().i64(1).omit().bytes()),
+    );
+    assert_eq!(v, json!(11));
+    let v = h.returned(
+        "with_default",
+        h.sync("with_default", &W::new().arg().i64(1).arg().i64(5).bytes()),
+    );
+    assert_eq!(v, json!(6));
+
+    let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+        ("with_default", vec![], "missing required argument `a`"),
+        (
+            "with_default",
+            W::new().omit().omit().bytes(),
+            "missing required argument `a`",
+        ),
+        (
+            "with_default",
+            W::new().u8(7).bytes(),
+            "invalid presence byte",
+        ),
+        (
+            "echo_int",
+            W::new().arg().i64(1).u8(0).bytes(),
+            "trailing bytes",
+        ),
+        ("echo_bool", W::new().arg().u8(2).bytes(), "invalid bool"),
+        (
+            "echo_string",
+            W::new().arg().blob(&[0xff, 0xfe]).bytes(),
+            "UTF-8",
+        ),
+        ("echo_color", W::new().arg().u32(3).bytes(), "out of range"),
+        (
+            "echo_list",
+            W::new().arg().u32(u32::MAX).bytes(),
+            "larger than the input",
+        ),
+        (
+            "echo_unknown",
+            W::new().arg().u8(99).bytes(),
+            "unknown value tag",
+        ),
+        (
+            "echo_unknown",
+            W::new().arg().u8(10).u32(999).bytes(),
+            "unknown type id",
+        ),
+        ("echo_unknown", W::new().arg().u8(12).bytes(), "handle"),
+    ];
+    for (f, args, msg) in cases {
+        let r = h.sync(f, &args);
+        assert_eq!(r.0, REFUSED, "{f}: {}", text(&r));
+        assert!(
+            text(&r).contains(msg),
+            "{f}: expected `{msg}` in `{}`",
+            text(&r)
+        );
+    }
+    // A bad target, an unsupported target kind and a deadline are refused too.
+    assert_eq!(h.sync_raw(0, 9999, &[], 0).0, REFUSED);
+    assert_eq!(h.sync_raw(1, 0, &[], 0).0, REFUSED);
+    let r = h.sync_raw(0, h.id("echo_int"), &W::new().arg().i64(1).bytes(), 5);
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("deadline"));
+    // The same through the async path.
+    let r = h.run("echo_bool", &W::new().arg().u8(9).bytes());
+    assert_eq!(r.0, REFUSED);
+}
+
+/// Deterministic xorshift for the fuzz test.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+#[test]
+fn shared_random_and_truncated_bytes_never_crash() {
+    let h = main_host();
+    let valid: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "echo_person",
+            person(W::new().arg(), "Ada", 36, &["a", "b"], "Main", 1, Some("n")).bytes(),
+        ),
+        (
+            "echo_map",
+            W::new()
+                .arg()
+                .u32(2)
+                .str("a")
+                .i64(1)
+                .str("b")
+                .i64(2)
+                .bytes(),
+        ),
+        ("echo_tuple", W::new().arg().i64(5).str("five").bytes()),
+        ("echo_bigint", W::new().arg().u8(0).blob(&[1, 2, 3]).bytes()),
+        (
+            "echo_unknown",
+            W::new()
+                .arg()
+                .u8(7)
+                .u32(2)
+                .u8(4)
+                .str("x")
+                .u8(8)
+                .u32(1)
+                .u8(2)
+                .i64(1)
+                .u8(2)
+                .i64(2)
+                .bytes(),
+        ),
+    ];
+    // Every strict prefix of a valid encoding is refused.
+    for (f, bytes) in &valid {
+        assert_eq!(h.sync(f, bytes).0, RETURNED, "{f} valid input");
+        for cut in 0..bytes.len() {
+            let r = h.sync(f, &bytes[..cut]);
+            assert_eq!(r.0, REFUSED, "{f} truncated at {cut}: {}", text(&r));
+        }
+    }
+    // Random bytes and random mutations: refused or (rarely) a valid value; never a crash.
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let names = [
+        "echo_person",
+        "echo_unknown",
+        "echo_union",
+        "echo_people",
+        "echo_map",
+        "echo_bigint",
+    ];
+    for i in 0..3000 {
+        let f = names[i % names.len()];
+        let mut bytes = if i % 2 == 0 {
+            let n = (rng.next() % 64) as usize;
+            (0..n).map(|_| rng.next() as u8).collect::<Vec<u8>>()
+        } else {
+            let (_, b) = &valid[i % valid.len()];
+            b.clone()
+        };
+        if !bytes.is_empty() {
+            for _ in 0..=(rng.next() % 4) {
+                let at = (rng.next() as usize) % bytes.len();
+                bytes[at] = rng.next() as u8;
+            }
+        }
+        let r = h.sync(f, &bytes);
+        assert!(r.0 == RETURNED || r.0 == REFUSED, "{f}: status {}", r.0);
+    }
+}
+
+#[test]
+fn shared_depth_limit_and_cycles() {
+    let h = main_host();
+    // Results: 200 levels cross, 300 are refused with a clear message.
+    let (st, _) = h.sync("deep", &W::new().arg().i64(200).bytes());
+    assert_eq!(st, RETURNED);
+    let r = h.sync("deep", &W::new().arg().i64(300).bytes());
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("deeper than 256"), "{}", text(&r));
+    // A class chain: 100 nodes cross, 1000 are refused.
+    let v = h.returned("chain", h.sync("chain", &W::new().arg().i64(100).bytes()));
+    assert_eq!(v["label"], "99");
+    let r = h.sync("chain", &W::new().arg().i64(1000).bytes());
+    assert_eq!(r.0, REFUSED);
+    // Arguments: 300 nested lists are refused, 100 are fine.
+    let nested = |n: u32| {
+        let mut w = W::new().arg();
+        for _ in 0..n {
+            w = w.u8(7).u32(1);
+        }
+        w.u8(0).bytes()
+    };
+    assert_eq!(h.sync("echo_unknown", &nested(100)).0, RETURNED);
+    let r = h.sync("echo_unknown", &nested(300));
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("deeper than 256"), "{}", text(&r));
+    // A value that contains itself.
+    let r = h.sync("cyclic", &[]);
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("cycle"), "{}", text(&r));
+}
+
+// ============================================================================
+// Errors
+// ============================================================================
+
+#[test]
+fn shared_throw_panic_and_exit() {
+    let h = main_host();
+    let r = h.sync("throws_boom", &W::new().arg().i64(42).bytes());
+    assert_eq!(r.0, THREW);
+    let v = h.dyn_dec(&mut Rd::new(&r.1));
+    assert_eq!(
+        v,
+        json!({ "class": "Boom", "fields": { "code": 42, "msg": "kaboom" } })
+    );
+
+    let r = h.sync("panics", &[]);
+    assert_eq!(r.0, PANICKED);
+    let v = h.dyn_dec(&mut Rd::new(&r.1));
+    assert_eq!(v["fields"]["message"], "bad", "{v}");
+
+    let r = h.sync("divide", &W::new().arg().i64(1).arg().i64(0).bytes());
+    assert_eq!(r.0, PANICKED, "{}", text(&r));
+
+    let r = h.sync("exits", &W::new().arg().i64(7).bytes());
+    assert_eq!(r.0, EXITED);
+    assert_eq!(r.1, 7i64.to_le_bytes());
+    // The same through the async path.
+    let r = h.run("throws_boom", &W::new().arg().i64(1).bytes());
+    assert_eq!(r.0, THREW);
+    let r = h.run("exits", &W::new().arg().i64(3).bytes());
+    assert_eq!((r.0, r.1), (EXITED, 3i64.to_le_bytes().to_vec()));
+}
+
+// ============================================================================
+// Async calls, cancellation, many calls at once (aarch64: task switching)
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_async_sleep_through_wake_fd() {
+    let h = main_host();
+    let t = Instant::now();
+    let c = h.call("nap", &W::new().arg().i64(50).bytes());
+    let v = h.returned("nap", h.wait(c, Duration::from_secs(60)));
+    assert_eq!(v, json!(50));
+    assert!(t.elapsed() >= Duration::from_millis(50));
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_cancel_sleeping_call() {
+    let h = main_host();
+    let c = h.call("nap", &W::new().arg().i64(60_000).bytes());
+    thread::sleep(Duration::from_millis(30));
+    let t = Instant::now();
+    assert_eq!(h.cancel(c), OK);
+    let r = h.wait(c, Duration::from_secs(30));
+    assert_eq!(r.0, CANCELLED);
+    assert!(t.elapsed() < Duration::from_secs(10));
+    assert_eq!(h.cancel(c), UNKNOWN_CALL);
+    // BAML code that catches the cancellation still reports `Cancelled`.
+    let c = h.call("nap_catch", &W::new().arg().i64(60_000).bytes());
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(h.cancel(c), OK);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    // Cancelling before the call starts.
+    let c = h.call("nap", &W::new().arg().i64(60_000).bytes());
+    h.cancel(c);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_thousand_calls_from_eight_threads() {
+    let h = main_host();
+    let threads: Vec<_> = (0..8)
+        .map(|t| {
+            let h = Arc::clone(&h);
+            thread::spawn(move || {
+                // 125 calls in flight per thread, all sleeping at once.
+                let calls: Vec<(u64, i64)> = (0..125)
+                    .map(|i| {
+                        let ms = 20 + (t * 125 + i) % 7;
+                        (h.call("nap", &W::new().arg().i64(ms).bytes()), ms)
+                    })
+                    .collect();
+                // Sync calls interleaved with the async ones.
+                for i in 0..25 {
+                    let v = h.returned(
+                        "echo_int",
+                        h.sync("echo_int", &W::new().arg().i64(i).bytes()),
+                    );
+                    assert_eq!(v, json!(i));
+                }
+                for (c, ms) in calls {
+                    let v = h.returned("nap", h.wait(c, Duration::from_secs(300)));
+                    assert_eq!(v, json!(ms));
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_call_that_spawns_and_awaits() {
+    let h = main_host();
+    let v = h.returned("fanout", h.run("fanout", &W::new().arg().i64(50).bytes()));
+    assert_eq!(v, json!(1225));
+    let v = h.returned("fanout", h.sync("fanout", &W::new().arg().i64(20).bytes()));
+    assert_eq!(v, json!(190));
+}
+
+#[test]
+fn shared_call_sync_variants() {
+    let h = main_host();
+    // Never waits: runs to completion on the calling thread.
+    let v = h.returned(
+        "echo_int",
+        h.sync("echo_int", &W::new().arg().i64(5).bytes()),
+    );
+    assert_eq!(v, json!(5));
+    // A result bigger than the 256-byte buffer goes through `take`.
+    let s = "x".repeat(1000);
+    let v = h.returned(
+        "echo_string",
+        h.sync("echo_string", &W::new().arg().str(&s).bytes()),
+    );
+    assert_eq!(v, json!(s));
+    // Many threads calling sync at once (more threads than pooled guests).
+    let threads: Vec<_> = (0..24)
+        .map(|t| {
+            let h = Arc::clone(&h);
+            thread::spawn(move || {
+                for i in 0..200 {
+                    let x = t * 1000 + i;
+                    let v = h.returned(
+                        "echo_int",
+                        h.sync("echo_int", &W::new().arg().i64(x).bytes()),
+                    );
+                    assert_eq!(v, json!(x));
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_call_sync_that_sleeps() {
+    let h = main_host();
+    let t = Instant::now();
+    let v = h.returned("nap", h.sync("nap", &W::new().arg().i64(30).bytes()));
+    assert_eq!(v, json!(30));
+    assert!(t.elapsed() >= Duration::from_millis(30));
+}
+
+#[test]
+fn shared_async_call_that_never_waits() {
+    let h = main_host();
+    let v = h.returned(
+        "birthday",
+        h.run(
+            "birthday",
+            &person(W::new().arg(), "Al", 1, &[], "s", 1, None).bytes(),
+        ),
+    );
+    assert_eq!(v["age"], 2);
+}
+
+// ============================================================================
+// Two libraries in one process
+// ============================================================================
+
+#[test]
+fn shared_two_libraries_in_one_process() {
+    let main = main_host();
+    let other = Host::load(&pack_shared("boundary_other", OTHER_SRC), false);
+    // Separate runtimes, separate tables.
+    assert_ne!(main.describe, other.describe);
+    let v = other.returned("which", other.sync("which", &[]));
+    assert_eq!(v, "other");
+    let v = other.returned(
+        "triple",
+        other.sync("triple", &W::new().arg().i64(14).bytes()),
+    );
+    assert_eq!(v, json!(42));
+    let v = main.returned(
+        "echo_int",
+        main.sync("echo_int", &W::new().arg().i64(14).bytes()),
+    );
+    assert_eq!(v, json!(14));
+
+    // Events of the second library, read by hand; a too-small buffer keeps the event.
+    #[cfg(target_arch = "aarch64")]
+    let (fname, arg, expect) = ("late", 20i64, "late 20");
+    #[cfg(not(target_arch = "aarch64"))]
+    let (fname, arg, expect) = ("triple", 20i64, "");
+    let c = other.call(fname, &W::new().arg().i64(arg).bytes());
+    // SAFETY: plain C call.
+    let fd = unsafe { (other.wake_fd_fn)() };
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    let n = unsafe { libc::poll(&raw mut pfd, 1, 30_000) };
+    assert_eq!(n, 1, "wake fd never became readable");
+    let mut ev = Ev::default();
+    let mut tiny = [0u8; 2];
+    // SAFETY: valid event and buffer.
+    let rc = unsafe { (other.next_event_fn)(&raw mut ev, tiny.as_mut_ptr(), tiny.len()) };
+    assert_eq!(rc, TOO_SMALL);
+    assert_eq!(ev.call, c);
+    let mut buf = vec![0u8; ev.len as usize];
+    // SAFETY: valid event and buffer.
+    let rc = unsafe { (other.next_event_fn)(&raw mut ev, buf.as_mut_ptr(), buf.len()) };
+    assert_eq!(rc, OK);
+    assert_eq!(ev.status, RETURNED);
+    if expect.is_empty() {
+        assert_eq!(buf, 60i64.to_le_bytes());
+    } else {
+        assert_eq!(Rd::new(&buf).str(), expect);
+    }
+    // The queue is empty again and the descriptor is no longer readable.
+    // SAFETY: valid event and buffer.
+    let rc = unsafe { (other.next_event_fn)(&raw mut ev, buf.as_mut_ptr(), buf.len()) };
+    assert_eq!(rc, EMPTY);
+    pfd.revents = 0;
+    // SAFETY: one valid pollfd.
+    assert_eq!(unsafe { libc::poll(&raw mut pfd, 1, 0) }, 0);
+}
+
+// ============================================================================
+// Shutdown and a second init
+// ============================================================================
+
+#[test]
+fn shared_shutdown_then_init_again() {
+    type ShutdownFn = unsafe extern "C" fn();
+    // A copy of its own, so shutting it down cannot disturb the other tests.
+    let path = pack_shared("boundary_restart", OTHER_SRC);
+    let host = Host::load(&path, false);
+    let v = host.returned(
+        "triple",
+        host.sync("triple", &W::new().arg().i64(2).bytes()),
+    );
+    assert_eq!(v, json!(6));
+    let gen_before = host.stats()["generation"]
+        .as_u64()
+        .expect("stats has a generation");
+    assert!(gen_before >= 1);
+    // SAFETY: the symbols have the declared C signatures; no other thread uses this copy.
+    unsafe {
+        let shutdown: ShutdownFn = *host.lib.get(b"baml_lib_shutdown").unwrap();
+        let init: InitFn = *host.lib.get(b"baml_lib_init").unwrap();
+        shutdown();
+        // Not initialized: calls report it instead of crashing.
+        let mut res = Res::default();
+        let mut out = [0u8; 16];
+        let args = W::new().arg().i64(1).bytes();
+        let rc = (host.call_sync_fn)(
+            0,
+            1,
+            args.as_ptr(),
+            args.len(),
+            0,
+            out.as_mut_ptr(),
+            out.len(),
+            &raw mut res,
+        );
+        assert_eq!(rc, -1);
+        assert_eq!((host.call_fn)(0, 1, args.as_ptr(), args.len(), 0), 0);
+        assert_eq!((host.wake_fd_fn)(), -1);
+        shutdown();
+        assert_eq!(
+            init(
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut()
+            ),
+            OK
+        );
+        assert_eq!(
+            init(
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut()
+            ),
+            3
+        );
+    }
+    // A new library: a new generation (a refused second init changes nothing).
+    let gen_after = host.stats()["generation"].as_u64().unwrap();
+    assert!(gen_after > gen_before, "{gen_before} then {gen_after}");
+    let v = host.returned(
+        "triple",
+        host.sync("triple", &W::new().arg().i64(5).bytes()),
+    );
+    assert_eq!(v, json!(15));
+    #[cfg(target_arch = "aarch64")]
+    {
+        let v = host.sync("late", &W::new().arg().i64(5).bytes());
+        assert_eq!(Rd::new(&v.1).str(), "late 5");
+    }
+    // SAFETY: as above.
+    unsafe {
+        let shutdown: ShutdownFn = *host.lib.get(b"baml_lib_shutdown").unwrap();
+        shutdown();
+    }
+}
+
+// ============================================================================
+// Review fixes (step 2, part 0)
+// ============================================================================
+
+/// C1: a host thread with a 64 KiB stack (half the musl default) can call,
+/// sync and async, including a deeply nested argument. The test body keeps its
+/// own stack use small: raw bytes, no JSON.
+#[test]
+fn shared_calls_from_a_small_host_stack() {
+    let h = main_host();
+    let h2 = Arc::clone(&h);
+    let deep = {
+        let mut w = W::new().arg();
+        for _ in 0..250 {
+            w = w.u8(7).u32(1);
+        }
+        w.u8(0).bytes()
+    };
+    let int_args = W::new().arg().i64(3).bytes();
+    let (echo_int, echo_unknown) = (h.id("echo_int"), h.id("echo_unknown"));
+    let t = thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let (st, bytes) = h2.sync_raw(0, echo_int, &int_args, 0);
+            assert_eq!((st, bytes.as_slice()), (RETURNED, &3i64.to_le_bytes()[..]));
+            let (st, _) = h2.sync_raw(0, echo_unknown, &deep, 0);
+            assert_eq!(st, RETURNED);
+            // SAFETY: valid argument buffer.
+            let c = unsafe { (h2.call_fn)(0, echo_int, int_args.as_ptr(), int_args.len(), 0) };
+            let (st, bytes) = h2.wait(c, Duration::from_secs(60));
+            assert_eq!((st, bytes.as_slice()), (RETURNED, &3i64.to_le_bytes()[..]));
+        })
+        .unwrap();
+    t.join()
+        .expect("a call from a 64 KiB thread must not crash");
+}
+
+/// The cancel-before-start path, made certain: one worker, kept busy by a call
+/// that only computes, so the cancelled call cannot start before the cancel.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_cancel_before_start_with_a_busy_worker() {
+    let h = Host::load_with(&pack_shared("boundary_one_worker", MAIN_SRC), true, 1, 0);
+    let busy = h.call("spin", &W::new().arg().i64(200_000_000).bytes());
+    let c = h.call("nap", &W::new().arg().i64(60_000).bytes());
+    assert_eq!(h.cancel(c), OK);
+    let t = Instant::now();
+    assert_eq!(h.wait(c, Duration::from_secs(120)).0, CANCELLED);
+    // It ended only after the busy call freed the worker, and without sleeping.
+    assert_eq!(h.wait(busy, Duration::from_secs(120)).0, RETURNED);
+    assert!(t.elapsed() < Duration::from_secs(60));
+}
+
+/// More sync calls running inline at once than there are guest workers: the
+/// rest are handed to the service workers.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_sync_calls_beyond_the_guest_pool() {
+    let h = Host::load_with(&pack_shared("boundary_guests", MAIN_SRC), true, 4, 0);
+    let before = h.stats()["sync_submitted"].as_u64().unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(24));
+    let threads: Vec<_> = (0..24)
+        .map(|_| {
+            let (h, b) = (Arc::clone(&h), Arc::clone(&barrier));
+            thread::spawn(move || {
+                b.wait();
+                // Long enough that all 24 overlap; it never waits, so it holds its guest.
+                let (st, _) = h.sync("spin", &W::new().arg().i64(20_000_000).bytes());
+                assert_eq!(st, RETURNED);
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let stats = h.stats();
+    assert!(stats["guests"].as_u64().unwrap() <= 16, "{stats}");
+    assert!(
+        stats["sync_submitted"].as_u64().unwrap() > before,
+        "{stats}"
+    );
+}
+
+/// M2: a cap on calls in flight; the call over the cap is refused, not crashed.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_calls_in_flight_cap() {
+    let h = Host::load_with(&pack_shared("boundary_cap", MAIN_SRC), true, 2, 8);
+    let calls: Vec<u64> = (0..8)
+        .map(|_| h.call("nap", &W::new().arg().i64(300).bytes()))
+        .collect();
+    let r = h.run("echo_int", &W::new().arg().i64(1).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(
+        text(&r).contains("too many calls in flight"),
+        "{}",
+        text(&r)
+    );
+    let r = h.sync("echo_int", &W::new().arg().i64(1).bytes());
+    assert_eq!(r.0, REFUSED);
+    for c in calls {
+        assert_eq!(h.wait(c, Duration::from_secs(60)).0, RETURNED);
+    }
+    assert_eq!(
+        h.returned(
+            "echo_int",
+            h.sync("echo_int", &W::new().arg().i64(2).bytes())
+        ),
+        json!(2)
+    );
+}
+
+/// M6: `shutdown` wakes a thread blocked in `call_sync` with `Cancelled`.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_shutdown_waits_for_sync_calls() {
+    type ShutdownFn = unsafe extern "C" fn();
+    let host = Host::load(&pack_shared("boundary_shutdown_wait", OTHER_SRC), false);
+    // One thread blocks in a sleep; another computes for about a second and
+    // never waits. Shutdown starts while both are inside `call_sync`: in the
+    // review it freed the library under the computing one.
+    let h1 = Arc::clone(&host);
+    let sleeper = thread::spawn(move || h1.sync("late", &W::new().arg().i64(60_000).bytes()).0);
+    let n: i64 = 300_000_000;
+    let h2 = Arc::clone(&host);
+    let counter = thread::spawn(move || h2.sync("count_up", &W::new().arg().i64(n).bytes()));
+    // Both calls are admitted (counted in flight) before shutdown starts. Where
+    // each one is then does not matter: shutdown waits until it waits or ends.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while host.stats()["calls_in_flight"] != json!(2) {
+        assert!(
+            Instant::now() < deadline,
+            "calls never started: {}",
+            host.stats()
+        );
+        thread::yield_now();
+    }
+    // SAFETY: the symbols have the declared C signatures; the other threads are
+    // inside `call_sync`, which may overlap shutdown.
+    unsafe {
+        let shutdown: ShutdownFn = *host.lib.get(b"baml_lib_shutdown").unwrap();
+        shutdown();
+    }
+    assert_eq!(sleeper.join().unwrap(), CANCELLED);
+    let r = counter.join().unwrap();
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let expected: i64 = (0..n).map(|i| i % 7).sum();
+    assert_eq!(r.1, expected.to_le_bytes());
+    // Init again at once: nothing of the old library is in use any more (the
+    // review crashed here when a late call wrote into the freed one).
+    // SAFETY: as above; no other thread uses the library now.
+    unsafe {
+        let init: InitFn = *host.lib.get(b"baml_lib_init").unwrap();
+        assert_eq!(
+            init(
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut()
+            ),
+            OK
+        );
+    }
+    let v = host.returned(
+        "triple",
+        host.sync("triple", &W::new().arg().i64(5).bytes()),
+    );
+    assert_eq!(v, json!(15));
+}
+
+/// Runs `func(arg)` with `call_sync` in a separate Python process whose
+/// environment has `env`; returns its output line: `rc status bytes`.
+fn python_call_sync(path: &Path, env: (&str, &str), func: &str, arg: i64) -> String {
+    let script = r#"
+import ctypes, json, struct, sys
+lib = ctypes.CDLL(sys.argv[1])
+assert lib.baml_lib_init(None, None, 0, None) == 0
+n = lib.baml_lib_describe(None, 0)
+buf = ctypes.create_string_buffer(n)
+lib.baml_lib_describe(buf, n)
+fid = next(f["id"] for f in json.loads(buf.raw)["functions"] if f["name"] == sys.argv[2])
+class R(ctypes.Structure):
+    _fields_ = [("call", ctypes.c_uint64), ("status", ctypes.c_uint32),
+                ("reserved", ctypes.c_uint32), ("len", ctypes.c_uint64)]
+lib.baml_lib_call_sync.argtypes = [ctypes.c_uint32, ctypes.c_uint64, ctypes.c_char_p,
+    ctypes.c_size_t, ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(R)]
+args = b"\x01" + struct.pack("<q", int(sys.argv[3]))
+out = ctypes.create_string_buffer(4096)
+r = R()
+rc = lib.baml_lib_call_sync(0, fid, args, len(args), 0, out, 4096, ctypes.byref(r))
+print(rc, r.status, out.raw[:r.len].decode("utf-8", "replace"))
+lib.baml_lib_shutdown()
+"#;
+    let out = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(path)
+        .arg(func)
+        .arg(arg.to_string())
+        .env(env.0, env.1)
+        .output()
+        .expect("python3");
+    assert!(
+        out.status.success(),
+        "python host failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// M2 and A2: a stack the kernel refuses to map ends the call (or the
+/// spawned task's future) with an error, never a hang or a crash. The test
+/// hook `BAML_TEST_FAIL_STACK_MAPS` (`checks` builds) makes every mapping of
+/// that kind fail.
+#[test]
+fn shared_stack_mapping_failures() {
+    let path = pack_shared("boundary_maps", OTHER_SRC);
+    let line = python_call_sync(&path, ("BAML_TEST_FAIL_STACK_MAPS", "root"), "triple", 2);
+    if cfg!(target_arch = "aarch64") {
+        assert!(line.starts_with("0 6 "), "{line}");
+        assert!(line.contains("cannot map another call stack"), "{line}");
+    } else {
+        // Without task switching a call runs on a worker's own stack: nothing to map.
+        assert!(line.starts_with("0 0 "), "{line}");
+    }
+    let line = python_call_sync(&path, ("BAML_TEST_FAIL_STACK_MAPS", "none"), "triple", 2);
+    assert!(line.starts_with("0 0 "), "{line}");
+    if cfg!(target_arch = "aarch64") {
+        // The call's own stack maps; the spawned task's does not: its future
+        // fails, and the `await` throws.
+        let line = python_call_sync(
+            &path,
+            ("BAML_TEST_FAIL_STACK_MAPS", "spawn"),
+            "spawn_one",
+            2,
+        );
+        assert!(line.starts_with("0 1 "), "{line}");
+        assert!(
+            line.contains("cannot map a stack for the spawned task"),
+            "{line}"
+        );
+        let line = python_call_sync(&path, ("BAML_TEST_FAIL_STACK_MAPS", "none"), "spawn_one", 2);
+        assert!(line.starts_with("0 0 "), "{line}");
+    }
+}
+
+/// J2: the library exports the `baml_lib_*` functions and nothing of the
+/// program or the runtime (`dlsym` on the handle searches only this library
+/// for names it defines itself).
+#[test]
+fn shared_exports_only_the_c_functions() {
+    let path = pack_shared("boundary_symbols", OTHER_SRC);
+    // SAFETY: loading a library we just built; never closed (see `Host::lib`).
+    let lib = std::mem::ManuallyDrop::new(unsafe { libloading::Library::new(&path) }.unwrap());
+    for name in [
+        "baml_lib_init",
+        "baml_lib_shutdown",
+        "baml_lib_describe",
+        "baml_lib_call",
+        "baml_lib_call_sync",
+        "baml_lib_take",
+        "baml_lib_cancel",
+        "baml_lib_wake_fd",
+        "baml_lib_next_event",
+        "baml_lib_stats",
+    ] {
+        // SAFETY: only looked up, never called.
+        let found = unsafe { lib.get::<*const u8>(name.as_bytes()) }.is_ok();
+        assert!(found, "{name} is not exported");
+    }
+    for name in [
+        "baml_export_table",
+        "baml_export_ext",
+        "baml_program_init",
+        "baml_stack_maps",
+        "baml_rt_program_init_once",
+        "baml_rt_value_eq",
+        "rust_eh_personality",
+    ] {
+        // SAFETY: as above.
+        let found = unsafe { lib.get::<*const u8>(name.as_bytes()) }.is_ok();
+        assert!(!found, "{name} must not be exported");
+    }
+}
+
+/// J1: a global initializer that recurses deeply fails `init` with
+/// `StackOverflow` (status -3), even from a host thread with a small stack:
+/// init never runs on the host thread's stack.
+#[test]
+fn shared_deep_global_init_fails_cleanly() {
+    let src = r#"
+function recurse(n: int) -> int throws never { if (n == 0) { 0 } else { recurse(n - 1) + 1 } }
+const D = recurse(1000000);
+function get_d() -> int throws never { D }
+"#;
+    let path = pack_shared("boundary_deep_init", src);
+    // SAFETY: loading a library we just built; never closed (see `Host::lib`).
+    let lib = std::mem::ManuallyDrop::new(unsafe { libloading::Library::new(&path) }.unwrap());
+    // SAFETY: the symbol has the declared C signature.
+    let init: InitFn = unsafe { *lib.get(b"baml_lib_init").unwrap() };
+    let (rc, msg) = thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            let mut err = vec![0u8; 1024];
+            let mut err_len = 0usize;
+            // SAFETY: valid buffers; no other thread uses this library.
+            let rc = unsafe {
+                init(
+                    std::ptr::null(),
+                    err.as_mut_ptr(),
+                    err.len(),
+                    &raw mut err_len,
+                )
+            };
+            (
+                rc,
+                String::from_utf8_lossy(&err[..err_len.min(err.len())]).to_string(),
+            )
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(rc, -3, "{msg}");
+    assert!(msg.contains("StackOverflow"), "{msg}");
+}
+
+/// M3: `init` works when the host process has a non-UTF-8 argument.
+#[test]
+fn shared_init_with_non_utf8_argv() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = pack_shared("boundary_argv", OTHER_SRC);
+    let script = r#"
+import ctypes, sys
+lib = ctypes.CDLL(sys.argv[1])
+rc = lib.baml_lib_init(None, None, 0, None)
+print(rc)
+"#;
+    let out = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(&path)
+        .arg(std::ffi::OsStr::from_bytes(b"\xff\xfe"))
+        .output()
+        .expect("python3");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "0",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// M5: a class from outside the root package in a signature is listed with
+/// its qualified name; one with private fields crosses only as a handle.
+#[test]
+fn shared_types_outside_the_root_package() {
+    let h = main_host();
+    let ret = &h.func("dur")["returns"];
+    assert_eq!(ret["kind"], "class");
+    let def = h.type_def(ret["id"].as_u64().expect("Duration is listed"));
+    assert_eq!(def["qualified_name"], "baml.time.Duration");
+    assert_eq!(def["kind"], "opaque", "{def}");
+}
+
+/// M1: `describe` says which functions can wait; on targets without task
+/// switching they are refused instead of aborting the process.
+#[test]
+fn shared_functions_that_wait_are_marked() {
+    let h = main_host();
+    assert_eq!(h.func("nap")["may_wait"], true);
+    assert_eq!(h.func("fanout")["may_wait"], true);
+    assert_eq!(h.func("echo_int")["may_wait"], false);
+    assert_eq!(h.func("birthday")["may_wait"], false);
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let r = h.sync("nap", &W::new().arg().i64(1).bytes());
+        assert_eq!(r.0, REFUSED);
+        assert!(text(&r).contains("cannot switch tasks"), "{}", text(&r));
+    }
+
+    // Waits through an interface method and through a closure.
+    let src = r#"
+interface Sleeper {
+    function rest(self, ms: int) -> int throws never
+}
+class Napper {
+    tag: int,
+
+    implements Sleeper {
+        function rest(self, ms: int) -> int throws never {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+            ms
+        }
+    }
+}
+function via_interface(ms: int) -> int {
+    let n = Napper { tag: 1 };
+    n.upcast<Sleeper>().rest(ms)
+}
+function via_closure(ms: int) -> int {
+    let f = (x: int) => {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(x));
+        x
+    };
+    f(ms)
+}
+function plain(x: int) -> int throws never { x + 1 }
+"#;
+    let h = Host::load(&pack_shared("boundary_wait_paths", src), false);
+    assert_eq!(h.func("via_interface")["may_wait"], true);
+    assert_eq!(h.func("via_closure")["may_wait"], true);
+    assert_eq!(h.func("plain")["may_wait"], false);
+    let expect_wait = |h: &Host, name: &str| {
+        let r = h.sync(name, &W::new().arg().i64(1).bytes());
+        if cfg!(target_arch = "aarch64") {
+            assert_eq!(h.returned(name, r), json!(1));
+        } else {
+            assert_eq!(r.0, REFUSED, "{name}: {}", text(&r));
+        }
+    };
+    expect_wait(&h, "via_interface");
+    expect_wait(&h, "via_closure");
+
+    // A `cleanup` hook that sleeps runs during collections, which any
+    // allocation can start: every function of such a program can wait.
+    let src = r#"
+class Res {
+    id: int,
+
+    function cleanup(self) -> void {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+    }
+}
+function make(n: int) -> int throws never {
+    let r = Res { id: n };
+    r.id
+}
+"#;
+    let h = Host::load(&pack_shared("boundary_wait_cleanup", src), false);
+    assert_eq!(h.func("make")["may_wait"], true);
+    if !cfg!(target_arch = "aarch64") {
+        // The refusal names the hook, not the function's own code.
+        let r = h.sync("make", &W::new().arg().i64(1).bytes());
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        assert!(
+            text(&r).contains("class hook `Res.cleanup`"),
+            "{}",
+            text(&r)
+        );
+    }
+}
+
+/// Minor review finding: the result of a failed `call_sync` is zeroed.
+#[test]
+fn shared_out_parameters_on_errors() {
+    let h = main_host();
+    let mut res = Res {
+        call: 0xabab,
+        status: 0xabab,
+        reserved: 0,
+        len: 0xabab,
+    };
+    // SAFETY: valid pointers; a null `out` with a non-zero capacity is invalid.
+    let rc = unsafe {
+        (h.call_sync_fn)(
+            0,
+            0,
+            std::ptr::null(),
+            5,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &raw mut res,
+        )
+    };
+    assert_eq!(rc, -2);
+    assert_eq!((res.call, res.status, res.len), (0, 0, 0));
+}
+
+/// Unions cross fully flat: every union member is inlined, an optional
+/// member gives null and its inner type, null becomes one presence byte for
+/// the whole value, duplicates are dropped keeping the first. The README's
+/// examples, byte for byte, as argument, result, class field, list element
+/// and thrown value, with `describe` for each.
+#[test]
+fn shared_unions_cross_flat() {
+    let h = main_host();
+    let w32 = |n: u32| n.to_le_bytes().to_vec();
+    let w64 = |n: i64| n.to_le_bytes().to_vec();
+    let cat = |parts: &[Vec<u8>]| parts.concat();
+    let int = json!({ "kind": "int" });
+    let string = json!({ "kind": "string" });
+    let boolean = json!({ "kind": "bool" });
+    let opt = |members: Vec<Json>| json!({ "kind": "optional", "of": { "kind": "union", "members": members } });
+    let returned = |f: &str, args: Vec<u8>| {
+        let r = h.sync(f, &args);
+        assert_eq!(r.0, RETURNED, "{f}: {}", text(&r));
+        r.1
+    };
+    let arg = |v: Vec<u8>| cat(&[vec![1], v]); // an argument: its presence byte first
+    let dyn_int = |n: i64| cat(&[vec![2], w64(n)]);
+    let dyn_str = |s: &str| cat(&[vec![4], w32(s.len() as u32), s.as_bytes().to_vec()]);
+    let dyn_bool = |b: bool| vec![1, u8::from(b)];
+    let str_typed = |s: &str| cat(&[w32(s.len() as u32), s.as_bytes().to_vec()]);
+
+    // `(int | string)?`
+    assert_eq!(
+        h.func("opt_union")["params"][0]["type"],
+        opt(vec![int.clone(), string.clone()])
+    );
+    assert_eq!(
+        returned("opt_union", arg(cat(&[vec![1], dyn_int(7)]))),
+        cat(&[vec![1], w32(0), w64(7)])
+    );
+    assert_eq!(
+        returned("opt_union", arg(cat(&[vec![1], dyn_str("a")]))),
+        cat(&[vec![1], w32(1), str_typed("a")])
+    );
+    assert_eq!(returned("opt_union", arg(vec![0])), vec![0]);
+
+    // `(int | string)? | bool`, and the same through an alias.
+    let flat3 = opt(vec![int.clone(), string, boolean.clone()]);
+    for f in ["union_opt_member", "alias_ou"] {
+        assert_eq!(h.func(f)["params"][0]["type"], flat3, "{f}");
+        assert_eq!(h.func(f)["returns"], flat3, "{f}");
+        assert_eq!(
+            returned(f, arg(cat(&[vec![1], dyn_int(7)]))),
+            cat(&[vec![1], w32(0), w64(7)])
+        );
+        assert_eq!(
+            returned(f, arg(cat(&[vec![1], dyn_str("a")]))),
+            cat(&[vec![1], w32(1), str_typed("a")])
+        );
+        assert_eq!(
+            returned(f, arg(cat(&[vec![1], dyn_bool(true)]))),
+            cat(&[vec![1], w32(2), vec![1]])
+        );
+        assert_eq!(returned(f, arg(vec![0])), vec![0]);
+    }
+
+    // As a class field: the same bytes.
+    let def = h.type_def(u64::from(h.type_id("HoldsOU")));
+    assert_eq!(def["fields"][0]["type"], flat3);
+    assert_eq!(
+        returned("holds_ou", arg(cat(&[vec![1], dyn_int(7)]))),
+        cat(&[vec![1], w32(0), w64(7)])
+    );
+    assert_eq!(
+        returned("holds_ou", arg(cat(&[vec![1], dyn_bool(false)]))),
+        cat(&[vec![1], w32(2), vec![0]])
+    );
+    assert_eq!(returned("holds_ou", arg(vec![0])), vec![0]);
+
+    // As list elements: [7, "a", true, null].
+    assert_eq!(
+        h.func("list_ou")["params"][0]["type"],
+        json!({ "kind": "list", "of": flat3 })
+    );
+    let args = arg(cat(&[
+        w32(4),
+        vec![1],
+        dyn_int(7),
+        vec![1],
+        dyn_str("a"),
+        vec![1],
+        dyn_bool(true),
+        vec![0],
+    ]));
+    let out = cat(&[
+        w32(4),
+        vec![1],
+        w32(0),
+        w64(7),
+        vec![1],
+        w32(1),
+        str_typed("a"),
+        vec![1],
+        w32(2),
+        vec![1],
+        vec![0],
+    ]);
+    assert_eq!(returned("list_ou", args), out);
+
+    // `(int | bool)? | bool`: `bool` once.
+    assert_eq!(
+        h.func("dup_member")["returns"],
+        opt(vec![int.clone(), boolean.clone()])
+    );
+    assert_eq!(
+        returned("dup_member", arg(cat(&[vec![1], dyn_int(7)]))),
+        cat(&[vec![1], w32(0), w64(7)])
+    );
+    assert_eq!(
+        returned("dup_member", arg(cat(&[vec![1], dyn_bool(true)]))),
+        cat(&[vec![1], w32(1), vec![1]])
+    );
+    assert_eq!(returned("dup_member", arg(vec![0])), vec![0]);
+
+    // `type A1 = int | bool`, then `A1 | bool`: no null, no presence byte.
+    assert_eq!(
+        h.func("alias_dup")["returns"],
+        json!({ "kind": "union", "members": [int, boolean] })
+    );
+    assert_eq!(
+        returned("alias_dup", arg(dyn_int(7))),
+        cat(&[w32(0), w64(7)])
+    );
+    assert_eq!(
+        returned("alias_dup", arg(dyn_bool(true))),
+        cat(&[w32(1), vec![1]])
+    );
+
+    // `((bool | null) | int) | bool`: null hoisted from deep inside, `bool` once.
+    assert_eq!(h.func("null_nested")["returns"], opt(vec![boolean, int]));
+    assert_eq!(
+        returned("null_nested", arg(cat(&[vec![1], dyn_bool(true)]))),
+        cat(&[vec![1], w32(0), vec![1]])
+    );
+    assert_eq!(
+        returned("null_nested", arg(cat(&[vec![1], dyn_int(7)]))),
+        cat(&[vec![1], w32(1), w64(7)])
+    );
+    assert_eq!(returned("null_nested", arg(vec![0])), vec![0]);
+
+    // Thrown: the self-describing form, whatever the declared type.
+    assert_eq!(h.func("throw_ou")["throws"], flat3);
+    for (value, thrown) in [
+        (cat(&[vec![1], dyn_int(7)]), dyn_int(7)),
+        (cat(&[vec![1], dyn_str("a")]), dyn_str("a")),
+        (cat(&[vec![1], dyn_bool(true)]), dyn_bool(true)),
+    ] {
+        let r = h.sync("throw_ou", &arg(value));
+        assert_eq!(r.0, THREW, "{}", text(&r));
+        assert_eq!(r.1, thrown);
+    }
+}

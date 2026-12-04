@@ -46,10 +46,11 @@ use bex2_heap_types::{
         INTERFACE_SIZE, RAW_FUNCTION_FN_PTR_OFFSET, RAW_FUNCTION_HEADER_OFFSET,
         RAW_FUNCTION_NAME_LEN_OFFSET, RAW_FUNCTION_NAME_PTR_OFFSET, RAW_FUNCTION_SIZE,
         STRING_BYTE_LEN_OFFSET, STRING_DATA_OFFSET, STRING_HEADER_OFFSET, TYPE_ARGS_LEN_OFFSET,
-        TYPE_ARGS_PTR_OFFSET, TYPE_CLASS_OFFSET, TYPE_HEADER_OFFSET, TYPE_INTERFACE_OFFSET,
-        TYPE_KIND_OFFSET, TYPE_LITERAL_PAYLOAD_OFFSET, TYPE_LITERAL_TAG_OFFSET, TYPE_SIZE,
+        TYPE_ARGS_PTR_OFFSET, TYPE_CLASS_OFFSET, TYPE_FLAGS_OFFSET, TYPE_HEADER_OFFSET,
+        TYPE_INTERFACE_OFFSET, TYPE_KIND_OFFSET, TYPE_LITERAL_PAYLOAD_OFFSET,
+        TYPE_LITERAL_TAG_OFFSET, TYPE_SIZE,
     },
-    object::{StringObject, TypeKind},
+    object::{StringObject, TYPE_FLAG_ERASED, TypeKind},
     value::{ObjectHeader, fnv1a_27, tag},
 };
 use cranelift_module::{DataDescription, DataId, FuncId as ClFuncId, Linkage, Module};
@@ -58,7 +59,7 @@ use rustc_hash::FxHashMap;
 use crate::{
     CompileError, CompileRoots, PackMode,
     reach::{
-        ReachableSet, TypeKey, format_func_display_name, runtime_ty_to_type_key,
+        ReachableSet, TypeKey, compute_may_park, format_func_display_name, runtime_ty_to_type_key,
         template_to_type_key,
     },
     symbols::CompiledSymbols,
@@ -201,6 +202,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
     emit_raw_functions(module, &mut raw_bytes, program, reach, symbols)?;
     let exported_func_count =
         emit_export_table(module, &mut raw_bytes, program, roots, reach, symbols)?;
+    emit_export_ext(module, &mut raw_bytes, program, roots, reach, symbols)?;
     emit_pack_dispatch(
         module,
         &mut raw_bytes,
@@ -332,6 +334,10 @@ fn emit_static_types<M: Module>(
             TypeKey::Function => TypeKind::Function,
             TypeKey::Future => TypeKind::Future,
             TypeKey::Unknown => TypeKind::Unknown,
+            TypeKey::Erased => {
+                w.write_u32(TYPE_FLAGS_OFFSET, TYPE_FLAG_ERASED);
+                TypeKind::Unknown
+            }
             TypeKey::Never => TypeKind::Never,
             TypeKey::Type => TypeKind::Type,
         };
@@ -921,6 +927,131 @@ fn emit_export_table<M: Module>(
 
     table.define(module, symbols.export_table_data, 8)?;
     Ok(exported_funcs.len())
+}
+
+/// Emits `baml_export_ext` (`ExportExt`, `ExportedFuncExt[]`, `ExportedClassName[]`):
+/// facts library hosts need beyond the export table. Executables ignore it.
+fn emit_export_ext<M: Module>(
+    module: &mut M,
+    raw_bytes: &mut RawBytesPool,
+    program: &LinkedMirProgram,
+    roots: &CompileRoots,
+    reach: &ReachableSet,
+    symbols: &CompiledSymbols,
+) -> EmitResult<()> {
+    use bex2_heap_types::exports::{
+        EXPORT_EXT_CLASS_COUNT_OFFSET, EXPORT_EXT_CLASSES_PTR_OFFSET, EXPORT_EXT_FUNC_COUNT_OFFSET,
+        EXPORT_EXT_FUNCS_PTR_OFFSET, EXPORT_EXT_SIZE, EXPORT_EXT_SYMBOL, EXPORT_EXT_VERSION,
+        EXPORT_EXT_VERSION_OFFSET, EXPORT_EXT_WAIT_HOOK_LEN_OFFSET,
+        EXPORT_EXT_WAIT_HOOK_PTR_OFFSET, EXPORT_FLAG_MAY_WAIT, EXPORT_FLAG_METHOD,
+        EXPORTED_CLASS_NAME_CLASS_OFFSET, EXPORTED_CLASS_NAME_LEN_OFFSET,
+        EXPORTED_CLASS_NAME_PTR_OFFSET, EXPORTED_CLASS_NAME_SIZE, EXPORTED_FUNC_EXT_FLAGS_OFFSET,
+        EXPORTED_FUNC_EXT_NAME_LEN_OFFSET, EXPORTED_FUNC_EXT_NAME_PTR_OFFSET,
+        EXPORTED_FUNC_EXT_SELF_CLASS_OFFSET, EXPORTED_FUNC_EXT_SIZE,
+        EXPORTED_FUNC_EXT_THROWS_OFFSET, EXPORTED_FUNC_EXT_TYPE_PARAMS_OFFSET,
+    };
+
+    let ext_did = module.declare_data(EXPORT_EXT_SYMBOL, Linkage::Export, false, false)?;
+    let mut ext = StructWriter::new(EXPORT_EXT_SIZE);
+    ext.write_u32(EXPORT_EXT_VERSION_OFFSET, EXPORT_EXT_VERSION);
+
+    // Same filter and order as `emit_export_table`.
+    let exported: Vec<_> = roots
+        .funcs
+        .iter()
+        .copied()
+        .filter(|fid| reach.compiled_func_id(*fid).is_some())
+        .collect();
+    if !exported.is_empty() {
+        let (may_park, wait_hook) = compute_may_park(
+            program,
+            &reach.top_level_funcs,
+            &reach.funcs,
+            &reach.class_hooks,
+        );
+        let did = module.declare_data("__baml_export_ext_funcs", Linkage::Local, false, false)?;
+        let mut w = StructWriter::new(exported.len() * EXPORTED_FUNC_EXT_SIZE);
+        for (i, &fid) in exported.iter().enumerate() {
+            let base = i * EXPORTED_FUNC_EXT_SIZE;
+            let (pkg_idx, lf) = program.func(fid);
+            let name = format_func_display_name(program, *pkg_idx, &lf.key);
+            raw_bytes.write_str_slice(
+                module,
+                &mut w,
+                base + EXPORTED_FUNC_EXT_NAME_PTR_OFFSET,
+                base + EXPORTED_FUNC_EXT_NAME_LEN_OFFSET,
+                &name,
+            )?;
+            let mut flags = 0u32;
+            if may_park[reach.top_level_funcs[&fid].as_usize()] {
+                flags |= EXPORT_FLAG_MAY_WAIT;
+            }
+            if let baml_bcu::FuncKey::Method { class, .. } = &lf.key {
+                flags |= EXPORT_FLAG_METHOD;
+                if let Some(&cls) = symbols.class_data.get(class) {
+                    w.write_data_ptr(base + EXPORTED_FUNC_EXT_SELF_CLASS_OFFSET, cls);
+                }
+            }
+            if let Some(sig) = &lf.body.signature {
+                let throws = template_to_type_key(program, &sig.throws_type);
+                if let Some(&idx) = reach.static_type_map.get(&throws) {
+                    w.write_data_ptr(
+                        base + EXPORTED_FUNC_EXT_THROWS_OFFSET,
+                        symbols.type_data[idx],
+                    );
+                }
+                let arity = u32::try_from(sig.type_param_names.len()).unwrap_or(u32::MAX);
+                w.write_u32(base + EXPORTED_FUNC_EXT_TYPE_PARAMS_OFFSET, arity);
+            }
+            w.write_u32(base + EXPORTED_FUNC_EXT_FLAGS_OFFSET, flags);
+        }
+        w.define(module, did, 8)?;
+        ext.write_data_ptr(EXPORT_EXT_FUNCS_PTR_OFFSET, did);
+        ext.write_usize(EXPORT_EXT_FUNC_COUNT_OFFSET, exported.len());
+        if let Some(hook) = wait_hook {
+            let (pkg_idx, lf) = program.func(hook);
+            let name = format_func_display_name(program, *pkg_idx, &lf.key);
+            raw_bytes.write_str_slice(
+                module,
+                &mut ext,
+                EXPORT_EXT_WAIT_HOOK_PTR_OFFSET,
+                EXPORT_EXT_WAIT_HOOK_LEN_OFFSET,
+                &name,
+            )?;
+        }
+    }
+
+    // Qualified names of every emitted class and enum.
+    let mut classes: Vec<_> = symbols.class_data.iter().map(|(t, d)| (*t, *d)).collect();
+    classes.sort_by_key(|(t, _)| t.raw());
+    if !classes.is_empty() {
+        let did = module.declare_data("__baml_export_ext_classes", Linkage::Local, false, false)?;
+        let mut w = StructWriter::new(classes.len() * EXPORTED_CLASS_NAME_SIZE);
+        for (i, (tid, cls)) in classes.iter().enumerate() {
+            let base = i * EXPORTED_CLASS_NAME_SIZE;
+            let (pkg_idx, td) = program.type_def(*tid);
+            let pkg = program.package(*pkg_idx);
+            let mut parts: Vec<&str> = Vec::new();
+            if pkg_idx != &program.root_package {
+                parts.push(pkg.display_name.as_str());
+            }
+            parts.extend(td.namespace.iter().map(baml_base::Name::as_str));
+            parts.push(td.name.as_str());
+            w.write_data_ptr(base + EXPORTED_CLASS_NAME_CLASS_OFFSET, *cls);
+            raw_bytes.write_str_slice(
+                module,
+                &mut w,
+                base + EXPORTED_CLASS_NAME_PTR_OFFSET,
+                base + EXPORTED_CLASS_NAME_LEN_OFFSET,
+                &parts.join("."),
+            )?;
+        }
+        w.define(module, did, 8)?;
+        ext.write_data_ptr(EXPORT_EXT_CLASSES_PTR_OFFSET, did);
+        ext.write_usize(EXPORT_EXT_CLASS_COUNT_OFFSET, classes.len());
+    }
+    ext.define(module, ext_did, 8)?;
+    Ok(())
 }
 
 /// Emits `baml_pack_dispatch` (`PackDispatch` + `PackTarget[]`).

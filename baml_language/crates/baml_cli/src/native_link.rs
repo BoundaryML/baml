@@ -389,6 +389,14 @@ fn replace_file_with_backup(
     staging_dir: &Path,
 ) -> Result<()> {
     let backup = staging_dir.join("output.backup");
+    // A directory is never replaced (moving it aside, then removing the
+    // backup, would delete what it holds).
+    if fs::symlink_metadata(output_path).is_ok_and(|m| m.is_dir()) {
+        anyhow::bail!(
+            "the output path {} is a directory; pass a file path to `-o`",
+            output_path.display()
+        );
+    }
     let replacing = entry_exists(output_path)
         .with_context(|| format!("failed to inspect {}", output_path.display()))?;
     if replacing {
@@ -654,6 +662,227 @@ fn invoke_linker(
     } else {
         anyhow::bail!("unsupported native link target `{target_triple}`");
     }
+}
+
+const BOUNDARY_LIB_ENV: &str = "BAML_BOUNDARY_LIB";
+
+/// C functions exported by a `--shared` library (see `bex2_boundary/baml_lib.h`).
+const BOUNDARY_EXPORTS: &[&str] = &[
+    "baml_lib_init",
+    "baml_lib_shutdown",
+    "baml_lib_describe",
+    "baml_lib_call",
+    "baml_lib_call_sync",
+    "baml_lib_take",
+    "baml_lib_cancel",
+    "baml_lib_wake_fd",
+    "baml_lib_next_event",
+    "baml_lib_stats",
+];
+
+/// Static library filename for `bex2_boundary` (`--shared` builds, Unix only).
+pub(crate) fn boundary_lib_filename() -> &'static str {
+    "libbex2_boundary.a"
+}
+
+/// Default output filename of a `--shared` build: `lib<name>.dylib` / `lib<name>.so`.
+pub(crate) fn shared_lib_filename(basename: &str, target_triple: &str) -> String {
+    let ext = if is_apple_darwin(target_triple) {
+        "dylib"
+    } else {
+        "so"
+    };
+    format!("lib{basename}.{ext}")
+}
+
+/// Discover the prebuilt `libbex2_boundary.a` (built with `--features library`).
+///
+/// Resolution order: `--boundary-lib <PATH>`, `BAML_BOUNDARY_LIB`, then the
+/// sibling of the current executable when linking for the host target.
+pub(crate) fn resolve_boundary_lib(
+    explicit: Option<&Path>,
+    target_triple: &str,
+) -> Result<PathBuf> {
+    let check = |path: &Path, source: &str| -> Result<PathBuf> {
+        if path.is_file() {
+            Ok(path.to_path_buf())
+        } else {
+            anyhow::bail!(
+                "boundary library not found at `{}` (from `{source}`). Build it with \
+                 `cargo build -p bex2_boundary --features library` or verify the path.",
+                path.display()
+            )
+        }
+    };
+    if let Some(path) = explicit {
+        return check(path, "--boundary-lib");
+    }
+    if let Some(raw) = non_empty_os_var(BOUNDARY_LIB_ENV) {
+        return check(Path::new(&raw), BOUNDARY_LIB_ENV);
+    }
+    if target_triple == host_target_triple()
+        && let Some(dir) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        let sibling = dir.join(boundary_lib_filename());
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+    }
+    anyhow::bail!(
+        "could not locate `{}` for target `{target_triple}`. Build it with \
+         `cargo build -p bex2_boundary --features library`, or pass its path via \
+         `--boundary-lib <PATH>` or `{BOUNDARY_LIB_ENV}=<PATH>`.",
+        boundary_lib_filename()
+    )
+}
+
+/// Link a Cranelift [`NativeObject`] compiled in library mode against
+/// `boundary_lib` (and `io_lib` when needed) into a shared library that
+/// exports only the `baml_lib_*` C functions, installed at `output_path`.
+///
+/// Every other symbol stays local, so two such libraries loaded into one
+/// process never bind to each other's runtime.
+pub(crate) fn link_shared_library(
+    obj: &NativeObject,
+    boundary_lib: &Path,
+    io_lib: Option<&Path>,
+    output_path: &Path,
+    target_triple: &str,
+) -> Result<()> {
+    if !is_apple_darwin(target_triple) && !is_linux(target_triple) {
+        anyhow::bail!("`--shared` supports macOS and Linux targets only, not `{target_triple}`");
+    }
+    if target_triple.contains("-musl") {
+        // The library would need the host's glibc, and a static musl host cannot load it.
+        anyhow::bail!("`--shared` does not support musl targets (`{target_triple}`)");
+    }
+    let linker_override = resolve_linker_override(target_triple);
+    let host_triple = host_target_triple();
+    if target_triple != host_triple && linker_override.is_none() {
+        anyhow::bail!(
+            "cannot cross-link a `--shared` library for `{target_triple}` on host \
+             `{host_triple}` without a cross-linker. Set `{BAML_CC_ENV}` or `{CC_ENV}` to a \
+             linker targeting `{target_triple}`, and pass a `--boundary-lib` built for it."
+        );
+    }
+    validate_linker_target(target_triple, &host_triple, linker_override.is_some())?;
+
+    let output_dir = match output_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            fs::create_dir_all(parent).with_context(|| {
+                format!("failed to create output directory {}", parent.display())
+            })?;
+            parent
+        }
+        _ => Path::new("."),
+    };
+    let staging = tempfile::Builder::new()
+        .prefix(".baml-native-link-")
+        .tempdir_in(output_dir)
+        .with_context(|| {
+            format!(
+                "failed to create link staging directory in {}",
+                output_dir.display()
+            )
+        })?;
+    let obj_path = staging.path().join("module.o");
+    fs::write(&obj_path, &obj.object)
+        .with_context(|| format!("failed to write object file {}", obj_path.display()))?;
+    let staged_out = staging.path().join("out.lib");
+    let install_name = output_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("libbaml.dylib")
+        .to_string();
+
+    let (program, extra_args) = linker_override
+        .as_deref()
+        .map(parse_linker_command)
+        .unwrap_or_else(|| (OsString::from("cc"), Vec::new()));
+    let mut cmd = Command::new(&program);
+    cmd.args(&extra_args);
+    let safe_obj = safe_linker_path(&obj_path, false);
+    let safe_boundary = safe_linker_path(boundary_lib, false);
+    let safe_io = io_lib.map(|p| safe_linker_path(p, false));
+    let safe_out = safe_linker_path(&staged_out, false);
+
+    if is_apple_darwin(target_triple) {
+        let exports_path = staging.path().join("exports.txt");
+        let list: String = BOUNDARY_EXPORTS.iter().map(|s| format!("_{s}\n")).collect();
+        fs::write(&exports_path, list).context("failed to write the exported symbols list")?;
+        if let Some(arch) = darwin_arch_flag(target_triple) {
+            cmd.args(["-arch", arch]);
+        }
+        cmd.arg("-dynamiclib");
+        for name in BOUNDARY_EXPORTS {
+            cmd.arg(format!("-Wl,-u,_{name}"));
+        }
+        cmd.arg(&safe_obj);
+        if let Some(io_path) = &safe_io {
+            cmd.arg(io_path);
+        }
+        cmd.arg(&safe_boundary)
+            .arg("-o")
+            .arg(&safe_out)
+            .arg("-Wl,-dead_strip")
+            .arg(format!("-Wl,-install_name,@rpath/{install_name}"));
+        let mut exports_arg = OsString::from("-Wl,-exported_symbols_list,");
+        exports_arg.push(exports_path.as_os_str());
+        cmd.arg(exports_arg);
+        if safe_io.is_some() {
+            cmd.args([
+                "-framework",
+                "Security",
+                "-framework",
+                "CoreFoundation",
+                "-framework",
+                "SystemConfiguration",
+            ]);
+        }
+    } else {
+        let script_path = staging.path().join("exports.map");
+        let globals: String = BOUNDARY_EXPORTS.iter().map(|s| format!("{s}; ")).collect();
+        fs::write(&script_path, format!("{{ global: {globals}local: *; }};\n"))
+            .context("failed to write the version script")?;
+        cmd.arg("-shared");
+        for name in BOUNDARY_EXPORTS {
+            cmd.arg(format!("-Wl,-u,{name}"));
+        }
+        cmd.arg(&safe_obj).arg("-Wl,--start-group");
+        if let Some(io_path) = &safe_io {
+            cmd.arg(io_path);
+        }
+        cmd.arg(&safe_boundary)
+            .arg("-Wl,--end-group")
+            .arg("-o")
+            .arg(&safe_out)
+            .arg(format!("-Wl,-soname,{install_name}"));
+        let mut script_arg = OsString::from("-Wl,--version-script=");
+        script_arg.push(script_path.as_os_str());
+        cmd.arg(script_arg)
+            .args(["-Wl,--gc-sections", "-lm", "-lpthread", "-ldl"]);
+    }
+
+    let label = format_linker_label(&program, &extra_args);
+    let output = cmd
+        .output()
+        .with_context(|| format!("failed to invoke linker `{label}`"))?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "shared library link failed ({label} exited with {}):\n{}{}\n(undefined \
+             `baml_lib_*` symbols mean the boundary library was built without its `library` \
+             feature: `cargo build -p bex2_boundary --features library`)",
+            output
+                .status
+                .code()
+                .map_or_else(|| "signal".to_string(), |c| c.to_string()),
+            String::from_utf8_lossy(&output.stderr).trim_end(),
+            String::from_utf8_lossy(&output.stdout).trim_end(),
+        );
+    }
+    install_linked_executable(&staged_out, output_path, staging.path())
 }
 
 fn format_linker_label(program: &OsStr, extra_args: &[OsString]) -> String {

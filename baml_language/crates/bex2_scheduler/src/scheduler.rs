@@ -42,6 +42,7 @@ use crate::{
         PackageInitTable, RootBootPayload, RustTaskTrampolineFn, program_init_trampoline,
         root_init_and_run_entry,
     },
+    service::{ServiceCall, ServiceOutcome},
     stack::StackPool,
     switch::{bex2_task_boot_trampoline, enter_task},
     sync::{
@@ -217,6 +218,8 @@ pub struct Scheduler {
 
     root_done: AtomicBool,
     shutdown: AtomicBool,
+    /// Set by `start_service`: task steps then run under `catch_unwind`.
+    service_mode: AtomicBool,
     telemetry_hooks: Mutex<TelemetryHooks>,
     has_telemetry_hooks: AtomicBool,
 }
@@ -293,6 +296,7 @@ impl Scheduler {
             parked_workers: AtomicUsize::new(0),
             root_done: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
+            service_mode: AtomicBool::new(false),
             telemetry_hooks: Mutex::new(TelemetryHooks::default()),
             has_telemetry_hooks: AtomicBool::new(false),
         });
@@ -656,7 +660,7 @@ impl Scheduler {
             self.poll_expired_timers();
 
             if let Some(task) = self.next_runnable_task(slot) {
-                self.run_task_step(slot, worker, task);
+                self.run_step_guarded(slot, worker, task);
                 continue;
             }
 
@@ -992,11 +996,25 @@ impl Scheduler {
                     self.cancel_unstarted_task(worker, task);
                     return;
                 }
-                if !t.is_root {
+                if t.service.is_some() {
+                    if !self.prepare_service_task(worker, task) {
+                        return;
+                    }
+                } else if !t.is_root {
                     if !self.prepare_spawned_task_boot(worker, task) {
                         return;
                     }
-                    let stack = self.stacks.acquire_task_stack();
+                    // A failed mapping settles the task's future with an error, so
+                    // whoever awaits it goes on instead of waiting forever.
+                    let Some(stack) = self.stacks.try_acquire_task_stack() else {
+                        self.fail_spawned_task(
+                            worker,
+                            task,
+                            "cannot map a stack for the spawned task (out of memory or \
+                             out of kernel mappings)",
+                        );
+                        return;
+                    };
                     t.init_stack(stack, bex2_task_boot_trampoline as *const () as usize);
                 }
                 t.has_started = true;
@@ -1102,31 +1120,48 @@ impl Scheduler {
                 true
             }
             other => {
-                let msg = worker.alloc_string(&format!("spawn body is not callable (tag {other})"));
-                let t = unsafe { &mut *task };
-                if let Some(fut) = value_as_future(t.future) {
-                    unsafe {
-                        future_settle(
-                            fut,
-                            FUTURE_ERROR,
-                            msg,
-                            Value::NULL,
-                            &self.waiters,
-                            |w, g| {
-                                self.wake_task(w, g);
-                            },
-                        );
-                    }
-                }
-                self.finish_and_free_spawned_task(task);
+                self.fail_spawned_task(
+                    worker,
+                    task,
+                    &format!("spawn body is not callable (tag {other})"),
+                );
                 false
             }
         }
     }
 
+    /// Ends a spawned task that never started: settles its future with the
+    /// error `msg` and frees the task.
+    fn fail_spawned_task(&self, worker: &mut OSWorker, task: *mut BexTask, msg: &str) {
+        let msg = worker.alloc_string(msg);
+        let t = unsafe { &mut *task };
+        if let Some(fut) = value_as_future(t.future) {
+            unsafe {
+                future_settle(
+                    fut,
+                    FUTURE_ERROR,
+                    msg,
+                    Value::NULL,
+                    &self.waiters,
+                    |w, g| {
+                        self.wake_task(w, g);
+                    },
+                );
+            }
+        }
+        self.finish_and_free_spawned_task(task);
+    }
+
     fn cancel_unstarted_task(&self, worker: &mut OSWorker, task: *mut BexTask) {
         let exc = self.alloc_cancelled_exception(worker);
         let t = unsafe { &mut *task };
+        if t.service.is_some() {
+            t.thrown_value = exc;
+            t.thrown_context = Value::NULL;
+            t.has_exception = 1;
+            self.finish_service_task(worker, task, ServiceOutcome::Completed);
+            return;
+        }
         if let Some(fut) = value_as_future(t.future) {
             unsafe {
                 future_settle(
@@ -1454,8 +1489,12 @@ impl Scheduler {
         }
     }
 
-    fn handle_complete(&self, _worker: &mut OSWorker, task: *mut BexTask) {
+    fn handle_complete(&self, worker: &mut OSWorker, task: *mut BexTask) {
         let t = unsafe { &mut *task };
+        if t.service.is_some() {
+            self.finish_service_task(worker, task, ServiceOutcome::Completed);
+            return;
+        }
         if t.is_root {
             let (task_gen, cancel_tok) = {
                 let _meta = t.meta_lock.lock().unwrap();
@@ -2146,6 +2185,270 @@ impl Scheduler {
             Some(tok) => self.fire_cancel_token(&tok),
             None => false,
         }
+    }
+}
+
+// ============================================================================
+// Service mode (see `crate::service`)
+// ============================================================================
+
+/// Stack size of a service-mode worker thread. On targets without task
+/// switching, root calls run on this stack directly.
+pub const SERVICE_WORKER_STACK: usize = 9 * 1024 * 1024;
+
+/// Slot number used by [`Scheduler::run_service_inline`]: it has no queue, so
+/// every task the inline call spawns or wakes goes to the global queue.
+#[cfg(target_arch = "aarch64")]
+const NO_SLOT: usize = usize::MAX;
+
+impl Scheduler {
+    /// Starts all `max_workers` workers on new threads that stay up until
+    /// [`Self::stop_service`]. Run static program init before this.
+    ///
+    /// A service scheduler must never call [`Self::run_root_task`] or
+    /// [`Self::shutdown_background_workers`]. Calling this twice is a no-op.
+    ///
+    /// When the OS refuses a thread, the workers started so far are stopped and
+    /// joined again, and the error is returned.
+    pub fn start_service(self: &Arc<Self>) -> Result<(), String> {
+        let mut guard = self.bg_threads.lock().unwrap();
+        if !guard.is_empty() {
+            return Ok(());
+        }
+        self.shutdown.store(false, Ordering::SeqCst);
+        self.service_mode.store(true, Ordering::SeqCst);
+        // Stops `ensure_workers_started` from spawning a second owner of slots 1..N.
+        self.workers_spawned.store(true, Ordering::Release);
+        for slot in 0..self.max_workers {
+            let sched = Arc::clone(self);
+            let spawned = thread::Builder::new()
+                .name(format!("bex2-service-{slot}"))
+                .stack_size(SERVICE_WORKER_STACK)
+                .spawn(move || {
+                    let mut worker = OSWorker::new(Arc::clone(&sched.runtime));
+                    sched.background_worker_loop(slot, &mut worker);
+                });
+            match spawned {
+                Ok(handle) => guard.push(handle),
+                Err(e) => {
+                    drop(guard);
+                    self.stop_service();
+                    return Err(format!("cannot start worker thread {slot}: {e}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Stops and joins the service workers. Workers stop between task steps,
+    /// so this waits for any task that computes without parking.
+    pub fn stop_service(&self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        {
+            let _guard = self.park_lock.lock().unwrap();
+            self.park_cv.notify_all();
+        }
+        let handles: Vec<JoinHandle<()>> = std::mem::take(&mut *self.bg_threads.lock().unwrap());
+        for handle in handles {
+            let _ = handle.join();
+        }
+    }
+
+    /// Takes a task slot for `call` and links it to `token`. Touches no heap
+    /// memory, so any thread may call it (it writes only fields the GC never reads).
+    fn new_service_task(
+        &self,
+        call: Box<dyn ServiceCall>,
+        token: Arc<CancelTokenInner>,
+    ) -> *mut BexTask {
+        let task = self.tasks.allocate();
+        // SAFETY: `allocate` returns a live, RUNNABLE slot that no queue holds yet,
+        // so this thread owns it. The GC may visit it concurrently, but reads only
+        // its `Value` fields (all null here), never `cancel_token` or `service` (I1).
+        let task_gen = unsafe { (*task).generation(Ordering::Acquire) };
+        token.register_task(task, task_gen);
+        // SAFETY: as above.
+        unsafe {
+            (*task).cancel_token = Some(token);
+            (*task).service = Some(call);
+        }
+        task
+    }
+
+    /// Submits a service-mode root call from any thread (registered or not).
+    /// Firing `token` cancels the call where it waits.
+    pub fn submit_service_call(&self, call: Box<dyn ServiceCall>, token: Arc<CancelTokenInner>) {
+        let task = self.new_service_task(call, token);
+        self.push_global(task);
+    }
+
+    /// Runs a service-mode root call on the calling thread through `guest`, an
+    /// IDLE registered worker, until the call completes or first parks. A
+    /// parked call is resumed later by a service worker.
+    ///
+    /// On targets without task switching this falls back to
+    /// [`Self::submit_service_call`].
+    ///
+    /// # Safety
+    /// `guest` must be IDLE and used by no other thread during this call.
+    pub unsafe fn run_service_inline(
+        self: &Arc<Self>,
+        guest: &mut OSWorker,
+        call: Box<dyn ServiceCall>,
+        token: Arc<CancelTokenInner>,
+    ) {
+        #[cfg(target_arch = "aarch64")]
+        {
+            let task = self.new_service_task(call, token);
+            // SAFETY: this thread owns the new slot until it is queued.
+            let generation = unsafe { (*task).generation(Ordering::Acquire) };
+            guest.exit_idle();
+            let sched = Arc::clone(self);
+            let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sched.run_task_step(NO_SLOT, guest, task);
+            }));
+            if stepped.is_err() {
+                Self::recover_from_step_panic(guest, task, generation);
+            }
+            guest.enter_idle();
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = guest;
+            self.submit_service_call(call, token);
+        }
+    }
+
+    /// First run of a service task: decodes the arguments into `root_args` and
+    /// prepares the boot frame. Returns `false` when the call already finished.
+    fn prepare_service_task(&self, worker: &mut OSWorker, task: *mut BexTask) -> bool {
+        // SAFETY: the worker running a task step owns its slot.
+        let t = unsafe { &mut *task };
+        let Some(svc) = t.service.as_mut() else {
+            return false;
+        };
+        let (trampoline, argc) = svc.entry();
+        // Sized before any allocation; a collection cannot run while this worker
+        // is RUNNING_BAML outside a safepoint, so the resize is not observed.
+        t.root_args.clear();
+        t.root_args.resize(argc, Value::NULL);
+        let args = t.root_args.as_mut_ptr();
+        // SAFETY: `args` points to `argc` slots of `root_args`, scanned by the GC
+        // through the task slot; this worker is RUNNING_BAML outside any task (I2, I3).
+        if let Err(why) = unsafe { svc.decode(worker, args, argc) } {
+            self.finish_service_task(worker, task, ServiceOutcome::Refused(why));
+            return false;
+        }
+        // SAFETY: still the owner of the slot (re-borrowed after `decode`).
+        let t = unsafe { &mut *task };
+        #[cfg(target_arch = "aarch64")]
+        {
+            t.boot_fn = trampoline as usize;
+            t.boot_args_ptr = t.root_args.as_ptr() as usize;
+            t.boot_argc = argc;
+            let Some(stack) = self.stacks.try_acquire_root_stack() else {
+                self.finish_service_task(
+                    worker,
+                    task,
+                    ServiceOutcome::Refused(
+                        "too many calls in flight: cannot map another call stack".to_string(),
+                    ),
+                );
+                return false;
+            };
+            t.init_stack(stack, bex2_task_boot_trampoline as *const () as usize);
+            true
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            // No task switching: run the trampoline on this worker's own stack.
+            // Reaching any park point aborts the process (as in the CLI).
+            let probe = 0u8;
+            let here = ptr::addr_of!(probe) as usize;
+            let limit = here.saturating_sub(SERVICE_WORKER_STACK - 1024 * 1024);
+            worker.set_task_stack_limit(limit as *mut u8);
+            let w_ptr = ptr::from_mut(worker).cast::<c_void>();
+            // SAFETY: as the CLI does on these targets: `worker` is this thread's
+            // registered worker, the arguments and `boot_out` live in the scanned slot.
+            unsafe { trampoline(w_ptr, t.root_args.as_ptr(), argc, &raw mut t.boot_out) };
+            worker.set_task_stack_limit(ptr::null_mut());
+            // SAFETY: still the owner of the slot.
+            let t = unsafe { &mut *task };
+            if let Some((exc, ctx)) = worker.take_exception() {
+                t.thrown_value = exc;
+                t.thrown_context = ctx;
+                t.has_exception = 1;
+            }
+            self.finish_service_task(worker, task, ServiceOutcome::Completed);
+            false
+        }
+    }
+
+    /// One task step from a worker loop. In service mode a panic in the step is
+    /// caught, so a bug or a failed allocation cannot kill a library worker.
+    fn run_step_guarded(self: &Arc<Self>, slot: usize, worker: &mut OSWorker, task: *mut BexTask) {
+        if !self.service_mode.load(Ordering::Relaxed) {
+            self.run_task_step(slot, worker, task);
+            return;
+        }
+        // SAFETY: the worker stepping a task owns its slot.
+        let generation = unsafe { (*task).generation(Ordering::Acquire) };
+        let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.run_task_step(slot, worker, task);
+        }));
+        if stepped.is_err() {
+            Self::recover_from_step_panic(worker, task, generation);
+        }
+    }
+
+    /// After a panic in a task step: resets the worker's per-task state and drops
+    /// the call's request (its `Drop` reports a fallback result to the host). The
+    /// slot is leaked on purpose: its state is unknown, and a leaked slot is only
+    /// kept alive, never freed twice.
+    ///
+    /// The slot is touched only while it still has the `generation` the step
+    /// began with: a panic after the task was freed (a poisoned lock while
+    /// waking waiters) must not take the request of a new call that reused it.
+    /// (A panic in a later task the same step switched to is not recovered
+    /// here; that needs a poisoned scheduler lock first.)
+    fn recover_from_step_panic(worker: &mut OSWorker, task: *mut BexTask, generation: u32) {
+        worker.header.current_task = ptr::null_mut();
+        worker.header.anchor_head = ptr::null_mut();
+        worker.header.thrown_value = Value::NULL;
+        worker.header.thrown_context = Value::NULL;
+        worker.header.has_exception = 0;
+        worker.set_task_stack_limit(ptr::null_mut());
+        // SAFETY: slots are never unmapped; reading the generation is always valid.
+        if unsafe { (*task).generation(Ordering::Acquire) } != generation {
+            return;
+        }
+        // SAFETY: the panicking step owned the slot (same generation); nobody else runs it.
+        let svc = unsafe { (*task).service.take() };
+        drop(svc);
+    }
+
+    /// Runs the call's `finish` hook exactly once, then frees the task.
+    fn finish_service_task(
+        &self,
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+        outcome: ServiceOutcome,
+    ) {
+        // SAFETY: the worker finishing a task owns its slot until `tasks.free`.
+        let t = unsafe { &mut *task };
+        if let Some(svc) = t.service.take() {
+            // SAFETY: the slot (boot_out, thrown_value, root_args) stays scanned while the
+            // hook runs; this worker is RUNNING_BAML outside any task (I3, I4, I5).
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                svc.finish(worker, task, outcome);
+            }));
+        }
+        // SAFETY: still the owner of the slot.
+        let t = unsafe { &mut *task };
+        if let Some(stack) = t.stack.take() {
+            self.stacks.release_root_stack(stack);
+        }
+        self.finish_and_free_spawned_task(task);
     }
 }
 

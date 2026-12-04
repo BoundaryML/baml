@@ -150,6 +150,12 @@ pub(crate) enum TypeKey {
     Function,
     Future,
     Unknown,
+    /// A declared type the compiled code does not know at run time (a type
+    /// parameter, the self-reference of a recursive alias, a resource, a
+    /// prompt, an associated type). Emitted as `unknown` with
+    /// `TYPE_FLAG_ERASED`, so a library boundary can tell it apart from a
+    /// declared `unknown`.
+    Erased,
     Never,
     Type,
 }
@@ -652,13 +658,13 @@ fn template_to_type_key_inner(
         TyTemplate::Type => TypeKey::Type,
         TyTemplate::TypeAlias(id) => {
             if !visiting.insert(*id) {
-                return TypeKey::Unknown;
+                return TypeKey::Erased;
             }
             let out = match &program.type_def(*id).1.decl {
                 LocalTypeDecl::RecursiveTypeAlias { definition } => {
                     realized_ty_to_type_key_inner(program, definition, visiting)
                 }
-                _ => TypeKey::Unknown,
+                _ => TypeKey::Erased,
             };
             visiting.remove(id);
             out
@@ -666,8 +672,8 @@ fn template_to_type_key_inner(
         TyTemplate::TypeArgRef(_)
         | TyTemplate::AssociatedTypeProjection { .. }
         | TyTemplate::Resource
-        | TyTemplate::PromptAst
-        | TyTemplate::Unknown => TypeKey::Unknown,
+        | TyTemplate::PromptAst => TypeKey::Erased,
+        TyTemplate::Unknown => TypeKey::Unknown,
     }
 }
 
@@ -723,13 +729,13 @@ fn runtime_ty_to_type_key_inner(
         RuntimeTy::Type => TypeKey::Type,
         RuntimeTy::TypeAlias(id) => {
             if !visiting.insert(*id) {
-                return TypeKey::Unknown;
+                return TypeKey::Erased;
             }
             let out = match &program.type_def(*id).1.decl {
                 LocalTypeDecl::RecursiveTypeAlias { definition } => {
                     realized_ty_to_type_key_inner(program, definition, visiting)
                 }
-                _ => TypeKey::Unknown,
+                _ => TypeKey::Erased,
             };
             visiting.remove(id);
             out
@@ -737,8 +743,8 @@ fn runtime_ty_to_type_key_inner(
         RuntimeTy::TypeVar(_)
         | RuntimeTy::AssociatedTypeProjection { .. }
         | RuntimeTy::Resource
-        | RuntimeTy::PromptAst
-        | RuntimeTy::Unknown => TypeKey::Unknown,
+        | RuntimeTy::PromptAst => TypeKey::Erased,
+        RuntimeTy::Unknown => TypeKey::Unknown,
     }
 }
 
@@ -794,18 +800,19 @@ fn realized_ty_to_type_key_inner(
         RealizedTy::Type => TypeKey::Type,
         RealizedTy::TypeAlias(id) => {
             if !visiting.insert(*id) {
-                return TypeKey::Unknown;
+                return TypeKey::Erased;
             }
             let out = match &program.type_def(*id).1.decl {
                 LocalTypeDecl::RecursiveTypeAlias { definition } => {
                     realized_ty_to_type_key_inner(program, definition, visiting)
                 }
-                _ => TypeKey::Unknown,
+                _ => TypeKey::Erased,
             };
             visiting.remove(id);
             out
         }
-        RealizedTy::Resource | RealizedTy::PromptAst | RealizedTy::Unknown => TypeKey::Unknown,
+        RealizedTy::Resource | RealizedTy::PromptAst => TypeKey::Erased,
+        RealizedTy::Unknown => TypeKey::Unknown,
     }
 }
 
@@ -1163,6 +1170,7 @@ impl<'a> ReachState<'a> {
             | TypeKey::Function
             | TypeKey::Future
             | TypeKey::Unknown
+            | TypeKey::Erased
             | TypeKey::Never
             | TypeKey::Type => {}
         }
@@ -2001,6 +2009,92 @@ impl<'a> ReachState<'a> {
     }
 }
 
+/// Why exported function `func` cannot be called through a shared library,
+/// or `None` when it can. A host cannot pass type arguments yet, so the
+/// library refuses a generic function, and any signature that reaches a
+/// type the compiled code erases ([`TypeKey::Erased`]: the library could not
+/// check a value for it) or a generic class (an instance needs its type
+/// arguments, which compiled code reads from the instance).
+pub fn shared_library_refusal(program: &LinkedMirProgram, func: FuncId) -> Option<String> {
+    let (pkg_idx, lf) = program.func(func);
+    let name = format_func_display_name(program, *pkg_idx, &lf.key);
+    let sig = lf.body.signature.as_ref()?;
+    if !sig.type_param_names.is_empty() {
+        return Some(format!(
+            "function `{name}` is generic (a host cannot pass type arguments yet)"
+        ));
+    }
+    let mut seen = FxHashSet::default();
+    for (i, t) in sig.param_types.iter().enumerate() {
+        let key = template_to_type_key(program, t);
+        if let Some(why) = erased_in(program, &key, &mut seen) {
+            let param = sig.param_names.get(i).map_or("?", |n| n.as_str());
+            return Some(format!("function `{name}`, parameter `{param}`: {why}"));
+        }
+    }
+    let key = template_to_type_key(program, &sig.return_type);
+    erased_in(program, &key, &mut seen).map(|why| format!("function `{name}`, result: {why}"))
+}
+
+/// Where `key` reaches an erased type or a generic class, through type
+/// arguments and the fields of the classes it names (as the boundary library
+/// decodes them).
+fn erased_in(
+    program: &LinkedMirProgram,
+    key: &TypeKey,
+    seen: &mut FxHashSet<TypeDefId>,
+) -> Option<String> {
+    let all = |items: &[TypeKey], seen: &mut FxHashSet<TypeDefId>| {
+        items.iter().find_map(|k| erased_in(program, k, seen))
+    };
+    match key {
+        TypeKey::Erased => Some(
+            "a type the compiled code does not know at run time (a type parameter, a \
+             recursive type alias, or a resource, prompt or associated type)"
+                .to_string(),
+        ),
+        TypeKey::Class(id, args) => {
+            if let Some(why) = all(args, seen) {
+                return Some(why);
+            }
+            if !seen.insert(*id) {
+                return None;
+            }
+            let def = &program.type_def(*id).1;
+            let LocalTypeDecl::Class(class) = &def.decl else {
+                return None;
+            };
+            if class.generic_param_count > 0 {
+                return Some(format!(
+                    "class `{}` is generic (a host cannot give an instance its type arguments \
+                     yet)",
+                    def.name.as_str()
+                ));
+            }
+            // An opaque class crosses as a handle: its fields never do.
+            if class.rust_type.is_some()
+                || class
+                    .fields
+                    .iter()
+                    .any(|f| f.name.as_str().starts_with('_'))
+            {
+                return None;
+            }
+            class.fields.iter().find_map(|f| {
+                let fk = runtime_ty_to_type_key(program, &f.ty);
+                erased_in(program, &fk, seen)
+                    .map(|why| format!("field `{}.{}`: {why}", def.name.as_str(), f.name.as_str()))
+            })
+        }
+        TypeKey::Interface(_, items) | TypeKey::Tuple(items) | TypeKey::Union(items) => {
+            all(items, seen)
+        }
+        TypeKey::Array(inner) | TypeKey::Optional(inner) => erased_in(program, inner, seen),
+        TypeKey::Map(k, v) => erased_in(program, k, seen).or_else(|| erased_in(program, v, seen)),
+        _ => None,
+    }
+}
+
 /// Renders a human-readable display name for a [`FuncKey`] inside `program`.
 pub(crate) fn format_func_display_name(
     program: &LinkedMirProgram,
@@ -2491,6 +2585,113 @@ fn analyze_func_local_can_throw(
     }
 
     throws
+}
+
+/// `true` for a builtin whose native implementation can park the calling task
+/// (sleep, synchronization waits, futures, and every `bex2_io` operation).
+fn builtin_may_park(native_key: &str) -> bool {
+    is_bex2_io_builtin(native_key)
+        || native_key == "baml.sys._sleep"
+        || native_key.starts_with("baml.sync.")
+        || native_key.starts_with("baml.future.")
+}
+
+/// Whether `spec`'s own body can park its task, collecting its direct callees.
+/// Conservative: indirect and virtual calls count as parking.
+fn analyze_func_local_may_park(
+    program: &LinkedMirProgram,
+    top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
+    spec: &CompiledFuncSpec,
+    direct_callees: &mut Vec<CompiledFuncId>,
+) -> bool {
+    let body = spec.mir_body(program);
+    let mut parks = false;
+    for bb in &body.blocks {
+        let Some(term) = &bb.terminator else { continue };
+        match term {
+            Terminator::Spawn { .. }
+            | Terminator::Await { .. }
+            | Terminator::AwaitAny { .. }
+            | Terminator::CallValue { .. }
+            | Terminator::VirtualCall { .. } => parks = true,
+            Terminator::Call { callee, .. } => match callee {
+                Operand::Constant(
+                    Constant::Function(fid)
+                    | Constant::GenericFunction { func: fid, .. }
+                    | Constant::GlobalInitializer(fid),
+                ) => {
+                    if let Some(callee_cfid) =
+                        resolve_direct_bytecode_callee(program, top_level_funcs, *fid)
+                    {
+                        direct_callees.push(callee_cfid);
+                    } else {
+                        let (_, lf) = program.func(*fid);
+                        match &lf.body.kind {
+                            MirFunctionKind::Builtin { native_key, .. } => {
+                                if builtin_may_park(native_key.as_deref().unwrap_or("")) {
+                                    parks = true;
+                                }
+                            }
+                            MirFunctionKind::Bytecode(_) => parks = true,
+                        }
+                    }
+                }
+                _ => parks = true,
+            },
+            _ => {}
+        }
+    }
+    parks
+}
+
+/// Conservative fixed point: which reachable functions can park their task
+/// (directly or through a callee). Indexed like `funcs`. Used to mark exported
+/// functions that cannot run on targets without task switching.
+///
+/// Class hooks (`cleanup`, `Equals`, `ToString`, `FromJson`, `ToJson`) run
+/// from the runtime (a collection, `==`, interpolation, JSON), not from a
+/// call the MIR shows, so they have no edge. When any hook can park, every
+/// function is marked: nearly any function may allocate or compare. That
+/// hook is returned too, so a refusal can name it.
+pub(crate) fn compute_may_park(
+    program: &LinkedMirProgram,
+    top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
+    funcs: &[CompiledFuncSpec],
+    class_hooks: &FxHashMap<TypeDefId, ClassHooks>,
+) -> (Vec<bool>, Option<FuncId>) {
+    let mut may_park = vec![false; funcs.len()];
+    let mut edges: Vec<Vec<CompiledFuncId>> = vec![Vec::new(); funcs.len()];
+    for (idx, spec) in funcs.iter().enumerate() {
+        may_park[idx] =
+            analyze_func_local_may_park(program, top_level_funcs, spec, &mut edges[idx]);
+    }
+    loop {
+        let mut changed = false;
+        for (caller, callees) in edges.iter().enumerate() {
+            if !may_park[caller] && callees.iter().any(|c| may_park[c.as_usize()]) {
+                may_park[caller] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // Deterministic: the first such hook in function-id order.
+    let wait_hook = class_hooks
+        .values()
+        .flat_map(|h| [h.from_json, h.to_json, h.eq, h.to_string, h.cleanup])
+        .flatten()
+        .filter(|fid| {
+            top_level_funcs
+                .get(fid)
+                .is_some_and(|c| may_park[c.as_usize()])
+        })
+        .min_by_key(|fid| fid.raw());
+    if wait_hook.is_some() {
+        may_park.fill(true);
+    }
+    (may_park, wait_hook)
 }
 
 /// Conservative monotone fixed-point pass computing `spec.can_throw` across all

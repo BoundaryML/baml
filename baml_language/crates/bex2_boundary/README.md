@@ -1,0 +1,220 @@
+# bex2_boundary
+
+A compiled BAML program as a shared library. `baml pack --native --shared`
+links the program with this crate's static library; any host language calls
+it through the plain C functions declared in `baml_lib.h`. Data crosses as
+bytes in both directions, in the format below; the host never touches BAML
+memory. `hosts/python_ctypes.py` is a small hand-written host.
+
+# The byte format
+
+This is the contract between a compiled BAML library and its hosts. Host code
+(hand-written or generated) encodes arguments and decodes results with it. The
+library never trusts the bytes it receives: anything malformed ends the call
+with status `Refused` and a message.
+
+Format version: **3** (reported as `"format": 3` by `baml_lib_describe`). Version 3 lays every union out flat (see Unions and optionals).
+
+## Conventions
+
+- All integers are little-endian.
+- `u8`, `u32`, `u64`, `i64`: fixed-size integers.
+- `f64`: IEEE-754 bits as a `u64`.
+- `len`: a `u32` byte or element count.
+- `bytes(n)`: `n` raw bytes.
+- Function ids and type ids are positions in the lists returned by
+  `baml_lib_describe`. They are stable for one build of a library.
+- Values nest at most **256** levels deep. Deeper values are refused in both
+  directions. Every value counts one level below the value that holds it: list
+  elements, map keys and values, tuple items, class fields, and also the inner
+  value of an optional or a union in a typed position. A self-describing value
+  counts one level per tag.
+- Every type a signature can carry is listed by `describe`: the program's own
+  classes and enums, and those of other packages (`baml.time.Duration`) that an
+  exported signature names, with their qualified names.
+
+## Two forms
+
+A value is written in one of two forms.
+
+- **Typed form**: both sides know the static type, so nothing about the type
+  is written. Used wherever the type is known: parameters, results, class
+  fields, list elements, map keys and values.
+- **Self-describing form**: the value starts with a tag byte that says what it
+  is. Used where the static type is `unknown` or an interface, for thrown
+  values, and (host → library only) where the static type is a union.
+
+## Typed form
+
+| Static type | Bytes |
+|---|---|
+| `int` | `i64` |
+| `float` | `f64` |
+| `bool` | `u8`: `0` or `1` (anything else is refused; the same holds for every byte below that is described as 0 or 1) |
+| `null` | nothing |
+| literal (`"a"`, `3`, `true`, `1.5`) | nothing (the type says the value) |
+| `string` | `len`, then `bytes(len)` of UTF-8 (invalid UTF-8 is refused) |
+| `uint8array` | `len`, then `bytes(len)` |
+| `bigint` | `u8` sign (`0` or `1` = negative), `len`, then `bytes(len)`: magnitude, little-endian. The library writes the shortest magnitude (no trailing zero bytes; zero has length 0) and accepts any length |
+| class `C` | each declared field, in declaration order, in its typed form (no names, no count). Host → library, a generic class (`"type_params"` > 0 in `describe`) is refused, here and in tag 10: compiled code reads an instance's type arguments from the instance (a generic interface impl, `x is T`), and a host cannot give it any yet. An instance BAML built reaches a host through `unknown` (tag 10) but cannot be sent back |
+| opaque class (`"kind": "opaque"` in `describe`: files, sockets, tokens, and classes with a private field, whose name starts with `_`) | not supported yet; refused (it will cross as a handle) |
+| enum `E` | `u32` variant index (declaration order, as listed by `describe`) |
+| `T?` | `u8` present (`0` or `1`), then `T` when present. An optional of a union, or a union with null anywhere in it, is laid out as in Unions and optionals: one presence byte for the whole value |
+| `T[]` | `len` elements, then each element as `T` |
+| `map<K, V>` | `len` entries, then for each entry `K` then `V` (insertion order). Host to library: a repeated key keeps its first position and takes the last value. Keys must be hashable (strings, ints, bools, floats, enums); anything else is refused |
+| `(A, B, ...)` | each item in order (no count) |
+| union `A \| B \| ...`, library → host | in its flat form (see Unions and optionals): `u32` member index into the flat member list `describe` gives, then the value as that member. The index is the first member, in that order, that accepts the value (so `string \| "a"` reports `"a"` as the `string` member). A union left with one member has no index |
+| union, host → library | the self-describing form (the library picks the member, see below) |
+| `unknown`, interface | the self-describing form |
+| erased (`"kind": "erased"`: a type parameter, the self-reference of a recursive alias, a resource or prompt type) | host → library: refused, whatever the value. Compiled code still assumes the declared type there, which the library cannot know (a `Box<T>`'s field `value`, read as a `Person` by `Box<Person>` code). Library → host: the value's own type decides (the self-describing form), which is always safe to read; such values reach a host only through `unknown` |
+| function, future, type, files, sockets, tokens | not supported yet (they need handles); refused |
+
+`baml pack --shared` leaves out of the library (with a warning; it fails when
+such a function is named with `-f`):
+
+- every generic function (a host cannot pass type arguments yet);
+- every function whose parameters or result reach a generic class or an
+  erased type, through type arguments, class fields (of classes that are not
+  opaque), lists, maps, optionals, tuples, unions or interface type
+  arguments. This includes anything that reaches `json`, which is a
+  recursive alias.
+
+An interface-typed or `unknown` parameter stays: the library checks the
+value it gets at run time, and refuses a generic instance there.
+
+The typed form depends on the direction in one place: a union inside it is a
+member index plus the value from library to host, and a self-describing value
+from host to library. This holds at any depth, including the fields of a tag
+10 instance.
+
+Example: `Person { name: "Ada", age: 36 }`
+
+```
+03 00 00 00  41 64 61                 name: len 3, "Ada"
+24 00 00 00 00 00 00 00               age: 36
+```
+
+## Self-describing form
+
+A tag byte, then:
+
+| Tag | Value | Then |
+|---|---|---|
+| 0 | null | nothing |
+| 1 | bool | `u8` |
+| 2 | int | `i64` |
+| 3 | float | `f64` |
+| 4 | string | `len`, UTF-8 bytes |
+| 5 | uint8array | `len`, bytes |
+| 6 | bigint | as the typed form |
+| 7 | list | `len`, then each element self-describing |
+| 8 | map | `len`, then each key and value self-describing |
+| 9 | tuple | `len`, then each item self-describing |
+| 10 | instance of a listed class | `u32` type id, then the fields in the **typed** form |
+| 11 | value of a listed enum | `u32` type id, `u32` variant index |
+| 12 | handle | reserved (step 2); refused today |
+| 13 | instance of a class that is not listed | class name (`len`, UTF-8), `len` field count, then per field: name (`len`, UTF-8) and the value self-describing. Library → host only (thrown runtime errors, for example) |
+| 14 | value of an enum that is not listed | enum name, variant name (each `len`, UTF-8). Library → host only |
+
+Class names of tags 13 and 14 are qualified: `package.namespace.Name` for
+library types (`baml.panics.UserPanic`) and `namespace.Name` for the program's
+own types.
+
+## Unions and optionals
+
+Every union crosses flat, the same way in `describe`, results and
+arguments, whatever nesting and aliases the source used:
+
+1. Collect the members depth first, in declaration order. A member that is
+   a union contributes its members; a member that is optional contributes
+   `null` and then its inner type (its members, when that is a union).
+   Aliases are looked through.
+2. Take `null` out, and remove duplicates, keeping the first occurrence.
+3. If `null` was anywhere, the type is `optional` of what is left: one
+   presence byte for the whole value (`00` absent, `01` present), then the
+   rest. There is never a second presence byte or a second member index
+   inside.
+4. What is left is a union of two or more members (`describe`:
+   `{"kind": "union", "members": [...]}`; library → host writes one `u32`
+   index into that list, then the member's typed form; host → library sends
+   the self-describing form and the library picks the member from that list),
+   or one member, which is just that type (no index, no union in
+   `describe`). A type left with no member at all is `null`.
+
+So `(int | string)? | bool`, `(int | string | bool)?` and
+`int | string | bool | null` are one type, `optional(union[int, string, bool])`.
+
+Worked examples. `i64(7)` is the 8 bytes of 7, `u32(n)` the 4 bytes of n,
+`str("a")` is `u32(1) 61`. An argument starts with its presence byte `01`
+(Arguments), not shown here.
+
+| Type (`describe`) | Value | Host → library | Library → host |
+|---|---|---|---|
+| `(int \| string)?` (`optional(union[int, string])`) | `7` | `01 02 i64(7)` | `01 u32(0) i64(7)` |
+| | `"a"` | `01 04 str("a")` | `01 u32(1) str("a")` |
+| | `null` | `00` | `00` |
+| `(int \| string)? \| bool`, or an alias of it (`optional(union[int, string, bool])`) | `7` | `01 02 i64(7)` | `01 u32(0) i64(7)` |
+| | `"a"` | `01 04 str("a")` | `01 u32(1) str("a")` |
+| | `true` | `01 01 01` | `01 u32(2) 01` |
+| | `null` | `00` | `00` |
+| class field `v: (int \| string)? \| bool` | `v = 7` | the field's bytes: `01 02 i64(7)` | `01 u32(0) i64(7)` |
+| list `((int \| string)? \| bool)[]` | `[7, "a", true, null]` | `u32(4) 01 02 i64(7) 01 04 str("a") 01 01 01 00` | `u32(4) 01 u32(0) i64(7) 01 u32(1) str("a") 01 u32(2) 01 00` |
+| `(int \| bool)? \| bool` (`optional(union[int, bool])`: `bool` once) | `true` | `01 01 01` | `01 u32(1) 01` |
+| `type A1 = int \| bool`, then `A1 \| bool` (`union[int, bool]`: no null) | `7` | `02 i64(7)` | `u32(0) i64(7)` |
+| | `true` | `01 01` | `u32(1) 01` |
+| `((bool \| null) \| int) \| bool` (`optional(union[bool, int])`) | `true` | `01 01 01` | `01 u32(0) 01` |
+| | `7` | `01 02 i64(7)` | `01 u32(1) i64(7)` |
+| | `null` | `00` | `00` |
+
+A thrown value is always self-describing, whatever its declared type: `7`
+thrown from a function that `throws (int | string)? | bool` is `02 i64(7)`.
+
+## Arguments
+
+The argument bytes of a call are the parameters in order, each preceded by a
+presence byte:
+
+- `1`, then the value in its typed form;
+- `0`: the argument is omitted. Allowed only for a parameter with a default
+  (`has_default` in `describe`); the function then uses its default.
+
+Too few arguments, an omitted argument without a default, or bytes left over
+after the last argument are refused.
+
+### Union arguments (step 1 rule)
+
+A union-typed argument (or field, or element) is sent self-describing. The
+library picks the member whose type is the value's own type: an `int` goes to
+an `int` member (or a literal member with the same value), an instance of class
+`C` (tag 10) goes to the `C` member, a list goes to the only list member, and
+so on. Members `unknown` and interfaces are tried last. A value that matches no
+member is refused; a list, map or tuple that matches several members (for
+example `int[] | string[]`) is refused as ambiguous. The full rule of today's
+SDK (shape, conversion, fewest omitted fields) comes in step 2.
+
+## Results
+
+Each finished call has a status and bytes:
+
+| Status | Code | Bytes |
+|---|---|---|
+| Returned | 0 | the result in the typed form of the return type |
+| Threw | 1 | the thrown value, self-describing |
+| Panicked | 2 | the panic value, self-describing. Runtime panics (division by zero, index out of bounds) are strings (tag 4); their text is a message for people, not a stable format |
+| Exited | 3 | the code passed to `baml.sys.exit`, as `i64` |
+| Cancelled | 4 | nothing. Reported whenever the host cancelled the call, even if BAML code caught the cancellation and returned |
+| TimedOut | 5 | nothing (deadlines are refused until step 2) |
+| Refused | 6 | a UTF-8 message, not length-prefixed. The library did not run the call (bad arguments, an unknown function id or target kind, a non-zero deadline, too many calls in flight, a function that can wait on a platform that cannot switch tasks, an internal failure), or could not copy its result or thrown value (a cycle, more than 256 levels, a value that needs a handle). In the last case the function did run |
+
+## Limits and checks
+
+- Every length is checked against the bytes left. Room reserved ahead of
+  reading elements comes from one budget for the whole input (one element per
+  input byte); a container that claims more grows as its elements arrive. A
+  count of zero-byte values (`null[]`, a list of empty classes) is bounded by
+  the input size plus 65,536.
+- A value that contains itself (a cycle) cannot be copied and is refused. A
+  value shared twice without a cycle is copied twice.
+- Results are snapshots. A result shared with tasks the call left running may
+  change while it is copied; the copy is memory-safe but may mix old and new
+  contents.

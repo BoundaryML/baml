@@ -31,6 +31,9 @@ pub const MAIN_STACK_USABLE: usize = 8 * 1024 * 1024;
 /// Maximum number of reusable spawned-task stacks retained in the global pool.
 pub const MAX_POOLED_STACKS: usize = 256;
 
+/// Maximum number of reusable 8 MiB root stacks retained for service-mode root calls.
+pub const MAX_POOLED_ROOT_STACKS: usize = 64;
+
 /// Returns the configured usable stack size for spawned `BexTask`s (page-aligned,
 /// at least `64 KiB`), reading `BAML_TASK_STACK_KB` once on first query.
 #[inline]
@@ -74,6 +77,48 @@ unsafe impl Send for BexTaskStack {}
 unsafe impl Sync for BexTaskStack {}
 
 impl BexTaskStack {
+    /// Like [`Self::allocate`], but returns `None` instead of panicking when the
+    /// mapping fails (for example when the process hits its mapping limit).
+    pub fn try_allocate(usable_bytes: usize) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            let page = os_page_size();
+            let guard_size = page;
+            let usable_size = round_up_page(usable_bytes.max(RUNTIME_STACK_RESERVE + page), page);
+            let total_size = guard_size.checked_add(usable_size)?;
+            // SAFETY: an anonymous private mapping with no address hint; the result is checked.
+            let mapped = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    total_size,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            if mapped == libc::MAP_FAILED || mapped.is_null() {
+                return None;
+            }
+            // SAFETY: `mapped` is the start of our own `total_size`-byte mapping.
+            if unsafe { libc::mprotect(mapped, guard_size, libc::PROT_NONE) } != 0 {
+                // SAFETY: unmapping the mapping created above, once.
+                unsafe { libc::munmap(mapped, total_size) };
+                return None;
+            }
+            Some(Self {
+                base: mapped.cast::<u8>(),
+                total_size,
+                guard_size,
+                usable_size,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self::allocate(usable_bytes))
+        }
+    }
+
     /// Allocates a fresh guard-paged stack with `usable_bytes` of usable space.
     pub fn allocate(usable_bytes: usize) -> Self {
         let page = os_page_size();
@@ -198,6 +243,13 @@ impl Drop for BexTaskStack {
 pub struct StackPool {
     standard_usable: usize,
     pooled: Mutex<Vec<BexTaskStack>>,
+    /// 8 MiB root stacks reused by service-mode root calls (cap [`MAX_POOLED_ROOT_STACKS`]).
+    pooled_roots: Mutex<Vec<BexTaskStack>>,
+    /// Test hook (`checks` builds only): `BAML_TEST_FAIL_STACK_MAPS=spawn` or
+    /// `root` makes every fallible acquisition of that kind fail, as when the
+    /// kernel refuses a mapping.
+    #[cfg(feature = "checks")]
+    fail_maps: Option<String>,
 }
 
 impl StackPool {
@@ -206,6 +258,23 @@ impl StackPool {
         Self {
             standard_usable,
             pooled: Mutex::new(Vec::with_capacity(64)),
+            pooled_roots: Mutex::new(Vec::new()),
+            #[cfg(feature = "checks")]
+            fail_maps: std::env::var("BAML_TEST_FAIL_STACK_MAPS").ok(),
+        }
+    }
+
+    /// Whether the test hook fails acquisitions of `kind`.
+    #[allow(clippy::unused_self)]
+    fn failing(&self, kind: &str) -> bool {
+        #[cfg(feature = "checks")]
+        {
+            self.fail_maps.as_deref() == Some(kind)
+        }
+        #[cfg(not(feature = "checks"))]
+        {
+            let _ = kind;
+            false
         }
     }
 
@@ -217,9 +286,49 @@ impl StackPool {
         BexTaskStack::allocate(self.standard_usable)
     }
 
+    /// As [`Self::acquire_task_stack`], but returns `None` when a new mapping
+    /// fails (out of memory, or out of kernel mappings).
+    pub fn try_acquire_task_stack(&self) -> Option<BexTaskStack> {
+        if self.failing("spawn") {
+            return None;
+        }
+        if let Some(stack) = self.pooled.lock().unwrap().pop() {
+            return Some(stack);
+        }
+        BexTaskStack::try_allocate(self.standard_usable)
+    }
+
     /// Allocates an 8 MiB root entry task stack (never pooled).
     pub fn allocate_main_stack(&self) -> BexTaskStack {
         BexTaskStack::allocate(MAIN_STACK_USABLE)
+    }
+
+    /// Acquires an 8 MiB root stack for a service-mode root call, reusing a pooled
+    /// one. Returns `None` when a new mapping fails.
+    pub fn try_acquire_root_stack(&self) -> Option<BexTaskStack> {
+        if self.failing("root") {
+            return None;
+        }
+        if let Some(stack) = self.pooled_roots.lock().unwrap().pop() {
+            return Some(stack);
+        }
+        BexTaskStack::try_allocate(MAIN_STACK_USABLE)
+    }
+
+    /// Returns a root stack taken with [`Self::try_acquire_root_stack`] to its bounded
+    /// pool, or unmaps it when the pool is full or the size does not match.
+    pub fn release_root_stack(&self, stack: BexTaskStack) {
+        if stack.usable_size() < MAIN_STACK_USABLE {
+            self.release(stack);
+            return;
+        }
+        let mut guard = self.pooled_roots.lock().unwrap();
+        if guard.len() < MAX_POOLED_ROOT_STACKS {
+            guard.push(stack);
+        } else {
+            drop(guard);
+            drop(stack);
+        }
     }
 
     /// Returns `stack` to the bounded pool if it matches `standard_usable` and the

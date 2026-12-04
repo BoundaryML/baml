@@ -29,6 +29,7 @@ pub mod deque;
 pub mod future;
 pub mod pkg_init;
 pub mod scheduler;
+pub mod service;
 pub mod stack;
 pub mod switch;
 pub mod sync;
@@ -57,9 +58,11 @@ pub use pkg_init::{
     task_sleep_ns, task_spawn_simple, task_yield,
 };
 pub use scheduler::{
-    Scheduler, SchedulerWakeGate, TelemetryHooks, extract_delay_nanos, extract_instance_handle_arc,
-    extract_owned_arc, extract_permit_hold, monotonic_now_ns, wake_task_from_io,
+    SERVICE_WORKER_STACK, Scheduler, SchedulerWakeGate, TelemetryHooks, extract_delay_nanos,
+    extract_instance_handle_arc, extract_owned_arc, extract_permit_hold, monotonic_now_ns,
+    wake_task_from_io,
 };
+pub use service::{ServiceCall, ServiceOutcome};
 pub use stack::{
     BexTaskStack, DEFAULT_TASK_STACK_USABLE, MAIN_STACK_USABLE, MAX_POOLED_STACKS,
     RUNTIME_STACK_RESERVE, StackPool, task_stack_usable_bytes,
