@@ -68,7 +68,7 @@ function with_duration(d: baml.time.Duration) -> int { 1 }
 function with_secret(s: Secret) -> string { s.name }
 
 // Names the generated code uses, or the host languages define.
-function under(_c: int, _rt: int, _baml_c: int, _baml_rt: int, _baml_UNSET: int) -> int { _c + _rt + _baml_c + _baml_rt + _baml_UNSET }
+function under(_c: int, _rt: int, _baml_c: int, _baml_rt: int, _baml_UNSET: int, _baml_extra: int) -> int { _c + _rt + _baml_c + _baml_rt + _baml_UNSET + _baml_extra }
 function letters(w: int, b: int, p: int, v: int, r: int, e: int, n: int, q: int, o: int) -> int { w + b + p + v + r + e + n + q + o }
 function defaults(x: int, toString: int = 1, constructor: int = 2, valueOf: int = 3) -> int { x * 1000 + toString * 100 + constructor * 10 + valueOf }
 function builtins(list: int, str: string, type: bool, print: float) -> string { str }

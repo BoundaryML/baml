@@ -148,6 +148,23 @@ def test_async_calls_of_a_computing_function_run_off_the_loop():
     assert ticks > 0, "the event loop was blocked"
 
 
+def test_a_file_that_cannot_be_opened_can_be_replaced_by_another_path():
+    import os
+    code = (
+        "import os, baml_sdk as s\n"
+        "try:\n"
+        "    s.init_native('/nonexistent/lib.dylib')\n"
+        "    raise SystemExit('no error')\n"
+        "except OSError as e:\n"
+        "    assert 'cannot open' in str(e), e\n"
+        "s.init_native(os.environ['BAML_NATIVE_LIBRARY'])\n"
+        "assert s.echo_int_sync(3) == 3\n"
+        "print('ok')\n"
+    )
+    r = _run(code, os.environ["BAML_NATIVE_LIBRARY"])
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr
+
+
 def test_a_forked_child_gets_a_clear_error():
     import os
 

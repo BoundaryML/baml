@@ -76,7 +76,7 @@ describe("native stress", () => {
   });
 
   it("names that collide", () => {
-    expect(s.under_sync(1, 2, 3, 4, 5)).toBe(15);
+    expect(s.under_sync(1, 2, 3, 4, 5, 6)).toBe(21);
     expect(s.letters_sync(1, 1, 1, 1, 1, 1, 1, 1, 1)).toBe(9);
     expect(s.defaults_sync(1)).toBe(1123);
     expect(s.defaults_sync(1, {})).toBe(1123);

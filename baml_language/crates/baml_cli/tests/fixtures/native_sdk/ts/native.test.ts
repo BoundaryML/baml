@@ -27,6 +27,8 @@ import {
   echo_lit_sync,
 } from "./baml_sdk/index.js";
 import { spawnSync } from "node:child_process";
+import * as os from "node:os";
+import * as path from "node:path";
 import * as rt from "./baml_sdk/_baml_native.js";
 import {
   BamlAbortError,
@@ -172,6 +174,20 @@ describe("native back end", () => {
       "console.log('ok');",
     ].join("\n");
     const r = spawnSync("node", ["--input-type=module", "-e", code], { env: { ...process.env, BAML_NATIVE_LIBRARY: v2 }, encoding: "utf8" });
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("ok");
+  });
+
+  it("a file that cannot be opened can be replaced by another path, from any working directory", () => {
+    const code = [
+      `const s = await import(${JSON.stringify(path.resolve("ts_js/baml_sdk/index.js"))});`,
+      "try { s.initNative({ path: '/nonexistent/lib.dylib' }); throw new Error('no error'); } catch (e) { if (!/cannot open/.test(String(e))) throw e; }",
+      "s.initNative({ path: process.env.BAML_NATIVE_LIBRARY });",
+      "if (s.echo_int_sync(3) !== 3) throw new Error('echo');",
+      "console.log('ok');",
+    ].join("\n");
+    // From another directory: koffi is found from the package, not the cwd.
+    const r = spawnSync("node", ["--input-type=module", "-e", code], { env: process.env, encoding: "utf8", cwd: os.tmpdir() });
     expect(r.stderr).toBe("");
     expect(r.stdout).toContain("ok");
   });

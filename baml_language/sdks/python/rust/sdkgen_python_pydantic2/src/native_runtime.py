@@ -593,9 +593,17 @@ def _default_library_path() -> str:
     return os.path.join(here, f"baml_program.{ext}")
 
 
+class _OpenFailed(OSError):
+    """The library file could not be opened: nothing was loaded, so a later
+    `init_native` with another path may try again."""
+
+
 class _State:
     def __init__(self, path, workers, max_calls, codecs):
-        lib = ctypes.CDLL(path, mode=getattr(os, "RTLD_LOCAL", 0))
+        try:
+            lib = ctypes.CDLL(path, mode=getattr(os, "RTLD_LOCAL", 0))
+        except OSError as e:
+            raise _OpenFailed(f"cannot open the BAML library {path}: {e}") from e
         u8p, sz = ctypes.c_char_p, ctypes.c_size_t
         lib.baml_lib_init.argtypes = [ctypes.POINTER(_Config), u8p, sz, ctypes.POINTER(sz)]
         lib.baml_lib_init.restype = ctypes.c_int32
@@ -1465,7 +1473,10 @@ def _load(path, workers, max_calls):
     path = path or os.environ.get("BAML_NATIVE_LIBRARY") or _default_library_path()
     try:
         _state = _State(path, workers, max_calls, _baml_codecs)
+    except _OpenFailed:
+        raise
     except BaseException as e:
+        # Anything after the open is repeated as the cause of later calls.
         _load_error = e
         raise
     return _state

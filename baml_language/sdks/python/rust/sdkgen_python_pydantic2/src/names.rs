@@ -122,7 +122,8 @@ pub(crate) struct PythonNames {
 /// Names the native back end's generated code binds in a leaf (module
 /// aliases and the omitted-argument sentinel). Parameters and leaf symbols
 /// are allocated around them, so a BAML name can never shadow one.
-pub(crate) const NATIVE_HELPER_NAMES: &[&str] = &["_baml_c", "_baml_rt", "_baml_UNSET"];
+pub(crate) const NATIVE_HELPER_NAMES: &[&str] =
+    &["_baml_c", "_baml_rt", "_baml_UNSET", "_baml_extra"];
 
 #[derive(Clone)]
 struct Entry {

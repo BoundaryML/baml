@@ -25,7 +25,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { isMainThread } from "node:worker_threads";
 
-import { loadLibrary, type NativeLib } from "./_baml_ffi.js";
+import { loadLibrary, OpenFailed, type NativeLib } from "./_baml_ffi.js";
 import {
   BamlAbortError,
   BamlCancelledError,
@@ -221,7 +221,7 @@ export class State {
 
   constructor(libPath: string, workers: number, maxCalls: number) {
     this.path = libPath;
-    this.lib = loadLibrary(libPath);
+    this.lib = loadLibrary(libPath, hereDir());
     const cfg = Buffer.alloc(12);
     cfg.writeUInt32LE(12, 0);
     cfg.writeUInt32LE(workers, 4);
@@ -804,7 +804,9 @@ export function ensure(): State {
     const p = options.path ?? process.env.BAML_NATIVE_LIBRARY ?? defaultLibraryPath();
     state = new State(p, options.workers, options.maxCalls);
   } catch (e) {
-    loadError = e;
+    // Anything after the open is repeated as the cause of later calls; a
+    // file that could not be opened may be given again with another path.
+    if (!(e instanceof OpenFailed)) loadError = e;
     throw e;
   }
   return state;

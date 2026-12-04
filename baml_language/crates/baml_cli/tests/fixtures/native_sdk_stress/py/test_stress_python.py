@@ -75,7 +75,7 @@ def test_refused_values():
 
 
 def test_names_that_collide():
-    assert s.under_sync(1, 2, 3, 4, 5) == 15
+    assert s.under_sync(1, 2, 3, 4, 5, 6) == 21
     assert s.letters_sync(1, 1, 1, 1, 1, 1, 1, 1, 1) == 9
     assert s.defaults_sync(1) == 1123
     assert s.defaults_sync(1, toString=4) == 1423

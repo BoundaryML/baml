@@ -31,23 +31,39 @@ export interface NativeLib {
   nextEvent(ev: Buffer, out: Buffer, cap: number): number;
 }
 
-/** Loads the library at `libPath` with koffi. */
-export function loadLibrary(libPath: string): NativeLib {
-  // `require` in a CommonJS build; in an ES module, resolve from the
-  // application (no `import.meta`, which a CommonJS build cannot contain).
-  const load =
-    typeof require === "function"
-      ? require
-      : createRequire(path.join(process.cwd(), "__baml_native_resolve__.js"));
+/** The library file could not be opened (koffi missing, no such file, not
+ * a library): nothing was loaded, so a later attempt may succeed. */
+export class OpenFailed extends Error {}
+
+/** Loads the library at `libPath` with koffi. `packageDir` is the
+ * generated package's directory, where `koffi` is looked up first. */
+export function loadLibrary(libPath: string, packageDir: string): NativeLib {
+  // `require` in a CommonJS build. In an ES module (no `import.meta`, which
+  // a CommonJS build cannot contain), resolve from the package's directory,
+  // then from the working directory.
+  const from = (dir: string) => createRequire(path.join(dir, "__baml_native_resolve__.js"));
+  const loaders = typeof require === "function" ? [require] : [from(packageDir), from(process.cwd())];
   let koffi: any;
-  try {
-    koffi = load("koffi");
-  } catch (e) {
-    throw new Error(
-      `the native BAML SDK needs the \`koffi\` package to load ${libPath} (npm install koffi): ${String(e)}`,
+  let failure: unknown = null;
+  for (const load of loaders) {
+    try {
+      koffi = load("koffi");
+      break;
+    } catch (e) {
+      failure = e;
+    }
+  }
+  if (koffi === undefined) {
+    throw new OpenFailed(
+      `the native BAML SDK needs the \`koffi\` package to load ${libPath} (npm install koffi): ${String(failure)}`,
     );
   }
-  const lib = koffi.load(libPath);
+  let lib: any;
+  try {
+    lib = koffi.load(libPath);
+  } catch (e) {
+    throw new OpenFailed(`cannot open the BAML library ${libPath}: ${String(e)}`);
+  }
   const f = (sig: string) => lib.func(sig);
   const init = f("int32 baml_lib_init(void *config, void *err, size_t cap, void *len)");
   const describe = f("size_t baml_lib_describe(void *out, size_t cap)");
