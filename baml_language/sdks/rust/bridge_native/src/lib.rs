@@ -155,4 +155,49 @@ pub mod codec {
             (**self).encode_dynamic(w);
         }
     }
+
+    // A union reached through recursion is boxed (`Option<Box<IntOrNode>>`
+    // for `class Node { v (int | Node)? }`): the box reads and writes as the
+    // union it holds.
+    impl<T: DecodeMember> DecodeMember for Box<T> {
+        #[inline]
+        fn decode_member(index: u32, r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+            T::decode_member(index, r).map(Box::new)
+        }
+    }
+
+    impl<T: Union> Union for Box<T> {
+        #[inline]
+        fn encode_present(&self, w: &mut Writer<'_>) {
+            (**self).encode_present(w);
+        }
+
+        #[inline]
+        fn decode_present(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+            T::decode_present(r).map(Box::new)
+        }
+    }
+
+    impl<T: NullableUnion> NullableUnion for Box<T> {
+        type Inner = T::Inner;
+    }
+
+    /// A generated union that carries its own presence byte because one of
+    /// its members is nullable: its null value, and whether a value is it.
+    pub trait Nullable {
+        fn null_value() -> Self;
+        fn is_null(&self) -> bool;
+    }
+
+    impl<T: Nullable> Nullable for Box<T> {
+        #[inline]
+        fn null_value() -> Self {
+            Box::new(T::null_value())
+        }
+
+        #[inline]
+        fn is_null(&self) -> bool {
+            (**self).is_null()
+        }
+    }
 }

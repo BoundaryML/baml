@@ -339,6 +339,14 @@ fn nullable_member(ty: &Ty, analysis: &Analysis) -> bool {
         && matches!(resolve(ty, analysis), Ty::Union(inner) if union_has_null(inner, analysis))
 }
 
+/// Whether a nullable member's Rust payload is an `Option`: its union has
+/// `null` itself (`type OIS = (int | string)?`). A union whose null sits in
+/// one of its own members (`type N = int?; type M = N | C0`) is the enum
+/// `NOrC0`, whose null is `N(None)`.
+fn option_payload(ty: &Ty, analysis: &Analysis) -> bool {
+    matches!(resolve(ty, analysis), Ty::Union(inner) if unions::strip_null(inner).1)
+}
+
 /// Classes and enums are spelled by name (`@Name`): their bodies have their
 /// own shapes ([`type_shape`]), checked per type.
 fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
@@ -1211,6 +1219,8 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
     // `type A9 = bool | null`), `describe` lists that type and the typed
     // form is that type's, not self-describing.
     let mut single_arms = Vec::new();
+    // The patterns of a null value (a nullable member's own null).
+    let mut null_arms = Vec::new();
     let presence = if wire_optional {
         quote! { w.bool(true); }
     } else {
@@ -1253,6 +1263,42 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
     for (k, arm) in union_enum.arms.iter().enumerate() {
         let variant = idents::ident(&arm.variant);
         match &arm.kind {
+            // A member that is a nullable union without `null` of its own
+            // (`M` in `M | bool`, `type M = N | C0`, `type N = int?`): its
+            // payload is an enum that writes its own presence byte (the
+            // outer union's, since the library has one for the whole
+            // value), and its null is the outer union's null.
+            UnionArmKind::Payload(ty)
+                if nullable_member(ty, analysis) && !option_payload(ty, analysis) =>
+            {
+                let dynamic = encode_dynamic(ty, &quote! { __value }, ctx);
+                dyn_arms.push(quote! { Self::#variant(__value) => { #dynamic } });
+                typed_arms.push(quote! {
+                    Self::#variant(__value) => {
+                        if ::baml_bridge::codec::Nullable::is_null(__value) {
+                            w.bool(false);
+                        } else {
+                            w.bool(true);
+                            #dynamic
+                        }
+                    }
+                });
+                // Every member is one type: the member's own typed form,
+                // after the presence byte it writes.
+                single_arms.push(quote! {
+                    Self::#variant(__value) => { ::baml_bridge::codec::Encode::encode(__value, w); }
+                });
+                null_arms.push(quote! {
+                    Self::#variant(__value) => ::baml_bridge::codec::Nullable::is_null(__value),
+                });
+                null_value.get_or_insert_with(
+                    || quote! { Self::#variant(::baml_bridge::codec::Nullable::null_value()) },
+                );
+                for (i, j) in &owned[k] {
+                    let value = member_value(ty, *j, ctx);
+                    decode_arms.push(quote! { #i => Self::#variant(#value) });
+                }
+            }
             UnionArmKind::Payload(ty) if nullable_member(ty, analysis) => {
                 let inner_arms: Vec<Ty> = flat_arms(std::slice::from_ref(ty), analysis)
                     .into_iter()
@@ -1280,6 +1326,7 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                     Self::#variant(::std::option::Option::None) => w.bool(false),
                     Self::#variant(::std::option::Option::Some(__value)) => { w.bool(true); #typed }
                 });
+                null_arms.push(quote! { Self::#variant(::std::option::Option::None) => true, });
                 null_value
                     .get_or_insert_with(|| quote! { Self::#variant(::std::option::Option::None) });
                 for (i, j) in &owned[k] {
@@ -1335,6 +1382,19 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                 }
             },
             quote! {
+                impl ::baml_bridge::codec::Nullable for #ident {
+                    fn null_value() -> Self {
+                        #null_value
+                    }
+                    #[allow(unreachable_patterns)]
+                    fn is_null(&self) -> bool {
+                        match self {
+                            #(#null_arms)*
+                            _ => false,
+                        }
+                    }
+                }
+
                 impl ::baml_bridge::codec::Union for #ident {
                     fn encode_present(&self, w: &mut ::baml_bridge::Writer<'_>) {
                         ::baml_bridge::codec::Encode::encode(self, w);

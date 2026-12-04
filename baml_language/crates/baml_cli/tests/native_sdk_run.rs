@@ -861,3 +861,178 @@ fn a_library_shut_down_and_started_again_serves_async_calls() {
     let out = run_host_with(&host, &library, &["cycles"]);
     assert_eq!(line(&out, "bad cycles"), "0", "{out}");
 }
+
+/// The last review's NC3 (a recursive class with an optional union field:
+/// the union is boxed) and NC4 (`type N = int?; type M = N | C0` used as a
+/// union member: the null sits in `M`'s own `N` member, and the library
+/// writes one presence byte for the whole value).
+const BOXED: &str = r#"
+class Node { v (int | Node)? }
+class P { q (int | Q)?  l (int | P)[]  m map<string, (P | string)?>  t ((P | bool)?, int) }
+class Q { p (P | bool)? }
+function mk_node(k: int) -> Node {
+  if (k == 0) { return Node { v: null } }
+  if (k == 1) { return Node { v: 5 } }
+  Node { v: Node { v: 7 } }
+}
+function id_node(x: Node) -> Node { x }
+function mk_p(k: int) -> P {
+  P { q: Q { p: P { q: k, l: [], m: {}, t: (null, 1) } }, l: [k, P { q: null, l: [], m: {}, t: (true, 2) }], m: { "a": "s", "b": null }, t: (P { q: null, l: [], m: {}, t: (null, 3) }, 4) }
+}
+function id_p(x: P) -> P { x }
+function th_node(k: int) -> int throws Node { throw mk_node(k) }
+
+class C0 { a int }
+type N = int?
+type M = N | C0
+class F { v M | string }
+function mk_m(k: int) -> M | bool {
+  if (k == 0) { return null }
+  if (k == 1) { return 3 }
+  if (k == 2) { return C0 { a: 1 } }
+  true
+}
+function id_m(x: M | bool) -> M | bool { x }
+function mk_mo(k: int) -> M? | bool {
+  if (k == 0) { return null }
+  if (k == 1) { return 3 }
+  if (k == 2) { return C0 { a: 1 } }
+  true
+}
+function id_mo(x: M? | bool) -> M? | bool { x }
+function id_ml(x: (M | bool)[]) -> (M | bool)[] { x }
+function id_mm(x: map<string, M | bool>) -> map<string, M | bool> { x }
+function id_mt(x: (M | bool, int)) -> (M | bool, int) { x }
+function mk_f(k: int) -> F {
+  if (k == 0) { return F { v: null } }
+  if (k == 1) { return F { v: 3 } }
+  if (k == 2) { return F { v: C0 { a: 1 } } }
+  F { v: "s" }
+}
+function id_f(x: F) -> F { x }
+function mk_alone(k: int) -> M { if (k == 0) { return null } 3 }
+function id_alone(x: M) -> M { x }
+function th_m(k: int) -> int throws M | bool { throw mk_m(k) }
+"#;
+
+const BOXED_HOST: &str = r#"
+use baml_sdk::*;
+fn show<T: std::fmt::Debug, E: std::fmt::Debug>(label: &str, r: Result<T, baml_bridge::Error<E>>) {
+    match r {
+        Ok(v) => println!("{label}: Ok({v:?})"),
+        Err(baml_bridge::Error::Thrown { value, .. }) => println!("{label}: Thrown({value:?})"),
+        Err(e) => println!("{label}: Err({e:?})"),
+    }
+}
+fn main() {
+    init_with_path(std::env::args().nth(1).unwrap()).unwrap();
+    for k in 0..3 {
+        let n = mk_node_sync(k).unwrap();
+        println!("mk_node {k}: {n:?}");
+        println!("id_node {k}: {}", id_node_sync(&n).unwrap() == n);
+        show(&format!("th_node {k}"), th_node_sync(k));
+    }
+    let p = mk_p_sync(9).unwrap();
+    println!("mk_p: {p:?}");
+    println!("id_p: {}", id_p_sync(&p).unwrap() == p);
+    let mut all = Vec::new();
+    for k in 0..4 {
+        let m = mk_m_sync(k).unwrap();
+        println!("mk_m {k}: {m:?}");
+        println!("id_m {k}: {}", id_m_sync(m.clone()).unwrap() == m);
+        let mo = mk_mo_sync(k).unwrap();
+        println!("mk_mo {k}: {mo:?}");
+        println!("id_mo {k}: {}", id_mo_sync(mo.clone()).unwrap() == mo);
+        let f = mk_f_sync(k).unwrap();
+        println!("mk_f {k}: {f:?}");
+        println!("id_f {k}: {}", id_f_sync(&f).unwrap() == f);
+        show(&format!("th_m {k}"), th_m_sync(k));
+        all.push(m);
+    }
+    println!("id_ml: {}", id_ml_sync(all.clone()).unwrap() == all);
+    let mut map = baml_bridge::Map::new();
+    for (i, m) in all.iter().enumerate() {
+        map.insert(format!("k{i}"), m.clone());
+    }
+    println!("id_mm: {}", id_mm_sync(map.clone()).unwrap() == map);
+    for (i, m) in all.iter().enumerate() {
+        let t = (m.clone(), i as i64);
+        println!("id_mt {i}: {}", id_mt_sync(t.clone()).unwrap() == t);
+    }
+    for k in 0..2 {
+        let a = mk_alone_sync(k).unwrap();
+        println!("mk_alone {k}: {a:?}");
+        println!("id_alone {k}: {}", id_alone_sync(a.clone()).unwrap() == a);
+    }
+}
+"#;
+
+#[test]
+fn boxed_unions_and_nulls_inside_alias_unions_round_trip() {
+    let dir = scratch("boxed");
+    let log = generate(&dir, BOXED);
+    assert!(!log.contains("skipped `"), "nothing may be skipped:\n{log}");
+    let library = pack(&scratch("boxed-lib"), BOXED);
+    let host = build_host("boxed_host", &dir, BOXED_HOST);
+    let out = run_host(&host, &library);
+    for (k, node) in [
+        "Node { v: None }",
+        "Node { v: Some(Int(5)) }",
+        "Node { v: Some(Node(Node { v: Some(Int(7)) })) }",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(line(&out, &format!("mk_node {k}")), *node, "{out}");
+        assert_eq!(line(&out, &format!("id_node {k}")), "true", "{out}");
+        assert_eq!(
+            line(&out, &format!("th_node {k}")),
+            format!("Thrown({node})"),
+            "{out}"
+        );
+    }
+    assert!(
+        line(&out, "mk_p").contains("q: Some(Q(Q { p: Some(P(P { q: Some(Int(9))"),
+        "{out}"
+    );
+    assert_eq!(line(&out, "id_p"), "true", "{out}");
+    // The library's one presence byte: null is `M(N(None))`, `M`'s own
+    // null, the first nullable member's.
+    for (k, m, mo, f) in [
+        (0, "M(N(None))", "None", "F { v: M(N(None)) }"),
+        (
+            1,
+            "M(N(Some(3)))",
+            "Some(M(N(Some(3))))",
+            "F { v: M(N(Some(3))) }",
+        ),
+        (
+            2,
+            "M(C0(C0 { a: 1 }))",
+            "Some(M(C0(C0 { a: 1 })))",
+            "F { v: M(C0(C0 { a: 1 })) }",
+        ),
+        (
+            3,
+            "Bool(true)",
+            "Some(Bool(true))",
+            "F { v: String(\"s\") }",
+        ),
+    ] {
+        assert_eq!(line(&out, &format!("mk_m {k}")), m, "{out}");
+        assert_eq!(line(&out, &format!("id_m {k}")), "true", "{out}");
+        assert_eq!(line(&out, &format!("mk_mo {k}")), mo, "{out}");
+        assert_eq!(line(&out, &format!("id_mo {k}")), "true", "{out}");
+        assert_eq!(line(&out, &format!("mk_f {k}")), f, "{out}");
+        assert_eq!(line(&out, &format!("id_f {k}")), "true", "{out}");
+        assert_eq!(line(&out, &format!("id_mt {k}")), "true", "{out}");
+    }
+    assert_eq!(line(&out, "th_m 1"), "Thrown(M(N(Some(3))))", "{out}");
+    assert_eq!(line(&out, "th_m 3"), "Thrown(Bool(true))", "{out}");
+    assert_eq!(line(&out, "id_ml"), "true", "{out}");
+    assert_eq!(line(&out, "id_mm"), "true", "{out}");
+    assert_eq!(line(&out, "mk_alone 0"), "N(None)", "{out}");
+    assert_eq!(line(&out, "mk_alone 1"), "N(Some(3))", "{out}");
+    assert_eq!(line(&out, "id_alone 0"), "true", "{out}");
+    assert_eq!(line(&out, "id_alone 1"), "true", "{out}");
+}

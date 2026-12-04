@@ -485,6 +485,48 @@ function keep_ret_class() -> HoldsLists { HoldsLists { v: [1] } }
 "#,
     ),
     (
+        // A recursive class with an optional union field (the union is
+        // boxed), in every position, also through two classes; and a
+        // nullable alias inside an alias union used as a union member.
+        "boxed_and_nested_null.baml",
+        r#"
+class Node3 { v (int | Node3)? }
+class Node3b { v Node3b | int | null }
+class T3 { o (T3 | string)? }
+class R3 { v R3? | string }
+class P3 {
+  q (int | Q3)?
+  l (int | P3)[]
+  m map<string, (P3 | string)?>
+  t ((P3 | bool)?, int)
+}
+class Q3 { p (P3 | bool)? }
+function nc3_node(x: Node3) -> Node3 { x }
+function nc3_node_b(x: Node3b) -> Node3b { x }
+function nc3_t(x: T3) -> T3 { x }
+function nc3_r(x: R3) -> R3 { x }
+function nc3_p(x: P3) -> P3 { x }
+function nc3_q(x: Q3) -> Q3 throws Q3 { x }
+
+class C4 { a int }
+enum E4 { X  Y }
+type N4 = int?
+type M4 = N4 | C4
+type S4 = string?
+type MS4 = S4 | E4
+class F4 { v M4 | string  w MS4 | bool }
+function nc4_ret(k: int) -> M4 | bool { true }
+function nc4_arg(x: M4 | bool) -> M4 | bool { x }
+function nc4_opt(x: M4? | bool) -> M4? | bool { x }
+function nc4_list(x: (M4 | bool)[]) -> (M4 | bool)[] { x }
+function nc4_map(x: map<string, M4 | bool>) -> map<string, M4 | bool> { x }
+function nc4_tuple(x: (M4 | bool, int)) -> (M4 | bool, int) { x }
+function nc4_field(x: F4) -> F4 { x }
+function nc4_alone(x: M4) -> M4 { x }
+function nc4_throw(k: int) -> int throws M4 | bool { throw true }
+"#,
+    ),
+    (
         "nesting.baml",
         r#"
 type IS = int | string
@@ -702,6 +744,21 @@ fn native_sdk_of_a_stress_project_compiles_without_warnings() {
         "opt_u",
         "nested_fields",
         "big5",
+        "nc3_node",
+        "nc3_node_b",
+        "nc3_t",
+        "nc3_r",
+        "nc3_p",
+        "nc3_q",
+        "nc4_ret",
+        "nc4_arg",
+        "nc4_opt",
+        "nc4_list",
+        "nc4_map",
+        "nc4_tuple",
+        "nc4_field",
+        "nc4_alone",
+        "nc4_throw",
     ] {
         assert!(
             lib.contains(&format!("pub fn {f}_sync(")),

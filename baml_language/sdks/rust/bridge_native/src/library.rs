@@ -876,6 +876,8 @@ impl Shared {
                     }
                     TOO_SMALL => buf.resize(usize::try_from(ev.len).unwrap_or(0), 0),
                     EMPTY => break,
+                    // BAML_LIB_ERR_NOT_INITIALIZED: shut down since the last poll.
+                    -1 => return "the library shut down".to_string(),
                     rc => return format!("baml_lib_next_event returned {rc}"),
                 }
             }
