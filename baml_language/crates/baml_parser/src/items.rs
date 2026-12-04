@@ -110,34 +110,54 @@ fn at_item_start(cur: Cursor<'_>) -> bool {
         || at_rust_class(cur)
 }
 
-/// At `rust function` or `builtin function`: `rust` and `builtin` are names
-/// anywhere else.
+/// At `rust function`, `rust "<crate>" function`, or `builtin function`:
+/// `rust` and `builtin` are names anywhere else.
 fn at_function_modifier(cur: Cursor<'_>) -> bool {
-    cur.at_in::<FunctionModifier>() && cur.nth_is(1, TokenKind::Function)
+    if cur.at(TokenKind::Rust) {
+        cur.nth_is(1, TokenKind::Function)
+            || (cur.nth_is(1, TokenKind::String) && cur.nth_is(2, TokenKind::Function))
+    } else {
+        cur.at(TokenKind::Builtin) && cur.nth_is(1, TokenKind::Function)
+    }
 }
 
-/// At `rust class`.
+/// At `rust class` or `rust "<crate>" class`.
 fn at_rust_class(cur: Cursor<'_>) -> bool {
-    cur.at(TokenKind::Rust) && cur.nth_is(1, TokenKind::Class)
+    cur.at(TokenKind::Rust)
+        && (cur.nth_is(1, TokenKind::Class)
+            || (cur.nth_is(1, TokenKind::String) && cur.nth_is(2, TokenKind::Class)))
 }
 
-/// The `rust` or `builtin` of a function with no body, if the cursor is at
+/// The `rust` (with optional `"<crate>"`) or `builtin` of a function with no
+/// body, if the cursor is at one.
+fn eat_function_modifier(
+    p: &mut Parser<'_, '_>,
+) -> (Option<Token![FunctionModifier]>, Option<Id<StringLit>>) {
+    if !at_function_modifier(p.cur) {
+        return (None, None);
+    }
+    let modifier = p.cur.eat_in::<FunctionModifier>();
+    let rust_crate = if modifier.is_some() && p.cur.at(TokenKind::String) {
+        string_lit(p, StringSite::Literal)
+    } else {
+        None
+    };
+    (modifier, rust_crate)
+}
+
+/// The `rust` (with optional `"<crate>"`) of a rust class, if the cursor is at
 /// one.
-fn eat_function_modifier(p: &mut Parser<'_, '_>) -> Option<Token![FunctionModifier]> {
-    if at_function_modifier(p.cur) {
-        p.cur.eat_in::<FunctionModifier>()
+fn eat_rust_class(p: &mut Parser<'_, '_>) -> (Option<Token!["rust"]>, Option<Id<StringLit>>) {
+    if !at_rust_class(p.cur) {
+        return (None, None);
+    }
+    let rust = p.cur.eat::<ctx::Rust>();
+    let rust_crate = if rust.is_some() && p.cur.at(TokenKind::String) {
+        string_lit(p, StringSite::Literal)
     } else {
         None
-    }
-}
-
-/// The `rust` of a rust class, if the cursor is at one.
-fn eat_rust_class(p: &mut Parser<'_, '_>) -> Option<Token!["rust"]> {
-    if at_rust_class(p.cur) {
-        p.cur.eat::<ctx::Rust>()
-    } else {
-        None
-    }
+    };
+    (rust, rust_crate)
 }
 
 /// Where a function signature could resume after a missing name.
@@ -1028,6 +1048,7 @@ fn function_def(
     mark: Mark,
     docs: Vec<DocPart>,
     modifier: Option<Token![FunctionModifier]>,
+    rust_crate: Option<Id<StringLit>>,
     kw: Token!["function"],
 ) -> Id<FunctionDef> {
     let sig = signature(p, kw);
@@ -1042,6 +1063,7 @@ fn function_def(
         FunctionDef {
             docs,
             modifier,
+            rust_crate,
             kw: sig.kw,
             name: sig.name,
             generics: sig.generics,
@@ -1062,10 +1084,11 @@ fn interface_method(
     mark: Mark,
     docs: Vec<DocPart>,
     modifier: Option<Token![FunctionModifier]>,
+    rust_crate: Option<Id<StringLit>>,
     kw: Token!["function"],
 ) -> AnyInterfaceMember {
     if modifier.is_some() {
-        return AnyInterfaceMember::Method(function_def(p, mark, docs, modifier, kw));
+        return AnyInterfaceMember::Method(function_def(p, mark, docs, modifier, rust_crate, kw));
     }
     let sig = signature(p, kw);
     if let Some(l) = p.cur.eat::<punct::LBrace>() {
@@ -1076,6 +1099,7 @@ fn interface_method(
             FunctionDef {
                 docs,
                 modifier: None,
+                rust_crate: None,
                 kw: sig.kw,
                 name: sig.name,
                 generics: sig.generics,
@@ -1377,6 +1401,7 @@ fn class_def(
     mark: Mark,
     docs: Vec<AnyDoc>,
     rust: Option<Token!["rust"]>,
+    rust_crate: Option<Id<StringLit>>,
     kw: Token!["class"],
 ) -> Id<ClassDef> {
     {
@@ -1395,6 +1420,7 @@ fn class_def(
                     ClassDef {
                         docs,
                         rust,
+                        rust_crate,
                         kw,
                         name,
                         generics,
@@ -1422,13 +1448,14 @@ fn class_def(
                 members.extend(reject_docs(p, &docs).map(AnyClassMember::Bogus));
                 continue;
             }
-            let modifier = eat_function_modifier(p);
+            let (modifier, method_rust_crate) = eat_function_modifier(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
                 members.push(AnyClassMember::Method(function_def(
                     p,
                     member_mark,
                     docs,
                     modifier,
+                    method_rust_crate,
                     kw,
                 )));
                 continue;
@@ -1462,6 +1489,7 @@ fn class_def(
             ClassDef {
                 docs,
                 rust,
+                rust_crate,
                 kw,
                 name,
                 generics,
@@ -1569,9 +1597,16 @@ fn interface_def(
                 members.extend(reject_docs(p, &docs).map(AnyInterfaceMember::Bogus));
                 continue;
             }
-            let modifier = eat_function_modifier(p);
+            let (modifier, rust_crate) = eat_function_modifier(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
-                members.push(interface_method(p, member_mark, docs, modifier, kw));
+                members.push(interface_method(
+                    p,
+                    member_mark,
+                    docs,
+                    modifier,
+                    rust_crate,
+                    kw,
+                ));
                 continue;
             }
             if let Some(kw) = p.cur.eat::<ctx::Type>() {
@@ -1769,13 +1804,14 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
                     "field or method definition expected in `implements` block",
                 )));
             }
-            let modifier = eat_function_modifier(p);
+            let (modifier, rust_crate) = eat_function_modifier(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
                 return Ok(AnyImplMember::Method(function_def(
                     p,
                     member_mark,
                     docs,
                     modifier,
+                    rust_crate,
                     kw,
                 )));
             }
@@ -2328,23 +2364,37 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
             }
             return Ok(AnyItem::Bogus(misplaced_block_attr(p)));
         }
-        let rust = eat_rust_class(p);
-        let modifier = if rust.is_none() {
+        let (rust, class_rust_crate) = eat_rust_class(p);
+        let (modifier, fn_rust_crate) = if rust.is_none() {
             eat_function_modifier(p)
         } else {
-            None
+            (None, None)
         };
         if let Some(kw) = p.cur.eat::<kw::Enum>() {
             let docs = alloc_docs(p, docs, DocOwner::Other);
             Ok(AnyItem::Enum(enum_def(p, mark, docs, kw)))
         } else if let Some(kw) = p.cur.eat::<kw::Class>() {
             let docs = alloc_docs(p, docs, DocOwner::Other);
-            Ok(AnyItem::Class(class_def(p, mark, docs, rust, kw)))
+            Ok(AnyItem::Class(class_def(
+                p,
+                mark,
+                docs,
+                rust,
+                class_rust_crate,
+                kw,
+            )))
         } else if let Some(kw) = p.cur.eat::<kw::Interface>() {
             let docs = alloc_docs(p, docs, DocOwner::Interface);
             Ok(AnyItem::Interface(interface_def(p, mark, docs, kw)))
         } else if let Some(kw) = p.cur.eat::<kw::Function>() {
-            Ok(AnyItem::Function(function_def(p, mark, docs, modifier, kw)))
+            Ok(AnyItem::Function(function_def(
+                p,
+                mark,
+                docs,
+                modifier,
+                fn_rust_crate,
+                kw,
+            )))
         } else {
             Ok(unattributed_item(p, docs))
         }

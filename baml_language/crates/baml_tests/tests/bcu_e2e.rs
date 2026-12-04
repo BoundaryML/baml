@@ -826,3 +826,281 @@ async fn bcu_pipeline_matches_legacy_linker_at_o0_and_o2() {
         );
     }
 }
+
+/// Verifies `BcuModule` lowering populates `RustFnMeta` (`crate_name` with class->method
+/// inheritance + `RustDirectives`) and `RustClassMeta` (`crate_name`) on `rust` items,
+/// leaves `rust: None` on `builtin function` compiler intrinsics and plain classes,
+/// and round-trips identically through Borsh `.bcu` encoding and `baml_mir_linker`.
+#[test]
+fn bcu_lowering_populates_rust_fn_and_class_meta_and_round_trips() {
+    use baml_base::{RustDirective, RustDirectives};
+    use baml_bcu::{
+        FuncKey, LocalTypeDecl, RustClassMeta, RustFnMeta, TypeDefId,
+        mir::{BuiltinKind, MirFunctionKind},
+    };
+    use baml_type::WireName;
+
+    let mut db = ProjectDatabase::new();
+    let stdlib_root = db
+        .add_source_root(
+            SourceRootSpec::new("<builtin>/std_test", SourceRootKind::Stdlib)
+                .named(Name::new("std_test")),
+        )
+        .expect("add stdlib root");
+    db.file(
+        "<builtin>/std_test/rust_meta.baml",
+        r#"
+//rust:async
+rust "http" function fetch(url: string) -> string
+
+//rust:gc
+//rust:async
+rust function gc_and_async() -> int
+
+builtin function intrinsic_only() -> int
+
+rust "http" class HttpHandle {
+    rust function status(self) -> int
+    //rust:async
+    rust function connect() -> HttpHandle
+    rust "net" function socket_helper() -> int
+}
+
+rust class BareHandle {
+    rust function ping(self) -> int
+}
+
+class PlainData {
+    x: int,
+}
+"#,
+    );
+
+    let diags = collect_compiler2_diagnostics(&db);
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "expected zero errors, got: {errors:#?}");
+
+    let bcu_meta = export_interface(&db, stdlib_root);
+    let module = lower_package_local(&db, stdlib_root, OptLevel::Zero)
+        .as_ref()
+        .expect("lower_package_local succeeds");
+
+    // Round-trip through Borsh `.bcu` artifact encoding.
+    let bytes = module.encode_artifact().expect("encode BcuModule");
+    let decoded = BcuModule::decode_artifact(&bytes).expect("decode BcuModule");
+    assert_eq!(module.as_ref(), &decoded);
+
+    // Helper to look up local class decls by name.
+    fn find_class<'a>(m: &'a BcuModule, name: &str) -> &'a baml_bcu::LocalClassDecl {
+        m.type_defs
+            .locals()
+            .iter()
+            .find_map(|def| match &def.decl {
+                LocalTypeDecl::Class(c) if def.name.as_str() == name => Some(c),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing class {name}"))
+    }
+
+    assert_eq!(
+        find_class(&decoded, "HttpHandle").rust,
+        Some(RustClassMeta {
+            crate_name: Some(Name::new("http")),
+        })
+    );
+    assert_eq!(
+        find_class(&decoded, "BareHandle").rust,
+        Some(RustClassMeta { crate_name: None })
+    );
+    assert_eq!(find_class(&decoded, "PlainData").rust, None);
+
+    // Helper to look up local functions by FuncKey.
+    fn find_fn<'a>(m: &'a BcuModule, target: &FuncKey) -> &'a baml_bcu::LocalFunc {
+        m.funcs
+            .locals()
+            .iter()
+            .find(|lf| &lf.key == target)
+            .unwrap_or_else(|| panic!("missing func {target:?}"))
+    }
+
+    let assert_builtin_rust = |lf: &baml_bcu::LocalFunc,
+                               expected_kind: BuiltinKind,
+                               expected_rust: Option<RustFnMeta>| {
+        match &lf.body.kind {
+            MirFunctionKind::Builtin { kind, rust, .. } => {
+                assert_eq!(*kind, expected_kind);
+                assert_eq!(*rust, expected_rust);
+            }
+            other => panic!("expected Builtin for {:?}, got {other:?}", lf.key),
+        }
+    };
+
+    assert_builtin_rust(
+        find_fn(
+            &decoded,
+            &FuncKey::Free(WireName::own(Vec::new(), Name::new("fetch"))),
+        ),
+        BuiltinKind::Io,
+        Some(RustFnMeta {
+            crate_name: Some(Name::new("http")),
+            directives: RustDirectives::NONE.with(RustDirective::Async),
+        }),
+    );
+    assert_builtin_rust(
+        find_fn(
+            &decoded,
+            &FuncKey::Free(WireName::own(Vec::new(), Name::new("gc_and_async"))),
+        ),
+        BuiltinKind::Vm,
+        Some(RustFnMeta {
+            crate_name: None,
+            directives: RustDirectives::NONE
+                .with(RustDirective::Async)
+                .with(RustDirective::Gc),
+        }),
+    );
+    // `builtin function` compiler intrinsics own no callable `LocalFunc` slot
+    // (lowered inline at call sites), and any `Intrinsic`/`Spawn` builtin MIR
+    // function never carries `RustFnMeta`.
+    assert!(
+        !decoded.funcs.locals().iter().any(|lf| {
+            lf.key == FuncKey::Free(WireName::own(Vec::new(), Name::new("intrinsic_only")))
+        }),
+        "builtin function compiler intrinsic should not emit a callable LocalFunc"
+    );
+    assert!(
+        decoded.funcs.locals().iter().all(|lf| match &lf.body.kind {
+            MirFunctionKind::Builtin {
+                kind: BuiltinKind::Intrinsic | BuiltinKind::Spawn,
+                rust,
+                ..
+            } => rust.is_none(),
+            MirFunctionKind::Builtin {
+                kind: BuiltinKind::Vm | BuiltinKind::Io,
+                rust,
+                ..
+            } => rust.is_some(),
+            MirFunctionKind::Bytecode(_) => true,
+        }),
+        "every Vm/Io builtin must have RustFnMeta and every Intrinsic/Spawn must have None"
+    );
+
+    let find_type_id = |m: &BcuModule, name: &str| {
+        m.type_defs
+            .locals()
+            .iter()
+            .enumerate()
+            .find_map(|(idx, def)| {
+                (def.name.as_str() == name)
+                    .then(|| TypeDefId::new(u32::try_from(idx).expect("idx fits u32")))
+            })
+            .unwrap_or_else(|| panic!("missing TypeDefId for {name}"))
+    };
+
+    let http_handle_tid = find_type_id(&decoded, "HttpHandle");
+    assert_builtin_rust(
+        find_fn(
+            &decoded,
+            &FuncKey::Method {
+                class: http_handle_tid,
+                name: Name::new("status"),
+            },
+        ),
+        BuiltinKind::Vm,
+        Some(RustFnMeta {
+            crate_name: Some(Name::new("http")),
+            directives: RustDirectives::NONE,
+        }),
+    );
+    assert_builtin_rust(
+        find_fn(
+            &decoded,
+            &FuncKey::Method {
+                class: http_handle_tid,
+                name: Name::new("connect"),
+            },
+        ),
+        BuiltinKind::Io,
+        Some(RustFnMeta {
+            crate_name: Some(Name::new("http")),
+            directives: RustDirectives::NONE.with(RustDirective::Async),
+        }),
+    );
+    assert_builtin_rust(
+        find_fn(
+            &decoded,
+            &FuncKey::Method {
+                class: http_handle_tid,
+                name: Name::new("socket_helper"),
+            },
+        ),
+        BuiltinKind::Vm,
+        Some(RustFnMeta {
+            crate_name: Some(Name::new("net")),
+            directives: RustDirectives::NONE,
+        }),
+    );
+
+    let bare_handle_tid = find_type_id(&decoded, "BareHandle");
+    assert_builtin_rust(
+        find_fn(
+            &decoded,
+            &FuncKey::Method {
+                class: bare_handle_tid,
+                name: Name::new("ping"),
+            },
+        ),
+        BuiltinKind::Vm,
+        Some(RustFnMeta {
+            crate_name: None,
+            directives: RustDirectives::NONE,
+        }),
+    );
+
+    // Also verify `baml_mir_linker` relocation preserves `RustFnMeta` and `RustClassMeta`.
+    let linked = baml_mir_linker::link(
+        &[MirPackageInput {
+            display_name: Name::new("std_test"),
+            kind: PackageKind::Ordinary,
+            edges: Vec::new(),
+            meta: &bcu_meta,
+            module: &decoded,
+        }],
+        PackageIdx::new(0),
+    )
+    .expect("baml_mir_linker::link succeeds");
+
+    let linked_http_class = linked
+        .type_defs
+        .iter()
+        .find_map(|(_, def)| match &def.decl {
+            LocalTypeDecl::Class(c) if def.name.as_str() == "HttpHandle" => Some(c),
+            _ => None,
+        })
+        .expect("linked HttpHandle");
+    assert_eq!(
+        linked_http_class.rust,
+        Some(RustClassMeta {
+            crate_name: Some(Name::new("http")),
+        })
+    );
+    let linked_fetch = linked
+        .funcs
+        .iter()
+        .find_map(|(_, lf)| match &lf.key {
+            FuncKey::Free(wn) if wn.name().as_str() == "fetch" => Some(lf),
+            _ => None,
+        })
+        .expect("linked fetch");
+    assert_builtin_rust(
+        linked_fetch,
+        BuiltinKind::Io,
+        Some(RustFnMeta {
+            crate_name: Some(Name::new("http")),
+            directives: RustDirectives::NONE.with(RustDirective::Async),
+        }),
+    );
+}

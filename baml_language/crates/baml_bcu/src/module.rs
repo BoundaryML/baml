@@ -115,8 +115,16 @@ pub enum LocalTypeDecl {
     },
 }
 
+/// Disjoint native metadata for a `rust class` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct RustClassMeta {
+    /// `None` for bare `rust class` (default crate); `Some(name)` for `rust "<name>" class`.
+    pub crate_name: Option<Name>,
+}
+
 /// Runtime metadata for a locally-declared class.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[allow(non_snake_case)]
 pub struct LocalClassDecl {
     /// Runtime fields in slot order.
     pub fields: Vec<LocalClassField>,
@@ -129,7 +137,10 @@ pub struct LocalClassDecl {
     pub is_panic: bool,
     pub declared_crossing: ClassCrossing,
     pub media: Option<MediaKind>,
-    pub rust_type: Option<RustPayloadKind>,
+    pub rust_type__vm_only: Option<RustPayloadKind>,
+    /// Native metadata for `rust class` declarations (`Some(...)` for every
+    /// `rust class`, `None` for plain classes).
+    pub rust: Option<RustClassMeta>,
     pub generic_param_count: u32,
     /// Inherent methods in declaration order.
     pub methods: Vec<(Name, FuncId)>,

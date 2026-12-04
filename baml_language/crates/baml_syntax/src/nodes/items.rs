@@ -46,14 +46,15 @@ pub struct LetItem {
 /// `function name<G>(params) -> R throws E { body }`. Also a class method,
 /// an interface default method, and an implements-block method.
 ///
-/// `rust function name(params) -> R throws E` is a rust function and
-/// `builtin function …` a builtin function: neither has a body, and `body`
-/// is `None`. Every other function has one, so its `body` is `Some`, missing
-/// or not.
+/// `rust function name(params) -> R throws E`,
+/// `rust "<crate>" function name(params) -> R throws E`, and
+/// `builtin function …` have no body (`body` is `None`). Every other function
+/// has one, so its `body` is `Some`, missing or not.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionDef {
     pub docs: List<AnyDoc>,
     pub modifier: Option<Token![FunctionModifier]>,
+    pub rust_crate: Option<Id<StringLit>>,
     pub kw: Token!["function"],
     pub name: Result<Id<Name>, Missing>,
     pub generics: Option<Id<GenericParamList>>,
@@ -132,12 +133,14 @@ pub enum AnyStringLike {
 // Classes, enums, interfaces, implementations
 // ---------------------------------------------------------------------------
 
-/// `class Name<G> { members }`, or `rust class Name<G> { members }`: a
-/// rust class, whose state is a Rust value.
+/// `class Name<G> { members }`, `rust class Name<G> { members }`, or
+/// `rust "<crate>" class Name<G> { members }`: a rust class, whose state is a
+/// Rust value.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClassDef {
     pub docs: List<AnyDoc>,
     pub rust: Option<Token!["rust"]>,
+    pub rust_crate: Option<Id<StringLit>>,
     pub kw: Token!["class"],
     pub name: Result<Id<Name>, Missing>,
     pub generics: Option<Id<GenericParamList>>,

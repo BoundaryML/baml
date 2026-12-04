@@ -29,6 +29,9 @@ pub struct Class {
     /// Declared `rust class`: its state is a Rust value, it declares no
     /// fields, and only its own functions create an instance.
     pub is_rust: bool,
+    /// Optional crate name from `rust "<crate>" class ...`. `None` for bare
+    /// `rust class` (default crate) and plain classes.
+    pub rust_crate: Option<Name>,
     /// Fields of the class, in declaration order.
     pub fields: Vec<ClassField>,
     /// Methods defined at the class level, referencing their `Function`

@@ -103,6 +103,8 @@ fn companion_def(
         directives: crate::ast::RustDirectives::NONE,
         effects: None,
         dispatches: None,
+        rust_crate: None,
+        rust_crate_span: None,
         trace_hook: None,
         span: parent.span,
         name_span: parent.name_span,

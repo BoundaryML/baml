@@ -17715,7 +17715,8 @@ pub(crate) fn lower_function_direct<'db>(
                 span: None,
                 kind: MirFunctionKind::Builtin {
                     kind: *kind,
-                    native_key: None,
+                    native_key__vm_only: None,
+                    rust: None,
                 },
                 layout: crate::function_layout(db, DeclRef::Source(func_loc)),
                 lambdas: vec![],

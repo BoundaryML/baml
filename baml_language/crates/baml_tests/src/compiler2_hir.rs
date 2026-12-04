@@ -2270,6 +2270,243 @@ function target() -> int { 1 }
             Some("Free impl docs.")
         );
     }
+
+    #[test]
+    fn rust_crate_inheritance_and_effective_crates() {
+        use baml_base::{RustDirective, RustDirectives};
+        use baml_compiler2_hir::item_data::{class_data, file_classes, function_data};
+
+        let mut db = make_db();
+        let file = db.file(
+            "crates.baml",
+            r#"
+//rust:async
+rust "http" function top_get(url: string) -> string
+
+//rust:gc
+rust function top_bare() -> int
+
+builtin function top_intrinsic() -> int
+
+rust "http" class Response {
+    rust function status(self) -> int
+    //rust:async
+    rust function new() -> Response
+    rust "net" function dial() -> int
+    rust "http" function explicit_match(self) -> int
+    function baml_helper(self) -> int {
+        1
+    }
+}
+
+rust class BareClass {
+    rust function bare_self(self) -> int
+    rust "default" function explicit_default_self(self) -> int
+    rust "other" function static_override() -> int
+}
+
+class PlainClass {
+    rust "http" function plain_self(self) -> int
+    rust function plain_bare(self) -> int
+}
+"#,
+        );
+
+        let find_class = |name: &str| {
+            let loc = *file_classes(&db, file)
+                .iter()
+                .find(|&&loc| class_data(&db, loc).name.as_str() == name)
+                .unwrap_or_else(|| panic!("missing class {name}"));
+            class_data(&db, loc)
+        };
+
+        assert_eq!(find_class("Response").rust_crate.as_deref(), Some("http"));
+        assert_eq!(find_class("BareClass").rust_crate, None);
+        assert_eq!(find_class("PlainClass").rust_crate, None);
+
+        let top_get = function_data(&db, find_function_loc(&db, file, "top_get"));
+        assert_eq!(top_get.rust_crate.as_deref(), Some("http"));
+        assert_eq!(
+            top_get.rust_directives,
+            RustDirectives::NONE.with(RustDirective::Async)
+        );
+
+        let top_bare = function_data(&db, find_function_loc(&db, file, "top_bare"));
+        assert_eq!(top_bare.rust_crate, None);
+        assert_eq!(
+            top_bare.rust_directives,
+            RustDirectives::NONE.with(RustDirective::Gc)
+        );
+
+        let top_intrinsic = function_data(&db, find_function_loc(&db, file, "top_intrinsic"));
+        assert_eq!(top_intrinsic.rust_crate, None);
+        assert_eq!(top_intrinsic.rust_directives, RustDirectives::NONE);
+
+        // Class -> method inheritance on `rust "http" class Response`
+        let status = function_data(&db, find_method_loc(&db, file, "Response", "status"));
+        assert_eq!(status.rust_crate.as_deref(), Some("http"));
+
+        let new_fn = function_data(&db, find_method_loc(&db, file, "Response", "new"));
+        assert_eq!(new_fn.rust_crate.as_deref(), Some("http"));
+        assert!(new_fn.rust_directives.has(RustDirective::Async));
+
+        let dial = function_data(&db, find_method_loc(&db, file, "Response", "dial"));
+        assert_eq!(dial.rust_crate.as_deref(), Some("net"));
+
+        let explicit_match = function_data(
+            &db,
+            find_method_loc(&db, file, "Response", "explicit_match"),
+        );
+        assert_eq!(explicit_match.rust_crate.as_deref(), Some("http"));
+
+        // Plain BAML method inside a `rust "<crate>" class` must NOT inherit `rust_crate`.
+        let baml_helper = function_data(&db, find_method_loc(&db, file, "Response", "baml_helper"));
+        assert_eq!(baml_helper.rust_crate, None);
+
+        // Bare `rust class` methods
+        assert_eq!(
+            function_data(&db, find_method_loc(&db, file, "BareClass", "bare_self")).rust_crate,
+            None
+        );
+        assert_eq!(
+            function_data(
+                &db,
+                find_method_loc(&db, file, "BareClass", "explicit_default_self")
+            )
+            .rust_crate
+            .as_deref(),
+            Some("default")
+        );
+        assert_eq!(
+            function_data(
+                &db,
+                find_method_loc(&db, file, "BareClass", "static_override")
+            )
+            .rust_crate
+            .as_deref(),
+            Some("other")
+        );
+
+        // Plain class with `rust "<crate>"` methods
+        assert_eq!(
+            function_data(&db, find_method_loc(&db, file, "PlainClass", "plain_self"))
+                .rust_crate
+                .as_deref(),
+            Some("http")
+        );
+        assert_eq!(
+            function_data(&db, find_method_loc(&db, file, "PlainClass", "plain_bare")).rust_crate,
+            None
+        );
+
+        // Ensure NONE of the valid crate names or allowed self/static combinations emitted
+        // `InvalidRustCrateName` or `RustMethodCrateMismatch`.
+        let file_id = file.file_id(&db);
+        let index = file_semantic_index(&db, file);
+        let crate_diags: Vec<_> = index
+            .diagnostics()
+            .iter()
+            .map(|d| d.to_diagnostic(file_id))
+            .filter(|d| {
+                matches!(
+                    d.id,
+                    baml_compiler_diagnostics::DiagnosticId::InvalidRustCrateName
+                        | baml_compiler_diagnostics::DiagnosticId::RustMethodCrateMismatch
+                )
+            })
+            .collect();
+        assert!(
+            crate_diags.is_empty(),
+            "unexpected crate diagnostics: {crate_diags:#?}"
+        );
+    }
+
+    #[test]
+    fn rust_crate_validation_and_self_method_override_errors() {
+        use baml_compiler_diagnostics::DiagnosticId;
+
+        let mut db = make_db();
+        let file = db.file(
+            "bad_crates.baml",
+            r#"
+rust "" function empty_crate() -> int
+rust "Http" function upper_crate() -> int
+rust "123abc" function digit_start() -> int
+rust "my-crate" function hyphen_crate() -> int
+rust "_leading" function underscore_start() -> int
+rust "a_b_1" function valid_crate() -> int
+
+rust "Bad-Class" class BadClass {}
+
+rust "http" class HttpClient {
+    rust "net" function bad_self(self) -> int
+    rust "default" function bad_default_self(self) -> int
+    rust "http" function matching_self(self) -> int
+    rust "net" function ok_static() -> int
+}
+
+rust class DefaultClient {
+    rust "http" function bad_override_on_bare(self) -> int
+    rust "default" function ok_explicit_default(self) -> int
+    rust "http" function ok_static_on_bare() -> int
+}
+
+class PlainHost {
+    rust "http" function ok_self_on_plain(self) -> int
+}
+"#,
+        );
+
+        let file_id = file.file_id(&db);
+        let index = file_semantic_index(&db, file);
+        let diags: Vec<_> = index
+            .diagnostics()
+            .iter()
+            .map(|d| d.to_diagnostic(file_id))
+            .collect();
+
+        let invalid_crate: Vec<_> = diags
+            .iter()
+            .filter(|d| d.id == DiagnosticId::InvalidRustCrateName)
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(
+            invalid_crate.len(),
+            6,
+            "expected 6 InvalidRustCrateName diagnostics, got: {invalid_crate:#?}"
+        );
+        assert!(invalid_crate.iter().any(|m| m.contains("``")));
+        assert!(invalid_crate.iter().any(|m| m.contains("`Http`")));
+        assert!(invalid_crate.iter().any(|m| m.contains("`123abc`")));
+        assert!(invalid_crate.iter().any(|m| m.contains("`my-crate`")));
+        assert!(invalid_crate.iter().any(|m| m.contains("`_leading`")));
+        assert!(invalid_crate.iter().any(|m| m.contains("`Bad-Class`")));
+        assert!(!invalid_crate.iter().any(|m| m.contains("`a_b_1`")));
+
+        let mismatches: Vec<_> = diags
+            .iter()
+            .filter(|d| d.id == DiagnosticId::RustMethodCrateMismatch)
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(
+            mismatches.len(),
+            3,
+            "expected 3 RustMethodCrateMismatch diagnostics, got: {mismatches:#?}"
+        );
+        assert!(mismatches.iter().any(|m| {
+            m.contains("HttpClient.bad_self") && m.contains("`net`") && m.contains("`http`")
+        }));
+        assert!(mismatches.iter().any(|m| {
+            m.contains("HttpClient.bad_default_self")
+                && m.contains("`default`")
+                && m.contains("`http`")
+        }));
+        assert!(mismatches.iter().any(|m| {
+            m.contains("DefaultClient.bad_override_on_bare")
+                && m.contains("`http`")
+                && m.contains("`default`")
+        }));
+    }
 }
 
 /// Package aggregation order, package-interface artifacts, and the body-owner

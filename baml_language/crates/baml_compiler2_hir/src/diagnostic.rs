@@ -56,6 +56,17 @@ pub enum Hir2Diagnostic {
     BuiltinOnlySyntax { feature: String, span: TextRange },
     /// A rust class declared a field; `span` is the first one's name.
     RustClassHasFields { class_name: Name, span: TextRange },
+    /// A `rust "<crate>"` declaration used an invalid Rust crate identifier.
+    InvalidRustCrateName { crate_name: Name, span: TextRange },
+    /// A `self` method on a `rust class` explicitly named a different rust
+    /// crate than the enclosing `rust class`.
+    RustMethodCrateMismatch {
+        class_name: Name,
+        method_name: Name,
+        class_crate: Name,
+        method_crate: Name,
+        span: TextRange,
+    },
     /// A binding, item, or type parameter named `root`, the path to the
     /// package itself.
     RootIsReserved { span: TextRange },
@@ -424,6 +435,43 @@ impl Hir2Diagnostic {
                     range: *span,
                 },
                 "field on a rust class",
+            )
+            .with_phase(DiagnosticPhase::Hir),
+            Hir2Diagnostic::InvalidRustCrateName { crate_name, span } => Diagnostic::error(
+                DiagnosticId::InvalidRustCrateName,
+                format!(
+                    "invalid rust crate name `{crate_name}`: must be a non-empty ASCII \
+                     identifier matching `[a-z][a-z0-9_]*`"
+                ),
+            )
+            .with_primary(
+                Span {
+                    file_id,
+                    range: *span,
+                },
+                "invalid rust crate name",
+            )
+            .with_phase(DiagnosticPhase::Hir),
+            Hir2Diagnostic::RustMethodCrateMismatch {
+                class_name,
+                method_name,
+                class_crate,
+                method_crate,
+                span,
+            } => Diagnostic::error(
+                DiagnosticId::RustMethodCrateMismatch,
+                format!(
+                    "`self` method `{class_name}.{method_name}` specifies rust crate \
+                     `{method_crate}`, but enclosing `rust class` `{class_name}` uses \
+                     `{class_crate}`"
+                ),
+            )
+            .with_primary(
+                Span {
+                    file_id,
+                    range: *span,
+                },
+                format!("conflicts with enclosing class crate `{class_crate}`"),
             )
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::RootIsReserved { span } => Diagnostic::error(
