@@ -1048,6 +1048,13 @@ function u_if_fl(x: (int | float)[] | float[]) -> (int | float)[] | float[] thro
 function u_fl_if(x: float[] | (int | float)[]) -> float[] | (int | float)[] throws never { x }
 function u_is_i(x: (int | string)[] | int[]) -> (int | string)[] | int[] throws never { x }
 function u_nat_lists(x: (int | string)[] | (int | string | bool)[]) -> (int | string)[] | (int | string | bool)[] throws never { x }
+function u_lt(x: int[] | (int, int)) -> int[] | (int, int) throws never { x }
+function u_tl(x: (int, int) | int[]) -> (int, int) | int[] throws never { x }
+class Hlt {
+    v: int[] | (int, int),
+}
+function u_lt_field(h: Hlt) -> Hlt throws never { h }
+function u_lt_elems(xs: (int[] | (int, int))[]) -> (int[] | (int, int))[] throws never { xs }
 function call_many(f: (int) -> int, n: int) -> int {
     let i = 0;
     let s = 0;
@@ -4684,6 +4691,52 @@ fn shared_union_rule_follows_the_sdk() {
         .bytes();
     let r = h.sync("u_if_fl", &mixed);
     assert_eq!(r.0, RETURNED, "{}", text(&r));
+
+    // A list is a list and a tuple a tuple, as today's Python SDK picks them
+    // (run against it): under `int[] | (int, int)` in either order, `[7, 2]`
+    // takes the list member and `(7, 2)` the tuple member; a tuple of
+    // another length takes the list member. The same holds in a class field
+    // and in list elements. The result names the member the value was built
+    // as.
+    let seq = |tag: u8, n: u32| {
+        let mut w = W::new().u8(tag).u32(n);
+        for i in 0..n {
+            w = w.u8(2).i64(i64::from(i) + 7);
+        }
+        w
+    };
+    let member = |name: &str, args: Vec<u8>| {
+        let r = h.sync(name, &args);
+        assert_eq!(r.0, RETURNED, "{name}: {}", text(&r));
+        u32::from_le_bytes(r.1[..4].try_into().unwrap())
+    };
+    let arg = |w: W| {
+        let mut a = W::new().arg().bytes();
+        a.extend(w.bytes());
+        a
+    };
+    for (name, list, tuple) in [("u_lt", 0, 1), ("u_tl", 1, 0)] {
+        assert_eq!(member(name, arg(seq(7, 2))), list, "{name}: [7, 8]");
+        assert_eq!(member(name, arg(seq(9, 2))), tuple, "{name}: (7, 8)");
+        assert_eq!(member(name, arg(seq(7, 3))), list, "{name}: [7, 8, 9]");
+        assert_eq!(member(name, arg(seq(9, 3))), list, "{name}: (7, 8, 9)");
+    }
+    // `Hlt { v }`: the instance is the field, so the result starts with
+    // the field's member index.
+    assert_eq!(member("u_lt_field", arg(seq(7, 2))), 0, "field [7, 8]");
+    assert_eq!(member("u_lt_field", arg(seq(9, 2))), 1, "field (7, 8)");
+    // `[[7, 8], (7, 8)]`: a count, then each element's member index.
+    let mut elems = W::new().arg().u32(2).bytes();
+    elems.extend(seq(7, 2).bytes());
+    elems.extend(seq(9, 2).bytes());
+    let r = h.sync("u_lt_elems", &elems);
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(&r.1[4..8], &0u32.to_le_bytes(), "element [7, 8]");
+    assert_eq!(
+        &r.1[8 + 4 + 16..8 + 4 + 16 + 4],
+        &1u32.to_le_bytes(),
+        "element (7, 8)"
+    );
 }
 
 /// From the automated review: a field that names its union member (tag 16) inside a
