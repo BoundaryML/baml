@@ -1977,7 +1977,6 @@ fn determine_interface<'db>(
         | Ty::Bool
         | Ty::Null
         | Ty::Uint8Array
-        | Ty::Media(..)
         | Ty::Literal(..)
         | Ty::Unknown
         | Ty::Union(..)

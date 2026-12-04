@@ -50,8 +50,7 @@ impl BamlClassHashHasher_for_DefaultHasher for PackageBamlImpl {
     }
 
     fn finish(_vm: &BexVm, hasher: &view::hash::DefaultHasher<'_>) -> i64 {
-        // Arithmetic shift maps all u64 hashes into BAML's signed 63-bit range.
-        hasher.payload().lock().finish().cast_signed() >> 1
+        hasher.payload().lock().finish().cast_signed()
     }
 }
 

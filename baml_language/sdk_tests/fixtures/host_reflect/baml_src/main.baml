@@ -1,4 +1,4 @@
-client HostReflectParser = openai.OpenAiClient.new(
+const HostReflectParser = openai.OpenAiClient.new(
   model = "gpt-4o-mini",
   api_key = "not-used-by-parse-companions",
 );

@@ -43,7 +43,7 @@ function shape(hinge: Hinge?, value: float) -> float? throws never {
 /// exceeded. A feature absent from `features` reads as zero.
 function score(features: map<string, float>, weights: Weights) -> float? throws never {
     let start: float? = 0.0;
-    weights.entries.keys().reduce(
+    weights.entries.keys().collect().reduce(
         (total, name) -> {
             let acc = total ?? return null;
             let entry = weights.entries[name];

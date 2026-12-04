@@ -87,15 +87,6 @@ impl EscapeFacts {
         self.call_args.get(block.0)?.as_deref()
     }
 
-    /// The parameters every object held in a field or element of `local`'s
-    /// objects is thread-local given: an array iterator's array, for one.
-    pub fn contents_needs(&self, local: Local) -> u64 {
-        self.local_node
-            .get(local.0)
-            .and_then(|&node| self.contents[node])
-            .map_or(NEVER, |contents| self.needs[contents])
-    }
-
     /// Whether the object `place` evaluates to is thread-local.
     pub fn object_is_thread_local(&self, place: &Place) -> bool {
         self.object_node(place)
@@ -105,15 +96,6 @@ impl EscapeFacts {
     /// Whether every object `local` can hold is thread-local.
     pub fn local_is_thread_local(&self, local: Local) -> bool {
         self.object_is_thread_local(&Place::Local(local))
-    }
-
-    /// Whether every object held in a field or element of `local`'s objects
-    /// is thread-local: an array iterator's array, for one.
-    pub fn contents_are_thread_local(&self, local: Local) -> bool {
-        self.local_node
-            .get(local.0)
-            .and_then(|&node| self.contents[node])
-            .is_some_and(|contents| !self.shared[contents])
     }
 
     /// The parameters the object `place` evaluates to is thread-local given:
@@ -168,7 +150,7 @@ pub fn analyze<'db>(
     opt: OptLevel,
 ) -> EscapeFacts {
     let types = Types::new(db, root, body);
-    let mut facts = build(db, body, arity, opt, None, &types).finish(arity);
+    let mut facts = build(db, body, opt, None, &types).finish(arity);
     let builtins = Builtins::new(db);
     let calls: Vec<_> = body
         .blocks
@@ -176,17 +158,11 @@ pub fn analyze<'db>(
         .map(|block| match &block.terminator {
             Some(Terminator::Call {
                 has_trace: false,
-                argument_layout,
                 callee,
                 args,
                 ntypeargs,
                 ..
-            }) if argument_layout
-                .as_ref()
-                .is_none_or(|layout| layout.0.iter().all(Option::is_none)) =>
-            {
-                Some((callee, args.get(*ntypeargs..).unwrap_or_default()))
-            }
+            }) => Some((callee, args.get(*ntypeargs..).unwrap_or_default())),
             _ => None,
         })
         .collect();
@@ -233,6 +209,23 @@ pub fn analyze<'db>(
     facts
 }
 
+/// [`analyze`] from this body alone: every call to a source function is
+/// opaque, so its arguments are shared. Builtins keep their known effects.
+/// Usable while lowering is still in progress, where a callee's summary would
+/// ask for MIR that depends on this body.
+pub fn analyze_local<'db>(
+    db: &'db dyn crate::Db,
+    root: SourceRoot,
+    body: &MirFunctionBody<'db>,
+    arity: usize,
+    opt: OptLevel,
+) -> EscapeFacts {
+    let types = Types::new(db, root, body);
+    let mut graph = Graph::new(body.locals.len(), &types);
+    walk(&mut graph, db, body, opt, Callees::Opaque);
+    graph.finish(arity)
+}
+
 /// What calling `function` does with its arguments and result, for callers:
 /// its graph, restricted to what its parameters and return value reach, with
 /// parameters assumed thread-local. `None` when the analysis cannot see the
@@ -254,7 +247,7 @@ pub fn escape_summary<'db>(
         return None;
     };
     let types = Types::new(db, root, body);
-    Some(build(db, body, mir.arity, opt, Some(function), &types).summary(0, mir.arity))
+    Some(build(db, body, opt, Some(function), &types).summary(0, mir.arity))
 }
 
 /// The summaries of one component of [`recursive_functions`], from one graph
@@ -300,10 +293,14 @@ fn component_summaries<'db>(
         return FxHashMap::default();
     };
     let mut graph = Graph::new(total, first);
-    for (index, &(function, mir, body)) in members.iter().enumerate() {
+    for (index, &(function, _, body)) in members.iter().enumerate() {
         graph.offset = offsets[&function].0;
         graph.types = &types[index];
-        walk(&mut graph, db, body, mir.arity, opt, None, Some(&offsets));
+        let callees = Callees::Summarized {
+            current: None,
+            component: Some(&offsets),
+        };
+        walk(&mut graph, db, body, opt, callees);
     }
     members
         .iter()
@@ -311,8 +308,8 @@ fn component_summaries<'db>(
         .collect()
 }
 
-/// A cycle [`recursive_functions`] did not see (a runtime-compiled
-/// submission): opaque, which is always sound.
+/// A cycle [`recursive_functions`] did not see: opaque, which is always
+/// sound.
 fn escape_summary_cycle<'db>(
     _db: &'db dyn crate::Db,
     _id: salsa::Id,
@@ -396,14 +393,21 @@ fn static_callee<'db>(callee: &Operand<'db>) -> Option<FunctionRef<'db>> {
     }
 }
 
+/// Whether code compiled in `caller` may depend on the body of `callee`: what
+/// escape analysis summarizes and the inliner copies.
+///
 /// User dependency bodies must not affect a caller's artifact: a mounted
 /// dependency exposes the same declarations but no MIR. Embedded stdlib source
 /// remains eligible in source compiles; runtime compilation can mount it opaque.
-fn can_summarize(db: &dyn crate::Db, caller: SourceRoot, callee: FunctionLoc<'_>) -> bool {
+pub(crate) fn can_summarize(
+    db: &dyn crate::Db,
+    caller: SourceRoot,
+    callee: FunctionLoc<'_>,
+) -> bool {
     let root = callee.file(db).source_root(db);
-    // A hot swap can replace any user function with a body that leaks its
-    // arguments, so with swapping on only the stdlib, which cannot be swapped,
-    // is safe to look through.
+    // A hot swap can replace any user function with another body (one that
+    // leaks its arguments, say), so with swapping on only the stdlib, which
+    // cannot be swapped, is safe to look through.
     if baml_env::hotswap_enabled() {
         return root.kind(db) == SourceRootKind::Stdlib;
     }
@@ -413,7 +417,7 @@ fn can_summarize(db: &dyn crate::Db, caller: SourceRoot, callee: FunctionLoc<'_>
 /// Whether an instance of `class` built in `caller` may have a finalizer.
 /// Read from source only where [`can_summarize`] sees bodies, so a user
 /// dependency answers the same mounted or not: anything else may.
-fn may_finalize(db: &dyn crate::Db, caller: SourceRoot, class: &ClassRef<'_>) -> bool {
+pub(crate) fn may_finalize(db: &dyn crate::Db, caller: SourceRoot, class: &ClassRef<'_>) -> bool {
     let DeclRef::Source(class) = *class else {
         return true;
     };
@@ -431,39 +435,59 @@ fn may_finalize(db: &dyn crate::Db, caller: SourceRoot, class: &ClassRef<'_>) ->
 fn build<'a, 'db>(
     db: &'db dyn crate::Db,
     body: &'a MirFunctionBody<'db>,
-    arity: usize,
     opt: OptLevel,
     current: Option<FunctionLoc<'db>>,
     types: &'a Types<'a, 'db>,
 ) -> Graph<'a, 'db> {
     let mut graph = Graph::new(body.locals.len(), types);
-    walk(&mut graph, db, body, arity, opt, current, None);
+    let callees = Callees::Summarized {
+        current,
+        component: None,
+    };
+    walk(&mut graph, db, body, opt, callees);
     graph
 }
 
+/// How a walk sees the calls a body makes to source functions.
+#[derive(Clone, Copy)]
+enum Callees<'a, 'db> {
+    /// Each one is opaque. For a body still being lowered: a summary reads
+    /// lowered MIR, which may be the very function the body belongs to.
+    Opaque,
+    /// Through their summaries.
+    Summarized {
+        /// The function whose summary is being built, if any: calls within
+        /// its recursive component are opaque.
+        current: Option<FunctionLoc<'db>>,
+        /// The other bodies of a recursive component, placed in the same
+        /// graph: each callee's node offset and arity. A call to one joins
+        /// the callee's nodes directly.
+        component: Option<&'a FxHashMap<FunctionLoc<'db>, (usize, usize)>>,
+    },
+}
+
 /// Add `body`'s constraints to `graph`, whose locals for it start at
-/// `graph.offset` and whose types are `body`'s. `component` places the other
-/// bodies of a recursive component in the same graph: each callee's node
-/// offset and arity.
+/// `graph.offset` and whose types are `body`'s.
 fn walk<'a, 'db>(
     graph: &mut Graph<'a, 'db>,
     db: &'db dyn crate::Db,
     body: &'a MirFunctionBody<'db>,
-    arity: usize,
     opt: OptLevel,
-    current: Option<FunctionLoc<'db>>,
-    component: Option<&FxHashMap<FunctionLoc<'db>, (usize, usize)>>,
+    callees: Callees<'_, 'db>,
 ) {
     let builtins = Builtins::new(db);
-    let array_iterators = array_iterators(db, body, arity);
+    let (current, component, summaries) = match callees {
+        Callees::Opaque => (None, None, false),
+        Callees::Summarized { current, component } => (current, component, true),
+    };
     let walker = Walker {
         db,
         opt,
         current,
         component,
+        summaries,
         types: graph.types,
         builtins: &builtins,
-        array_iterators: &array_iterators,
     };
     graph.cause = Reason::Captured;
     for (index, decl) in body.locals.iter().enumerate() {
@@ -540,8 +564,6 @@ pub enum AccessKind {
     Field,
     /// A call to a builtin array or map method on a receiver.
     ContainerMethod,
-    /// A step of `for` over an array.
-    Iteration,
 }
 
 /// Every container and field access in `body`, classified as [`analyze`]
@@ -555,16 +577,15 @@ pub fn coverage<'db>(
     opt: OptLevel,
 ) -> Vec<Access> {
     let types = Types::new(db, root, body);
-    let mut graph = build(db, body, arity, opt, None, &types);
+    let mut graph = build(db, body, opt, None, &types);
     for local in 1..=arity.min(body.locals.len().saturating_sub(1)) {
         graph.mark_shared(local);
     }
     let resolved = graph.resolve();
     // The same graph with its parameters left unclassified: union-find roots
     // do not depend on sharing, so its nodes are this graph's nodes.
-    let facts = build(db, body, arity, opt, None, &types).finish(arity);
+    let facts = build(db, body, opt, None, &types).finish(arity);
     let builtins = Builtins::new(db);
-    let array_iterators = array_iterators(db, body, arity);
     let mut accesses = Vec::new();
     let mut record = |kind: AccessKind, node: Option<usize>| {
         let thread_local = node.is_some_and(|node| !facts.shared[node]);
@@ -612,6 +633,11 @@ pub fn coverage<'db>(
                         });
                     }
                 }
+                StatementKind::StoreGlobal { value, .. } => {
+                    crate::memory::walk_operand_places(value, &mut |read| {
+                        place(read, &mut record);
+                    });
+                }
                 StatementKind::FreshCell { .. } | StatementKind::Nop => {}
             }
         }
@@ -639,15 +665,6 @@ pub fn coverage<'db>(
                     Operand::Constant(_) => None,
                 });
                 record(AccessKind::ContainerMethod, receiver);
-            }
-            Terminator::VirtualCall { .. } => {
-                if let Some(("next", iterator, _)) =
-                    crate::iteration::unary_iteration_call(db, terminator)
-                    && array_iterators[iterator]
-                {
-                    let array = facts.local_node[iterator];
-                    record(AccessKind::Iteration, facts.contents[array]);
-                }
             }
             _ => {}
         }
@@ -684,18 +701,13 @@ fn terminator_places<'a, 'db>(
         Terminator::Branch { condition, .. } => (vec![condition], Vec::new()),
         Terminator::Switch { discriminant, .. } => (vec![discriminant], Vec::new()),
         Terminator::NarrowBind { source, .. } => (vec![source], Vec::new()),
-        Terminator::ShortCircuit {
-            operand,
-            destination,
-            ..
-        } => (vec![operand], vec![destination]),
         Terminator::Call {
             callee,
             args,
             destination,
             ..
         }
-        | Terminator::SysOp {
+        | Terminator::CallValue {
             callee,
             args,
             destination,
@@ -755,6 +767,7 @@ fn describe<'db>(
                 value: Rvalue::MakeBoundMethod { .. } | Rvalue::MakeVirtualBoundMethod { .. },
                 ..
             } => "bound method".into(),
+            StatementKind::StoreGlobal { .. } => "stored in a global".into(),
             StatementKind::Assign { .. }
             | StatementKind::Drop(_)
             | StatementKind::VirtualFieldStore { .. }
@@ -766,16 +779,18 @@ fn describe<'db>(
         None => "a function value".into(),
     };
     match block.terminator.as_ref() {
-        Some(Terminator::Call { callee, .. }) => match static_callee(callee) {
-            Some(DeclRef::Source(loc))
-                if can_summarize(db, root, loc) && escape_summary(db, loc, opt).is_some() =>
-            {
-                format!("leaked by {}", name(callee))
+        Some(Terminator::Call { callee, .. } | Terminator::CallValue { callee, .. }) => {
+            match static_callee(callee) {
+                Some(func) if crate::is_io_function(db, func) => format!("sys-op {}", name(callee)),
+                Some(DeclRef::Source(loc))
+                    if can_summarize(db, root, loc) && escape_summary(db, loc, opt).is_some() =>
+                {
+                    format!("leaked by {}", name(callee))
+                }
+                _ => format!("opaque call {}", name(callee)),
             }
-            _ => format!("opaque call {}", name(callee)),
-        },
+        }
         Some(Terminator::VirtualCall { method, .. }) => format!("virtual call .{method}"),
-        Some(Terminator::SysOp { callee, .. }) => format!("sys-op {}", name(callee)),
         Some(Terminator::Spawn { .. }) => "spawn".into(),
         Some(Terminator::Await { .. } | Terminator::AwaitAny { .. }) => "await".into(),
         Some(Terminator::Throw { .. } | Terminator::Rethrow { .. }) => "throw".into(),
@@ -953,9 +968,10 @@ struct Walker<'a, 'db> {
     /// The bodies of a recursive component sharing this graph: a call to one
     /// joins the callee's nodes directly.
     component: Option<&'a FxHashMap<FunctionLoc<'db>, (usize, usize)>>,
+    /// Whether calls to source functions are seen through their summaries.
+    summaries: bool,
     types: &'a Types<'a, 'db>,
     builtins: &'a Builtins<'db>,
-    array_iterators: &'a [bool],
 }
 
 impl<'a, 'db> Walker<'a, 'db> {
@@ -975,17 +991,8 @@ impl<'a, 'db> Walker<'a, 'db> {
                 let destination = graph.local(destination.0);
                 graph.flow(Some(destination), value);
             }
-            Terminator::ShortCircuit {
-                operand,
-                destination,
-                ..
-            } => {
-                let value = graph.operand(operand);
-                graph.write(destination, value);
-            }
             Terminator::Call {
                 has_trace,
-                argument_layout,
                 callee,
                 args,
                 ntypeargs,
@@ -993,10 +1000,7 @@ impl<'a, 'db> Walker<'a, 'db> {
                 ..
             } => {
                 // Value arguments in parameter order, or the call is opaque.
-                let positional = !has_trace
-                    && argument_layout
-                        .as_ref()
-                        .is_none_or(|layout| layout.0.iter().all(Option::is_none));
+                let positional = !has_trace;
                 let values = args.get(*ntypeargs..).unwrap_or_default();
                 if positional && self.compares_against_immutable(callee, values) {
                     // Reads both operands; the result is a bool.
@@ -1027,29 +1031,15 @@ impl<'a, 'db> Walker<'a, 'db> {
                     graph.unknown(args, destination, Some(callee));
                 }
             }
-            Terminator::VirtualCall {
-                args, destination, ..
-            } => match self.array_iteration(terminator) {
-                Some(Iteration::Iter { array, iterator }) => {
-                    // The iterator holds the array.
-                    let (array, iterator) = (graph.local(array), graph.local(iterator));
-                    let contents = Some(graph.contents_of(Some(iterator)));
-                    graph.flow(contents, Some(array));
-                }
-                Some(Iteration::Next { iterator, item }) => {
-                    let (iterator, item) = (graph.local(iterator), graph.local(item));
-                    let array = Some(graph.contents_of(Some(iterator)));
-                    let element = Some(graph.contents_of(array));
-                    graph.flow(Some(item), element);
-                }
-                None => graph.unknown(args, destination, None),
-            },
-            Terminator::SysOp {
+            Terminator::CallValue {
                 callee,
                 args,
                 destination,
                 ..
             } => graph.unknown(args, destination, Some(callee)),
+            Terminator::VirtualCall {
+                args, destination, ..
+            } => graph.unknown(args, destination, None),
             Terminator::Spawn { plan, future, .. } => {
                 graph.leak(plan);
                 graph.write_shared(future);
@@ -1085,6 +1075,9 @@ impl<'a, 'db> Walker<'a, 'db> {
     /// The summary of a call's target, unless it is opaque or in the same
     /// recursive component as the function being summarized.
     fn summary(&self, callee: &Operand<'db>) -> Option<&'db Summary> {
+        if !self.summaries {
+            return None;
+        }
         let DeclRef::Source(callee) = static_callee(callee)? else {
             return None;
         };
@@ -1137,173 +1130,6 @@ impl<'a, 'db> Walker<'a, 'db> {
         args.len() == effect.arity
             && (!effect.compares_keys || self.types.primitive_map_keys(receiver))
     }
-
-    fn array_iteration(&self, terminator: &Terminator<'db>) -> Option<Iteration> {
-        let (method, receiver, destination) =
-            crate::iteration::unary_iteration_call(self.db, terminator)?;
-        match method {
-            "iter" if self.array_iterators[destination] => Some(Iteration::Iter {
-                array: receiver,
-                iterator: destination,
-            }),
-            "next" if self.array_iterators[receiver] => Some(Iteration::Next {
-                iterator: receiver,
-                item: destination,
-            }),
-            _ => None,
-        }
-    }
-}
-
-enum Iteration {
-    Iter { array: usize, iterator: usize },
-    Next { iterator: usize, item: usize },
-}
-
-/// Iterator locals a backend may compile as an index walk over the array:
-/// defined once, by `xs.iter()` on an array local, not captured, and
-/// mentioned nowhere but as the receiver of `next`. Such an iterator is never
-/// observed, so the walk is the same loop without the object.
-pub fn array_walks(db: &dyn crate::Db, body: &MirFunctionBody<'_>, arity: usize) -> Vec<bool> {
-    let mut walks = array_iterators(db, body, arity);
-    for (local, walk) in walks.iter_mut().enumerate() {
-        *walk &= local > arity && !body.locals[local].is_captured;
-    }
-    let mut disqualify = |place: &Place| {
-        let mut mentioned = |local: Local| {
-            if let Some(walk) = walks.get_mut(local.0) {
-                *walk = false;
-            }
-        };
-        if let Some(local) = place.base_local() {
-            mentioned(local);
-        }
-        let mut indices = place;
-        while let Place::Field { base, .. } | Place::Index { base, .. } = indices {
-            if let Place::Index { index, .. } = indices {
-                mentioned(*index);
-            }
-            indices = base;
-        }
-    };
-    for block in &body.blocks {
-        for statement in &block.statements {
-            match &statement.kind {
-                StatementKind::Assign { destination, value } => {
-                    disqualify(destination);
-                    crate::memory::walk_rvalue_places(value, &mut |read| disqualify(read));
-                }
-                StatementKind::Drop(place) => disqualify(place),
-                StatementKind::FreshCell { local, .. } => disqualify(&Place::Local(*local)),
-                StatementKind::Intrinsic { args, .. } => {
-                    for arg in args {
-                        crate::memory::walk_operand_places(arg, &mut |read| disqualify(read));
-                    }
-                }
-                StatementKind::VirtualFieldStore {
-                    receiver, value, ..
-                } => {
-                    for operand in [receiver, value] {
-                        crate::memory::walk_operand_places(operand, &mut |read| disqualify(read));
-                    }
-                }
-                StatementKind::Nop => {}
-            }
-        }
-        if let Some(landing) = block.landing {
-            disqualify(&Place::Local(landing.error_local));
-            disqualify(&Place::Local(landing.context_local));
-        }
-        let Some(terminator) = &block.terminator else {
-            continue;
-        };
-        // The walk's own `iter` and `next` calls do not observe the iterator.
-        if let Some((method, receiver, result)) =
-            crate::iteration::unary_iteration_call(db, terminator)
-        {
-            match method {
-                "iter" => {
-                    disqualify(&Place::Local(Local(receiver)));
-                    continue;
-                }
-                "next" => {
-                    disqualify(&Place::Local(Local(result)));
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        let (operands, destinations) = terminator_places(terminator);
-        for operand in operands {
-            crate::memory::walk_operand_places(operand, &mut |read| disqualify(read));
-        }
-        for destination in destinations {
-            disqualify(destination);
-        }
-    }
-    walks
-}
-
-/// Locals whose only definition is `xs.iter()` on an array: the runtime's
-/// `ArrayIterator`, whose `next` reads the array and nothing else.
-fn array_iterators(db: &dyn crate::Db, body: &MirFunctionBody<'_>, arity: usize) -> Vec<bool> {
-    let mut definitions = vec![0usize; body.locals.len()];
-    let mut array_iter = vec![false; body.locals.len()];
-    let mut define = |place: &Place| {
-        if let Place::Local(local) = place {
-            definitions[local.0] += 1;
-        }
-    };
-    for block in &body.blocks {
-        for statement in &block.statements {
-            match &statement.kind {
-                StatementKind::Assign { destination, .. } => define(destination),
-                StatementKind::FreshCell { local, .. } => define(&Place::Local(*local)),
-                StatementKind::Drop(_)
-                | StatementKind::Intrinsic { .. }
-                | StatementKind::VirtualFieldStore { .. }
-                | StatementKind::Nop => {}
-            }
-        }
-        if let Some(landing) = block.landing {
-            define(&Place::Local(landing.error_local));
-            define(&Place::Local(landing.context_local));
-        }
-        let Some(terminator) = &block.terminator else {
-            continue;
-        };
-        match terminator {
-            Terminator::VirtualCall { destination, .. } => {
-                define(destination);
-                if let Some(("iter", array, iterator)) =
-                    crate::iteration::unary_iteration_call(db, terminator)
-                    && iterator > arity
-                    && matches!(body.locals[array].ty, RuntimeTy::List(_))
-                {
-                    array_iter[iterator] = true;
-                }
-            }
-            Terminator::NarrowBind { destination, .. } => define(&Place::Local(*destination)),
-            Terminator::Call { destination, .. }
-            | Terminator::SysOp { destination, .. }
-            | Terminator::Await { destination, .. }
-            | Terminator::AwaitAny { destination, .. }
-            | Terminator::ShortCircuit { destination, .. } => define(destination),
-            Terminator::Spawn { future, .. } => define(future),
-            Terminator::Goto { .. }
-            | Terminator::Branch { .. }
-            | Terminator::Switch { .. }
-            | Terminator::Return
-            | Terminator::Unreachable
-            | Terminator::Throw { .. }
-            | Terminator::Rethrow { .. } => {}
-        }
-    }
-    array_iter
-        .iter()
-        .zip(&definitions)
-        .map(|(&iter, &count)| iter && count == 1)
-        .collect()
 }
 
 fn is_primitive(ty: &RuntimeTy) -> bool {
@@ -1515,22 +1341,11 @@ pub const EFFECTS: &[(&str, Effect)] = &[
             leaks_contents: false,
         },
     ),
-    // Copies receiver keys into a fresh array.
+    // A fresh pair holds the receiver's key and value, retaining their sharing.
     (
-        "baml.Map.keys",
+        "baml.Map._entry_at",
         Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Copies receiver values into a fresh array.
-    (
-        "baml.Map.values",
-        Effect {
-            arity: 1,
+            arity: 2,
             keeps: &[],
             returns: Returns::Fresh(&[]),
             compares_keys: false,
@@ -1843,6 +1658,7 @@ impl<'a, 'db> Graph<'a, 'db> {
                 | Constant::String(_)
                 | Constant::Function(_)
                 | Constant::GenericFunction { .. }
+                | Constant::GlobalInitializer(_)
                 | Constant::EnumVariant { .. } => None,
                 // A global's value is shared by every task.
                 Constant::GlobalItem(_) => Some(self.shared_because(Reason::Constant)),
@@ -1927,13 +1743,19 @@ impl<'a, 'db> Graph<'a, 'db> {
                 let contents = Some(self.contents_of(receiver));
                 self.flow(contents, value);
             }
+            // A global's value is shared by every task.
+            StatementKind::StoreGlobal { value, .. } => self.leak(value),
         }
     }
 
     /// The node an rvalue's result belongs to; `None` when it is no object.
     fn rvalue(&mut self, rvalue: &Rvalue<'_>) -> Option<usize> {
         match rvalue {
-            Rvalue::Use(operand) => self.operand(operand),
+            Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
+                self.operand(operand)
+            }
+            // The value the caller passed, when it passed one.
+            Rvalue::Take(place) => self.operand(&Operand::Copy(place.clone())),
             Rvalue::Array(_, elements) => {
                 let array = self.fresh();
                 let contents = Some(self.contents_of(Some(array)));
@@ -1991,18 +1813,20 @@ impl<'a, 'db> Graph<'a, 'db> {
             Rvalue::MakeClosure { .. }
             | Rvalue::MakeVirtualFunction { .. }
             | Rvalue::MakeGenericFunction { .. }
-            | Rvalue::LoadType(_)
+            | Rvalue::LoadType { .. }
             | Rvalue::CurrentPackage
             | Rvalue::TraceHookSettings { .. } => Some(self.shared()),
             // Scalars, or a fresh immutable string or bigint, which no access
             // site synchronizes on.
             Rvalue::BinaryOp { .. }
             | Rvalue::UnaryOp { .. }
+            | Rvalue::Convert { .. }
             | Rvalue::Discriminant(_)
             | Rvalue::TypeTag(_)
             | Rvalue::Len(_)
             | Rvalue::IsType { .. }
             | Rvalue::IsTypeTag { .. }
+            | Rvalue::IsOmitted(_)
             | Rvalue::ConcatStrings(_)
             | Rvalue::SatisfiesBound { .. } => None,
         }

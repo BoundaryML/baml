@@ -171,7 +171,7 @@ fn alloc_metadata<'a>(
             let value = match value {
                 None => Value::NULL,
                 Some(ContextValue::String(value)) => Value::object(vm.alloc_string(value.as_str())),
-                Some(ContextValue::Int(value)) => Value::int(*value),
+                Some(ContextValue::Int(value)) => vm.int_value(*value),
                 Some(ContextValue::Float(value)) => vm.float_value(*value),
                 Some(ContextValue::Bool(value)) => Value::bool(*value),
             };
@@ -244,7 +244,7 @@ fn compose_context(mut options: TraceOptionsData, patch: ContextPatch) -> TraceO
 }
 
 impl BamlPackageTrace for PackageTraceImpl {
-    fn start_span(
+    fn _start_span(
         vm: &mut BexVm,
         target: &Value,
         inputs: Option<&IndexMap<bex_str::BexStr, Value>>,
@@ -294,7 +294,7 @@ impl BamlPackageTrace for PackageTraceImpl {
         )
     }
 
-    fn context(
+    fn _context(
         vm: &mut BexVm,
         metadata: &IndexMap<bex_str::BexStr, Value>,
         distinct_id: Option<&bex_str::BexStr>,
@@ -367,7 +367,7 @@ impl BamlPackageTrace for PackageTraceImpl {
     reason = "the native _span method implements the BAML internal builder API"
 )]
 impl BamlClassOptions for PackageTraceImpl {
-    fn context(
+    fn _context(
         vm: &mut BexVm,
         options: &Value,
         metadata: &IndexMap<bex_str::BexStr, Value>,
@@ -531,6 +531,7 @@ fn start_span_impl(
                 lambda_path: None,
                 package_name: None,
                 compilation_unit_hash: None,
+                build_id: None,
                 namespace: vec![],
                 argument_layout: None,
                 source_map: None,

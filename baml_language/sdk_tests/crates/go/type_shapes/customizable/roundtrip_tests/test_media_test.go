@@ -177,10 +177,6 @@ func Test_media_constructors_and_accessors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := image.Base64()
-	if err != nil || encoded != mediaBase64 {
-		t.Fatalf("base64 = %q, %v", encoded, err)
-	}
 	assertOptionalString(t, mustImageMime(t, image), mime)
 	if url, err := image.Url(); err != nil || url != nil {
 		t.Fatalf("base64 image URL = %#v, %v; want nil", url, err)
@@ -228,9 +224,6 @@ func Test_media_constructors_and_accessors(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertOptionalString(t, name, filepath.Base(file.Name()))
-	if content, err := video.Base64(); err != nil || content != "cGF5bG9hZA==" {
-		t.Fatalf("file video base64 = %q, %v", content, err)
-	}
 	if _, err := baml_go.NewVideoFromFile(file.Name(), &mime); err == nil {
 		t.Fatal("a missing file was accepted")
 	}
@@ -241,10 +234,6 @@ func Test_media_constructors_and_accessors(t *testing.T) {
 	pdf, err := baml_go.NewPdfFromBase64(mediaBase64, nil)
 	if err != nil {
 		t.Fatal(err)
-	}
-	encodedPdf, err := pdf.Base64()
-	if err != nil || encodedPdf != mediaBase64 {
-		t.Fatalf("pdf base64 = %q, %v", encodedPdf, err)
 	}
 	if got, err := pdf.MimeType(); err != nil || got != nil {
 		t.Fatalf("base64 PDF MIME type = %#v, %v; want nil", got, err)

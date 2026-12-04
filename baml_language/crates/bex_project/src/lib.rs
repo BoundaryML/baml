@@ -20,10 +20,10 @@ pub use bex_engine::HostCapture;
 #[cfg(target_arch = "wasm32")]
 pub use bex_engine::configure_workerd_runtime;
 pub use bex_engine::{
-    BexEngine, CANCELLED_PANIC_CLASS, EngineError, FunctionCallContext, FunctionCallContextBuilder,
-    InheritedInvocationState, InvocationCapture, UnhandledSpawnError, UnhandledSpawnErrorHandler,
-    is_cancelled_engine_error,
-    logger::{TraceLogDrainReport, TraceLogMetadata, TraceLogger},
+    BexCallArg, BexEngine, CANCELLED_PANIC_CLASS, EngineError, FunctionCallContext,
+    FunctionCallContextBuilder, InheritedInvocationState, InvocationCapture, UnhandledSpawnError,
+    UnhandledSpawnErrorHandler, is_cancelled_engine_error,
+    logger::{LogLevel, TraceLogDrainReport, TraceLogMetadata, TraceLogger},
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use bex_engine::{
@@ -462,7 +462,7 @@ mod bytecode_artifact_tests {
         let files = HashMap::from([(
             FsPath::from_str("/p/a.baml".to_string()),
             r#"
-client StartupClient = openai.ResponsesClient.new(model = fail_startup());
+const StartupClient = openai.ResponsesClient.new(model = fail_startup());
 
 function fail_startup() -> string {
     baml.sys.panic("package initializer failed")

@@ -48,6 +48,51 @@ class ManagedVersion {
         ManagedVersion { value: value }
     }
 
+    // SemVer precedence ignores build metadata; release versions outrank prereleases.
+    function is_newer_than(self, other: ManagedVersion) -> bool {
+        let left = self.value.split("+")[0];
+        let right = other.value.split("+")[0];
+        let left_core = left.split("-")[0];
+        let right_core = right.split("-")[0];
+        let a = left_core.split(".");
+        let b = right_core.split(".");
+        let index = 0;
+        while (index < 3) {
+            let x = bigint.parse(a[index]);
+            let y = bigint.parse(b[index]);
+            if (x != y) {
+                return x > y;
+            }
+            index += 1;
+        }
+        let left_pre = left.slice(left_core.length(), left.length());
+        let right_pre = right.slice(right_core.length(), right.length());
+        if (left_pre == "" || right_pre == "") {
+            return left_pre == "" && right_pre != "";
+        }
+        let a = left_pre.slice(1, left_pre.length()).split(".");
+        let b = right_pre.slice(1, right_pre.length()).split(".");
+        let index = 0;
+        while (index < a.length() && index < b.length()) {
+            let x = a[index];
+            let y = b[index];
+            if (x != y) {
+                let number = baml.regex.new("^[0-9]+$");
+                let x_numeric = number.has_match(x);
+                let y_numeric = number.has_match(y);
+                if (x_numeric && y_numeric) {
+                    return bigint.parse(x) > bigint.parse(y);
+                }
+                if (x_numeric != y_numeric) {
+                    return !x_numeric;
+                }
+                return x > y;
+            }
+            index += 1;
+        }
+        a.length() > b.length()
+    }
+
     implements baml.ToString {
         function to_string(self) -> string {
             self.value
@@ -193,43 +238,14 @@ class ChannelSelector {
     }
 
     function refresh_channel_impl(self) -> null {
-        let config = document(config_path());
-        if let update: baml.toml.Table = table_at(config, "update", config_path()) {
-            match (update.items.get("auto_check")) {
-                null | true => {},
-                _ => {
-                    return null;
-                },
-            }
-        }
-        let cache = ReleaseStore.new().cache;
-        baml.fs.mkdir(cache, baml.fs.MkdirOptions { recursive: true });
-        let marker = `${cache}/${self.value}.last-check`;
-        let lock = try_lock(`${marker}.lock`)
-            ?? return null;
-        defer { lock.close(); }
-        let checked = if (baml.fs.exists(marker)) {
-            bigint.parse(baml.fs.read(marker)) catch (error) {
-                baml.errors.ParseError => null
-            }
-        } else {
+        passive_refresh(self.value, () -> null {
+            ReleaseStore.new().manifest(
+                self.value,
+                true,
+                timeout_seconds = PASSIVE_REFRESH_TIMEOUT_SECONDS,
+            );
             null
-        };
-        if let checked: bigint = checked {
-            if (
-                baml.time.Instant.from_timestamp_milliseconds(checked).elapsed().to_milliseconds()
-                    < CHANNEL_REFRESH_INTERVAL.to_milliseconds()
-            ) {
-                return null;
-            }
-        }
-        // Failed attempts count too, so an offline user does not pay a timeout on every launch.
-        baml.fs.write(marker, baml.time.Instant.now().to_timestamp_milliseconds().to_string());
-        ReleaseStore.new().manifest(
-            self.value,
-            true,
-            timeout_seconds = PASSIVE_REFRESH_TIMEOUT_SECONDS,
-        );
+        });
 
         null
     }

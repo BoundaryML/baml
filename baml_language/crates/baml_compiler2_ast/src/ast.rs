@@ -62,10 +62,6 @@ pub enum TypeExprKind {
     Never,
     /// `Uint8Array` (binary data) type
     Uint8Array,
-    /// Media types
-    Media {
-        kind: baml_base::MediaKind,
-    },
     /// T?
     Optional {
         inner: Box<TypeExpr>,
@@ -248,7 +244,6 @@ impl TypeExpr {
             | TypeExprKind::Uint8Array
             | TypeExprKind::Never
             | TypeExprKind::Literal { .. }
-            | TypeExprKind::Media { .. }
             | TypeExprKind::Unknown
             | TypeExprKind::Type
             | TypeExprKind::Error
@@ -338,7 +333,6 @@ impl std::fmt::Display for TypeExprKind {
             TypeExprKind::Null => write!(f, "null"),
             TypeExprKind::Never => write!(f, "never"),
             TypeExprKind::Uint8Array => write!(f, "uint8array"),
-            TypeExprKind::Media { kind, .. } => write!(f, "{}", format!("{kind:?}").to_lowercase()),
             TypeExprKind::Optional { inner, .. } => {
                 write_postfix_base(f, inner)?;
                 write!(f, "?")
@@ -526,7 +520,10 @@ impl ExprBody {
                 format!("{}?.{member}", self.display_expr_inner(*base, depth + 1))
             }
             Expr::Upcast { base, target } => {
-                format!("{}.as<{target}>", self.display_expr_inner(*base, depth + 1))
+                format!(
+                    "{}.upcast<{target}>()",
+                    self.display_expr_inner(*base, depth + 1)
+                )
             }
             Expr::QualifiedPath {
                 qself,
@@ -927,6 +924,49 @@ impl MapExprEntry {
     }
 }
 
+/// One member of a map literal, in source order. The order is semantic: a
+/// later member overrides an earlier one that has an equal key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MapExprMember {
+    /// `key: value`
+    Entry(MapExprEntry),
+    /// `...map`: every entry of the map, copied in at this position.
+    Spread(ExprId),
+}
+
+impl MapExprMember {
+    pub fn entry(key: ExprId, value: ExprId) -> Self {
+        Self::Entry(MapExprEntry::explicit(key, value))
+    }
+
+    /// The member's subexpressions, in evaluation order.
+    pub fn exprs(&self) -> impl Iterator<Item = ExprId> + use<> {
+        let (first, second) = match self {
+            Self::Entry(entry) => (entry.key, Some(entry.value)),
+            Self::Spread(expr) => (*expr, None),
+        };
+        std::iter::once(first).chain(second)
+    }
+}
+
+/// One element of a list literal, in source order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayExprElement {
+    /// `value`
+    Item(ExprId),
+    /// `...list`: every element of the list, copied in at this position.
+    Spread(ExprId),
+}
+
+impl ArrayExprElement {
+    /// The element's expression: the value, or the spread's operand.
+    pub fn expr(self) -> ExprId {
+        match self {
+            Self::Item(expr) | Self::Spread(expr) => expr,
+        }
+    }
+}
+
 /// Expressions — modeled after `Expr` in `body.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
@@ -1031,14 +1071,18 @@ pub enum Expr {
         fields: Vec<ObjectExprField>,
         spreads: Vec<SpreadField>,
     },
+    /// `[a, ...b]`. A spread copies the elements of its operand into the
+    /// new list; it never makes the new list an alias of the operand.
     Array {
-        elements: Vec<ExprId>,
+        elements: Vec<ArrayExprElement>,
     },
     Tuple {
         elements: Vec<ExprId>,
     },
+    /// `{ k: v, ...m }`. A spread copies the entries of its operand into the
+    /// new map.
     Map {
-        entries: Vec<MapExprEntry>,
+        members: Vec<MapExprMember>,
     },
     Block {
         stmts: Vec<StmtId>,
@@ -1051,7 +1095,7 @@ pub enum Expr {
         base: ExprId,
         member: Name,
     },
-    /// Explicit static projection/upcast: `expr.as<T>`.
+    /// Explicit static projection/upcast: `expr.upcast<T>()`.
     Upcast {
         base: ExprId,
         target: TypeExpr,
@@ -1582,7 +1626,14 @@ pub type Literal = baml_base::Literal;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LetOrigin {
     Source,
-    Client,
+    /// The global lowering synthesizes for a file with tests
+    /// (`$tests_<file>`): a `testing.TestFile` holding the file's registrar,
+    /// listed by the package's `$tests`.
+    TestFile,
+    /// The global one file of a package with tests also declares (`$tests`):
+    /// every file's `$tests_<file>`, in file order. It is how the testing
+    /// package finds a package's tests.
+    TestList,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1594,8 +1645,8 @@ pub enum FunctionOrigin {
     /// methods generated on every user class).
     AutoDerive,
     /// The per-file test registrar lowering synthesizes for a file with
-    /// tests (`$init_test_<file>`): the one function a package's
-    /// `$init_test` chainer calls per file.
+    /// tests (`$init_test_<file>`): the function the file's
+    /// `$tests_<file>` global holds.
     TestInitializer,
 }
 
@@ -2244,11 +2295,8 @@ pub struct TypeAliasDef {
     pub docstring: Option<String>,
 }
 
-/// A top-level let binding: a global variable (`const NAME: T = expr;` at file
-/// scope), a compiler-generated client binding (`client Name = expr;`), or a
-/// Session submission's persisted root binding. All three share the `$init`
-/// pipeline: the initializer runs once, before any request, and the binding is
-/// immutable afterwards.
+/// A global variable (`const NAME: T = expr;` at file scope). Its initializer
+/// runs once during `$init`, and the binding is immutable afterwards.
 /// Carries an optional `ExprBody` initializer that flows through TIR type-checking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LetDef {

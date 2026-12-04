@@ -104,65 +104,6 @@ function main() -> bool[] {
     assert_eq!(closed, [false, true]);
 }
 
-/// A session redeclares a class with a `cleanup` method it did not have: the
-/// new class's instances are finalized, the old class's are not.
-#[tokio::test]
-async fn a_session_republish_that_adds_cleanup_finalizes_new_instances() {
-    let output = baml_test!(
-        r####"
-function main() -> string[] {
-  let s = reflect.Session.new();
-  s.eval(`let log = ["start"]`);
-  s.eval(`class R { tag string
-    sink string[] }`);
-  s.eval(`function make(tag: string, sink: string[]) -> null throws never { let r = R { tag: tag, sink: sink }; r.sink.push("made " + tag); null }`);
-  s.eval(`make("v1", log)`);
-  s.eval(`class R { tag string
-    sink string[]
-    function cleanup(self) -> void { self.sink.push("cleaned " + self.tag); } }`);
-  s.eval(`function make2(tag: string, sink: string[]) -> null throws never { let r = R { tag: tag, sink: sink }; r.sink.push("made " + tag); null }`);
-  s.eval(`make2("v2", log)`);
-  baml.sys.collect_garbage();
-  s.eval<string[]>(`log`)
-}
-"####
-    );
-    assert_eq!(
-        strings(output.result),
-        ["start", "made v1", "made v2", "cleaned v2"]
-    );
-}
-
-/// A session redeclares a class without the `cleanup` method it had: an
-/// instance of the old class that died before the redeclaration is still
-/// finalized, and the new class's instances are not.
-#[tokio::test]
-async fn a_session_republish_that_removes_cleanup_still_finalizes_old_instances() {
-    let output = baml_test!(
-        r####"
-function main() -> string[] {
-  let s = reflect.Session.new();
-  s.eval(`let log = ["start"]`);
-  s.eval(`class R { tag string
-    sink string[]
-    function cleanup(self) -> void { self.sink.push("cleaned " + self.tag); } }`);
-  s.eval(`function make(tag: string, sink: string[]) -> null throws never { let r = R { tag: tag, sink: sink }; r.sink.push("made " + tag); null }`);
-  s.eval(`make("v1", log)`);
-  s.eval(`class R { tag string
-    sink string[] }`);
-  s.eval(`function make2(tag: string, sink: string[]) -> null throws never { let r = R { tag: tag, sink: sink }; r.sink.push("made " + tag); null }`);
-  s.eval(`make2("v2", log)`);
-  baml.sys.collect_garbage();
-  s.eval<string[]>(`log`)
-}
-"####
-    );
-    assert_eq!(
-        strings(output.result),
-        ["start", "made v1", "made v2", "cleaned v1"]
-    );
-}
-
 /// An instance built through reflection (`reflect.Class.instantiate`) of a
 /// class with a `cleanup` method is finalized like one built by a literal.
 #[tokio::test]
@@ -191,4 +132,45 @@ function main() -> string[] {
 "####
     );
     assert_eq!(strings(output.result), ["created", "cleaned"]);
+}
+
+/// Building an instance of a class with `cleanup` is an effect: the
+/// collector runs the finalizer when the instance dies. An instance nothing
+/// reads is still built, at every optimization level, whether the literal
+/// is written in place or reached through a call the optimizer inlines.
+#[tokio::test]
+async fn an_instance_nothing_reads_is_still_finalized() {
+    use baml_tests::engine::{OptLevel, run_test};
+    let source = r####"
+class Resource {
+  log: string[],
+  function cleanup(self) -> void {
+    self.log.push("cleaned");
+  }
+}
+
+function make(log: string[]) -> Resource { Resource { log: log } }
+
+function abandon(log: string[]) -> null {
+  let unused = Resource { log: log };
+  let _ = Resource { log: log };
+  let made = make(log);
+  null
+}
+
+function main() -> string[] {
+  let log: string[] = [];
+  abandon(log);
+  baml.sys.collect_garbage();
+  log
+}
+"####;
+    for opt in [OptLevel::Zero, OptLevel::One, OptLevel::Two] {
+        let output = run_test(source, "main", indexmap::IndexMap::new(), opt).await;
+        assert_eq!(
+            strings(output.result),
+            ["cleaned", "cleaned", "cleaned"],
+            "{opt:?}"
+        );
+    }
 }

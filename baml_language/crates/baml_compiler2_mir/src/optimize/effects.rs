@@ -4,15 +4,15 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use baml_type::{Int63, Literal, RuntimeTy};
+use baml_type::{Literal, RuntimeTy};
 
 use crate::{
-    BinOp, Constant, IndexKind, Local, MirFunctionBody, Operand, Place, Rvalue, StatementKind,
-    Terminator, UnaryOp, memory,
+    BinOp, Constant, IndexKind, Local, MirFunctionBody, Operand, OperandKind, Place, Rvalue,
+    StatementKind, Terminator, UnaryOp, memory,
 };
 
-const MIN: i64 = Int63::MIN.get();
-const MAX: i64 = Int63::MAX.get();
+const MIN: i64 = baml_type::int::MIN;
+const MAX: i64 = baml_type::int::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Range {
@@ -222,6 +222,7 @@ impl Facts {
             },
             Rvalue::BinaryOp {
                 op: BinOp::Sub,
+                kind: OperandKind::Int,
                 left,
                 right,
             } => {
@@ -230,7 +231,7 @@ impl Facts {
                 };
                 let rhs = self.range(self.number(right, body)?);
                 let offset = offset.checked_add(rhs.lo)?;
-                (rhs.lo == rhs.hi && rhs.lo >= 0 && offset <= MAX).then_some((local, offset))
+                (rhs.lo == rhs.hi && rhs.lo >= 0).then_some((local, offset))
             }
             _ => None,
         }
@@ -240,11 +241,16 @@ impl Facts {
         match value {
             Rvalue::Use(operand) => Some(self.range(self.number(operand, body)?)),
             Rvalue::Len(_) => Some(Range::LENGTH),
-            Rvalue::BinaryOp { op, left, right } => self
+            Rvalue::BinaryOp {
+                op,
+                kind: OperandKind::Int,
+                left,
+                right,
+            } => self
                 .range(self.number(left, body)?)
                 .arithmetic(*op, self.range(self.number(right, body)?)),
             Rvalue::UnaryOp {
-                op: UnaryOp::Neg,
+                op: UnaryOp::Neg(OperandKind::Int),
                 operand,
             } => Range::exact(0).arithmetic(BinOp::Sub, self.range(self.number(operand, body)?)),
             _ => None,
@@ -292,11 +298,15 @@ impl Facts {
                 let length_value = self.length_value(value, body);
                 let condition = match value {
                     Rvalue::Use(operand) => self.condition(operand),
-                    Rvalue::BinaryOp { op, left, right }
-                        if matches!(
-                            op,
-                            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
-                        ) =>
+                    Rvalue::BinaryOp {
+                        op,
+                        kind: OperandKind::Int,
+                        left,
+                        right,
+                    } if matches!(
+                        op,
+                        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                    ) =>
                     {
                         self.number(left, body).zip(self.number(right, body)).map(
                             |(left, right)| Condition {
@@ -360,8 +370,10 @@ impl Facts {
             StatementKind::FreshCell { local, .. } => self.forget(*local),
             // Aliasing writes may invalidate both a container and references
             // obtained through it. Do not try to infer disjointness here.
+            // Storing a global forgets every fact, as any heap write does.
             StatementKind::Assign { .. }
             | StatementKind::VirtualFieldStore { .. }
+            | StatementKind::StoreGlobal { .. }
             | StatementKind::Intrinsic { .. } => *self = Self::default(),
             StatementKind::Drop(_) | StatementKind::Nop => {}
         }
@@ -406,43 +418,31 @@ impl Facts {
                     (condition.left, left, right),
                     (condition.right, right, left),
                 ] {
+                    // At the edge of the int range there is no neighbour to
+                    // narrow to; leaving the range as it is stays sound.
                     if excluded.lo == excluded.hi {
-                        if range.lo == excluded.lo {
-                            self.constrain(
-                                number,
-                                Range {
-                                    lo: range.lo + 1,
-                                    ..range
-                                },
-                            );
-                        } else if range.hi == excluded.lo {
-                            self.constrain(
-                                number,
-                                Range {
-                                    hi: range.hi - 1,
-                                    ..range
-                                },
-                            );
+                        if range.lo == excluded.lo
+                            && let Some(lo) = range.lo.checked_add(1)
+                        {
+                            self.constrain(number, Range { lo, ..range });
+                        } else if range.hi == excluded.lo
+                            && let Some(hi) = range.hi.checked_sub(1)
+                        {
+                            self.constrain(number, Range { hi, ..range });
                         }
                     }
                 }
             }
             BinOp::Lt | BinOp::Le => {
+                // `x < MIN` and `MAX < x` have no bound to state; leaving the
+                // range as it is stays sound.
                 let strict = i64::from(op == BinOp::Lt);
-                self.constrain(
-                    condition.left,
-                    Range {
-                        lo: MIN,
-                        hi: right.hi - strict,
-                    },
-                );
-                self.constrain(
-                    condition.right,
-                    Range {
-                        lo: left.lo + strict,
-                        hi: MAX,
-                    },
-                );
+                if let Some(hi) = right.hi.checked_sub(strict) {
+                    self.constrain(condition.left, Range { lo: MIN, hi });
+                }
+                if let Some(lo) = left.lo.checked_add(strict) {
+                    self.constrain(condition.right, Range { lo, hi: MAX });
+                }
             }
             BinOp::Gt | BinOp::Ge => self.branch(
                 Condition {
@@ -501,7 +501,7 @@ impl Facts {
                 value,
                 Rvalue::BinaryOp { .. }
                     | Rvalue::UnaryOp {
-                        op: UnaryOp::Neg,
+                        op: UnaryOp::Neg(_),
                         ..
                     }
             ) && self.integer_value(value, body).is_some()
@@ -577,13 +577,6 @@ impl Analysis {
                 // heap location, and every fact here is about one.
                 term if memory::terminator_clobbers(clobber_model, term).heap => {
                     facts = Facts::default();
-                }
-                Terminator::ShortCircuit { destination, .. } => {
-                    if let Place::Local(local) = destination {
-                        facts.forget(*local);
-                    } else {
-                        facts = Facts::default();
-                    }
                 }
                 Terminator::NarrowBind { destination, .. } => facts.forget(*destination),
                 _ => {}

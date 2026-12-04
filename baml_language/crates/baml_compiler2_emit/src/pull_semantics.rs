@@ -6,15 +6,13 @@
 //!
 //! Keeping a single traversal avoids semantic drift between emitter and analysis.
 
-use std::collections::{HashMap, HashSet};
-
 use baml_compiler2_hir_ty::extern_loc::ClassRef;
 use baml_compiler2_mir::{
-    AggregateKind, BinOp, CellId, Constant, IndexKind, Local, Operand, Place, Rvalue, TyTemplate,
-    TypeTest, UnaryOp,
+    AggregateKind, BinOp, CellId, Constant, IndexKind, Local, Operand, OperandKind, Place, Rvalue,
+    TyTemplate, TypeTest, UnaryOp,
 };
 
-use crate::analysis::{LocalClassification, LocalDefUse};
+use crate::analysis::LocalClassification;
 
 /// What to do when pulling a local.
 pub(crate) enum LocalPullAction<'db> {
@@ -45,18 +43,24 @@ pub(crate) trait PullSink<'db> {
         index: Local,
     ) -> Result<(), Self::Error>;
 
-    /// Complete a binary operation after its operands have been pulled. Typed
-    /// code generators can use the operands to select a specialized opcode.
+    /// Complete the typed instruction `op` on operands of `kind` after its
+    /// operands have been pulled. The operands are given for a sink that
+    /// must know where they were read from.
     fn binary_op(
         &mut self,
         op: BinOp,
+        kind: OperandKind,
         left: &Operand<'db>,
         right: &Operand<'db>,
     ) -> Result<(), Self::Error>;
     fn unary_op(&mut self, op: UnaryOp) -> Result<(), Self::Error>;
-    /// Complete `x == null` (or `x != null` when `negate`) after `x` alone
-    /// has been pulled: `null` is a constant with nothing to evaluate.
-    fn null_test(&mut self, negate: bool) -> Result<(), Self::Error>;
+    /// Complete the conversion of the pulled value from `from` to `to`.
+    fn convert(&mut self, from: OperandKind, to: OperandKind) -> Result<(), Self::Error>;
+    /// Complete whether the pulled parameter is the omission sentinel, which
+    /// has been pulled after it.
+    fn omitted_test(&mut self) -> Result<(), Self::Error>;
+    /// Complete `is_type(x, null)` after `x` alone has been pulled.
+    fn null_test(&mut self) -> Result<(), Self::Error>;
     fn concat_strings(&mut self, len: usize) -> Result<(), Self::Error>;
 
     fn alloc_array(&mut self, element_ty: &TyTemplate, len: usize) -> Result<(), Self::Error>;
@@ -288,69 +292,6 @@ pub(crate) fn walk_call_indirect_operands<'db, S: PullSink<'db>>(
     walk_call_direct_args(sink, &args[value_count..])
 }
 
-/// Resolve a call operand to a statically-known function item through
-/// `Virtual`/`CopyOf` forwarding chains.
-pub(crate) fn resolve_constant_function_item<'db>(
-    operand: &Operand<'db>,
-    classifications: &HashMap<Local, LocalClassification>,
-    def_use: &HashMap<Local, LocalDefUse<'db>>,
-) -> Option<baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>> {
-    resolve_constant_function_item_inner(operand, classifications, def_use, &mut HashSet::new())
-}
-
-fn resolve_constant_function_item_inner<'db>(
-    operand: &Operand<'db>,
-    classifications: &HashMap<Local, LocalClassification>,
-    def_use: &HashMap<Local, LocalDefUse<'db>>,
-    visited_locals: &mut HashSet<Local>,
-) -> Option<baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>> {
-    match operand {
-        Operand::Constant(Constant::Function(func)) => Some(*func),
-        Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => {
-            if !visited_locals.insert(*local) {
-                return None;
-            }
-
-            match classifications.get(local).copied() {
-                Some(LocalClassification::Virtual) => {
-                    let def = def_use.get(local).and_then(|du| du.def.as_ref())?;
-                    let Rvalue::Use(inner) = &def.rvalue else {
-                        return None;
-                    };
-                    resolve_constant_function_item_inner(
-                        inner,
-                        classifications,
-                        def_use,
-                        visited_locals,
-                    )
-                }
-                Some(LocalClassification::CopyOf) => {
-                    let def = def_use.get(local).and_then(|du| du.def.as_ref())?;
-                    let Rvalue::Use(copy_operand) = &def.rvalue else {
-                        return None;
-                    };
-                    let source = match copy_operand {
-                        Operand::Copy(Place::Local(source))
-                        | Operand::Move(Place::Local(source)) => *source,
-                        _ => return None,
-                    };
-                    if source == *local {
-                        return None;
-                    }
-                    resolve_constant_function_item_inner(
-                        &Operand::copy_local(source),
-                        classifications,
-                        def_use,
-                        visited_locals,
-                    )
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
 /// Shared pull for `Return` value place (`_0`).
 pub(crate) fn walk_return_value<'db, S: PullSink<'db>>(sink: &mut S) -> Result<(), S::Error> {
     walk_place_pull(sink, &Place::Local(Local(0)))
@@ -410,19 +351,35 @@ pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
 ) -> Result<(), S::Error> {
     match rvalue {
         Rvalue::TraceHookSettings { with_settings } => sink.trace_hook_settings(*with_settings),
-        Rvalue::Use(operand) => walk_operand_pull(sink, operand),
-        Rvalue::BinaryOp { op, left, right } => {
-            if let Some((tested, negate)) = rvalue.null_test() {
-                walk_operand_pull(sink, tested)?;
-                return sink.null_test(negate);
-            }
+        Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
+            walk_operand_pull(sink, operand)
+        }
+        // The parameter compared with the omission sentinel.
+        Rvalue::IsOmitted(place) => {
+            let tested = Operand::Copy(place.clone());
+            let omitted = Operand::Constant(Constant::OmittedArg);
+            walk_operand_pull(sink, &tested)?;
+            walk_operand_pull(sink, &omitted)?;
+            sink.omitted_test()
+        }
+        Rvalue::Take(place) => walk_operand_pull(sink, &Operand::Copy(place.clone())),
+        Rvalue::BinaryOp {
+            op,
+            kind,
+            left,
+            right,
+        } => {
             walk_operand_pull(sink, left)?;
             walk_operand_pull(sink, right)?;
-            sink.binary_op(*op, left, right)
+            sink.binary_op(*op, *kind, left, right)
         }
         Rvalue::UnaryOp { op, operand } => {
             walk_operand_pull(sink, operand)?;
             sink.unary_op(*op)
+        }
+        Rvalue::Convert { from, to, operand } => {
+            walk_operand_pull(sink, operand)?;
+            sink.convert(*from, *to)
         }
         Rvalue::ConcatStrings(parts) => {
             for part in parts {
@@ -464,6 +421,7 @@ pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
             AggregateKind::Class {
                 class,
                 type_arg_templates,
+                ..
             } => {
                 let ntypeargs = u16::try_from(type_arg_templates.len())
                     .expect("type_arg_templates count fits in u16");
@@ -505,6 +463,9 @@ pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
         Rvalue::Len(place) => sink.len_of_place(place),
         Rvalue::IsType { operand, test } => {
             walk_operand_pull(sink, operand)?;
+            if rvalue.null_test().is_some() {
+                return sink.null_test();
+            }
             sink.is_type(test)
         }
         Rvalue::IsTypeTag { operand, tag } => {
@@ -572,7 +533,7 @@ pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
             walk_operand_pull(sink, value)?;
             sink.make_generic_function_from_value(type_arg_templates.len())
         }
-        Rvalue::LoadType(template) => sink.load_type(template),
+        Rvalue::LoadType { template, .. } => sink.load_type(template),
         Rvalue::CurrentPackage => sink.load_current_package(),
     }
 }

@@ -92,8 +92,7 @@ fn primitive_member(vm: &BexVm, value: Value, ty: &Ty) -> Option<bool> {
         Ty::Bool => Primitive::Bool,
         Ty::Null => Primitive::Null,
         Ty::Uint8Array => Primitive::Uint8Array,
-        Ty::Media(_)
-        | Ty::Literal(..)
+        Ty::Literal(..)
         | Ty::Class(..)
         | Ty::Interface(..)
         | Ty::Enum(_)
@@ -168,6 +167,7 @@ pub fn value_primitive(vm: &BexVm, value: Value) -> Option<Primitive> {
     }
     match vm.get_object(value.as_object_ptr()?) {
         Object::Float(_) => Some(Primitive::Float),
+        Object::Int(_) => Some(Primitive::Int),
         Object::Bigint(_) => Some(Primitive::Bigint),
         Object::String(_) => Some(Primitive::String),
         Object::Uint8Array(_) => Some(Primitive::Uint8Array),

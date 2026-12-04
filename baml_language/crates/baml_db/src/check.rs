@@ -619,8 +619,8 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 Some(baml_compiler2_hir_ty::cleanup::CleanupMethod::Finalizer) | None => {}
             }
         }
-        // TOP-LEVEL DECLARATION effect diagnostics: io reachable from a
-        // `client`/`let` initializer, which `$init` cannot run (E0158).
+        // Global initializer effect diagnostics: io reachable from
+        // an initializer, which `$init` cannot run (E0163).
         //
         // Parse-tainted declarations are skipped for the same reason inference
         // findings are above: recovery rebuilds a broken initializer into some
@@ -1956,6 +1956,7 @@ fn new_tir_diagnostic(
         error,
         TirTypeError::TypeMismatch { .. }
             | TirTypeError::UnitExpected { .. }
+            | TirTypeError::SpreadTypeMismatch { .. }
             | TirTypeError::ListPatternNeverMatches { .. }
     ) {
         let base = runtime_type::mismatched_types();
@@ -2219,7 +2220,7 @@ fn source_aware_tir_type_error_message(
             }
         }
         // Both spellings that write an interface qualifier report here:
-        // `x.as<T>` and `(Base as T).item`.
+        // `x.upcast<T>()` and `(Base as T).item`.
         TirTypeError::InvalidInterfaceUpcastTarget { target } => {
             format!("expected an interface qualifier, got {}", ty(target))
         }
@@ -2275,6 +2276,8 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::ConditionAlwaysConstant { .. }
         | TirTypeError::UncalledFunctionInCondition { .. } => DiagnosticId::ConditionAlwaysConstant,
         TirTypeError::UnitExpected { .. } => DiagnosticId::TypeMismatch,
+        TirTypeError::SpreadTypeMismatch { .. } => DiagnosticId::TypeMismatch,
+        TirTypeError::InvalidSpreadOperand { .. } => DiagnosticId::InvalidSpreadOperand,
         TirTypeError::NotCallable { .. } => DiagnosticId::NotCallable,
         TirTypeError::NotIterable { .. } => DiagnosticId::NotCallable,
         TirTypeError::NotIndexable { .. } => DiagnosticId::NotIndexable,
@@ -2370,7 +2373,6 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::BareDefaultKeyword => DiagnosticId::BareDefaultKeyword,
         TirTypeError::TypeDoesNotImplementInterface { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::BlanketBoundNotSatisfied { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::IntegerLiteralOutOfRange { .. } => DiagnosticId::IntegerLiteralOutOfRange,
         TirTypeError::GenericBoundNotInterface { .. } => DiagnosticId::GenericBoundNotInterface,
         // Builtin interfaces (BEP-062, E0153/E0154).
         TirTypeError::BuiltinInterfaceNotImplementable { .. } => {

@@ -185,10 +185,6 @@ macro_rules! define_media_pyclass {
                 self.access_optional_string(py, handle_cffi::media_name, "name")
             }
 
-            fn base64(&self, py: Python<'_>) -> PyResult<String> {
-                self.access_string(py, handle_cffi::media_base64, "base64")
-            }
-
             fn mime_type(&self, py: Python<'_>) -> PyResult<Option<String>> {
                 self.access_optional_string(py, handle_cffi::media_mime_type, "mime_type")
             }
@@ -255,13 +251,14 @@ macro_rules! define_media_pyclass {
                 };
                 let value = if let Some(url) = self.url(py)? {
                     Value::Url(url)
-                } else if let Some(name) = self.name(py)? {
-                    Value::FileContent(BamlValueMediaFileContent {
-                        name,
-                        base64: self.base64(py)?,
-                    })
                 } else {
-                    Value::Base64(self.base64(py)?)
+                    let base64 = self.access_string(py, handle_cffi::media_base64, "base64")?;
+                    match self.name(py)? {
+                        Some(name) => {
+                            Value::FileContent(BamlValueMediaFileContent { name, base64 })
+                        }
+                        None => Value::Base64(base64),
+                    }
                 };
                 Ok(BamlValueMedia {
                     media: media as i32,

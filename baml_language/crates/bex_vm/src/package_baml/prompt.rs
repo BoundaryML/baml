@@ -79,6 +79,11 @@ impl StructuralRenderSink for PromptContentSink {
             .push(Arc::new(PromptAstSimple::String(text.to_string())));
     }
 
+    fn is_special(vm: &BexVm, value: Value) -> bool {
+        super::json::read_media_value(vm, value).is_some()
+            || cache_delimiter_args(vm, value).is_some()
+    }
+
     fn try_push_special(&mut self, vm: &BexVm, value: Value) -> Result<bool, VmRustFnError> {
         if let Some(media) = super::json::read_media_value(vm, value) {
             self.parts.push(Arc::new(PromptAstSimple::Media(media)));
@@ -406,7 +411,7 @@ fn prompt_metadata_value(vm: &mut BexVm, metadata: serde_json::Value) -> Value {
 fn prompt_content_values(vm: &mut BexVm, content: &PromptAstSimple) -> Vec<Value> {
     match content {
         PromptAstSimple::String(text) => vec![Value::object(vm.alloc_string(text.clone()))],
-        PromptAstSimple::Media(media) => vec![vm.alloc_media(media.clone())],
+        PromptAstSimple::Media(media) => vec![vm.alloc_media(media)],
         PromptAstSimple::CacheDelimiter(args) => {
             let class = vm.lang_object(crate::lang_items::AI_CACHE_DELIMITER);
             let args = super::json::serde_to_value(vm, args);
@@ -493,7 +498,8 @@ impl BamlNamespaceInternal for PackageAiImpl {
         let mut pending = Vec::new();
         for value in values.iter().copied() {
             if role_fields(vm, value).is_none()
-                && let Err(e) = collect_to_string_overrides(vm, value, &mut pending)
+                && let Err(e) =
+                    collect_to_string_overrides::<PromptContentSink>(vm, value, &mut pending)
             {
                 return NativeCallResult::Error(e.into());
             }

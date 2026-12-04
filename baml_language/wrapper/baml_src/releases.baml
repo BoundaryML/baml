@@ -121,7 +121,7 @@ class ReleaseStore {
             "manifest_path": `${self.cache}/version/${release.version}.json`,
             "manifest_base_url": self.base,
         };
-        let text = fields.keys().reduce(
+        let text = fields.keys().collect().reduce(
             (text: string, key: string) -> string {
                 edit_config(text, ["channels", name, key], fields[key])
             },

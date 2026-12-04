@@ -1891,6 +1891,12 @@ fn render_keyword_as() {
 }
 
 #[test]
+fn render_keyword_upcast() {
+    let output = capture_keyword("upcast");
+    insta::assert_snapshot!(output);
+}
+
+#[test]
 fn render_keyword_projection() {
     let output = capture_keyword("projection");
     insta::assert_snapshot!(output);
@@ -1940,15 +1946,15 @@ fn dispatch_keyword_interfaces() {
 }
 
 #[test]
-fn dispatch_keyword_google_ai_documents_enterprise_vertex_delegation() {
+fn dispatch_keyword_google_ai_documents_gemini_client() {
     let db = simple_project();
     let output = describe_via_dispatch(&db, "google-ai");
     assert!(
         output.contains("Google AI Studio API")
             && output.contains("gemini-3.5-flash")
-            && output.contains("GOOGLE_GENAI_USE_ENTERPRISE=true")
-            && output.contains("passthrough to the `vertex-ai` backend"),
-        "google-ai documentation must explain enterprise delegation to Vertex AI:\n{output}"
+            && output.contains("GOOGLE_API_KEY")
+            && output.contains("google.GeminiClient.new"),
+        "google-ai documentation must explain the Gemini Developer API client:\n{output}"
     );
 }
 
@@ -1959,7 +1965,7 @@ fn dispatch_keyword_vertex_ai_documents_google_cloud_setup() {
     assert!(
         output.contains("Google Cloud Vertex AI")
             && output.contains("gemini-3.1-pro-preview")
-            && output.contains("location \"global\"")
+            && output.contains("location = \"global\"")
             && output.contains("GOOGLE_CLOUD_PROJECT")
             && output.contains("Application Default Credentials"),
         "vertex-ai documentation must explain Google Cloud setup:\n{output}"

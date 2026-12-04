@@ -336,6 +336,7 @@ impl TraceSnapshotBuilder {
             }
             Object::Bigint(value) => self.alloc(TraceValue::Bigint(value.to_string())),
             Object::Float(value) => self.alloc(TraceValue::Float(*value)),
+            Object::Int(value) => self.alloc(TraceValue::Int(*value)),
             Object::Uint8Array(bytes) => {
                 let bytes = bytes.lock();
                 let mut copied = Vec::new();
@@ -392,8 +393,12 @@ impl TraceSnapshotBuilder {
                     self.alloc(TraceValue::Map(entries))
                 }
             }
-            Object::Instance => {
+            Object::Instance => 'instance: {
                 let instance = unsafe { InstanceRef::of(ptr) }.expect("an instance pointer");
+                // Media is traced as the value it is, not as its fields.
+                if let Some(media) = bex_vm::package_baml::media::read_media(instance) {
+                    break 'instance self.copy_media(&media);
+                }
                 let class = instance.class_object();
                 let mut fields = Self::vec_with_capacity(class.instance_fields().len())?;
                 for (field, value) in class.instance_fields().iter().zip(instance.fields()) {
@@ -401,6 +406,7 @@ impl TraceSnapshotBuilder {
                     let value = match value {
                         Field::Value(value) => self.copy_value(heap, permit, value)?,
                         Field::Float(float) => self.alloc(TraceValue::Float(float))?,
+                        Field::Int(int) => self.alloc(TraceValue::Int(int))?,
                     };
                     fields.push((name, value));
                 }
@@ -412,15 +418,10 @@ impl TraceSnapshotBuilder {
                     fields,
                 })
             }
-            // Media is traced as the value it is; a rendered prompt and a
-            // host's value are omitted. Any other instance is its declaration
+            // A rendered prompt and a host's value are omitted. Any other instance is its declaration
             // and type arguments, with no fields: the payload records nothing
             // a reader could use.
             Object::RustInstance(instance) => match &instance.payload {
-                bex_vm_types::RustPayload::Image(media)
-                | bex_vm_types::RustPayload::Audio(media)
-                | bex_vm_types::RustPayload::Pdf(media)
-                | bex_vm_types::RustPayload::Video(media) => self.copy_media(media),
                 bex_vm_types::RustPayload::Prompt(_) => {
                     self.omitted(TraceOmissionReason::UnsupportedValue, "prompt AST")
                 }
@@ -598,7 +599,8 @@ fn unsupported_object_message(object: &Object) -> &'static str {
         | Object::Instance
         | Object::RustInstance(_)
         | Object::Variant(_)
-        | Object::Float(_) => "unsupported value",
+        | Object::Float(_)
+        | Object::Int(_) => "unsupported value",
     }
 }
 
@@ -839,6 +841,7 @@ mod tests {
         let class = permit
             .tlab_mut()
             .alloc(Object::Class(Box::new(bex_vm_types::Class {
+                media: None,
                 declared_crossing: baml_type::ClassCrossing::HostValue,
                 path: bex_vm_types::types::LocalName::new(
                     Vec::new(),
@@ -908,37 +911,56 @@ mod tests {
             "aW1hZ2UtYnl0ZXM=".into(),
             Some("image/png"),
         );
-        // The trace reads only the payload, so the class is bare.
-        let class = permit
-            .tlab_mut()
-            .alloc(Object::Class(Box::new(bex_vm_types::Class {
-                declared_crossing: baml_type::ClassCrossing::Media(ConcreteMediaKind::Image),
-                path: bex_vm_types::types::LocalName::new(
-                    Vec::new(),
-                    baml_type::Name::new("Image"),
-                ),
-                body: bex_vm_types::ClassBody::RustType(baml_base::RustPayloadKind::Image),
-                description: None,
-                alias: None,
-                docstring: None,
-                other: indexmap::IndexMap::default(),
-                type_tag: baml_type::typetag::TypeTag::from_i64(300),
-                stream_done: false,
-                cleanup: None,
-                methods: indexmap::IndexMap::new(),
-                generic_param_count: 0,
-                owner: bex_vm_types::types::Owner::anonymous(),
-                telemetry_definition: bex_vm_types::DefinitionCell::default(),
-                redact: false,
-            })));
-        let media_ptr =
-            permit
-                .tlab_mut()
-                .alloc(Object::RustInstance(bex_vm_types::RustInstance::new(
-                    class,
-                    bex_vm_types::ThinVec::new(),
-                    bex_vm_types::RustPayload::media(media),
-                )));
+        // A media value is an instance of a class whose fields hold it.
+        let field = |name: &str| bex_vm_types::ClassField {
+            name: name.into(),
+            field_type: baml_type::RuntimeTy::Null,
+            field_template: baml_type::TyTemplate::Null,
+            description: None,
+            alias: None,
+            docstring: None,
+            other: indexmap::IndexMap::new(),
+            skip: false,
+            stream_done: false,
+            must_exist: false,
+            runtime_type: None,
+            json_fallback: false,
+            json_flatten: false,
+            json_rename: None,
+            json_omit_null: false,
+            redact: false,
+        };
+        let class = bex_vm_types::Class {
+            media: Some(baml_type::MediaKind::Image),
+            declared_crossing: baml_type::ClassCrossing::Media(ConcreteMediaKind::Image),
+            path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Image")),
+            body: bex_vm_types::ClassBody::Fields(
+                ["_url", "_bytes", "_base64", "_mime_type", "_name"]
+                    .into_iter()
+                    .map(field)
+                    .collect(),
+            ),
+            description: None,
+            alias: None,
+            docstring: None,
+            other: indexmap::IndexMap::default(),
+            type_tag: baml_type::typetag::TypeTag::from_i64(300),
+            stream_done: false,
+            cleanup: None,
+            methods: indexmap::IndexMap::new(),
+            generic_param_count: 0,
+            owner: bex_vm_types::types::Owner::anonymous(),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            redact: false,
+        };
+        let names = bex_vm::package_baml::media::field_names(&class);
+        let class = permit.tlab_mut().alloc(Object::Class(Box::new(class)));
+        let fields = bex_vm::package_baml::media::media_fields(
+            &names,
+            &media,
+            bex_heap::HeapPermit::holder_mut(&mut permit),
+        );
+        let media_ptr = permit.tlab_mut().alloc_instance(class, fields);
         let trace_heap = TraceHeap::new();
 
         let handle =

@@ -11,11 +11,11 @@
 //!
 //! Panics are orthogonal to the `throws` contract (see `math.baml`), so every
 //! signature stays `throws never`:
-//!   - `int << int` truncates: bits shifted past the 63-bit width are
-//!     discarded, so `1 << 62` is `int.min_value()` and any count at or past 63
+//!   - `int << int` truncates: bits shifted past the 64-bit width are
+//!     discarded, so `1 << 63` is `int.min_value()` and any count at or past 64
 //!     gives `0`. Only a negative count raises `baml.panics.NegativeBitShift`.
 //!   - `int << bigint` does not truncate: the `bigint` count widens the shifted
-//!     value first, so no bits are lost and `1 << 62n` is the exact `bigint`,
+//!     value first, so no bits are lost and `1 << 63n` is the exact `bigint`,
 //!     not `int.min_value()`.
 //!   - `int >> int` raises `baml.panics.NegativeBitShift` on a negative count; a
 //!     count past every bit saturates to the sign (arithmetic shift).
@@ -279,4 +279,49 @@ implement ShiftRight<bigint> for bigint {
     function shr(self, rhs: bigint) -> bigint throws never {
         $rust_function
     }
+}
+
+// ==== operator dispatch drivers ====
+
+/// (internal) Runtime double dispatch for `a & b` through `baml.ops.BitAnd`,
+/// for operands whose static types do not pin one `implement` (a user type,
+/// a union, an interface-existential or a type variable). See
+/// `baml.ops.__union_add` for why these drivers exist and what the `unknown`
+/// parameters and result mean.
+//baml:mut_vm
+//baml:may_yield
+function __union_bit_and(a: unknown, b: unknown) -> unknown throws never {
+    $rust_function
+}
+
+/// (internal) Runtime double dispatch for `a | b` through `baml.ops.BitOr`.
+/// See `baml.ops.__union_bit_and`.
+//baml:mut_vm
+//baml:may_yield
+function __union_bit_or(a: unknown, b: unknown) -> unknown throws never {
+    $rust_function
+}
+
+/// (internal) Runtime double dispatch for `a ^ b` through `baml.ops.BitXor`.
+/// See `baml.ops.__union_bit_and`.
+//baml:mut_vm
+//baml:may_yield
+function __union_bit_xor(a: unknown, b: unknown) -> unknown throws never {
+    $rust_function
+}
+
+/// (internal) Runtime double dispatch for `a << b` through
+/// `baml.ops.ShiftLeft`. See `baml.ops.__union_bit_and`.
+//baml:mut_vm
+//baml:may_yield
+function __union_shl(a: unknown, b: unknown) -> unknown throws never {
+    $rust_function
+}
+
+/// (internal) Runtime double dispatch for `a >> b` through
+/// `baml.ops.ShiftRight`. See `baml.ops.__union_bit_and`.
+//baml:mut_vm
+//baml:may_yield
+function __union_shr(a: unknown, b: unknown) -> unknown throws never {
+    $rust_function
 }

@@ -4,8 +4,6 @@
 // decoding still follows what each call asks: both namings, a collection that
 // moves the runtime class a warm answer names, a decode nested inside a
 // provided `from_json`, and a failed union whose message is worked out once.
-// (A session republish that adds a `FromJson` impl to a warm type is covered
-// by `ns_impl_resolution_cache`.)
 
 // ─── each naming keeps its own answers ───────────────────────────────────────
 

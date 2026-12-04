@@ -18,7 +18,7 @@
 
 use std::ops::Index;
 
-use baml_base::{Literal, MediaKind, Name, Path};
+use baml_base::{Literal, Name, Path};
 use la_arena::{Arena, Idx};
 use text_size::TextRange;
 
@@ -60,9 +60,6 @@ pub enum TypeRefKind {
     Never,
     /// `Uint8Array` (binary data).
     Uint8Array,
-    Media {
-        kind: MediaKind,
-    },
     /// `T?`
     Optional {
         inner: TypeRefId,
@@ -240,7 +237,6 @@ impl std::fmt::Display for TypeRefDisplay<'_> {
             TypeRefKind::Null => write!(f, "null"),
             TypeRefKind::Never => write!(f, "never"),
             TypeRefKind::Uint8Array => write!(f, "uint8array"),
-            TypeRefKind::Media { kind } => write!(f, "{}", format!("{kind:?}").to_lowercase()),
             TypeRefKind::Optional { inner } => {
                 write_postfix_base(store, *inner, f)?;
                 write!(f, "?")
@@ -416,7 +412,6 @@ impl TypeRefBuilder {
             TypeExprKind::Null => TypeRefKind::Null,
             TypeExprKind::Never => TypeRefKind::Never,
             TypeExprKind::Uint8Array => TypeRefKind::Uint8Array,
-            TypeExprKind::Media { kind, .. } => TypeRefKind::Media { kind: *kind },
             TypeExprKind::Optional { inner, .. } => TypeRefKind::Optional {
                 inner: self.lower(inner),
             },

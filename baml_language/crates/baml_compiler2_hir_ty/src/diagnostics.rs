@@ -113,6 +113,68 @@ impl ImplicitUnitForm {
     }
 }
 
+/// The literal a `...spread` is written in. Its operand must statically be
+/// the same kind of container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpreadContainer {
+    /// `[a, ...list]`
+    List,
+    /// `{ k: v, ...map }`
+    Map,
+}
+
+impl SpreadContainer {
+    /// `list` or `map`.
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Map => "map",
+        }
+    }
+
+    /// What the operand's own type contributes to the literal, in the
+    /// singular.
+    pub fn contribution(self) -> &'static str {
+        match self {
+            Self::List => "element",
+            Self::Map => "key and value",
+        }
+    }
+
+    /// What to do about an operand of type `operand` that is no container
+    /// of this kind, as text that continues the message. Empty when the
+    /// type itself says enough.
+    pub fn advice<N: Clone>(self, operand: &baml_type::Ty<N>) -> &'static str {
+        use baml_type::Ty as T;
+        match (self, operand) {
+            // The type was still an inference variable where the spread was
+            // checked, and only resolved from a later use.
+            (Self::List, T::List(_)) | (Self::Map, T::Map { .. }) => {
+                "; its type was not known yet at the spread: annotate the operand's type"
+            }
+            (Self::List, T::Union(members)) if members.iter().any(|m| matches!(m, T::Null)) => {
+                "; the value may be `null`, and `null` is not spread as an empty list: \
+                 handle it first (`value ?? []`, or a test that narrows it)"
+            }
+            (Self::Map, T::Union(members)) if members.iter().any(|m| matches!(m, T::Null)) => {
+                "; the value may be `null`, and `null` is not spread as an empty map: \
+                 handle it first (`value ?? {}`, or a test that narrows it)"
+            }
+            (_, T::Union(_) | T::TypeAlias(_) | T::Unknown | T::Interface(..)) => {
+                "; narrow the value first (`match`, or an `is` test on a local)"
+            }
+            (_, T::TypeVar(_) | T::AssociatedTypeProjection { .. }) => {
+                "; a type parameter is never known to be one"
+            }
+            (Self::Map, T::Class(..)) => {
+                "; a class instance is spread only into a constructor of its own class \
+                 (`Class { ...value }`)"
+            }
+            _ => "",
+        }
+    }
+}
+
 /// Where a value was produced although only the unit type is admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnitContext {
@@ -544,6 +606,22 @@ pub enum TirTypeError {
     /// Expression is not iterable (e.g. `for let i in 42 { ... }` where 42 is an int).
     NotIterable {
         ty: Ty,
+    },
+    /// The operand of a `...spread` in a list literal is statically no list,
+    /// or in a map literal no map (`[...maybe_list]` with `maybe_list: int[]?`).
+    /// `ty` is the operand's type.
+    InvalidSpreadOperand {
+        ty: Ty,
+        container: SpreadContainer,
+    },
+    /// A spread operand is the right kind of container, but what it holds
+    /// does not fit the literal's expected type: `got` is the operand's
+    /// element type (for a map, its key or value type) and `expected` the
+    /// slot it was checked against.
+    SpreadTypeMismatch {
+        container: SpreadContainer,
+        expected: Ty,
+        got: Ty,
     },
     /// Expression is not indexable (e.g. `true[0]`).
     NotIndexable {
@@ -1015,7 +1093,7 @@ pub enum TirTypeError {
     /// no information to pick one. `sources` lists every contributing
     /// interface as a namespace-qualified display string (e.g. `zoo.Animal`)
     /// so colliding same-simple-name interfaces from different namespaces are
-    /// distinguishable and the suggested `as<…>` fix actually compiles.
+    /// distinguishable and the suggested `upcast<…>()` fix actually compiles.
     AmbiguousInterfaceMethod {
         class_name: Name,
         method_name: Name,
@@ -1047,14 +1125,14 @@ pub enum TirTypeError {
         qualified_name: Name,
     },
 
-    /// `.as<T>` is an interface projection/upcast; the target must be an
+    /// `.upcast<T>()` is an interface projection/upcast; the target must be an
     /// interface type.
     InvalidInterfaceUpcastTarget {
         target: Ty,
     },
 
     /// Interface members are instance/view members, not static members on the
-    /// interface type. Call through an interface-typed value or `.as<I>`.
+    /// interface type. Call through an interface-typed value or `.upcast<I>()`.
     InterfaceMemberRequiresReceiver {
         interface_name: Name,
         member_name: Name,
@@ -1087,7 +1165,7 @@ pub enum TirTypeError {
     },
 
     /// A `self`-less interface method reached through a VALUE receiver
-    /// (`f.make(5)`, `f.as<I>.make()`): an associated function, not an
+    /// (`f.make(5)`, `f.upcast<I>().make()`): an associated function, not an
     /// instance member — the receiver spellings pass the receiver as `self`,
     /// which the callee has no slot for. Rust's E0599 split.
     SelflessInstanceMember {
@@ -1114,7 +1192,7 @@ pub enum TirTypeError {
     /// BEP-044: bare `default` (not `default.method(...)`) used as a value.
     /// `default` is only meaningful in call position.
     BareDefaultKeyword,
-    /// BEP-044: `value.as<I>` where the concrete `value`'s type does not
+    /// BEP-044: `value.upcast<I>()` where the concrete `value`'s type does not
     /// implement interface `I`. A clearer form of the generic type-mismatch.
     TypeDoesNotImplementInterface {
         value_type: Ty,
@@ -1134,12 +1212,6 @@ pub enum TirTypeError {
         value_type: Ty,
         /// The interface as far as inference determined it.
         interface: Ty,
-    },
-    /// An integer literal (or a constant-folded integer expression) is outside
-    /// the representable `int` range `[-2^62, 2^62-1]`. `int` is 63-bit; larger
-    /// magnitudes need a `bigint` literal (`n` suffix).
-    IntegerLiteralOutOfRange {
-        value: i64,
     },
     /// BEP-044: a generic parameter's bound (`<T extends X>`) resolved to a
     /// concrete non-interface type. Generic bounds must be interfaces.
@@ -1414,8 +1486,7 @@ pub enum TirTypeError {
     /// parameters have no generic binder to open an effect parameter on, so they must declare it
     /// explicitly.
     FunctionTypeMissingThrows,
-    /// A top-level declaration's initializer reaches an io sysop. Top-level
-    /// declarations (`client Foo = …`, `let x = …`) are evaluated by the
+    /// A global initializer reaches an io sysop. Global initializers are evaluated by the
     /// synthesized `$init` chainer when the engine is created, on a path that
     /// cannot suspend — so the io does not fail with a catchable BAML error,
     /// it kills engine construction with an opaque `InitFailed`. Detected by
@@ -1423,9 +1494,6 @@ pub enum TirTypeError {
     InitIoNotAllowed {
         /// The declaration's name.
         declaration: Name,
-        /// `client Foo = …` (true) versus a global variable, `const NAME = …`
-        /// (false). Only affects wording.
-        is_client: bool,
         /// Fully-qualified name of the io sysop reached (`baml.env.get`).
         sysop: Name,
         /// The first call hop from the initializer toward `sysop`. `None` when
@@ -1439,9 +1507,6 @@ pub enum TirTypeError {
     InitSuspendNotAllowed {
         /// The declaration's name.
         declaration: Name,
-        /// `client Foo = …` (true) versus a global variable, `const NAME = …`
-        /// (false).
-        is_client: bool,
         /// The suspending operation: `"spawn"` or `"await"`.
         operation: &'static str,
         /// The first call hop from the initializer toward the operation.
@@ -1453,7 +1518,6 @@ pub enum TirTypeError {
     /// from being created, so it must be handled where the value is made.
     InitThrowNotHandled {
         declaration: Name,
-        is_client: bool,
         thrown: Ty,
     },
     /// A member of an LLM function's return type that a model's JSON answer
@@ -1528,8 +1592,6 @@ pub enum TirTypeError {
     /// what it holds may change.
     AssignmentToGlobal {
         name: Name,
-        /// `client Foo = …` (true) versus a global variable (false).
-        is_client: bool,
     },
     /// A `return` written in an expression that is not a function body.
     ReturnOutsideFunctionBody {
@@ -1899,6 +1961,29 @@ impl TirTypeError {
                 TirTypeError::NotIterable { ty } => {
                     write!(f, "cannot iterate over type `{}`", ty.spell(vp))
                 }
+                TirTypeError::InvalidSpreadOperand { ty, container } => {
+                    let noun = container.noun();
+                    write!(
+                        f,
+                        "cannot spread a value of type `{}` into a {noun}: the operand of `...` must be a {noun}{}",
+                        ty.spell(vp),
+                        container.advice(ty)
+                    )
+                }
+                TirTypeError::SpreadTypeMismatch {
+                    container,
+                    expected,
+                    got,
+                } => {
+                    let noun = container.noun();
+                    write!(
+                        f,
+                        "expected `{}`, found `{}`: every {} of the spread {noun} must fit the {noun} being built",
+                        expected.spell(vp),
+                        got.spell(vp),
+                        container.contribution(),
+                    )
+                }
                 TirTypeError::NotIndexable { ty } => {
                     write!(f, "type `{}` is not indexable", ty.spell(vp))?;
                     if matches!(ty, Ty::Tuple(_)) {
@@ -2120,7 +2205,7 @@ impl TirTypeError {
                 TirTypeError::TupleElementNotAssignable => {
                     write!(
                         f,
-                        "cannot replace a tuple slot: tuple slots are immutable; build a new tuple instead (mutable children can still be changed)"
+                        "cannot assign to a tuple field: tuples are immutable; build a new tuple instead"
                     )
                 }
                 TirTypeError::TupleIndexOutOfRange {
@@ -2636,7 +2721,7 @@ impl TirTypeError {
                         .join(", ");
                     let hint = sources
                         .iter()
-                        .map(|n| format!("obj.as<{n}>.{method_name}()"))
+                        .map(|n| format!("obj.upcast<{n}>().{method_name}()"))
                         .collect::<Vec<_>>()
                         .join(" or ");
                     write!(
@@ -2658,7 +2743,7 @@ impl TirTypeError {
                         .join(", ");
                     let hint = sources
                         .iter()
-                        .map(|n| format!("obj.as<{n}>.{field_name}"))
+                        .map(|n| format!("obj.upcast<{n}>().{field_name}"))
                         .collect::<Vec<_>>()
                         .join(" or ");
                     write!(
@@ -2672,7 +2757,7 @@ impl TirTypeError {
                     interface_name,
                 } => write!(
                     f,
-                    "field `{field_name}` is an interface field on `{interface_name}`, not a concrete field on class `{class_name}`; use obj.as<{interface_name}>.{field_name}"
+                    "field `{field_name}` is an interface field on `{interface_name}`, not a concrete field on class `{class_name}`; use obj.upcast<{interface_name}>().{field_name}"
                 ),
                 TirTypeError::InterfaceFieldRequiresQualifiedConstruction {
                     field_name,
@@ -2684,7 +2769,7 @@ impl TirTypeError {
                 TirTypeError::InvalidInterfaceUpcastTarget { target } => {
                     write!(
                         f,
-                        "`.as<T>` target must be an interface, got `{}`",
+                        "`.upcast<T>()` target must be an interface, got `{}`",
                         target.spell(vp)
                     )
                 }
@@ -2693,7 +2778,7 @@ impl TirTypeError {
                     member_name,
                 } => write!(
                     f,
-                    "interface member `{member_name}` on `{interface_name}` must be accessed through a value; use value.as<{interface_name}>.{member_name}"
+                    "interface member `{member_name}` on `{interface_name}` must be accessed through a value; use value.upcast<{interface_name}>().{member_name}"
                 ),
                 TirTypeError::SelflessInstanceMember {
                     interface_name,
@@ -2798,12 +2883,6 @@ impl TirTypeError {
                  `{}` implement `{}`",
                     value_type.spell(vp),
                     interface.spell(vp)
-                ),
-                TirTypeError::IntegerLiteralOutOfRange { value } => write!(
-                    f,
-                    "integer literal `{value}` is out of range for `int` \
-                 (which holds -4611686018427387904 to 4611686018427387903); \
-                 append `n` to write it as a `bigint`"
                 ),
                 TirTypeError::GenericBoundNotInterface { bound } => write!(
                     f,
@@ -3153,11 +3232,9 @@ impl TirTypeError {
                 }
                 TirTypeError::InitIoNotAllowed {
                     declaration,
-                    is_client,
                     sysop,
                     via,
                 } => {
-                    let kind = if *is_client { "client" } else { "global" };
                     let reach = match via {
                         Some(via) => {
                             format!("reaches `{sysop}`, which performs io, through `{via}`")
@@ -3166,7 +3243,7 @@ impl TirTypeError {
                     };
                     write!(
                         f,
-                        "{kind} `{declaration}` {reach} — top-level declarations are evaluated at \
+                        "global `{declaration}` {reach} — top-level declarations are evaluated at \
                      startup (`$init`), where io is unavailable; resolve at request time \
                      instead — e.g. `env.X`, a late-bound reference read only when the \
                      request is made"
@@ -3174,18 +3251,16 @@ impl TirTypeError {
                 }
                 TirTypeError::InitSuspendNotAllowed {
                     declaration,
-                    is_client,
                     operation,
                     via,
                 } => {
-                    let kind = if *is_client { "client" } else { "global" };
                     let reach = match via {
                         Some(via) => format!("reaches `{operation}` through `{via}`"),
                         None => format!("uses `{operation}`"),
                     };
                     write!(
                         f,
-                        "{kind} `{declaration}` {reach} — top-level declarations are evaluated \
+                        "global `{declaration}` {reach} — top-level declarations are evaluated \
                      once at startup (`$init`), before anything can be scheduled or waited \
                      on; compute the value synchronously, or move the concurrent work into \
                      the function that needs it"
@@ -3267,28 +3342,21 @@ impl TirTypeError {
                 ),
                 TirTypeError::InitThrowNotHandled {
                     declaration,
-                    is_client,
                     thrown,
                 } => {
-                    let kind = if *is_client { "client" } else { "global" };
                     write!(
                         f,
-                        "{kind} `{declaration}` can throw `{}` while it is initialized — globals \
+                        "global `{declaration}` can throw `{}` while it is initialized — globals \
                      are evaluated once, at startup, and an uncaught throw there stops the \
                      program from starting; if that is not intended, handle it in the \
                      initializer with `catch`",
                         thrown.spell(vp)
                     )
                 }
-                TirTypeError::AssignmentToGlobal { name, is_client } => {
-                    let kind = if *is_client {
-                        "client"
-                    } else {
-                        "global variable"
-                    };
+                TirTypeError::AssignmentToGlobal { name } => {
                     write!(
                         f,
-                        "cannot assign to {kind} `{name}` — top-level bindings are set once, at \
+                        "cannot assign to global variable `{name}` — top-level bindings are set once, at \
                      startup, and shared by every call, so they cannot be reassigned; \
                      declare a local (`let x = {name};`) to work with a copy of the binding, \
                      or change what it holds through its fields or elements"

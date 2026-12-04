@@ -153,6 +153,8 @@ impl HashDriver {
                         ValueKind::Float(value) => hash_float(value),
                         ValueKind::Object(ptr) => match vm.get_object(ptr) {
                             Object::Float(value) => hash_float(*value),
+                            // The same bytes as an inline int of that value.
+                            Object::Int(value) => framed(1, &value.to_le_bytes()),
                             Object::Bigint(value) => framed(4, &value.to_signed_bytes_le()),
                             Object::String(value) => framed(5, value.as_bytes()),
                             Object::Uint8Array(value) => framed(6, &value.lock()),
@@ -227,10 +229,6 @@ impl HashDriver {
                                 | bex_vm_types::RustPayload::HttpServer(_)
                                 | bex_vm_types::RustPayload::TlsKeys(_)
                                 | bex_vm_types::RustPayload::HostValue(_)
-                                | bex_vm_types::RustPayload::Image(_)
-                                | bex_vm_types::RustPayload::Audio(_)
-                                | bex_vm_types::RustPayload::Pdf(_)
-                                | bex_vm_types::RustPayload::Video(_)
                                 | bex_vm_types::RustPayload::Prompt(_) => {
                                     return panic("Value does not support structural hashing");
                                 }

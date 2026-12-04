@@ -148,9 +148,48 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 ///
 /// Version 33: the packed dispatch envelope carries the heap collection
 /// policy (`[pack.gc]`) and the variables that may override it.
+///
 /// Version 34: a `ProgramPackage` carries the record of the build that
 /// produced it, and the artifact telemetry policy `omit_source` (BEP-088).
-pub const FORMAT_VERSION: u32 = 34;
+///
+/// Version 35: the packed dispatch envelope carries the variable its `log.*`
+/// filter is read from.
+///
+/// Version 36: `Bytecode` carries `inline_frames` and `inline_table`, the
+/// calls the optimizer inlined into a function and the PCs each one covers,
+/// which a stack trace expands back into frames.
+///
+/// Version 37: `int` is 64-bit and its arithmetic wraps. An int constant may
+/// lie outside the inline range of a runtime `Value`, folded constants and
+/// compiled bodies change meaning, and `Rng.random_int` draws all 64 bits.
+///
+/// Version 38: a package has no `$init_test` and its tail no test part
+/// (`InitTail` lost three fields, `ProgramPackage` its `test_init`, and
+/// `FunctionIdentity` its `InitTest`). A file's tests are a `testing.TestFile`
+/// global the package's `$init` writes.
+///
+/// Version 39: the build record a `ProgramPackage` carries names the build
+/// that compiled it at run time (BEP-088).
+///
+/// Version 40: a `Class` carries `media`, whether it implements
+/// `baml.media.Media`, and compiler and runtime types have no media variant
+/// (tag 7 is reserved): media is the `baml.media` classes. `RustPayloadKind`
+/// loses its four media kinds, and the kinds after them move up.
+///
+/// Version 41: `reflect.Session` is gone. The generated `SysOp` enum, which a
+/// pooled function's kind stores, loses `ReflectSessionCompile`, so the tags
+/// after it move up.
+///
+/// Version 42: the instruction and opcode sets changed. `ArrayIterNext`,
+/// `ArrayIterNextLocal`, `JumpIfFalseOrPop`, `JumpIfTrueOrPop`,
+/// `JumpIfNotNullOrPop` and `IsNotNull` are gone and `IntToFloat` is new, so
+/// every opcode declared after them moved: `for` over an array runs the
+/// iterator protocol, `&&`, `||` and `??` are plain branches, and an operator
+/// on two primitives is the specialized instruction its kind names (the
+/// `baml.ops` bitwise drivers are gone). No function written in Rust has a
+/// defaulted parameter: a direct call records no argument layout, and a
+/// defaulted parameter is read through a local of its own.
+pub const FORMAT_VERSION: u32 = 42;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

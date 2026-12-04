@@ -80,8 +80,6 @@ macro_rules! visit_bytecode_index_operands {
             | I::LoadFieldLocal(..)
             | I::LoadVarField(..)
             | I::LoadVarFieldLocal(..)
-            | I::ArrayIterNext { .. }
-            | I::ArrayIterNextLocal { .. }
             | I::StoreFieldLocal(..)
             | I::VirtualLoadField(..)
             | I::VirtualStoreField(..)
@@ -111,9 +109,6 @@ macro_rules! visit_bytecode_index_operands {
             | I::PopJumpIfFalse(..)
             | I::JumpIfFalse(..)
             | I::PopJumpIfTrue(..)
-            | I::JumpIfFalseOrPop(..)
-            | I::JumpIfTrueOrPop(..)
-            | I::JumpIfNotNullOrPop(..)
             | I::BinOp(..)
             | I::CmpOp(..)
             | I::AddInt
@@ -152,7 +147,7 @@ macro_rules! visit_bytecode_index_operands {
             | I::StoreArrayElementLocal
             | I::ContainerLenLocal
             | I::IsNull
-            | I::IsNotNull
+            | I::IntToFloat
             | I::StoreMapElement
             | I::Spawn
             | I::Await
@@ -320,6 +315,7 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
         | Object::Map(..)
         | Object::Tuple(..)
         | Object::Float(..)
+        | Object::Int(..)
         | Object::Future(..)
         | Object::RustInstance(..)
         | Object::Tombstone => {}
@@ -393,7 +389,6 @@ pub(crate) mod tests {
             telemetry_registration: crate::FunctionRegistration::default(),
             telemetry_policy_id: crate::TelemetryPolicyId::none(),
             hotswap_redirect: crate::types::HotswapRedirect::default(),
-            compiled_body: None,
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_base::Span::fake(),

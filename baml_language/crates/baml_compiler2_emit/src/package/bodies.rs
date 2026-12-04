@@ -10,7 +10,7 @@ use baml_compiler2_hir::{
     loc::FunctionLoc,
 };
 use baml_compiler2_mir::{
-    MirFunction, MirFunctionBody, MirFunctionKind, RuntimeLowering, lower_function, native_key_for,
+    MirFunction, MirFunctionBody, MirFunctionKind, lower_function, native_key_for,
 };
 use baml_linker_types::{DeclKey, DepSlot, import_operand, import_ordinal};
 use bex_vm_types::{
@@ -77,13 +77,11 @@ fn compile_body<'db>(
     source_file: &str,
     opt: OptLevel,
 ) -> Function {
-    let empty_capture_types = Vec::new();
     let empty_spawn_capture_indices = HashSet::new();
     let lambda_info = compile_lambdas(
         db,
         &mir.lambdas,
         Some(body),
-        &empty_capture_types,
         &empty_spawn_capture_indices,
         line_starts,
         source_file,
@@ -103,7 +101,6 @@ fn compile_body<'db>(
         objects_base,
         lambda_object_indices: &lambda_object_indices,
         lambda_names: &lambda_names,
-        capture_types: &empty_capture_types,
         spawn_capture_indices: &empty_spawn_capture_indices,
     };
     let mut function = compile_mir_function(
@@ -150,10 +147,9 @@ fn emit_bodies_serial<'db>(
     opt: OptLevel,
 ) -> Result<BodyPass<'db>, LoweringError> {
     let base = types.tables.code_base() as usize;
-    let mut refs = refs.attach(db, types.root, types.scope.own(&types.tables));
+    let mut refs = refs.attach(db, types.root, Own::Unit(&types.tables));
     let mut code = ObjectPool::default();
     let mut offsets = HashMap::new();
-    let lowering = RuntimeLowering::of(db, types.root);
     for &file in &types.files {
         let line_starts = build_line_starts(file.text(db));
         let source_file = relative_source_path(db, file);
@@ -190,7 +186,7 @@ fn emit_bodies_serial<'db>(
                     }
                 }
             };
-            attach_function_metadata(db, function, &lowering, builtin, &mut refs, &mut compiled);
+            attach_function_metadata(db, function, builtin, &mut refs, &mut compiled);
             place_function(&types.tables, &mut code, &mut offsets, function, compiled);
         }
     }
@@ -271,7 +267,6 @@ fn emit_bodies_parallel<'db>(
     let mirs = lower_seed_mirs(db, &seeds, opt)?;
     let base = types.tables.code_base() as usize;
     let root = types.root;
-    let scope = types.scope;
     let tables = &types.tables;
 
     let handle_seed = std::sync::Mutex::new(db.parallel_db_handle().unwrap_or_else(|| {
@@ -294,7 +289,7 @@ fn emit_bodies_parallel<'db>(
                     // Builtins mint nothing; Stage C constructs them serially.
                     return None;
                 };
-                let mut refs = PackageRefs::new(db, root, scope.own(tables));
+                let mut refs = PackageRefs::new(db, root, Own::Unit(tables));
                 let mut fragment = ObjectPool::default();
                 let function = compile_body(
                     db,
@@ -317,11 +312,10 @@ fn emit_bodies_parallel<'db>(
         )
         .collect();
 
-    let mut refs = refs.attach(db, root, scope.own(tables));
+    let mut refs = refs.attach(db, root, Own::Unit(tables));
     let mut code = ObjectPool::default();
     let mut offsets = HashMap::new();
     let mut intern = GenericFunctionInterner::default();
-    let lowering = RuntimeLowering::of(db, root);
     for ((seed, mir), item) in seeds.iter().zip(mirs).zip(compiled) {
         let function = FunctionLoc::new(db, seed.file, seed.local_id);
         let mut compiled = match item {
@@ -341,14 +335,7 @@ fn emit_bodies_parallel<'db>(
                 }
             }
         };
-        attach_function_metadata(
-            db,
-            function,
-            &lowering,
-            seed.is_builtin_file,
-            &mut refs,
-            &mut compiled,
-        );
+        attach_function_metadata(db, function, seed.is_builtin_file, &mut refs, &mut compiled);
         place_function(tables, &mut code, &mut offsets, function, compiled);
     }
     Ok(BodyPass {

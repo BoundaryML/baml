@@ -122,7 +122,14 @@ fn write_bytecode_function(
         // Guard against missing locals in error recovery cases
         if i < body.locals.len() {
             let local = &body.locals[i];
-            write_local_decl_inline(f, db, Local(i), local)?;
+            // A defaulted parameter's name is its slot's; the body reads it
+            // from another local.
+            match func.layout.0.get(i - 1) {
+                Some(Some(name)) if local.name.is_none() => {
+                    write!(f, "{name}: {}", Names::of(db).ty(&local.ty))?;
+                }
+                _ => write_local_decl_inline(f, db, Local(i), local)?,
+            }
         } else {
             write!(f, "_{i}: <missing>")?;
         }
@@ -166,6 +173,9 @@ fn write_body(
     writeln!(f, "    // Locals:")?;
     for (i, local) in body.locals.iter().enumerate() {
         write!(f, "    let _{i}: {}", Names::of(db).ty(&local.ty))?;
+        if local.maybe_omitted {
+            write!(f, " [maybe omitted]")?;
+        }
         if let Some(name) = &local.name {
             write!(f, " // {name}")?;
         }
@@ -173,6 +183,9 @@ fn write_body(
             write!(f, " // return")?;
         } else if i <= arity {
             write!(f, " // param")?;
+        }
+        if local.checked_unknown {
+            write!(f, " // checked unknown")?;
         }
         if local.is_captured {
             write!(f, " [captured]")?;
@@ -222,6 +235,17 @@ fn write_block(f: &mut impl Write, db: &dyn crate::Db, block: &BasicBlock<'_>) -
     if block.shielded {
         write!(f, " [shielded]")?;
     }
+    if let Some(scope) = &block.inline {
+        // Outermost call first, as a stack trace reads.
+        let mut chain: Vec<_> = scope.chain().collect();
+        chain.reverse();
+        write!(f, " [inlined")?;
+        for (depth, scope) in chain.into_iter().enumerate() {
+            let name = scope.callee.display_name(db);
+            write!(f, "{}{name}", if depth == 0 { " " } else { " > " })?;
+        }
+        write!(f, "]")?;
+    }
     writeln!(f, ": {{")?;
 
     for stmt in &block.statements {
@@ -261,6 +285,15 @@ fn write_statement(f: &mut impl Write, db: &dyn crate::Db, stmt: &Statement<'_>)
                 f,
                 ".{field}#{field_index} as {} = ",
                 Names::of(db).interface(iface)
+            )?;
+            write_operand(f, db, value)?;
+            write!(f, ";")
+        }
+        StatementKind::StoreGlobal { global, value } => {
+            write!(
+                f,
+                "store_global {} = ",
+                crate::lower::global_display_name(db, *global)
             )?;
             write_operand(f, db, value)?;
             write!(f, ";")
@@ -399,16 +432,32 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
                 }
                 write!(f, ">")?;
             }
-            write!(f, "(")?;
-            let mut wrote_arg = false;
-            for arg in args.iter().skip(*ntypeargs) {
-                if wrote_arg {
-                    write!(f, ", ")?;
-                }
-                write_operand(f, db, arg)?;
-                wrote_arg = true;
+            let layout = match callee {
+                Operand::Constant(
+                    Constant::Function(func) | Constant::GenericFunction { func, .. },
+                ) => crate::function_layout(db, *func),
+                _ => baml_type::CallLayout::default(),
+            };
+            write_value_args(f, db, &args[*ntypeargs..], &layout)?;
+            write!(f, " -> [{target}")?;
+            if let Some(u) = unwind {
+                write!(f, ", unwind: {u}")?;
             }
-            write!(f, ") -> [{target}")?;
+            write!(f, "];")
+        }
+        Terminator::CallValue {
+            layout,
+            callee,
+            args,
+            destination,
+            target,
+            unwind,
+            ..
+        } => {
+            write!(f, "{destination} = call_value ")?;
+            write_operand(f, db, callee)?;
+            write_value_args(f, db, args, layout)?;
+            write!(f, " -> [{target}")?;
             if let Some(u) = unwind {
                 write!(f, ", unwind: {u}")?;
             }
@@ -423,6 +472,7 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
             destination,
             target,
             unwind,
+            layout,
             ..
         } => {
             write!(
@@ -440,16 +490,7 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
                 }
                 write!(f, ">")?;
             }
-            write!(f, "(")?;
-            let mut wrote_arg = false;
-            for arg in args.iter().skip(*ntypeargs) {
-                if wrote_arg {
-                    write!(f, ", ")?;
-                }
-                write_operand(f, db, arg)?;
-                wrote_arg = true;
-            }
-            write!(f, ")")?;
+            write_value_args(f, db, &args[*ntypeargs..], layout)?;
             // The receiver position is the norm; only a dispatch elsewhere
             // is worth a word.
             if *self_arg != 0 {
@@ -463,30 +504,6 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
         }
         Terminator::Unreachable => {
             write!(f, "unreachable;")
-        }
-        Terminator::SysOp {
-            callee,
-            args,
-            destination,
-            target,
-            unwind,
-        } => {
-            write!(f, "{destination} = sys_op ")?;
-            write_operand(f, db, callee)?;
-            write!(f, "(")?;
-            let mut wrote_arg = false;
-            for arg in args {
-                if wrote_arg {
-                    write!(f, ", ")?;
-                }
-                write_operand(f, db, arg)?;
-                wrote_arg = true;
-            }
-            write!(f, ") -> {target}")?;
-            if let Some(u) = unwind {
-                write!(f, " unwind {u}")?;
-            }
-            write!(f, ";")
         }
         Terminator::Spawn {
             plan,
@@ -535,23 +552,29 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
             write_operand(f, db, context)?;
             write!(f, ";")
         }
-        Terminator::ShortCircuit {
-            operand,
-            kind,
-            destination,
-            eval_rhs,
-            join,
-        } => {
-            let op = match kind {
-                crate::ShortCircuitKind::And => "&&",
-                crate::ShortCircuitKind::Or => "||",
-                crate::ShortCircuitKind::Coalesce => "??",
-            };
-            write!(f, "{destination} = short_circuit({op}) ")?;
-            write_operand(f, db, operand)?;
-            write!(f, " -> [eval: {eval_rhs}, join: {join}];")
-        }
     }
+}
+
+/// A call's value arguments in parentheses, each one in a named slot of
+/// `layout` written `name: value`. Operands past the layout (a trace
+/// attachment, an I/O function's trailing type arguments) are positional.
+fn write_value_args(
+    f: &mut impl Write,
+    db: &dyn crate::Db,
+    values: &[Operand<'_>],
+    layout: &baml_type::CallLayout,
+) -> fmt::Result {
+    write!(f, "(")?;
+    for (index, value) in values.iter().enumerate() {
+        if index > 0 {
+            write!(f, ", ")?;
+        }
+        if let Some(Some(name)) = layout.0.get(index) {
+            write!(f, "{name}: ")?;
+        }
+        write_operand(f, db, value)?;
+    }
+    write!(f, ")")
 }
 
 fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> fmt::Result {
@@ -560,6 +583,16 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
             write!(f, "trace_hook_settings({with_settings})")
         }
         Rvalue::Use(operand) => write_operand(f, db, operand),
+        Rvalue::Narrow(operand) => {
+            write!(f, "narrow ")?;
+            write_operand(f, db, operand)
+        }
+        Rvalue::Widen(operand) => {
+            write!(f, "widen ")?;
+            write_operand(f, db, operand)
+        }
+        Rvalue::IsOmitted(place) => write!(f, "is_omitted({place})"),
+        Rvalue::Take(place) => write!(f, "take({place})"),
         Rvalue::VirtualFieldAccess {
             iface,
             receiver,
@@ -573,13 +606,26 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
                 Names::of(db).interface(iface)
             )
         }
-        Rvalue::BinaryOp { op, left, right } => {
+        Rvalue::BinaryOp {
+            op,
+            kind,
+            left,
+            right,
+        } => {
+            match op.typed_name(*kind) {
+                Some(name) => write!(f, "{name} ")?,
+                None => write!(f, "{kind}_{op:?} ")?,
+            }
             write_operand(f, db, left)?;
-            write!(f, " {op} ")?;
+            write!(f, ", ")?;
             write_operand(f, db, right)
         }
         Rvalue::UnaryOp { op, operand } => {
-            write!(f, "{op}")?;
+            write!(f, "{op} ")?;
+            write_operand(f, db, operand)
+        }
+        Rvalue::Convert { from, to, operand } => {
+            write!(f, "{from}_to_{to} ")?;
             write_operand(f, db, operand)
         }
         Rvalue::ConcatStrings(parts) => {
@@ -628,6 +674,7 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
                 AggregateKind::Class {
                     class,
                     type_arg_templates,
+                    ..
                 } => {
                     write!(f, "{}", crate::lower::class_display_name(db, *class))?;
                     if !type_arg_templates.is_empty() {
@@ -749,7 +796,7 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
             }
             Ok(())
         }
-        Rvalue::LoadType(template) => {
+        Rvalue::LoadType { template, .. } => {
             write!(f, "load_type({})", Names::of(db).template(template))
         }
         Rvalue::CurrentPackage => f.write_str("current_package"),
@@ -817,7 +864,7 @@ fn write_constant(f: &mut impl Write, db: &dyn crate::Db, constant: &Constant<'_
         Constant::String(s) => write!(f, "const {s:?}"),
         Constant::Bool(b) => write!(f, "const {b}"),
         Constant::Null => write!(f, "const null"),
-        Constant::OmittedArg => write!(f, "const <omitted>"),
+        Constant::OmittedArg => write!(f, "<omitted>"),
         Constant::Function(func) => {
             write!(
                 f,
@@ -832,6 +879,14 @@ fn write_constant(f: &mut impl Write, db: &dyn crate::Db, constant: &Constant<'_
                 crate::lower::global_display_name(db, *binding)
             )
         }
+        Constant::GlobalInitializer(binding) => write!(
+            f,
+            "const init {}",
+            crate::lower::definition_display_name(
+                db,
+                baml_compiler2_hir::contributions::Definition::Let(*binding),
+            )
+        ),
         Constant::GenericFunction { func, type_args } => {
             let spelling = Names::of(db);
             let args: Vec<String> = type_args

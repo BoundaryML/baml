@@ -15,7 +15,7 @@ use super::{
     make_to_string_callee,
 };
 use crate::{
-    BexVm, VmPanic,
+    BexVm,
     errors::{VmBamlError, VmInternalError, VmRustFnError},
 };
 
@@ -173,26 +173,14 @@ impl BamlPackageBaml for PackageBamlImpl {
 
     /// `baml._sum_int(values)` — native backing for `int[].sum()`.
     ///
-    /// Accumulates left-to-right from `0`, checking the running total against
-    /// the `int` range at each step so overflow raises `IntegerOverflow` exactly
-    /// like repeated `+` would. Both `acc` and each element are already in range,
-    /// so the intermediate i64 add never wraps; the tighter range check is the
-    /// meaningful bound. The empty array sums to `0`.
-    fn _sum_int(values: &[Value]) -> Result<i64, VmRustFnError> {
+    /// Accumulates left-to-right from `0`, wrapping exactly like repeated `+`.
+    /// The empty array sums to `0`.
+    fn _sum_int(values: &[Value]) -> i64 {
         let mut acc: i64 = 0;
         for (index, value) in values.iter().enumerate() {
-            let x = expect_int(*value, "_sum_int", index);
-            match acc.checked_add(x) {
-                Some(v) if (Value::INT_MIN..=Value::INT_MAX).contains(&v) => acc = v,
-                _ => {
-                    return Err(VmPanic::IntegerOverflow {
-                        message: format!("{acc} + {x} overflows int"),
-                    }
-                    .into());
-                }
-            }
+            acc = acc.wrapping_add(expect_int(*value, "_sum_int", index));
         }
-        Ok(acc)
+        acc
     }
 
     /// `baml._sum_float(values)` — native backing for `float[].sum()`.
@@ -263,15 +251,29 @@ fn has_to_string_override(
 /// override node is recorded and *not* descended into — its `to_string` owns its
 /// whole subtree. Immutable and allocation-free so the garbage collector cannot
 /// move objects mid-walk. Matches the traversal order of [`render_to_sink`] so
-pub(super) fn collect_to_string_overrides(
+///
+/// `S` is the sink the value is rendered into: a value the sink or the walk
+/// renders whole is not descended into here either, since nothing inside it
+/// is rendered.
+pub(super) fn collect_to_string_overrides<S: StructuralRenderSink>(
     vm: &BexVm,
     value: Value,
     out: &mut Vec<HeapPtr>,
 ) -> Result<(), crate::errors::VmInternalError> {
-    collect_to_string_overrides_within(vm, value, out, &mut HashSet::new())
+    collect_to_string_overrides_within::<S>(vm, value, out, &mut HashSet::new())
 }
 
-fn collect_to_string_overrides_within(
+/// Whether the structural walk shows the instance of `class` as its class
+/// alone. A `baml.media` value does: the fields that hold its content are the
+/// standard library's own.
+fn shows_no_fields(class: &bex_vm_types::Class) -> bool {
+    class
+        .media
+        .and_then(baml_type::MediaKind::concrete)
+        .is_some()
+}
+
+fn collect_to_string_overrides_within<S: StructuralRenderSink>(
     vm: &BexVm,
     value: Value,
     out: &mut Vec<HeapPtr>,
@@ -285,6 +287,13 @@ fn collect_to_string_overrides_within(
     }
     if has_to_string_override(vm, value)? {
         out.push(ptr);
+        return Ok(());
+    }
+    if S::is_special(vm, value)
+        || vm
+            .get_instance(ptr)
+            .is_some_and(|instance| shows_no_fields(instance.class_object()))
+    {
         return Ok(());
     }
     if !active.insert(ptr) {
@@ -311,7 +320,7 @@ fn collect_to_string_overrides_within(
         _ => Vec::new(),
     };
     for v in children {
-        collect_to_string_overrides_within(vm, v, out, active)?;
+        collect_to_string_overrides_within::<S>(vm, v, out, active)?;
     }
     active.remove(&ptr);
     Ok(())
@@ -338,7 +347,7 @@ pub(crate) fn render_to_string_honoring_overrides(
         return NativeCallResult::Done(Value::object(vm.alloc_string(text)));
     }
     let mut pending: Vec<HeapPtr> = Vec::new();
-    if let Err(e) = collect_to_string_overrides(vm, value, &mut pending) {
+    if let Err(e) = collect_to_string_overrides::<StringRenderSink>(vm, value, &mut pending) {
         return NativeCallResult::Error(e.into());
     }
 
@@ -457,7 +466,8 @@ pub(super) fn join_honoring_overrides(
         results: Vec::new(),
     });
     if let Some(&first) = join.elements.first()
-        && let Err(e) = collect_to_string_overrides(vm, first, &mut join.pending)
+        && let Err(e) =
+            collect_to_string_overrides::<StringRenderSink>(vm, first, &mut join.pending)
     {
         return NativeCallResult::Error(e.into());
     }
@@ -516,7 +526,8 @@ impl JoinContinuation {
             self.pending.clear();
             self.results.clear();
             if let Some(&next) = self.elements.get(self.index)
-                && let Err(e) = collect_to_string_overrides(vm, next, &mut self.pending)
+                && let Err(e) =
+                    collect_to_string_overrides::<StringRenderSink>(vm, next, &mut self.pending)
             {
                 return NativeCallResult::Error(e.into());
             }
@@ -646,8 +657,14 @@ pub(super) trait StructuralRenderSink {
 
     fn push_text(&mut self, text: &str);
 
-    /// Render `value` as this sink's own kind of part, if it is one; `false`
-    /// leaves it to the structural walk.
+    /// Whether `value` is this sink's own kind of part, which
+    /// [`Self::try_push_special`] renders whole.
+    fn is_special(_vm: &BexVm, _value: Value) -> bool {
+        false
+    }
+
+    /// Render `value` as this sink's own kind of part, if it is one
+    /// ([`Self::is_special`]); `false` leaves it to the structural walk.
     fn try_push_special(&mut self, _vm: &BexVm, _value: Value) -> Result<bool, Self::Error> {
         Ok(false)
     }
@@ -678,16 +695,20 @@ fn primitive_text(vm: &BexVm, value: Value) -> Option<bex_str::BexStr> {
         ValueKind::Float(f) => Some(bex_vm_types::format_float(f).into()),
         ValueKind::Object(ptr) => match vm.get_object(ptr) {
             Object::Float(f) => Some(bex_vm_types::format_float(*f).into()),
+            Object::Int(i) => Some(i.to_string().into()),
             _ => None,
         },
         ValueKind::OmittedArg => None,
     }
 }
 
-/// Whether `ptr` is a string or a float, which no package can give a
+/// Whether `ptr` is a string, a float or an int, which no package can give a
 /// `baml.ToString` override (E0139).
 fn is_primitive_object(vm: &BexVm, ptr: HeapPtr) -> bool {
-    matches!(vm.get_object(ptr), Object::String(_) | Object::Float(_))
+    matches!(
+        vm.get_object(ptr),
+        Object::String(_) | Object::Float(_) | Object::Int(_)
+    )
 }
 
 /// A field of an instance being rendered: a raw float renders as a float
@@ -707,6 +728,14 @@ fn render_field<S: StructuralRenderSink>(
         }
         Field::Float(float) => {
             sink.push_text(&bex_vm_types::format_float(float));
+            Ok(())
+        }
+        Field::Int(_) if !state.consume_node(depth) => {
+            sink.push_text(TRUNCATED_RENDER);
+            Ok(())
+        }
+        Field::Int(int) => {
+            sink.push_text(&int.to_string());
             Ok(())
         }
     }
@@ -817,7 +846,7 @@ pub(super) fn render_to_sink<S: StructuralRenderSink>(
                 map.len() > limit,
             )
         }
-        Object::Instance => {
+        Object::Instance => 'instance: {
             let inst = vm.get_instance(ptr).expect("an instance pointer");
             let class = inst.class_object();
             let limit = state.snapshot_child_limit(class.instance_fields().len());
@@ -826,6 +855,9 @@ pub(super) fn render_to_sink<S: StructuralRenderSink>(
             } else {
                 class.path.name.to_string()
             };
+            if shows_no_fields(class) {
+                break 'instance DisplaySnap::Instance(class_name, Vec::new(), false);
+            }
             let paired = class
                 .instance_fields()
                 .iter()
@@ -1024,6 +1056,7 @@ fn deep_copy_value_recursive(
 
             let new_ptr = match object {
                 Object::Float(f) => vm.tlab.alloc(Object::Float(f)),
+                Object::Int(i) => vm.tlab.alloc(Object::Int(i)),
                 Object::String(s) => vm.tlab.alloc(Object::String(s)),
                 Object::Uint8Array(bytes) => vm.tlab.alloc(Object::Uint8Array(bytes)),
 

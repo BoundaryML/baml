@@ -309,7 +309,7 @@ fn resolve_enums(ty: &mut BamlType, package: &str, scope: &str, enums: &PackageE
             resolve_enums(key, package, scope, enums);
             resolve_enums(value, package, scope, enums);
         }
-        BamlType::Union(members) => {
+        BamlType::Union(members) | BamlType::Tuple(members) => {
             for member in members {
                 resolve_enums(member, package, scope, enums);
             }
@@ -322,7 +322,6 @@ fn resolve_enums(ty: &mut BamlType, package: &str, scope: &str, enums: &PackageE
         | BamlType::Null
         | BamlType::Generic(_)
         | BamlType::Uint8Array
-        | BamlType::Media(_)
         | BamlType::Enum(_)
         | BamlType::StringLiteral(_) => {}
     }
@@ -481,7 +480,6 @@ fn extract_from_class(
                 .iter()
                 .map(|p| Param {
                     name: p.name.as_str().to_string(),
-                    empty_map_default: is_empty_map_default(method, p),
                     ty: p
                         .type_expr
                         .as_ref()
@@ -671,7 +669,6 @@ fn extract_from_free_function(
         .iter()
         .map(|p| Param {
             name: p.name.as_str().to_string(),
-            empty_map_default: is_empty_map_default(func_def, p),
             ty: p
                 .type_expr
                 .as_ref()
@@ -858,7 +855,6 @@ fn extract_from_implements_for(
             .skip(1) // skip `self`
             .map(|p| Param {
                 name: p.name.as_str().to_string(),
-                empty_map_default: is_empty_map_default(method, p),
                 ty: p
                     .type_expr
                     .as_ref()
@@ -985,6 +981,9 @@ fn type_expr_to_baml_type_with_self(
         }
         TypeExprKind::Optional { inner, .. } => BamlType::Optional(Box::new(recurse(inner))),
         TypeExprKind::List { inner, .. } => BamlType::List(Box::new(recurse(inner))),
+        TypeExprKind::Tuple { elements, .. } => {
+            BamlType::Tuple(elements.iter().map(recurse).collect())
+        }
         TypeExprKind::Map { key, value, .. } => {
             BamlType::Map(Box::new(recurse(key)), Box::new(recurse(value)))
         }
@@ -1111,22 +1110,12 @@ fn path_to_fn_name(path: &str) -> String {
 }
 
 /// Extract parameters from a method, skipping the first `self` parameter.
-fn is_empty_map_default(func: &FunctionDef, param: &baml_compiler2_ast::Param) -> bool {
-    param.default.is_some_and(|default| {
-        matches!(
-            &func.defaults.exprs.exprs[default.expr()],
-            baml_compiler2_ast::Expr::Map { entries } if entries.is_empty()
-        )
-    })
-}
-
 fn extract_params_skip_self(func: &FunctionDef, generics: &[String]) -> Vec<Param> {
     func.params
         .iter()
         .skip(1) // skip `self`
         .map(|p| Param {
             name: p.name.as_str().to_string(),
-            empty_map_default: is_empty_map_default(func, p),
             ty: p
                 .type_expr
                 .as_ref()
@@ -1164,18 +1153,6 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
         TypeExprKind::Bool => BamlType::Bool,
         TypeExprKind::Null => BamlType::Null,
         TypeExprKind::Never => BamlType::Null,
-
-        TypeExprKind::Media { kind, .. } => {
-            // Map MediaKind to the class name string.
-            let name = match kind {
-                baml_base::MediaKind::Image => "Image",
-                baml_base::MediaKind::Audio => "Audio",
-                baml_base::MediaKind::Video => "Video",
-                baml_base::MediaKind::Pdf => "Pdf",
-                baml_base::MediaKind::Generic => "Media",
-            };
-            BamlType::Media(name.to_string())
-        }
 
         TypeExprKind::Uint8Array => BamlType::Uint8Array,
 
@@ -1225,7 +1202,12 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
         }
         TypeExprKind::Literal { .. } => BamlType::Named("literal".to_string()),
         TypeExprKind::Function { .. } => BamlType::Named("function".to_string()),
-        TypeExprKind::Tuple { .. } => BamlType::Named("tuple".to_string()),
+        TypeExprKind::Tuple { elements, .. } => BamlType::Tuple(
+            elements
+                .iter()
+                .map(|ty| type_expr_to_baml_type(ty, generics))
+                .collect(),
+        ),
         TypeExprKind::AssociatedTypeProjection { .. }
         | TypeExprKind::Unknown
         | TypeExprKind::Missing
@@ -1258,11 +1240,11 @@ mod tests {
             .find(|c| c.name == "Pdf")
             .expect("missing Pdf");
         assert_eq!(pdf.namespace_prefix, "baml.media");
-        assert!(pdf.fields().is_empty());
-        assert!(matches!(
-            pdf.body,
-            crate::types::NativeClassBody::RustType(baml_base::RustPayloadKind::Pdf)
-        ));
+        let fields = pdf.fields();
+        assert_eq!(fields.len(), 5);
+        assert_eq!(fields[0].name, "_url");
+        assert_eq!(fields[0].index, 0);
+        assert!(matches!(fields[0].field_type, BamlType::Optional(_)));
 
         assert!(
             class_defs.iter().any(|c| c.name == "Audio"),
@@ -1416,19 +1398,6 @@ mod tests {
     }
 
     #[test]
-    fn context_controls_resolve_empty_map_defaults_without_a_wrapper_frame() {
-        let (builtins, _, _) = extract_native_builtins_for("trace").unwrap();
-        for path in ["trace.context", "trace.Options.context"] {
-            let builtin = builtins
-                .iter()
-                .find(|builtin| builtin.path == path)
-                .unwrap();
-            assert!(builtin.params[0].empty_map_default, "{path}");
-            assert!(!builtin.params[1].empty_map_default, "{path}");
-        }
-    }
-
-    #[test]
     fn test_extract_vm_builtins_unchanged() {
         let (vm_builtins, _io, _class_defs) = extract_native_builtins().unwrap();
         assert!(
@@ -1503,13 +1472,6 @@ mod tests {
         assert_eq!(trunc_to_int.params.len(), 1);
         assert!(matches!(trunc_to_int.params[0].ty, BamlType::Float));
 
-        let pdf_url = vm_builtins
-            .iter()
-            .find(|b| b.path == "baml.media.Pdf.url")
-            .expect("missing media.Pdf.url");
-        assert!(pdf_url.receiver.is_some());
-        assert_eq!(pdf_url.receiver.as_ref().unwrap().class_name, "Pdf");
-
         assert_eq!(deep_copy.vm_usage, VmUsage::MutRef);
 
         // `Array`/`Map` methods default to `Ref` without the directive, so a free
@@ -1520,7 +1482,6 @@ mod tests {
             .find(|b| b.path == "baml._to_string_primitive")
             .expect("missing baml._to_string_primitive");
         assert_eq!(to_string_primitive.vm_usage, VmUsage::Ref);
-        assert_eq!(pdf_url.vm_usage, VmUsage::None);
 
         assert_eq!(array_length.vm_usage, VmUsage::None);
         assert_eq!(array_push.vm_usage, VmUsage::None);

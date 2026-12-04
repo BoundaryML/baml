@@ -95,8 +95,7 @@ function _gw_images_drop_nulls(value: baml.json.json) -> baml.json.json {
     match (value) {
         let object: map<string, baml.json.json> => {
             let out: map<string, baml.json.json> = {};
-            for (let key in object.keys()) {
-                let entry = object.get(key);
+            for (let (let key, let entry) in object.entries()) {
                 match (entry) {
                     null => null,
                     _ => {
@@ -182,9 +181,9 @@ function _gw_images_collect(
                 null
             },
             let media: ai.content.Media => {
-                match (media.media) {
-                    let image: baml.media.Image => {
-                        files.push(_gw_images_file(image, preview = preview));
+                match (media.kind()) {
+                    "image" => {
+                        files.push(_gw_images_file(media.media, preview = preview));
                         null
                     },
                     _ => {
@@ -259,9 +258,9 @@ function _gw_images_escape_query(raw: string) -> string {
 function _gw_images_with_query(url: string, params: map<string, string>?) -> string {
     let pairs: string[] = [];
     if let configured: map<string, string> = params {
-        for (let key in configured.keys()) {
+        for (let (let key, let entry_value) in configured.entries()) {
             pairs.push(
-                `${_gw_images_escape_query(key)}=${_gw_images_escape_query(configured.get(key) ?? "")}`,
+                `${_gw_images_escape_query(key)}=${_gw_images_escape_query(entry_value)}`,
             );
         }
     }
@@ -286,8 +285,8 @@ function _gw_images_headers(
         "ai-model-id": c.model,
     };
     if let extra: map<string, string> = c.headers {
-        for (let name in extra.keys()) {
-            let _ = headers.set(name.to_lower_case(), extra.get(name) ?? "");
+        for (let (let name, let entry_value) in extra.entries()) {
+            let _ = headers.set(name.to_lower_case(), entry_value);
         }
     }
     if (!preview) {
@@ -354,8 +353,7 @@ function gateway_images_render(
 /// search is structural rather than path-based.
 function _gw_images_find_output_format(value: baml.json.json?) -> string? {
     if let object: map<string, baml.json.json> = value {
-        for (let key in object.keys()) {
-            let entry = object.get(key);
+        for (let (let key, let entry) in object.entries()) {
             if (key == "outputFormat" || key == "output_format") {
                 if let name: string = entry {
                     return name;

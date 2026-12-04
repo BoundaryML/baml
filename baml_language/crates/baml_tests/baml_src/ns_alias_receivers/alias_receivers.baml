@@ -102,14 +102,6 @@ test "array_method_taken_as_a_value_through_an_alias" {
     assert.equal(join_key_through_value(["a", "b"]), "a.b")
 }
 
-test "join_through_an_alias_typed_session_let" {
-    let s = reflect.Session.new();
-    s.eval(`type Key = string[]`);
-    s.eval(`function make_key() -> Key { ["a", "b"] }`);
-    s.eval(`let k = make_key()`);
-    assert.equal(s.eval<string>(`k.join(".")`), "a.b")
-}
-
 interface Describe {
     function describe(self) -> string throws never;
 }
@@ -158,7 +150,7 @@ test "join_through_an_alias_typed_global" {
 function map_methods_taken_as_values(m: map<string, int>) -> string {
     let keys = m.keys;
     let values = m.values;
-    keys()[0] + values()[0].to_string()
+    keys().collect()[0] + values().collect()[0].to_string()
 }
 
 test "map_methods_taken_as_values" {

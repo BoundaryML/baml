@@ -5,48 +5,56 @@ fn user.score(query: string, max_results: int, filter: string | null) -> int {
     // Locals:
     let _0: int // _0 // return
     let _1: string // query // param
-    let _2: int // max_results // param
-    let _3: string | null // filter // param
-    let _4: bool
+    let _2: int [maybe omitted] // param
+    let _3: string | null [maybe omitted] // param
+    let _4: int // max_results
     let _5: bool
-    let _6: bool
+    let _6: string | null // filter
+    let _7: bool
+    let _8: bool
 
     bb0: {
-        _4 = copy _2 == const <omitted>;
-        branch copy _4 -> [bb1, bb2];
+        _5 = is_omitted(_2);
+        branch copy _5 -> [bb2, bb1];
     }
 
     bb1: {
-        _2 = const 10_i64;
-        goto -> bb2;
+        _4 = take(_2);
+        goto -> bb3;
     }
 
     bb2: {
-        _5 = copy _3 == const <omitted>;
-        branch copy _5 -> [bb3, bb4];
+        _4 = const 10_i64;
+        goto -> bb3;
     }
 
     bb3: {
-        _3 = const null;
-        goto -> bb4;
+        _7 = is_omitted(_3);
+        branch copy _7 -> [bb5, bb4];
     }
 
     bb4: {
-        _6 = copy _3 == const null;
-        branch copy _6 -> [bb6, bb5];
+        _6 = take(_3);
+        goto -> bb6;
     }
 
     bb5: {
-        _0 = copy _2 + const 1_i64;
-        goto -> bb7;
+        _6 = widen const null;
+        goto -> bb6;
     }
 
     bb6: {
-        _0 = copy _2;
-        goto -> bb7;
+        _8 = is_type(copy _6, null);
+        branch copy _8 -> [bb8, bb7];
     }
 
     bb7: {
+        _0 = int_add copy _4, const 1_i64;
+        return;
+    }
+
+    bb8: {
+        _0 = copy _4;
         return;
     }
 }
@@ -54,25 +62,27 @@ fn user.score(query: string, max_results: int, filter: string | null) -> int {
 fn user.is_null(value: int | null) -> bool {
     // Locals:
     let _0: bool // _0 // return
-    let _1: int | null // value // param
-    let _2: bool
+    let _1: int | null [maybe omitted] // param
+    let _2: int | null // value
+    let _3: bool
 
     bb0: {
-        _2 = copy _1 == const <omitted>;
-        branch copy _2 -> [bb1, bb2];
+        _3 = is_omitted(_1);
+        branch copy _3 -> [bb2, bb1];
     }
 
     bb1: {
-        _1 = const 7_i64;
-        goto -> bb2;
+        _2 = take(_1);
+        goto -> bb3;
     }
 
     bb2: {
-        _0 = copy _1 == const null;
+        _2 = widen const 7_i64;
         goto -> bb3;
     }
 
     bb3: {
+        _0 = is_type(copy _2, null);
         return;
     }
 }
@@ -80,12 +90,32 @@ fn user.is_null(value: int | null) -> bool {
 fn user.omitted_middle() -> int {
     // Locals:
     let _0: int // _0 // return
+    let _1: string | null
+    let _2: string | null // filter
+    let _3: bool
 
     bb0: {
-        _0 = call const fn user.score(const "cats", const <omitted>, const "recent") -> [bb1];
+        _1 = widen const "recent";
+        goto -> bb1;
     }
 
-    bb1: {
+    bb1 [inlined user.score]: {
+        _2 = copy _1;
+        goto -> bb2;
+    }
+
+    bb2 [inlined user.score]: {
+        _3 = is_type(copy _2, null);
+        branch copy _3 -> [bb4, bb3];
+    }
+
+    bb3 [inlined user.score]: {
+        _0 = const 11_i64;
+        return;
+    }
+
+    bb4 [inlined user.score]: {
+        _0 = const 10_i64;
         return;
     }
 }
@@ -93,12 +123,21 @@ fn user.omitted_middle() -> int {
 fn user.explicit_null() -> bool {
     // Locals:
     let _0: bool // _0 // return
+    let _1: int | null
+    let _2: int | null // value
 
     bb0: {
-        _0 = call const fn user.is_null(const null) -> [bb1];
+        _1 = widen const null;
+        goto -> bb1;
     }
 
-    bb1: {
+    bb1 [inlined user.is_null]: {
+        _2 = copy _1;
+        goto -> bb2;
+    }
+
+    bb2 [inlined user.is_null]: {
+        _0 = is_type(copy _2, null);
         return;
     }
 }

@@ -13,7 +13,7 @@ fn create_project(root: &Path) {
     std::fs::write(
         source_dir.join("main.baml"),
         r#"
-client TestClient = openai.ResponsesClient.new(
+const TestClient = openai.ResponsesClient.new(
     model = "gpt-4.1",
     api_key = "test-key",
 );

@@ -238,7 +238,42 @@ use sha2::{Digest, Sha256};
 ///
 /// Version 30: a `ProgramPackage` carries the record of the build that
 /// produced it (BEP-088). A cached program names none.
-pub const FORMAT_VERSION: u32 = 30;
+///
+/// Version 31: `Bytecode` carries `inline_frames` and `inline_table`, the
+/// calls the optimizer inlined into a function and the PCs each one covers,
+/// which a stack trace expands back into frames.
+///
+/// Version 32: `int` is 64-bit and its arithmetic wraps. An int constant may
+/// lie outside the inline range of a runtime `Value`, folded constants and
+/// compiled bodies change meaning, and `Rng.random_int` draws all 64 bits.
+///
+/// Version 33: a package has no `$init_test` and its tail no test part
+/// (`InitTail` lost three fields, `Package` its `test_init`, and
+/// `FunctionIdentity` its `InitTest`). A file's tests are a `testing.TestFile`
+/// global the package's `$init` writes.
+///
+/// Version 34: the build record a `ProgramPackage` carries names the build
+/// that compiled it at run time.
+///
+/// Version 35: a `Class` carries `media`, compiler and runtime types have no
+/// media variant, and `RustPayloadKind` loses its four media kinds.
+///
+/// Version 36: `reflect.Session` is gone, and the generated `SysOp` enum
+/// loses `ReflectSessionCompile`.
+///
+/// Version 37: the instruction and opcode sets changed. `ArrayIterNext`,
+/// `ArrayIterNextLocal`, `JumpIfFalseOrPop`, `JumpIfTrueOrPop`,
+/// `JumpIfNotNullOrPop` and `IsNotNull` are gone and `IntToFloat` is new, so
+/// every opcode declared after them moved: `for` over an array runs the
+/// iterator protocol, `&&`, `||` and `??` are plain branches, and an operator
+/// on two primitives is the specialized instruction its kind names (the
+/// `baml.ops` bitwise drivers are gone). No function written in Rust has a
+/// defaulted parameter: a direct call records no argument layout, and a
+/// defaulted parameter is read through a local of its own.
+///
+/// Version 38: removing the retired client config diagnostics shifts the
+/// Borsh discriminants for the diagnostics that followed them.
+pub const FORMAT_VERSION: u32 = 38;
 
 const MAGIC: [u8; 4] = *b"BEXC";
 
@@ -507,30 +542,6 @@ pub fn stdlib_interface_key(compiler_fingerprint: &[u8; 32], opt_level: u8) -> C
 /// the entry header.
 pub fn stdlib_diagnostics_key(compiler_fingerprint: &[u8; 32], opt_level: u8) -> CacheKey {
     fingerprint_opt_key(b"stdlib-diagnostics", compiler_fingerprint, opt_level)
-}
-
-/// Key for the cached `baml test --list` **discovery output** — the flattened,
-/// unfiltered test list (legacy function-attached tests + fully-expanded testset
-/// leaf names) that a `--list` invocation renders.
-///
-/// Derived deterministically from the Program blob's own key: the discovery
-/// output is a pure function of that Program (same sources + compiler build ⇒
-/// same tests), so it shares the Program's invalidation for free (Go model:
-/// different inputs → different program key → different discovery key → miss).
-/// The `b"test-discovery"` domain separator keeps it a distinct entry from the
-/// Program blob stored under that same program key, mirroring how the other
-/// derived entries ([`package_key`], [`stdlib_interface_key`]) separate themselves
-/// from blobs that share their key inputs. A warm `--list` serves the rendered
-/// list from this entry and skips engine boot + in-VM discovery entirely.
-///
-/// The stored payload's typed form lives in the CLI (`borsh`-encoded opaque
-/// bytes, like the per-file diagnostics blob), so `bex_cache` does not depend on
-/// its shape; a change to that wire format is covered by [`FORMAT_VERSION`],
-/// which is folded into this key and the entry header.
-pub fn test_discovery_key(program_key: &[u8; 32]) -> CacheKey {
-    let mut h = keyed_hasher(b"test-discovery");
-    h.update(program_key);
-    CacheKey(h.finalize().into())
 }
 
 /// Identity of the running compiler build: SHA-256 of the current executable's
@@ -1204,38 +1215,6 @@ mod tests {
         // Sensitive to both keying inputs.
         assert_ne!(base, stdlib_diagnostics_key(&[4u8; 32], 2), "fingerprint");
         assert_ne!(base, stdlib_diagnostics_key(&fp, 0), "opt level");
-    }
-
-    #[test]
-    fn test_discovery_key_is_distinct_and_derived_from_program_key() {
-        let program_key = [5u8; 32];
-        let base = test_discovery_key(&program_key);
-
-        // Never collides with the Program blob stored under the program key
-        // itself (a distinct domain separator).
-        assert_ne!(
-            base.0, program_key,
-            "discovery key must not equal the raw program key"
-        );
-        // A different Program yields a different discovery entry.
-        assert_ne!(base, test_discovery_key(&[6u8; 32]), "program key");
-    }
-
-    #[test]
-    fn test_discovery_entry_roundtrips_opaque_bytes() {
-        // The discovery blob is stored via the payload-agnostic `store_raw` /
-        // `load_raw` seam, so it inherits the header + checksum integrity that
-        // `store_load_roundtrip_and_rejections` already pins for every entry.
-        // This pins only what is specific to the discovery kind: CLI-owned
-        // opaque bytes survive the raw round-trip byte-for-byte.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let cache = BytecodeCache::open(dir.path().to_path_buf());
-        let key = test_discovery_key(&[1u8; 32]);
-
-        assert!(cache.load_raw(&key).is_none(), "miss on empty cache");
-        let payload = b"opaque-discovery-bytes".to_vec();
-        cache.store_raw(&key, &payload).expect("store");
-        assert_eq!(cache.load_raw(&key).as_deref(), Some(payload.as_slice()));
     }
 
     #[test]

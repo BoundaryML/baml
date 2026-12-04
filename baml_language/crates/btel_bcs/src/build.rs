@@ -58,6 +58,7 @@ impl Registration {
                     }),
                     source_hash: hex::encode(build.source_hash),
                     compilation_unit_hash: hex::encode(build.compilation_unit_hash),
+                    parent_build_id: build.parent_build_id.map(hex::encode),
                 },
                 package: wire::Package {
                     compilation_unit_hash: hex::encode(package.compilation_unit_hash),
@@ -123,15 +124,11 @@ impl Registration {
         );
         let mut last_failure = None;
         for attempt in 0..config.max_attempts {
-            // `bcs-sdk` has no call for this endpoint. Its `prepare` is an
-            // authorized JSON POST to the URL it is given, and takes part in
-            // credential renewal as every control request must.
-            match bcs_api::telemetry::prepare(
+            match bcs_api::telemetry::register_build(
                 client,
                 &url,
                 config.bearer_token.as_deref(),
                 config.authorization.as_ref(),
-                &self.request.build.build_id,
                 body.clone(),
             )
             .await

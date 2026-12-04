@@ -4,11 +4,6 @@
 //! the engine owns only an injected compiler trait object, while the concrete
 //! compiler implementation is assembled in `bex_project`.
 
-use std::sync::{
-    Arc, Weak,
-    atomic::{AtomicBool, Ordering},
-};
-
 use baml_base::LangPackage;
 use baml_type::{Interface, Name, Ty};
 use indexmap::IndexMap;
@@ -172,119 +167,6 @@ pub struct RuntimePackageMount {
     pub surface: RuntimeMountSurface,
 }
 
-/// The kind of a name retained in a Session's compile-time scope.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SessionVisibleKind {
-    Declaration,
-    Let,
-    /// A `let type` step: the global holding its type value, and its
-    /// `extends …` clause (empty when unbounded), re-bound in later steps.
-    TypeBinding {
-        type_value: String,
-        bounds: String,
-    },
-}
-
-/// One source-visible name and the hygienic name used in replayed source.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionVisibleSymbol {
-    pub internal: String,
-    pub kind: SessionVisibleKind,
-}
-
-/// The `eval<T>` contract, spelled for the compiler's name-headed world.
-///
-/// Converted from the head-typed contract **at request construction, under
-/// the heap permit**: the compile task runs after the VM releases its permit,
-/// so a head crossing into it could go stale the moment a collection moves the
-/// declaration it points at. Nothing heap-shaped may live in the request.
-#[derive(Clone, Debug)]
-pub enum SessionContract {
-    /// A contract every head of which has a declared name — checkable by the
-    /// compiler. `unknown` for an uncontracted eval.
-    Checkable(baml_type::RuntimeTy),
-    /// The contract names a runtime-created declaration, which has no name
-    /// the compiler can check a submission against. Carried as a fact so the
-    /// compiler reports the unstateable contract rather than comparing a
-    /// stand-in.
-    NamesRuntimeDeclaration,
-}
-
-/// Session-specific inputs copied out of the heap before the compiler yield.
-#[derive(Clone, Debug)]
-pub struct RuntimeSessionCompileRequest {
-    /// Stable virtual file name for the new submission.
-    pub submission_name: String,
-    /// The user's source, before hygienic session lowering.
-    pub source: String,
-    /// Successfully committed prior submissions, already lowered and named.
-    pub history: IndexMap<String, String>,
-    /// The newest source-visible binding for every flat-scope name.
-    pub visible: IndexMap<String, SessionVisibleSymbol>,
-    /// Runtime contract supplied by `eval<T>` (unknown for uncontracted eval).
-    pub expected: SessionContract,
-    /// Keeps the one-eval permit live across compile and execution.
-    pub lease: SessionEvalLease,
-}
-
-/// RAII permit for S-9. Every cancellation/error path releases the busy bit
-/// simply by dropping the last clone; successful evaluation releases it
-/// explicitly after the final continuation.
-#[derive(Clone)]
-pub struct SessionEvalLease(Arc<SessionEvalLeaseInner>);
-
-#[derive(Clone)]
-pub(crate) struct WeakSessionEvalLease(Weak<SessionEvalLeaseInner>);
-
-#[derive(Debug)]
-struct SessionEvalLeaseInner {
-    busy: Arc<AtomicBool>,
-}
-
-impl SessionEvalLease {
-    pub fn acquire(busy: Arc<AtomicBool>) -> Option<Self> {
-        busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| Self(Arc::new(SessionEvalLeaseInner { busy })))
-    }
-
-    pub fn release(&self) {
-        self.0.busy.store(false, Ordering::Release);
-    }
-
-    pub(crate) fn downgrade(&self) -> WeakSessionEvalLease {
-        WeakSessionEvalLease(Arc::downgrade(&self.0))
-    }
-}
-
-impl WeakSessionEvalLease {
-    pub(crate) fn release(&self) {
-        if let Some(lease) = self.0.upgrade() {
-            lease.busy.store(false, Ordering::Release);
-        }
-    }
-}
-
-impl std::fmt::Debug for SessionEvalLease {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SessionEvalLease").finish_non_exhaustive()
-    }
-}
-
-impl Drop for SessionEvalLeaseInner {
-    fn drop(&mut self) {
-        self.busy.store(false, Ordering::Release);
-    }
-}
-
-/// Which runtime compilation door created a request.
-#[derive(Clone, Debug, Default)]
-pub enum RuntimeCompileMode {
-    #[default]
-    Package,
-    Session(Box<RuntimeSessionCompileRequest>),
-}
-
 /// Each declaration of a package's source, as the tokens that mean something:
 /// comments and formatting removed. Keyed by kind and name (`fn ns.f`,
 /// `method C.m`, `implmethod I for T.m`, `class C`), and compared to decide
@@ -309,7 +191,6 @@ pub struct RuntimeCompileRequest {
     pub packages: IndexMap<RuntimePackageIdentity, RuntimePackageMount>,
     /// The compile's own edges: each alias to the package it mounts.
     pub aliases: IndexMap<String, RuntimePackageIdentity>,
-    pub mode: RuntimeCompileMode,
     /// Describe the compile as a build (BEP-088), for an engine that reports
     /// builds to BCS. `None` skips formatting and hashing the source.
     pub record_build: Option<RecordBuild>,
@@ -320,6 +201,9 @@ pub struct RuntimeCompileRequest {
 pub struct RecordBuild {
     /// Keep the source text with the build; without it only its hash.
     pub upload_source: bool,
+    /// The build of the code that asked for the compile, when a recorded
+    /// build produced it.
+    pub parent_build_id: Option<[u8; 16]>,
 }
 
 /// Severity retained from the compiler diagnostic stream.
@@ -332,7 +216,7 @@ pub enum RuntimeDiagnosticSeverity {
 
 /// Compiler phase retained from the structured compiler diagnostic stream.
 ///
-/// Runtime-generated diagnostics (linking, mounting, session contracts, and
+/// Runtime-generated diagnostics (linking, mounting, and
 /// similar host-side failures) have no compiler phase and therefore carry no
 /// [`RuntimeDiagnosticDetails`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

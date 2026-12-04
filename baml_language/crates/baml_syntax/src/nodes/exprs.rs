@@ -113,13 +113,22 @@ pub struct OptionalFieldAccessExpr {
     pub name: Result<Id<Name>, Missing>,
 }
 
-/// `expr.as<T>`
+/// `expr.upcast<T>()`: the view of a value at one of its interfaces. It is
+/// written like a call and is not one: the parentheses are part of the
+/// expression and hold nothing.
+///
+/// Two rejected spellings are the same node, so that their base and target
+/// stay in the tree: `expr.upcast<T>` without the parentheses, and the
+/// removed `expr.as<T>` (E0098). The parser reports each, and reports
+/// arguments written between the parentheses; `call` is `None` only beside
+/// one of those reports.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UpcastExpr {
     pub base: AnyExpr,
     pub dot: Token!["."],
-    pub as_kw: Token!["as"],
+    pub upcast_kw: Token![UpcastKw],
     pub args: Result<Id<GenericArgs>, Missing>,
+    pub call: Option<Id<ArgList>>,
 }
 
 /// `F@spec`, `F@stream`, …
@@ -401,7 +410,7 @@ pub struct LambdaExpr {
     pub body: Result<Id<Block>, Missing>,
 }
 
-/// `[a, b]` — commas between elements are optional.
+/// `[a, b, ...rest]` — commas between elements are optional.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ArrayLiteral {
     pub l: Token!["["],
@@ -411,17 +420,35 @@ pub struct ArrayLiteral {
 
 #[derive(Walk, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ArrayElement {
-    pub value: AnyExpr,
+    pub value: AnyArrayElement,
     pub comma: Option<Token![","]>,
 }
 
-/// `map { k: v }` or `{ "k": v }`.
+/// An element of a list literal: a value, or a `...list` whose elements are
+/// copied in at that position.
+#[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AnyArrayElement {
+    Expr(AnyExpr),
+    Spread(Id<SpreadElement>),
+    Bogus(Id<Bogus>),
+}
+
+/// `map { k: v }` or `{ "k": v, ...rest }`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MapLiteral {
     pub map_kw: Option<Token!["map"]>,
     pub l: Token!["{"],
-    pub entries: List<Id<MapEntry>>,
+    pub entries: List<AnyMapMember>,
     pub r: Result<Token!["}"], Missing>,
+}
+
+/// A member of a map literal: a `key: value` entry, or a `...map` whose
+/// entries are copied in at that position.
+#[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AnyMapMember {
+    Entry(Id<MapEntry>),
+    Spread(Id<SpreadElement>),
+    Bogus(Id<Bogus>),
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -476,7 +503,9 @@ pub struct FieldValue {
     pub value: Result<AnyExpr, Missing>,
 }
 
-/// `...expr`
+/// `...expr`, in a constructed object, a map literal or a list literal. In a
+/// list literal the comma after it is the [`ArrayElement`]'s, as it is for
+/// every other element, and `comma` is `None`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpreadElement {
     pub dots: Token!["..."],

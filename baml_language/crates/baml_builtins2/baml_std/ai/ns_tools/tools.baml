@@ -73,7 +73,7 @@ function _typed_arguments(
     let sig = reflect.signature(handler);
     let fields: map<string, reflect.TypeView | reflect.WithMeta<reflect.Type>> = {};
     let sent: map<string, baml.json.json> = {};
-    for (let param in sig.args.concat(sig.opts.values())) {
+    for (let param in sig.args.concat(sig.opts.values().collect())) {
         if (!args.has(param.name)) {
             continue;
         }
@@ -106,8 +106,8 @@ function _typed_arguments(
         },
     };
     let typed: map<string, unknown> = {};
-    for (let name in args.keys()) {
-        let _ = typed.set(name, args.get(name));
+    for (let (let name, let entry_value) in args.entries()) {
+        let _ = typed.set(name, entry_value);
     }
     for (let name in fields.keys()) {
         let value = reflect.Class.get_field<unknown>(aligned, name) catch (e) {

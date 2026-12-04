@@ -207,13 +207,13 @@ const MAX_INDENT: usize = 10;
 /// holding anything other than JSON whitespace (which would make the text
 /// invalid JSON), is refused.
 fn indent_text(vm: &mut BexVm, indent: Value) -> Result<String, VmRustFnError> {
-    let refused = match indent.kind() {
-        ValueKind::Int(count) => match usize::try_from(count) {
+    let refused = match (indent.as_int(), indent.kind()) {
+        (Some(count), _) => match usize::try_from(count) {
             Ok(count) if count <= MAX_INDENT => return Ok(" ".repeat(count)),
             Ok(_) => format!("indent must be at most {MAX_INDENT} spaces, got {count}"),
             Err(_) => format!("indent must not be negative, got {count}"),
         },
-        ValueKind::Object(ptr) => match vm.get_object(ptr) {
+        (None, ValueKind::Object(ptr)) => match vm.get_object(ptr) {
             Object::String(text) => {
                 let width = text.as_str().chars().count();
                 if width > MAX_INDENT {
@@ -487,13 +487,12 @@ fn copy_json(vm: &mut BexVm, json: Value) -> Result<Value, (&'static str, String
 /// A heap leaf of a `json` value, copied by [`copy_json`]'s rules.
 fn copy_leaf(vm: &mut BexVm, value: Value, ptr: HeapPtr) -> Value {
     let name = match vm.get_object(ptr) {
-        Object::Float(_) => return value,
-        Object::String(_) => return value,
+        Object::Float(_) | Object::Int(_) | Object::String(_) => return value,
         Object::Bigint(b) => {
-            return i64::try_from(&**b)
-                .ok()
-                .and_then(Value::try_int)
-                .unwrap_or(value);
+            return match i64::try_from(&**b) {
+                Ok(int) => vm.int_value(int),
+                Err(_) => value,
+            };
         }
         Object::Variant(variant) => match vm.get_object(variant.enm) {
             Object::Enum(e) => e.variants.get(variant.index).map(|v| v.name.clone()),
@@ -653,6 +652,14 @@ fn variant_written_as(
 
 // ─── Media ───────────────────────────────────────────────────────────────────
 
+/// The kind of `head` if it is a `baml.media` class. Its `baml.ToJson` and
+/// `baml.FromJson` give its JSON form; a structural read, such as a union's
+/// probe of its members, calls no `from_json` and reads that form here.
+fn json_media(vm: &BexVm, head: TypeHead) -> Option<ConcreteMediaKind> {
+    vm.class_media(head)
+        .and_then(baml_type::MediaKind::concrete)
+}
+
 /// The string fields of a tagged media object; a field that is absent or not
 /// a string is `None`.
 #[derive(Default)]
@@ -714,17 +721,14 @@ fn build_media(
         }
     };
     debug_assert!(
-        vm.stdlib_heads().media_kind(head) == Some(media.kind),
+        json_media(vm, head) == Some(media.kind),
         "the decoded media is of its wrapper's kind"
     );
-    Ok(vm.alloc_media(media))
+    Ok(vm.alloc_media(&media))
 }
 
 pub(crate) fn read_media_value(vm: &BexVm, value: Value) -> Option<Arc<bex_vm_types::MediaValue>> {
-    match vm.get_object(value.as_object_ptr()?) {
-        Object::RustInstance(instance) => instance.payload.as_media().cloned(),
-        _ => None,
-    }
+    super::media::read_media(vm.get_instance(value.as_object_ptr()?)?)
 }
 
 // ─── Error throwers ───────────────────────────────────────────────────────────

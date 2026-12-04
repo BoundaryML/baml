@@ -36,7 +36,6 @@ fn func(name: &str, instructions: Vec<Instruction>) -> Object {
         telemetry_registration: bex_vm_types::FunctionRegistration::default(),
         telemetry_policy_id: bex_vm_types::TelemetryPolicyId::none(),
         hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
-        compiled_body: None,
         local_names: Vec::new(),
         debug_locals: Vec::new(),
         span: baml_base::Span::fake(),
@@ -98,6 +97,7 @@ fn class(name: &str) -> Object {
         other: indexmap::IndexMap::new(),
         stream_done: false,
         declared_crossing: baml_type::ClassCrossing::Fields,
+        media: None,
         type_tag: TypeHead::unresolved_operand(ObjectIndex::from_raw(0)).tag(),
         cleanup: None,
         methods: indexmap::IndexMap::new(),
@@ -457,8 +457,8 @@ fn generic_values_are_interned_by_base_slot_across_packages_and_tails() {
     };
     user.exports.objects.push((free_fn("g"), LocalRef::Code(2)));
     user.exports.globals.push((free_fn("g"), 0));
-    // The user tail carries a third copy of `f<int>` and one of `f<string>`
-    // in its init part, plus an `$init` that references them.
+    // The user tail carries a third copy of `f<int>` and one of `f<string>`,
+    // plus an `$init` that references them.
     let tail = InitTail {
         dependencies: vec![direct("lib", fingerprint_of(&record))],
         objects: vec![
@@ -469,8 +469,6 @@ fn generic_values_are_interned_by_base_slot_across_packages_and_tails() {
         global_imports: vec![import(1, free_fn("f"))],
         slot_objects: vec![2],
         init: Some(2),
-        test_objects_start: 3,
-        test_slots_start: 1,
         ..InitTail::default()
     };
     let mut set = LinkSet {
@@ -663,8 +661,6 @@ fn let_bearing_tail(name: &str) -> InitTail {
         objects: vec![func(&format!("{name}.$init"), vec![Instruction::Return])],
         slot_objects: vec![0],
         init: Some(0),
-        test_objects_start: 1,
-        test_slots_start: 1,
         ..InitTail::default()
     }
 }
@@ -790,8 +786,6 @@ fn init_order_is_topological_with_ties_by_position() {
             objects: vec![func(&format!("{name}.$init"), vec![Instruction::Return])],
             slot_objects: vec![0],
             init: Some(0),
-            test_objects_start: 1,
-            test_slots_start: 1,
             ..InitTail::default()
         })
         .collect();
@@ -1019,22 +1013,13 @@ fn a_unit_that_states_a_switch_by_values_is_refused() {
     );
 }
 
+/// A dependency's impl-provided body is imported like any other function:
+/// the import names the body's path in the dependency, and the call binds the
+/// slot the dependency exports under it, just as the call to the dependency's
+/// free function beside it binds that function's slot.
 #[test]
-fn impl_body_import_from_a_dependency_is_refused() {
+fn impl_body_import_from_a_dependency_binds_its_slot() {
     let record = interface_record(b"iface");
-    let provider = CompilationUnit::default();
-    let mut unit = unit_with_fn(
-        "user.f",
-        vec![
-            Instruction::Call {
-                callee: GlobalIndex::from_raw(import_operand(0)),
-                ntypeargs: 0,
-            },
-            Instruction::Return,
-        ],
-    );
-    unit.dependencies
-        .push(direct("app", fingerprint_of(&record)));
     let body = DeclPath::InterfaceBody(BodyKey::ImplMethod(Box::new(ImplBodyKey {
         interface: InterfaceKey {
             package: baml_type::wire::EdgePath::own(),
@@ -1047,18 +1032,50 @@ fn impl_body_import_from_a_dependency_is_refused() {
         },
         method: Name::new("greet"),
     })));
-    unit.global_imports.push(import(1, body));
+    let DeclPath::InterfaceBody(key) = &body else {
+        unreachable!()
+    };
+    // The provider pools a free function, then the body, and exports both.
+    let mut provider = unit_with_fn("app.f", vec![Instruction::Return]);
+    let mut greet = func("app.greet", vec![Instruction::Return]);
+    let Object::Function(greet_fn) = &mut greet else {
+        unreachable!()
+    };
+    greet_fn.identity = bex_vm_types::types::FunctionIdentity::InterfaceBody(key.clone());
+    provider.code.push(greet);
+    provider
+        .exports
+        .objects
+        .push((body.clone(), LocalRef::Code(1)));
+    provider.exports.globals.push((body.clone(), 1));
+    let call = |ordinal| Instruction::Call {
+        callee: GlobalIndex::from_raw(import_operand(ordinal)),
+        ntypeargs: 0,
+    };
+    let mut consumer = unit_with_fn("user.g", vec![call(0), call(1), Instruction::Return]);
+    consumer
+        .dependencies
+        .push(direct("app", fingerprint_of(&record)));
+    consumer.global_imports.push(import(1, body.clone()));
+    consumer.global_imports.push(import(1, free_fn("f")));
     let set = LinkSet {
         root: LinkPackageId(1),
         packages: vec![
             package("app", vec![], &provider, &record),
-            package("user", vec![("app", 0)], &unit, &record),
+            package("user", vec![("app", 0)], &consumer, &record),
         ],
     };
-    assert!(matches!(
-        link(&set),
-        Err(LinkError::InvalidUnit(message)) if message.contains("own package")
-    ));
+    let program = linked(&set);
+    let app = package_named(&program, "app");
+    let slot = |path: &DeclPath| app.global_slot(path).expect("the provider exports it");
+    let callee = |instruction: &Instruction| match instruction {
+        Instruction::Call { callee, .. } => *callee,
+        other => panic!("expected a call, found {other:?}"),
+    };
+    let instructions = &function(&program, 2).bytecode.instructions;
+    assert_eq!(callee(&instructions[0]), slot(&body));
+    assert_eq!(callee(&instructions[1]), slot(&free_fn("f")));
+    assert_ne!(slot(&body), slot(&free_fn("f")));
 }
 
 #[test]
@@ -1072,8 +1089,6 @@ fn a_tail_reaches_its_own_packages_declarations_as_imports() {
         object_imports: vec![import(0, DeclPath::Class(item("Widget")))],
         slot_objects: vec![0],
         init: Some(0),
-        test_objects_start: 1,
-        test_slots_start: 1,
         ..InitTail::default()
     };
     let mut user = package("user", vec![], &unit, &record);
@@ -1417,7 +1432,6 @@ fn a_unit_whose_buckets_hold_another_kind_is_refused() {
     let unit = unit_with_fn("user.f", vec![Instruction::Return]);
     let mut tail = let_bearing_tail("user");
     tail.objects.push(class("Stray"));
-    tail.test_objects_start = 2;
     assert!(refused(&unit, Some(&tail), &record).contains("of `objects`"));
 }
 
@@ -1522,9 +1536,8 @@ fn a_switch_keyed_on_a_code_object_is_refused() {
 fn a_tail_part_nothing_names_is_refused() {
     let record = interface_record(b"iface");
     let unit = unit_with_fn("user.f", vec![Instruction::Return]);
-    // A session submission's shape: helpers in the init part, no `$init`.
-    // The graft runs it; the static linker would place nothing and leave
-    // every operand into it dangling, so it refuses the tail.
+    // Helpers in the init part, no `$init`: the linker would place nothing
+    // and leave every operand into it dangling, so it refuses the tail.
     let mut tail = let_bearing_tail("user");
     tail.init = None;
     assert!(refused(&unit, Some(&tail), &record).contains("no `$init` to run them"));

@@ -18,10 +18,9 @@ use baml_syntax::{
         AnyAttrArg, AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyImplMember,
         AnyInterfaceMember, AnyItem, AnyLlmField, AnyPattern, AnyStringLike, AnyTemplatePart,
         AnyType, AssocTypeDecl, AssocTypeDef, AttrArgs, Attribute, BacktickString, Block,
-        BlockAttr, ClassDef, ClientValueDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree,
-        FunctionDef, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, LetItem, LlmBody, MethodSig, RemovedItem, StringLit, TestDef,
-        TypeAliasDef, WithClause,
+        BlockAttr, ClassDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree, FunctionDef,
+        GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
+        LetItem, LlmBody, MethodSig, RemovedItem, StringLit, TestDef, TypeAliasDef, WithClause,
     },
     token::{TokenIdx, TokenKind},
     tree::{Id, List, Missing},
@@ -43,16 +42,32 @@ use crate::{
     lower_cst::{
         ClassMethodContext, TestRegistration, append_spec_client_param, append_spec_on_event_param,
         check_missing_type, classify_client_string, reject_reserved_llm_params,
-        reject_unquoted_client_shorthand, synthesize_init_test_function,
+        reject_unquoted_client_shorthand, synthesize_init_test_function, synthesize_test_file_let,
         warn_quoted_prompt_interpolation,
     },
     lower_expr_body::{
-        InitTestContext, LlmClient, LlmSpecSource, LoweringContext, TopLevelLetSurface,
-        ascription_type_expr, strip_string_delimiters, synthesize_llm_spec_body,
-        synthesize_spec_agent_run_body,
+        InitTestContext, LlmClient, LlmSpecSource, LoweringContext, ascription_type_expr,
+        strip_string_delimiters, synthesize_llm_spec_body, synthesize_spec_agent_run_body,
     },
     lower_type_expr::{check_throws_wildcard, check_wildcard_type},
 };
+
+/// Whether the file declares a top-level `test` or `testset` that lowering
+/// registers: one with a name and a body. A block still being typed has
+/// neither registration nor a registrar global to name.
+pub fn has_top_level_tests(tree: &FileTree) -> bool {
+    let v = View::new(tree);
+    v.tree
+        .list(v.node(v.tree.root()).items)
+        .iter()
+        .any(|item| match item {
+            AnyItem::Test(id) => {
+                let def = v.node(*id);
+                def.name.ok().is_some() && def.body.ok().is_some()
+            }
+            _ => false,
+        })
+}
 
 /// Lower a source file's items. `file_path` names the `$init_test_<path>`
 /// registrar and, with `test_owner` absent, the tests' owner.
@@ -61,29 +76,9 @@ pub fn lower_file(
     file_path: Option<&Path>,
     test_owner: Option<&str>,
 ) -> (Vec<Item>, Vec<LoweringDiagnostic>, Vec<EnvVarRef>) {
-    lower_file_on(tree, file_path, test_owner, TopLevelLetSurface::Source)
-}
-
-/// [`lower_file`] for a `Session.eval` submission, whose file-scope bindings
-/// are the session's persistent ones.
-pub fn lower_session_file(
-    tree: &FileTree,
-    file_path: Option<&Path>,
-    test_owner: Option<&str>,
-) -> (Vec<Item>, Vec<LoweringDiagnostic>, Vec<EnvVarRef>) {
-    lower_file_on(tree, file_path, test_owner, TopLevelLetSurface::Session)
-}
-
-fn lower_file_on(
-    tree: &FileTree,
-    file_path: Option<&Path>,
-    test_owner: Option<&str>,
-    surface: TopLevelLetSurface,
-) -> (Vec<Item>, Vec<LoweringDiagnostic>, Vec<EnvVarRef>) {
     let v = View::new(tree);
     let mut items = Items {
         v,
-        surface,
         diags: Vec::new(),
         env_var_refs: Vec::new(),
     };
@@ -116,7 +111,6 @@ fn lower_file_on(
             AnyItem::TypeBinding(id) => items.diags.push(LoweringDiagnostic::TopLevelLetType {
                 span: v.range_of(id),
             }),
-            AnyItem::ClientValue(id) => out.push(Item::Let(items.client_value(id))),
             AnyItem::Test(id) => registrations.extend(items.test_registration(id)),
             AnyItem::Removed(id) => items.removed_item(id),
             AnyItem::Bogus(_) => {}
@@ -130,7 +124,14 @@ fn lower_file_on(
             &mut items.diags,
             &mut items.env_var_refs,
         );
+        let test_file = synthesize_test_file_let(
+            &init_fn,
+            file_path,
+            &mut items.diags,
+            &mut items.env_var_refs,
+        );
         out.push(Item::Function(init_fn));
+        out.push(Item::Let(test_file));
     }
     (out, items.diags, items.env_var_refs)
 }
@@ -138,7 +139,6 @@ fn lower_file_on(
 /// The file being lowered and what the lowering collects.
 struct Items<'t> {
     v: View<'t>,
-    surface: TopLevelLetSurface,
     diags: Vec<LoweringDiagnostic>,
     env_var_refs: Vec<EnvVarRef>,
 }
@@ -1198,7 +1198,7 @@ impl<'t> Items<'t> {
         })
     }
 
-    // ── Aliases, globals, clients ────────────────────────────────────────────
+    // ── Aliases and globals ────────────────────────────────────────────
 
     fn type_alias(&mut self, id: Id<TypeAliasDef>) -> Option<ast::TypeAliasDef> {
         let v = self.v;
@@ -1226,30 +1226,6 @@ impl<'t> Items<'t> {
         })
     }
 
-    /// `client Name = <expr>;` — a top-level client binding, the same
-    /// [`LetOrigin::Client`] item the legacy config blocks produced, so the
-    /// name resolves from every function body; the initializer is the user's
-    /// own expression (evaluated once at `$init`).
-    fn client_value(&mut self, id: Id<ClientValueDef>) -> LetDef {
-        let v = self.v;
-        let def = *v.node(id);
-        let span = span_from(v.token_range(def.kw.idx), v.range_of(id));
-        let mut ctx = LoweringContext::new();
-        let root = body::expr_or_missing(&mut ctx, v, def.value, span);
-        let (body, source_map, diags, env) = ctx.finish(Some(root));
-        self.diags.extend(diags);
-        self.env_var_refs.extend(env);
-        LetDef {
-            name: v.name(def.name),
-            type_annotation: None,
-            initializer: Some((body, source_map)),
-            origin: LetOrigin::Client,
-            docstring: self.docstring(def.docs),
-            span,
-            name_span: v.name_range(def.name),
-        }
-    }
-
     /// A file-scope `let`/`const`: exactly one name, `const NAME = value;`
     /// or, in source, `const NAME: Type = value;`. Everything a local `let`
     /// admits beyond that — a destructure, a wildcard, an alias chain, `let …
@@ -1261,27 +1237,21 @@ impl<'t> Items<'t> {
         let item = *v.node(id);
         let stmt = *v.node(item.stmt);
         let span = v.range_of(item.stmt);
-        let surface = self.surface;
 
         // The binding's pattern and its initializer lower into separate
         // contexts: the initializer becomes the global's body, and a body that
         // also held the `NAME: Type` pattern would check that annotation a
         // second time as if a local declared it.
         let mut pattern_ctx = LoweringContext::new();
-        if surface == TopLevelLetSurface::Source {
-            let introducer = v.token_range(stmt.introducer.idx);
-            // A `let` is refused, but the binding still lowers as the global
-            // it was meant to be, so its readers resolve instead of cascading
-            // errors.
-            if v.tree.tokens().kind(stmt.introducer.idx) == TokenKind::Let {
-                self.diags
-                    .push(LoweringDiagnostic::TopLevelLetIntroducer { span: introducer });
-            }
-            pattern_ctx.file_scope_introducer = Some(introducer);
+        let introducer = v.token_range(stmt.introducer.idx);
+        // A `let` is refused, but the binding still lowers as the global
+        // it was meant to be, so its readers resolve instead of cascading
+        // errors.
+        if v.tree.tokens().kind(stmt.introducer.idx) == TokenKind::Let {
+            self.diags
+                .push(LoweringDiagnostic::TopLevelLetIntroducer { span: introducer });
         }
-        // A session binding is a local of the session, so `const` warns there
-        // as it does in a body; only the source file's global introducer is
-        // the one place `const` is right.
+        pattern_ctx.file_scope_introducer = Some(introducer);
         body::warn_const_introducer(&mut pattern_ctx, v, stmt.introducer);
         let pattern = stmt
             .pattern
@@ -1291,48 +1261,26 @@ impl<'t> Items<'t> {
         let (_, _, pattern_diags, _) = pattern_ctx.finish(None);
         self.diags.extend(pattern_diags);
 
-        let reject = |diags: &mut Vec<LoweringDiagnostic>, session: &'static str, source| {
-            diags.push(match surface {
-                TopLevelLetSurface::Session => LoweringDiagnostic::InvalidPatternAscription {
-                    reason: session,
-                    span,
-                },
-                TopLevelLetSurface::Source => LoweringDiagnostic::InvalidTopLevelLet {
-                    reason: source,
-                    span,
-                },
-            });
-        };
         let Some(Pattern::Bind { name, subpat }) = pattern.map(|pattern| patterns[pattern].clone())
         else {
-            reject(
-                &mut self.diags,
-                "session bindings require a single named binding",
-                "a global variable binds a single name; destructuring and `_` are only \
-                 available inside a body",
-            );
+            self.diags.push(LoweringDiagnostic::InvalidTopLevelLet {
+                reason: "a global variable binds a single name; destructuring and `_` are only \
+                         available inside a body",
+                span,
+            });
             return None;
         };
         if stmt.else_branch.is_some() {
-            reject(
-                &mut self.diags,
-                "session bindings do not support patterns or `else`",
-                "`const … else` needs a body to leave; a global variable's initializer must \
-                 produce its value",
-            );
+            self.diags.push(LoweringDiagnostic::InvalidTopLevelLet {
+                reason: "`const … else` needs a body to leave; a global variable's initializer \
+                         must produce its value",
+                span,
+            });
             return None;
         }
-        let type_annotation = match (surface, subpat) {
-            (_, None) => None,
-            (TopLevelLetSurface::Session, Some(_)) => {
-                self.diags
-                    .push(LoweringDiagnostic::InvalidPatternAscription {
-                        reason: "session bindings do not support patterns or `else`",
-                        span,
-                    });
-                return None;
-            }
-            (TopLevelLetSurface::Source, Some(sub)) => {
+        let type_annotation = match subpat {
+            None => None,
+            Some(sub) => {
                 let Some(mut annotation) = ascription_type_expr(&patterns, sub) else {
                     self.diags.push(LoweringDiagnostic::InvalidTopLevelLet {
                         reason: "only a type annotation may follow a global variable's name",
@@ -1368,10 +1316,7 @@ impl<'t> Items<'t> {
             type_annotation,
             initializer: Some((body, source_map)),
             origin: LetOrigin::Source,
-            docstring: match surface {
-                TopLevelLetSurface::Source => self.docstring(item.docs),
-                TopLevelLetSurface::Session => None,
-            },
+            docstring: self.docstring(item.docs),
             span,
             name_span,
         })
@@ -1402,36 +1347,6 @@ impl<'t> Items<'t> {
         let span = v.range_of(id);
         let name = item.name.map(|name| v.name(name).to_string());
         match v.tree.tokens().kind(item.kw.idx) {
-            // Legacy `client<llm> Name { ... }` config block: clients are
-            // plain values now. The block's own `provider` names the client
-            // class the suggested replacement constructs.
-            TokenKind::Client => {
-                let tokens = v.tree.tokens();
-                let body: Vec<TokenIdx> = (item.body.start().0..item.body.end().0)
-                    .map(TokenIdx)
-                    .filter(|&idx| !tokens.kind(idx).is_trivia())
-                    .collect();
-                // The value after `provider` runs to the end of its line: a
-                // quoted string, or the usual bare word (`vertex-ai`, which
-                // lexes as several tokens).
-                let provider = body
-                    .windows(2)
-                    .find(|pair| {
-                        tokens.kind(pair[0]) == TokenKind::Word && v.text(pair[0]) == "provider"
-                    })
-                    .map(|pair| {
-                        let start = usize::from(tokens.range(pair[1]).start());
-                        let rest = &v.tree.text()[start..];
-                        let line = rest.split('\n').next().unwrap_or(rest);
-                        let value = line.trim().trim_end_matches(',').trim();
-                        strip_string_delimiters(value)
-                    });
-                self.diags.push(LoweringDiagnostic::ClientBlockRemoved {
-                    name: name.unwrap_or_else(|| "MyClient".to_string()),
-                    provider,
-                    span,
-                });
-            }
             // Legacy `retry_policy` block: retry composes at the client
             // boundary now (ai.Retry).
             TokenKind::RetryPolicy => self.diags.push(LoweringDiagnostic::RetryPolicyRemoved {
@@ -1548,15 +1463,19 @@ impl LlmSpecSource for TypedLlmSpecSource<'_> {
                 let elements: Vec<_> = self.v.tree.list(self.v.node(array).elements).to_vec();
                 let elements = elements
                     .into_iter()
-                    .map(|element| {
-                        // A bare function reference: normalized through ai.tool().
-                        let is_bare_ref = matches!(element.value, AnyExpr::Path(_));
-                        let id = body::expression(ctx, self.v, element.value);
-                        if is_bare_ref {
-                            wrap_bare_ref(ctx, id)
-                        } else {
-                            id
-                        }
+                    .filter_map(|element| {
+                        // A spread operand (`...more_tools`) is an ordinary
+                        // expression that must already produce an `ai.Tool[]`.
+                        body::array_element(ctx, self.v, element.value, |ctx, v, value| {
+                            // A bare function reference: normalized through ai.tool().
+                            let is_bare_ref = matches!(value, AnyExpr::Path(_));
+                            let id = body::expression(ctx, v, value);
+                            if is_bare_ref {
+                                wrap_bare_ref(ctx, id)
+                            } else {
+                                id
+                            }
+                        })
                     })
                     .collect();
                 ctx.alloc_expr(Expr::Array { elements }, span)

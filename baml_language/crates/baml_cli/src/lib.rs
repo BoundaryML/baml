@@ -17,6 +17,7 @@ pub(crate) mod bytecode_cache;
 #[cfg(test)]
 mod cache_test_support;
 pub(crate) mod check_command;
+pub(crate) mod cloud;
 mod cloud_config;
 pub(crate) mod codequality_command;
 pub(crate) mod commands;
@@ -33,8 +34,8 @@ pub(crate) mod help_command;
 pub(crate) mod hot_reload;
 pub(crate) mod ide_command;
 pub(crate) mod init_command;
-pub(crate) mod log_output;
 pub(crate) mod lsp;
+pub(crate) mod mir_command;
 pub(crate) mod optional_duration;
 pub(crate) mod output;
 pub(crate) mod pack_command;
@@ -51,7 +52,6 @@ pub(crate) mod skill_check;
 pub(crate) mod telemetry;
 pub(crate) mod telemetry_command;
 pub(crate) mod test_command;
-pub(crate) mod test_filter;
 pub(crate) mod util;
 
 use anyhow::Result;

@@ -224,7 +224,7 @@ class Revealed {
 
 /// A program's files as the one text a reader is shown.
 function source_of(files: map<string, string>) -> string throws never {
-    files.values().join("\n")
+    files.values().collect().join("\n")
 }
 
 /// The claims a reason given for `said` has to reach.

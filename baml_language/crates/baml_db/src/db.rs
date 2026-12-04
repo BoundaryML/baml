@@ -903,7 +903,7 @@ impl ProjectDatabase {
     /// Mint a fresh `SourceFile` input owned by `root`.
     fn new_file(&mut self, root: SourceRoot, path: PathBuf, text: &str) -> SourceFile {
         let file_id = FileId::new(self.next_file_id.fetch_add(1, Ordering::SeqCst));
-        SourceFile::new(self, text.to_owned(), path, file_id, false, root)
+        SourceFile::new(self, text.to_owned(), path, file_id, root)
     }
 
     /// Create, revive, or update the file at `path` so that it is owned by
@@ -933,12 +933,6 @@ impl ProjectDatabase {
             if existing.text(self) != text {
                 existing.set_text(self).to(text.to_owned());
             }
-            // This is the ordinary-file path: a file that was previously a
-            // session submission (the flag is set AFTER upsert by
-            // `add_session_file`) must not keep the stale flag.
-            if existing.is_session_submission(self) {
-                existing.set_is_session_submission(self).to(false);
-            }
             let current_root = existing.source_root(self);
             if current_root == root {
                 return (existing, false);
@@ -962,11 +956,6 @@ impl ProjectDatabase {
                 Arc::make_mut(&mut self.removed_file_tombstones).remove(&path);
                 file.set_text(self).to(text.to_owned());
                 file.set_source_root(self).to(root);
-                // A revived tombstone may have been a session submission in
-                // its previous life; this path creates ordinary files.
-                if file.is_session_submission(self) {
-                    file.set_is_session_submission(self).to(false);
-                }
                 file
             }
             None => self.new_file(root, path.clone(), text),
@@ -1113,21 +1102,6 @@ impl ProjectDatabase {
     /// Get the file path for a `FileId`.
     pub fn file_id_to_path(&self, file_id: FileId) -> Option<&PathBuf> {
         self.file_id_to_path.get(&file_id)
-    }
-
-    /// Add compiler-generated source for a `Session.eval` submission to
-    /// `root`, the session's workspace. Session files use the dedicated
-    /// CST→AST lowering mode that admits persistent root bindings; ordinary
-    /// source files remain unchanged.
-    pub fn add_session_file_in(
-        &mut self,
-        root: SourceRoot,
-        path: impl AsRef<Path>,
-        content: &str,
-    ) -> SourceFile {
-        let file = self.add_or_update_file_in(root, path.as_ref(), content);
-        file.set_is_session_submission(self).to(true);
-        file
     }
 
     // ── Seeds and mounts ─────────────────────────────────────────────────────
@@ -1499,7 +1473,10 @@ mod tests {
         );
         assert_eq!(
             edges("testing"),
-            vec![("baml".to_string(), root_of("baml"))]
+            vec![
+                ("baml".to_string(), root_of("baml")),
+                ("reflect".to_string(), root_of("reflect")),
+            ]
         );
         assert!(edges("openai").iter().any(|(name, _)| name == "ai"));
         // Stdlib roots carry no prelude edges of their own.
@@ -1789,30 +1766,6 @@ mod tests {
                 .map(|edge| edge.name.as_str())
                 .collect::<Vec<_>>()
         );
-    }
-
-    #[test]
-    fn upserts_clear_stale_session_submission_flags() {
-        let mut db = ProjectDatabase::new();
-        let workspace = db.add_source_root(workspace_spec("/ws")).unwrap();
-
-        // A live session file re-upserted as an ordinary file loses the flag
-        // (the flag is set AFTER upsert by `add_session_file`, so an
-        // ordinary upsert is the only way the file re-enters the maps).
-        let session = db.add_session_file_in(workspace, "/ws/s.baml", "let a = 1;");
-        assert!(session.is_session_submission(&db));
-        let plain = db.add_or_update_file_in(workspace, Path::new("/ws/s.baml"), "class A {}");
-        assert_eq!(plain, session, "same input, updated in place");
-        assert!(!plain.is_session_submission(&db));
-
-        // A tombstoned session file revived as an ordinary file loses the
-        // flag too.
-        let session = db.add_session_file_in(workspace, "/ws/t.baml", "let b = 2;");
-        assert!(session.is_session_submission(&db));
-        db.remove_file(Path::new("/ws/t.baml"));
-        let revived = db.add_or_update_file_in(workspace, Path::new("/ws/t.baml"), "enum E { X }");
-        assert_eq!(revived, session, "tombstone revived, not recreated");
-        assert!(!revived.is_session_submission(&db));
     }
 
     /// Revived inputs retain their identities and restore fresh-root compilation defaults.

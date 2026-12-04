@@ -320,6 +320,10 @@ pub enum MediaKind {
 }
 
 impl MediaKind {
+    /// How a host spells the `baml.media.Media` interface every wrapper class
+    /// implements: the type a value of any kind fits.
+    pub const INTERFACE_NAME: &'static str = "baml.media.Media";
+
     /// Tag value used in the BEP-038 `{ kind, source, value, mime }` JSON
     /// shape. `Generic` collapses to `"media"` (any media subtype).
     pub fn tag_str(self) -> &'static str {
@@ -403,6 +407,21 @@ impl ConcreteMediaKind {
             ConcreteMediaKind::Audio => "baml.media.Audio",
             ConcreteMediaKind::Video => "baml.media.Video",
             ConcreteMediaKind::Pdf => "baml.media.Pdf",
+        }
+    }
+
+    /// The kind a MIME type names by its top-level type (`image/png` is an
+    /// image, `application/pdf` a PDF); `None` when it names none of them.
+    pub fn of_mime(mime: &str) -> Option<Self> {
+        let mime = mime.trim().to_ascii_lowercase();
+        if mime == "application/pdf" {
+            return Some(ConcreteMediaKind::Pdf);
+        }
+        match mime.split_once('/')?.0 {
+            "image" => Some(ConcreteMediaKind::Image),
+            "audio" => Some(ConcreteMediaKind::Audio),
+            "video" => Some(ConcreteMediaKind::Video),
+            _ => None,
         }
     }
 

@@ -126,7 +126,7 @@ async fn engine_for(functions: &str, reply: &str) -> (MockServer, Arc<BexEngine>
         .await;
     let source = format!(
         r#"
-client Fake = openai.ResponsesClient.new(model = "fake", api_key = "test-key", base_url = "{base_url}");
+const Fake = openai.ResponsesClient.new(model = "fake", api_key = "test-key", base_url = "{base_url}");
 {functions}
 "#,
         base_url = server.uri()
@@ -170,6 +170,49 @@ async fn bytes_per_call(engine: &Arc<BexEngine>, function: &str) -> usize {
         call(engine, function).await;
     }
     (ALLOCATED.load(Ordering::Relaxed) - before) / MEASURED_CALLS
+}
+
+/// Request assembly traverses maps through these adapters. Pulling one pair
+/// must not snapshot every entry, even in the native argument-conversion glue.
+#[tokio::test]
+async fn map_iterator_pull_cost_does_not_grow_with_map_size() {
+    let _measuring = MEASURING.lock().await;
+    let engine = engine(
+        r#"
+class Maps {
+    small map<int, int>
+    large map<int, int>
+}
+const MAPS = Maps { small: { 0: 0 }, large: {} };
+function populate() -> null {
+    for (let i in baml.iter.Range.new(0, 4096)) {
+        MAPS.large[i] = i;
+    }
+    null
+}
+function pull_small() -> int {
+    let pair = MAPS.small.entries().take(1).collect()[0];
+    let key = MAPS.small.keys().take(1).collect()[0];
+    let value = MAPS.small.values().take(1).collect()[0];
+    pair.0 + pair.1 + key + value
+}
+function pull_large() -> int {
+    let pair = MAPS.large.entries().take(1).collect()[0];
+    let key = MAPS.large.keys().take(1).collect()[0];
+    let value = MAPS.large.values().take(1).collect()[0];
+    pair.0 + pair.1 + key + value
+}
+"#,
+    );
+    call(&engine, "populate").await;
+    let small_bytes = bytes_per_call(&engine, "pull_small").await;
+    let large_bytes = bytes_per_call(&engine, "pull_large").await;
+    let growth = large_bytes.saturating_sub(small_bytes);
+    assert!(
+        growth <= 64 * 1024,
+        "pulling one item from entries/keys/values added {growth} bytes for a \
+         4096-entry map ({small_bytes} -> {large_bytes}); the adapters must not copy the map"
+    );
 }
 
 /// `count` classes that nothing in the parse target refers to, each with a few

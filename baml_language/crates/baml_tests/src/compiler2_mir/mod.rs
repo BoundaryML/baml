@@ -133,6 +133,72 @@ function generic<T>(value: T) -> map<string, T> {
     }
 }
 
+/// A spread copies its operand from ONE state of it: the operand is read by
+/// a single native call that takes the container's lock, never by two reads
+/// another task could change it between.
+///
+/// The interleaving itself cannot be made deterministic in a test (it needs
+/// a task switch between two instructions), so this pins the structure that
+/// rules it out. A map operand is read by `Map._entries` alone: `keys()`
+/// followed by `values()` would let a map that changed between the calls
+/// pair a key with another key's value. A list operand is read by `splice`
+/// alone, which takes the whole list at once: its length is never read
+/// separately from its elements. The only length either lowering reads is
+/// that of a list no other task can reach (the literal under construction,
+/// the snapshot).
+#[test]
+fn a_spread_reads_its_operand_in_one_native_call() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"
+function merge(source: map<string, int>) -> map<string, int> {
+  { "a": 0, ...source, "z": 1 }
+}
+function append(source: int[]) -> int[] {
+  [0, ...source, 1]
+}
+"#,
+    );
+    assert_no_diagnostic_errors(&db);
+    let output = render_mir(&db, file);
+    // A statement or terminator that names the parameter `source`, local `_1`
+    // (and not `_10`, `_11`, ...). Its declaration is not a use.
+    let mentions_source = |line: &str| {
+        !line.trim_start().starts_with("let ")
+            && line.match_indices("_1").any(|(at, _)| {
+                !line[at + 2..]
+                    .chars()
+                    .next()
+                    .is_some_and(|next| next.is_ascii_digit())
+            })
+    };
+
+    let merge = function_mir(&output, "merge");
+    assert_eq!(merge.matches("Map._entries").count(), 1, "{merge}");
+    for other_read in [
+        "Map.keys",
+        "Map.values",
+        "Map.index",
+        "Map.get",
+        "Map.has",
+        "Map.length",
+    ] {
+        assert!(!merge.contains(other_read), "{other_read} in:\n{merge}");
+    }
+    // `source` (`_1`) is an operand of that one call and of nothing else.
+    let reads_of_source = merge.lines().filter(|line| mentions_source(line)).count();
+    assert_eq!(reads_of_source, 1, "{merge}");
+
+    let append = function_mir(&output, "append");
+    assert_eq!(append.matches("Array.splice").count(), 1, "{append}");
+    for other_read in ["Array.length", "Array.at", "Array.slice", "Array.concat"] {
+        assert!(!append.contains(other_read), "{other_read} in:\n{append}");
+    }
+    let reads_of_source = append.lines().filter(|line| mentions_source(line)).count();
+    assert_eq!(reads_of_source, 1, "{append}");
+}
+
 #[test]
 fn primitive_template_holes_skip_the_generic_renderer() {
     let mut db = make_db();
@@ -209,10 +275,21 @@ function mixed(v: int | string) -> string { v.to_string() }
         4,
         "{output}"
     );
-    for name in ["generic", "structural", "mixed"] {
+    let mir = function_mir(&output, "generic");
+    assert!(!mir.contains("_to_string_primitive"), "{mir}");
+    assert!(mir.contains("to_string as baml.ToString"), "{mir}");
+    // A class has one run-time type, and the orphan rule keeps every impl of
+    // `baml.ToString` for it in its own package: the default is decided here.
+    // A union of the two renderings is one such decision per member.
+    for (name, calls) in [("structural", 1), ("mixed", 2)] {
         let mir = function_mir(&output, name);
         assert!(!mir.contains("_to_string_primitive"), "{mir}");
-        assert!(mir.contains("to_string as baml.ToString"), "{mir}");
+        assert!(!mir.contains("as baml.ToString"), "{mir}");
+        assert_eq!(
+            mir.matches("baml._to_string_default").count(),
+            calls,
+            "{mir}"
+        );
     }
 }
 
@@ -254,20 +331,209 @@ function ints(a: int, b: int, c: int) -> int { a + b + c }
         );
     }
     // Every `+` of the chain is gone; the right operand of `grouped` is not
-    // on the chain and stays a `+`.
+    // on the chain and stays a two-operand `string_concat`.
     for name in ["template", "plus", "structural"] {
-        assert!(!function_mir(&output, name).contains(" + "), "{output}");
+        assert!(
+            !function_mir(&output, name).contains("string_concat "),
+            "{output}"
+        );
     }
     assert_eq!(
-        function_mir(&output, "grouped").matches(" + ").count(),
+        function_mir(&output, "grouped")
+            .matches("string_concat ")
+            .count(),
         1,
         "{output}"
     );
     // `"x" + "y"` folds to one constant, so `folded` joins two parts.
     assert!(
-        function_mir(&output, "folded").contains("\"xy\" + "),
+        function_mir(&output, "folded").contains("string_concat const \"xy\", "),
         "{output}"
     );
+}
+
+#[test]
+fn a_next_result_goes_straight_into_a_place_the_program_declares_unknown() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"
+function tail(it: baml.iter.Iterator<Item = unknown>) -> unknown { it.next() }
+function returned(it: baml.iter.Iterator<Item = unknown>) -> unknown { return it.next(); }
+function bound(it: baml.iter.Iterator<Item = unknown>) -> bool {
+  let x = it.next();
+  x == null
+}
+function widened(it: baml.iter.Iterator<Item = int>) -> unknown { it.next() }
+"#,
+    );
+    assert_no_diagnostic_errors(&db);
+    // Rendering verifies each function: a `next` written into a return place
+    // or a named local declared `unknown` is the program's `unknown`.
+    let output = render_mir(&db, file);
+    for (name, destination) in [("tail", "_0"), ("returned", "_0"), ("bound", "_2")] {
+        let mir = function_mir(&output, name);
+        assert!(
+            mir.contains(&format!("{destination} = virtual_call next as ")),
+            "{name}:\n{mir}"
+        );
+    }
+    // An `int` element is held as what `next` returns, then widened.
+    let widened = function_mir(&output, "widened");
+    assert!(
+        widened.contains("let _2: int | baml.iter.Done"),
+        "{widened}"
+    );
+    assert!(widened.contains("_0 = widen copy _2;"), "{widened}");
+}
+
+#[test]
+fn a_loop_over_a_union_of_collections_throws_what_its_members_throw() {
+    let mut db = make_db();
+    db.file(
+        "test.baml",
+        r#"
+type Rows = int[] | map<string, int>
+function count(xs: int[] | string[]) -> int throws never {
+  let n = 0;
+  for (let x in xs) { n = n + 1; }
+  n
+}
+function aliased(rows: Rows) -> int throws never {
+  let n = 0;
+  for (let row in rows) { n = n + 1; }
+  n
+}
+"#,
+    );
+    // No member's `iter` or `next` throws, so neither loop does.
+    assert_no_diagnostic_errors(&db);
+}
+
+#[test]
+fn a_union_of_recursive_aliases_is_spelled_one_way() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"
+type A = int | A[]
+type B = string | A | B[]
+function unfolded(x: B[] | string | int | A[]) -> int { 1 }
+function reordered(x: A[] | string | int | B[]) -> int { 1 }
+function named(x: B) -> int { 1 }
+"#,
+    );
+    assert_no_diagnostic_errors(&db);
+    // `A` folds only once its members are seen, and `B` only once `A` has:
+    // the order the aliases appear in does not decide the spelling.
+    let output = render_mir(&db, file);
+    for name in ["unfolded", "reordered", "named"] {
+        let mir = function_mir(&output, name);
+        assert!(mir.contains("let _1: user.B // x"), "{name}:\n{mir}");
+    }
+}
+
+#[test]
+fn a_value_call_of_a_never_returning_function_continues_nowhere() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"
+function boom() -> never throws string { throw "x" }
+function through_a_value() -> int throws string {
+  let f: () -> int throws string = boom;
+  f()
+}
+"#,
+    );
+    assert_no_diagnostic_errors(&db);
+    // The value's type says `int`; the function called returns `never`.
+    // Rendering verifies the direct call made of it, which the inliner then
+    // replaces with the body: nothing follows the throw.
+    let mir = render_mir(&db, file);
+    let mir = function_mir(&mir, "through_a_value");
+    assert!(mir.contains("throw const \"x\";"), "{mir}");
+    assert!(!mir.contains("return;"), "{mir}");
+}
+
+#[test]
+fn a_function_taking_never_is_never_entered() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"
+function probe(x: never) -> int { x }
+function through_a_lambda(x: never) -> int {
+  let f = (y: never) -> int { y };
+  f(x)
+}
+"#,
+    );
+    assert_no_diagnostic_errors(&db);
+    // No call passes a value of `never`, so neither body reads one.
+    let mir = render_mir(&db, file);
+    for function in ["probe", "through_a_lambda"] {
+        let mir = function_mir(&mir, function);
+        assert!(mir.contains("unreachable;"), "{mir}");
+        assert!(!mir.contains("return;"), "{mir}");
+    }
+}
+
+#[test]
+fn a_bound_method_of_a_field_holds_its_receiver_at_the_receivers_type() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"
+interface Describe { function tag<U>(self, u: U) -> string throws never }
+class Box<T> { value T }
+implements Describe for Box<int> {
+  function tag<U>(self, u: U) -> string throws never { "tag" }
+}
+class Holder { box Box<int> }
+function bind(holder: Holder) -> (u: string) -> string throws never {
+  holder.box.tag
+}
+"#,
+    );
+    assert_no_diagnostic_errors(&db);
+    let mir = render_mir(&db, file);
+    let mir = function_mir(&mir, "bind");
+    assert!(!mir.contains("narrow"), "{mir}");
+}
+
+#[test]
+fn a_replaced_generic_field_bound_to_unknown_is_the_programs_unknown() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"
+class Box<T> { value T }
+function either(x: unknown, y: unknown, c: bool) -> unknown[] {
+  let b = if (c) { Box { value: x } } else { Box { value: y } };
+  let out: unknown[] = [];
+  out.push(b.value);
+  out.push(b.value);
+  out
+}
+function reassigned(x: unknown, y: unknown, c: bool) -> unknown[] {
+  let b: Box<unknown> = Box { value: x };
+  if (c) { b = Box { value: y }; }
+  let out: unknown[] = [];
+  out.push(b.value);
+  out.push(b.value);
+  out
+}
+"#,
+    );
+    assert_no_diagnostic_errors(&db);
+    // Rendering verifies each function: the slot that replaces `value` is
+    // declared `unknown` because `Box<unknown>` declares it so.
+    let output = render_mir(&db, file);
+    for name in ["either", "reassigned"] {
+        let mir = function_mir(&output, name);
+        assert!(mir.contains("// checked unknown"), "{name}:\n{mir}");
+    }
 }
 
 #[test]
@@ -348,7 +614,7 @@ function erased(value: unknown) -> string {
 }
 
 #[test]
-fn structural_defaults_keep_nominal_receivers_virtual() {
+fn structural_defaults_are_direct_for_nominal_receivers() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -370,17 +636,19 @@ function map_key(value: map<Record, int>) -> string { value.to_string() }
     );
     assert_no_diagnostic_errors(&db);
     let output = render_mir(&db, file);
-    assert!(output.contains("virtual_call"), "{output}");
-    assert!(output.contains("make_virtual_function"), "{output}");
+    // The orphan rule keeps every impl of a structural interface for these
+    // types in the package that declares them, so no later load adds one.
+    assert!(!output.contains("virtual_call"), "{output}");
+    assert!(!output.contains("make_virtual_function"), "{output}");
     for native in [
         "_to_json_default",
         "_from_json_structural_default",
         "_to_string_default",
         "_hash_structural_default",
-        "_equals_structural_default",
     ] {
-        assert!(!output.contains(native), "unexpected {native}:\n{output}");
+        assert!(output.contains(native), "missing {native}:\n{output}");
     }
+    assert_eq!(output.matches("_to_string_default").count(), 6, "{output}");
 }
 
 #[test]
@@ -877,8 +1145,9 @@ fn source_param_interface_dispatch_respects_shadowed_local_binding() {
         .nth(1)
         .and_then(|tail| tail.split("\nfn ").next())
         .unwrap_or(&output);
+    // The method is small enough that its call is replaced by its body.
     assert!(
-        f_body.contains("call const fn user.Shadow.iter"),
+        f_body.contains("[inlined user.Shadow.iter]"),
         "shadowed source parameter should dispatch to the local class method:\n{output}"
     );
     assert!(
@@ -1095,5 +1364,97 @@ fn array_rest_wildcard_skips_slice_projection() {
     assert!(
         !output.contains("baml.Array.slice"),
         "wildcard rest must not pay for a slice copy:\n{output}"
+    );
+}
+
+/// The O2 bytecode of the user function declared as `name`.
+fn o2_instructions(db: &ProjectDatabase, name: &str) -> Vec<bex_vm_types::Instruction> {
+    let program = baml_db::CheckedWorld::collect(db, db.workspace_root().unwrap())
+        .expect("the world checks")
+        .compile(OptLevel::Two)
+        .expect("the program compiles");
+    program
+        .objects
+        .iter()
+        .find_map(|object| match object {
+            bex_vm_types::Object::Function(function)
+                if function
+                    .declared_name()
+                    .is_some_and(|declared| declared == name) =>
+            {
+                Some(function.bytecode.instructions.clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no function `{name}` in the program"))
+}
+
+#[test]
+fn counting_loop_tests_at_the_bottom() {
+    use bex_vm_types::Instruction;
+    let mut db = make_db();
+    db.file(
+        "test.baml",
+        r#"
+function rotation_probe(n: int) -> int {
+  let total = 0;
+  for (let i = 0; i < n; i += 1) { total += i; }
+  total
+}
+"#,
+    );
+    assert_no_diagnostic_errors(&db);
+    let instructions = o2_instructions(&db, "rotation_probe");
+    // One test guards entry and one closes the loop; no iteration pays for an
+    // unconditional jump back to a test at the top.
+    let conditional = instructions
+        .iter()
+        .filter(|instruction| {
+            matches!(
+                instruction,
+                Instruction::PopJumpIfTrue(_)
+                    | Instruction::PopJumpIfFalse(_)
+                    | Instruction::JumpIfLocalsCmp { .. }
+                    | Instruction::JumpIfLocalConstCmp { .. }
+            )
+        })
+        .count();
+    assert_eq!(conditional, 2, "{instructions:?}");
+    assert!(
+        !instructions
+            .iter()
+            .any(|instruction| matches!(instruction, Instruction::Jump(_))),
+        "{instructions:?}"
+    );
+}
+
+#[test]
+fn repeated_test_operand_is_computed_once() {
+    use bex_vm_types::Instruction;
+    let mut db = make_db();
+    db.file(
+        "test.baml",
+        r#"
+function reuse_probe(x: int) -> int {
+  if x % 5 == 0 { 1 }
+  else if x % 5 == 1 { 2 }
+  else if x % 5 == 2 { 3 }
+  else { 4 }
+}
+"#,
+    );
+    assert_no_diagnostic_errors(&db);
+    let instructions = o2_instructions(&db, "reuse_probe");
+    let remainders = instructions
+        .iter()
+        .filter(|instruction| matches!(instruction, Instruction::ModInt))
+        .count();
+    assert_eq!(remainders, 1, "{instructions:?}");
+    // Every arm returns where it would have jumped to a shared return.
+    assert!(
+        !instructions
+            .iter()
+            .any(|instruction| matches!(instruction, Instruction::Jump(_))),
+        "{instructions:?}"
     );
 }

@@ -3,7 +3,7 @@ source: crates/baml_tests/src/compiler2_tir/phase5.rs
 expression: output
 ---
 namespace baml:
-  class Array<T> { methods: [filled, generate, length, at, push, pop, remove_at, concat, for_each, filter, filter_map, reverse, sort_by, sort_by_key, slice, join, map, some, every, find, find_index, find_last, find_last_index, includes, index_of, last_index_of, reduce, flat_map, clear, shift, unshift, insert, splice] }
+  class Array<T> { methods: [filled, generate, length, at, push, pop, remove_at, concat, for_each, filter, _inlined_filter, _copy, _truncate, filter_map, reverse, sort_by, sort_by_key, slice, join, map, _inlined_map, _results, some, _inlined_some, every, _inlined_every, find, _inlined_find, find_index, _inlined_find_index, find_last, find_last_index, includes, index_of, last_index_of, reduce, _inlined_reduce, flat_map, clear, shift, unshift, insert, splice] }
   class Bigint { methods: [abs, isqrt, pow, ilog, to_int, parse, random, _random_byte_count, _random_in_range] }
   class Bool { methods: [random] }
   type Concrete
@@ -13,7 +13,7 @@ namespace baml:
   type FromLlmOutput
   type Hash
   class Int { methods: [abs, isqrt, pow, ilog, leading_zeros, leading_ones, trailing_zeros, trailing_ones, count_zeros, count_ones, parse, random, _random_in_range, max_value, min_value] }
-  class Map<K, V> { methods: [length, has, keys, values, set, get, index, delete, get_or_insert, clear] }
+  class Map<K, V> { methods: [length, has, keys, values, _entries, entries, _entry_at, from_entries, set, get, index, delete, get_or_insert, clear] }
   class Null { methods: [] }
   type Sortable
   class String { methods: [from, length, char_count, is_empty, byte_length, to_lower_case, to_upper_case, trim, trim_start, trim_end, includes, starts_with, ends_with, split, chars, lines, slice, replace, index_of, last_index_of, at, code_point_at, repeat, replace_all, _as_string, _replace_literal, _replace_all_literal, is_numeric, is_alphabetic, is_alphanumeric, is_uppercase, is_lowercase, is_whitespace, is_control, is_graphic, is_ascii, is_ascii_numeric, is_ascii_alphabetic, is_ascii_alphanumeric, is_ascii_uppercase, is_ascii_lowercase, is_ascii_whitespace, is_ascii_control, is_ascii_graphic, is_ascii_hex, to_utf8, from_utf8, to_code_points, from_code_points] }
@@ -21,7 +21,7 @@ namespace baml:
   class TaggedString { methods: [] }
   type ToJson
   type ToString
-  class Uint8Array { methods: [length, at, push, pop, concat, includes, index_of, reverse, slice, zeroes, from_array, to_array, from_hex, to_hex, from_base64, to_base64, _to_string_impl, sort] }
+  class Uint8Array { methods: [length, at, concat, includes, index_of, reverse, slice, zeroes, from_array, to_array, from_hex, to_hex, from_base64, to_base64, _to_string_impl, sort] }
   function _cleanup_begin<T>
   function _compare_structural_default
   function _equals_structural_default
@@ -202,6 +202,7 @@ namespace baml.iter:
   class ArrayIterator<T> { methods: [new] }
   class Chain<T, E, E2> { methods: [] }
   class Done { methods: [] }
+  class Enumerate<T, E> { methods: [] }
   class Filter<T, E, E2> { methods: [] }
   class FilterMap<T, R, E, E2> { methods: [] }
   class FlatMap<T, R, E, E2, E3> { methods: [] }
@@ -209,6 +210,7 @@ namespace baml.iter:
   type Iterable
   type Iterator
   class Map<T, R, E, E2> { methods: [] }
+  class MapIterator<K, V> { methods: [] }
   class Peekable<T, E> { methods: [peek] }
   class Range { methods: [new] }
   class Repeat<T> { methods: [new] }
@@ -217,7 +219,9 @@ namespace baml.iter:
   class StepBy<T, E> { methods: [] }
   class Take<T, E> { methods: [] }
   class TakeWhile<T, E, E2> { methods: [] }
+  class Zip<T, U, E, E2> { methods: [] }
   function flatten<R, E, E3, I>
+  function unzip<A, B, E>
 namespace baml.json:
   class DecodeError { methods: [] }
   enum Naming
@@ -242,10 +246,20 @@ namespace baml.json:
   function stringify
   function to<T>
 namespace baml.media:
-  class Audio { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
-  class Image { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
-  class Pdf { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
-  class Video { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
+  class Audio { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  class Image { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  type Media
+  class Pdf { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  class Video { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  class _Envelope { methods: [] }
+  function _fetch
+  function _file_name
+  function _from_json
+  function _hash
+  function _held_bytes
+  function _same
+  function _to_json
+  function mime_for
 namespace baml.net:
   class Datagram { methods: [] }
   class TcpListener { methods: [bind, accept, close] }
@@ -268,10 +282,15 @@ namespace baml.ops:
   type ShiftRight
   type Subtract
   function __union_add
+  function __union_bit_and
+  function __union_bit_or
+  function __union_bit_xor
   function __union_div
   function __union_mul
   function __union_neg
   function __union_rem
+  function __union_shl
+  function __union_shr
   function __union_sub
   function equals_equals
 namespace baml.panics:
@@ -283,7 +302,6 @@ namespace baml.panics:
   class HostContractViolation { methods: [] }
   class HostUnavailable { methods: [] }
   class IndexOutOfBounds { methods: [] }
-  class IntegerOverflow { methods: [] }
   class InvalidFieldAccess { methods: [] }
   class MapKeyNotFound { methods: [] }
   class NegativeBitShift { methods: [] }

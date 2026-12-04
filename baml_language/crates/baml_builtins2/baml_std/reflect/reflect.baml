@@ -181,10 +181,11 @@ function _as_field_rows(
 ) -> map<string, root.Type | root.WithMeta<root.Type>> throws never {
     let rows: map<string, root.Type | root.WithMeta<root.Type>> = {};
     // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
-    let names = fields.keys();
-    for (let i = 0; i < names.length(); i += 1) {
-        let name = names[i];
-        rows[name] = match (fields[name]) {
+    for (let i = 0; i < fields.length(); i += 1) {
+        let pair: (string, root.TypeView | root.WithMeta<root.Type>) = fields._entry_at(i) else {
+            continue;
+        };
+        rows[pair.0] = match (pair.1) {
             let view: root.TypeView => view.as_type(),
             let row => row,
         };
@@ -418,9 +419,17 @@ class InvalidArgumentError {
     got: root.Type,
 }
 
-/// One-shot compiler output consumed by Package._finish or Session._finish.
+/// One-shot compiler output consumed by Package._finish.
 class CompileArtifact {
     @@rust_type
+}
+
+/// (internal) A value through which a package's tests are reached. The
+/// testing package depends on this one, not the other way round, so
+/// `Package.tests` asks the first entry of the package's test list.
+interface _TestSource {
+    function package_tests(self, package: Package) -> map<string, () -> null throws unknown>
+        throws unknown;
 }
 
 /// An isolated runtime-compiled package.
@@ -430,6 +439,13 @@ class Package {
     /// The package lexically enclosing this call site.
     function current() -> Package throws never {
         $compiler_intrinsic
+    }
+
+    /// The program's root package: the one the host loaded, whichever
+    /// package the call is written in.
+    //baml:mut_vm
+    function root() -> Package throws never {
+        $rust_function
     }
 
     /// Compiles `files` into an isolated package, resolving its dependencies
@@ -538,9 +554,11 @@ class Package {
     {
         let mounted: map<string, root.Type> = {};
         // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
-        let names = types.keys();
-        for (let i = 0; i < names.length(); i += 1) {
-            mounted[names[i]] = types[names[i]].as_type();
+        for (let i = 0; i < types.length(); i += 1) {
+            let pair: (string, root.TypeView) = types._entry_at(i) else {
+                continue;
+            };
+            mounted[pair.0] = pair.1.as_type();
         }
         self._with_types(mounted)
     }
@@ -609,7 +627,7 @@ class Package {
     }
 
     //baml:mut_vm
-    /// Global variables and `client` declarations, keyed by package-local
+    /// Global variables, keyed by package-local
     /// name, with their current values. Each value is the global itself,
     /// shared with every reader: changing its contents is visible everywhere.
     function globals(self) -> map<string, unknown> throws never {
@@ -617,7 +635,7 @@ class Package {
     }
 
     //baml:mut_vm
-    /// The value of the global variable or `client` declaration called
+    /// The value of the global variable called
     /// `name`, as `T`. `find_global` returns `null` for a missing name instead
     /// of throwing.
     ///
@@ -644,10 +662,27 @@ class Package {
     }
 
     /// Bundled tests as directly invocable zero-argument callables.
-    //baml:mut_vm
-    //baml:may_yield
     function tests(self) -> map<string, () -> null throws unknown> throws unknown {
-        $rust_function
+        // The package's test list is the one global named `$tests`, in
+        // whichever namespace its first test file is. The loop calls `next`
+        // itself: `reflect` cannot depend on `baml`, which declares the
+        // `Iterable` implementations a `for` loop goes through.
+        let globals = self.globals();
+        let names = globals.keys();
+        while (true) {
+            if let name: string = names.next() {
+                if (name.ends_with(".$tests")) {
+                    if let sources: _TestSource[] = globals[name] {
+                        if (sources.length() > 0) {
+                            return sources[0].package_tests(self);
+                        }
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        {}
     }
 
     /// Diagnostics produced while compiling this package.
@@ -657,74 +692,7 @@ class Package {
     }
 }
 
-/// A live incremental evaluation environment. Its dependency aliases are
-/// fixed at construction; every eval checks in a fresh compiler context and
-/// commits successful statements to this Session's persistent runtime image.
-class Session {
-    _inner: unknown,
-
-    /// Opens a session whose dependency aliases are fixed to `packages`.
-    ///
-    /// # Throws
-    ///
-    /// - `reflect.errors.CompilationError` if the dependencies do not resolve.
-    function new(packages: map<string, Package> = {}) -> Session
-        throws root.errors.CompilationError
-    {
-        Session._new(packages)
-    }
-
-    //baml:mut_vm
-    function _new(packages: map<string, Package>) -> Session throws root.errors.CompilationError {
-        $rust_function
-    }
-
-    /// Compiles and runs `source` against this session, returning its value
-    /// as `T`.
-    ///
-    /// Each call checks in a fresh compiler context; statements that succeed
-    /// are committed to the session's persistent image and are visible to
-    /// later calls. A call that throws commits nothing.
-    ///
-    /// # Throws
-    ///
-    /// - `reflect.errors.CompilationError` if `source` does not compile.
-    /// - `reflect.errors.EvaluationError` if it compiles but throws when run.
-    /// - `reflect.errors.SessionBusy` if the session is already evaluating.
-    function eval<T>(self, source: string) -> T
-        throws root.errors.CompilationError | root.errors.EvaluationError | root.errors.SessionBusy
-    {
-        let artifact = self._compile<T>(source);
-        self._finish<T>(artifact) catch (cause) {
-            _ => {
-                throw root.errors.EvaluationError {
-                    message: _render_cause(cause),
-                    cause: cause,
-                };
-            },
-        }
-    }
-
-    function _compile<T>(self, source: string) -> CompileArtifact
-        throws root.errors.CompilationError | root.errors.SessionBusy
-    {
-        $rust_io_function
-    }
-
-    //baml:mut_vm
-    //baml:may_yield
-    function _finish<T>(self, artifact: CompileArtifact) -> T throws unknown {
-        $rust_function
-    }
-
-    /// Diagnostics from this session's most recent `eval`.
-    //baml:mut_vm
-    function diagnostics(self) -> Diagnostic[] throws never {
-        $rust_function
-    }
-}
-
-/// (internal) Structural error rendering for `Session.eval` that keeps `reflect` a root
+/// (internal) Structural error rendering that keeps `reflect` a root
 /// package. This is the dependency-free counterpart of `string.from`: its VM
 /// implementation shares the same renderer without importing `baml`.
 //baml:mut_vm

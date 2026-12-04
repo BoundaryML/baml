@@ -21,8 +21,6 @@ fn baml_test() {
 /// `opcodes_the_corpus_never_runs_pass_the_operand_depth_check` runs these
 /// same ones, under the same debug-build checks; keep the two lists equal.
 const OPCODES_RUN_ELSEWHERE: &[&str] = &[
-    // A compiled body's resume stub; the corpus runs bytecode only.
-    "ResumeCompiled",
     // Raises; no correct program reaches it.
     "Unreachable",
     // Kept for older bytecode; the compiler no longer emits them.
@@ -36,6 +34,14 @@ const OPCODES_RUN_ELSEWHERE: &[&str] = &[
     "LtEq",
     "GtEq",
     "CmpBigintNotEq",
+    // Chosen for an operand read straight from a cell a spawned closure can
+    // write; lowering copies such a read into a local first, and arithmetic
+    // on any other operand takes the typed instruction.
+    "Sub",
+    "Mul",
+    "Div",
+    // Two adjacent `StoreVar`s in one block, which no corpus program emits.
+    "StoreVar2",
 ];
 
 /// Every instruction a debug `baml-cli` runs passes the dispatch loop's

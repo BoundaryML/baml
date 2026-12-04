@@ -263,7 +263,7 @@ class WrapperInvocation {
             return null;
         }
         baml.io.println(`selected version: ${result.version ?? "unknown"}`);
-        for (let name in result.available_releases.keys().sort()) {
+        for (let name in result.available_releases.keys().collect().sort()) {
             baml.io.println(`latest ${name}: ${result.available_releases[name]}`);
         }
         if (channel(result.selector)) {
@@ -350,12 +350,18 @@ class WrapperInvocation {
         let active = self.selection();
         let binary = active.ensure_installed(telemetry = self.telemetry);
         let warned = active.warn_if_outdated();
+        let wrapper_warned = WrapperFreshness.warn_if_outdated();
         let refresh = spawn { active.refresh_channel() };
+        let wrapper_refresh = spawn { WrapperFreshness.refresh() };
         WrapperTelemetry.finish(self.telemetry);
         let result = run_toolchain(binary, forwarded, $trace = trace.span(inputs = false, output = true, error = false));
         await refresh;
         if (!warned) {
             active.warn_if_outdated();
+        }
+        await wrapper_refresh;
+        if (!wrapper_warned) {
+            WrapperFreshness.warn_if_outdated();
         }
         baml.sys.exit(result.exit_code)
     }
@@ -430,7 +436,7 @@ class ToolchainInventory {
         let recorded: map<string, string> = {};
         let state = document(state_path());
         if let channels: baml.toml.Table = table_at(state, "channels", state_path()) {
-            for (let name in channels.items.keys().sort()) {
+            for (let name in channels.items.keys().collect().sort()) {
                 if let entry: baml.toml.Table = table_at(channels, name, state_path()) {
                     let concrete = string_at(entry, "active_version", state_path()) ?? "";
                     version(concrete);
@@ -473,7 +479,7 @@ class ToolchainInventory {
                 .concat(
                     self.channels.keys().map((name) -> string {
                         `${name}: ${self.channels[name]}`
-                    }),
+                    }).collect(),
                 )
                 .concat(installed)
                 .concat(["Remote versions were not checked."])

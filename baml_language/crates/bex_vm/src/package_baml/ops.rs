@@ -130,6 +130,21 @@ impl BamlNamespaceOps for PackageBamlImpl {
     fn __union_rem(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
         drive_binary_op(vm, crate::lang_items::BAML_OPS_REMAINDER, "rem", *a, *b)
     }
+    fn __union_bit_and(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_BIT_AND, "bit_and", *a, *b)
+    }
+    fn __union_bit_or(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_BIT_OR, "bit_or", *a, *b)
+    }
+    fn __union_bit_xor(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_BIT_XOR, "bit_xor", *a, *b)
+    }
+    fn __union_shl(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_SHIFT_LEFT, "shl", *a, *b)
+    }
+    fn __union_shr(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_SHIFT_RIGHT, "shr", *a, *b)
+    }
     fn __union_neg(vm: &mut BexVm, a: &Value) -> NativeCallResult {
         // Negation is single dispatch on `a` (`Negate` has no `Rhs`), so the
         // interface request carries no args.
@@ -485,7 +500,10 @@ impl EqualsDriver {
             match (fx, fy) {
                 (Field::Value(fx), Field::Value(fy)) => self.stack.push((fx, fy)),
                 (Field::Float(fx), Field::Float(fy)) if bex_vm_types::float_order::eq(fx, fy) => {}
-                _ => return Cmp::NotEqual,
+                // An int with an inline encoding is a `Field::Value`, so two
+                // equal ints are always the same kind of field.
+                (Field::Int(ix), Field::Int(iy)) if ix == iy => {}
+                (Field::Value(_) | Field::Float(_) | Field::Int(_), _) => return Cmp::NotEqual,
             }
         }
         Cmp::Continue
@@ -508,6 +526,8 @@ impl EqualsDriver {
             // Distinct boxes: compare the values, reflexively (`NaN == NaN`).
             (Object::Float(x), Object::Float(y)) => step(bex_vm_types::float_order::eq(*x, *y)),
             (Object::Float(_), _) => Cmp::NotEqual,
+            (Object::Int(x), Object::Int(y)) => step(x == y),
+            (Object::Int(_), _) => Cmp::NotEqual,
             (Object::String(x), Object::String(y)) => step(x == y),
             (Object::String(_), _) => Cmp::NotEqual,
             // Different `Arc`s with the same numeric value compare equal.
@@ -687,15 +707,9 @@ impl EqualsDriver {
                         bex_vm_types::RustPayload::CancelToken(x),
                         bex_vm_types::RustPayload::CancelToken(y),
                     ) => step(std::sync::Arc::ptr_eq(x, y)),
-                    // Immutable data compares by value: the same media, the
-                    // same rendered prompt, the same pattern in the same
+                    // Immutable data compares by value: the same rendered
+                    // prompt, the same pattern in the same
                     // dialect, the same record read at the same place.
-                    (bex_vm_types::RustPayload::Image(x), bex_vm_types::RustPayload::Image(y))
-                    | (bex_vm_types::RustPayload::Audio(x), bex_vm_types::RustPayload::Audio(y))
-                    | (bex_vm_types::RustPayload::Pdf(x), bex_vm_types::RustPayload::Pdf(y))
-                    | (bex_vm_types::RustPayload::Video(x), bex_vm_types::RustPayload::Video(y)) => {
-                        step(x == y)
-                    }
                     (
                         bex_vm_types::RustPayload::Prompt(x),
                         bex_vm_types::RustPayload::Prompt(y),
@@ -749,10 +763,6 @@ impl EqualsDriver {
                         | bex_vm_types::RustPayload::HttpServer(_)
                         | bex_vm_types::RustPayload::TlsKeys(_)
                         | bex_vm_types::RustPayload::HostValue(_)
-                        | bex_vm_types::RustPayload::Image(_)
-                        | bex_vm_types::RustPayload::Audio(_)
-                        | bex_vm_types::RustPayload::Pdf(_)
-                        | bex_vm_types::RustPayload::Video(_)
                         | bex_vm_types::RustPayload::Prompt(_),
                         _,
                     ) => Cmp::NotEqual,
@@ -998,6 +1008,7 @@ fn equals_objects_without_driver(vm: &mut BexVm, pa: HeapPtr, pb: HeapPtr) -> Op
         (Object::Float(x), Object::Float(y)) => {
             return Some(bex_vm_types::float_order::eq(*x, *y));
         }
+        (Object::Int(x), Object::Int(y)) => return Some(x == y),
         _ => return None,
     };
     enum_equality_is_structural(vm, enm, pa).then_some(index_a == index_b)

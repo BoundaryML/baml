@@ -80,7 +80,7 @@ interfaces:
       return it.next()
     }
   details: |
-    Interfaces are contracts implemented by classes or concrete types. Declare associated types in the interface, bind them inside `implements` blocks with `type Name = Concrete`, constrain them in type positions with `Interface<Name = Type>`, and project them with `T.Name`, `Self.Name`, or `(Concrete as Interface).Name`. Useful related lookups: `baml describe implements`, `baml describe associated`, `baml describe type`, `baml describe Self`, `baml describe generics`, `baml describe projection`, `baml describe as`, `baml describe extends`, and `baml describe default`.
+    Interfaces are contracts implemented by classes or concrete types. Declare associated types in the interface, bind them inside `implements` blocks with `type Name = Concrete`, constrain them in type positions with `Interface<Name = Type>`, and project them with `T.Name`, `Self.Name`, or `(Concrete as Interface).Name`. Useful related lookups: `baml describe implements`, `baml describe associated`, `baml describe type`, `baml describe Self`, `baml describe generics`, `baml describe projection`, `baml describe as`, `baml describe upcast`, `baml describe extends`, and `baml describe default`.
 
 enum:
   summary: "Defines a type with a fixed set of named variants."
@@ -293,105 +293,44 @@ methods:
     See `baml describe method` for class methods, interface methods, default methods, and `self`.
 
 client:
-  summary: "Configures an LLM client with a provider, model, and options."
+  summary: "Selects the default client for an LLM function."
   syntax: |
-    client MyClient {
-      provider openai
-      options {
-        model "gpt-4o"
-        temperature 0.7
-      }
-    }
+    const Chat = openai.ResponsesClient.new(model = "gpt-4o");
 
-provider:
-  summary: "Selects the provider implementation used by this LLM client."
-  syntax: |
-    client<llm> MyClient {
-      provider openai
+    function Answer(question: string) -> string {
+      client: Chat
+      prompt: `${question}`
     }
-
-options:
-  summary: "Contains provider-specific client configuration such as the model, credentials, and HTTP settings."
-  syntax: |
-    client<llm> MyClient {
-      provider openai
-      options {
-        model "gpt-4o"
-      }
-    }
-
-client_option:
-  summary: "A provider-specific configuration property for this LLM client."
   details: |
-    Available option names and value types depend on the selected provider.
-
-model:
-  summary: "A provider configuration property that selects the model used for requests."
-  syntax: |
-    options {
-      model "gpt-4o"
-    }
-
-http:
-  summary: "A provider configuration property that groups HTTP transport and timeout settings."
-  syntax: |
-    options {
-      http {
-        request_timeout_ms 30000
-      }
-    }
-
-request_timeout_ms:
-  summary: "A provider configuration property that sets the request timeout in milliseconds. Use `0` for no timeout."
-  syntax: |
-    http {
-      request_timeout_ms 30000
-    }
+    The field accepts a value implementing `ai.Client` or a "provider/model"
+    shorthand such as `"openai/gpt-4o"`. Pass `client = ...` at a call site to
+    override the default for that call.
 
 google-ai:
-  summary: "Uses Gemini models through the Google AI Studio API, or delegates to Vertex AI when configured for Google Cloud."
+  summary: "Uses Gemini models through the Google AI Studio API."
   syntax: |
-    client<llm> Gemini {
-      provider google-ai
-      options {
-        model "gemini-3.5-flash"
-        api_key env.GOOGLE_API_KEY
-      }
-    }
+    const Gemini = google.GeminiClient.new(
+      model = "gemini-3.5-flash",
+      api_key = env.GOOGLE_API_KEY,
+    );
   details: |
-    `google-ai` allows calling an LLM hosted in Google AI Studio (not to be confused
-    with LLMs hosted in GCP, aka Google Cloud Vertex AI - use `vertex-ai` for that).
-
-    To use this, you must set the API key (either `options.api_key` or `GOOGLE_API_KEY`).
-
-    You may also set `options.enterprise = true` (or
-    `GOOGLE_GENAI_USE_ENTERPRISE=true`, or `GOOGLE_GENAI_USE_VERTEXAI=true`) to make `google-ai`
-    become a passthrough to the `vertex-ai` backend (see `baml describe vertex-ai`),
-    just like Google's ADK.
-
+    `google.GeminiClient` uses the Gemini Developer API. Its default API key
+    comes from `GOOGLE_API_KEY` at request time. For Google Cloud Vertex AI,
+    use `google.VertexClient` or the `"vertex/<model>"` shorthand.
 
 vertex-ai:
   summary: "Uses models hosted on Google Cloud Vertex AI with Google Cloud authentication."
   syntax: |
-    client<llm> GeminiOnVertex {
-      provider vertex-ai
-      options {
-        model "gemini-3.1-pro-preview"
-        project_id "my-gcp-project"
-        location "global"
-      }
-    }
+    const GeminiOnVertex = google.VertexClient.new(
+      model = "gemini-3.1-pro-preview",
+      project_id = "my-gcp-project",
+      location = "global",
+    );
   details: |
-    `vertex-ai` allows calling an LLM hosted in GCP (aka Google Cloud Vertex AI).
-
-    To use this, you must set the project ID (either `options.project_id` or
-    `GOOGLE_CLOUD_PROJECT`) and the location (either `options.location` or
-    `GOOGLE_CLOUD_LOCATION`). Credentials will be loaded from Application Default Credentials (either `gcloud auth application-default login` or
-    via GCE metadata defaults), a file path in `credentials`, or inline JSON in
-    `credentials_content`.
-
-    If you want to use Google AI Studio for your LLM provider, see `baml
-    describe google-ai`.
+    Set `project_id` and `location` explicitly or supply them through
+    `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`. By default, the client
+    loads Application Default Credentials. You can also provide
+    `credentials_file` or `credentials_json`.
 
 generator:
   summary: "Configures code generation for a target language."
@@ -453,24 +392,22 @@ testset:
     Every leaf gets a canonical ID beginning with `root` (or `root.<namespace>`) and using `::` for testset nesting. For example, the first test above is `root::math suite::adds`. Run `baml test --list` to discover IDs and `baml test --help` for selectors and profiles.
 
 retry_policy:
-  summary: "Configures automatic retry behavior for LLM calls."
+  summary: "Wrap an LLM client to retry failed requests."
   syntax: |
-    retry_policy MyPolicy {
-      max_retries 3
-      strategy {
-        type exponential_backoff
-      }
-    }
+    const Chat = openai.ResponsesClient.new(model = "gpt-4o-mini");
+    const Reliable = ai.clients.Retry.new(inner = Chat, max_attempts = 3);
+  details: |
+    Use `client: Reliable` in an LLM function to use the wrapped client.
 
 env:
   summary: "Names an environment variable to read later, without reading it now."
   syntax: |
-    client MyClient = openai.ResponsesClient.new(
+    const MyClient = openai.ResponsesClient.new(
       model = "gpt-4o-mini",
       api_key = env.OPENAI_API_KEY,
     )
   details: |
-    `env.VAR_NAME` builds a `baml.env.Ref`, which carries the variable's name and nothing else. The value is read when the reference is used: `.get()` gives `null` for an unset variable, `.get_or_panic()` stops with an error, and `.or(fallback)` substitutes a default. Because nothing is read where the reference is written, a top-level `client` can name a variable the host only sets after startup, and the secret never ends up inside the client value. Write `baml.env.get("VAR_NAME")` to read a variable directly; there is no `env.get(...)` shorthand.
+    `env.VAR_NAME` builds a `baml.env.Ref`, which carries the variable's name and nothing else. The value is read when the reference is used: `.get()` gives `null` for an unset variable, `.get_or_panic()` stops with an error, and `.or(fallback)` substitutes a default. Because nothing is read where the reference is written, a global client initializer can name a variable the host only sets after startup, and the secret never ends up inside the client value. Write `baml.env.get("VAR_NAME")` to read a variable directly; there is no `env.get(...)` shorthand.
 
 type:
   summary: "Creates type bindings; runtime type values use reflect.Type."
@@ -800,7 +737,7 @@ is:
     returns the value as a `T` and leaves `x` as it was.
 
 as:
-  summary: "Projects a value or type through an interface, and maps interface fields to class fields."
+  summary: "Projects a type through an interface, and maps interface fields to class fields."
   syntax: |
     // Field mapping inside an implements block.
     interface HasId {
@@ -817,20 +754,37 @@ as:
       user_id: string
     }
 
-    function label(user: User) -> string {
-      return user.as<HasId>.id
-    }
-
     // Associated type projection in a type position.
     type UserId = (User as HasId).Id
   details: |
-    Use `value.as<Interface>` when a class implements multiple interfaces with the same member name or when you need the interface view. Use `(Type as Interface).Assoc` for qualified associated type projection in a type position; do not write `Type.as<Interface>` as a type. Inside an `implements` block, `interface_field as class_field` maps an interface field to a differently named class field.
+    Use `(Type as Interface).Assoc` for qualified associated type projection in a type position. Inside an `implements` block, `interface_field as class_field` maps an interface field to a differently named class field. To view a value at one of its interfaces, write `value.upcast<Interface>()` (see `baml describe upcast`); the earlier `as` spelling of that operator was removed and is a compile error (E0098).
+
+upcast:
+  summary: "Views a value at one of the interfaces it implements."
+  syntax: |
+    interface HasId {
+      id: string
+    }
+
+    class User {
+      implements HasId {
+        id as user_id
+      }
+      full_name: string
+      user_id: string
+    }
+
+    function label(user: User) -> string {
+      return user.upcast<HasId>().id
+    }
+  details: |
+    Use `value.upcast<Interface>()` when a class implements multiple interfaces with the same member name or when you need the interface view. It is written like a call, with one type argument and empty parentheses, as in `obj.upcast<I>().m()` and `self.upcast<I>().field`; it takes no arguments, and `value.upcast<Interface>` without the parentheses is a compile error. The target must be an interface the value's type implements; the expression selects a contract and does not convert the value. Do not write `Type.upcast<Interface>()` as a type; use `(Type as Interface).Assoc` for qualified associated type projection in a type position.
 
 projection:
   summary: "Explains interface value projections and associated type projections."
   syntax: |
     function label(user: User) -> string {
-      return user.as<Named>.name
+      return user.upcast<Named>().name
     }
 
     function head<S extends Stream>(stream: S) -> (S as Iterator).Item? {
@@ -839,7 +793,7 @@ projection:
 
     type Parsed = (IntParser as Parser).Output
   details: |
-    `value.as<Interface>` selects an interface view for member access. `T.Assoc`, `Self.Assoc`, and `(T as Interface).Assoc` project associated types in type positions; use the qualified `(T as Interface).Assoc` form when multiple required interfaces define the same associated type name. `Type.as<Interface>` is not type syntax.
+    `value.upcast<Interface>()` selects an interface view for member access. `T.Assoc`, `Self.Assoc`, and `(T as Interface).Assoc` project associated types in type positions; use the qualified `(T as Interface).Assoc` form when multiple required interfaces define the same associated type name. `Type.upcast<Interface>()` is not type syntax.
 
 requires:
   summary: "Declares that an interface depends on other interfaces."

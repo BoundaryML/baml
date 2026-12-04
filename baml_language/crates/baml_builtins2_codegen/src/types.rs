@@ -107,8 +107,6 @@ pub enum VmUsage {
 pub struct Param {
     pub name: String,
     pub ty: BamlType,
-    /// A native default resolved by glue without introducing a bytecode frame.
-    pub empty_map_default: bool,
 }
 
 /// Receiver (the `self` parameter) of a method.
@@ -178,14 +176,13 @@ pub enum BamlType {
     Bool,
     Null,
     List(Box<BamlType>),
+    Tuple(Vec<BamlType>),
     Map(Box<BamlType>, Box<BamlType>),
     Optional(Box<BamlType>),
     /// A generic type parameter like `T`, `K`, `V`.
     Generic(String),
     /// `Uint8Array` (binary data) type.
     Uint8Array,
-    /// A named media class: `"Pdf"`, `"Audio"`, `"Image"`, `"Video"`.
-    Media(String),
     /// Some other named type (class reference, path type).
     Named(String),
     /// A stdlib enum, resolved from the path naming it.

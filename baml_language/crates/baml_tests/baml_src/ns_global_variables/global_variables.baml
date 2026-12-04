@@ -151,13 +151,6 @@ function root_qualified_global() -> int {
     root.global_variables.MAX_RETRIES
 }
 
-function session_reads_package_global() -> int {
-    let session = reflect.Session.new(packages = { "app": reflect.Package.current() });
-    session.eval<int>(
-        `app.global_variables.MAX_RETRIES + app.global_variables.settings.TIMEOUT_SECONDS`,
-    )
-}
-
 function compiled_package_globals() -> int {
     let package = reflect.Package.compile(
         {
@@ -296,10 +289,6 @@ testset "global_variables" {
     test "a qualified global's contents are shared and mutable" {
         let before = root.global_variables.settings.STATE.n;
         assert.equal(qualified_field_mutation(), before + 1)
-    }
-
-    test "a session reads the package's globals" {
-        assert.equal(session_reads_package_global(), 33)
     }
 
     test "a compiled package initializes its own globals" {

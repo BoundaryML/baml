@@ -3,7 +3,7 @@
 // Repros are checked with reflect.Package.compile, in-process. No
 // subprocess, no VM shellout; the LLM-authored command is never executed.
 
-client Triage = claude_code.ClaudeCodeClient.new(model = "sonnet", timeout_ms = 600000);
+const Triage = claude_code.ClaudeCodeClient.new(model = "sonnet", timeout_ms = 600000);
 
 // ==================== Pipeline ====================
 
@@ -369,6 +369,7 @@ function format_files(files: map<string, string>) -> string {
         .map((name: string) -> string {
             "--- " + name + " ---\n" + (files.get(name) ?? "")
         })
+        .collect()
         .join("\n\n")
 }
 

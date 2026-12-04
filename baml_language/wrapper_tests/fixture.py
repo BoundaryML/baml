@@ -432,7 +432,7 @@ class FixtureFiles:
             json.dumps(
                 {
                     "schema": 1,
-                    "version": "9.9.9",
+                    "version": args[1] if len(args) > 1 else "9.9.9",
                     "released_at": "fixture",
                     "artifacts": {
                         target: {

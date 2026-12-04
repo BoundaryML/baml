@@ -484,7 +484,7 @@ impl Lookups {
                     .collect(),
             ),
             RealizedTy::Class(head, _) | RealizedTy::Interface(head, _, _)
-                if vm.stdlib_heads().media_kind(*head).is_some() =>
+                if super::json_media(vm, *head).is_some() =>
             {
                 (false, Vec::new())
             }
@@ -953,7 +953,7 @@ fn decode_one(
         RealizedTy::Tuple(slots) => open_tuple(vm, json, slots, path).map(Decoded::Open),
         RealizedTy::Map { key, value } => open_map(vm, json, key, value, path).map(Decoded::Open),
         RealizedTy::Class(head, _) | RealizedTy::Interface(head, _, _)
-            if vm.stdlib_heads().media_kind(*head).is_some() =>
+            if super::json_media(vm, *head).is_some() =>
         {
             decode_leaf(vm, json, ty, lookups, path).map(Decoded::Value)
         }
@@ -1410,6 +1410,7 @@ fn node_of(vm: &BexVm, json: Value) -> Node {
         ValueKind::Float(f) => Node::Float(f),
         ValueKind::Object(ptr) => match vm.get_object(ptr) {
             Object::Float(f) => Node::Float(*f),
+            Object::Int(i) => Node::Int(*i),
             Object::String(_) => Node::String(json),
             Object::Bigint(b) => Node::Bigint(Arc::clone(b)),
             Object::Array(_) => Node::Array(ptr),
@@ -1588,10 +1589,10 @@ impl<'p> Structural<'p> {
                 if !node.is_number() {
                     return Err(self.fail(vm, || "expected integer".into()));
                 }
-                match node.as_i64().and_then(Value::try_int) {
-                    Some(int) => Ok(int),
+                match node.as_i64() {
+                    Some(int) => Ok(vm.int_value(int)),
                     None => Err(self.fail(vm, || {
-                        "expected integer in the BAML int range [-2^62, 2^62 - 1]".into()
+                        "expected integer in the BAML int range [-2^63, 2^63 - 1]".into()
                     })),
                 }
             }
@@ -1626,7 +1627,7 @@ impl<'p> Structural<'p> {
             }
             RealizedTy::TypeAlias(_) => self.alias(vm, json, ty),
             RealizedTy::Class(head, type_args) => {
-                if let Some(kind) = vm.stdlib_heads().media_kind(*head) {
+                if let Some(kind) = super::json_media(vm, *head) {
                     return self.media(vm, &node, kind, *head);
                 }
                 self.class(vm, &node, *head, type_args)
@@ -1634,20 +1635,6 @@ impl<'p> Structural<'p> {
             RealizedTy::Interface(head, type_args, _) => self.class(vm, &node, *head, type_args),
             RealizedTy::Enum(head) => self.enumeration(vm, &node, *head),
             RealizedTy::EnumVariant(head, name) => self.enum_variant(vm, &node, *head, name),
-            RealizedTy::Media(kind) => {
-                let Some(kind) = kind.concrete() else {
-                    return Err(self.fail(vm, || {
-                        "cannot deserialize generic media - type must be concrete \
-                         (image|audio|video|pdf)"
-                            .into()
-                    }));
-                };
-                let wrapper = kind.wrapper_class();
-                match vm.lang_head(wrapper) {
-                    Some(head) => self.media(vm, &node, kind, head),
-                    None => Err(self.fail(vm, || format!("media class `{wrapper}` not found"))),
-                }
-            }
             RealizedTy::Uint8Array => Err(self.fail(vm, || {
                 "uint8array requires explicit encoding (use from_base64() or from_hex())".into()
             })),
@@ -1930,7 +1917,7 @@ impl<'p> Structural<'p> {
                 }
             }
             baml_type::Literal::Int(expected) if node.is_number() => match node.as_i64() {
-                Some(actual) if actual == *expected => Ok(Value::int(actual)),
+                Some(actual) if actual == *expected => Ok(vm.int_value(actual)),
                 _ => Err(self.fail(vm, || "literal int mismatch".into())),
             },
             baml_type::Literal::Float(expected) if node.is_number() => {

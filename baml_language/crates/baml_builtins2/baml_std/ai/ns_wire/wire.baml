@@ -98,10 +98,8 @@ function sse_failure(provider: string, error: baml.errors.Io) -> root.errors.Fai
 /// carry auth headers. Names are kept.
 function redact_request_headers(headers: map<string, string>) -> map<string, string> {
     let out: map<string, string> = {};
-    for (let name in headers.keys()) {
-        if let value: string = headers.get(name) {
-            let _ = out.set(name, root.internal._sanitize_request_header(name, value));
-        }
+    for (let (let name, let value) in headers.entries()) {
+        let _ = out.set(name, root.internal._sanitize_request_header(name, value));
     }
     out
 }
@@ -138,8 +136,8 @@ function credential_sources(cred: root.Credential?, canonical_env: string?) -> s
 /// variable names are included, never values.
 function unset_credentials_note(options: map<string, root.Credential?>) -> string {
     let unset: string[] = [];
-    for (let option in options.keys()) {
-        if let named: baml.env.Ref = options.get(option) {
+    for (let (let option, let entry_value) in options.entries()) {
+        if let named: baml.env.Ref = entry_value {
             if (resolve_credential(named, null) == null) {
                 unset.push(`${option} (env.${named.name})`);
             }
@@ -288,80 +286,28 @@ class ResolvedMedia {
 }
 
 /// Resolve BAML media for provider request lowering. This mirrors the media
-/// resolution pass in `sys_llm`: existing base64 is retained, and URL fetching
-/// is selected by the provider. Media built from a file already holds its
-/// content as base64.
-function resolve_media(media: root.MediaPart, fetch_url: bool) -> ResolvedMedia {
-    match (media) {
-        let image: baml.media.Image => {
-            root.internal._resolve_media_content(
-                image.url(),
-                image.base64(),
-                image.mime_type() ?? baml.media.Image.infer_mime_type(image.url() ?? ""),
-                fetch_url,
-            )
-        },
-        let audio: baml.media.Audio => {
-            root.internal._resolve_media_content(
-                audio.url(),
-                audio.base64(),
-                audio.mime_type() ?? baml.media.Audio.infer_mime_type(audio.url() ?? ""),
-                fetch_url,
-            )
-        },
-        let video: baml.media.Video => {
-            root.internal._resolve_media_content(
-                video.url(),
-                video.base64(),
-                video.mime_type() ?? baml.media.Video.infer_mime_type(video.url() ?? ""),
-                fetch_url,
-            )
-        },
-        let pdf: baml.media.Pdf => {
-            root.internal._resolve_media_content(
-                pdf.url(),
-                pdf.base64(),
-                pdf.mime_type() ?? baml.media.Pdf.infer_mime_type(pdf.url() ?? ""),
-                fetch_url,
-            )
-        },
-    }
+/// resolution pass in `sys_llm`: content the value holds is used, and URL
+/// fetching is selected by the provider. A URL the provider takes as is is
+/// never fetched, and content already loaded from a URL is sent only to a
+/// provider that wants bytes.
+function resolve_media(media: baml.media.Media, fetch_url: bool) -> ResolvedMedia {
+    root.internal._resolve_media_content(
+        media.url(),
+        root.internal._held_base64(media, fetch_url),
+        media.effective_mime_type(),
+        fetch_url,
+    )
 }
 
 /// Resolve media for a request preview without fetching a URL. Existing base64
 /// and `data:` payloads are preserved; provider-specific renderers decide
 /// whether an ordinary URL is supported on their wire form.
-function resolve_media_preview(media: root.MediaPart) -> ResolvedMedia {
-    match (media) {
-        let image: baml.media.Image => {
-            root.internal._resolve_media_preview_content(
-                image.url(),
-                image.base64(),
-                image.mime_type() ?? baml.media.Image.infer_mime_type(image.url() ?? ""),
-            )
-        },
-        let audio: baml.media.Audio => {
-            root.internal._resolve_media_preview_content(
-                audio.url(),
-                audio.base64(),
-                audio.mime_type() ?? baml.media.Audio.infer_mime_type(audio.url() ?? ""),
-            )
-        },
-        let video: baml.media.Video => {
-            root.internal._resolve_media_preview_content(
-                video.url(),
-                video.base64(),
-                video.mime_type() ?? baml.media.Video.infer_mime_type(video.url() ?? ""),
-            )
-        },
-        let pdf: baml.media.Pdf => {
-            root.internal._resolve_media_preview_content(
-                pdf.url(),
-                pdf.base64(),
-                pdf.mime_type() ?? baml.media.Pdf.infer_mime_type(pdf.url() ?? ""),
-            )
-        },
-    }
+function resolve_media_preview(media: baml.media.Media) -> ResolvedMedia {
+    root.internal._resolve_media_preview_content(
+        media.url(),
+        root.internal._held_base64(media, false),
+        media.effective_mime_type(),
+    )
 }
 
 // ---------------------------------------------------------------------------

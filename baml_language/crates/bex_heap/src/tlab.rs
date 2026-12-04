@@ -182,6 +182,10 @@ impl Tlab {
             !matches!(obj, Object::Float(f) if Value::try_inline_float(f).is_some()),
             "a float with an inline encoding must not be boxed; use float_value"
         );
+        debug_assert!(
+            !matches!(obj, Object::Int(i) if Value::fits_inline(i)),
+            "an int with an inline encoding must not be boxed; use int_value"
+        );
         // SAFETY: the allocating VM holds a heap permit, so an instance's
         // class object is live.
         unsafe { debug_assert_rust_instance_fits(&obj) };
@@ -291,6 +295,24 @@ impl Tlab {
     #[inline(never)]
     fn box_float(&mut self, f: f64) -> Value {
         Value::object(self.alloc(Object::Float(f)))
+    }
+
+    /// The `Value` of an int: inline when it fits the inline range, otherwise
+    /// a fresh `Object::Int` box. The one way to build an int of arbitrary
+    /// magnitude, which keeps the representation canonical — see [`Value`].
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub fn int_value(&mut self, i: i64) -> Value {
+        match Value::try_inline_int(i) {
+            Some(v) => v,
+            None => self.box_int(i),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn box_int(&mut self, i: i64) -> Value {
+        Value::object(self.alloc(Object::Int(i)))
     }
 
     /// Allocate a string object.
@@ -618,6 +640,11 @@ pub trait TlabHolder {
         self.tlab_mut().float_value(f)
     }
 
+    /// See [`Tlab::int_value`].
+    fn int_value(&mut self, i: i64) -> Value {
+        self.tlab_mut().int_value(i)
+    }
+
     fn alloc_string(&mut self, s: impl Into<bex_str::BexStr>) -> HeapPtr {
         self.tlab_mut().alloc_string(s)
     }
@@ -904,6 +931,7 @@ mod tests {
             other: Default::default(),
             stream_done: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag: baml_type::typetag::TypeTag::from_i64(100),
             cleanup: None,
             methods: IndexMap::new(),

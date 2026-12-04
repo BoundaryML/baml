@@ -148,6 +148,13 @@ function dispatch(telemetry: WrapperTelemetry?) -> string? {
                 baml.io.println(WrapperCli.help_for(names));
                 return null;
             }
+            if (sub.name == "self-update") {
+                WrapperCli.output_format(sub.matches);
+                return WrapperUpdater.update(
+                    telemetry = invocation.telemetry,
+                    $trace = trace.span(inputs = false, output = false, error = false),
+                );
+            }
             match (sub.matches.sub) {
                 // `baml toolchain` or `baml self` alone: say what it can do.
                 null => {

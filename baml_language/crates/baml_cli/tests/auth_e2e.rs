@@ -268,10 +268,10 @@ fn status_verifies_both_credentials_and_shows_the_project_override() {
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         format!(
-            r#"User: verified@example.com (verified)
-Credential overridden by: BOUNDARY_API_KEY (verified)
-Project: acme/app (BOUNDARY_PROJECT)
-Endpoint: {base}
+            r#"User                      verified@example.com (verified)
+Credential overridden by  BOUNDARY_API_KEY (verified)
+Project                   acme/app (BOUNDARY_PROJECT)
+Endpoint                  {base}
 "#
         ),
         "auth status stderr: {}; refresh requests: {}",
@@ -289,9 +289,9 @@ Endpoint: {base}
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         format!(
-            r#"User: verified@example.com (verified)
-Project: Not selected (outside a BAML project)
-Endpoint: {base}
+            r#"User      verified@example.com (verified)
+Project   Not selected (outside a BAML project)
+Endpoint  {base}
 "#
         )
     );
@@ -343,10 +343,10 @@ fn status_reports_api_key_only_and_manifest_project_and_rejects_bad_keys() {
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         format!(
-            r#"User: Not logged in
-Credential: BOUNDARY_API_KEY (verified)
-Project: acme/app (baml.toml)
-Endpoint: {base}
+            r#"User        Not logged in
+Credential  BOUNDARY_API_KEY (verified)
+Project     acme/app (baml.toml)
+Endpoint    {base}
 "#
         )
     );

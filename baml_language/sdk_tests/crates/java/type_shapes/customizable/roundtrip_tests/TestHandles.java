@@ -50,7 +50,6 @@ class TestHandles {
     void test_handles_image_from_base64_roundtrips_payload() {
         Image img = Image.from_base64(PNG_B64, "image/png");
         assertEquals("image/png", img.mime_type());
-        assertEquals(PNG_B64, img.base64());
     }
 
     // --- baml.http.Response --------------------------------------------------

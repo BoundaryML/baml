@@ -1396,6 +1396,7 @@ fn known_function_metadata_is_published_once_and_unknown_functions_stay_placehol
         definition_key: None,
         package_name: Some("user".into()),
         compilation_unit_hash: None,
+        build_id: None,
         namespace: Vec::new(),
         argument_layout: Some(btel_types::ArgumentLayout {
             slots: vec![btel_types::ArgumentSlot {
@@ -1842,13 +1843,14 @@ fn owned_span_uses_function_wire_shape_and_general_neutral_close() {
 }
 
 /// A recording names its program, its process's platform, and each
-/// function's package; only one given a build names it in its header.
+/// function's package; only one given a build names it in its header, and
+/// only a function whose package carries a build names it in its definition.
 #[test]
 fn package_identity_and_build_provenance_are_recorded() {
     use proto::function_definition::Resolution;
     let allocator = FunctionIdAllocator::default();
     let function = allocator.allocate().unwrap();
-    let record = |with_build: bool| {
+    let record = |with_build: bool, function_build: Option<[u8; 16]>| {
         let files = RefCell::new(Vec::new());
         let table = std::sync::Arc::new(btel_types::FunctionMetadataTable {
             functions: vec![btel_types::FunctionMetadata {
@@ -1865,6 +1867,7 @@ fn package_identity_and_build_provenance_are_recorded() {
                 definition_key: None,
                 package_name: Some("user".into()),
                 compilation_unit_hash: Some([7; 32]),
+                build_id: function_build,
                 namespace: Vec::new(),
                 argument_layout: None,
                 source_map: None,
@@ -1903,6 +1906,7 @@ fn package_identity_and_build_provenance_are_recorded() {
                     git: None,
                     source_hash: [2; 32],
                     compilation_unit_hash: [7; 32],
+                    parent_build_id: None,
                 }),
             });
         publisher.span(
@@ -1927,7 +1931,8 @@ fn package_identity_and_build_provenance_are_recorded() {
         (header, definition)
     };
 
-    let (header, definition) = record(true);
+    let (header, definition) = record(true, None);
+    assert_eq!(definition.build_id, None);
     assert_eq!(header.program_id, Some(vec![4; 16]));
     assert_eq!(header.build.unwrap().origin, "run");
     assert_eq!(header.os.as_deref(), Some("linux"));
@@ -1938,14 +1943,24 @@ fn package_identity_and_build_provenance_are_recorded() {
         btel_core::recording::minor::PROCESS_PLATFORM
     );
 
-    let (header, definition) = record(false);
+    let (header, definition) = record(false, None);
     assert_eq!(header.program_id, Some(vec![4; 16]));
     assert_eq!(header.build, None);
     assert_eq!((header.os, header.arch), (None, None));
     assert_eq!(definition.compilation_unit_hash, Some(vec![7; 32]));
+    assert_eq!(definition.build_id, None);
     assert_eq!(
         header.format_minor,
         btel_core::recording::minor::PACKAGE_IDENTITY
+    );
+
+    // A package compiled at run time: the header's build is not its own.
+    let (header, definition) = record(false, Some([5; 16]));
+    assert_eq!(header.build, None);
+    assert_eq!(definition.build_id, Some(vec![5; 16]));
+    assert_eq!(
+        header.format_minor,
+        btel_core::recording::minor::FUNCTION_BUILD
     );
 }
 
@@ -1974,6 +1989,7 @@ fn a_log_carries_its_line_and_raises_the_file_minor_only_with_one() {
         definition_key: None,
         package_name: Some("user".into()),
         compilation_unit_hash: None,
+        build_id: None,
         namespace: Vec::new(),
         argument_layout: None,
         source_map,

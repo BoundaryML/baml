@@ -36,7 +36,7 @@ mod hashing;
 mod int;
 pub mod json;
 mod map;
-mod media;
+pub mod media;
 mod ops;
 pub(crate) use ops::{EnumEqualsMemo, equals_without_driver};
 mod ops_bitwise;
@@ -73,7 +73,7 @@ use indexmap::IndexMap;
 
 use crate::{
     BexVm,
-    errors::{VmBamlError, VmInternalError, VmRustFnError},
+    errors::{VmInternalError, VmRustFnError},
 };
 
 /// Result type for native functions.
@@ -381,10 +381,6 @@ type NativeResolver = fn(&str) -> Option<NativeFunction>;
 const VM_NATIVE_PACKAGES: &[(&str, NativeResolver)] = &[
     ("baml.", PackageBamlImpl::get_native_fn),
     (
-        "testing.",
-        <crate::package_testing::PackageTestingImpl as crate::package_testing::BamlPackageTesting>::get_native_fn,
-    ),
-    (
         "ai.",
         <crate::package_ai::PackageAiImpl as crate::package_ai::BamlPackageAi>::get_native_fn,
     ),
@@ -469,7 +465,6 @@ pub fn attach_builtins(object: Object) -> Result<Object, VmInternalError> {
                 telemetry_registration: bex_vm_types::FunctionRegistration::default(),
                 telemetry_policy_id: function.telemetry_policy_id,
                 hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
-                compiled_body: function.compiled_body,
                 local_names: function.local_names,
                 debug_locals: function.debug_locals,
                 span: function.span,

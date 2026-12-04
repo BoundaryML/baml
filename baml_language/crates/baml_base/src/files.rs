@@ -24,8 +24,8 @@ pub enum SourceRootKind {
     Dependency,
     /// A user project: editable, diagnosed, watched, emitted.
     Workspace,
-    /// A package loaded at run time (a runtime mount's stub units, an eval
-    /// session's submissions). Always last, so runtime-loaded code never
+    /// A package loaded at run time (a runtime mount's stub units).
+    /// Always last, so runtime-loaded code never
     /// shifts the indices of the statically compiled prefix.
     Dynamic,
 }
@@ -205,12 +205,6 @@ pub struct SourceFile {
     /// the full SourceFile reference (which is a Salsa-tracked entity).
     #[returns(clone)]
     pub file_id: FileId,
-
-    /// Whether this is compiler-generated source for a `Session.eval`
-    /// submission. Session lowering represents persistent bindings as root
-    /// lets internally; ordinary BAML source files must reject them.
-    #[returns(clone)]
-    pub is_session_submission: bool,
 
     /// The source root this file belongs to.
     ///

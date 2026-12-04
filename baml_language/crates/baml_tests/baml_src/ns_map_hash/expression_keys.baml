@@ -19,7 +19,7 @@ test "dotted map keys resolve enum variants rather than strings" {
     };
     assert.equal(values[KeyKind.Foo], 1);
     assert.equal(values[KeyKind.Bar], 2);
-    assert.equal(values.keys(), [KeyKind.Foo, KeyKind.Bar])
+    assert.equal(values.keys().collect(), [KeyKind.Foo, KeyKind.Bar])
 }
 
 test "bare map keys resolve variables and quoted keys remain strings" {
@@ -77,8 +77,8 @@ test "map key and value expressions evaluate once in source order" {
         counter.next(): counter.next(),
         counter.next(): counter.next(),
     };
-    assert.equal(values.keys(), [1, 3]);
-    assert.equal(values.values(), [2, 4]);
+    assert.equal(values.keys().collect(), [1, 3]);
+    assert.equal(values.values().collect(), [2, 4]);
     assert.equal(counter.value, 4)
 }
 

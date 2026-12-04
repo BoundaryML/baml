@@ -301,6 +301,38 @@ pub struct ThreadTelemetry {
     error: Option<btel_snapshot::Snapshot>,
 }
 
+/// The functions a thread has defined in its recording itself: those the
+/// table given at recording startup does not hold, which are the functions
+/// of packages compiled at run time. A thread defines each before its first
+/// reference to it, since another thread's definition may reach the recorder
+/// after this thread's reference. Function IDs are never reused, so the set
+/// needs no repair at collection.
+#[derive(Default)]
+pub struct LateDefinitions {
+    defined: rustc_hash::FxHashSet<FunctionId>,
+    pending: Vec<btel_types::FunctionMetadata>,
+}
+
+impl LateDefinitions {
+    /// Queue `function`'s definition unless this thread already wrote it.
+    /// `metadata` runs only for a function not yet defined.
+    pub fn define(
+        &mut self,
+        function: FunctionId,
+        metadata: impl FnOnce() -> Option<btel_types::FunctionMetadata>,
+    ) {
+        if self.defined.insert(function)
+            && let Some(metadata) = metadata()
+        {
+            self.pending.push(metadata);
+        }
+    }
+
+    fn take_pending(&mut self) -> Vec<btel_types::FunctionMetadata> {
+        std::mem::take(&mut self.pending)
+    }
+}
+
 pub struct TelemetryState {
     context: btel_types::context::Context,
     #[cfg(all(not(test), not(target_arch = "wasm32")))]
@@ -320,6 +352,7 @@ pub struct TelemetryState {
     thread: ThreadTelemetry,
     call_paths: FxHashMap<CallPathKey, CallPathId>,
     call_path_keys: FxHashMap<CallPathId, CallPathKey>,
+    late_definitions: LateDefinitions,
     /// Allocated by the first lookup of a path the thread already resolved,
     /// so a thread that resolves each of its paths once (a spawned body that
     /// makes no call) allocates nothing.
@@ -514,6 +547,7 @@ impl TelemetryState {
             },
             call_paths: FxHashMap::default(),
             call_path_keys: FxHashMap::default(),
+            late_definitions: LateDefinitions::default(),
             call_path_cache: None,
             policies,
             clock,
@@ -648,6 +682,17 @@ impl TelemetryState {
         if call_path != CallPathId::ROOT {
             self.write_timing(TimingRecord::SysOpTime { call_path, elapsed });
         }
+    }
+
+    /// Run `define` against the functions this thread has defined itself,
+    /// then write the definitions it queued, so each precedes the first
+    /// record that names its function.
+    pub fn define_late<R>(&mut self, define: impl FnOnce(&mut LateDefinitions) -> R) -> R {
+        let result = define(&mut self.late_definitions);
+        for metadata in self.late_definitions.take_pending() {
+            self.write_span(SpanRecord::FunctionDefined(Box::new(metadata)));
+        }
+        result
     }
 
     /// Capture a point event without promoting its invocation to a span.
@@ -845,7 +890,11 @@ impl TelemetryState {
         visible_caller: Option<HeapPtr>,
         caller_pc: u32,
         callee: HeapPtr,
-        register: impl FnOnce(Option<HeapPtr>, HeapPtr) -> (Option<FunctionId>, FunctionId),
+        register: impl FnOnce(
+            Option<HeapPtr>,
+            HeapPtr,
+            &mut LateDefinitions,
+        ) -> (Option<FunctionId>, FunctionId),
     ) -> ThreadSpawnContext {
         let spawn_call_path = self.resolve_call_path(
             CallPathKey {
@@ -880,7 +929,11 @@ impl TelemetryState {
         caller_pc: u32,
         caller_is_observed: bool,
         args: &[Value],
-        register: impl FnOnce(Option<HeapPtr>, HeapPtr) -> (Option<FunctionId>, FunctionId),
+        register: impl FnOnce(
+            Option<HeapPtr>,
+            HeapPtr,
+            &mut LateDefinitions,
+        ) -> (Option<FunctionId>, FunctionId),
     ) -> Option<FrameTelemetry> {
         // SAFETY: forwarded unchanged to the trace-aware entry point.
         unsafe {
@@ -896,19 +949,6 @@ impl TelemetryState {
                 register,
             )
         }
-    }
-
-    /// Whether an untraced call of `function` may record an invocation at
-    /// this level: what [`Self::enter_bytecode_with_trace`] decides before it
-    /// reads any caller fact. A frame record checks this before it boxes the
-    /// call's arguments and reads its caller's identity and pc.
-    #[inline]
-    pub(crate) fn may_record(&self, function: &Function) -> bool {
-        function.telemetry_function_id.is_some()
-            && matches!(function.kind, FunctionKind::Bytecode)
-            && !function.trace_passthrough
-            && (self.auto_level != AutoTelemetryLevel::Low
-                || function.telemetry_policy_id.load() != btel_types::TelemetryPolicyId::NONE)
     }
 
     #[inline(always)]
@@ -929,7 +969,11 @@ impl TelemetryState {
         args: &[Value],
         trace: Option<TraceConfig>,
         type_args: CallTypeArgs<'_>,
-        register: impl FnOnce(Option<HeapPtr>, HeapPtr) -> (Option<FunctionId>, FunctionId),
+        register: impl FnOnce(
+            Option<HeapPtr>,
+            HeapPtr,
+            &mut LateDefinitions,
+        ) -> (Option<FunctionId>, FunctionId),
     ) -> Option<FrameTelemetry> {
         if function.telemetry_function_id.is_none()
             || !matches!(function.kind, FunctionKind::Bytecode)
@@ -1070,7 +1114,11 @@ impl TelemetryState {
         caller_pc: u32,
         caller_is_observed: bool,
         trace: Option<TraceConfig>,
-        register: impl FnOnce(Option<HeapPtr>, HeapPtr) -> (Option<FunctionId>, FunctionId),
+        register: impl FnOnce(
+            Option<HeapPtr>,
+            HeapPtr,
+            &mut LateDefinitions,
+        ) -> (Option<FunctionId>, FunctionId),
     ) -> FrameTelemetry {
         let saved_call_path = self.thread.active_call_path;
         let reentry = caller_is_observed
@@ -1704,7 +1752,11 @@ impl TelemetryState {
     fn resolve_call_path(
         &mut self,
         key: CallPathKey,
-        register: impl FnOnce(Option<HeapPtr>, HeapPtr) -> (Option<FunctionId>, FunctionId),
+        register: impl FnOnce(
+            Option<HeapPtr>,
+            HeapPtr,
+            &mut LateDefinitions,
+        ) -> (Option<FunctionId>, FunctionId),
     ) -> CallPathId {
         if let Some(id) = self
             .call_path_cache
@@ -1722,7 +1774,11 @@ impl TelemetryState {
     fn resolve_call_path_slow(
         &mut self,
         key: CallPathKey,
-        register: impl FnOnce(Option<HeapPtr>, HeapPtr) -> (Option<FunctionId>, FunctionId),
+        register: impl FnOnce(
+            Option<HeapPtr>,
+            HeapPtr,
+            &mut LateDefinitions,
+        ) -> (Option<FunctionId>, FunctionId),
     ) -> CallPathId {
         if let Some(id) = self.call_paths.get(&key) {
             let id = *id;
@@ -1731,7 +1787,8 @@ impl TelemetryState {
         }
         // Registration precedes publishing any definition that references it.
         // Existing paths return above without even loading a registration flag.
-        let (visible_caller, callee) = register(key.visible_caller, key.callee);
+        let (visible_caller, callee) =
+            self.define_late(|late| register(key.visible_caller, key.callee, late));
         let id = allocate_call_path_id(&LAST_CALL_PATH_ID);
         self.call_paths.insert(key, id);
         self.call_path_keys.insert(id, key);
@@ -1954,6 +2011,8 @@ impl ::bex_vm_types::RootHaver for TelemetryState {
             call_paths,
             call_path_keys,
             call_path_cache,
+            // Function IDs and owned metadata: no heap addresses.
+            late_definitions: _,
             policies: _,
             clock: _,
             #[cfg(not(target_arch = "wasm32"))]
@@ -2154,7 +2213,7 @@ mod tests {
                 &[Value::int(7)],
                 trace,
                 CallTypeArgs::default(),
-                |_, _| (None, function.telemetry_function_id.unwrap()),
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
             )
         }
     }
@@ -2616,7 +2675,7 @@ mod tests {
             .alloc_function(Box::new(function(FunctionKind::Bytecode, None)))
             .unwrap();
         let mut state = test_state(Arc::new(TelemetryPolicies::new()), test_clock());
-        let register = |caller: Option<HeapPtr>, callee| unsafe {
+        let register = |caller: Option<HeapPtr>, callee, _: &mut LateDefinitions| unsafe {
             // SAFETY: this single-threaded test owns the live functions and
             // never collects while resolving a call path.
             (
@@ -2633,13 +2692,13 @@ mod tests {
         };
         let path = state.resolve_call_path(key, register);
         assert_eq!(
-            state.resolve_call_path(key, |_, _| panic!("last-path hit registered")),
+            state.resolve_call_path(key, |_, _, _| panic!("last-path hit registered")),
             path
         );
         let spawn = state.spawn_context(Some(caller), 11, callee, register);
         assert_ne!(spawn.spawn_call_path, path);
         assert_eq!(
-            state.resolve_call_path(key, |_, _| panic!("cached path registered")),
+            state.resolve_call_path(key, |_, _, _| panic!("cached path registered")),
             path
         );
 
@@ -2695,7 +2754,7 @@ mod tests {
             ..key
         };
         assert_eq!(
-            state.resolve_call_path(moved, |_, _| panic!("moved cache registered")),
+            state.resolve_call_path(moved, |_, _, _| panic!("moved cache registered")),
             path
         );
         assert!(vm.heap.function_metadata(vm.proof(), callee_id).is_some());
@@ -2760,10 +2819,10 @@ mod tests {
         let [first, second] = shared.unwrap();
         let ids = hot
             .iter()
-            .map(|key| state.resolve_call_path(*key, |_, _| (None, callee_id)))
+            .map(|key| state.resolve_call_path(*key, |_, _, _| (None, callee_id)))
             .collect::<Vec<_>>();
-        let first_id = state.resolve_call_path(first, |_, _| (None, callee_id));
-        let second_id = state.resolve_call_path(second, |_, _| (None, callee_id));
+        let first_id = state.resolve_call_path(first, |_, _, _| (None, callee_id));
+        let second_id = state.resolve_call_path(second, |_, _, _| (None, callee_id));
         let defined = |state: &TelemetryState| {
             state
                 .span_records()
@@ -2776,7 +2835,7 @@ mod tests {
         assert!(state.call_path_cache.is_none());
         for (key, id) in hot.iter().zip(&ids) {
             assert_eq!(
-                state.resolve_call_path(*key, |_, _| panic!("known key registered")),
+                state.resolve_call_path(*key, |_, _, _| panic!("known key registered")),
                 *id
             );
         }
@@ -2791,7 +2850,7 @@ mod tests {
             for (key, id) in hot.iter().zip(&ids) {
                 assert_eq!(cached(&state, key), Some(*id));
                 assert_eq!(
-                    state.resolve_call_path(*key, |_, _| panic!("hot key registered")),
+                    state.resolve_call_path(*key, |_, _, _| panic!("hot key registered")),
                     *id
                 );
                 assert_eq!(state.call_path_callee(*id), Some(HeapPtr::null()));
@@ -2799,7 +2858,7 @@ mod tests {
             // Keys that share a slot evict each other, and keep their ids.
             for (key, id) in [(first, first_id), (second, second_id)] {
                 assert_eq!(
-                    state.resolve_call_path(key, |_, _| panic!("evicted key registered")),
+                    state.resolve_call_path(key, |_, _, _| panic!("evicted key registered")),
                     id
                 );
             }
@@ -2813,7 +2872,7 @@ mod tests {
         assert!(hot.iter().all(|key| cached(&state, key).is_none()));
         for (key, id) in hot.iter().zip(&ids) {
             assert_eq!(
-                state.resolve_call_path(*key, |_, _| panic!("collected key registered")),
+                state.resolve_call_path(*key, |_, _, _| panic!("collected key registered")),
                 *id
             );
             assert_eq!(cached(&state, key), Some(*id));
@@ -2836,7 +2895,7 @@ mod tests {
                 0,
                 false,
                 &[Value::object(input)],
-                |_, _| (None, function.telemetry_function_id.unwrap()),
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
             )
         }
         .unwrap();
@@ -3098,7 +3157,6 @@ mod tests {
             telemetry_registration: bex_vm_types::FunctionRegistration::default(),
             telemetry_policy_id: btel_types::TelemetryPolicyId::none(),
             hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
-            compiled_body: None,
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_type::Span::fake(),
@@ -3156,7 +3214,7 @@ mod tests {
                 &[],
                 Some(trace),
                 type_args,
-                |_, _| (None, function.telemetry_function_id.unwrap()),
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
             )
         }
         .unwrap();
@@ -3282,9 +3340,15 @@ mod tests {
             .unwrap();
         assert!(
             unsafe {
-                state.enter_bytecode(&function, HeapPtr::null(), None, 0, false, &[], |_, _| {
-                    panic!("unsupported function tried to register")
-                })
+                state.enter_bytecode(
+                    &function,
+                    HeapPtr::null(),
+                    None,
+                    0,
+                    false,
+                    &[],
+                    |_, _, _| panic!("unsupported function tried to register"),
+                )
             }
             .is_none()
         );
@@ -3311,9 +3375,15 @@ mod tests {
         state.start_thread();
         let thread_id = state.active_id();
         let frame = unsafe {
-            state.enter_bytecode(&function, HeapPtr::null(), None, 7, false, &[], |_, _| {
-                (None, function.telemetry_function_id.unwrap())
-            })
+            state.enter_bytecode(
+                &function,
+                HeapPtr::null(),
+                None,
+                7,
+                false,
+                &[],
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
+            )
         }
         .unwrap();
 
@@ -3354,14 +3424,22 @@ mod tests {
                 );
                 let parent = state.active_id();
                 let frame = unsafe {
-                    state.enter_bytecode(&function, HeapPtr::null(), None, 0, false, &[], |_, _| {
-                        assert_ne!(
-                            mode,
-                            AutoTelemetryLevel::Low,
-                            "hidden entry must not register"
-                        );
-                        (None, function.telemetry_function_id.unwrap())
-                    })
+                    state.enter_bytecode(
+                        &function,
+                        HeapPtr::null(),
+                        None,
+                        0,
+                        false,
+                        &[],
+                        |_, _, _| {
+                            assert_ne!(
+                                mode,
+                                AutoTelemetryLevel::Low,
+                                "hidden entry must not register"
+                            );
+                            (None, function.telemetry_function_id.unwrap())
+                        },
+                    )
                 };
                 if mode == AutoTelemetryLevel::Low {
                     assert!(frame.is_none());
@@ -3386,7 +3464,7 @@ mod tests {
                             0,
                             false,
                             &[],
-                            |_, _| (None, function.telemetry_function_id.unwrap()),
+                            |_, _, _| (None, function.telemetry_function_id.unwrap()),
                         )
                     }
                     .unwrap();
@@ -3445,7 +3523,7 @@ mod tests {
                             0,
                             false,
                             &[],
-                            |_, _| panic!("hidden function registered"),
+                            |_, _, _| panic!("hidden function registered"),
                         )
                     }
                     .is_none()
@@ -3488,7 +3566,7 @@ mod tests {
                             0,
                             false,
                             &[],
-                            |_, _| (None, function.telemetry_function_id.unwrap()),
+                            |_, _, _| (None, function.telemetry_function_id.unwrap()),
                         )
                     }
                     .unwrap();
@@ -3517,7 +3595,7 @@ mod tests {
                             0,
                             false,
                             &[],
-                            |_, _| (None, function.telemetry_function_id.unwrap()),
+                            |_, _, _| (None, function.telemetry_function_id.unwrap()),
                         )
                     };
                     if auto_level == AutoTelemetryLevel::Low {
@@ -3556,7 +3634,7 @@ mod tests {
                 0,
                 false,
                 &[Value::int(3)],
-                |_, _| (None, function.telemetry_function_id.unwrap()),
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
             )
         }
         .unwrap();
@@ -3817,9 +3895,15 @@ mod tests {
         state.start_thread();
         let parent_id = state.active_id();
         let frame = unsafe {
-            state.enter_bytecode(&function, HeapPtr::null(), None, 0, false, &[], |_, _| {
-                (None, function.telemetry_function_id.unwrap())
-            })
+            state.enter_bytecode(
+                &function,
+                HeapPtr::null(),
+                None,
+                0,
+                false,
+                &[],
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
+            )
         }
         .unwrap();
         let updater = test_state(Arc::clone(&state.policies), Arc::clone(&state.clock));
@@ -3872,9 +3956,15 @@ mod tests {
         let mut state = test_state(Arc::new(TelemetryPolicies::new()), test_clock());
         state.start_thread();
         let mut outer = unsafe {
-            state.enter_bytecode(&function, HeapPtr::null(), None, 0, false, &[], |_, _| {
-                (None, function.telemetry_function_id.unwrap())
-            })
+            state.enter_bytecode(
+                &function,
+                HeapPtr::null(),
+                None,
+                0,
+                false,
+                &[],
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
+            )
         }
         .unwrap();
         let mut inner = unsafe {
@@ -3885,7 +3975,7 @@ mod tests {
                 1,
                 true,
                 &[],
-                |_, _| (None, function.telemetry_function_id.unwrap()),
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
             )
         }
         .unwrap();
@@ -3946,7 +4036,7 @@ mod tests {
                             0,
                             false,
                             &[Value::int(3)],
-                            |_, _| (None, function.telemetry_function_id.unwrap()),
+                            |_, _, _| (None, function.telemetry_function_id.unwrap()),
                         )
                     }
                     .unwrap();
@@ -3959,7 +4049,7 @@ mod tests {
                                 1,
                                 true,
                                 &[Value::int(4)],
-                                |_, _| {
+                                |_, _, _| {
                                     (
                                         Some(function.telemetry_function_id.unwrap()),
                                         function.telemetry_function_id.unwrap(),
@@ -4021,9 +4111,15 @@ mod tests {
                 let mut state = test_state(Arc::new(TelemetryPolicies::new()), test_clock());
                 state.start_thread();
                 let outer = unsafe {
-                    state.enter_bytecode(&function, HeapPtr::null(), None, 0, false, &[], |_, _| {
-                        (None, function.telemetry_function_id.unwrap())
-                    })
+                    state.enter_bytecode(
+                        &function,
+                        HeapPtr::null(),
+                        None,
+                        0,
+                        false,
+                        &[],
+                        |_, _, _| (None, function.telemetry_function_id.unwrap()),
+                    )
                 }
                 .unwrap();
                 let inner = reentry.then(|| {
@@ -4035,7 +4131,7 @@ mod tests {
                             1,
                             true,
                             &[],
-                            |_, _| {
+                            |_, _, _| {
                                 (
                                     Some(function.telemetry_function_id.unwrap()),
                                     function.telemetry_function_id.unwrap(),
@@ -4212,7 +4308,7 @@ mod tests {
                             0,
                             false,
                             &[],
-                            |_, _| (None, function.telemetry_function_id.unwrap()),
+                            |_, _, _| (None, function.telemetry_function_id.unwrap()),
                         )
                     }
                     .unwrap();
@@ -4322,7 +4418,7 @@ mod tests {
         let mut parent = test_state(Arc::new(TelemetryPolicies::new()), test_clock());
         parent.start_thread();
         let function = function(FunctionKind::Bytecode, None);
-        let context = parent.spawn_context(None, 11, HeapPtr::null(), |_, _| {
+        let context = parent.spawn_context(None, 11, HeapPtr::null(), |_, _, _| {
             (None, function.telemetry_function_id.unwrap())
         });
 

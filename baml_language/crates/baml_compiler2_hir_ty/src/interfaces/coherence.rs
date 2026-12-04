@@ -18,8 +18,9 @@ use baml_type::{
 
 use super::{
     ImplData, enum_variant_names, impl_data, impl_data_source_map, interface_loc_qtn,
-    normalized_alias_map, package_impl_locs,
+    normalized_alias_map,
 };
+use crate::impls::package_impl_locs;
 
 /// Map an overlap result to a reportable violation: `None` = disjoint (no
 /// diagnostic); `Some(indeterminate)` = report it, where `indeterminate` is

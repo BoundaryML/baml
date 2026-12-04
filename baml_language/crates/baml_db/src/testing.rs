@@ -38,7 +38,7 @@
 //! [`ProjectDatabase::ensure_precompiled_stdlib`] builds, and what
 //! runtime `reflect.Package.compile` uses) is much faster still, but it is
 //! not a faithful substitute: with no stdlib bodies to look through, a direct
-//! sysop call lowers to a plain `call` instead of `sys_op`, and checks that
+//! sysop call is emitted as `Call` instead of `SysOp`, and checks that
 //! walk stdlib bodies or declaration sites go quiet. Emit helpers therefore
 //! never use that mode.
 
@@ -422,5 +422,320 @@ impl TestDbExt for ProjectDatabase {
                 )
             });
         self.add_or_update_file_in(root, path, text)
+    }
+}
+
+#[cfg(test)]
+mod contract_rules {
+    use baml_compiler2_hir::contributions::Definition;
+    use baml_compiler2_mir::{
+        MirFunction, MirFunctionKind, Operand, Place, Rule, RuntimeTy, Rvalue, StatementKind,
+        Subject, Terminator,
+    };
+
+    use super::*;
+
+    /// Run `test` on a copy of `name`'s MIR at `O0`, from `source`.
+    fn with_lowered(
+        source: &str,
+        name: &str,
+        test: impl FnOnce(&ProjectDatabase, MirFunction<'_>),
+    ) {
+        let db = setup_test_db(source);
+        assert_no_diagnostic_errors(&db);
+        test(&db, lowered(&db, name));
+    }
+
+    /// A copy of `name`'s MIR at `O0`.
+    fn lowered<'db>(db: &'db ProjectDatabase, name: &str) -> MirFunction<'db> {
+        let root = db.workspace_files()[0].source_root(db);
+        let Some(Definition::Function(function)) =
+            baml_compiler2_hir::package::package_items(db, root)
+                .lookup_value(&[], &Name::new(name))
+        else {
+            panic!("the source declares `{name}`")
+        };
+        baml_compiler2_mir::lower_function(db, function, OptLevel::Zero)
+            .as_ref()
+            .unwrap_or_else(|error| panic!("`{name}` lowers: {error:?}"))
+            .clone()
+    }
+
+    /// Whether the verifier rejects `mir` for `rule`: the rule is asserted
+    /// and has a site. Not read off the panic, which names only the first
+    /// rule broken.
+    fn rejects(db: &ProjectDatabase, mir: &MirFunction<'_>, rule: Rule) -> bool {
+        rule.is_asserted()
+            && baml_compiler2_mir::count_violations(db, Subject::Function(mir))
+                .violations
+                .iter()
+                .any(|violation| violation.rule == rule)
+    }
+
+    /// The local `mir`'s one dispatch dispatches on.
+    fn receiver_of<'a>(mir: &'a mut MirFunction<'_>) -> &'a mut RuntimeTy {
+        let MirFunctionKind::Bytecode(body) = &mut mir.kind else {
+            panic!("the function has a body")
+        };
+        let receiver = body
+            .blocks
+            .iter()
+            .find_map(|block| match &block.terminator {
+                Some(Terminator::VirtualCall {
+                    args,
+                    ntypeargs,
+                    self_arg,
+                    ..
+                }) => match &args[ntypeargs + self_arg] {
+                    Operand::Copy(Place::Local(local)) => Some(*local),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("the function dispatches");
+        &mut body.locals[receiver.0].ty
+    }
+
+    #[test]
+    fn the_dispatch_rule_reports_exactly_what_the_rewrite_resolves() {
+        let source = "interface Shape { function area(self) -> int throws never }\n\
+                      class Sq { s: int }\n\
+                      implements Shape for Sq { function area(self) -> int throws never { self.s } }\n\
+                      class Rc { w: int }\n\
+                      implements Shape for Rc { function area(self) -> int throws never { self.w } }\n\
+                      function f(s: Shape) -> int { s.area() }\n\
+                      function g(a: Sq, b: Sq | Rc) -> int { 0 }\n";
+        with_lowered(source, "f", |db, f| {
+            let g = lowered(db, "g");
+            let declared = |index: usize| match &g.kind {
+                MirFunctionKind::Bytecode(body) => body.locals[index].ty.clone(),
+                MirFunctionKind::Builtin(_) => panic!("`g` has a body"),
+            };
+            let scoped = RuntimeTy::TypeVar(baml_type::ParamTy::new(
+                baml_type::SCOPED_PARAM_BIT,
+                Name::new("T"),
+            ));
+            let shape = receiver_of(&mut f.clone()).clone();
+            // Unions the checker would absorb into one member are written
+            // out, in the one spelling a local is declared with.
+            let union = |members: [RuntimeTy; 2]| {
+                baml_compiler2_mir::canonical_ty(db, RuntimeTy::Union(members.into()))
+            };
+            // Each receiver type, and whether the dispatch is resolved: an
+            // interface value and a `let type` binding stay; a class is a
+            // direct call; a union of classes, or of a class and an
+            // interface, is split; a union with `unknown` stays.
+            let cases = [
+                ("Shape", shape.clone(), false),
+                ("let type T", scoped, false),
+                ("Sq", declared(1), true),
+                ("Sq | Rc", declared(2), true),
+                ("Shape | Sq", union([shape, declared(1)]), true),
+                (
+                    "unknown | Sq",
+                    union([RuntimeTy::Unknown, declared(1)]),
+                    false,
+                ),
+            ];
+            for (name, ty, resolved) in cases {
+                let mut mir = f.clone();
+                *receiver_of(&mut mir) = ty;
+                let reported = rejects(db, &mir, Rule::DispatchOperand);
+                let changed = baml_compiler2_mir::resolve_dispatches(db, &mut mir);
+                assert_eq!(reported, resolved, "the rule on a receiver `{name}`");
+                assert_eq!(changed, resolved, "the rewrite on a receiver `{name}`");
+                let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    baml_compiler2_mir::verify(db, Subject::Function(&mir));
+                }));
+                assert!(verified.is_ok(), "the rewritten `{name}` verifies");
+            }
+        });
+    }
+
+    #[test]
+    fn a_receiver_with_a_type_variable_is_resolved_only_through_a_blanket_impl() {
+        let source = "interface Shape { function area(self) -> int throws never }\n\
+                      class Box<T> { v: T }\n\
+                      class Cell<T> { v: T }\n\
+                      implements<T> Shape for Cell<T> { function area(self) -> int throws never { 1 } }\n\
+                      implements Shape for Box<int> { function area(self) -> int throws never { 2 } }\n\
+                      function f<T>(s: Shape, c: Cell<T>, b: Box<T>) -> int { s.area() }\n\
+                      function g<T>(s: baml.ToString, b: Box<T>) -> string { s.to_string() }\n";
+        with_lowered(source, "f", |db, f| {
+            let g = lowered(db, "g");
+            let declared = |mir: &MirFunction<'_>, index: usize| match &mir.kind {
+                MirFunctionKind::Bytecode(body) => body.locals[index].ty.clone(),
+                MirFunctionKind::Builtin(_) => panic!("the function has a body"),
+            };
+            // `Cell<T>` through its blanket impl is one function for every
+            // `T`; `Box<T>` has an impl only for `Box<int>`, and `ToString`
+            // on it has only the structural default, so both stay.
+            let cases = [
+                ("Shape on Cell<T>", &f, declared(&f, 2), true),
+                ("Shape on Box<T>", &f, declared(&f, 3), false),
+                ("ToString on Box<T>", &g, declared(&g, 2), false),
+            ];
+            for (name, function, ty, resolved) in cases {
+                let mut mir = function.clone();
+                *receiver_of(&mut mir) = ty;
+                let reported = rejects(db, &mir, Rule::DispatchOperand);
+                let changed = baml_compiler2_mir::resolve_dispatches(db, &mut mir);
+                assert_eq!(reported, resolved, "the rule on {name}");
+                assert_eq!(changed, resolved, "the rewrite on {name}");
+            }
+        });
+    }
+
+    #[test]
+    fn an_index_read_on_a_class_names_the_impl_of_each_widened_key_member() {
+        let source = "class P { k: int }\n\
+                      implements baml.ops.Index<int> for P { type Output = int; function index(self, idx: int) -> int throws never { self.k } }\n\
+                      implements baml.ops.Index<string> for P { type Output = int; function index(self, idx: string) -> int throws never { self.k } }\n\
+                      function f(p: P, i: 1 | 2) -> int { p[i] }\n\
+                      function g(p: P, k: 1 | \"a\") -> int { p[k] }\n";
+        let db = setup_test_db(source);
+        assert_no_diagnostic_errors(&db);
+        let index = |ty: &str| format!("user.<(user.P as baml.ops.Index<{ty}>)>.index");
+        // `1 | 2` widens to one key type; `1 | "a"` is split on the key.
+        for (name, keys) in [("f", &["int"][..]), ("g", &["int", "string"])] {
+            // Lowering ends with the dispatch rewrite, so each is a direct call.
+            let mir = lowered(&db, name);
+            baml_compiler2_mir::verify(&db, Subject::Function(&mir));
+            let text = baml_compiler2_mir::pretty::display_function(&db, &mir);
+            for key in keys {
+                assert!(
+                    text.contains(&index(key)),
+                    "`{name}` calls `Index<{key}>`:\n{text}"
+                );
+            }
+            assert_eq!(
+                text.matches("baml.ops.Index<").count(),
+                keys.len(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_direct_call_without_its_type_arguments_is_rejected() {
+        let source = "function f(m: map<string, int>) -> int { m[\"k\"] }\n";
+        with_lowered(source, "f", |db, mut mir| {
+            assert!(!rejects(db, &mir, Rule::TypeArguments));
+            // The `m["k"]` call with its `K` and `V` left out.
+            let MirFunctionKind::Bytecode(body) = &mut mir.kind else {
+                panic!("`f` has a body")
+            };
+            let (args, ntypeargs) = body
+                .blocks
+                .iter_mut()
+                .find_map(|block| match &mut block.terminator {
+                    Some(Terminator::Call {
+                        args, ntypeargs, ..
+                    }) if *ntypeargs == 2 => Some((args, ntypeargs)),
+                    _ => None,
+                })
+                .expect("`m[\"k\"]` passes `K` and `V`");
+            args.drain(..2);
+            *ntypeargs = 0;
+            assert!(rejects(db, &mir, Rule::TypeArguments));
+        });
+    }
+
+    #[test]
+    fn an_iterator_step_declared_unknown_is_rejected() {
+        let source = "function f(xs: int[]) -> int {\n\
+                      let t = 0;\n\
+                      for (let x in xs) { t += x; }\n\
+                      t\n\
+                      }\n";
+        with_lowered(source, "f", |db, mut mir| {
+            assert!(!rejects(db, &mir, Rule::NextUnknown));
+            // The loop's `next` result declared `unknown` instead of
+            // `int | baml.iter.Done`.
+            let MirFunctionKind::Bytecode(body) = &mut mir.kind else {
+                panic!("`f` has a body")
+            };
+            let result = body
+                .blocks
+                .iter()
+                .find_map(|block| match &block.terminator {
+                    Some(Terminator::VirtualCall {
+                        method,
+                        destination: Place::Local(result),
+                        ..
+                    }) if method.as_str() == "next" => Some(*result),
+                    _ => None,
+                })
+                .expect("the loop calls `next`");
+            body.locals[result.0].ty = RuntimeTy::Unknown;
+            assert!(rejects(db, &mir, Rule::NextUnknown));
+        });
+    }
+
+    #[test]
+    fn a_defaulted_parameter_read_as_a_value_is_rejected() {
+        let source = "function f(a: int, b: int = a * 2) -> int { a + b }
+";
+        with_lowered(source, "f", |db, mut mir| {
+            assert!(!rejects(db, &mir, Rule::MaybeOmitted));
+            // The prologue's `take(_2)` read as a plain copy, so the body
+            // could see "omitted" as an int.
+            let MirFunctionKind::Bytecode(body) = &mut mir.kind else {
+                panic!("`f` has a body")
+            };
+            let take = body
+                .blocks
+                .iter_mut()
+                .flat_map(|block| &mut block.statements)
+                .find_map(|statement| match &mut statement.kind {
+                    StatementKind::Assign { value, .. } if matches!(value, Rvalue::Take(_)) => {
+                        Some(value)
+                    }
+                    _ => None,
+                })
+                .expect("the prologue takes `b`");
+            let Rvalue::Take(place) = take.clone() else {
+                unreachable!("found a take")
+            };
+            *take = Rvalue::Use(Operand::Copy(place));
+            assert!(rejects(db, &mir, Rule::MaybeOmitted));
+        });
+    }
+
+    #[test]
+    fn a_rust_function_with_a_default_is_rejected() {
+        // A Rust-written declaration is never optimized, so its MIR is
+        // verified where lowering makes it. Here `f`'s declaration, with its
+        // default, stands as one.
+        let source = "function f(a: int, b: int = 1) -> int { a + b }
+";
+        with_lowered(source, "f", |db, mut mir| {
+            assert!(!rejects(db, &mir, Rule::RustFunctionDefault));
+            mir.kind = MirFunctionKind::Builtin(baml_compiler2_ast::BuiltinKind::Vm);
+            assert!(rejects(db, &mir, Rule::RustFunctionDefault));
+        });
+    }
+
+    #[test]
+    fn a_rust_function_with_a_default_is_a_checker_error() {
+        // Only a builtin package may write `$rust_function`: one is added
+        // under `<builtin>/`, without touching the standard library.
+        let (mut db, _) = workspace_db();
+        db.dependency("natives");
+        let file = db.file(
+            "<builtin>/natives/lib.baml",
+            "function f(a: int, b: int = 1) -> int {\n  $rust_function\n}\n\
+             function g(a: int, b: int) -> int {\n  $rust_function\n}\n",
+        );
+        let codes: Vec<String> = db
+            .check_file(file)
+            .iter()
+            .map(|diagnostic| diagnostic.code().to_string())
+            .collect();
+        assert_eq!(
+            codes.iter().filter(|code| code.as_str() == "E0191").count(),
+            1,
+            "{codes:?}"
+        );
     }
 }

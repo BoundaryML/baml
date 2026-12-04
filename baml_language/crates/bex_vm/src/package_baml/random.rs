@@ -69,14 +69,10 @@ fn fill<R: RngCore>(state: &OwnedState<R>, n: usize) -> Result<Vec<u8>, VmRustFn
     Ok(buf)
 }
 
-/// Draw a uniformly random BAML `int` (i63) from a locked generator.
-///
-/// `next_u64` is uniform over all 64 bits; reinterpreting it as `i64` and
-/// arithmetic-shifting right by one maps it uniformly onto `[INT_MIN, INT_MAX]`
-/// (every i63 value has exactly two u64 preimages), which always fits in
-/// `Value::int`.
-fn next_i63<R: RngCore>(state: &OwnedState<R>) -> i64 {
-    state.lock().next_u64().cast_signed() >> 1
+/// Draw a uniformly random `int` from a locked generator: the
+/// `Rng.random_int` contract, every one of the 2^64 values equally likely.
+fn next_int<R: RngCore>(state: &OwnedState<R>) -> i64 {
+    state.lock().next_u64().cast_signed()
 }
 
 // =========================================================================
@@ -106,7 +102,7 @@ impl BamlClassRandomRng_for_Xoshiro256PlusPlus for PackageBamlImpl {
     }
 
     fn random_int(_vm: &BexVm, rng: &view::random::Xoshiro256PlusPlus<'_>) -> i64 {
-        next_i63(rng.payload())
+        next_int(rng.payload())
     }
 }
 
@@ -137,7 +133,7 @@ impl BamlClassRandomRng_for_ChaCha20 for PackageBamlImpl {
     }
 
     fn random_int(_vm: &BexVm, rng: &view::random::ChaCha20<'_>) -> i64 {
-        next_i63(rng.payload())
+        next_int(rng.payload())
     }
 }
 

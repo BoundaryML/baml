@@ -86,7 +86,7 @@
   "vision-ask": {
     "description": "System: everything until the next role: ${role(\"system\")}\n        Answer the user's question about the image.. User: text and image until the prompt ends: ${role(\"user\")}\n        ${question}\n        ${photo}. BAML inserts the image here: ${photo}",
     "height": 701,
-    "sourceHash": "2ad9ee4d7c99021c295a0bd1f7686a7bde5454aa706d232a6c946555e62d1db5",
+    "sourceHash": "221e20af63424d34925ad19cf581c3febf6f70dbc324945d8e8656c7a76dd58b",
     "width": 830
   },
   "vision-extract": {

@@ -92,7 +92,7 @@ function source_3() -> string {
 
 function source_4() -> string {
     `
-        client DefaultClient = openai.ResponsesClient.new(
+        const DefaultClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",
@@ -155,7 +155,7 @@ function source_4() -> string {
 
 function source_5() -> string {
     `
-        client DefaultClient = openai.ResponsesClient.new(
+        const DefaultClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",
@@ -563,7 +563,7 @@ function source_13() -> string {
 
 function source_14() -> string {
     `
-        client TestClient = openai.ResponsesClient.new(
+        const TestClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",
@@ -624,7 +624,7 @@ function source_15() -> string {
 
 function source_16() -> string {
     `
-        client TestClient = openai.ResponsesClient.new(
+        const TestClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",

@@ -51,7 +51,7 @@ class BedrockClient {
     /// tolerated. Setting it bypasses region resolution for the URL.
     ///
     /// A literal string, or `env.NAME` (a late-bound `baml.env.Ref` read at
-    /// request time) so a `client Name = ...` declaration — evaluated during
+    /// request time) so a `const Name = ...` binding — evaluated during
     /// `$init`, which cannot run io sysops — stays pure while a deployment
     /// still points the client somewhere else.
     endpoint_url: ai.Credential?,

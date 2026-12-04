@@ -164,7 +164,7 @@ pub(crate) struct TypeLeaf {
 /// same digest as hashing it piece by piece and much faster for the many
 /// small pieces a type has. A type without parts has its leaf made once.
 pub(crate) fn ty(ty: &OwnedType) -> TypeLeaf {
-    use baml_type::RealizedTy as T;
+    use baml_type::RecordedTy as T;
     static CONSTANT: [OnceLock<TypeLeaf>; 13] = [const { OnceLock::new() }; 13];
     let constant = match ty {
         T::Int => 0,

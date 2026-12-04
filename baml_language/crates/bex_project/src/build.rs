@@ -15,6 +15,8 @@ pub struct BuildFacts {
     pub git: Option<GitInfo>,
     /// `None` when the build linked no program.
     pub program: Option<ProgramRecord>,
+    /// The build of the code that compiled this one at run time.
+    pub parent_build_id: Option<[u8; 16]>,
 }
 
 /// A fresh build ID: a random UUID.
@@ -59,6 +61,7 @@ pub fn registration(
             git: facts.git,
             source_hash: source_hash.0,
             compilation_unit_hash: metadata.compilation_unit_hash.0,
+            parent_build_id: facts.parent_build_id,
         },
         package: metadata.record(),
         program: facts.program,

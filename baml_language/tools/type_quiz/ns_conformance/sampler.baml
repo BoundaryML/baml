@@ -280,7 +280,10 @@ function distinct(names: string[]) -> string[] throws never {
 // ─── models ──────────────────────────────────────────────────────────────────
 
 function override_keys(model: root.algebra.Model) -> string[] throws never {
-    model.believes.keys().concat(model.transfers.keys())
+    model.believes
+        .keys()
+        .collect()
+        .concat(model.transfers.keys().collect())
 }
 
 function overrides_naming_no_rule() -> string[] throws never {
@@ -336,6 +339,7 @@ function overrides_of_wrong_kind() -> string[] throws never {
     root.bank.models().flat_map((model) -> {
         model.believes
             .keys()
+            .collect()
             .filter_map((key) -> {
                 if (kinds.asserted.includes(key)) {
                     null
@@ -344,7 +348,7 @@ function overrides_of_wrong_kind() -> string[] throws never {
                 }
             })
             .concat(
-                model.transfers.keys().filter_map((key) -> {
+                model.transfers.keys().collect().filter_map((key) -> {
                     if (kinds.transferred.includes(key)) {
                         null
                     } else {

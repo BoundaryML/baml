@@ -1,7 +1,4 @@
-use std::{
-    hash::{Hash, Hasher},
-    sync::{Arc, atomic::AtomicBool},
-};
+use std::hash::{Hash, Hasher};
 
 use baml_base::{LangPackage, Name};
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -137,6 +134,12 @@ pub struct Package {
     /// runtime never keys or compares packages by it; `None` for a package
     /// no compile produced.
     pub metadata: Option<crate::identity::PackageMetadata>,
+    /// The build that produced the package, when it was compiled at run
+    /// time and described as a build (BEP-088). Its functions name it in
+    /// their telemetry definitions, since a recording's header names only
+    /// the build of the program's own package. `None` for every package of
+    /// the program, which the header speaks for.
+    pub build_id: Option<[u8; 16]>,
     /// Classes defined in the package.
     pub classes: IndexMap<LocalName, HeapPtr>,
     /// Enums defined in the package.
@@ -155,11 +158,10 @@ pub struct Package {
     /// [`Self::slots`]: every named function (free or method), every `let`,
     /// and every interface body under its structural key. A function's or
     /// body's cell holds its object, so this is also how a consumer reaches
-    /// one without a rendered spelling; an intrinsic owns no cell. A body's
-    /// entry is package-private: the package's tail and a later session
-    /// submission reach a body through it, while across packages a default
-    /// body is reached through its interface's bound default, and a provided
-    /// body is dispatched through its rule, never addressed.
+    /// one without a rendered spelling; an intrinsic owns no cell. The
+    /// package's tail reaches a body through its entry, and so does another
+    /// package that imports a provided body; across packages a default body
+    /// is reached through its interface's bound default.
     pub globals: IndexMap<DeclPath, u32>,
     /// Where the package's cells live.
     pub slots: Slots,
@@ -169,13 +171,9 @@ pub struct Package {
     pub surface: ExportSurface,
     /// The package's `$init`, when it has `let`s to run.
     pub init: Option<HeapPtr>,
-    /// Compiler-synthesized test registrar for this package, when it has tests.
-    pub test_init: Option<HeapPtr>,
     /// Compiler warnings retained on the package. A static package's were
     /// reported at compile time; it retains none.
     pub diagnostics: Vec<RuntimeCompileDiagnostic>,
-    /// The persistent state of a Session, for the package a Session owns.
-    pub session: Option<Box<SessionState>>,
 }
 
 /// What a package is, as opposed to how another package reaches it
@@ -191,7 +189,7 @@ pub enum PackageKind {
     /// an executable holds at most one package per language package.
     Language(LangPackage),
     /// Any other package: the program's root or one of its dependencies, a
-    /// `Package.compile` result, a session, a `with_types` view.
+    /// `Package.compile` result, a `with_types` view.
     #[default]
     Ordinary,
 }
@@ -279,8 +277,7 @@ pub enum Slots {
     Own {
         cells: Box<[AtomicValueSlot]>,
         /// False while the package's `$init` may write the cells; true after
-        /// it commits. A Session keeps this false because its cells stay
-        /// mutable across evals.
+        /// it commits.
         initialized: bool,
     },
 }
@@ -305,6 +302,7 @@ impl Package {
             kind: PackageKind::Ordinary,
             edges: IndexMap::new(),
             metadata: None,
+            build_id: None,
             classes: IndexMap::new(),
             enums: IndexMap::new(),
             interfaces: IndexMap::new(),
@@ -318,9 +316,7 @@ impl Package {
             objects: Objects::Own(Box::new([])),
             surface: ExportSurface::Projected,
             init: None,
-            test_init: None,
             diagnostics: Vec::new(),
-            session: None,
         }
     }
 
@@ -369,22 +365,6 @@ impl Package {
             .filter(|edge| edge.kind == EdgeKind::ReExported)
             .map(|edge| edge.target)
     }
-
-    pub fn session(&self) -> Option<&SessionState> {
-        self.session.as_deref()
-    }
-}
-
-/// Compiler-free persistent state of one `reflect.Session`.
-#[derive(Clone, Debug)]
-pub struct SessionState {
-    /// Committed, hygienically lowered source, replayed into every fresh DB.
-    pub history: IndexMap<String, String>,
-    /// Newest source-visible name to its persistent generated symbol.
-    pub visible: IndexMap<String, crate::SessionVisibleSymbol>,
-    /// Atomic single-eval admission bit shared with RAII compile artifacts.
-    pub busy: Arc<AtomicBool>,
-    pub submission_counter: u64,
 }
 
 /// The serialized, global-index-keyed twin of [`Package`]. The `Program` must be
@@ -431,8 +411,6 @@ pub struct ProgramPackage {
     /// artifact written from the program carries it to its runtime, whose
     /// recordings name it.
     pub build: Option<btel_types::BuildRecord>,
-    /// The package's synthesized `$init_test`, if present.
-    pub test_init: Option<ObjectIndex>,
     /// The package's synthesized `$init`, if it has `let`s.
     pub init: Option<ObjectIndex>,
     /// The package's own cells by declaration — every named function (free

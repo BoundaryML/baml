@@ -119,7 +119,7 @@ function content_block_projections() -> string {
     [
         user.text(),
         user.content.length().to_string(),
-        user.metadata.keys().length().to_string(),
+        user.metadata.length().to_string(),
         plain.text(),
         done.text(),
         shot.text(),

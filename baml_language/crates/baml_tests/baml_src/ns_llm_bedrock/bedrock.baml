@@ -1511,9 +1511,9 @@ test "bedrock_request_is_signed_with_late_bound_keys" {
 
 // ─── 13. error taxonomy ──────────────────────────────────────────────────────
 //
-// The discipline PLAN §7 demands: a 4xx must NOT become a retry-safe
-// `NetworkFailure`, or a Retry policy would replay a request the service
-// already rejected.
+// The discipline PLAN §7 demands: a 4xx must NOT become a `NetworkFailure`;
+// it stays an `InvalidRequest` with its status, so a retry judgment can tell
+// a rejection from a transport failure.
 
 function _invoke_error(status: int, body: string) -> string {
     root.llm_mock.mock_json_serve(
@@ -1941,4 +1941,35 @@ test "bedrock_journal_audio_degrades" {
         bedrock_journal_audio_degrades(),
         `captured:|1|${root.llm_mock.degrade_note("capture")}|mp3|Screenshot after the tool ran:|QUJD`,
     )
+}
+
+function BedrockLookAtVideo(v: video) -> string {
+    client: "anthropic/claude-haiku-4-5"
+    prompt: `
+        ${role("user")}
+        Look ${v}
+    `
+}
+
+test "bedrock_rejects_media_of_no_kind_without_fetching_it" {
+    // Nothing listens on this port: a fetch would fail with an I/O error,
+    // not the rejection.
+    let video = baml.media.Video.from_url("http://127.0.0.1:1/video", "application/octet-stream");
+    let spec = BedrockLookAtVideo@spec(video);
+    let cl = aws.BedrockClient.new(
+        model = "m",
+        region = "us-east-1",
+        access_key_id = "AKIAIOSFODNN7EXAMPLE",
+        secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    );
+    let input = ai.ModelTurnInput {
+        prompt: spec.prompt_template,
+        journal: ai.Journal { log: [] },
+        toolbox: spec.tools(),
+        output_type: spec.output_type(),
+    };
+    let label = aws.internal.build_request(cl, input, preview = false).url catch_all (e) {
+        _ => e.to_string(),
+    };
+    assert.contains(label, "Bedrock does not support media with MIME type application/octet-stream");
 }

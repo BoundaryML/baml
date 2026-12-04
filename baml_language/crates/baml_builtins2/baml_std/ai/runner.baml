@@ -28,10 +28,7 @@ class _Delivered {
 /// (internal) A turn `Agent._attempt_turn` accepted. When parsing its terminal
 /// text is what accepted it, `text_output` holds that parse, so `Agent.run`
 /// does not parse the same text a second time.
-class _AcceptedTurn {
-    turn: ModelTurn,
-    text_output: ParsedOutput?,
-}
+type _AcceptedTurn = (ModelTurn, ParsedOutput?);
 
 /// The default runner. A spec-mode LLM function's direct call runs
 /// `Agent.new(client = client).run(Fn@spec(...)).value`; construct it
@@ -42,6 +39,11 @@ class _AcceptedTurn {
 /// output type. `Out` lives on `run`, where it is inferred from the spec
 /// argument, so no call site needs to name it.
 ///
+/// By default (`schema_attempts = 1`) a complete reply that does not fit the
+/// output type throws `errors.ParseFailed` carrying that reply, so a direct
+/// call makes one request. `schema_attempts = 2` or more opts in to
+/// correction re-asks.
+///
 /// `on_event` gets every event of the run's journal, in journal order, one
 /// time each. A run that ends with an error has delivered everything it
 /// recorded before the error leaves `run`: the reply that did not parse (and
@@ -50,8 +52,10 @@ class _AcceptedTurn {
 /// with `FinalProduced`, a failed one with the error.
 class Agent {
     max_steps: int,
-    // Total model invocations allowed for one schema candidate. The default
-    // preserves the existing initial attempt plus one correction re-ask.
+    // Total model invocations allowed for one schema candidate. The default,
+    // 1, makes one request and throws `ParseFailed` with that reply when it
+    // does not parse. Set 2 or more to re-ask with a correction before giving
+    // up.
     schema_attempts: int,
     client: Client?,
     tool_errors: root.tools.ErrorMode,
@@ -59,7 +63,7 @@ class Agent {
 
     function new(
         max_steps: int = 12,
-        schema_attempts: int = 2,
+        schema_attempts: int = 1,
         client: Client? = null,
         tool_errors: root.tools.ErrorMode = root.tools.ErrorMode.Report,
         on_event: ((root.events.Event) -> void)? = null,
@@ -261,10 +265,10 @@ class Agent {
 
     /// (internal) One accepted model turn, with the within-turn repair loop: when a
     /// Complete turn's candidate does not parse, commit the failed turn and a
-    /// correction request as ordinary events and invoke again, under a fixed
-    /// attempt budget. Everything that happened is on the record; a repair
-    /// attempt does not consume a step. Token usage of every attempt is
-    /// added to `total`.
+    /// correction request as ordinary events and invoke again, under the
+    /// `schema_attempts` budget (1 by default, which never re-asks).
+    /// Everything that happened is on the record; a repair attempt does not
+    /// consume a step. Token usage of every attempt is added to `total`.
     function _attempt_turn<Out>(
         self,
         c: Client,
@@ -338,10 +342,7 @@ class Agent {
                 },
                 _ => null,
             };
-            _AcceptedTurn {
-                turn: turn,
-                text_output: text_output,
-            }
+            (turn, text_output)
         } else if (attempts_left > 1) {
             batch.push(root.events.UserMessage.new(
                 "The reply did not match the required schema. Answer again with only the corrected value.",
@@ -391,8 +392,8 @@ class Agent {
         while (steps < self.max_steps) {
             // Repair re-asks happen inside the step and share this total
             // schema-attempt budget.
-            let accepted = self._attempt_turn<Out>(selected, spec, j, total, schema_attempts);
-            let turn = accepted.turn;
+            let (let turn, let text_output) =
+                self._attempt_turn<Out>(selected, spec, j, total, schema_attempts);
             steps = steps + 1;
             self._deliver(j, delivered);
             let calls = turn.tool_uses();
@@ -440,9 +441,7 @@ class Agent {
                 // produced no media for went through the text parse, which is
                 // how absence is expressed (`_fits_without_text`).
                 let provider = turn.resolved_model?.provider ?? "unknown";
-                let value = if let parsed: ParsedOutput = turn.parsed_output
-                    ?? accepted.text_output
-                {
+                let value = if let parsed: ParsedOutput = turn.parsed_output ?? text_output {
                     let typed: Out = parsed.value else {
                         throw root.errors.ParseFailed {
                             provider: provider,
@@ -492,8 +491,8 @@ class Agent {
             let selected = self.client ?? spec.default_client;
             let inputs: map<string, unknown> = {};
             let arguments = spec.arguments();
-            for (let key in arguments.keys()) {
-                inputs[key] = arguments[key];
+            for (let (let key, let entry_value) in arguments.entries()) {
+                inputs[key] = entry_value;
             }
             inputs["client"] = selected;
             inputs["on_event"] = self.on_event;

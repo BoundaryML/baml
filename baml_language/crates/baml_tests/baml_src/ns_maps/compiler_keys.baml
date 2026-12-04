@@ -30,13 +30,13 @@ test "map compiler infers empty map keys from indexing and methods" {
             function indexed() -> int throws never {
                 let values = {};
                 values[42] = 7;
-                let keys: int[] = values.keys();
+                let keys: int[] = values.keys().collect();
                 values[keys[0]]
             }
             function methods() -> int throws never {
                 let values = {};
                 values.set(true, 7);
-                let keys: bool[] = values.keys();
+                let keys: bool[] = values.keys().collect();
                 values[keys[0]]
             }
             function strings() -> map<string, int> throws never {

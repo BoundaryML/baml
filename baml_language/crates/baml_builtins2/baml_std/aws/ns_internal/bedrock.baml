@@ -396,8 +396,7 @@ function _prune_nulls(value: baml.json.json) -> baml.json.json {
     match (value) {
         let object: map<string, baml.json.json> => {
             let out: map<string, baml.json.json> = {};
-            for (let key in object.keys()) {
-                let member = object.get(key);
+            for (let (let key, let member) in object.entries()) {
                 match (member) {
                     null => null,
                     _ => {
@@ -546,7 +545,7 @@ function _media_source(
     throw _reject(`Bedrock ${kind} content could not be resolved`);
 }
 
-function _image_block(image: baml.media.Image, preview: bool = false) -> ContentBlock {
+function _image_block(image: baml.media.Media, preview: bool = false) -> ContentBlock {
     let resolved = if (preview) {
         ai.wire.resolve_media_preview(image)
     } else {
@@ -558,7 +557,7 @@ function _image_block(image: baml.media.Image, preview: bool = false) -> Content
     })
 }
 
-function _video_block(video: baml.media.Video, preview: bool = false) -> ContentBlock {
+function _video_block(video: baml.media.Media, preview: bool = false) -> ContentBlock {
     // fetch_url = false: a video is far too large to inline, so Bedrock reads
     // it from S3 and a non-s3 URL is rejected below.
     let resolved = if (preview) {
@@ -572,7 +571,7 @@ function _video_block(video: baml.media.Video, preview: bool = false) -> Content
     })
 }
 
-function _document_block(pdf: baml.media.Pdf, preview: bool = false) -> ContentBlock {
+function _document_block(pdf: baml.media.Media, preview: bool = false) -> ContentBlock {
     let resolved = if (preview) {
         ai.wire.resolve_media_preview(pdf)
     } else {
@@ -592,7 +591,7 @@ function _document_block(pdf: baml.media.Pdf, preview: bool = false) -> ContentB
     })
 }
 
-function _audio_block(audio: baml.media.Audio, preview: bool = false) -> ContentBlock {
+function _audio_block(audio: baml.media.Media, preview: bool = false) -> ContentBlock {
     // `AudioSource` is `bytes | s3Location` like every other media union, so
     // audio takes exactly the image path: inline an http(s) URL, hand an
     // `s3://` one to Bedrock.
@@ -642,11 +641,14 @@ function _lower_block(block: ai.content.Block, preview: bool = false) -> Content
             }
         },
         let media: ai.content.Media => {
-            match (media.media) {
-                let image: baml.media.Image => _image_block(image, preview = preview),
-                let audio: baml.media.Audio => _audio_block(audio, preview = preview),
-                let video: baml.media.Video => _video_block(video, preview = preview),
-                let pdf: baml.media.Pdf => _document_block(pdf, preview = preview),
+            match (media.kind()) {
+                "image" => _image_block(media.media, preview = preview),
+                "audio" => _audio_block(media.media, preview = preview),
+                "video" => _video_block(media.media, preview = preview),
+                "pdf" => _document_block(media.media, preview = preview),
+                _ => throw _reject(
+                    `Bedrock does not support media with MIME type ${media.media.effective_mime_type()}`,
+                ),
             }
         },
     }
@@ -834,10 +836,7 @@ function _lower_prompt(
 // ---------------------------------------------------------------------------
 
 /// A lowered message plus whether it is an open tool-result group.
-class PendingMessage {
-    message: Message,
-    tool_results: bool,
-}
+type PendingMessage = (Message, bool);
 
 /// (internal) `ToolResultBlock.status` "is only supported by Amazon Nova and Anthropic
 /// Claude 3 and 4 models" (API_runtime_ToolResultBlock). Sending it to any
@@ -890,18 +889,20 @@ function _push_tool_result(
     });
     // `.at` is null on an empty list, which covers the no-messages case.
     if let last: PendingMessage = pending.at(pending.length() - 1) {
-        if (last.tool_results) {
-            last.message.content.push(block);
+        if (last.1) {
+            last.0.content.push(block);
             return;
         }
     }
-    pending.push(PendingMessage {
-        message: Message {
-            role: "user",
-            content: [block],
-        },
-        tool_results: true,
-    });
+    pending.push(
+        (
+            Message {
+                role: "user",
+                content: [block],
+            },
+            true,
+        ),
+    );
 }
 
 /// (internal) `ai.RunStarted` / `ai.ToolRequested` / `ai.Usage` / `ai.FinalProduced` are
@@ -917,13 +918,15 @@ function _lower_journal(
             let user: ai.events.UserMessage => {
                 let content = _lower_blocks(user.content, preview = preview);
                 if (content.length() > 0) {
-                    pending.push(PendingMessage {
-                        message: Message {
-                            role: "user",
-                            content: content,
-                        },
-                        tool_results: false,
-                    });
+                    pending.push(
+                        (
+                            Message {
+                                role: "user",
+                                content: content,
+                            },
+                            false,
+                        ),
+                    );
                 }
                 null
             },
@@ -960,13 +963,15 @@ function _lower_journal(
                 // reasoning, so nothing upstream removes it. Mirrors the
                 // Anthropic client's guard in `_lower_journal`.
                 if (content.length() > 0) {
-                    pending.push(PendingMessage {
-                        message: Message {
-                            role: "assistant",
-                            content: content,
-                        },
-                        tool_results: false,
-                    });
+                    pending.push(
+                        (
+                            Message {
+                                role: "assistant",
+                                content: content,
+                            },
+                            false,
+                        ),
+                    );
                 }
                 null
             },
@@ -996,8 +1001,8 @@ function _lower_journal(
         };
     }
     let out: Message[] = [];
-    for (let entry in pending) {
-        out.push(entry.message);
+    for (let (let message, _) in pending) {
+        out.push(message);
     }
     out
 }
@@ -1286,14 +1291,14 @@ function _merge_headers(
     extra: map<string, string>?,
 ) -> map<string, string> {
     let out: map<string, string> = {};
-    for (let name in base.keys()) {
-        let _ = out.set(name.to_lower_case(), base.get(name) ?? "");
+    for (let (let name, let entry_value) in base.entries()) {
+        let _ = out.set(name.to_lower_case(), entry_value);
     }
     match (extra) {
         null => null,
         let overrides: map<string, string> => {
-            for (let name in overrides.keys()) {
-                let _ = out.set(name.to_lower_case(), overrides.get(name) ?? "");
+            for (let (let name, let entry_value) in overrides.entries()) {
+                let _ = out.set(name.to_lower_case(), entry_value);
             }
             null
         },
@@ -1308,9 +1313,9 @@ function _apply_query(url: string, params: map<string, string>?) -> string {
         null => url,
         let query: map<string, string> => {
             let pairs: string[] = [];
-            for (let name in query.keys()) {
+            for (let (let name, let entry_value) in query.entries()) {
                 pairs.push(
-                    `${encode_path_label(name)}=${encode_path_label(query.get(name) ?? "")}`,
+                    `${encode_path_label(name)}=${encode_path_label(entry_value)}`,
                 );
             }
             if (pairs.length() == 0) {

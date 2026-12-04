@@ -37,7 +37,7 @@ that code exists.
 | [x] | T-01 | 2, 5 | Runtime type operands and type-binding values are ordinary hidden expression edges for throw-fact traversal. |
 | [x] | B-01 | 2, 4 | Runtime slots and loc-free callables are isolated per body/default run and survive only in durable result tables. |
 | [x] | B-02 | 5 | Inference-time type lowering sees declared generics plus the active scoped overlay. |
-| [x] | B-03 | 4 | Only the special `Session.eval` result slot defaults an uninferable generic to `unknown`; ordinary slots keep current errors. |
+| [x] | B-03 | 4 | No call slot defaults an uninferable generic to `unknown`; every slot keeps current errors. |
 | [x] | B-04 | 3, 4 | Mounted owner/function generics and bounds instantiate normally, synthetic effect parameters do not affect user arity, and bound receivers seed owner substitutions. |
 | [x] | B-05 | 2, 4 | Written type arguments retain ordered static/runtime provenance; runtime operands use a bound-or-`unknown` occurrence type and never become solver variables. |
 | [x] | B-06 | 4 | A bare value in a generic slot reports the targeted diagnostic. (Superseded wording: it now names the binding — “`x` is a value, not a type; bind its runtime type first with `type T = unreflect(x);`”.) |

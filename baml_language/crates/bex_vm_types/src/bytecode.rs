@@ -401,7 +401,7 @@ pub enum Instruction {
     ///
     /// # Init-only invariant
     ///
-    /// Only `$init` (or `$init_test`) functions may emit `StoreGlobal`. The
+    /// Only `$init` functions may emit `StoreGlobal`. The
     /// compiler enforces this by emitting `StoreGlobal` exclusively from
     /// `compile_init_function`. Post-`$init` globals are shared across VMs as a
     /// frozen `Arc<[Value]>`; the runtime treats a `StoreGlobal` against that
@@ -1049,12 +1049,6 @@ pub enum Instruction {
 
     /// Pop the condition on both edges and branch when true.
     PopJumpIfTrue(isize),
-    /// Keep a false value on the taken edge; pop on fallthrough.
-    JumpIfFalseOrPop(isize),
-    /// Keep a true value on the taken edge; pop on fallthrough.
-    JumpIfTrueOrPop(isize),
-    /// Keep a non-null value on the taken edge; pop on fallthrough.
-    JumpIfNotNullOrPop(isize),
 
     /// Pop tracing configuration for the immediately following call.
     SetCallTrace,
@@ -1133,29 +1127,12 @@ pub enum Instruction {
     LoadFieldLocal(usize),
     /// [`Self::StoreField`] into a thread-local instance: a relaxed store.
     StoreFieldLocal(usize),
-    /// One step of `for` over an array, compiled as an index walk: with the
-    /// array in local `iterator` and the next index in local `index`, push
-    /// the element and advance, or push a `baml.iter.Done` at the end. The
-    /// length is re-read each step, as `ArrayIterator.next` does.
-    ArrayIterNext {
-        iterator: usize,
-        index: usize,
-    },
-    /// [`Self::ArrayIterNext`] over a thread-local array, without its lock.
-    ArrayIterNextLocal {
-        iterator: usize,
-        index: usize,
-    },
     /// `x == null`: pops a value and pushes whether it is `null`. `null` is
     /// the one value of its kind and never equal to anything else, so this is
     /// the whole of `baml.ops.equals_equals(x, null)`.
     ///
     /// Stack: `[value]` -> `[bool]`
     IsNull,
-    /// `x != null`: [`Self::IsNull`], negated.
-    ///
-    /// Stack: `[value]` -> `[bool]`
-    IsNotNull,
     /// `a == b` through `callee`, the `baml.ops.equals_equals` driver, with
     /// the pairs that need no driver decided in place: identical values,
     /// primitives, strings, floats, operands of different kinds, and two
@@ -1215,6 +1192,12 @@ pub enum Instruction {
         enum_obj: ObjectIndex,
         variant: usize,
     },
+    /// `int` to `float`: pops an `int` and pushes the `float` nearest to it,
+    /// as an `int` operand of the generic arithmetic converts. Raises the
+    /// generic operators' type error for any other value.
+    ///
+    /// Stack: `[int]` -> `[float]`
+    IntToFloat,
 }
 
 /// Compact bytecode opcodes.
@@ -1408,9 +1391,6 @@ pub enum OpCode {
 
     // Conditional branches, appended to preserve serialized discriminants.
     PopJumpIfTrue,
-    JumpIfFalseOrPop,
-    JumpIfTrueOrPop,
-    JumpIfNotNullOrPop,
 
     /// Load-time specialization of `Call` for a plain bytecode function whose
     /// arguments already match its parameters and that receives every type
@@ -1443,9 +1423,6 @@ pub enum OpCode {
     // discriminants.
     ConcatStrings,
 
-    /// Resume a compiled body through a stub appended at load time, never serialized.
-    ResumeCompiled,
-
     // Lock-free container access for thread-local containers, appended to
     // preserve discriminants.
     LoadArrayElementLocal,
@@ -1456,12 +1433,8 @@ pub enum OpCode {
     // u32 field index, like `LoadField` / `StoreField`.
     LoadFieldLocal,
     StoreFieldLocal,
-    // u32 iterator slot + u32 index slot; appended to preserve discriminants.
-    ArrayIterNext,
-    ArrayIterNextLocal,
-    // `== null` / `!= null`, no operands; appended to preserve discriminants.
+    // `== null`, no operands.
     IsNull,
-    IsNotNull,
     // `==` with inline fast paths: u32 driver global, like `SysOp`.
     CallEquals,
     // Local-operand superinstructions, appended to preserve discriminants.
@@ -1481,6 +1454,7 @@ pub enum OpCode {
     // `Status.X` in one step: u32 enum object index + u32 variant index.
     // Appended to preserve discriminants.
     LoadVariant,
+    IntToFloat,
 }
 
 impl OpCode {
@@ -1616,9 +1590,6 @@ impl OpCode {
             | Self::PopJumpIfFalse
             | Self::JumpIfFalse
             | Self::PopJumpIfTrue
-            | Self::JumpIfFalseOrPop
-            | Self::JumpIfTrueOrPop
-            | Self::JumpIfNotNullOrPop
             | Self::VirtualLoadField
             | Self::VirtualStoreField
             | Self::CallEquals => 5,
@@ -1643,12 +1614,11 @@ impl OpCode {
             | Self::TraceHookRich
             | Self::TraceHookEmptySpan
             | Self::SatisfiesBound
-            | Self::ResumeCompiled
             | Self::LoadArrayElementLocal
             | Self::StoreArrayElementLocal
             | Self::ContainerLenLocal
             | Self::IsNull
-            | Self::IsNotNull => 1,
+            | Self::IntToFloat => 1,
             Self::AllocInstance
             | Self::Call
             | Self::CallExactArgs
@@ -1662,12 +1632,7 @@ impl OpCode {
             Self::JumpTable => 9,
 
             // 9-byte: opcode + u32 + u32 (operand-movement superinstructions)
-            Self::LoadVar2
-            | Self::StoreVar2
-            | Self::NarrowBind
-            | Self::ArrayIterNext
-            | Self::ArrayIterNextLocal
-            | Self::LoadVariant => 9,
+            Self::LoadVar2 | Self::StoreVar2 | Self::NarrowBind | Self::LoadVariant => 9,
 
             // 7-byte: opcode + u32 field + u16 field site
             Self::LoadField | Self::StoreField | Self::LoadFieldLocal | Self::StoreFieldLocal => 7,
@@ -1804,9 +1769,6 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::PopJumpIfFalse as u8 => Ok(Self::PopJumpIfFalse),
             x if x == Self::JumpIfFalse as u8 => Ok(Self::JumpIfFalse),
             x if x == Self::PopJumpIfTrue as u8 => Ok(Self::PopJumpIfTrue),
-            x if x == Self::JumpIfFalseOrPop as u8 => Ok(Self::JumpIfFalseOrPop),
-            x if x == Self::JumpIfTrueOrPop as u8 => Ok(Self::JumpIfTrueOrPop),
-            x if x == Self::JumpIfNotNullOrPop as u8 => Ok(Self::JumpIfNotNullOrPop),
             x if x == Self::JumpTable as u8 => Ok(Self::JumpTable),
             x if x == Self::MakeClosure as u8 => Ok(Self::MakeClosure),
             x if x == Self::MakeGenericFunction as u8 => Ok(Self::MakeGenericFunction),
@@ -1831,14 +1793,11 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::TraceHookEmptySpan as u8 => Ok(Self::TraceHookEmptySpan),
             x if x == Self::SatisfiesBound as u8 => Ok(Self::SatisfiesBound),
             x if x == Self::MakeGenericBoundMethod as u8 => Ok(Self::MakeGenericBoundMethod),
-            x if x == Self::ResumeCompiled as u8 => Ok(Self::ResumeCompiled),
             x if x == Self::LoadArrayElementLocal as u8 => Ok(Self::LoadArrayElementLocal),
             x if x == Self::StoreArrayElementLocal as u8 => Ok(Self::StoreArrayElementLocal),
             x if x == Self::ContainerLenLocal as u8 => Ok(Self::ContainerLenLocal),
             x if x == Self::CallLocal as u8 => Ok(Self::CallLocal),
             x if x == Self::LoadFieldLocal as u8 => Ok(Self::LoadFieldLocal),
-            x if x == Self::ArrayIterNext as u8 => Ok(Self::ArrayIterNext),
-            x if x == Self::ArrayIterNextLocal as u8 => Ok(Self::ArrayIterNextLocal),
             x if x == Self::AddLocalSmall as u8 => Ok(Self::AddLocalSmall),
             x if x == Self::LoadVarField as u8 => Ok(Self::LoadVarField),
             x if x == Self::LoadVarFieldLocal as u8 => Ok(Self::LoadVarFieldLocal),
@@ -1846,7 +1805,6 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::JumpIfLocalConstCmp as u8 => Ok(Self::JumpIfLocalConstCmp),
             x if x == Self::StoreFieldLocal as u8 => Ok(Self::StoreFieldLocal),
             x if x == Self::IsNull as u8 => Ok(Self::IsNull),
-            x if x == Self::IsNotNull as u8 => Ok(Self::IsNotNull),
             x if x == Self::CallEquals as u8 => Ok(Self::CallEquals),
 
             x if x == Self::CallExactArgs as u8 => Ok(Self::CallExactArgs),
@@ -1854,6 +1812,7 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::AllocTuple as u8 => Ok(Self::AllocTuple),
             x if x == Self::LoadTupleField as u8 => Ok(Self::LoadTupleField),
             x if x == Self::LoadVariant as u8 => Ok(Self::LoadVariant),
+            x if x == Self::IntToFloat as u8 => Ok(Self::IntToFloat),
             _ => Err(byte),
         }
     }
@@ -1871,14 +1830,11 @@ impl std::fmt::Display for OpCode {
             Self::TraceHookRich => "TRACE_HOOK_RICH",
             Self::TraceHookEmptySpan => "TRACE_HOOK_EMPTY_SPAN",
             Self::SatisfiesBound => "SATISFIES_BOUND",
-            Self::ResumeCompiled => "RESUME_COMPILED",
             Self::LoadArrayElementLocal => "LOAD_ARRAY_ELEMENT_LOCAL",
             Self::StoreArrayElementLocal => "STORE_ARRAY_ELEMENT_LOCAL",
             Self::ContainerLenLocal => "CONTAINER_LEN_LOCAL",
             Self::CallLocal => "CALL_LOCAL",
             Self::LoadFieldLocal => "LOAD_FIELD_LOCAL",
-            Self::ArrayIterNext => "ARRAY_ITER_NEXT",
-            Self::ArrayIterNextLocal => "ARRAY_ITER_NEXT_LOCAL",
             Self::AddLocalSmall => "ADD_LOCAL_SMALL",
             Self::LoadVarField => "LOAD_VAR_FIELD",
             Self::LoadVarFieldLocal => "LOAD_VAR_FIELD_LOCAL",
@@ -1886,7 +1842,6 @@ impl std::fmt::Display for OpCode {
             Self::JumpIfLocalConstCmp => "JUMP_IF_LOCAL_CONST_CMP",
             Self::StoreFieldLocal => "STORE_FIELD_LOCAL",
             Self::IsNull => "IS_NULL",
-            Self::IsNotNull => "IS_NOT_NULL",
             Self::CallEquals => "CALL_EQUALS",
 
             Self::Return => "RETURN",
@@ -1990,6 +1945,7 @@ impl std::fmt::Display for OpCode {
             Self::ConcatStrings => "CONCAT_STRINGS",
             Self::AllocTuple => "ALLOC_TUPLE",
             Self::LoadTupleField => "LOAD_TUPLE_FIELD",
+            Self::IntToFloat => "INT_TO_FLOAT",
             Self::AllocMap => "ALLOC_MAP",
             Self::AllocInstance => "ALLOC_INSTANCE",
             Self::InitInstance => "INIT_INSTANCE",
@@ -2015,9 +1971,6 @@ impl std::fmt::Display for OpCode {
             Self::PopJumpIfFalse => "POP_JUMP_IF_FALSE",
             Self::JumpIfFalse => "JUMP_IF_FALSE",
             Self::PopJumpIfTrue => "POP_JUMP_IF_TRUE",
-            Self::JumpIfFalseOrPop => "JUMP_IF_FALSE_OR_POP",
-            Self::JumpIfTrueOrPop => "JUMP_IF_TRUE_OR_POP",
-            Self::JumpIfNotNullOrPop => "JUMP_IF_NOT_NULL_OR_POP",
             Self::JumpTable => "JUMP_TABLE",
             Self::MakeClosure => "MAKE_CLOSURE",
             Self::MakeGenericFunction => "MAKE_GENERIC_FUNCTION",
@@ -2186,9 +2139,6 @@ impl std::fmt::Display for Instruction {
             Instruction::PopJumpIfFalse(o) => write!(f, "POP_JUMP_IF_FALSE {o:+}"),
             Instruction::JumpIfFalse(o) => write!(f, "JUMP_IF_FALSE {o:+}"),
             Instruction::PopJumpIfTrue(o) => write!(f, "POP_JUMP_IF_TRUE {o:+}"),
-            Instruction::JumpIfFalseOrPop(o) => write!(f, "JUMP_IF_FALSE_OR_POP {o:+}"),
-            Instruction::JumpIfTrueOrPop(o) => write!(f, "JUMP_IF_TRUE_OR_POP {o:+}"),
-            Instruction::JumpIfNotNullOrPop(o) => write!(f, "JUMP_IF_NOT_NULL_OR_POP {o:+}"),
             Instruction::BinOp(op) => write!(f, "BIN_OP {op}"),
             Instruction::CmpOp(op) => write!(f, "CMP_OP {op}"),
             Instruction::AddInt => f.write_str("ADD_INT"),
@@ -2345,15 +2295,9 @@ impl std::fmt::Display for Instruction {
             Instruction::StoreArrayElementLocal => f.write_str("STORE_ARRAY_ELEMENT_LOCAL"),
             Instruction::ContainerLenLocal => f.write_str("CONTAINER_LEN_LOCAL"),
             Instruction::LoadVar2(a, b) => write!(f, "LOAD_VAR2 {a} {b}"),
-            Instruction::ArrayIterNext { iterator, index } => {
-                write!(f, "ARRAY_ITER_NEXT {iterator} {index}")
-            }
-            Instruction::ArrayIterNextLocal { iterator, index } => {
-                write!(f, "ARRAY_ITER_NEXT_LOCAL {iterator} {index}")
-            }
             Instruction::StoreVar2(a, b) => write!(f, "STORE_VAR2 {a} {b}"),
             Instruction::IsNull => f.write_str("IS_NULL"),
-            Instruction::IsNotNull => f.write_str("IS_NOT_NULL"),
+            Instruction::IntToFloat => f.write_str("INT_TO_FLOAT"),
             Instruction::CallEquals(callee) => write!(f, "CALL_EQUALS {callee}"),
             Instruction::AddLocalSmall(dst, src, value) => {
                 write!(f, "ADD_LOCAL_SMALL {dst} {src} {value}")
@@ -2503,6 +2447,46 @@ pub struct ShieldRange {
     pub end_pc: usize,
 }
 
+/// One call the optimizer replaced with a copy of its callee: the frame a
+/// stack trace shows for code running inside the copy, as if the call had
+/// been made.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct InlineFrame {
+    /// The inlined callee.
+    pub function: crate::types::FunctionIdentity,
+    /// The display label of the callee's package when it is a standard
+    /// library package other than the enclosing function's own. `None` for a
+    /// callee of the enclosing function's package, whose name renders from
+    /// that function's owner.
+    pub package: Option<baml_base::Name>,
+    /// The callee's source file, as `Function::source_file` spells it.
+    pub source_file: String,
+    /// 1-indexed line of the replaced call, in the source of the code that
+    /// made it: the `parent` frame's callee, or the enclosing function.
+    pub call_line: usize,
+    /// The frame of the call this one was inlined through, as an index into
+    /// `Bytecode::inline_frames`; `None` when the enclosing function made the
+    /// call itself.
+    pub parent: Option<u32>,
+}
+
+/// Run-length encoded map from PCs to the inlined call their code belongs
+/// to. Each entry applies from `pc` (inclusive) until the next entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct InlineTableEntry {
+    /// Bytecode program counter where this entry begins.
+    pub pc: usize,
+    /// Index into `Bytecode::inline_frames`, or `None` for the function's own
+    /// code.
+    pub frame: Option<u32>,
+}
+
+/// The innermost inlined call covering `pc` in `table` (sorted by `pc`).
+fn inline_frame_in(table: &[InlineTableEntry], pc: usize) -> Option<u32> {
+    let next = table.partition_point(|entry| entry.pc <= pc);
+    next.checked_sub(1).and_then(|index| table[index].frame)
+}
+
 /// Instruction indices for a MIR block, with `None` for positions that emit no instruction.
 #[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct BlockPcs {
@@ -2563,12 +2547,12 @@ pub struct CompactJumpTable {
 impl CompactJumpTable {
     /// Lookup the byte offset for a discriminant value.
     /// Returns `None` if value is out of range or is a hole (use default).
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn lookup(&self, value: i64) -> Option<i32> {
         if value < self.min {
             return None;
         }
-        let index = (value - self.min) as usize;
+        // `abs_diff`: `value - min` can exceed `i64::MAX`.
+        let index = usize::try_from(value.abs_diff(self.min)).ok()?;
         self.offsets.get(index).copied().flatten()
     }
 }
@@ -2646,11 +2630,11 @@ pub struct CompactCode {
     /// Cancellation-shielded ranges with PCs translated to byte offsets.
     /// Parallel to `Bytecode::shield_table`.
     pub shield_table: Vec<ShieldRange>,
+    /// `Bytecode::inline_table` with PCs translated to byte offsets.
+    pub inline_table: Vec<InlineTableEntry>,
     /// Jump tables with offsets translated to byte offsets.
     /// Parallel to `Bytecode::jump_tables`.
     pub jump_tables: Vec<CompactJumpTable>,
-    /// Instruction byte offsets retained by [`Bytecode::lower_to_compact_with_offsets`].
-    pub instruction_offsets: Vec<usize>,
     /// The most operand values a frame running this code holds above its
     /// locals, proven by [`Bytecode::verify_stack`]; a frame reserves that
     /// many slots on entry. Code not lowered by [`Bytecode::lower_verified`]
@@ -2672,11 +2656,6 @@ pub struct CompactCode {
 }
 
 impl CompactCode {
-    /// The byte-offset PC of instruction `index`, when the offsets were kept.
-    pub fn offset_of(&self, index: usize) -> Option<usize> {
-        self.instruction_offsets.get(index).copied()
-    }
-
     /// Get the source mapping entry for a byte-offset PC.
     pub fn line_entry_for_pc(&self, pc: usize) -> Option<&LineTableEntry> {
         if self.line_table.is_empty() {
@@ -2704,6 +2683,12 @@ impl CompactCode {
     /// Whether the code at byte-offset `pc` runs shielded from cancellation.
     pub fn pc_is_shielded(&self, pc: usize) -> bool {
         pc_in_ranges(&self.shield_table, pc)
+    }
+
+    /// The inlined call the code at byte-offset `pc` belongs to, as an index
+    /// into `Bytecode::inline_frames`.
+    pub fn inline_frame_for_pc(&self, pc: usize) -> Option<u32> {
+        inline_frame_in(&self.inline_table, pc)
     }
 }
 
@@ -2771,6 +2756,14 @@ pub struct Bytecode {
     /// Sorted by `start_pc`, non-overlapping. See [`ShieldRange`].
     pub shield_table: Vec<ShieldRange>,
 
+    /// The calls the optimizer inlined into this function. See
+    /// [`InlineFrame`].
+    pub inline_frames: Vec<InlineFrame>,
+
+    /// Which inlined call each PC's code belongs to. Empty when nothing was
+    /// inlined. Read only when a stack trace is built.
+    pub inline_table: Vec<InlineTableEntry>,
+
     /// Compile-time instruction positions indexed by MIR `BlockId`, empty after deserialization.
     #[borsh(skip)]
     pub block_pcs: Vec<BlockPcs>,
@@ -2802,6 +2795,8 @@ impl Bytecode {
             meta: Vec::new(),
             exception_table: Vec::new(),
             shield_table: Vec::new(),
+            inline_frames: Vec::new(),
+            inline_table: Vec::new(),
             block_pcs: Vec::new(),
             handler_context_table: Vec::new(),
             compact: None,
@@ -2841,6 +2836,42 @@ impl Bytecode {
         pc_in_ranges(&self.shield_table, pc)
     }
 
+    /// The inlined call the instruction at index `pc` belongs to, as an index
+    /// into [`Self::inline_frames`].
+    pub fn inline_frame_for_pc(&self, pc: usize) -> Option<u32> {
+        inline_frame_in(&self.inline_table, pc)
+    }
+
+    /// The frames a stack trace shows for this function when it stands at a
+    /// PC whose innermost inlined call is `frame` and whose source line is
+    /// `line`, outermost first: the function itself, then each inlined call
+    /// down to the one the PC is in. Every frame but the last reports the
+    /// line of the call it made; the last reports `line`. The result is
+    /// `(inlined callee or None for the function itself, line)`.
+    pub fn inline_stack(
+        &self,
+        frame: Option<u32>,
+        line: usize,
+    ) -> Vec<(Option<&InlineFrame>, usize)> {
+        let mut stack = Vec::new();
+        let mut line = line;
+        let mut next = frame;
+        // A chain of callers names each frame once, so it is no longer than
+        // the table: a decoded table whose parents loop ends here too.
+        for _ in 0..self.inline_frames.len() {
+            let Some(inlined) = next.and_then(|index| self.inline_frames.get(index as usize))
+            else {
+                break;
+            };
+            stack.push((Some(inlined), line));
+            line = inlined.call_line;
+            next = inlined.parent;
+        }
+        stack.push((None, line));
+        stack.reverse();
+        stack
+    }
+
     /// Encode `self.instructions` into a compact `Vec<u8>` byte stream.
     ///
     /// Two-pass algorithm:
@@ -2851,12 +2882,7 @@ impl Bytecode {
     ///
     /// Also translates `line_table` and `exception_table` PCs to byte offsets.
     pub fn lower_to_compact(&self) -> CompactCode {
-        self.lower_with_layout(false).0
-    }
-
-    /// Lower to compact bytecode and retain [`CompactCode::instruction_offsets`].
-    pub fn lower_to_compact_with_offsets(&self) -> CompactCode {
-        self.lower_with_layout(true).0
+        self.lower_with_layout().0
     }
 
     #[allow(
@@ -2868,7 +2894,7 @@ impl Bytecode {
     /// Lower to compact code, also returning each instruction's byte offset
     /// (with the end of the code as a last entry). The code's `max_stack` is
     /// unverified; see [`Self::lower_verified`].
-    pub(crate) fn lower_with_layout(&self, keep_offsets: bool) -> (CompactCode, Vec<usize>) {
+    pub(crate) fn lower_with_layout(&self) -> (CompactCode, Vec<usize>) {
         let n = self.instructions.len();
         // index_to_offset[i] = byte offset of instruction i
         // index_to_offset[n] = total byte count (sentinel for end-of-code)
@@ -2923,7 +2949,7 @@ impl Bytecode {
                 | Instruction::StoreArrayElementLocal
                 | Instruction::ContainerLenLocal
                 | Instruction::IsNull
-                | Instruction::IsNotNull
+                | Instruction::IntToFloat
                 | Instruction::Spawn
                 | Instruction::AwaitAny => {}
 
@@ -3120,10 +3146,7 @@ impl Bytecode {
                 Instruction::Jump(offset)
                 | Instruction::PopJumpIfFalse(offset)
                 | Instruction::JumpIfFalse(offset)
-                | Instruction::PopJumpIfTrue(offset)
-                | Instruction::JumpIfFalseOrPop(offset)
-                | Instruction::JumpIfTrueOrPop(offset)
-                | Instruction::JumpIfNotNullOrPop(offset) => {
+                | Instruction::PopJumpIfTrue(offset) => {
                     // In the old VM, offset is relative to the instruction
                     // itself (IP was pre-incremented before step() ran, and
                     // the jump uses instruction_ptr.checked_add_signed(offset)
@@ -3209,15 +3232,7 @@ impl Bytecode {
                 Instruction::LoadVar2(a, b)
                 | Instruction::StoreVar2(a, b)
                 | Instruction::LoadVarField(a, b)
-                | Instruction::LoadVarFieldLocal(a, b)
-                | Instruction::ArrayIterNext {
-                    iterator: a,
-                    index: b,
-                }
-                | Instruction::ArrayIterNextLocal {
-                    iterator: a,
-                    index: b,
-                } => {
+                | Instruction::LoadVarFieldLocal(a, b) => {
                     code.extend_from_slice(
                         &u32::try_from(*a).expect("operand fits u32").to_le_bytes(),
                     );
@@ -3362,6 +3377,15 @@ impl Bytecode {
             })
             .collect();
 
+        let inline_table = self
+            .inline_table
+            .iter()
+            .map(|entry| InlineTableEntry {
+                pc: index_to_offset[entry.pc],
+                frame: entry.frame,
+            })
+            .collect();
+
         let compact = CompactCode {
             trace_hook_finish_pc: self
                 .instructions
@@ -3388,13 +3412,9 @@ impl Bytecode {
             exception_table,
             handler_context_table,
             shield_table,
+            inline_table,
             jump_tables,
             field_sites: FieldSites::new(field_sites.min(usize::from(FieldSites::NONE))),
-            instruction_offsets: if keep_offsets {
-                index_to_offset.clone()
-            } else {
-                Vec::new()
-            },
             max_stack: crate::stack_effect::UNVERIFIED_MAX_STACK,
             frame_slots: crate::stack_effect::UNVERIFIED_MAX_STACK,
             #[cfg(debug_assertions)]
@@ -3435,8 +3455,6 @@ impl Bytecode {
             Instruction::ContainerLenLocal => OpCode::ContainerLenLocal,
             Instruction::CallLocal { .. } => OpCode::CallLocal,
             Instruction::LoadFieldLocal(_) => OpCode::LoadFieldLocal,
-            Instruction::ArrayIterNext { .. } => OpCode::ArrayIterNext,
-            Instruction::ArrayIterNextLocal { .. } => OpCode::ArrayIterNextLocal,
             Instruction::AddLocalSmall(..) => OpCode::AddLocalSmall,
             Instruction::LoadVarField(..) => OpCode::LoadVarField,
             Instruction::LoadVarFieldLocal(..) => OpCode::LoadVarFieldLocal,
@@ -3507,7 +3525,7 @@ impl Bytecode {
             Instruction::LoadVariant { .. } => OpCode::LoadVariant,
             Instruction::SysOp(_) => OpCode::SysOp,
             Instruction::IsNull => OpCode::IsNull,
-            Instruction::IsNotNull => OpCode::IsNotNull,
+            Instruction::IntToFloat => OpCode::IntToFloat,
             Instruction::CallEquals(_) => OpCode::CallEquals,
 
             Instruction::Spawn => OpCode::Spawn,
@@ -3579,9 +3597,6 @@ impl Bytecode {
             Instruction::PopJumpIfFalse(_) => OpCode::PopJumpIfFalse,
             Instruction::JumpIfFalse(_) => OpCode::JumpIfFalse,
             Instruction::PopJumpIfTrue(_) => OpCode::PopJumpIfTrue,
-            Instruction::JumpIfFalseOrPop(_) => OpCode::JumpIfFalseOrPop,
-            Instruction::JumpIfTrueOrPop(_) => OpCode::JumpIfTrueOrPop,
-            Instruction::JumpIfNotNullOrPop(_) => OpCode::JumpIfNotNullOrPop,
 
             // Two-operand variants
             Instruction::JumpTable(_) => OpCode::JumpTable,
@@ -3627,6 +3642,8 @@ mod compact_tests {
             meta,
             exception_table: Vec::new(),
             shield_table: Vec::new(),
+            inline_frames: Vec::new(),
+            inline_table: Vec::new(),
             block_pcs: Vec::new(),
             handler_context_table: Vec::new(),
             compact: None,
@@ -3851,10 +3868,6 @@ mod compact_tests {
         let restored: Bytecode = borsh::from_slice(&serialized).unwrap();
         assert!(restored.block_pcs.is_empty());
         assert_eq!(restored.instructions, bytecode.instructions);
-        assert_eq!(
-            restored.lower_to_compact_with_offsets().instruction_offsets,
-            vec![0, 1]
-        );
     }
 
     #[test]
@@ -3923,15 +3936,10 @@ mod compact_tests {
 
     #[test]
     fn conditional_branches_encode_both_directions_and_round_trip() {
-        let branches = [
-            (
-                Instruction::PopJumpIfTrue as fn(isize) -> Instruction,
-                OpCode::PopJumpIfTrue,
-            ),
-            (Instruction::JumpIfFalseOrPop, OpCode::JumpIfFalseOrPop),
-            (Instruction::JumpIfTrueOrPop, OpCode::JumpIfTrueOrPop),
-            (Instruction::JumpIfNotNullOrPop, OpCode::JumpIfNotNullOrPop),
-        ];
+        let branches = [(
+            Instruction::PopJumpIfTrue as fn(isize) -> Instruction,
+            OpCode::PopJumpIfTrue,
+        )];
         for (branch, opcode) in branches {
             assert_eq!(opcode.encoded_size(), 5);
             assert_eq!(OpCode::try_from(opcode as u8).unwrap(), opcode);
@@ -4010,20 +4018,6 @@ mod compact_tests {
             (Instruction::LoadField(1), OpCode::LoadField),
             (Instruction::StoreField(1), OpCode::StoreField),
             (Instruction::LoadFieldLocal(1), OpCode::LoadFieldLocal),
-            (
-                Instruction::ArrayIterNext {
-                    iterator: 2,
-                    index: 3,
-                },
-                OpCode::ArrayIterNext,
-            ),
-            (
-                Instruction::ArrayIterNextLocal {
-                    iterator: 2,
-                    index: 3,
-                },
-                OpCode::ArrayIterNextLocal,
-            ),
             (Instruction::StoreFieldLocal(1), OpCode::StoreFieldLocal),
             (Instruction::AddLocalSmall(1, 2, -3), OpCode::AddLocalSmall),
             (Instruction::LoadVarField(1, 2), OpCode::LoadVarField),
@@ -4066,7 +4060,6 @@ mod compact_tests {
                 OpCode::CallLocal,
             ),
             (Instruction::IsNull, OpCode::IsNull),
-            (Instruction::IsNotNull, OpCode::IsNotNull),
             (
                 Instruction::CallEquals(GlobalIndex::from_raw(3)),
                 OpCode::CallEquals,
@@ -4080,6 +4073,7 @@ mod compact_tests {
                 },
                 OpCode::LoadVariant,
             ),
+            (Instruction::IntToFloat, OpCode::IntToFloat),
         ] {
             let bc = make_bytecode(vec![instruction], Vec::new());
             let op = bc.instruction_to_opcode(&instruction);
@@ -4269,6 +4263,8 @@ mod compact_tests {
             meta: vec![InstructionMeta { operand: None }; 2],
             exception_table: Vec::new(),
             shield_table: Vec::new(),
+            inline_frames: Vec::new(),
+            inline_table: Vec::new(),
             block_pcs: Vec::new(),
             handler_context_table: Vec::new(),
             compact: None,
@@ -4303,6 +4299,8 @@ mod compact_tests {
                 context_slot: 1,
             }],
             shield_table: Vec::new(),
+            inline_frames: Vec::new(),
+            inline_table: Vec::new(),
             block_pcs: Vec::new(),
             handler_context_table: vec![HandlerContextEntry {
                 start_pc: 2,

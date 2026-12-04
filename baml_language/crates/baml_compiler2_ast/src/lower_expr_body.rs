@@ -11,10 +11,11 @@ use text_size::TextRange;
 use crate::{
     LoweringDiagnostic,
     ast::{
-        AstSourceMap, BinaryOp, CallArg, CatchArm, CatchArmId, CatchClause, CatchClauseKind, Expr,
-        ExprBody, ExprId, FunctionDefaults, LambdaDef, LambdaKind, LetOrigin, Literal, LoopOrigin,
-        MapExprEntry, MatchArm, MatchArmId, ObjectExprField, Param, PatId, Pattern, Stmt, StmtId,
-        TemplateIfBranch, TemplateSegment, TypeAnnotId, TypeExpr, TypeExprKind,
+        ArrayExprElement, AstSourceMap, BinaryOp, CallArg, CatchArm, CatchArmId, CatchClause,
+        CatchClauseKind, Expr, ExprBody, ExprId, FunctionDefaults, LambdaDef, LambdaKind,
+        LetOrigin, Literal, LoopOrigin, MapExprMember, MatchArm, MatchArmId, ObjectExprField,
+        Param, PatId, Pattern, Stmt, StmtId, TemplateIfBranch, TemplateSegment, TypeAnnotId,
+        TypeExpr, TypeExprKind,
     },
 };
 
@@ -27,18 +28,6 @@ pub struct EnvVarRef {
     pub name: String,
     /// The text range of the entire `env.VAR_NAME` expression in the source.
     pub range: TextRange,
-}
-
-/// Which surface a file-scope binding belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TopLevelLetSurface {
-    /// A global variable written in an ordinary source file.
-    Source,
-    /// One compiler-generated persistent binding of a `Session.eval`
-    /// submission. Sessions use the global representation internally so each
-    /// committed binding can be re-imported by later submissions; their
-    /// generated source never annotates a binding.
-    Session,
 }
 
 /// The type a `const NAME: …` sub-pattern denotes when it is a pure type
@@ -265,7 +254,7 @@ pub(crate) fn synthesize_llm_spec_body(
     };
 
     // args: { "p": p, ... }
-    let entries: Vec<MapExprEntry> = param_names
+    let members: Vec<MapExprMember> = param_names
         .iter()
         .map(|name| {
             let key = ctx.alloc_expr(
@@ -273,10 +262,10 @@ pub(crate) fn synthesize_llm_spec_body(
                 span,
             );
             let value = ctx.alloc_expr(Expr::Path(baml_base::Path::bare(name.clone())), span);
-            MapExprEntry::explicit(key, value)
+            MapExprMember::entry(key, value)
         })
         .collect();
-    let args_map = ctx.alloc_expr(Expr::Map { entries }, span);
+    let args_map = ctx.alloc_expr(Expr::Map { members }, span);
 
     // prompt_template: ( __spec_output_format: ai.OutputFormat) -> ai.Prompt { ... }
     //
@@ -638,6 +627,7 @@ fn synthesize_shorthand_prefixes(ctx: &mut LoweringContext, span: TextRange) -> 
         .map(|(prefix, _)| {
             ctx.alloc_expr(Expr::Literal(Literal::String((*prefix).to_string())), span)
         })
+        .map(ArrayExprElement::Item)
         .collect();
     ctx.alloc_expr(Expr::Array { elements }, span)
 }
