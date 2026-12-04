@@ -50,7 +50,7 @@ use bex2_heap_types::{
         TYPE_INTERFACE_OFFSET, TYPE_KIND_OFFSET, TYPE_LITERAL_PAYLOAD_OFFSET,
         TYPE_LITERAL_TAG_OFFSET, TYPE_SIZE,
     },
-    object::{StringObject, TYPE_FLAG_ERASED, TypeKind},
+    object::{StringObject, TYPE_FLAG_ERASED, TYPE_FLAG_LITERAL_BIGINT, TypeKind},
     value::{ObjectHeader, fnv1a_27, tag},
 };
 use cranelift_module::{DataDescription, DataId, FuncId as ClFuncId, Linkage, Module};
@@ -330,6 +330,14 @@ fn emit_static_types<M: Module>(
                     w.write_data_ptr(TYPE_LITERAL_PAYLOAD_OFFSET, bytes_did);
                 }
                 TypeKind::LiteralString
+            }
+            TypeKey::LiteralBigint(s) => {
+                w.write_u32(TYPE_FLAGS_OFFSET, TYPE_FLAG_LITERAL_BIGINT);
+                w.write_usize(TYPE_LITERAL_TAG_OFFSET, s.len());
+                if let Some(bytes_did) = raw_bytes.intern(module, s.as_bytes())? {
+                    w.write_data_ptr(TYPE_LITERAL_PAYLOAD_OFFSET, bytes_did);
+                }
+                TypeKind::Bigint
             }
             TypeKey::Function => TypeKind::Function,
             TypeKey::Future => TypeKind::Future,

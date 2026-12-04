@@ -53,6 +53,7 @@ A value is written in one of two forms.
 | `bool` | `u8`: `0` or `1` (anything else is refused; the same holds for every byte below that is described as 0 or 1) |
 | `null` | nothing |
 | literal (`"a"`, `3`, `true`, `1.5`) | nothing (the type says the value) |
+| bigint literal (`5n`; `describe`: `{"kind": "literal", "value": "5", "bigint": true}`, the value in decimal) | as `bigint`. Host → library, any other value is refused |
 | `string` | `len`, then `bytes(len)` of UTF-8 (invalid UTF-8 is refused) |
 | `uint8array` | `len`, then `bytes(len)` |
 | `bigint` | `u8` sign (`0` or `1` = negative), `len`, then `bytes(len)`: magnitude, little-endian. The library writes the shortest magnitude (no trailing zero bytes; zero has length 0) and accepts any length |

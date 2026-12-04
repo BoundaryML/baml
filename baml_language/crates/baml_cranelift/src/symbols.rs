@@ -122,6 +122,7 @@ pub(crate) struct RuntimeFuncs {
 
     // ── Bigint operations ────────────────────────────────────────────────
     pub bigint_from_i64: RuntimeCallSpec,
+    pub bigint_from_i128_parts: RuntimeCallSpec,
     pub bigint_binop: RuntimeCallSpec,
     pub bigint_cmp: RuntimeCallSpec,
     pub bigint_neg: RuntimeCallSpec,
@@ -468,6 +469,12 @@ impl RuntimeFuncs {
             )?,
 
             bigint_from_i64: decl("baml_rt_bigint_from_i64", &[p, p, p], None, true)?,
+            bigint_from_i128_parts: decl(
+                "baml_rt_bigint_from_i128_parts",
+                &[p, p, p, p],
+                None,
+                true,
+            )?,
             bigint_binop: decl(
                 "baml_rt_bigint_binop",
                 &[p, i32_t, p, p, p, p, p],
@@ -783,6 +790,7 @@ impl RuntimeFuncs {
             &self.json_stringify,
             &self.json_stringify_structural,
             &self.bigint_from_i64,
+            &self.bigint_from_i128_parts,
             &self.bigint_binop,
             &self.bigint_cmp,
             &self.bigint_neg,

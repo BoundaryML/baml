@@ -14,7 +14,10 @@ use bex2_heap_types::{
         EXPORT_EXT_VERSION, EXPORT_FLAG_MAY_WAIT, EXPORT_FLAG_METHOD, ExportExt, ExportTable,
         ExportedFunc, ExportedParam, FnSig, TYPE_PARAM_MARK_NESTED, TYPE_PARAM_MARK_NONE,
     },
-    object::{ClassObject, EnumVariantObject, FieldDesc, TYPE_FLAG_ERASED, TypeKind, TypeObject},
+    object::{
+        ClassObject, EnumVariantObject, FieldDesc, TYPE_FLAG_ERASED, TYPE_FLAG_LITERAL_BIGINT,
+        TypeKind, TypeObject,
+    },
 };
 use serde_json::{Value as Json, json};
 
@@ -419,7 +422,11 @@ impl Program {
             TypeKind::Float => json!({ "kind": "float" }),
             TypeKind::String => json!({ "kind": "string" }),
             TypeKind::Bytes => json!({ "kind": "bytes" }),
-            TypeKind::Bigint => json!({ "kind": "bigint" }),
+            TypeKind::Bigint => match bigint_literal(t) {
+                // The value as a decimal string: JSON numbers cannot hold every bigint.
+                Some(v) => json!({ "kind": "literal", "value": v, "bigint": true }),
+                None => json!({ "kind": "bigint" }),
+            },
             TypeKind::Class | TypeKind::Enum => {
                 let kind = if t.kind == TypeKind::Class {
                     "class"
@@ -540,6 +547,51 @@ pub fn is_erased(t: &TypeObject) -> bool {
     t.flags & TYPE_FLAG_ERASED != 0
 }
 
+/// The value of a bigint literal type (`5n`), in decimal, or `None` for any
+/// other type (the plain `bigint` type included).
+pub fn bigint_literal(t: &TypeObject) -> Option<&'static str> {
+    (t.kind == TypeKind::Bigint && t.flags & TYPE_FLAG_LITERAL_BIGINT != 0)
+        // SAFETY: the compiler stores the decimal digits as static bytes.
+        .then(|| unsafe { static_str(t.literal_payload as *const u8, t.literal_tag) })
+}
+
+/// A bigint (sign, little-endian 64-bit limbs) in decimal, as the compiler
+/// writes bigint literals (`-` when negative; zero is `0`).
+pub fn bigint_decimal(negative: bool, limbs: &[u64]) -> String {
+    // Repeated division by 10^19, the largest power of ten in a `u64`.
+    const CHUNK: u64 = 10_000_000_000_000_000_000;
+    let mut mag: Vec<u64> = limbs.to_vec();
+    while mag.last() == Some(&0) {
+        mag.pop();
+    }
+    if mag.is_empty() {
+        return "0".to_string();
+    }
+    let mut chunks = Vec::new();
+    while !mag.is_empty() {
+        let mut rem: u128 = 0;
+        for limb in mag.iter_mut().rev() {
+            let cur = (rem << 64) | u128::from(*limb);
+            *limb = u64::try_from(cur / u128::from(CHUNK)).unwrap_or(u64::MAX);
+            rem = cur % u128::from(CHUNK);
+        }
+        chunks.push(u64::try_from(rem).unwrap_or(0));
+        while mag.last() == Some(&0) {
+            mag.pop();
+        }
+    }
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    out.push_str(&chunks.pop().unwrap_or(0).to_string());
+    for c in chunks.iter().rev() {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{c:019}");
+    }
+    out
+}
+
 /// A class whose values cannot be copied field by field, so they cross as
 /// handles:
 /// - its instances hold a Rust object (files, sockets, cancel tokens): the
@@ -576,5 +628,27 @@ pub fn class_name(class: *const ClassObject) -> String {
         name.to_string()
     } else {
         format!("{pkg}.{name}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bigint_decimal;
+
+    #[test]
+    fn bigint_decimal_matches_the_compiler() {
+        assert_eq!(bigint_decimal(false, &[]), "0");
+        assert_eq!(bigint_decimal(true, &[0, 0]), "0");
+        assert_eq!(bigint_decimal(false, &[5]), "5");
+        assert_eq!(bigint_decimal(true, &[5]), "-5");
+        assert_eq!(bigint_decimal(false, &[0, 1]), "18446744073709551616");
+        assert_eq!(
+            bigint_decimal(false, &[10_000_000_000_000_000_000]),
+            "10000000000000000000"
+        );
+        assert_eq!(
+            bigint_decimal(false, &[u64::MAX, u64::MAX]),
+            "340282366920938463463374607431768211455"
+        );
     }
 }

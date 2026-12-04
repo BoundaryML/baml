@@ -29,8 +29,8 @@ use crate::{
     handles::{HandleTable, Origin},
     library::EventSink,
     program::{
-        Program, class_fields, class_name, enum_variants, is_erased, is_opaque_class, sig_params,
-        static_str, type_args,
+        Program, bigint_decimal, bigint_literal, class_fields, class_name, enum_variants,
+        is_erased, is_opaque_class, sig_params, static_str, type_args,
     },
 };
 
@@ -331,6 +331,7 @@ impl<'a> Decoder<'_, '_, 'a> {
             }
             TypeKind::Bigint => {
                 let (neg, limbs) = self.r.bigint()?;
+                check_bigint_literal(t, neg, &limbs)?;
                 Ok(self.worker.alloc_bigint(neg, &limbs))
             }
             TypeKind::Class => {
@@ -762,6 +763,7 @@ impl<'a> Decoder<'_, '_, 'a> {
             TypeKind::Bytes => Dyn::Bytes(self.r.blob()?),
             TypeKind::Bigint => {
                 let (neg, limbs) = self.r.bigint()?;
+                check_bigint_literal(t, neg, &limbs)?;
                 Dyn::Bigint(neg, limbs)
             }
             TypeKind::Class => {
@@ -947,7 +949,7 @@ impl<'a> Decoder<'_, '_, 'a> {
                     // Conversions of scalars.
                     #[allow(clippy::cast_precision_loss)]
                     (Dyn::Int(i), TypeKind::Float) => Ok(Value::float(*i as f64)),
-                    (Dyn::Int(i), TypeKind::Bigint) => {
+                    (Dyn::Int(i), TypeKind::Bigint) if int_fits_bigint_literal(*i, t) => {
                         Ok(self.worker.alloc_bigint_i128(i128::from(*i)))
                     }
                     (Dyn::Str(name), TypeKind::Enum) => enum_by_name(t.class, name),
@@ -1245,11 +1247,14 @@ fn rank(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> Option<Rank> {
         | (Dyn::Int(_), TypeKind::Int | TypeKind::LiteralInt)
         | (Dyn::Float(_), TypeKind::Float)
         | (Dyn::Str(_), TypeKind::String | TypeKind::LiteralString)
-        | (Dyn::Bytes(_), TypeKind::Bytes)
-        | (Dyn::Bigint(..), TypeKind::Bigint) => Some(Rank::Identity),
-        (Dyn::Int(_), TypeKind::Float | TypeKind::Bigint) | (Dyn::Str(_), TypeKind::Enum) => {
-            Some(Rank::Conversion)
+        | (Dyn::Bytes(_), TypeKind::Bytes) => Some(Rank::Identity),
+        (Dyn::Bigint(neg, limbs), TypeKind::Bigint) => check_bigint_literal(t, *neg, limbs)
+            .ok()
+            .map(|()| Rank::Identity),
+        (Dyn::Int(i), TypeKind::Bigint) => {
+            int_fits_bigint_literal(*i, t).then_some(Rank::Conversion)
         }
+        (Dyn::Int(_), TypeKind::Float) | (Dyn::Str(_), TypeKind::Enum) => Some(Rank::Conversion),
         (Dyn::Enum(c, _), TypeKind::Enum) | (Dyn::Instance(c, _), TypeKind::Class)
             if ptr::eq(*c, t.class) =>
         {
@@ -1345,7 +1350,8 @@ fn fits(d: &Dyn<'_>, ty: *const TypeObject, depth: usize) -> Option<usize> {
                 .map(|(k, v)| Some(fits(k, kt, depth + 1)? + fits(v, vt, depth + 1)?))
                 .sum()
         }
-        (Dyn::Int(_), TypeKind::Float | TypeKind::Bigint) => Some(0),
+        (Dyn::Int(_), TypeKind::Float) => Some(0),
+        (Dyn::Int(i), TypeKind::Bigint) => int_fits_bigint_literal(*i, t).then_some(0),
         (Dyn::Str(name), TypeKind::Enum) => enum_by_name(t.class, name).ok().map(|_| 0),
         _ if own_type_matches(d, t) => Some(0),
         _ => None,
@@ -1537,16 +1543,32 @@ fn enum_by_name(class: *const ClassObject, name: &str) -> Result<Value, String> 
     Err(format!("`{}` has no variant `{name}`", class_name(class)))
 }
 
+/// Refuses a bigint that is not the value of bigint literal type `t` (any
+/// bigint fits the plain `bigint` type).
+fn check_bigint_literal(t: &TypeObject, negative: bool, limbs: &[u64]) -> Result<(), String> {
+    match bigint_literal(t) {
+        Some(lit) if bigint_decimal(negative, limbs) != lit => {
+            Err(format!("expected the literal {lit}n, found another bigint"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether int `i` converts to the bigint type `t` (for a literal, `i` must be its value).
+fn int_fits_bigint_literal(i: i64, t: &TypeObject) -> bool {
+    bigint_literal(t).is_none_or(|lit| i.to_string() == lit)
+}
+
 /// Whether `d`'s own type is exactly `t` (for literals, also the same value).
 fn own_type_matches(d: &Dyn<'_>, t: &TypeObject) -> bool {
     match (d, t.kind) {
+        (Dyn::Bigint(neg, limbs), TypeKind::Bigint) => check_bigint_literal(t, *neg, limbs).is_ok(),
         (Dyn::Null, TypeKind::Null)
         | (Dyn::Bool(_), TypeKind::Bool)
         | (Dyn::Int(_), TypeKind::Int)
         | (Dyn::Float(_), TypeKind::Float)
         | (Dyn::Str(_), TypeKind::String)
         | (Dyn::Bytes(_), TypeKind::Bytes)
-        | (Dyn::Bigint(..), TypeKind::Bigint)
         | (Dyn::List(_), TypeKind::Array)
         | (Dyn::Map(_), TypeKind::Map) => true,
         (Dyn::Tuple(items), TypeKind::Tuple) => items.len() == t.args_len,

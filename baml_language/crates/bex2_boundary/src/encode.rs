@@ -26,8 +26,28 @@ use bex2_scheduler::snapshot_array_len_and_storage;
 use crate::{
     format::{MAX_DEPTH, Writer, dyn_tag, handle_kind},
     handles::{HandleTable, Origin},
-    program::{Program, class_fields, class_name, enum_variants, is_opaque_class, type_args},
+    program::{
+        Program, bigint_decimal, bigint_literal, class_fields, class_name, enum_variants,
+        is_opaque_class, type_args,
+    },
 };
+
+/// The decimal value of a live bigint (as bigint literal types store theirs).
+///
+/// # Safety
+/// `v` is a live bigint.
+unsafe fn bigint_value_decimal(v: Value) -> String {
+    let b = v.as_ptr_unchecked().cast::<BigintObject>();
+    // SAFETY: caller contract; limbs are inline and immutable.
+    let (negative, limbs) = unsafe {
+        let n = usize::try_from((*b).limb_count).unwrap_or(0);
+        (
+            (*b).header.payload_27() != 0,
+            std::slice::from_raw_parts(BigintObject::limbs_ptr(b), n),
+        )
+    };
+    bigint_decimal(negative, limbs)
+}
 
 /// Encoder state: the output buffer and the containers on the current path.
 pub struct Encoder<'a> {
@@ -229,6 +249,18 @@ impl<'a> Encoder<'a> {
             TypeKind::Union => {
                 let members = type_args(t);
                 for (i, &m) in members.iter().enumerate() {
+                    // A bigint literal member takes only its own value (`is_type`
+                    // treats it as any bigint).
+                    // SAFETY: `m` is a static type object.
+                    if let Some(lit) = (!m.is_null())
+                        .then(|| bigint_literal(unsafe { &*m }))
+                        .flatten()
+                        && (v.type_id() != tag::BIGINT
+                            // SAFETY: `v` is a live bigint.
+                            || unsafe { bigint_value_decimal(v) } != lit)
+                    {
+                        continue;
+                    }
                     // SAFETY: `is_type` reads the value and static types; it does not allocate.
                     if unsafe { is_type(self.worker, v, m) } {
                         self.out.put_u32(u32::try_from(i).unwrap_or(u32::MAX));

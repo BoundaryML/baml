@@ -1083,6 +1083,13 @@ function make_adders(n: int) -> ((int) -> int throws never)[] throws never {
     [(x: int) -> int { x + n }]
 }
 function echo_lists(x: string[] | int[]) -> string[] | int[] throws never { x }
+function lit_big(x: 5n) -> 5n throws never { x }
+function big_lit() -> bigint throws never { 9223372036854775808n }
+function big_neg_lit() -> bigint throws never { -170141183460469231731687303715884105727n }
+function big_lit_text() -> string throws never { `${9223372036854775808n}` }
+function pick_big(flag: bool) -> 1n | 2n throws never {
+    if (flag) { 1n } else { 2n }
+}
 function opt_union(x: (int | string)?) -> (int | string)? throws never { x }
 function union_opt_member(x: (int | string)? | bool) -> (int | string)? | bool throws never { x }
 type OptUnionOrBool = (int | string)? | bool;
@@ -3503,6 +3510,45 @@ fn shared_union_member_index_form() {
     // Only where the declared type is a union.
     let r = h.sync("echo_unknown", &W::new().arg().u8(16).u32(0).i64(1).bytes());
     assert_eq!(r.0, REFUSED, "{}", text(&r));
+}
+
+/// A bigint literal type carries its value: in `describe`, checked on the
+/// way in, and used to pick the member of a union result.
+#[test]
+fn shared_bigint_literal_types() {
+    let h = main_host();
+    assert_eq!(
+        h.func("lit_big")["returns"],
+        json!({ "kind": "literal", "value": "5", "bigint": true })
+    );
+    let big = |n: u8| W::new().arg().u8(0).blob(&[n]).bytes();
+    let r = h.sync("lit_big", &big(5));
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let r = h.sync("lit_big", &big(6));
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(text(&r).contains("expected the literal 5n"), "{}", text(&r));
+    // Literals outside the `i64` range (they used to become 0n).
+    let v = h.returned("big_lit", h.sync("big_lit", &[]));
+    assert_eq!(
+        v,
+        json!({ "neg": false, "mag": [0, 0, 0, 0, 0, 0, 0, 128] }),
+        "{v}"
+    );
+    let v = h.returned("big_neg_lit", h.sync("big_neg_lit", &[]));
+    let mut mag = vec![255u8; 15];
+    mag.push(127);
+    assert_eq!(v, json!({ "neg": true, "mag": mag }), "{v}");
+    // Interpolation counts as able to wait (a `ToString` hook may): aarch64 only.
+    if cfg!(target_arch = "aarch64") {
+        let v = h.returned("big_lit_text", h.sync("big_lit_text", &[]));
+        assert_eq!(v, json!("9223372036854775808"), "{v}");
+    }
+    let r = h.sync("pick_big", &W::new().arg().u8(0).bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(
+        r.1,
+        [&1u32.to_le_bytes()[..], &[0], &1u32.to_le_bytes(), &[2]].concat()
+    );
 }
 
 /// K: a task a call started fails and nobody awaits it: once its future is

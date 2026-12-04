@@ -147,7 +147,8 @@ void baml_lib_shutdown(void);
  * A type is a JSON tree: {"kind": "int"}, {"kind": "list", "of": T},
  * {"kind": "map", "key": K, "value": V}, {"kind": "optional", "of": T},
  * {"kind": "tuple", "items": [...]}, {"kind": "union", "members": [...]},
- * {"kind": "class"|"enum", "id": N, "name": "..."}, {"kind": "literal", "value": v},
+ * {"kind": "class"|"enum", "id": N, "name": "..."}, {"kind": "literal", "value": v}
+ * (a bigint literal: {"kind": "literal", "value": "5", "bigint": true}, decimal),
  * {"kind": "unknown"} (any value, self-describing), {"kind": "erased"} (a type
  * parameter or recursive alias the compiled code does not know at run time:
  * no value is accepted there), ...

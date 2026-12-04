@@ -147,6 +147,8 @@ pub(crate) enum TypeKey {
     LiteralBool(bool),
     LiteralString(String),
     LiteralFloat(u64),
+    /// A bigint literal type (`5n`), its value in decimal.
+    LiteralBigint(String),
     Function,
     Future,
     Unknown,
@@ -594,7 +596,7 @@ fn literal_to_type_key(lit: &Literal) -> TypeKey {
             let f = s.parse::<f64>().unwrap_or(0.0);
             TypeKey::LiteralFloat(f.to_bits())
         }
-        Literal::Bigint(_) => TypeKey::Bigint,
+        Literal::Bigint(n) => TypeKey::LiteralBigint(n.to_string()),
     }
 }
 
@@ -1159,6 +1161,7 @@ impl<'a> ReachState<'a> {
             | TypeKey::LiteralBool(_)
             | TypeKey::LiteralString(_)
             | TypeKey::LiteralFloat(_)
+            | TypeKey::LiteralBigint(_)
             | TypeKey::Function
             | TypeKey::Future
             | TypeKey::Unknown
