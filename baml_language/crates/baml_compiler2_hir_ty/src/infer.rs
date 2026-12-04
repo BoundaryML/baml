@@ -1569,6 +1569,13 @@ pub struct InferenceResult<'db, T = baml_type::Ty> {
     /// `a ?? b` the type of `a` without `null`. MIR declares the local the
     /// value moves into after the test with it.
     pub present_types: FxHashMap<ExprId, T>,
+    /// The owner's own parameter that every `unknown` in its INFERRED
+    /// effect traces to: each contribution carrying `unknown` is a call
+    /// of that one parameter, whose written clause is `throws unknown`.
+    /// `None` when the clause is closed, when nothing throws `unknown`, or
+    /// when any `unknown` enters elsewhere. A caller's E0096 help names the
+    /// parameter only from here.
+    pub unknown_throws_param: Option<Name>,
 }
 
 /// The working instantiation: the engine records in its native interned
@@ -1595,6 +1602,7 @@ impl<T> InferenceResult<'_, T> {
             type_bindings: FxHashMap::default(),
             expr_adjustments: FxHashMap::default(),
             present_types: FxHashMap::default(),
+            unknown_throws_param: None,
         }
     }
 }
@@ -2302,6 +2310,16 @@ struct InferenceContext<'db> {
     throws_channels: Vec<ThrowsChannel>,
     /// Explicit, closed contracts whose coverage is checked after inference.
     throws_contracts: Vec<ThrowsContract>,
+    /// Calls (keyed by call and by callee expression) whose `unknown` effect
+    /// enters through a function-typed parameter that writes `throws
+    /// unknown`: the parameter an E0096 at that expression names.
+    unknown_throws_params: FxHashMap<ExprId, crate::diagnostics::UnknownThrowsParam>,
+    /// Callee expressions of direct calls to the owner's own parameter
+    /// whose written clause is `throws unknown`, keyed by the CALLEE only:
+    /// the contribution recorded there is that call's effect alone. A
+    /// `catch` re-records its merged remainder at the call or base
+    /// expression, never here, so a merged fact is never attributed.
+    own_unknown_param_callees: FxHashMap<ExprId, Name>,
     /// Every `_` hole instantiated as a fresh table variable, with the
     /// site it was written at. A hole whose class is still unsolved at
     /// finalize reports E0147 `CannotInferType` there (rustc's E0282
@@ -2417,6 +2435,8 @@ impl<'db> InferenceContext<'db> {
                 contributions: Vec::new(),
             }],
             throws_contracts: Vec::new(),
+            unknown_throws_params: FxHashMap::default(),
+            own_unknown_param_callees: FxHashMap::default(),
             hole_vars: Vec::new(),
             diagnosed_infer_vars: rustc_hash::FxHashSet::default(),
             annotation_cache: FxHashMap::default(),
@@ -6763,6 +6783,19 @@ impl<'db> InferenceContext<'db> {
             return Ty::error();
         };
         let callee_throws = throws.clone();
+        // An `unknown` effect is worth explaining if a closed clause later
+        // refuses it (E0096). The violation reports at the callee, or at the
+        // call when an enclosing `catch` re-records what its arms left.
+        if matches!(callee_throws.kind(), InferTy::Unknown)
+            && let Some(param) = self.unknown_throws_param_of_callee(callee)
+        {
+            if param.callee.is_none() {
+                self.own_unknown_param_callees
+                    .insert(callee, param.param.clone());
+            }
+            self.unknown_throws_params.insert(callee, param.clone());
+            self.unknown_throws_params.insert(call, param);
+        }
         self.record_throw(callee, &callee_throws);
         // A bound method call: the receiver already fills the `self` slot,
         // so written arguments match against the remaining parameters.
@@ -11795,6 +11828,28 @@ impl<'db> InferenceContext<'db> {
         // An arm's binding would carry the fact's type past the block that
         // scoped it.
         let channel = self.drop_escaping_effects(channel, None);
+        // What the arms leave is re-recorded at `base`. When `base` is a
+        // call that carries an E0096 parameter marker, the marker stays only
+        // if that call's callee is the sole source of `unknown` in the base:
+        // an argument that also throws `unknown` (`f((tool.run)())`) makes
+        // the merged fact unattributable.
+        if let Some(marker) = self.unknown_throws_params.get(&base).cloned() {
+            let mut sole = true;
+            for (at, contribution) in &channel {
+                if *at == base || self.unknown_throws_params.get(at) == Some(&marker) {
+                    continue;
+                }
+                let finalized = self.finalize_incoming_effect(contribution);
+                let resolved = self.table.resolve_completely(&finalized);
+                if self.effect_may_be_unknown(&resolved) {
+                    sole = false;
+                    break;
+                }
+            }
+            if !sole {
+                self.unknown_throws_params.remove(&base);
+            }
+        }
         self.flow = entry_flow;
         // catch discharges a SET of throw FACTS, never a value of a
         // union type (match scrutinizes values; catch removes facts):
@@ -12555,6 +12610,141 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
+    /// What the help of an E0096 whose uncovered type is `unknown` is
+    /// spelled from: `declared` split around `baml.errors.UnknownError`, and
+    /// the parameter recorded for the call at `at`, if any.
+    fn unknown_throws_help(
+        &self,
+        declared: &baml_type::Ty,
+        at: ExprId,
+    ) -> crate::diagnostics::UnknownThrowsHelp {
+        let unknown_error =
+            self.lang_decl(baml_base::LangPackage::Baml, &["errors"], "UnknownError");
+        let is_unknown_error = |ty: &baml_type::Ty| {
+            matches!(ty, baml_type::Ty::Class(name, args)
+                if args.is_empty() && Some(name) == unknown_error.as_ref())
+        };
+        let members: Vec<baml_type::Ty> = match declared {
+            baml_type::Ty::Never => Vec::new(),
+            baml_type::Ty::Union(members) => members.to_vec(),
+            other => vec![other.clone()],
+        };
+        crate::diagnostics::UnknownThrowsHelp {
+            declares_unknown_error: members.iter().any(is_unknown_error),
+            known: throws_clause_union(
+                members
+                    .into_iter()
+                    .filter(|member| !is_unknown_error(member)),
+            )
+            .unwrap_or(baml_type::Ty::Never),
+            param: self.unknown_throws_params.get(&at).cloned(),
+        }
+    }
+
+    /// The function-typed parameter whose WRITTEN `throws unknown` is where
+    /// the `unknown` thrown by calling `callee` enters: a parameter of the
+    /// enclosing function called directly, or a parameter of the source
+    /// function `callee` names. An omitted clause is an effect variable
+    /// solved per call, never `unknown`, so only a written one matches; a
+    /// parameter typed through an alias is skipped because an alias body
+    /// must keep its clause. Asked while the walk is at the call, where the
+    /// callee's scope is current.
+    fn unknown_throws_param_of_callee(
+        &self,
+        callee: ExprId,
+    ) -> Option<crate::diagnostics::UnknownThrowsParam> {
+        fn writes_unknown_throws(ty: &baml_type::Ty) -> bool {
+            match ty {
+                baml_type::Ty::Function { throws, .. } => {
+                    matches!(**throws, baml_type::Ty::Unknown)
+                }
+                baml_type::Ty::Union(members) => members.iter().any(writes_unknown_throws),
+                _ => false,
+            }
+        }
+        if let Some(PathResolution::Local(binding)) = self.path_resolution(callee)
+            && let BindingKind::Parameter(index) = binding.kind
+            && Some(binding.scope) == self.owner_scope
+            && let Some(function) = self.owner_function()
+            && let Some(param_ty) = self.param_tys.get(index)
+            && let InferTy::Function { throws, .. } = param_ty.kind()
+            && matches!(throws.kind(), InferTy::Unknown)
+        {
+            let data = baml_compiler2_hir::item_data::function_data(self.db, function);
+            return Some(crate::diagnostics::UnknownThrowsParam {
+                param: data.params.get(index)?.name.clone(),
+                callee: None,
+            });
+        }
+        // Anything else names its callee through a resolution: a free
+        // function, or a method reached through a value (`tools.apply(f)`).
+        // Its parameter is named only when the callee's own inference traced
+        // every `unknown` it throws to that parameter: an unused parameter
+        // that writes `throws unknown` is not where the effect enters.
+        let DeclRef::Source(function) = self.result.callee_resolution(callee)?.callable(self.db)?
+        else {
+            return None;
+        };
+        let traced = infer_function_body(self.db, function)
+            .unknown_throws_param
+            .as_ref()?;
+        let param = callable_signature(self.db, DeclRef::Source(function))
+            .params
+            .iter()
+            .find(|param| {
+                param.name.as_ref() == Some(traced) && writes_unknown_throws(&param.ty)
+            })?;
+        Some(crate::diagnostics::UnknownThrowsParam {
+            param: param.name.clone()?,
+            callee: Some(
+                baml_compiler2_hir::item_data::function_data(self.db, function)
+                    .name
+                    .clone(),
+            ),
+        })
+    }
+
+    /// Whether an effect may be `unknown` at its root: through unions and
+    /// type aliases (`type AnyError = unknown`), not inside containers. Out
+    /// of fuel counts as yes, so a deep or recursive alias never yields an
+    /// attribution.
+    fn effect_may_be_unknown(&self, ty: &Ty) -> bool {
+        fn walk(this: &InferenceContext<'_>, ty: &Ty, fuel: u8) -> bool {
+            match ty.kind() {
+                InferTy::Unknown => true,
+                InferTy::Union(members) => members.iter().any(|member| walk(this, member, fuel)),
+                InferTy::TypeAlias(..) => {
+                    fuel == 0 || walk(this, &this.expand_alias_ty(ty), fuel - 1)
+                }
+                _ => false,
+            }
+        }
+        walk(self, ty, 8)
+    }
+
+    /// The one own parameter every `unknown` among the owner's effect
+    /// contributions comes from (see `InferenceResult::unknown_throws_param`).
+    /// `contributions` and `resolved` are parallel: the raw entries and
+    /// their finalized types.
+    fn sole_unknown_throws_param(
+        &self,
+        contributions: &[(ExprId, Ty)],
+        resolved: &[Ty],
+    ) -> Option<Name> {
+        let mut found: Option<Name> = None;
+        for ((at, _), ty) in contributions.iter().zip(resolved) {
+            if !self.effect_may_be_unknown(ty) {
+                continue;
+            }
+            let param = self.own_unknown_param_callees.get(at)?;
+            match &found {
+                Some(name) if name != param => return None,
+                _ => found = Some(param.clone()),
+            }
+        }
+        found
+    }
+
     /// One effect contribution: a thrown value or a callee's throws,
     /// accumulated into the current channel and, when the owner DECLARED
     /// its clause, checked against that contract - including when the
@@ -13301,6 +13491,8 @@ impl<'db> InferenceContext<'db> {
                     .iter()
                     .map(|(_, ty)| self.finalize_ty(ty).into_ty())
                     .collect();
+                self.result.unknown_throws_param =
+                    self.sole_unknown_throws_param(&contributions, &resolved);
                 if let Some(named) = declared {
                     resolved.push(named);
                 }
@@ -14556,6 +14748,15 @@ impl<'db> InferenceContext<'db> {
                         ) else {
                             continue;
                         };
+                        let declared_plain = declared.to_plain();
+                        let unknown_help = match &extra_union {
+                            baml_type::Ty::Unknown => true,
+                            baml_type::Ty::Union(members) => members
+                                .iter()
+                                .any(|member| matches!(member, baml_type::Ty::Unknown)),
+                            _ => false,
+                        }
+                        .then(|| self.unknown_throws_help(&declared_plain, at));
                         // The error-CHANNEL pin (B-1082): a surviving
                         // violation also records on the mismatch channel
                         // at the thrown value. This runs AFTER the
@@ -14567,8 +14768,9 @@ impl<'db> InferenceContext<'db> {
                             .or_insert((declared.clone().into_ty(), extra.clone().into_ty()));
                         diags.push(TirDiagnostic {
                             error: TirTypeError::ThrowsContractViolation {
-                                declared: declared.to_plain(),
+                                declared: declared_plain,
                                 extra: extra_union,
+                                unknown_help,
                             },
                             severity: DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(at),
@@ -16338,6 +16540,7 @@ impl<'db> InferenceContext<'db> {
             type_bindings,
             expr_adjustments,
             present_types,
+            unknown_throws_param,
         } = working;
         InferenceResult {
             type_of_expr: type_of_expr
@@ -16409,6 +16612,7 @@ impl<'db> InferenceContext<'db> {
                 .into_iter()
                 .map(|(expr, ty)| (expr, self.materialize_ty(&ty)))
                 .collect(),
+            unknown_throws_param,
         }
     }
 
