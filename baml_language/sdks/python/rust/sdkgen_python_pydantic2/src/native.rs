@@ -351,7 +351,7 @@ pub(crate) fn render_codecs(
          import importlib\n\
          from enum import Enum as _Enum\n\n\
          from . import _baml_native as _rt\n\
-         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    NOFIELD, class_arg, d_any, is_int, is_mapping, is_str, missing_field,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u, _U64p, _U64u,\n    FnSpec, closure, enc_fn, handle_obj, handle_of,\n)\n\n\
+         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    NOFIELD, class_arg, d_any, is_int, is_mapping, is_str, missing_field,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u, _U64p, _U64u,\n    FnSpec, closure, enc_fn, handle_obj, handle_of, HostValue, host_value_bytes, host_value_of,\n)\n\n\
          # Per function: True once the library is loaded, its tables are bound\n\
          # and the library can run it (the runtime sets it).\n_OK = []\n\n\
          _new = object.__new__\n_osa = object.__setattr__\n_BOOL = {True: b\"\\x01\", False: b\"\\x00\"}\n",
@@ -1021,6 +1021,8 @@ impl Gen<'_> {
                 let k = self.fn_idx(sig);
                 self.line(ind, &format!("enc_fn({expr}, w, F{k})"));
             }
+            // Tag 17 and the token, in typed positions too.
+            NTy::HostValue => self.line(ind, &format!("w += host_value_bytes({expr})")),
         }
     }
 
@@ -1219,6 +1221,7 @@ impl Gen<'_> {
             // Function types are only whole parameters and results: never
             // self-described.
             NTy::Function(_) => self.line(ind, "raise ArgError(\"a function cannot cross here\")"),
+            NTy::HostValue => self.line(ind, &format!("w += host_value_bytes({expr})")),
         }
     }
 
@@ -1315,6 +1318,7 @@ impl Gen<'_> {
             NTy::Union(_) | NTy::Function(_) => return None,
             NTy::Any => "True".into(),
             NTy::Handle(n) => format!("isinstance({v}, H{})", self.handle_idx(n)),
+            NTy::HostValue => format!("isinstance({v}, HostValue)"),
         })
     }
 
@@ -1437,6 +1441,14 @@ impl Gen<'_> {
                         self.line(
                             ind,
                             &format!("{v} = handle_obj(H{i}, _U64u(b, p)[0]); p += 8"),
+                        );
+                        v
+                    }
+                    NTy::HostValue => {
+                        let v = self.var("hv");
+                        self.line(
+                            ind,
+                            &format!("{v} = host_value_of(_U64u(b, p + 1)[0]); p += 9"),
                         );
                         v
                     }

@@ -114,11 +114,6 @@ def test_timeout_ms_sync_and_async():
     assert nap_sync(1, _baml={"timeout_ms": 5000}) == 1
 
 
-@pytest.mark.xfail(
-    reason="the library reports TimedOut for a call that only computes and ends after its "
-    "deadline; today's back end returns its value (reported to the library)",
-    strict=False,
-)
 def test_a_computing_call_keeps_its_value_past_its_deadline():
     # The deadline is the library's: as today's back end, it ends a call
     # where it waits, and a call that only computes runs to its end.

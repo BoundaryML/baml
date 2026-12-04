@@ -87,6 +87,9 @@ pub enum NTy {
     /// handle the library issued under this same type, 1 a host function
     /// id), then a `u64`. Library to host: a `u64` handle.
     Function(Box<NFn>),
+    /// `baml.host.Value`: a value the host owns, as tag 17 and the host's
+    /// `u64` token, in typed positions too ([`NativeCaps::host_values`]).
+    HostValue,
 }
 
 /// A function type the library can check every value against: no type
@@ -130,6 +133,10 @@ pub struct NativeCaps {
     /// Host functions: a host callable passed for a function-typed
     /// parameter.
     pub host_functions: bool,
+    /// Host values (`baml.host.Value`, tag 17) and host errors (a reply
+    /// the library turns into `baml.errors.HostCallable`); `HostCallable` is
+    /// then a class with fields (its `_handle` is a host value).
+    pub host_values: bool,
     /// The host sends unions whose members the library cannot tell apart
     /// by shape alone (two lists, two maps, two tuples of one length). It
     /// either names the member (tag 16, one index into the flat member list
@@ -150,6 +157,7 @@ impl NativeCaps {
         handles: false,
         function_values: false,
         host_functions: false,
+        host_values: false,
         union_member_index: false,
     };
     /// Everything the library has.
@@ -159,6 +167,7 @@ impl NativeCaps {
         handles: true,
         function_values: true,
         host_functions: true,
+        host_values: true,
         union_member_index: true,
     };
 }
@@ -645,6 +654,7 @@ impl NTy {
                 format!("union({})", members.join("|"))
             }
             NTy::Handle(n) => format!("class:{}", describe_name(n)),
+            NTy::HostValue => "host_value".into(),
             // `describe` writes a whole parameter's or result's function
             // type in full: parameter types (no names), result, throws.
             NTy::Function(f) => format!(
@@ -1128,11 +1138,16 @@ impl Builder<'_> {
         };
         let refuse = |why: &str| Err(format!("class `{name}` {why}"));
         let handles = self.plan.caps.handles;
-        let private = c
-            .properties
-            .iter()
-            .any(|p| p.name.as_str().starts_with('_'));
+        let host_values = self.plan.caps.host_values;
+        // `baml.errors.HostCallable` crosses by its fields where the library
+        // has host values, although its `_handle` is private.
+        let host_callable = host_values && describe_name(name) == "baml.errors.HostCallable";
+        let private = !host_callable
+            && c.properties
+                .iter()
+                .any(|p| p.name.as_str().starts_with('_'));
         match c.crossing {
+            ClassCrossing::HostValue if host_values => return Ok(NTy::HostValue),
             ClassCrossing::Fields => {}
             ClassCrossing::Media(_) => {
                 return refuse("is media, which does not cross natively yet");

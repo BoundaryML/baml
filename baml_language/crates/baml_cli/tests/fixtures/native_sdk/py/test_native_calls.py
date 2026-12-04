@@ -139,8 +139,8 @@ def test_a_callback_that_raises():
     def boom(x):
         raise raised
 
-    # The caller gets the same exception object, sync and async, also under
-    # `throws never`.
+    # Uncaught, the caller gets the same exception object, sync and async,
+    # with the callback's type declaring no throws or HostCallable.
     with pytest.raises(ValueError) as e:
         s.apply_sync(boom, 1)
     assert e.value is raised
@@ -148,8 +148,21 @@ def test_a_callback_that_raises():
         asyncio.run(s.apply(boom, 1))
     assert e.value is raised
     with pytest.raises(ValueError) as e:
-        s.apply_never_sync(boom, 1)
+        s.pass_host_error_sync(boom, 1)
     assert e.value is raised
+
+    # Caught in BAML as baml.errors.HostCallable, with the Python class name.
+    assert s.call_catch_host_sync(boom, 1) == "caught ValueError: nope"
+    assert asyncio.run(s.call_catch_host(boom, 2)) == "caught ValueError: nope"
+    assert s.call_catch_host_sync(lambda x: x, 3) == "ok 3"
+
+    # Under `throws never`, or a wrong result, a contract violation, as today.
+    with pytest.raises(BamlPanic) as p:
+        s.apply_never_sync(boom, 1)
+    assert p.value.class_name == "baml.panics.HostContractViolation"
+    with pytest.raises(BamlPanic) as p:
+        s.apply_sync(lambda x: "not an int", 1)
+    assert p.value.class_name == "baml.panics.HostContractViolation"
 
     # A BamlError of the declared throws type is thrown into BAML code.
     def typed(x):
@@ -158,8 +171,13 @@ def test_a_callback_that_raises():
     assert s.call_catch_sync(typed, 4) == "caught 4"
     assert asyncio.run(s.call_catch(typed, 5)) == "caught 5"
     assert s.call_catch_sync(lambda x: x, 6) == "ok 6"
-    # Usable afterwards.
+    # Usable afterwards, and the exceptions' host values are let go once
+    # BAML drops them.
     assert s.apply_sync(lambda x: x, 7) == 7
+    from baml_sdk import _baml_native as rt
+
+    st = rt.ensure()
+    assert until(lambda: (st.drain(None), len(st.host_values))[1] == 0)
 
 
 def test_cancelling_a_call_during_its_callback():

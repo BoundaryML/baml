@@ -835,7 +835,7 @@ impl Gen<'_> {
             }
             NTy::Union(i) => self.line(ind, &format!("s_u{i}({expr}, w);")),
             NTy::Any => self.line(ind, &format!("encAny({expr}, w);")),
-            NTy::Handle(_) | NTy::Function(_) => {
+            NTy::Handle(_) | NTy::Function(_) | NTy::HostValue => {
                 unreachable!("handles and function types need capabilities")
             }
         }
@@ -983,7 +983,7 @@ impl Gen<'_> {
             }
             NTy::Union(i) => self.line(ind, &format!("s_u{i}({expr}, w);")),
             NTy::Any => self.line(ind, &format!("encAny({expr}, w);")),
-            NTy::Handle(_) | NTy::Function(_) => {
+            NTy::Handle(_) | NTy::Function(_) | NTy::HostValue => {
                 unreachable!("handles and function types need capabilities")
             }
         }
@@ -1089,7 +1089,7 @@ impl Gen<'_> {
             NTy::Union(_) => return None,
             NTy::Any => "true".into(),
             // This runtime passes no capabilities: the plan never makes these.
-            NTy::Handle(_) | NTy::Function(_) => {
+            NTy::Handle(_) | NTy::Function(_) | NTy::HostValue => {
                 unreachable!("handles and function types need capabilities")
             }
         })

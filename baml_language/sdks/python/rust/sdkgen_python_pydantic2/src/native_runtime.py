@@ -259,9 +259,12 @@ def define_function(fqn, mode="sync", *args, **kwargs):
 
     unavailable.__name__ = kwargs.get("binding_name", fqn.rpartition(".")[2])
     params = kwargs.get("type_params")
-    # `f[T]` for a free generic function; a method stays a plain function
-    # (a class body keeps functions as methods, not other callables).
-    if params and "." not in kwargs.get("binding_qualname", ""):
+    # `f[T]` for a free generic function and a static method (its binding is
+    # wrapped in `staticmethod`, which hands back any object). An instance
+    # method (`self` first) stays a plain function: a pydantic class body
+    # takes no other callable, so it cannot be subscripted.
+    instance = bool(args) and isinstance(args[0], list) and args[0][:1] == ["self"]
+    if params and not instance:
         return generic(unavailable, tuple(params))
     return unavailable
 
@@ -318,10 +321,9 @@ RETURNED, THREW, PANICKED, EXITED, CANCELLED, TIMED_OUT, REFUSED = range(7)
 _OK, _TOO_SMALL, _EMPTY, _ALREADY = 0, 1, 2, 3
 _HOST_CALL, _UNKNOWN_REPLY, _WRONG_REPLY = 6, 7, 8
 _EVENT_FINISHED, _EVENT_HOST_CALL, _EVENT_HOST_FN_DROPPED, _EVENT_UNHANDLED = 1, 2, 3, 4
-_REPLY_RETURNED, _REPLY_THREW = 0, 1
-# A reply the library cannot parse (no self-describing tag is 0xff): it ends
-# the call Refused without giving anything to BAML code.
-_UNPARSEABLE = b"\xff"
+_REPLY_RETURNED, _REPLY_THREW, _REPLY_HOST_ERROR = 0, 1, 2
+_EVENT_HOST_VALUE_DROPPED = 5
+_TAG_HOST_VALUE = 17
 # The byte format this runtime reads (`"format"` in describe).
 _FORMAT = 5
 
@@ -428,6 +430,8 @@ def e_any(v, w):
         return
     if v is None:
         w.append(0)
+    elif t is HostValue:
+        w += host_value_bytes(v)
     elif t is bool:
         w.append(1)
         w.append(1 if v else 0)
@@ -549,6 +553,8 @@ def d_any(b, p):
         name, p = d_str(b, p)
         variant, p = d_str(b, p)
         return _state.enum_by_name(name, variant), p
+    if tag == 17:
+        return host_value_of(_U64u(b, p)[0]), p + 8
     raise ValueError(f"unknown self-describing tag {tag}")
 
 
@@ -834,6 +840,110 @@ def enc_fn(v, w, spec):
 
 
 # ----------------------------------------------------------------------------
+# Host values (`baml.host.Value`) and host errors
+# ----------------------------------------------------------------------------
+
+
+class HostValue(BamlPyHandle):
+    """A value the host owns that BAML holds (`baml.host.Value`), such as the
+    `_handle` of a `baml.errors.HostCallable`: as today, only one BAML gave
+    you can be sent; `.value` is the Python object it stands for."""
+
+    __slots__ = ("token", "value")
+
+    def __repr__(self):
+        return f"<baml.host.Value {self.value!r}>"
+
+
+_host_tokens = iter(range(1, 1 << 62))
+_host_lock = threading.Lock()
+
+
+def _send_host_value(obj, token=None):
+    """Counts one more send of `token` (a new one for `obj` when None): the
+    library makes one object per send and reports each when it frees it."""
+    st = _state or ensure()
+    with _host_lock:
+        if token is None:
+            token = next(_host_tokens)
+        entry = st.host_values.get(token)
+        if entry is None:
+            st.host_values[token] = [obj, 1]
+        else:
+            entry[1] += 1
+    return b"\x11" + _U64p(token)
+
+
+def _host_value_dropped(st, token):
+    with _host_lock:
+        entry = st.host_values.get(token)
+        if entry is not None:
+            entry[1] -= 1
+            if entry[1] <= 0:
+                del st.host_values[token]
+
+
+def host_value_bytes(v):
+    """A `baml.host.Value` argument: tag 17 and its token. Only one BAML gave
+    (a `HostValue`) can be sent, as today."""
+    if type(v) is not HostValue:
+        raise ArgError("baml.host.Value is built only by BAML; pass the instance you received")
+    return _send_host_value(v.value, v.token)
+
+
+def host_value_of(token):
+    st = _state or ensure()
+    entry = st.host_values.get(token)
+    hv = object.__new__(HostValue)
+    object.__setattr__(hv, "token", token)
+    object.__setattr__(hv, "value", entry[0] if entry is not None else None)
+    return hv
+
+
+def _host_error_bytes(exc):
+    """A host error reply (status 2): `HostCallable`'s message, class name,
+    language and traceback, then the exception object as a host value."""
+    w = bytearray()
+    for text in (str(exc), type(exc).__name__, "python"):
+        b = text.encode("utf-8", "surrogatepass")
+        w += _U32p(len(b))
+        w += b
+    tb = None
+    if exc.__traceback__ is not None:
+        try:
+            tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        except Exception:  # noqa: BLE001 - the traceback is best effort
+            tb = None
+    if tb is None:
+        w.append(0)
+    else:
+        b = tb.encode("utf-8", "surrogatepass")
+        w.append(1)
+        w += _U32p(len(b))
+        w += b
+    w += _send_host_value(exc)
+    return bytes(w)
+
+
+def _host_exception(data):
+    """The Python exception a thrown `baml.errors.HostCallable` stands for,
+    if it is one of this process's host errors."""
+    try:
+        value = d_any(data, 0)[0]
+    except Exception:  # noqa: BLE001 - not ours to read here
+        return None
+    if _class_name(value) != "baml.errors.HostCallable":
+        return None
+    handle = getattr(value, "field_handle", None) if not isinstance(value, NativeObject) else value.fields.get("_handle")
+    if handle is None and hasattr(type(value), "model_fields"):
+        for name, f in type(value).model_fields.items():
+            if f.alias == "_handle":
+                handle = getattr(value, name, None)
+    obj = getattr(handle, "value", None)
+    return obj if isinstance(obj, BaseException) else None
+
+
+# ----------------------------------------------------------------------------
 # Failures nobody awaited (as today's `set_unhandled_spawn_error_handler`)
 # ----------------------------------------------------------------------------
 
@@ -1056,9 +1166,9 @@ class _State:
         self._host_reply = lib.baml_lib_host_reply
         self.release = lib.baml_lib_release
         self.host_fns = {}  # host function id -> _HostFn
-        # call id -> {token: exception}: Python exceptions a host function
-        # raised while that call ran, re-raised when the call ends with them.
-        self.host_errors = {}
+        # Host values (`baml.host.Value`): token -> [Python object, number of
+        # times sent and not yet dropped by the library].
+        self.host_values = {}
         # call id -> set of asyncio tasks running its host calls, cancelled
         # with it (and kept alive until they end).
         self.call_tasks = {}
@@ -1456,6 +1566,8 @@ class _State:
         if k == "union":
             i = _U32u(b, p)[0]
             return self.decode_typed(t["members"][i], b, p + 4)
+        if k == "host_value":
+            return host_value_of(_U64u(b, p + 1)[0]), p + 9
         return d_any(b, p)
 
     def instance_by_name(self, qn, fields):
@@ -1620,6 +1732,8 @@ class _State:
                 raise ArgError(f"{v!r} is not a variant of {vt['qualified_name']}") from None
         elif k in ("union", "unknown", "interface"):
             e_any(v, w)
+        elif k == "host_value":
+            w += host_value_bytes(v)
         else:
             raise ArgError(f"{type(v).__name__} cannot cross as {k}")
 
@@ -1761,18 +1875,17 @@ class _State:
                 _unpin(pins)
         if status:
             self.raise_call(status, data, fqn, cid, opts)
-        if self.host_errors:
-            self.host_errors.pop(cid, None)
         return data
 
     def raise_call(self, status, data, fqn, cid, opts, asynchronous=False):
         """Raises what a finished call's status means: a Python exception a
         host function raised and BAML code passed on comes back as itself."""
-        errors = self.host_errors.pop(cid, None)
-        if errors and status in (REFUSED, CANCELLED):
-            # A callback raised: the call ended where it called it (see
-            # `_answer`), and its caller gets the exception itself.
-            raise errors[0]
+        if status == THREW:
+            # A Python exception a callback raised (a host error), which BAML
+            # code passed on: the caller gets the same object back, as today.
+            exc = _host_exception(data)
+            if exc is not None:
+                raise exc
         timeout = opts.get("timeout_ms") if opts else None
         raise_status(status, data, fqn, asynchronous=asynchronous, timeout_ms=timeout)
 
@@ -1814,7 +1927,6 @@ class _State:
         if pins:
             _unpin(pins)
         self._cancel(cid)
-        self.host_errors.pop(cid, None)
         tasks = self.call_tasks.get(cid)
         if tasks:
             for t in list(tasks):
@@ -1863,8 +1975,6 @@ class _State:
             _unpin(pins)
         if status:
             self.raise_call(status, data, fqn, cid, opts, asynchronous=True)
-        if self.host_errors:
-            self.host_errors.pop(cid, None)
         return data
 
     # -- host functions ------------------------------------------------------------
@@ -1881,33 +1991,38 @@ class _State:
     def _answer(self, h, cid, value=_MISSING, exc=None):
         """The reply to a host call: (status, bytes). A value is written
         against the function type's result type; a `BamlError` is thrown as
-        its value, against the declared throws type.
-
-        Any other exception (or a `BamlError` whose value does not fit) ends
-        the call without reaching BAML code, and the caller gets the same
-        exception object back: the reply is bytes the library cannot parse,
-        which it never hands to compiled code (the call ends Refused, and
-        `raise_call` raises the recorded exception). Today's back end
-        throws a `baml.errors.HostCallable` into BAML code instead, which
-        BAML code can catch; that needs the library's host errors."""
+        its value (against the declared throws type when it fits, else as
+        itself, and the library ends the call with a contract violation, as
+        today). Any other exception is a host error: the library builds
+        `baml.errors.HostCallable` from its class name, message and
+        traceback, with a host value for the exception object, so BAML code
+        can catch it and the caller gets the same object back."""
         w = bytearray()
         if exc is None:
             try:
                 h.spec.ret(value, w)
                 return _REPLY_RETURNED, bytes(w)
-            except Exception as e:  # noqa: BLE001 - a wrong result is the callback's error
-                exc = TypeError(f"callback {h.name} returned {type(value).__name__}: {e}")
+            except Exception:  # noqa: BLE001 - not of the declared type
+                w = bytearray()
+            try:
+                # As itself: the library refuses it and ends the call with
+                # a contract violation, as today's back end does.
+                e_any(value, w)
+                return _REPLY_RETURNED, bytes(w)
+            except Exception as e:  # noqa: BLE001 - no BAML value at all
+                exc = TypeError(f"callback {h.name} returned {type(value).__name__}, which has no BAML type")
                 exc.__cause__ = e
                 w = bytearray()
-        if isinstance(exc, BamlError) and h.spec.throws is not False:
-            try:
-                (h.spec.throws or e_any)(exc.value, w)
-                return _REPLY_THREW, bytes(w)
-            except Exception:  # noqa: BLE001 - ends the call with the exception itself
-                pass
-        with self.host_lock:
-            self.host_errors.setdefault(cid, []).append(exc)
-        return _REPLY_THREW, _UNPARSEABLE
+        if isinstance(exc, BamlError):
+            for write in (h.spec.throws, e_any):
+                if not write:
+                    continue
+                try:
+                    write(exc.value, w)
+                    return _REPLY_THREW, bytes(w)
+                except Exception:  # noqa: BLE001 - try the next form
+                    w = bytearray()
+        return _REPLY_HOST_ERROR, _host_error_bytes(exc)
 
     def _host_fn(self, hid):
         h = self.host_fns.get(hid)
@@ -2076,6 +2191,9 @@ class _State:
             kind = ev.kind
             if kind == _EVENT_HOST_CALL:
                 self._on_host_call(ev, buf[: ev.len])
+                continue
+            if kind == _EVENT_HOST_VALUE_DROPPED:
+                _host_value_dropped(self, ev.host_fn)
                 continue
             if kind == _EVENT_HOST_FN_DROPPED:
                 # The library let go of the closure: the Python function is
@@ -2351,8 +2469,6 @@ class _Cffi:
             self.slots.append((out, res))
         if status:
             st.raise_call(status, data, fqn, cid, opts)
-        if st.host_errors:
-            st.host_errors.pop(cid, None)
         return data
 
 
