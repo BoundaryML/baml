@@ -1232,6 +1232,11 @@ function errorAnswer(st: State, h: HostFn, err: unknown): Answer {
   // A BAML panic (a nested call's DivisionByZero, say) leaves as that same
   // panic, as today: never as a host error BAML code could catch.
   if (err instanceof BamlPanic) {
+    // A panic the library raised goes back as the bytes it came in (a
+    // runtime panic is a tag 13 instance, possibly without fields); one
+    // built in JS is written from its value.
+    const raw = panicBytes.get(err);
+    if (raw !== undefined) return { status: REPLY_PANIC, bytes: raw, tokens: [] };
     return panicAnswer(err.value !== null && err.value !== undefined ? err.value : err.message);
   }
   if (err instanceof BamlError && err.value !== null && err.value !== undefined && h.spec.throws !== false) {
@@ -1309,6 +1314,9 @@ function describeError(err: unknown): { className: string; message: string; stac
 
 const NONE = Symbol("none");
 
+/** Panics the library raised -> their self-describing bytes. */
+const panicBytes = new WeakMap<object, Buffer>();
+
 /** The JS error a thrown `baml.errors.HostCallable` holds, when it is one
  * this process's callbacks threw. */
 function hostErrorOf(st: State, value: unknown): unknown {
@@ -1385,7 +1393,11 @@ function throwStatus(status: number, data: Buffer, fqn: string, asynchronous = f
     case PANICKED: {
       const value = decAny(new Reader(data));
       const className = classNameOf(value);
-      throw new BamlPanic(`${className ?? "panic"}: ${describeThrown(value)}`, { value, className });
+      const panic = new BamlPanic(`${className ?? "panic"}: ${describeThrown(value)}`, { value, className });
+      // Kept so a callback that lets it propagate passes the same panic on
+      // (a PANIC reply carries these bytes unchanged).
+      panicBytes.set(panic, Buffer.from(data));
+      throw panic;
     }
     case CANCELLED:
     case TIMED_OUT:
