@@ -17,8 +17,6 @@ interface Hash {
 }
 
 /// The native structural implementation selected by a `Hash` witness.
-//baml:mut_vm
-//baml:may_yield
-function _hash_structural_default(value: unknown, state: unknown) -> void throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function _hash_structural_default(value: unknown, state: unknown) -> void throws never

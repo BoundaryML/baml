@@ -143,7 +143,7 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// `ProgramPackage` carries the package's `metadata` (BEP-085).
 ///
 /// Version 32: an interface's exported class row holds a body that is either
-/// the class's fields or the `@@rust_type` kind of the Rust-owned state in
+/// the class's fields or the `rust class` kind of the Rust-owned state in
 /// their place, so a dependent refuses a literal of such a class.
 ///
 /// Version 33: the packed dispatch envelope carries the heap collection
@@ -194,7 +194,7 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// rather than an index into inherent `methods`; `InterfaceDef` carries
 /// `in_class_only: bool`.
 /// Version 44: `baml.io.println`, `baml.io.eprintln`, and `baml.fs.write` are
-/// implemented in pure BAML instead of `$rust_io_function`, removing those
+/// implemented in pure BAML instead of IO `rust function`, removing those
 /// variants from the generated `SysOp` enum and shifting later tags.
 pub const FORMAT_VERSION: u32 = 44;
 

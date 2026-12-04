@@ -650,7 +650,7 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
     );
 }
 
-/// A class with no fields, as a `@@rust_type` class is, allocated at run time.
+/// A class with no fields, as a `rust class` is, allocated at run time.
 fn alloc_tagged_class(
     tlab: &mut Tlab,
     name: &str,
@@ -678,7 +678,7 @@ fn alloc_tagged_class(
     })))
 }
 
-/// A `@@rust_type` instance holds its class by pointer: a collection keeps the
+/// A `rust class` instance holds its class by pointer: a collection keeps the
 /// class alive through the instance alone and repoints the instance when the
 /// class moves.
 #[test]

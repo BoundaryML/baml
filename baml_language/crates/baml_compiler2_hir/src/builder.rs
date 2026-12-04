@@ -1405,11 +1405,11 @@ impl<'db> SemanticIndexBuilder<'db> {
     fn lower_class(&mut self, c: &ast::ClassDef) {
         let attrs: crate::item_tree::ClassAttrs =
             crate::attrs::lower_attributes(&c.attributes, &mut self.diagnostics);
-        if attrs.rust_type.is_some()
+        if c.is_rust
             && let Some(first) = c.fields.first()
         {
             self.diagnostics
-                .push(Hir2Diagnostic::RustTypeClassHasFields {
+                .push(Hir2Diagnostic::RustClassHasFields {
                     class_name: c.name.clone(),
                     span: first.name_span,
                 });
@@ -1823,11 +1823,45 @@ impl<'db> SemanticIndexBuilder<'db> {
         match item {
             ast::Item::Function(function) => {
                 self.validate_function_phase1(function, is_builtin_file);
+                if Self::is_rust_function(function) {
+                    let namespace = file_package(self.db, self.file).namespace_path;
+                    if let Some(reserved) = namespace
+                        .iter()
+                        .find(|segment| Self::is_reserved_rust_name(segment))
+                    {
+                        self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
+                            diagnostic_id: DiagnosticId::RustNameReserved,
+                            message: format!(
+                                "a namespace that declares a rust function cannot be named \
+                                 `{reserved}`: the name is reserved for generated Rust code"
+                            ),
+                            span: function.name_span,
+                        });
+                    }
+                }
             }
             ast::Item::Class(class) => {
-                self.reject_builtin_only_attributes(&class.attributes, is_builtin_file);
+                if class.is_rust && !is_builtin_file {
+                    self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
+                        feature: "rust class".to_owned(),
+                        span: class.span,
+                    });
+                }
                 for method in &class.methods {
                     self.validate_function_phase1(method, is_builtin_file);
+                }
+                if Self::is_reserved_rust_name(&class.name)
+                    && let Some(method) = class.methods.iter().find(|m| Self::is_rust_function(m))
+                {
+                    self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
+                        diagnostic_id: DiagnosticId::RustNameReserved,
+                        message: format!(
+                            "a class that declares a rust function cannot be named `{}`: the \
+                             name is reserved for generated Rust code",
+                            class.name
+                        ),
+                        span: method.name_span,
+                    });
                 }
             }
             ast::Item::ImplementsFor(implements) => {
@@ -1839,26 +1873,21 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
-    /// A builtin-only attribute (see `SchemaAttributeSpec::builtin_only`) in a
-    /// file that is not the standard library's.
-    fn reject_builtin_only_attributes(
-        &mut self,
-        attributes: &[ast::RawAttribute],
-        is_builtin_file: bool,
-    ) {
-        if is_builtin_file {
-            return;
-        }
-        for attr in attributes {
-            if let Some(spec) = baml_base::schema_attribute_spec(attr.name.as_str())
-                && spec.builtin_only
-            {
-                self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
-                    feature: format!("@@{}", spec.name),
-                    span: attr.span,
-                });
-            }
-        }
+    /// Whether `function` is a `rust function`: implemented in Rust, as
+    /// opposed to a `builtin function` the compiler implements.
+    fn is_rust_function(function: &ast::FunctionDef) -> bool {
+        matches!(
+            function.body,
+            Some(ast::FunctionBodyDef::Builtin(
+                ast::BuiltinKind::Vm | ast::BuiltinKind::Io
+            ))
+        )
+    }
+
+    /// `Rust` and `Natives`, the names generated Rust bindings take for
+    /// themselves (BEP-092).
+    fn is_reserved_rust_name(name: &Name) -> bool {
+        matches!(name.as_str(), "Rust" | "Natives")
     }
 
     fn validate_function_phase1(&mut self, function: &ast::FunctionDef, is_builtin_file: bool) {
@@ -1873,10 +1902,8 @@ impl<'db> SemanticIndexBuilder<'db> {
         if let Some(ast::FunctionBodyDef::Builtin(kind)) = function.body {
             if !is_builtin_file {
                 let feature = match kind {
-                    ast::BuiltinKind::Vm => "$rust_function",
-                    ast::BuiltinKind::Io => "$rust_io_function",
-                    ast::BuiltinKind::Intrinsic => "$compiler_intrinsic",
-                    ast::BuiltinKind::Spawn => "$spawn",
+                    ast::BuiltinKind::Vm | ast::BuiltinKind::Io => "rust function",
+                    ast::BuiltinKind::Intrinsic | ast::BuiltinKind::Spawn => "builtin function",
                 };
                 self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
                     feature: feature.to_string(),

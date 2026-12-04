@@ -1,4 +1,4 @@
-//! `baml.regex` — pattern compilation and matching (`$rust_function`).
+//! `baml.regex` — pattern compilation and matching (`rust function`).
 //!
 //! The engines, the dialect split, and the error classification all live in
 //! `sys_regex`, which the compiler also uses to check a *constant* pattern at

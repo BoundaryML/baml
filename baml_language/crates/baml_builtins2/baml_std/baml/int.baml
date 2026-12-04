@@ -99,7 +99,6 @@ class Int {
             }
             x = y;
         }
-        x
     }
 
     /// Returns `self ** exp`, saturating instead of wrapping on overflow:
@@ -218,9 +217,7 @@ class Int {
     /// (1).leading_zeros()  // 63
     /// (-1).leading_zeros() // 0   (all ones)
     /// ```
-    function leading_zeros(self) -> int throws never {
-        $rust_function
-    }
+    rust function leading_zeros(self) -> int throws never
 
     /// Returns the number of leading one bits.
     ///
@@ -243,9 +240,7 @@ class Int {
     /// (8).trailing_zeros()  // 3   (binary 1000)
     /// (1).trailing_zeros()  // 0
     /// ```
-    function trailing_zeros(self) -> int throws never {
-        $rust_function
-    }
+    rust function trailing_zeros(self) -> int throws never
 
     /// Returns the number of trailing one bits.
     ///
@@ -282,9 +277,7 @@ class Int {
     /// (7).count_ones()   // 3
     /// (-1).count_ones()  // 64
     /// ```
-    function count_ones(self) -> int throws never {
-        $rust_function
-    }
+    rust function count_ones(self) -> int throws never
 
     // ─── Parsing ──────────────────────────────────────────────────────────────
 
@@ -310,9 +303,7 @@ class Int {
     /// int.parse(" 5 ")      // throws — whitespace; trim first
     /// int.parse("99999999999999999999")  // throws — out of range
     /// ```
-    function parse(text: string) -> int throws root.errors.ParseError {
-        $rust_function
-    }
+    rust function parse(text: string) -> int throws root.errors.ParseError
 
     /// Returns a uniformly distributed random integer in the half-open range
     /// `[lower, upper)`, drawn from `rng`.
@@ -366,7 +357,6 @@ class Int {
                 };
             }
         }
-        lower
     }
 
     // ─── Constants (as zero-arg static methods) ───────────────────────────────

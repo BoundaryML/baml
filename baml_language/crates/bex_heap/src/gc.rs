@@ -357,7 +357,7 @@ impl BexHeap {
                 // SAFETY: nothing has moved, so every cell and class is intact.
                 let needs_finalizer = match unsafe { CellBody::at(cell) } {
                     CellBody::Instance(instance) => Self::needs_finalizer(instance),
-                    // SAFETY: as above; a `@@rust_type` instance is an object cell.
+                    // SAFETY: as above; a `rust class` instance is an object cell.
                     CellBody::Object(object) => unsafe {
                         Self::needs_finalizer_registration(&*object)
                     },
@@ -2994,14 +2994,14 @@ mod tests {
         assert!(finalizable_entries(&heap).is_empty());
     }
 
-    /// A `@@rust_type` instance's state, which this test never reads.
+    /// A `rust class` instance's state, which this test never reads.
     struct NoState;
 
     impl bex_vm_types::BexRustData for NoState {
         fn measure(&self, _: &mut bex_vm_types::Meter) {}
     }
 
-    /// `class_object(finalizer)`, tagged `@@rust_type` with a foreign kind.
+    /// `class_object(finalizer)`, tagged `rust class` with a foreign kind.
     fn tagged_class_object(finalizer: Option<HeapPtr>) -> Object {
         let Object::Class(mut class) = class_object(finalizer) else {
             unreachable!("class_object builds a class")
@@ -3019,7 +3019,7 @@ mod tests {
         ))
     }
 
-    /// A `@@rust_type` instance of a class with a finalizer is registered,
+    /// A `rust class` instance of a class with a finalizer is registered,
     /// finalized when it dies, and, once its own latch is set, neither
     /// finalized again nor kept on the list: exactly as a plain instance.
     #[test]
@@ -3043,7 +3043,7 @@ mod tests {
         );
         // The engine runs `cleanup`, whose guard latches the instance.
         let Object::RustInstance(finalized) = (unsafe { pending[0].0.get() }) else {
-            panic!("the finalizer seed is the `@@rust_type` instance");
+            panic!("the finalizer seed is the `rust class` instance");
         };
         assert!(finalized.cleaned.begin());
         assert!(!finalized.cleaned.begin(), "the latch runs `cleanup` once");
@@ -3053,7 +3053,7 @@ mod tests {
         assert!(finalizable_entries(&heap).is_empty());
     }
 
-    /// The walk that rebuilds an invalidated list finds `@@rust_type`
+    /// The walk that rebuilds an invalidated list finds `rust class`
     /// instances too.
     #[test]
     fn rebuilt_list_includes_rust_instances() {

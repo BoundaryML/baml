@@ -153,31 +153,25 @@ class Subprocess {
 }
 
 /// (internal) The OS process behind a `Subprocess`.
-class _SubprocessState {
+rust class _SubprocessState {
     /// `timeout_nanos` is `null` to wait without a limit.
-    function wait(self, timeout_nanos: bigint?) -> ProcessExit
+    //rust:async
+    rust function wait(self, timeout_nanos: bigint?) -> ProcessExit
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
-    {
-        $rust_io_function
-    }
 
-    function kill(self) -> void throws root.errors.Io {
-        $rust_io_function
-    }
+    //rust:async
+    rust function kill(self) -> void throws root.errors.Io
 
-    function close(self) -> null throws never {
-        $rust_io_function
-    }
+    //rust:async
+    rust function close(self) -> null throws never
 
-    @@rust_type("ChildProcess")
 }
 
 /// A system pipe for reading data, typically from another process.
-class ReadPipe {
+rust class ReadPipe {
     /// Close the read pipe, releasing any resources.
-    function close(self) -> void throws root.errors.Io {
-        $rust_io_function
-    }
+    //rust:async
+    rust function close(self) -> void throws root.errors.Io
 
     /// Return a line-oriented view over this pipe.
     function lines(self) -> ReadPipeLines throws never {
@@ -187,33 +181,42 @@ class ReadPipe {
         }
     }
 
+    /// (internal) The Rust implementation of `read`.
+    //rust:async
+    rust function _read(self, limit: int) -> uint8array? throws root.errors.Io
+
     implements root.io.Read {
         function read(self, limit: int) -> uint8array? throws root.errors.Io {
-            $rust_io_function
+            self._read(limit)
         }
     }
 
-    @@rust_type("ReadPipe")
 }
 
 /// A system pipe for writing data, typically to another process.
-class WritePipe {
+rust class WritePipe {
     /// Close the write pipe, delivering EOF. Call flush() first if needed.
-    function close(self) -> void throws root.errors.Io {
-        $rust_io_function
-    }
+    //rust:async
+    rust function close(self) -> void throws root.errors.Io
+
+    /// (internal) The Rust implementation of `write_some`.
+    //rust:async
+    rust function _write_some(self, data: uint8array) -> int throws root.errors.Io
+
+    /// (internal) The Rust implementation of `flush`.
+    //rust:async
+    rust function _flush(self) -> void throws root.errors.Io
 
     implements root.io.Write {
         function write_some(self, data: uint8array) -> int throws root.errors.Io {
-            $rust_io_function
+            self._write_some(data)
         }
 
         function flush(self) -> void throws root.errors.Io {
-            $rust_io_function
+            self._flush()
         }
     }
 
-    @@rust_type("WritePipe")
 }
 
 /// Execute a program directly and wait for its result. Arguments are passed
@@ -255,11 +258,9 @@ function run(
 }
 
 /// (internal) Direct command execution with resolved defaults.
-function _run(program: string, args: string[], options: _ProcessOptions) -> ProcessOutput
+//rust:async
+rust function _run(program: string, args: string[], options: _ProcessOptions) -> ProcessOutput
     throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
-{
-    $rust_io_function
-}
 
 /// Interpret a command string in the host's shell and wait for its result.
 /// Supports pipes, redirection and other shell syntax. Output and timeout
@@ -296,11 +297,9 @@ function shell(
 }
 
 /// (internal) Shell execution with resolved defaults.
-function _shell(command: string, options: _ProcessOptions) -> ProcessOutput
+//rust:async
+rust function _shell(command: string, options: _ProcessOptions) -> ProcessOutput
     throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
-{
-    $rust_io_function
-}
 
 /// Start a process and return its handle immediately. Only "pipe" streams
 /// are exposed on the handle; callers must drain piped outputs concurrently.
@@ -336,11 +335,9 @@ function subprocess(
 }
 
 /// (internal) Subprocess creation with resolved defaults.
-function _subprocess(program: string, args: string[], options: _ProcessOptions) -> Subprocess
+//rust:async
+rust function _subprocess(program: string, args: string[], options: _ProcessOptions) -> Subprocess
     throws root.errors.Io | root.errors.InvalidArgument
-{
-    $rust_io_function
-}
 
 /// Suspends the current thread for `delay`. A zero or negative `delay` does
 /// not wait.
@@ -349,23 +346,20 @@ function sleep(delay: root.time.Duration) -> null throws never {
 }
 
 /// (internal)
-function _sleep(delay_nanos: bigint) -> null throws never {
-    $rust_io_function
-}
+//rust:async
+rust function _sleep(delay_nanos: bigint) -> null throws never
 
 /// Forces a full garbage collection and runs queued `cleanup()` finalizers before returning.
 /// Intended for deterministic tests and runtime diagnostics; production code should normally
 /// let the runtime schedule collections automatically.
-function collect_garbage() -> null throws never {
-    $rust_io_function
-}
+//rust:async
+rust function collect_garbage() -> null throws never
 
 /// Panics with `message`.
 ///
 /// # Panics
 ///
 /// - Always panics with `baml.panics.UserPanic`.
-//baml:fallible
 function panic(message: string) -> never throws never {
     throw root.panics.UserPanic { message };
 }
@@ -375,50 +369,41 @@ function panic(message: string) -> never throws never {
 /// # Panics
 ///
 /// - Always panics with `baml.panics.Exit` which, if unhandled, exits the process.
-//baml:fallible
 function exit(code: int) -> never throws never {
     throw root.panics.Exit { code };
 }
 
-//baml:mut_vm
 /// Returns the command-line arguments passed to the BAML program, as an array of strings.
-function argv() -> string[] throws never {
-    $rust_function
-}
+//rust:gc
+rust function argv() -> string[] throws never
 
 /// Returns the process ID of the current process.
 ///
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if the environment does not support process IDs (e.g. in a browser).
-function pid() -> int throws never {
-    $rust_io_function
-}
+//rust:async
+rust function pid() -> int throws never
 
 /// The program's working directory (the project directory for an embedded host).
-function current_dir() -> string throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function current_dir() -> string throws root.errors.Io
 
 /// The running host executable's absolute path.
-function current_exe() -> string throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function current_exe() -> string throws root.errors.Io
 
 /// The current user's home directory, when available.
-function home_dir() -> string? throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function home_dir() -> string? throws root.errors.Io
 
 /// Host operating system: linux, macos, windows, or the platform's Rust OS name.
-function platform() -> string throws never {
-    $rust_io_function
-}
+//rust:async
+rust function platform() -> string throws never
 
 /// Target triple for this native host, including its libc.
-function host_target() -> string throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function host_target() -> string throws root.errors.Io
 
 /// Coarse host information for telemetry without spawning a program.
 class HostInfo {
@@ -428,6 +413,5 @@ class HostInfo {
     stderr_is_terminal: bool,
 }
 
-function host_info() -> HostInfo throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function host_info() -> HostInfo throws root.errors.Io

@@ -1326,9 +1326,7 @@ fn mounted_reserved_builtin_reports_normal_and_optional_calls() {
     library.file(
         "<builtin>/native/native.baml",
         r#"
-function value() -> int throws never {
-    $rust_function
-}
+rust function value() -> int throws never
 "#,
     );
     assert_no_diagnostic_errors(&library);

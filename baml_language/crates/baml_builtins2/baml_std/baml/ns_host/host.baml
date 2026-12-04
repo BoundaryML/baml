@@ -20,16 +20,14 @@
 ///
 /// `handle` is the host closure being called: the VM passes it, never a
 /// program.
-function _call_host_value<T, E>(
+//rust:async
+rust function _call_host_value<T, E>(
     handle: reflect.AnyFunction<Returns = T, Throws = E>,
     args: unknown[],
-) -> T throws E {
-    $rust_io_function
-}
+) -> T throws E
 
 /// A value the host owns, held by the host's reference to it: the host that
 /// sent it resolves it back to its own object, so it round-trips as itself.
 /// A program holds and passes it, but cannot build or look into one.
-class Value {
-    @@rust_type("HostValue")
+rust class Value {
 }

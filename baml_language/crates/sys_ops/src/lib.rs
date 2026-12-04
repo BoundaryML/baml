@@ -4,7 +4,7 @@
 
 // SysOps struct, IO traits (IoClassFsFile, IoNamespaceFs, etc.),
 // view/owned types, from_impl, all_host_unavailable — all generated from
-// `.baml` `$rust_io_function` definitions by `baml_builtins2_codegen`.
+// `.baml` IO `rust function` definitions by `baml_builtins2_codegen`.
 #[allow(
     dead_code,
     non_snake_case,
@@ -40,11 +40,11 @@ pub mod io {
 // ============================================================================
 // RuntimeIo adapter (generated from .baml files via baml_builtins2_codegen)
 // ============================================================================
-// Every `$rust_io_function` in the ns_* .baml files is used by
+// Every IO `rust function` in the ns_* .baml files is used by
 // `baml_builtins2_codegen` to generate the `RuntimeIo` trait (in
 // `sys_types::runtime_io`). RuntimeIo is a flat, typed async interface to the
 // sys-ops -- no VM plumbing (BexHeap, SysOpContext, CallId) in its signatures.
-// A `@@rust_type` instance's operations are methods of its resource trait
+// A `rust class` instance's operations are methods of its resource trait
 // instead; the trait's docs name every sys-op it leaves out.
 // Crates like `sys_auth` take `&dyn RuntimeIo` to call into the runtime IO
 // layer (HTTP, env, filesystem, shell) without coupling to the VM.
@@ -2201,7 +2201,7 @@ impl io::IoNamespaceTime for DefaultIoOps {
 }
 
 impl io::IoClassRandomSystemRandom for DefaultIoOps {
-    fn random(
+    fn _random(
         &self,
         _h: &Arc<BexHeap>,
         _c: CallId,
@@ -2213,7 +2213,7 @@ impl io::IoClassRandomSystemRandom for DefaultIoOps {
             message: "Operation not supported on this platform".to_string(),
         })
     }
-    fn random_int(&self, _h: &Arc<BexHeap>, _c: CallId, _ctx: &SysOpContext) -> SysOpOutput<i64> {
+    fn _random_int(&self, _h: &Arc<BexHeap>, _c: CallId, _ctx: &SysOpContext) -> SysOpOutput<i64> {
         SysOpOutput::err(VmPanic::HostUnavailable {
             resource: "randomness".to_string(),
             message: "Operation not supported on this platform".to_string(),
@@ -2765,16 +2765,16 @@ impl IoSysOpsBuilder {
         mut self,
         instance: Arc<dyn io::IoNamespaceRandom + Send + Sync + 'static>,
     ) -> Self {
-        self.inner.baml_random_rng_for_systemrandom_random = {
+        self.inner.baml_random_systemrandom__random = {
             let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_random_rng_for_systemrandom_random(heap, permit, args, ctx, call_id)
+                t.__glue_baml_random_systemrandom__random(heap, permit, args, ctx, call_id)
             })
         };
-        self.inner.baml_random_rng_for_systemrandom_random_int = {
+        self.inner.baml_random_systemrandom__random_int = {
             let t = instance;
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_random_rng_for_systemrandom_random_int(
+                t.__glue_baml_random_systemrandom__random_int(
                     heap, permit, args, ctx, call_id,
                 )
             })

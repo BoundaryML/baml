@@ -2607,7 +2607,7 @@ pub fn signature_lowering_diagnostics<'db>(
         }
         // Panics are orthogonal to `throws` contracts. Body-bearing functions
         // already trigger E0097 when `throws` lists a panic type; bodyless
-        // declarations (interface required methods, `$rust_function` builtins)
+        // declarations (interface required methods, `rust function` and `builtin function`)
         // reject panic types in `throws` explicitly here.
         if matches!(
             baml_compiler2_hir::body::function_body(db, function).as_ref(),

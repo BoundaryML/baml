@@ -1,5 +1,6 @@
 ---
 source: crates/baml_tests/src/compiler2_tir/phase5.rs
+assertion_line: 348
 expression: output
 ---
 namespace baml:
@@ -22,7 +23,7 @@ namespace baml:
   class TaggedString { methods: [] }
   type ToJson
   type ToString
-  class Uint8Array { methods: [length, at, concat, includes, index_of, reverse, slice, zeroes, from_array, to_array, from_hex, to_hex, from_base64, to_base64, _to_string_impl, sort] }
+  class Uint8Array { methods: [length, at, concat, includes, index_of, reverse, slice, zeroes, from_array, to_array, from_hex, to_hex, from_base64, to_base64, _to_string_impl, _eq, sort] }
   function _cleanup_begin
   function _compare_structural_default
   function _equals_structural_default
@@ -42,14 +43,14 @@ namespace baml.archive:
   function read_file
 namespace baml.crypto:
   type Aead
-  class Aes128GcmSiv { methods: [new] }
-  class Aes256GcmSiv { methods: [new] }
-  class ChaCha20Poly1305 { methods: [new] }
+  class Aes128GcmSiv { methods: [new, _encrypt, _decrypt] }
+  class Aes256GcmSiv { methods: [new, _encrypt, _decrypt] }
+  class ChaCha20Poly1305 { methods: [new, _encrypt, _decrypt] }
   class DecryptionFailure { methods: [] }
   type GenerateKey
   type Hasher
-  class Sha256 { methods: [new] }
-  class XChaCha20Poly1305 { methods: [new] }
+  class Sha256 { methods: [new, _update, _finish] }
+  class XChaCha20Poly1305 { methods: [new, _encrypt, _decrypt] }
 namespace baml.csv:
   class Error { methods: [] }
   enum ErrorKind
@@ -120,7 +121,7 @@ namespace baml.errors:
 namespace baml.events:
 namespace baml.fs:
   class DirEntry { methods: [] }
-  class File { methods: [text, bytes, close, seek_from, write] }
+  class File { methods: [text, bytes, _read, _bytes, close, seek_from, _write_some, _flush, write] }
   class Lock { methods: [close] }
   class Metadata { methods: [] }
   class MkdirOptions { methods: [] }
@@ -162,7 +163,7 @@ namespace baml.glob:
   class ScanOptions { methods: [] }
   function new
 namespace baml.hash:
-  class DefaultHasher { methods: [new] }
+  class DefaultHasher { methods: [new, _write, _finish] }
   type Hasher
 namespace baml.host:
   class Value { methods: [] }
@@ -262,7 +263,7 @@ namespace baml.media:
 namespace baml.net:
   class Datagram { methods: [] }
   class TcpListener { methods: [bind, accept, close] }
-  class TcpStream { methods: [connect, _connect, close] }
+  class TcpStream { methods: [connect, _connect, _read, _write_some, close] }
   class UdpSocket { methods: [bind, send_to, _send_to, recv_from, _recv_from, close] }
 namespace baml.ops:
   type Add
@@ -315,10 +316,10 @@ namespace baml.path:
   function join
   function parent
 namespace baml.random:
-  class ChaCha20 { methods: [new, _new] }
+  class ChaCha20 { methods: [new, _new, _random, _random_int] }
   type Rng
-  class SystemRandom { methods: [get] }
-  class Xoshiro256PlusPlus { methods: [new, _new] }
+  class SystemRandom { methods: [get, _random, _random_int] }
+  class Xoshiro256PlusPlus { methods: [new, _new, _random, _random_int] }
 namespace baml.regex:
   class Error { methods: [] }
   enum ErrorKind
@@ -364,11 +365,11 @@ namespace baml.sys:
   class ProcessExit { methods: [ok] }
   type ProcessInput
   class ProcessOutput { methods: [ok] }
-  class ReadPipe { methods: [close, lines] }
+  class ReadPipe { methods: [close, lines, _read] }
   class ReadPipeLines { methods: [] }
   type Stdio
   class Subprocess { methods: [pid, wait, kill, close] }
-  class WritePipe { methods: [close] }
+  class WritePipe { methods: [close, _write_some, _flush] }
   class _ProcessOptions { methods: [] }
   class _SubprocessState { methods: [wait, kill, close] }
   function _run

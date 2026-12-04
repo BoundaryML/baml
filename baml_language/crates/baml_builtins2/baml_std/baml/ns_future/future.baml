@@ -34,9 +34,7 @@ class Future<T, E> {
     ///
     /// Returns `true` if this call fired the token, `false` if the future was
     /// already settled or cancellation was already requested.
-    function cancel(self) -> bool throws never {
-        $rust_function
-    }
+    rust function cancel(self) -> bool throws never
 
     /// `true` if the future has reached a terminal state (Ready, Error,
     /// or Cancelled). Once `true`, this method's result never changes.
@@ -76,10 +74,8 @@ class Future<T, E> {
 
     /// Return the current state of the future as a [`State`]
     /// variant.
-    //baml:mut_vm
-    function state(self) -> State throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function state(self) -> State throws never
 
     /// Where the task settling this future is right now: its stack, outermost
     /// frame first, standard-library frames left out. `null` once the future
@@ -103,24 +99,20 @@ class Future<T, E> {
     }
 
     /// (internal) The id the engine knows this future's task by.
-    function _id(self) -> int throws never {
-        $rust_function
-    }
+    rust function _id(self) -> int throws never
 }
 
 /// (internal) What holds up the task settling future `future_id`: that
 /// task, every task it waits on, directly or through others, and any deadlock
 /// among them, as the stuck-task report prints them. Empty when no task
 /// settles it. The engine answers it, pausing every task to read it.
-function _task_report(future_id: int) -> string throws never {
-    $rust_io_function
-}
+//rust:async
+rust function _task_report(future_id: int) -> string throws never
 
 /// (internal) The stack of the task settling future `future_id`, or `null`
 /// when no task does. The engine answers it, pausing every task to read it.
-function _task_stack(future_id: int) -> root.errors.StackTrace? throws never {
-    $rust_io_function
-}
+//rust:async
+rust function _task_stack(future_id: int) -> root.errors.StackTrace? throws never
 
 // BEP-034 combinators over a homogeneous array of futures (all sharing value
 // type `T` and error type `E`). The inputs are already running, so awaiting
@@ -238,11 +230,9 @@ class AllFailed<E> {
 /// order. The inputs are already running, so this only decides *which* settled
 /// first; it never re-throws (callers `await futures[i]` to observe the value
 /// or error).
-//baml:mut_vm
-//baml:may_yield
-function __await_any<T, E>(futures: root.future.Future<T, E>[]) -> int throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function __await_any<T, E>(futures: root.future.Future<T, E>[]) -> int throws never
 
 /// Settle with the FIRST future to settle, whether it succeeds or fails; the
 /// remaining futures are cancelled (JS `Promise.race`). A fast failure from

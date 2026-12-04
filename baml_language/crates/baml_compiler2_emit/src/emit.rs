@@ -3991,7 +3991,7 @@ fn realized_type_tag(ty: &RealizedTy) -> Option<i64> {
 // ============================================================================
 
 /// Whether `term` is a call the emitter runs with `SysOp`: its callee is a
-/// function declared `$rust_io_function`, and its operands are that
+/// function declared IO `rust function`, and its operands are that
 /// function's own layout (no checked layout, no trace, no leading type
 /// arguments).
 fn is_io_call<T: EmitTarget>(target: &T, term: &Terminator) -> bool {

@@ -15,22 +15,19 @@ class ScanOptions {
 }
 
 /// A compiled glob pattern. Create one with `baml.glob.new(pattern)`.
-class Glob {
+rust class Glob {
     /// Scans the filesystem and returns all paths matching this glob pattern.
     /// Pass a `string` start path or a `ScanOptions` object for more control.
-    function scan(self, start: string | ScanOptions) -> string[] throws root.errors.Io {
-        $rust_io_function
-    }
+    //rust:async
+    rust function scan(self, start: string | ScanOptions) -> string[] throws root.errors.Io
 
     /// Returns `true` if `path` matches this glob pattern.
     ///
     /// Pure pattern matching against the already-compiled pattern — it touches
     /// no filesystem, so there is nothing for it to throw.
-    function matches(self, path: string) -> bool throws never {
-        $rust_io_function
-    }
+    //rust:async
+    rust function matches(self, path: string) -> bool throws never
 
-    @@rust_type("Glob")
 }
 
 /// Compiles a glob `pattern` and returns a `Glob` object for scanning or matching.
@@ -38,6 +35,5 @@ class Glob {
 /// # Throws
 ///
 /// - `ParseError` if `pattern` is not a well-formed glob.
-function new(pattern: string) -> Glob throws root.errors.ParseError {
-    $rust_io_function
-}
+//rust:async
+rust function new(pattern: string) -> Glob throws root.errors.ParseError

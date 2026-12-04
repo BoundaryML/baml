@@ -451,7 +451,7 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         docstring: None,
         header_title: None,
         is_tagged_template_tag: false,
-        directives: crate::ast::NativeDirectives::default(),
+        directives: crate::ast::RustDirectives::NONE,
         trace_hook: None,
         span,
         name_span: span,

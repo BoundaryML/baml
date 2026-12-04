@@ -2349,9 +2349,6 @@ fn tir_type_error_to_diagnostic_id(
         // Interface impl conformance (BEP-044, E0113–E0139): tir2 owns these and
         // check.rs surfaces them via `check_interfaces`.
         TirTypeError::MissingInterfaceMethod { .. } => DiagnosticId::MissingInterfaceMethod,
-        TirTypeError::GenericSysOpMethodInInterfaceImpl { .. } => {
-            DiagnosticId::GenericSysOpMethodInInterfaceImpl
-        }
         TirTypeError::OutOfBodyImplementsInClassOnlyInterface { .. } => {
             DiagnosticId::OutOfBodyImplementsInClassOnlyInterface
         }
@@ -3280,14 +3277,12 @@ interface Pair<A, B> {
     #[test]
     fn check_file_reports_builtin_function_default_constraints() {
         let (db, file) = single_file(
-            r#"function BadBuiltin(
+            r#"rust function BadBuiltin(
   a: int = b,
   b: int = 1,
   label: string = 2,
   required: int
-) -> int {
-  $rust_function
-}
+) -> int
 "#,
         );
 
@@ -3324,9 +3319,7 @@ interface Pair<A, B> {
             r#"class Counter {
   value int
 
-  function Current(self = null) -> int {
-    $rust_function
-  }
+  rust function Current(self = null) -> int
 }
 "#,
         );

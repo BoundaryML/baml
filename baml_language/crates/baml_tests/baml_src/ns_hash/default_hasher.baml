@@ -1,4 +1,4 @@
-// `baml.hash.DefaultHasher` keeps its state in Rust (`@@rust_type`). It is
+// `baml.hash.DefaultHasher` keeps its state in Rust (`rust class`). It is
 // still an instance of its class: `match` and `==` treat it as one, it hashes
 // the same whichever way it is reached, and it prints as its class.
 

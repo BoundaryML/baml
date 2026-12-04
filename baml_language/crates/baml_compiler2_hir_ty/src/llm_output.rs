@@ -116,7 +116,7 @@ impl JsonDefs<DeclName> for CompilerDefs<'_> {
         let DeclRef::Source(class) = crate::layout::class_ref_of(self.db, head).ok_or(())? else {
             return Err(());
         };
-        // A `@@rust_type` class or a capability is built only by the runtime.
+        // A `rust class` or a capability is built only by the runtime.
         if crate::layout::class_crossing(self.db, DeclRef::Source(class)).runtime_owned() {
             return Ok(JsonClass::RuntimeOwned);
         }

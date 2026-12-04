@@ -1,5 +1,5 @@
 // End-to-end tests for the broad `==` driver `baml.ops.equals_equals` (the
-// may-yield `$rust_function` worklist in `package_baml::ops`), plus the sibling
+// may-yield `rust function` worklist in `package_baml::ops`), plus the sibling
 // comparison surface `baml.ops.Compare` — reached both by method call and, since
 // ordering operators gained an interface lowering, by `<` `<=` `>` `>=`.
 //

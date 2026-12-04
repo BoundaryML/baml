@@ -3,7 +3,7 @@
 //!
 //! Dispatch and the class constructors are generated from
 //! `baml_std/reflect/reflect.baml` by `baml_builtins2_codegen`: declaring a
-//! `$rust_function` there adds a required [`BamlPackageReflect`] method here,
+//! `rust function` there adds a required [`BamlPackageReflect`] method here,
 //! and each class gets a `copy::` struct whose fields are compiler-checked.
 //! `reflect.Type.of` is a compiler intrinsic; `reflect.Type.of_value` lives in
 //! [`crate::package_reflect::type_class`].
@@ -1290,11 +1290,14 @@ impl BamlClassPackage for PackageReflectImpl {
         find_function(vm, *package, name)
     }
 
-    fn classes(vm: &mut BexVm, package: &Value) -> IndexMap<bex_str::BexStr, Value> {
+    fn classes(
+        vm: &mut BexVm,
+        package: &Value,
+    ) -> Result<IndexMap<bex_str::BexStr, Value>, VmRustFnError> {
         let Ok(ptr) = package_object(vm, *package) else {
-            return IndexMap::new();
+            return Ok(IndexMap::new());
         };
-        exported_declarations(vm, ptr, |package| &package.classes)
+        Ok(exported_declarations(vm, ptr, |package| &package.classes)
             .into_iter()
             .map(|(name, class)| {
                 (
@@ -1302,37 +1305,48 @@ impl BamlClassPackage for PackageReflectImpl {
                     package_class_type(vm, class),
                 )
             })
-            .collect()
+            .collect())
     }
 
-    fn enums(vm: &mut BexVm, package: &Value) -> IndexMap<bex_str::BexStr, Value> {
+    fn enums(
+        vm: &mut BexVm,
+        package: &Value,
+    ) -> Result<IndexMap<bex_str::BexStr, Value>, VmRustFnError> {
         let Ok(ptr) = package_object(vm, *package) else {
-            return IndexMap::new();
+            return Ok(IndexMap::new());
         };
-        exported_declarations(vm, ptr, |package| &package.enums)
+        Ok(exported_declarations(vm, ptr, |package| &package.enums)
             .into_iter()
             .map(|(name, enm)| (display_local_name(&name).into(), package_enum_type(vm, enm)))
-            .collect()
+            .collect())
     }
 
-    fn interfaces(vm: &mut BexVm, package: &Value) -> IndexMap<bex_str::BexStr, Value> {
+    fn interfaces(
+        vm: &mut BexVm,
+        package: &Value,
+    ) -> Result<IndexMap<bex_str::BexStr, Value>, VmRustFnError> {
         let Ok(ptr) = package_object(vm, *package) else {
-            return IndexMap::new();
+            return Ok(IndexMap::new());
         };
-        exported_declarations(vm, ptr, |package| &package.interfaces)
-            .into_iter()
-            .map(|(name, interface)| {
-                (
-                    display_local_name(&name).into(),
-                    package_interface_type(vm, interface),
-                )
-            })
-            .collect()
+        Ok(
+            exported_declarations(vm, ptr, |package| &package.interfaces)
+                .into_iter()
+                .map(|(name, interface)| {
+                    (
+                        display_local_name(&name).into(),
+                        package_interface_type(vm, interface),
+                    )
+                })
+                .collect(),
+        )
     }
 
-    fn functions(vm: &mut BexVm, package: &Value) -> IndexMap<bex_str::BexStr, Value> {
+    fn functions(
+        vm: &mut BexVm,
+        package: &Value,
+    ) -> Result<IndexMap<bex_str::BexStr, Value>, VmRustFnError> {
         let Ok(ptr) = package_object(vm, *package) else {
-            return IndexMap::new();
+            return Ok(IndexMap::new());
         };
         // Every free function along the export chain, each under the first
         // package that exports its name, with the package it lives in.
@@ -1363,17 +1377,20 @@ impl BamlClassPackage for PackageReflectImpl {
                 functions.insert(name.clone(), package_ptr);
             }
         }
-        functions
+        Ok(functions
             .into_iter()
             .filter_map(|(name, owner)| {
                 function_type(vm, owner, &name).map(|ty| (display_local_name(&name).into(), ty))
             })
-            .collect()
+            .collect())
     }
 
-    fn globals(vm: &mut BexVm, package: &Value) -> IndexMap<bex_str::BexStr, Value> {
+    fn globals(
+        vm: &mut BexVm,
+        package: &Value,
+    ) -> Result<IndexMap<bex_str::BexStr, Value>, VmRustFnError> {
         let Ok(ptr) = package_object(vm, *package) else {
-            return IndexMap::new();
+            return Ok(IndexMap::new());
         };
         // Every top-level binding along the export chain, each under the
         // first package that exports its name. One `$init` has not reached
@@ -1396,7 +1413,7 @@ impl BamlClassPackage for PackageReflectImpl {
                 }
             }
         }
-        globals
+        Ok(globals)
     }
 
     fn get_global(
@@ -1415,26 +1432,26 @@ impl BamlClassPackage for PackageReflectImpl {
         find_global(vm, *package, name)
     }
 
-    fn root(vm: &mut BexVm) -> Value {
+    fn root(vm: &mut BexVm) -> Result<Value, VmRustFnError> {
         let package = vm.packages.root();
-        copy::Package {
+        Ok(copy::Package {
             _inner: Value::object(package),
         }
-        .to_value(vm)
+        .to_value(vm))
     }
 
-    fn diagnostics(vm: &mut BexVm, package: &Value) -> Vec<Value> {
+    fn diagnostics(vm: &mut BexVm, package: &Value) -> Result<Vec<Value>, VmRustFnError> {
         let Ok(ptr) = package_object(vm, *package) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let diagnostics = match vm.get_object(ptr) {
             Object::Package(package) => package.diagnostics.clone(),
             _ => Vec::new(),
         };
-        diagnostics
+        Ok(diagnostics
             .iter()
             .map(|diagnostic| diagnostic_value(vm, diagnostic))
-            .collect()
+            .collect())
     }
 }
 

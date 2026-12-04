@@ -1,6 +1,6 @@
-//! Instances of `@@rust_type` classes.
+//! Instances of `rust class` types.
 //!
-//! A class tagged `@@rust_type` keeps its state in Rust rather than in BAML
+//! A class tagged `rust class` keeps its state in Rust rather than in BAML
 //! fields. Its instance is one heap object: the class it belongs to, the type
 //! arguments it was built at, and the state itself, which no BAML code can
 //! name, read, or reassign. That is what keeps the state tied to exactly one
@@ -18,7 +18,7 @@ use baml_base::RustPayloadKind;
 
 use crate::{BexRustData, HeapPtr};
 
-/// The instance of a `@@rust_type` class.
+/// The instance of a `rust class`.
 ///
 /// The class and type arguments are what a field-backed instance's cell
 /// holds (see [`InstanceRef`](crate::InstanceRef)); the payload stands in for
@@ -40,7 +40,7 @@ pub struct RustInstance {
 }
 
 /// The payload type of each kind, named as the kind: what a native reads
-/// from, and builds, an instance of a class tagged `@@rust_type("Kind")`.
+/// from, and builds, an instance of a class tagged `rust class("Kind")`.
 pub mod payload {
     use std::sync::Arc;
 
@@ -142,7 +142,7 @@ pub mod payload {
     pub type Ticket = Arc<crate::Waiter>;
 }
 
-/// The state behind a `@@rust_type` instance, one variant per kind.
+/// The state behind a `rust class` instance, one variant per kind.
 ///
 /// A variant decides its own ownership, and its type's `Clone` carries the
 /// decision, so a deep copy is a clone. State the VM owns is a plain value
@@ -196,7 +196,7 @@ pub enum RustPayload {
 }
 
 impl RustPayload {
-    /// The kind this payload is, which the class's `@@rust_type` names.
+    /// The kind this payload is, which the class's `rust class` names.
     pub fn kind(&self) -> RustPayloadKind {
         match self {
             Self::Foreign(_) => RustPayloadKind::Foreign,

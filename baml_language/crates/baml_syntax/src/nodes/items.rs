@@ -45,16 +45,22 @@ pub struct LetItem {
 
 /// `function name<G>(params) -> R throws E { body }`. Also a class method,
 /// an interface default method, and an implements-block method.
+///
+/// `rust function name(params) -> R throws E` is a rust function and
+/// `builtin function …` a builtin function: neither has a body, and `body`
+/// is `None`. Every other function has one, so its `body` is `Some`, missing
+/// or not.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionDef {
     pub docs: List<AnyDoc>,
+    pub modifier: Option<Token![FunctionModifier]>,
     pub kw: Token!["function"],
     pub name: Result<Id<Name>, Missing>,
     pub generics: Option<Id<GenericParamList>>,
     pub params: Result<Id<ParamList>, Missing>,
     pub ret: Result<Id<ReturnType>, Missing>,
     pub throws: Option<Id<ThrowsClause>>,
-    pub body: Result<AnyFunctionBody, Missing>,
+    pub body: Option<Result<AnyFunctionBody, Missing>>,
 }
 
 /// `-> T` (or `=> T`, accepted in its place).
@@ -126,9 +132,12 @@ pub enum AnyStringLike {
 // Classes, enums, interfaces, implementations
 // ---------------------------------------------------------------------------
 
+/// `class Name<G> { members }`, or `rust class Name<G> { members }`: a
+/// rust class, whose state is a Rust value.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClassDef {
     pub docs: List<AnyDoc>,
+    pub rust: Option<Token!["rust"]>,
     pub kw: Token!["class"],
     pub name: Result<Id<Name>, Missing>,
     pub generics: Option<Id<GenericParamList>>,
@@ -503,26 +512,17 @@ pub struct Directive {
 /// Which directive a [`Directive`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DirectiveKind {
-    /// `//baml:mut_self`
-    MutSelf,
-    /// `//baml:vm`
-    Vm,
-    /// `//baml:mut_vm`
-    MutVm,
-    /// `//baml:may_yield`
-    MayYield,
-    /// `//baml:fallible`
-    Fallible,
     /// `//baml:tagged_string`
     TaggedString,
     /// `//baml:trace_passthrough`
     TracePassthrough,
-    /// `//baml:local_twin`
-    LocalTwin,
-    /// `//baml:runtime_only`
-    RuntimeOnly,
     /// `//baml:in_class_only`
     InClassOnly,
+    /// `//rust:async`: the Rust method of a rust function is async and may
+    /// suspend the task.
+    RustAsync,
+    /// `//rust:gc`: the Rust method of a rust function reaches the BAML heap.
+    RustGc,
     /// `/// baml:$trace=path.to.hook`; the path is
     /// [`DirectiveKind::trace_hook_path`] of the token's text, valid by
     /// construction.
@@ -530,21 +530,28 @@ pub enum DirectiveKind {
 }
 
 impl DirectiveKind {
-    /// The directive `//baml:<name>` names, if any.
-    pub fn named(name: &str) -> Option<Self> {
-        Some(match name.trim_end() {
-            "mut_self" => Self::MutSelf,
-            "vm" => Self::Vm,
-            "mut_vm" => Self::MutVm,
-            "may_yield" => Self::MayYield,
-            "fallible" => Self::Fallible,
+    /// The directive a `//baml:<name>` or `//rust:<name>` comment names, if
+    /// any.
+    pub fn of_comment(comment: &str) -> Option<Self> {
+        if let Some(name) = comment.strip_prefix("//rust:") {
+            return Some(match name.trim_end() {
+                "async" => Self::RustAsync,
+                "gc" => Self::RustGc,
+                _ => return None,
+            });
+        }
+        Some(match comment.strip_prefix("//baml:")?.trim_end() {
             "tagged_string" => Self::TaggedString,
             "trace_passthrough" => Self::TracePassthrough,
-            "local_twin" => Self::LocalTwin,
-            "runtime_only" => Self::RuntimeOnly,
             "in_class_only" => Self::InClassOnly,
             _ => return None,
         })
+    }
+
+    /// Whether this is a `//rust:` directive, which applies only to a rust
+    /// function.
+    pub const fn is_rust(self) -> bool {
+        matches!(self, Self::RustAsync | Self::RustGc)
     }
 
     /// What follows `baml:$trace` in a comment of either spelling

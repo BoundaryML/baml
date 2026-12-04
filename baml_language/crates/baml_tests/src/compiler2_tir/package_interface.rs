@@ -1055,7 +1055,7 @@ fn stdlib_impls_export_and_int_equals_is_complete() {
     assert_eq!(
         eq.sig.builtin_kind,
         Some(baml_compiler2_ast::BuiltinKind::Vm),
-        "`$rust_function` bodies keep their builtin kind"
+        "`rust function` bodies keep their builtin kind"
     );
 }
 

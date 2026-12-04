@@ -1628,7 +1628,7 @@ pub fn function_is_interface_body<'db>(
     }
 }
 
-/// Whether `func` is an I/O function written in Rust (`$rust_io_function`),
+/// Whether `func` is an I/O function written in Rust (IO `rust function`),
 /// declared in source. A call to one hands control to the engine and resumes
 /// later: it is a suspension point, has no body to inline, and the bytecode
 /// emitter gives it its own instruction.
@@ -10039,7 +10039,7 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// The I/O function (`$rust_io_function`) `callee` names, if it names one.
+    /// The I/O function (IO `rust function`) `callee` names, if it names one.
     fn io_callee(&self, callee: AstExprId) -> Option<FunctionLoc<'db>> {
         let is_io = |fl: FunctionLoc<'db>| is_io_function(self.db, DeclRef::Source(fl));
         // ── Path callee (single- or multi-segment) ─────────────────────────────
@@ -10194,7 +10194,7 @@ impl<'db> LoweringContext<'_, 'db> {
             .saturating_sub(declared_type_value_params)
     }
 
-    /// Check if the callee resolves to a `$compiler_intrinsic` function and return the
+    /// Check if the callee resolves to a `builtin function` function and return the
     /// corresponding `IntrinsicOp`. Follows the same resolution pattern as
     /// `io_callee`.
     fn check_intrinsic(&self, callee: AstExprId) -> Option<IntrinsicOp> {

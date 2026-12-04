@@ -62,6 +62,28 @@ pub enum LoweringDiagnostic {
     /// The `instanceof` operator was used; it has been removed. Use `match` instead.
     InstanceofRemoved { span: TextRange },
 
+    /// A `rust function` or `builtin function` with a body: it is implemented
+    /// outside BAML.
+    BodyOnBodilessFunction {
+        keyword: &'static str,
+        span: TextRange,
+    },
+    /// A `rust function` or `builtin function` in an interface, `implement`
+    /// or `implements` block.
+    BodilessFunctionInBlock {
+        keyword: &'static str,
+        block: &'static str,
+        span: TextRange,
+    },
+    /// A `//rust:` directive on a function that is not a `rust function`.
+    RustDirectiveWithoutRustFunction { directive: String, span: TextRange },
+    /// A `rust function` or `builtin function` whose `throws` clause leaves
+    /// an open `_` slot: with no body, there is nothing to infer it from.
+    OpenThrowsOnBodilessFunction {
+        keyword: &'static str,
+        span: TextRange,
+    },
+
     /// A `${}` interpolation with no expression inside.
     EmptyInterpolation { span: TextRange },
 
@@ -249,6 +271,41 @@ impl LoweringDiagnostic {
                 )
                 .with_phase(DiagnosticPhase::Hir);
             }
+            LoweringDiagnostic::BodyOnBodilessFunction { keyword, span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                format!("a `{keyword} function` has no body: it is implemented outside BAML"),
+                *span,
+                "remove this body",
+            ),
+            LoweringDiagnostic::BodilessFunctionInBlock {
+                keyword,
+                block,
+                span,
+            } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                format!("a `{keyword} function` cannot be declared in {block}"),
+                *span,
+                "give the method a body that calls a rust function declared outside the block",
+            ),
+            LoweringDiagnostic::RustDirectiveWithoutRustFunction { directive, span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                format!("`{directive}` applies only to a `rust function`"),
+                *span,
+                "this function is not a `rust function`",
+            ),
+            LoweringDiagnostic::OpenThrowsOnBodilessFunction { keyword, span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                format!(
+                    "a `{keyword} function` must declare every error it throws: it has no body \
+                     to infer `_` from"
+                ),
+                *span,
+                "name the errors, or write `throws never`",
+            ),
             LoweringDiagnostic::InstanceofRemoved { span } => (
                 DiagnosticId::RemovedFeature,
                 Severity::Error,

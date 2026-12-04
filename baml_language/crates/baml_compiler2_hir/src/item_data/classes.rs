@@ -18,6 +18,9 @@ pub struct ClassData<'db> {
     pub name: Name,
     /// Generic type parameters, each with its conjunction of bounds.
     pub generic_params: Vec<GenericParamData>,
+    /// `Some` for a `rust class`, with the kind of its Rust state: it
+    /// declares no fields, and only its own functions create an instance.
+    pub rust_type: Option<baml_base::RustPayloadKind>,
     /// Every type reference in this class's *signature* — bounds and field
     /// types. Scoped to the item, so edits to sibling items cannot renumber
     /// these ids.
@@ -90,6 +93,7 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
         ClassData {
             name: data.name.clone(),
             generic_params,
+            rust_type: data.is_rust.then(|| rust_payload_kind(db, file, &data.name)),
             type_refs: store,
             fields,
             methods: data
@@ -115,4 +119,24 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
                 .unwrap_or_default(),
         },
     )
+}
+
+/// The kind of Rust state of the `rust class` named `name` in `file`, looked
+/// up by the class's path (`baml.regex.Regex`).
+fn rust_payload_kind(
+    db: &dyn crate::Db,
+    file: baml_base::SourceFile,
+    name: &Name,
+) -> baml_base::RustPayloadKind {
+    let package = crate::file_package::file_package(db, file);
+    let path = package
+        .root
+        .self_name(db)
+        .into_iter()
+        .chain(package.namespace_path)
+        .chain(std::iter::once(name.clone()))
+        .map(|segment| segment.as_str().to_owned())
+        .collect::<Vec<_>>()
+        .join(".");
+    baml_base::RustPayloadKind::of_class(&path)
 }

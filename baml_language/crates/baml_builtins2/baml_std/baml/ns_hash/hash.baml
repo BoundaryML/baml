@@ -29,23 +29,26 @@ interface Hasher {
 /// "hello".hash(state)
 /// let result = state.finish();
 /// ```
-class DefaultHasher {
-    //baml:mut_vm
-    function new() -> DefaultHasher throws never {
-        $rust_function
-    }
+rust class DefaultHasher {
+    //rust:gc
+    rust function new() -> DefaultHasher throws never
+
+    /// (internal) The Rust implementation of `write`.
+    //rust:gc
+    rust function _write(self, bytes: uint8array) -> void throws never
+
+    /// (internal) The Rust implementation of `finish`.
+    //rust:gc
+    rust function _finish(self) -> int throws never
 
     implements Hasher {
-        //baml:vm
         function write(self, bytes: uint8array) -> void throws never {
-            $rust_function
+            self._write(bytes)
         }
 
-        //baml:vm
         function finish(self) -> int throws never {
-            $rust_function
+            self._finish()
         }
     }
 
-    @@rust_type("DefaultHasher")
 }

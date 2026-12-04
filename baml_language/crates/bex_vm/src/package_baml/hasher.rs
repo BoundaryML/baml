@@ -2,11 +2,11 @@ use std::{collections::hash_map::DefaultHasher, hash::Hasher as _};
 
 use bex_vm_types::{OwnedState, Value};
 
-use super::{
-    BamlClassHashDefaultHasher, BamlClassHashHasher_for_DefaultHasher, BamlNamespaceHash,
-    PackageBamlImpl, copy, view,
+use super::{BamlClassHashDefaultHasher, BamlNamespaceHash, PackageBamlImpl, copy, view};
+use crate::{
+    BexVm,
+    errors::{VmInternalError, VmRustFnError},
 };
-use crate::{BexVm, errors::VmInternalError};
 
 /// The hash of everything written so far to `hasher`, a
 /// `baml.hash.DefaultHasher`, as the VM's own structural hashing reads it.
@@ -39,18 +39,21 @@ fn with_hasher(vm: &mut BexVm, hasher: DefaultHasher) -> Value {
 }
 
 impl BamlClassHashDefaultHasher for PackageBamlImpl {
-    fn new(vm: &mut BexVm) -> Value {
-        new_state(vm)
-    }
-}
-
-impl BamlClassHashHasher_for_DefaultHasher for PackageBamlImpl {
-    fn write(_vm: &BexVm, hasher: &view::hash::DefaultHasher<'_>, bytes: &[u8]) {
-        hasher.payload().lock().write(bytes);
+    fn new(vm: &mut BexVm) -> Result<Value, VmRustFnError> {
+        Ok(new_state(vm))
     }
 
-    fn finish(_vm: &BexVm, hasher: &view::hash::DefaultHasher<'_>) -> i64 {
-        hasher.payload().lock().finish().cast_signed()
+    fn _write(vm: &mut BexVm, hasher: &Value, bytes: &[u8]) -> Result<(), VmRustFnError> {
+        let instance = vm.as_rust_instance(hasher)?;
+        view::hash::DefaultHasher { instance }
+            .payload()
+            .lock()
+            .write(bytes);
+        Ok(())
+    }
+
+    fn _finish(vm: &mut BexVm, hasher: &Value) -> Result<i64, VmRustFnError> {
+        Ok(finish_state(vm, *hasher)?.cast_signed())
     }
 }
 

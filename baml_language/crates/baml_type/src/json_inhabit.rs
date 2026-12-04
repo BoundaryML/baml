@@ -91,7 +91,7 @@ pub enum JsonClass<H: Head> {
     /// A class built from its fields: every field it declares, `@skip` ones
     /// included, in declaration order.
     Fields(Vec<JsonField<H>>),
-    /// A class whose state is the runtime's own (a `@@rust_type` class, a
+    /// A class whose state is the runtime's own (a `rust class`, a
     /// capability such as `reflect.Package`): it has values, and none of them
     /// has a JSON form.
     RuntimeOwned,

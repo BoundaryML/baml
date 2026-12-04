@@ -34,7 +34,7 @@ pub enum ClassCrossing {
 impl ClassCrossing {
     /// The crossing of the class `head`: a standard-library class with a
     /// rule of its own ([`BoundaryClass`], a media wrapper) crosses by that
-    /// rule; any other class crosses by its fields. A `@@rust_type` class
+    /// rule; any other class crosses by its fields. A `rust class`
     /// crosses by its kind instead ([`Self::of_kind`]).
     pub fn of_declaration(lang: LangRoots, head: &DeclName) -> Self {
         let is = |item: LangItem| DeclName::of_lang_item(lang, item).as_ref() == Some(head);
@@ -50,7 +50,7 @@ impl ClassCrossing {
             .map_or(Self::Fields, BoundaryClass::crossing)
     }
 
-    /// The crossing of a `@@rust_type` class of kind `kind`: a rendered
+    /// The crossing of a `rust class` of kind `kind`: a rendered
     /// prompt by its own value arm, a host's value as the
     /// host's reference, and any other state as a reference to the engine's
     /// instance.
@@ -98,7 +98,7 @@ impl ClassCrossing {
         }
     }
 
-    /// Whether the class's state is the runtime's own: a `@@rust_type` class
+    /// Whether the class's state is the runtime's own: a `rust class`
     /// (which crosses by reference or by a form of its own) or a capability
     /// such as `reflect.Package`. Such a class has no JSON form, hashes only
     /// through an explicit implementation, and no structural builder (a

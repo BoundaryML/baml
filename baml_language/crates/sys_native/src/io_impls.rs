@@ -198,7 +198,7 @@ impl io::IoNamespaceTime for NativeSysOps {
 // ============================================================================
 
 impl io::IoClassRandomSystemRandom for NativeSysOps {
-    fn random(
+    fn _random(
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,
@@ -228,7 +228,7 @@ impl io::IoClassRandomSystemRandom for NativeSysOps {
         }
     }
 
-    fn random_int(
+    fn _random_int(
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,
@@ -369,7 +369,7 @@ fn closed_err() -> VmBamlError {
 }
 
 impl FileResource for FsFileHandle {
-    fn read(self: Arc<Self>, limit: i64) -> OpOutput<Option<Vec<u8>>> {
+    fn _read(self: Arc<Self>, limit: i64) -> OpOutput<Option<Vec<u8>>> {
         let limit = match limit {
             ..=0 => return OpOutput::ok(Some(Vec::new())),
             1.. => usize::try_from(limit)
@@ -403,7 +403,7 @@ impl FileResource for FsFileHandle {
         })
     }
 
-    fn bytes(self: Arc<Self>) -> OpOutput<Vec<u8>> {
+    fn _bytes(self: Arc<Self>) -> OpOutput<Vec<u8>> {
         OpOutput::async_op(async move {
             use tokio::io::AsyncReadExt;
 
@@ -453,7 +453,7 @@ impl FileResource for FsFileHandle {
         })
     }
 
-    fn write_some(self: Arc<Self>, data: Vec<u8>) -> OpOutput<i64> {
+    fn _write_some(self: Arc<Self>, data: Vec<u8>) -> OpOutput<i64> {
         OpOutput::async_op(async move {
             use tokio::io::AsyncWriteExt;
 
@@ -477,7 +477,7 @@ impl FileResource for FsFileHandle {
         })
     }
 
-    fn flush(self: Arc<Self>) -> OpOutput<()> {
+    fn _flush(self: Arc<Self>) -> OpOutput<()> {
         OpOutput::async_op(async move {
             use tokio::io::AsyncWriteExt;
 
@@ -1382,7 +1382,7 @@ async fn receive_process_exit(
 }
 
 impl ReadPipeResource for ReadPipeHandle {
-    fn read(self: Arc<Self>, limit: i64) -> OpOutput<Option<Vec<u8>>> {
+    fn _read(self: Arc<Self>, limit: i64) -> OpOutput<Option<Vec<u8>>> {
         use tokio::io::AsyncReadExt as _;
 
         let limit = match limit {
@@ -1435,7 +1435,7 @@ impl ReadPipeResource for ReadPipeHandle {
 }
 
 impl WritePipeResource for WritePipeHandle {
-    fn write_some(self: Arc<Self>, data: Vec<u8>) -> OpOutput<i64> {
+    fn _write_some(self: Arc<Self>, data: Vec<u8>) -> OpOutput<i64> {
         use tokio::io::AsyncWriteExt as _;
 
         OpOutput::async_op(async move {
@@ -1464,7 +1464,7 @@ impl WritePipeResource for WritePipeHandle {
         })
     }
 
-    fn flush(self: Arc<Self>) -> OpOutput<()> {
+    fn _flush(self: Arc<Self>) -> OpOutput<()> {
         use tokio::io::AsyncWriteExt as _;
 
         OpOutput::async_op(async move {
@@ -2022,7 +2022,7 @@ impl io::IoClassNetTcpStream for NativeSysOps {
 }
 
 impl TcpStreamResource for NetTcpStreamHandle {
-    fn read(self: Arc<Self>, limit: i64) -> OpOutput<Option<Vec<u8>>> {
+    fn _read(self: Arc<Self>, limit: i64) -> OpOutput<Option<Vec<u8>>> {
         use tokio::io::AsyncReadExt;
 
         let limit = match limit {
@@ -2059,7 +2059,7 @@ impl TcpStreamResource for NetTcpStreamHandle {
         })
     }
 
-    fn write_some(self: Arc<Self>, data: Vec<u8>) -> OpOutput<i64> {
+    fn _write_some(self: Arc<Self>, data: Vec<u8>) -> OpOutput<i64> {
         use tokio::io::AsyncWriteExt;
 
         OpOutput::async_op(async move {
@@ -3307,7 +3307,7 @@ impl io::IoNamespaceAiInternal for NativeSysOps {
 
 // BEP-034 Future methods live on the heap `Object::Future` itself (atomic
 // state + SetOnce + cancel token) and are dispatched via the native-call
-// path (`$rust_function` in `ns_future/future.baml`), not through sys-ops.
+// path (`rust function` in `ns_future/future.baml`), not through sys-ops.
 // See `bex_vm::package_baml` for the trait impl.
 
 #[cfg(all(test, feature = "bundle-http"))]
