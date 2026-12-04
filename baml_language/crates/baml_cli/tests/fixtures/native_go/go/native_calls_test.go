@@ -551,11 +551,47 @@ func TestPanicFromANestedCallStaysAPanic(t *testing.T) {
 	}
 }
 
-// A callback result under string[] | int[] that only tag 16 can name.
-func TestCallbackReturnsAnEmptyListOfOneMember(t *testing.T) {
-	if os.Getenv("BAML_NATIVE_MEMBER_IN_REPLY") != "1" {
-		t.Skip("pending: needs the library to take tag 16 in host replies")
+// A value thrown as another Go type breaks the callback's contract: a
+// HostContractViolation panic with today's message.
+func TestContractViolationsArePanics(t *testing.T) {
+	if os.Getenv("BAML_NATIVE_PANIC_REPLY") != "1" {
+		t.Skip("pending: needs the library's PANIC reply (status 3)")
 	}
+	_, err := baml_sdk.CallCatch(context.Background(), func(context.Context, int64) (int64, error) {
+		return 0, baml_go.Throw("not a MyError")
+	}, 1)
+	failure := bamlError(t, err)
+	if failure.Kind != "panic" || failure.ClassName != "baml.panics.HostContractViolation" || !strings.Contains(failure.Message, "threw a Go string") {
+		t.Fatalf("mistyped throw = %#v", failure)
+	}
+}
+
+// A callback result and a function value argument under string[] | int[]
+// that only tag 16 can name (an empty list): accepted, as on today's Go back
+// end.
+func TestUnionsOfTwoListsInsideFunctionTypes(t *testing.T) {
+	if os.Getenv("BAML_NATIVE_MEMBER_IN_REPLY") != "1" {
+		t.Skip("pending: needs the library to take tag 16 in host replies and function value arguments")
+	}
+	ctx := context.Background()
+	for _, value := range []baml_sdk.StringListOrIntList{
+		baml_sdk.NewStringListOrIntListFromStringList([]string{}),
+		baml_sdk.NewStringListOrIntListFromIntList([]int64{}),
+		baml_sdk.NewStringListOrIntListFromIntList([]int64{1, 2}),
+	} {
+		n, err := baml_sdk.ListsFromCallback(ctx, func(context.Context, int64) baml_sdk.StringListOrIntList { return value }, 1)
+		if err != nil {
+			t.Fatalf("ListsFromCallback(%#v) = %d, %v", value, n, err)
+		}
+	}
+	reader, err := baml_sdk.MakeListsReader(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reader.Call(ctx, baml_sdk.NewStringListOrIntListFromStringList([]string{"a"})); got != 101 {
+		t.Fatalf("lists reader = %d", got)
+	}
+	reader.Call(ctx, baml_sdk.NewStringListOrIntListFromIntList([]int64{}))
 }
 
 // ------------------------------------------------- failures nobody awaited

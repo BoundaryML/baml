@@ -308,3 +308,23 @@ function make_token_maker() -> (x: int) -> baml.spawn.CancelToken throws never {
     baml.spawn.CancelToken.new()
   }
 }
+
+// A callback result only the member form can name: an empty list under two
+// list members.
+function lists_from_callback(f: (int) -> string[] | int[], x: int) -> int {
+  let r = f(x);
+  match (r) {
+    let s: string[] => s.length(),
+    let i: int[] => i.length(),
+  }
+}
+
+// A function value whose argument only the member form can name.
+function make_lists_reader() -> (xs: string[] | int[]) -> int throws never {
+  (xs: string[] | int[]) -> int {
+    match (xs) {
+      let s: string[] => s.length() + 100,
+      let i: int[] => i.length() + 200,
+    }
+  }
+}
