@@ -37,6 +37,8 @@ use crate::{
 pub(crate) struct Tables {
     /// Qualified library names of the classes and enums with a type number.
     types: Vec<String>,
+    /// The same types by their pool names, for their shapes.
+    type_names: Vec<Name>,
     type_index: HashMap<Name, usize>,
     /// (qualified library name, shape) per called function, by number.
     functions: RefCell<Vec<(String, String)>>,
@@ -84,6 +86,7 @@ impl Tables {
         for name in names {
             tables.type_index.insert(name.clone(), tables.types.len());
             tables.types.push(library_name(name));
+            tables.type_names.push(name.clone());
         }
         tables
     }
@@ -133,6 +136,17 @@ fn resolve<'a>(ty: &'a Ty, analysis: &'a Analysis) -> &'a Ty {
 
 /// Whether a type can cross on the native back end.
 pub(crate) fn check(ty: &Ty, analysis: &Analysis) -> Result<(), Unsupported> {
+    check_in(ty, analysis, &mut std::collections::HashSet::new())
+}
+
+/// [`check`], through the fields of the classes a type reaches (each once),
+/// so a union or function that reaches a class the library cannot carry is
+/// skipped too, and never gets codecs that would not compile.
+fn check_in(
+    ty: &Ty,
+    analysis: &Analysis,
+    seen: &mut std::collections::HashSet<Name>,
+) -> Result<(), Unsupported> {
     match resolve(ty, analysis) {
         Ty::Int
         | Ty::Float
@@ -145,37 +159,51 @@ pub(crate) fn check(ty: &Ty, analysis: &Analysis) -> Result<(), Unsupported> {
         | Ty::Unknown
         | Ty::Enum(_)
         | Ty::EnumVariant(..) => Ok(()),
-        Ty::List(inner) => check(inner, analysis),
+        Ty::List(inner) => check_in(inner, analysis, seen),
         Ty::Map { key, value } => {
-            check(key, analysis)?;
-            check(value, analysis)
+            check_in(key, analysis, seen)?;
+            check_in(value, analysis, seen)
         }
-        Ty::Tuple(items) => items.iter().try_for_each(|t| check(t, analysis)),
-        Ty::Union(items) => {
-            for item in items {
-                if !matches!(item, Ty::Null)
-                    && let Ty::Union(inner) = resolve(item, analysis)
-                    && unions::strip_null(inner).1
-                {
-                    return Err(unsupported(format!(
-                        "the union member `{item}` is a nullable union; the library flattens it \
-                         in a way the generated codec does not follow yet"
-                    )));
-                }
-                check(item, analysis)?;
-            }
-            Ok(())
+        Ty::Tuple(items) | Ty::Union(items) => {
+            items.iter().try_for_each(|t| check_in(t, analysis, seen))
         }
         Ty::Class(name, args) => {
             if !args.is_empty() {
                 return Err(unsupported(format!("generic class `{name}`")));
             }
             match analysis.crossing(name) {
-                Some(ClassCrossing::Fields) | None => Ok(()),
-                Some(other) => Err(unsupported(format!(
-                    "`{name}` crosses as {other:?}, which needs a handle; the library has none yet"
-                ))),
+                Some(ClassCrossing::Fields) | None => {}
+                Some(other) => {
+                    return Err(unsupported(format!(
+                        "`{name}` crosses as {other:?}, which needs a handle; the library has none yet"
+                    )));
+                }
             }
+            if let Some(private) = analysis
+                .native
+                .class_fields
+                .get(name)
+                .and_then(|fields| fields.iter().find(|f| f.name.as_str().starts_with('_')))
+            {
+                return Err(unsupported(format!(
+                    "`{name}` has a private field `{}`, so the library treats it as opaque (a \
+                     handle), which it cannot carry yet",
+                    private.name
+                )));
+            }
+            if !analysis.is_emitted(name) {
+                return Err(unsupported(format!("`{name}` is skipped")));
+            }
+            if seen.insert(name.clone())
+                && let Some(fields) = analysis.native.class_fields.get(name)
+            {
+                for field in fields {
+                    check_in(&field.ty, analysis, seen).map_err(|u| Unsupported {
+                        reason: format!("field `{}` of `{name}`: {}", field.name, u.reason),
+                    })?;
+                }
+            }
+            Ok(())
         }
         Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => Err(unsupported(
             "`json` (a recursive alias) has no form in the library's byte format yet",
@@ -208,7 +236,6 @@ pub(crate) fn function_shape(
     analysis: &Analysis,
 ) -> String {
     let mut out = String::from("(");
-    let mut seen = std::collections::HashSet::new();
     for (i, (name, ty, has_default)) in params.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -217,10 +244,30 @@ pub(crate) fn function_shape(
             out.push('?');
         }
         let _ = write!(out, "{name}:");
-        write_shape(&mut out, ty, analysis, &mut seen);
+        write_shape(&mut out, ty, analysis);
     }
     out.push_str(")->");
-    write_shape(&mut out, ret, analysis, &mut seen);
+    write_shape(&mut out, ret, analysis);
+    out
+}
+
+/// A class's or enum's own shape, checked against the library at load:
+/// the fields with their names and types, or the variants in order.
+pub(crate) fn type_shape(name: &Name, analysis: &Analysis) -> String {
+    let mut out = String::new();
+    if let Some(fields) = analysis.native.class_fields.get(name) {
+        out.push('{');
+        for (i, field) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{}:", field.name);
+            write_shape(&mut out, &field.ty, analysis);
+        }
+        out.push('}');
+    } else if let Some(variants) = analysis.native.enum_variants.get(name) {
+        let _ = write!(out, "#({})", variants.join(","));
+    }
     out
 }
 
@@ -234,13 +281,18 @@ fn literal_shape(lit: &baml_base::Literal) -> String {
         baml_base::Literal::Float(f) => f
             .parse::<f64>()
             .map_or_else(|_| f.clone(), |f| f.to_string()),
-        baml_base::Literal::Bigint(_) => "bigint".to_string(),
+        baml_base::Literal::Bigint(b) => format!("{b}n"),
     }
 }
 
-/// The members of a union as the library lists them: `null` stripped, and a
-/// member that is itself a union (through an alias) replaced by its own
-/// members, recursively. `type AB = A | B; AB | C` is `A | B | C`.
+/// The members of a union, flat: `null` stripped, and a member that is
+/// itself a union (through an alias, nullable or not) replaced by its own
+/// members, recursively. `type AB = A | B; AB | C` is `A | B | C`, and
+/// `type OIS = (int | string)?; OIS | bool` is `int | string | bool`.
+///
+/// The library sometimes keeps such a member nested (`<<int|string>|bool>?`);
+/// the generated code always uses the flat list, and the runtime rewrites
+/// the library's bytes when they are nested (`baml_native::check`).
 pub(crate) fn flat_arms<'a>(items: &'a [Ty], analysis: &'a Analysis) -> Vec<&'a Ty> {
     let mut out = Vec::new();
     for item in items {
@@ -248,35 +300,39 @@ pub(crate) fn flat_arms<'a>(items: &'a [Ty], analysis: &'a Analysis) -> Vec<&'a 
             continue;
         }
         match resolve(item, analysis) {
-            Ty::Union(inner) if unions::strip_null(inner).0.len() >= 2 => {
-                out.extend(flat_arms(inner, analysis));
-            }
+            Ty::Union(inner) => out.extend(flat_arms(inner, analysis)),
             _ => out.push(item),
         }
     }
     out
 }
 
-/// How many library members a union member stands for (1, or the flattened
-/// count of a union behind an alias).
-fn flat_count(ty: &Ty, analysis: &Analysis) -> usize {
-    match resolve(ty, analysis) {
-        Ty::Union(inner) if unions::strip_null(inner).0.len() >= 2 => {
-            flat_arms(inner, analysis).len()
-        }
-        _ => 1,
-    }
+/// Whether a union admits `null`: a `null` member, or a member that is a
+/// nullable union (through an alias).
+pub(crate) fn union_has_null(items: &[Ty], analysis: &Analysis) -> bool {
+    items.iter().any(|item| match resolve(item, analysis) {
+        Ty::Null => true,
+        Ty::Union(inner) => union_has_null(inner, analysis),
+        _ => false,
+    })
 }
 
-/// Classes and enums are spelled with their fields or variants the first
-/// time they appear in a shape, and by name after that (repeats and
-/// recursion), with no depth limit.
-fn write_shape(
-    out: &mut String,
-    ty: &Ty,
-    analysis: &Analysis,
-    seen: &mut std::collections::HashSet<Name>,
-) {
+/// Whether a union member is a nullable union behind an alias (`OIS` in
+/// `OIS | bool`): its Rust payload is an `Option`, and the union carries
+/// its own presence byte.
+fn nullable_member(ty: &Ty, analysis: &Analysis) -> bool {
+    !matches!(ty, Ty::Null)
+        && matches!(resolve(ty, analysis), Ty::Union(inner) if union_has_null(inner, analysis))
+}
+
+/// How many flat members a union member stands for.
+fn flat_count(ty: &Ty, analysis: &Analysis) -> usize {
+    flat_arms(std::slice::from_ref(ty), analysis).len()
+}
+
+/// Classes and enums are spelled by name (`@Name`): their bodies have their
+/// own shapes ([`type_shape`]), checked per type.
+fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
     match resolve(ty, analysis) {
         Ty::Int => out.push_str("int"),
         Ty::Float => out.push_str("float"),
@@ -285,47 +341,25 @@ fn write_shape(
         Ty::String => out.push_str("string"),
         Ty::Uint8Array => out.push_str("bytes"),
         Ty::Bigint => out.push_str("bigint"),
+        // The library describes a bigint literal as plain `bigint` (it does
+        // not carry the value yet); the value is checked on the host.
+        Ty::Literal(baml_base::Literal::Bigint(_), ..) => out.push_str("bigint"),
         Ty::Literal(lit, ..) => {
             let _ = write!(out, "lit:{}", literal_shape(lit));
         }
         Ty::Unknown => out.push_str("unknown"),
-        Ty::Enum(name) | Ty::EnumVariant(name, _) => {
-            let _ = write!(out, "{}", library_name(name));
-            if seen.insert(name.clone()) {
-                let variants = analysis
-                    .native
-                    .enum_variants
-                    .get(name)
-                    .map(|v| v.join(","))
-                    .unwrap_or_default();
-                let _ = write!(out, "#({variants})");
-            }
-        }
-        Ty::Class(name, _) => {
-            let _ = write!(out, "{}", library_name(name));
-            if seen.insert(name.clone())
-                && let Some(fields) = analysis.native.class_fields.get(name)
-            {
-                out.push('{');
-                for (i, field) in fields.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    let _ = write!(out, "{}:", field.name);
-                    write_shape(out, &field.ty, analysis, seen);
-                }
-                out.push('}');
-            }
+        Ty::Enum(name) | Ty::EnumVariant(name, _) | Ty::Class(name, _) => {
+            let _ = write!(out, "@{}", library_name(name));
         }
         Ty::List(inner) => {
-            write_shape(out, inner, analysis, seen);
+            write_shape(out, inner, analysis);
             out.push_str("[]");
         }
         Ty::Map { key, value } => {
             out.push_str("map<");
-            write_shape(out, key, analysis, seen);
+            write_shape(out, key, analysis);
             out.push(',');
-            write_shape(out, value, analysis, seen);
+            write_shape(out, value, analysis);
             out.push('>');
         }
         Ty::Tuple(items) => {
@@ -334,23 +368,23 @@ fn write_shape(
                 if i > 0 {
                     out.push(',');
                 }
-                write_shape(out, item, analysis, seen);
+                write_shape(out, item, analysis);
             }
             out.push(')');
         }
         Ty::Union(items) => {
-            let had_null = unions::strip_null(items).1;
+            let had_null = union_has_null(items, analysis);
             let arms = flat_arms(items, analysis);
             match arms.as_slice() {
                 [] => out.push_str("null"),
-                [only] => write_shape(out, only, analysis, seen),
+                [only] => write_shape(out, only, analysis),
                 arms => {
                     out.push('<');
                     for (i, arm) in arms.iter().enumerate() {
                         if i > 0 {
                             out.push('|');
                         }
-                        write_shape(out, arm, analysis, seen);
+                        write_shape(out, arm, analysis);
                     }
                     out.push('>');
                 }
@@ -419,21 +453,28 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
                 baml_base::Literal::String(s) => {
                     let s = s.as_str();
                     quote! {
-                        if ::std::convert::AsRef::<str>::as_ref(#place) != #s { w.invalid(#expected); }
+                        if ::std::convert::AsRef::<::core::primitive::str>::as_ref(#place) != #s { w.invalid(#expected); }
                     }
                 }
                 baml_base::Literal::Int(i) => quote! { if #v != #i { w.invalid(#expected); } },
                 baml_base::Literal::Bool(b) => quote! { if #v != #b { w.invalid(#expected); } },
-                baml_base::Literal::Float(_) | baml_base::Literal::Bigint(_) => {
-                    quote! { let _ = #place; }
+                // A bigint literal crosses as a plain `bigint` (the library does
+                // not carry its value yet), so its value is written too.
+                baml_base::Literal::Bigint(_) => {
+                    let value = literal(lit);
+                    quote! {
+                        if #v != #value { w.invalid(#expected); }
+                        w.bigint(#place);
+                    }
                 }
+                baml_base::Literal::Float(_) => quote! { let _ = #place; },
             }
         }
         Ty::Unknown => quote! { ::baml_bridge::encode_dynamic(#place, w); },
         Ty::EnumVariant(name, variant) => {
             let path = translate_ty::type_path(name, analysis);
             let variant_ident = idents::ident(analysis.names.variant(name, variant));
-            let expected = format!("{name}.{variant}");
+            let expected = format!("{}.{variant}", library_name(name));
             quote! {
                 if #v != #path::#variant_ident { w.invalid(#expected); }
                 ::baml_bridge::codec::Encode::encode(#place, w);
@@ -470,6 +511,17 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
             let (arms, had_null) = unions::strip_null(items);
             match (arms.as_slice(), had_null) {
                 ([], _) => quote! { let _ = #place; },
+                // `T?` where `T` is itself a nullable union: `T` carries the
+                // presence byte (`None` and `Some(None)` are both null).
+                ([only], true) if nullable_member(only, analysis) => {
+                    let inner = encode(only, &quote! { __some }, ctx);
+                    quote! {
+                        match #place {
+                            ::std::option::Option::Some(__some) => { #inner }
+                            ::std::option::Option::None => w.bool(false),
+                        }
+                    }
+                }
                 // `T?`: a presence byte, then `T`.
                 ([only], true) => {
                     let inner = encode(only, &quote! { __some }, ctx);
@@ -481,15 +533,13 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
                     }
                 }
                 ([only], false) => encode(only, place, ctx),
-                // A union is self-describing from host to library.
-                (_, false) => {
-                    quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(#place, w); }
-                }
+                // A union is self-describing from host to library (a union
+                // with a nullable member writes its own presence byte first).
+                (_, false) => quote! { ::baml_bridge::codec::Encode::encode(#place, w); },
                 (_, true) => quote! {
                     match #place {
                         ::std::option::Option::Some(__some) => {
-                            w.bool(true);
-                            ::baml_bridge::codec::EncodeDynamic::encode_dynamic(__some, w);
+                            ::baml_bridge::codec::Union::encode_present(__some, w);
                         }
                         ::std::option::Option::None => w.bool(false),
                     }
@@ -512,9 +562,41 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
         Ty::Uint8Array => quote! { r.bytes()? },
         Ty::Bigint => quote! { r.bigint()? },
         Ty::Null => quote! { () },
+        // The library does not carry a bigint literal's value yet: check it.
+        Ty::Literal(lit @ baml_base::Literal::Bigint(_), ..) => {
+            let value = literal(lit);
+            let expected = literal_shape(lit);
+            quote! {{
+                let __value = r.bigint()?;
+                if __value != #value {
+                    return ::std::result::Result::Err(::baml_bridge::DecodeError::WrongType {
+                        expected: #expected,
+                        got: "another bigint",
+                    });
+                }
+                __value
+            }}
+        }
+        // A variant type (`Color.Red`): the library describes the enum, so
+        // the variant is checked here.
+        Ty::EnumVariant(name, variant) => {
+            let path = translate_ty::type_path(name, analysis);
+            let variant_ident = idents::ident(analysis.names.variant(name, variant));
+            let expected = format!("{}.{variant}", library_name(name));
+            quote! {{
+                let __value: #path = ::baml_bridge::codec::Decode::decode(r)?;
+                if __value != #path::#variant_ident {
+                    return ::std::result::Result::Err(::baml_bridge::DecodeError::WrongType {
+                        expected: #expected,
+                        got: "another variant",
+                    });
+                }
+                __value
+            }}
+        }
         Ty::Literal(lit, ..) => literal(lit),
         Ty::Unknown => quote! { ::baml_bridge::decode_dynamic(r)? },
-        Ty::Class(..) | Ty::Enum(_) | Ty::EnumVariant(..) => {
+        Ty::Class(..) | Ty::Enum(_) => {
             quote! { ::baml_bridge::codec::Decode::decode(r)? }
         }
         Ty::List(inner) => {
@@ -547,6 +629,10 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
             let (arms, had_null) = unions::strip_null(items);
             match (arms.as_slice(), had_null) {
                 ([], _) => quote! { () },
+                ([only], true) if nullable_member(only, analysis) => {
+                    let inner = decode(only, ctx);
+                    quote! { ::std::option::Option::Some(#inner) }
+                }
                 ([only], true) => {
                     let inner = decode(only, ctx);
                     quote! { if r.bool()? { ::std::option::Option::Some(#inner) } else { ::std::option::Option::None } }
@@ -555,7 +641,7 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
                 (_, false) => quote! { ::baml_bridge::codec::Decode::decode(r)? },
                 (_, true) => quote! {
                     if r.bool()? {
-                        ::std::option::Option::Some(::baml_bridge::codec::Decode::decode(r)?)
+                        ::std::option::Option::Some(::baml_bridge::codec::Union::decode_present(r)?)
                     } else {
                         ::std::option::Option::None
                     }
@@ -705,7 +791,7 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
             quote! {
                 if r.u8()? == ::baml_bridge::tag::INSTANCE && {
                     let __id = r.u32()?;
-                    r.sdk_type(__id) == ::std::option::Option::Some(#k)
+                    r.is_type(__id, #k)?
                 } {
                     ::std::option::Option::Some(::baml_bridge::codec::Decode::decode(r)?)
                 } else {
@@ -718,7 +804,7 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
             quote! {
                 if r.u8()? == ::baml_bridge::tag::ENUM && {
                     let __id = r.u32()?;
-                    r.sdk_type(__id) == ::std::option::Option::Some(#k)
+                    r.is_type(__id, #k)?
                 } {
                     ::std::option::Option::Some(::baml_bridge::codec::Decode::decode(r)?)
                 } else {
@@ -815,7 +901,7 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
                                     r.seek(__start);
                                     let __read = #read;
                                     if let ::std::option::Option::Some(__v) = __read {
-                                        break ::std::option::Option::Some(Self_::#variant(__v));
+                                        break ::std::option::Option::Some(__BamlThrownUnion::#variant(__v));
                                     }
                                 }
                             }
@@ -824,7 +910,7 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
                                 quote! {
                                     r.seek(__start);
                                     if r.u8()? == ::baml_bridge::tag::STRING && r.string()? == #value {
-                                        break ::std::option::Option::Some(Self_::#variant);
+                                        break ::std::option::Option::Some(__BamlThrownUnion::#variant);
                                     }
                                 }
                             }
@@ -833,12 +919,12 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
                     let path = union_path(union_enum, ctx);
                     quote! {
                         {
-                            type Self_ = #path;
+                            type __BamlThrownUnion = #path;
                             let __start = r.position();
                             #[allow(clippy::never_loop)]
                             loop {
                                 #(#tries)*
-                                break ::std::option::Option::None::<Self_>;
+                                break ::std::option::Option::None::<__BamlThrownUnion>;
                             }
                         }
                     }
@@ -977,30 +1063,89 @@ pub(crate) fn enum_impls(name: &Name, enum_: &Enum, analysis: &Analysis) -> Toke
 /// member's typed form. The load-time shape check guarantees that order is
 /// the arm order here.
 pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
-    // A union with a member the library cannot carry only appears in
-    // signatures the native back end skipped: it gets no codecs.
-    if union_enum.arms.iter().any(|arm| match &arm.kind {
-        UnionArmKind::Payload(ty) => check(ty, ctx.analysis).is_err(),
-        UnionArmKind::StringLiteral(_) => false,
-    }) {
+    let analysis = ctx.analysis;
+    // A union that cannot cross only appears in signatures the native back
+    // end skipped: it gets no codecs, so nothing that cannot compile.
+    let as_ty = Ty::Union(
+        union_enum
+            .arms
+            .iter()
+            .filter_map(|arm| match &arm.kind {
+                UnionArmKind::Payload(ty) => Some(ty.clone()),
+                UnionArmKind::StringLiteral(_) => None,
+            })
+            .collect::<Vec<_>>()
+            .into(),
+    );
+    if check(&as_ty, analysis).is_err() {
         return TokenStream::new();
     }
     let ident = idents::ident(&union_enum.rust_name);
     let name = union_enum.rust_name.as_str();
+    // A member that is a nullable union (`OIS` in `OIS | bool`) makes the
+    // union carry its own presence byte; its null is that member's `None`.
+    let wire_optional = union_enum.arms.iter().any(|arm| match &arm.kind {
+        UnionArmKind::Payload(ty) => nullable_member(ty, analysis),
+        UnionArmKind::StringLiteral(_) => false,
+    });
     let mut dyn_arms = Vec::new();
+    let mut typed_arms = Vec::new();
     let mut decode_arms = Vec::new();
-    // Library member indexes are over the flattened members: a member that
-    // is a union behind an alias takes as many indexes as it has members,
-    // and decodes through its own enum's `decode_member`.
+    let mut null_value = None;
+    // Member indexes are over the flat member list (`flat_arms`): a member
+    // that is a union behind an alias takes a run of indexes.
     let mut offset = 0u32;
     for arm in &union_enum.arms {
         let variant = idents::ident(&arm.variant);
         match &arm.kind {
+            UnionArmKind::Payload(ty) if nullable_member(ty, analysis) => {
+                let inner_arms: Vec<Ty> = flat_arms(std::slice::from_ref(ty), analysis)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                let inner_ty = match inner_arms.as_slice() {
+                    [only] => only.clone(),
+                    _ => Ty::Union(inner_arms.clone().into()),
+                };
+                let dynamic = encode_dynamic(&inner_ty, &quote! { __value }, ctx);
+                dyn_arms.push(quote! {
+                    Self::#variant(::std::option::Option::None) => w.u8(::baml_bridge::tag::NULL),
+                    Self::#variant(::std::option::Option::Some(__value)) => { #dynamic }
+                });
+                typed_arms.push(quote! {
+                    Self::#variant(::std::option::Option::None) => w.bool(false),
+                    Self::#variant(::std::option::Option::Some(__value)) => { w.bool(true); #dynamic }
+                });
+                null_value
+                    .get_or_insert_with(|| quote! { Self::#variant(::std::option::Option::None) });
+                let count = u32::try_from(inner_arms.len()).expect("union arity fits u32");
+                let last = offset + count - 1;
+                let member = if offset == 0 {
+                    quote! { __index }
+                } else {
+                    quote! { __index - #offset }
+                };
+                if count > 1 {
+                    let payload = translate_ty::translate(ty, ctx)
+                        .unwrap_or_else(|u| panic!("native back end: union member: {}", u.reason));
+                    decode_arms.push(quote! {
+                        __index @ #offset..=#last => Self::#variant(::std::option::Option::Some(
+                            <<#payload as ::baml_bridge::codec::NullableUnion>::Inner as ::baml_bridge::codec::DecodeMember>::decode_member(#member, r)?,
+                        ))
+                    });
+                } else {
+                    let value = decode(&inner_ty, ctx);
+                    decode_arms.push(
+                        quote! { #offset => Self::#variant(::std::option::Option::Some(#value)) },
+                    );
+                }
+                offset += count;
+            }
             UnionArmKind::Payload(ty) => {
                 let dynamic = encode_dynamic(ty, &quote! { __value }, ctx);
                 dyn_arms.push(quote! { Self::#variant(__value) => { #dynamic } });
-                let count =
-                    u32::try_from(flat_count(ty, ctx.analysis)).expect("union arity fits u32");
+                typed_arms.push(quote! { Self::#variant(__value) => { w.bool(true); #dynamic } });
+                let count = u32::try_from(flat_count(ty, analysis)).expect("union arity fits u32");
                 if count > 1 {
                     let payload = translate_ty::translate(ty, ctx)
                         .unwrap_or_else(|u| panic!("native back end: union member: {}", u.reason));
@@ -1026,12 +1171,45 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                 dyn_arms.push(quote! {
                     Self::#variant => { w.u8(::baml_bridge::tag::STRING); w.str(#value); }
                 });
+                typed_arms.push(quote! {
+                    Self::#variant => { w.bool(true); w.u8(::baml_bridge::tag::STRING); w.str(#value); }
+                });
                 decode_arms.push(quote! { #offset => Self::#variant });
                 offset += 1;
             }
         }
     }
     let arity = offset as usize;
+    let (encode_body, decode_body, union_impl) = if wire_optional {
+        let null_value = null_value.expect("a wire-optional union has a nullable member");
+        (
+            quote! { match self { #(#typed_arms)* } },
+            quote! {
+                if r.bool()? {
+                    let __index = r.u32()?;
+                    <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r)
+                } else {
+                    ::std::result::Result::Ok(#null_value)
+                }
+            },
+            quote! {
+                impl ::baml_bridge::codec::Union for #ident {
+                    fn encode_present(&self, w: &mut ::baml_bridge::Writer<'_>) {
+                        ::baml_bridge::codec::Encode::encode(self, w);
+                    }
+                }
+            },
+        )
+    } else {
+        (
+            quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(self, w); },
+            quote! {
+                let __index = r.u32()?;
+                <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r)
+            },
+            quote! { impl ::baml_bridge::codec::Union for #ident {} },
+        )
+    };
     quote! {
         impl ::baml_bridge::codec::EncodeDynamic for #ident {
             fn encode_dynamic(&self, w: &mut ::baml_bridge::Writer<'_>) {
@@ -1040,22 +1218,22 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
         }
 
         impl ::baml_bridge::codec::Encode for #ident {
-            /// From host to library a union is always self-describing.
+            /// From host to library a union is self-describing (after its own
+            /// presence byte when a member is nullable).
             fn encode(&self, w: &mut ::baml_bridge::Writer<'_>) {
-                ::baml_bridge::codec::EncodeDynamic::encode_dynamic(self, w);
+                #encode_body
             }
         }
 
         impl ::baml_bridge::codec::Decode for #ident {
             fn decode(r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
-                let __index = r.u32()?;
-                <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r)
+                #decode_body
             }
         }
 
         impl ::baml_bridge::codec::DecodeMember for #ident {
             #[allow(unused_variables)]
-            fn decode_member(index: u32, r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
+            fn decode_member(index: ::core::primitive::u32, r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
                 ::std::result::Result::Ok(match index {
                     #(#decode_arms,)*
                     index => return ::std::result::Result::Err(::baml_bridge::DecodeError::InvalidUnionOptionIndex {
@@ -1066,6 +1244,8 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                 })
             }
         }
+
+        #union_impl
     }
 }
 
@@ -1173,7 +1353,8 @@ pub(crate) fn function_bodies(
         None => quote! { _r },
     };
     let thrown_value = read_thrown.unwrap_or_else(|| quote! { ::std::option::Option::None });
-    let ret_r = if matches!(resolve(ret, analysis), Ty::Null | Ty::Literal(..))
+    let ret_r = if matches!(resolve(ret, analysis), Ty::Null)
+        || matches!(resolve(ret, analysis), Ty::Literal(lit, ..) if !matches!(lit, baml_base::Literal::Bigint(_)))
         || matches!(resolve(ret, analysis), Ty::Union(items) if unions::strip_null(items).0.is_empty())
     {
         quote! { _r }
@@ -1187,7 +1368,7 @@ pub(crate) fn function_bodies(
     };
     // A nominal result decodes through its own impl, already a `Result`.
     let ret_body = match resolve(ret, analysis) {
-        Ty::Class(..) | Ty::Enum(_) | Ty::EnumVariant(..) => {
+        Ty::Class(..) | Ty::Enum(_) => {
             quote! { ::baml_bridge::codec::Decode::decode(r) }
         }
         Ty::Union(items)
@@ -1265,7 +1446,14 @@ pub(crate) fn render_native_module(analysis: &Analysis, lib_name: &str) -> Strin
     let function_entries = functions.iter().map(|(name, shape)| {
         quote! { ::baml_bridge::FunctionDecl { name: #name, shape: #shape } }
     });
-    let types = tables.types.iter().map(String::as_str);
+    let types = tables
+        .types
+        .iter()
+        .zip(&tables.type_names)
+        .map(|(name, pool_name)| {
+            let shape = type_shape(pool_name, analysis);
+            quote! { ::baml_bridge::TypeDecl { name: #name, shape: #shape } }
+        });
     let env = format!("{}_LIBRARY", lib_name.to_ascii_uppercase());
     crate::render_rust_file(
         crate::RUST_BANNER,
@@ -1286,9 +1474,10 @@ pub(crate) fn render_native_module(analysis: &Analysis, lib_name: &str) -> Strin
                 LIBRARY.get()
             }
 
-            /// Load the BAML library now, and check every function of this SDK
-            /// against it, to surface a missing or mismatched library at a
-            /// predictable point.
+            /// Load the BAML library now, to surface a missing library at a
+            /// predictable point. A function or type of this SDK that does not
+            /// match the library fails on its own when used, with the reason;
+            /// `library_handle()?.link_errors()` lists every such one.
             ///
             /// Optional: every generated function loads it on first call.
             /// The library is looked for in the path set by the environment
@@ -1334,13 +1523,13 @@ pub(crate) fn root_items() -> TokenStream {
         /// the library refuses a non-zero timeout until it supports deadlines.
         #[derive(Debug, Clone, Default)]
         pub struct BamlOptions {
-            timeout_ms: ::std::option::Option<u32>,
+            timeout_ms: ::std::option::Option<::core::primitive::u32>,
         }
         impl BamlOptions {
             pub fn new() -> Self { Self::default() }
-            pub fn timeout_ms(mut self, timeout: u32) -> Self { self.timeout_ms = ::std::option::Option::Some(timeout); self }
+            pub fn timeout_ms(mut self, timeout: ::core::primitive::u32) -> Self { self.timeout_ms = ::std::option::Option::Some(timeout); self }
             #[doc(hidden)]
-            pub fn timeout_ms_value(&self) -> u64 { self.timeout_ms.map_or(0, u64::from) }
+            pub fn timeout_ms_value(&self) -> ::core::primitive::u64 { self.timeout_ms.map_or(0, ::core::convert::From::from) }
         }
         impl ::std::convert::From<&BamlOptions> for BamlOptions {
             fn from(value: &BamlOptions) -> Self { value.clone() }
@@ -1351,8 +1540,8 @@ pub(crate) fn root_items() -> TokenStream {
 /// A union reachable from an argument (through lists, maps, tuples and the
 /// fields of classes) that the library cannot receive: from host to library a
 /// union is self-describing, and the library refuses a list, map or tuple
-/// when the union has more than one member of that kind (`int[] | string[]`),
-/// whatever the elements.
+/// when the union has more than one member of that kind (`int[] | string[]`,
+/// two maps, two tuples of one length), whatever the elements.
 fn ambiguous_union(
     ty: &Ty,
     analysis: &Analysis,
@@ -1366,9 +1555,18 @@ fn ambiguous_union(
                     .filter(|arm| kind(resolve(arm, analysis)))
                     .count()
             };
+            let mut tuple_lengths: Vec<usize> = arms
+                .iter()
+                .filter_map(|arm| match resolve(arm, analysis) {
+                    Ty::Tuple(items) => Some(items.len()),
+                    _ => None,
+                })
+                .collect();
+            tuple_lengths.sort_unstable();
+            let same_length_tuples = tuple_lengths.windows(2).any(|w| w[0] == w[1]);
             if count(|t| matches!(t, Ty::List(_))) > 1
                 || count(|t| matches!(t, Ty::Map { .. })) > 1
-                || count(|t| matches!(t, Ty::Tuple(_))) > 1
+                || same_length_tuples
             {
                 return Some(ty.to_string());
             }

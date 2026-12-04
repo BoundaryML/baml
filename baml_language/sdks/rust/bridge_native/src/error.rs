@@ -188,6 +188,12 @@ pub enum EncodeError {
     },
     /// A length does not fit the format's 32-bit counts.
     TooLong,
+    /// The value is of a class or enum the loaded library defines
+    /// differently than the SDK was generated for.
+    TypeMismatch {
+        /// Which type, and how it differs.
+        reason: String,
+    },
     /// A dynamic [`Value`](crate::Value) does not fit the type of the place
     /// it is sent to.
     WrongValue {
@@ -206,6 +212,7 @@ impl fmt::Display for EncodeError {
                 write!(f, "the loaded library does not list the type `{name}`")
             }
             EncodeError::TooLong => write!(f, "a string, list or map is longer than 2^32 - 1"),
+            EncodeError::TypeMismatch { reason } => write!(f, "{reason}"),
             EncodeError::WrongValue { expected } => {
                 write!(f, "the value does not fit the type `{expected}`")
             }
@@ -315,6 +322,12 @@ pub enum DecodeError {
     },
     /// Not returned by the native back end.
     HandleClone,
+    /// A value of a class or enum the loaded library defines differently
+    /// than the SDK was generated for (it is never read as the SDK's type).
+    TypeMismatch {
+        /// Which type, and how it differs.
+        reason: String,
+    },
 }
 
 impl fmt::Display for DecodeError {
@@ -350,6 +363,7 @@ impl fmt::Display for DecodeError {
             DecodeError::InvalidBigint { len } => write!(f, "invalid bigint ({len} bytes)"),
             DecodeError::NotJson { got } => write!(f, "value has no JSON form: {got}"),
             DecodeError::HandleClone => write!(f, "a handle the value holds could not be cloned"),
+            DecodeError::TypeMismatch { reason } => write!(f, "{reason}"),
         }
     }
 }

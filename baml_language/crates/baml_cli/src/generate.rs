@@ -477,6 +477,7 @@ impl GenerateArgs {
             // only; the rust generator also ships the embedded bytecode as
             // a binary file.
             let mut identifier_renames = Vec::new();
+            let mut rust_renames: Vec<sdkgen_rust::Rename> = Vec::new();
             let generated: Vec<(PathBuf, Vec<u8>)> = match generator.output_type {
                 OutputType::PythonPydantic | OutputType::PythonPydanticV1 => {
                     let generated = sdkgen_python_pydantic2::generate_with_bytecode_and_metadata_and_source_files(
@@ -538,6 +539,7 @@ impl GenerateArgs {
                         generator.backend,
                     );
                     report_skipped(&reporter, "Rust", &generated.warnings, self.show_all_skips);
+                    rust_renames = generated.renames;
                     generated
                         .files
                         .into_iter()
@@ -629,10 +631,19 @@ impl GenerateArgs {
                 generated_status(
                     &generator.name,
                     count,
-                    identifier_renames.len(),
+                    identifier_renames.len() + rust_renames.len(),
                     &output_dir,
                 ),
             );
+            for rename in &rust_renames {
+                reporter.status(
+                    "Renamed",
+                    format!(
+                        "function `{}`: `{}` → `{}` ({})",
+                        rename.fqn, rename.original, rename.generated, rename.reason,
+                    ),
+                );
+            }
             for rename in &identifier_renames {
                 reporter.status(
                     "Renamed",

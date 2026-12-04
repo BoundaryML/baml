@@ -17,6 +17,7 @@
 //! or another runtime. See [`Library`] for how a future is woken and what
 //! dropping one does.
 
+mod check;
 pub mod error;
 mod library;
 #[cfg(test)]
@@ -27,7 +28,7 @@ mod wire;
 pub use error::{ArgumentError, DecodeError, EncodeError, Error, SdkError, ThrownValue};
 // reexports
 pub use indexmap::IndexMap;
-pub use library::{FunctionDecl, Library, LibrarySlot, Program};
+pub use library::{FunctionDecl, Library, LibrarySlot, Program, TypeDecl};
 pub use num_bigint::BigInt;
 pub use serde_json;
 pub use value::{Value, decode_dynamic, encode_dynamic};
@@ -101,6 +102,37 @@ pub mod codec {
     /// alias) takes a run of the outer union's indexes and decodes here.
     pub trait DecodeMember: Sized {
         fn decode_member(index: u32, r: &mut Reader<'_>) -> Result<Self, DecodeError>;
+    }
+
+    /// A generated union enum at an optional site (`Option<U>`).
+    ///
+    /// Most unions are a member index (library → host) or self-describing
+    /// (host → library) after the optional's presence byte. A union with a
+    /// member that is itself nullable (`type OIS = (int | string)?`,
+    /// `OIS | bool`) carries the presence byte itself: the library describes
+    /// it as an optional union, and a `None` inside a member is its null.
+    pub trait Union: Encode + EncodeDynamic + Decode + DecodeMember {
+        /// Writes a present value at an optional site.
+        fn encode_present(&self, w: &mut Writer<'_>) {
+            w.bool(true);
+            self.encode_dynamic(w);
+        }
+
+        /// Reads a present value at an optional site (presence byte taken).
+        fn decode_present(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+            let index = r.u32()?;
+            Self::decode_member(index, r)
+        }
+    }
+
+    /// The union inside a nullable alias (`Option<IntOrString>` for
+    /// `type OIS = (int | string)?`).
+    pub trait NullableUnion {
+        type Inner;
+    }
+
+    impl<T> NullableUnion for Option<T> {
+        type Inner = T;
     }
 
     impl<T: Encode + ?Sized> Encode for Box<T> {

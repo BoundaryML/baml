@@ -196,6 +196,19 @@ pub struct Generated {
     pub files: HashMap<PathBuf, FileContent>,
     /// Symbols that were skipped, for the caller to surface.
     pub warnings: Vec<SkipWarning>,
+    /// Names the generator spelled differently than the BAML source for a
+    /// reason the caller should surface (today: root functions the native
+    /// back end renames around its own root items).
+    pub renames: Vec<Rename>,
+}
+
+/// A BAML name spelled differently in the generated crate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rename {
+    pub fqn: String,
+    pub original: String,
+    pub generated: String,
+    pub reason: String,
 }
 
 const RUST_BANNER: &str = "\
@@ -649,7 +662,44 @@ pub fn to_source_code_for_backend(
         );
     }
 
-    Generated { files, warnings }
+    // The native crate root declares `init_with_path`, `library_path` and
+    // `library_handle` itself, so root functions with those names are
+    // renamed on the native back end only: say so.
+    let mut renames = Vec::new();
+    if native_backend {
+        let mut roots: Vec<_> = pool
+            .iter()
+            .filter(|(name, symbol)| {
+                matches!(symbol, Symbol::Function(_))
+                    && name.is_local()
+                    && name.namespace().is_empty()
+                    && names::NATIVE_ROOT_VALUE_NAMES[1..].contains(&name.name().as_str())
+            })
+            .map(|(name, _)| name)
+            .collect();
+        roots.sort();
+        for name in roots {
+            let callable = names::CallableId::Function(name.clone());
+            if let Some(generated) = analysis
+                .names
+                .binding_if_any(&callable, names::Binding::Async)
+                && generated != name.name().as_str()
+            {
+                renames.push(Rename {
+                    fqn: name.to_string(),
+                    original: name.name().to_string(),
+                    generated: generated.to_string(),
+                    reason: "the native SDK's crate root declares this name itself".to_string(),
+                });
+            }
+        }
+    }
+
+    Generated {
+        files,
+        warnings,
+        renames,
+    }
 }
 
 struct LeafItem {

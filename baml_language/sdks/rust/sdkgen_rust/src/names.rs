@@ -56,6 +56,15 @@ pub(crate) const ROOT_VALUE_NAMES: &[&str] = &["init"];
 /// on the native back end only, so the bridge back end's names stay as they
 /// were.
 pub(crate) const NATIVE_ROOT_TYPE_NAMES: &[&str] = &["_native"];
+/// Parameter names that do not compile as Rust parameters: the prelude's
+/// variants (a parameter pattern cannot shadow a tuple variant, E0530) and
+/// `gen` (a keyword since edition 2024 that `syn` still accepts bare).
+/// Reserved on the native back end; the bridge back end has the same bug.
+pub(crate) const NATIVE_RESERVED_PARAMS: &[&str] = &["Some", "None", "Ok", "Err", "gen"];
+
+/// Field names that do not compile: `gen` (see [`NATIVE_RESERVED_PARAMS`]).
+pub(crate) const NATIVE_RESERVED_FIELDS: &[&str] = &["gen"];
+
 pub(crate) const NATIVE_ROOT_VALUE_NAMES: &[&str] =
     &["init", "init_with_path", "library_path", "library_handle"];
 
@@ -140,6 +149,8 @@ pub(crate) struct RustNames {
     fields: HashMap<(Name, baml_base::Name), String>,
     variants: HashMap<(Name, baml_base::Name), String>,
     params: HashMap<(CallableId, baml_base::Name), String>,
+    /// Whether names are allocated for the native back end.
+    native: bool,
     /// Each class's generated field constructor, named after its methods.
     constructors: HashMap<Name, String>,
 }
@@ -177,6 +188,7 @@ impl RustNames {
             fields: HashMap::new(),
             variants: HashMap::new(),
             params: HashMap::new(),
+            native,
             constructors: HashMap::new(),
         };
         let mut symbols: Vec<(&Name, &Symbol)> = pool.iter().collect();
@@ -250,7 +262,9 @@ impl RustNames {
                             )
                         }),
                         convention,
-                        [],
+                        if native { NATIVE_RESERVED_FIELDS } else { &[] }
+                            .iter()
+                            .copied(),
                     ));
                     let methods = class
                         .static_methods
@@ -299,6 +313,13 @@ impl RustNames {
         self.types
             .get(name)
             .unwrap_or_else(|| unreachable!("every pool type has a name: `{name}`"))
+    }
+
+    /// [`binding`](Self::binding), or `None` for a callable with no names.
+    pub(crate) fn binding_if_any(&self, callable: &CallableId, binding: Binding) -> Option<&str> {
+        self.callables
+            .get(&(callable.clone(), binding))
+            .map(String::as_str)
     }
 
     pub(crate) fn binding(&self, callable: &CallableId, binding: Binding) -> &str {
@@ -399,7 +420,13 @@ impl RustNames {
                     )
                 }),
                 convention,
-                [],
+                if self.native {
+                    NATIVE_RESERVED_PARAMS
+                } else {
+                    &[]
+                }
+                .iter()
+                .copied(),
             ));
         }
     }

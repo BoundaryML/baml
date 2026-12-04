@@ -241,10 +241,15 @@ fn function_bodies_call_the_library_by_number_with_a_checked_shape() {
         "|r: &mut ::baml_bridge::Reader<'_>| ::baml_bridge::codec::Decode::decode(r),"
     )));
     let native = flat(text(&generated, "src/_native.rs"));
+    assert!(
+        native.contains(&flat(
+            "::baml_bridge::FunctionDecl { name: \"birthday\", shape: \"(p:@Person)->@Person\","
+        )),
+        "{native}"
+    );
     assert!(native.contains(&flat(
-        "::baml_bridge::FunctionDecl { name: \"birthday\", shape: \"(p:Person{name:string,age:int,nick:string?,tags:string[]})->Person\","
+        "types: &[::baml_bridge::TypeDecl { name: \"Person\", shape: \"{name:string,age:int,nick:string?,tags:string[]}\","
     )), "{native}");
-    assert!(native.contains(&flat("types: &[\"Person\"]")));
     assert!(native.contains(&flat(
         "::baml_bridge::LibrarySlot::new(&PROGRAM, \"baml_sdk\", \"BAML_SDK_LIBRARY\""
     )));
@@ -521,8 +526,13 @@ fn shapes_carry_literals_parameter_names_and_each_class_once() {
     );
     let native = flat(text(&generate(&pool), "src/_native.rs"));
     assert!(
+        native.contains(&flat(r#"shape: "(a:@Node,b:@Node)->@Node","#)),
+        "{native}"
+    );
+    // The class's own shape carries the literal's value.
+    assert!(
         native.contains(&flat(
-            r#"shape: "(a:Node{kind:lit:\"leaf\",next:Node?},b:Node)->Node","#
+            r#"::baml_bridge::TypeDecl { name: "Node", shape: "{kind:lit:\"leaf\",next:@Node?}","#
         )),
         "{native}"
     );
@@ -560,9 +570,7 @@ fn a_union_behind_an_alias_is_flattened_like_the_library() {
     let generated = generate(&pool);
     let native = flat(text(&generated, "src/_native.rs"));
     assert!(
-        native.contains(&flat(
-            r#"shape: "(x:<A{v:int}|B{v:int}|C{v:int}>)-><A|B|C>","#
-        )),
+        native.contains(&flat(r#"shape: "(x:<@A|@B|@C>)-><@A|@B|@C>","#)),
         "{native} {:?}",
         generated
             .warnings
@@ -608,4 +616,171 @@ fn a_union_the_library_cannot_receive_is_skipped() {
     let lib = text(&generated, "src/lib.rs");
     assert!(!lib.contains("pub fn lists_sync"));
     assert!(lib.contains("pub fn make_lists_sync"));
+}
+
+fn alias(n: &Name, ty: Ty) -> Symbol {
+    Symbol::TypeAlias(baml_sdkgen_types::TypeAlias {
+        name: n.clone(),
+        resolves_to: ty,
+        recursive: false,
+        origin: origin(),
+    })
+}
+
+#[test]
+fn a_union_with_a_nullable_member_carries_its_own_presence_byte() {
+    // `type OIS = (int | string)?; class OptU { v OIS | bool }`: the library
+    // describes the field as an optional union; the Rust enum's `OIS`
+    // variant holds an `Option`, whose `None` is the null.
+    let ois = name("user", &[], "OIS");
+    let opt_u = name("user", &[], "OptU");
+    let f = name("user", &[], "f");
+    let mut pool = SymbolPool::new();
+    pool.insert(
+        ois.clone(),
+        alias(&ois, Ty::Union(vec![Ty::Int, Ty::String, Ty::Null].into())),
+    );
+    let field = Ty::Union(vec![Ty::TypeAlias(ois), Ty::Bool].into());
+    pool.insert(opt_u.clone(), class(&opt_u, vec![("v", field.clone())]));
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(&f, vec![("x", field.clone())], field)),
+    );
+    let generated = generate(&pool);
+    assert!(
+        generated
+            .warnings
+            .iter()
+            .all(|w| w.fqn.rsplit('.').next() != Some("f")),
+        "{:?}",
+        generated.warnings
+    );
+    let lib = flat(text(&generated, "src/lib.rs"));
+    // Decode: the presence byte, then a flat member index; the null is
+    // `OIS(None)`, the nested union's members decode through `NullableUnion`.
+    assert!(lib.contains(&flat(
+        "if r.bool()? { let __index = r.u32()?; <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r) } else { ::std::result::Result::Ok(Self::OIS(::std::option::Option::None)) }"
+    )), "{lib}");
+    assert!(lib.contains(&flat(
+        "<<crate::OIS as ::baml_bridge::codec::NullableUnion>::Inner as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r,)?"
+    )), "{lib}");
+    // Encode: `OIS(None)` is an absent value.
+    assert!(
+        lib.contains(&flat(
+            "Self::OIS(::std::option::Option::None) => w.bool(false),"
+        )),
+        "{lib}"
+    );
+    // The shape is the flat optional union (the runtime accepts the
+    // library's nesting of the member).
+    let native = flat(text(&generated, "src/_native.rs"));
+    assert!(
+        native.contains(&flat(
+            r#"shape: "(x:<int|string|bool>?)-><int|string|bool>?","#
+        )),
+        "{native}"
+    );
+}
+
+#[test]
+fn primitive_types_are_named_by_full_path() {
+    // A class named `u32` or `str` must not change what generated code means.
+    let u32_class = name("user", &[], "u32");
+    let f = name("user", &[], "f");
+    let mut pool = SymbolPool::new();
+    pool.insert(u32_class.clone(), class(&u32_class, vec![("x", Ty::Int)]));
+    let union = Ty::Union(vec![Ty::Int, Ty::String].into());
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(&f, vec![("x", union.clone())], union)),
+    );
+    let generated = generate(&pool);
+    for path in ["src/lib.rs", "src/_native.rs"] {
+        let src = text(&generated, path);
+        for bare in [
+            "index: u32",
+            "-> u64",
+            "Option<u32>",
+            "timeout: u32",
+            "AsRef::<str>",
+        ] {
+            assert!(!src.contains(bare), "{path} names `{bare}`:\n{src}");
+        }
+    }
+}
+
+#[test]
+fn bigint_literals_cross_as_bigint_and_are_checked_on_the_host() {
+    let f = name("user", &[], "big5");
+    let mut pool = SymbolPool::new();
+    let lit = Ty::Literal(
+        baml_base::Literal::Bigint("5".parse().unwrap()),
+        baml_sdkgen_types::Freshness::Regular,
+    );
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(&f, vec![("x", lit.clone())], lit)),
+    );
+    let generated = generate(&pool);
+    let native = flat(text(&generated, "src/_native.rs"));
+    assert!(
+        native.contains(&flat(r#"shape: "(x:bigint)->bigint","#)),
+        "{native}"
+    );
+    let lib = flat(text(&generated, "src/lib.rs"));
+    assert!(lib.contains(&flat("w.invalid(\"5n\");")), "{lib}");
+    assert!(lib.contains(&flat("w.bigint(__baml_arg_0);")), "{lib}");
+    // The result's value is checked too.
+    assert!(
+        lib.contains(&flat("let __value = r.bigint()?; if __value != <::baml_bridge::BigInt as ::std::str::FromStr>::from_str(\"5\").unwrap_or_default() {")),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_class_with_a_private_field_is_skipped_like_the_library_treats_it() {
+    // `baml.time.Duration { _nanoseconds bigint }` is opaque to the library.
+    let duration = name("baml", &["time"], "Duration");
+    let f = name("user", &[], "wait");
+    let mut pool = SymbolPool::new();
+    pool.insert(
+        duration.clone(),
+        class(&duration, vec![("_nanoseconds", Ty::Bigint)]),
+    );
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(
+            &f,
+            vec![("d", Ty::Class(duration, Box::new([])))],
+            Ty::Int,
+        )),
+    );
+    let generated = generate(&pool);
+    assert!(
+        generated
+            .warnings
+            .iter()
+            .any(|w| w.fqn.ends_with("Duration") && w.reason.contains("private field")),
+        "{:?}",
+        generated.warnings
+    );
+    assert!(
+        generated.warnings.iter().any(|w| w.fqn.ends_with("wait")),
+        "{:?}",
+        generated.warnings
+    );
+    assert!(!text(&generated, "src/lib.rs").contains("pub fn wait_sync"));
+}
+
+#[test]
+fn native_root_renames_are_reported() {
+    let f = name("user", &[], "library_path");
+    let mut pool = SymbolPool::new();
+    pool.insert(f.clone(), Symbol::Function(function(&f, vec![], Ty::Int)));
+    let generated = generate(&pool);
+    assert_eq!(generated.renames.len(), 1, "{:?}", generated.renames);
+    assert_eq!(generated.renames[0].original, "library_path");
+    assert_ne!(generated.renames[0].generated, "library_path");
+    let bridge = to_source_code_for_backend(&pool, b"", None, &options(), Backend::Bridge);
+    assert!(bridge.renames.is_empty());
 }

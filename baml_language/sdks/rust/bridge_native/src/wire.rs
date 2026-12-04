@@ -178,6 +178,11 @@ impl<'a> Writer<'a> {
     /// value. A type the library does not list records an error.
     #[inline]
     pub fn type_id(&mut self, index: usize) -> u32 {
+        if let Some(reason) = self.linked.type_error(index) {
+            let reason = reason.to_string();
+            self.fail(EncodeError::TypeMismatch { reason });
+            return 0;
+        }
         match self.linked.type_id(index) {
             Some(id) => id,
             None => {
@@ -320,6 +325,14 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn sdk_type(&self, id: u32) -> Option<usize> {
         self.linked.sdk_type(id)
+    }
+
+    /// Whether the library type `id` is the SDK's type number `index`. An
+    /// error when it is but the library's version of it differs from the
+    /// SDK's, so a value of a changed type is never read as the SDK's.
+    #[inline]
+    pub fn is_type(&self, id: u32, index: usize) -> Result<bool, DecodeError> {
+        self.linked.is_type(id, index)
     }
 
     pub(crate) fn linked(&self) -> &'a Linked {

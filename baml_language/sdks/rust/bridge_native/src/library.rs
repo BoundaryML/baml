@@ -41,6 +41,7 @@ use std::{
 use serde_json::Value as Json;
 
 use crate::{
+    check,
     error::{ArgumentError, DecodeError, Error, SdkError, ThrownValue},
     value::{DescribedTy, Value, decode_dynamic},
     wire::{Reader, Writer},
@@ -108,9 +109,22 @@ type NextEventFn = unsafe extern "C" fn(*mut Event, *mut u8, usize) -> i32;
 pub struct Program {
     /// Every function the SDK calls, by the index generated code uses.
     pub functions: &'static [FunctionDecl],
-    /// Qualified names of the classes and enums generated code writes
-    /// self-describing (tags 10 and 11) or reads back from a thrown value.
-    pub types: &'static [&'static str],
+    /// The classes and enums generated code writes self-describing (tags 10
+    /// and 11) or reads back from a thrown value, by number.
+    pub types: &'static [TypeDecl],
+}
+
+/// One class or enum the SDK knows.
+#[doc(hidden)]
+pub struct TypeDecl {
+    /// Qualified name, as `baml_lib_describe` reports it.
+    pub name: &'static str,
+    /// The type's own shape: a class's fields with their names and types
+    /// (other classes and enums by name), an enum's variants in order. It is
+    /// compared with the library's at load time: a type whose shape differs
+    /// is never decoded or sent, because its straight-line codec would read
+    /// the bytes wrongly.
+    pub shape: &'static str,
 }
 
 /// One function the SDK calls.
@@ -122,6 +136,14 @@ pub struct FunctionDecl {
     /// load time: a function whose shape differs is never called, because its
     /// straight-line codec would read the bytes wrongly.
     pub shape: &'static str,
+}
+
+/// A function of the SDK linked to the library.
+pub(crate) struct FunctionLink {
+    id: u64,
+    /// The library's return type, when its bytes need rewriting to the
+    /// SDK's flat union layout before they are decoded.
+    transcode: Option<DescribedTy>,
 }
 
 /// A class or enum of the loaded library.
@@ -139,8 +161,16 @@ pub(crate) enum TypeKind {
 /// The SDK's tables linked to one library's ids.
 pub(crate) struct Linked {
     program: &'static Program,
-    functions: Vec<Result<u64, String>>,
+    functions: Vec<Result<FunctionLink, String>>,
+    /// The SDK type number of every library type listed under an SDK
+    /// type's name, whatever its shape.
+    sdk_index_of_lib: HashMap<u32, usize>,
+    /// Library classes whose values hold a nested union (see `check`).
+    nested_classes: std::collections::HashSet<u32>,
     type_ids: Vec<Option<u32>>,
+    /// Why a type the library lists under the SDK's name cannot be used
+    /// (its shape differs), by SDK type number.
+    type_errors: Vec<Option<String>>,
     sdk_types: HashMap<u32, usize>,
     described: Vec<TypeDef>,
     by_name: HashMap<String, u32>,
@@ -199,7 +229,7 @@ impl Linked {
         let type_ids: Vec<Option<u32>> = program
             .types
             .iter()
-            .map(|name| by_name.get(*name).copied())
+            .map(|decl| by_name.get(decl.name).copied())
             .collect();
         let sdk_types = type_ids
             .iter()
@@ -223,11 +253,58 @@ impl Linked {
         let mut linked = Self {
             program,
             functions: Vec::new(),
+            type_errors: vec![None; type_ids.len()],
+            sdk_index_of_lib: HashMap::new(),
+            nested_classes: std::collections::HashSet::new(),
             type_ids,
             sdk_types,
             described,
             by_name,
         };
+        // Every SDK type the library lists under its name, whatever its shape.
+        linked.sdk_index_of_lib = linked
+            .type_ids
+            .iter()
+            .enumerate()
+            .filter_map(|(index, id)| id.map(|id| (id, index)))
+            .collect();
+        linked.type_errors = program
+            .types
+            .iter()
+            .zip(&linked.type_ids)
+            .map(|(decl, id)| {
+                let id = (*id)?;
+                (!linked.same_type(id, decl.shape)).then(|| {
+                    format!(
+                        "the library's `{}` differs from the one this SDK was generated for \
+                         (SDK: {}, library: {}); regenerate the SDK and repack the library \
+                         from the same sources",
+                        decl.name,
+                        decl.shape,
+                        shape::of_type(id, &linked)
+                    )
+                })
+            })
+            .collect();
+        // Classes whose values hold a union the library nests (and the SDK
+        // reads flat), directly or through another class.
+        let mut nested: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        loop {
+            let before = nested.len();
+            for (id, def) in linked.described.iter().enumerate() {
+                let id = u32::try_from(id).unwrap_or(u32::MAX);
+                if let TypeKind::Class(fields) = &def.kind
+                    && !nested.contains(&id)
+                    && fields.iter().any(|(_, t)| check::has_nesting(t, &nested))
+                {
+                    nested.insert(id);
+                }
+            }
+            if nested.len() == before {
+                break;
+            }
+        }
+        linked.nested_classes = nested;
         linked.functions = program
             .functions
             .iter()
@@ -238,29 +315,125 @@ impl Linked {
                         decl.name
                     ));
                 };
-                let found = shape::of_function(f, &linked);
-                if found != decl.shape {
-                    return Err(format!(
+                let mismatch = || {
+                    format!(
                         "the library's `{}` has another signature than this SDK expects \
-                         (SDK: {}, library: {found}); regenerate the SDK and repack the library \
+                         (SDK: {}, library: {}); regenerate the SDK and repack the library \
                          from the same sources",
-                        decl.name, decl.shape
-                    ));
+                        decl.name,
+                        decl.shape,
+                        shape::of_function(f, &linked)
+                    )
+                };
+                let sdk = check::parse_function(decl.shape).ok_or_else(mismatch)?;
+                let params = f["params"].as_array().map(Vec::as_slice).unwrap_or_default();
+                if params.len() != sdk.params.len() {
+                    return Err(mismatch());
                 }
-                f["id"]
+                let mut mentioned = Vec::new();
+                for (p, (name, has_default, ty)) in params.iter().zip(&sdk.params) {
+                    let lib = DescribedTy::parse(&p["type"]);
+                    if p["name"].as_str() != Some(name.as_str())
+                        || p["has_default"].as_bool().unwrap_or(false) != *has_default
+                        || check::same(&lib, ty, &linked).is_none()
+                    {
+                        return Err(mismatch());
+                    }
+                    check::mentions(&lib, &mut mentioned);
+                }
+                let returns = DescribedTy::parse(&f["returns"]);
+                if check::same(&returns, &sdk.returns, &linked).is_none() {
+                    return Err(mismatch());
+                }
+                check::mentions(&returns, &mut mentioned);
+                // A function that reaches a type the SDK reads differently is
+                // never called.
+                if let Some(reason) = linked.reached_type_error(mentioned) {
+                    return Err(format!("`{}` cannot be called: {reason}", decl.name));
+                }
+                let id = f["id"]
                     .as_u64()
-                    .ok_or_else(|| format!("`{}` has no id", decl.name))
+                    .ok_or_else(|| format!("`{}` has no id", decl.name))?;
+                let transcode = check::has_nesting(&returns, &linked.nested_classes).then_some(returns);
+                Ok(FunctionLink { id, transcode })
             })
             .collect();
         linked
     }
 
-    #[cfg(test)]
-    pub(crate) fn link_errors_for_tests(&self) -> Vec<String> {
+    /// Whether the library's class or enum `id` is the SDK's `shape`.
+    fn same_type(&self, id: u32, shape: &str) -> bool {
+        let Some(def) = self.described(id) else {
+            return false;
+        };
+        match (&def.kind, check::parse_type(shape)) {
+            (TypeKind::Class(fields), Some(check::TypeShape::Class(sdk))) => {
+                fields.len() == sdk.len()
+                    && fields
+                        .iter()
+                        .zip(&sdk)
+                        .all(|((name, lib), (sdk_name, sdk_ty))| {
+                            name == sdk_name && check::same(lib, sdk_ty, self).is_some()
+                        })
+            }
+            (TypeKind::Enum(variants), Some(check::TypeShape::Enum(sdk))) => *variants == sdk,
+            _ => false,
+        }
+    }
+
+    /// The first type error among the library types `ids` mention, through
+    /// class fields.
+    fn reached_type_error(&self, mut ids: Vec<u32>) -> Option<String> {
+        let mut seen = std::collections::HashSet::new();
+        while let Some(id) = ids.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(index) = self.sdk_index_of_lib.get(&id)
+                && let Some(reason) = self.type_error(*index)
+            {
+                return Some(reason.to_string());
+            }
+            if let Some(TypeKind::Class(fields)) = self.described(id).map(|d| &d.kind) {
+                for (_, t) in fields {
+                    check::mentions(t, &mut ids);
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn has_nested_classes(&self) -> bool {
+        !self.nested_classes.is_empty()
+    }
+
+    /// Whether the library type `id` is the SDK's type number `index`: an
+    /// error when it is, but its shape differs (never a value of it).
+    pub(crate) fn is_type(&self, id: u32, index: usize) -> Result<bool, DecodeError> {
+        if self.sdk_index_of_lib.get(&id) != Some(&index) {
+            return Ok(false);
+        }
+        match self.type_error(index) {
+            None => Ok(true),
+            Some(reason) => Err(DecodeError::TypeMismatch {
+                reason: reason.to_string(),
+            }),
+        }
+    }
+
+    /// Every function and type of the SDK that cannot be used with this
+    /// library, with the reason.
+    pub(crate) fn link_errors(&self) -> Vec<String> {
         self.functions
             .iter()
             .filter_map(|f| f.as_ref().err().cloned())
+            .chain(self.type_errors().map(str::to_string))
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn link_errors_for_tests(&self) -> Vec<String> {
+        self.link_errors()
     }
 
     #[inline]
@@ -269,7 +442,18 @@ impl Linked {
     }
 
     pub(crate) fn type_name(&self, index: usize) -> &'static str {
-        self.program.types.get(index).copied().unwrap_or("?")
+        self.program.types.get(index).map_or("?", |decl| decl.name)
+    }
+
+    /// Why the SDK's type number `index` cannot be used with this library.
+    #[inline]
+    pub(crate) fn type_error(&self, index: usize) -> Option<&str> {
+        self.type_errors.get(index).and_then(Option::as_deref)
+    }
+
+    /// Every type of the SDK whose shape differs in this library.
+    pub(crate) fn type_errors(&self) -> impl Iterator<Item = &str> {
+        self.type_errors.iter().filter_map(Option::as_deref)
     }
 
     #[inline]
@@ -286,13 +470,18 @@ impl Linked {
         Some((id, self.described.get(id as usize)?))
     }
 
-    fn function(&self, index: usize) -> Result<u64, SdkError> {
+    fn function(&self, index: usize) -> Result<&FunctionLink, SdkError> {
         match self.functions.get(index) {
-            Some(Ok(id)) => Ok(*id),
+            Some(Ok(link)) => Ok(link),
             Some(Err(why)) => Err(SdkError::new(why)),
             None => Err(SdkError::new(format!("no function number {index}"))),
         }
     }
+}
+
+/// A literal value as shapes spell it.
+pub(crate) fn literal_spelling(value: &Json) -> String {
+    shape::literal(value)
 }
 
 /// The signature shapes compared at load time. A shape is a compact type
@@ -304,7 +493,7 @@ impl Linked {
 /// it appears in the shape and by name after that (repeats and recursion),
 /// with no depth limit.
 mod shape {
-    use std::{collections::HashSet, fmt::Write as _};
+    use std::fmt::Write as _;
 
     use serde_json::Value as Json;
 
@@ -313,7 +502,6 @@ mod shape {
 
     pub(super) fn of_function(f: &Json, linked: &Linked) -> String {
         let mut out = String::from("(");
-        let mut seen = HashSet::new();
         for (i, p) in f["params"]
             .as_array()
             .map(Vec::as_slice)
@@ -328,15 +516,34 @@ mod shape {
                 out.push('?');
             }
             let _ = write!(out, "{}:", p["name"].as_str().unwrap_or(""));
-            write_ty(&mut out, &DescribedTy::parse(&p["type"]), linked, &mut seen);
+            write_ty(&mut out, &DescribedTy::parse(&p["type"]), linked);
         }
         out.push_str(")->");
-        write_ty(
-            &mut out,
-            &DescribedTy::parse(&f["returns"]),
-            linked,
-            &mut seen,
-        );
+        write_ty(&mut out, &DescribedTy::parse(&f["returns"]), linked);
+        out
+    }
+
+    /// A class's or enum's own shape: the fields with their names and types
+    /// (every class and enum inside by name only), or the variants in order.
+    pub(super) fn of_type(id: u32, linked: &Linked) -> String {
+        let mut out = String::new();
+        match linked.described(id).map(|d| &d.kind) {
+            Some(TypeKind::Class(fields)) => {
+                out.push('{');
+                for (i, (name, fty)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    let _ = write!(out, "{name}:");
+                    write_ty(&mut out, fty, linked);
+                }
+                out.push('}');
+            }
+            Some(TypeKind::Enum(variants)) => {
+                let _ = write!(out, "#({})", variants.join(","));
+            }
+            Some(TypeKind::Other) | None => out.push_str("!opaque"),
+        }
         out
     }
 
@@ -354,7 +561,7 @@ mod shape {
         }
     }
 
-    fn write_ty(out: &mut String, ty: &DescribedTy, linked: &Linked, seen: &mut HashSet<u32>) {
+    fn write_ty(out: &mut String, ty: &DescribedTy, linked: &Linked) {
         match ty {
             DescribedTy::Int => out.push_str("int"),
             DescribedTy::Float => out.push_str("float"),
@@ -366,45 +573,24 @@ mod shape {
             DescribedTy::Literal(value) => {
                 let _ = write!(out, "lit:{}", literal(value));
             }
+            // Classes and enums by name: their bodies have their own shape.
             DescribedTy::Class(id) | DescribedTy::Enum(id) => {
-                let def = linked.described(*id);
-                let name = def.map_or("?", |d| d.qualified.as_str());
-                let _ = write!(out, "{name}");
-                if let Some(def) = def
-                    && seen.insert(*id)
-                {
-                    match &def.kind {
-                        TypeKind::Class(fields) => {
-                            out.push('{');
-                            for (i, (name, fty)) in fields.iter().enumerate() {
-                                if i > 0 {
-                                    out.push(',');
-                                }
-                                let _ = write!(out, "{name}:");
-                                write_ty(out, fty, linked, seen);
-                            }
-                            out.push('}');
-                        }
-                        TypeKind::Enum(variants) => {
-                            let _ = write!(out, "#({})", variants.join(","));
-                        }
-                        TypeKind::Other => {}
-                    }
-                }
+                let name = linked.described(*id).map_or("?", |d| d.qualified.as_str());
+                let _ = write!(out, "@{name}");
             }
             DescribedTy::Optional(inner) => {
-                write_ty(out, inner, linked, seen);
+                write_ty(out, inner, linked);
                 out.push('?');
             }
             DescribedTy::List(inner) => {
-                write_ty(out, inner, linked, seen);
+                write_ty(out, inner, linked);
                 out.push_str("[]");
             }
             DescribedTy::Map(k, v) => {
                 out.push_str("map<");
-                write_ty(out, k, linked, seen);
+                write_ty(out, k, linked);
                 out.push(',');
-                write_ty(out, v, linked, seen);
+                write_ty(out, v, linked);
                 out.push('>');
             }
             DescribedTy::Tuple(items) => {
@@ -413,7 +599,7 @@ mod shape {
                     if i > 0 {
                         out.push(',');
                     }
-                    write_ty(out, item, linked, seen);
+                    write_ty(out, item, linked);
                 }
                 out.push(')');
             }
@@ -423,7 +609,7 @@ mod shape {
                     if i > 0 {
                         out.push('|');
                     }
-                    write_ty(out, m, linked, seen);
+                    write_ty(out, m, linked);
                 }
                 out.push('>');
             }
@@ -661,8 +847,16 @@ impl Shared {
                 events: libc::POLLIN,
                 revents: 0,
             };
-            // SAFETY: one valid pollfd.
-            let rc = unsafe { libc::poll(&raw mut pfd, 1, -1) };
+            // SAFETY: one valid pollfd. A timeout, because on macOS closing
+            // the descriptor (`baml_lib_shutdown`) does not wake `poll`.
+            let rc = unsafe { libc::poll(&raw mut pfd, 1, 1000) };
+            if rc == 0 {
+                // SAFETY: plain query; -1 once the library shut down.
+                if unsafe { (self.api.wake_fd)() } != fd {
+                    return "the library shut down".to_string();
+                }
+                continue;
+            }
             if rc < 0 {
                 let error = std::io::Error::last_os_error();
                 if error.kind() == std::io::ErrorKind::Interrupted {
@@ -766,11 +960,7 @@ impl Library {
     /// Every function of the SDK that cannot be called against this library
     /// (missing, or with another signature), with the reason.
     pub fn link_errors(&self) -> Vec<String> {
-        self.linked
-            .functions
-            .iter()
-            .filter_map(|f| f.as_ref().err().cloned())
-            .collect()
+        self.linked.link_errors()
     }
 
     /// Runs a call on the calling thread (`baml_lib_call_sync`).
@@ -783,7 +973,8 @@ impl Library {
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
     ) -> Result<T, Error<E>> {
-        let id = self.linked.function(function)?;
+        let link = self.linked.function(function)?;
+        let id = link.id;
         let api = &self.shared.api;
         BUFFERS.with(|cell| {
             // A decoder never calls back into BAML, so the buffers are free
@@ -819,7 +1010,7 @@ impl Library {
             };
             let len = usize::try_from(res.len).unwrap_or(usize::MAX);
             match rc {
-                OK => self.finish(res.status, &out[..len.min(out.len())], decode, thrown),
+                OK => self.finish(link, res.status, &out[..len.min(out.len())], decode, thrown),
                 TOO_SMALL => {
                     let mut big = vec![0u8; len];
                     let mut got = 0usize;
@@ -832,7 +1023,7 @@ impl Library {
                     }
                     big.truncate(got);
                     // Keep the larger buffer for the next call on this thread.
-                    let result = self.finish(res.status, &big, decode, thrown);
+                    let result = self.finish(link, res.status, &big, decode, thrown);
                     if big.capacity() <= 1 << 20 {
                         big.resize(big.capacity(), 0);
                         *out = big;
@@ -857,7 +1048,8 @@ impl Library {
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
     ) -> Result<T, Error<E>> {
-        let id = self.linked.function(function)?;
+        let link = self.linked.function(function)?;
+        let id = link.id;
         let mut args = Vec::new();
         {
             let mut w = Writer::new(&mut args, &self.linked);
@@ -876,11 +1068,12 @@ impl Library {
             call: None,
         }
         .await?;
-        self.finish(status, &bytes, decode, thrown)
+        self.finish(link, status, &bytes, decode, thrown)
     }
 
     fn finish<T, E>(
         &self,
+        link: &FunctionLink,
         status: u32,
         bytes: &[u8],
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
@@ -888,6 +1081,19 @@ impl Library {
     ) -> Result<T, Error<E>> {
         match status {
             RETURNED => {
+                // The library nests a union the SDK reads flat: rewrite first.
+                let rewritten;
+                let bytes = match &link.transcode {
+                    Some(ty) => {
+                        let mut out = Vec::with_capacity(bytes.len());
+                        let mut r = Reader::new(bytes, &self.linked);
+                        check::transcode(ty, &mut r, &mut out, &self.linked, 0)?;
+                        r.finish()?;
+                        rewritten = out;
+                        &rewritten[..]
+                    }
+                    None => bytes,
+                };
                 let mut r = Reader::new(bytes, &self.linked);
                 let value = decode(&mut r)?;
                 r.finish()?;
@@ -895,13 +1101,31 @@ impl Library {
             }
             THREW => {
                 let value = self.dynamic(bytes);
-                let mut r = Reader::new(bytes, &self.linked);
+                let rewritten;
+                let typed = if self.linked.has_nested_classes() {
+                    let mut out = Vec::with_capacity(bytes.len());
+                    let mut r = Reader::new(bytes, &self.linked);
+                    match check::transcode(&DescribedTy::Dynamic, &mut r, &mut out, &self.linked, 0)
+                    {
+                        Ok(()) => {
+                            rewritten = out;
+                            &rewritten[..]
+                        }
+                        Err(_) => bytes,
+                    }
+                } else {
+                    bytes
+                };
+                let mut r = Reader::new(typed, &self.linked);
                 match thrown(&mut r) {
                     Ok(Some(e)) if r.finish().is_ok() => Err(Error::Thrown {
                         value: Box::new(e),
                         trace: Vec::new(),
                         thrown: ThrownValue::new(value),
                     }),
+                    // A thrown value of a type the library changed: never
+                    // a value of the SDK's type.
+                    Err(e @ DecodeError::TypeMismatch { .. }) => Err(Error::Decode(e)),
                     _ => Err(Error::Runtime {
                         class_name: value.class_name().map(str::to_string),
                         message: value.message(),
@@ -1127,21 +1351,11 @@ impl LibrarySlot {
         self.load(Some(path)).map(|_| ())
     }
 
-    /// Loads the library now and checks every function of the SDK against
-    /// it: a missing function or another signature is an error here, not at
-    /// the first call.
+    /// Loads the library now. A function or type of the SDK that does not
+    /// match the library does not make this fail: it fails on its own, with
+    /// the reason, and [`Library::link_errors`] lists every such one.
     pub fn init(&'static self) -> Result<(), SdkError> {
-        let library = self.get()?;
-        let errors = library.link_errors();
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(SdkError::new(format!(
-                "{} function(s) of this SDK cannot be called with this library: {}",
-                errors.len(),
-                errors.join("; ")
-            )))
-        }
+        self.get().map(|_| ())
     }
 
     /// Where the library is (or will be) loaded from: the loaded path; else

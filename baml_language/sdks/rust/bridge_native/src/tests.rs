@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::{
     EncodeError, Value, decode_dynamic, encode_dynamic,
     error::DecodeError,
-    library::{FunctionDecl, Linked, Program},
+    library::{FunctionDecl, Linked, Program, TypeDecl},
     wire::{Reader, Writer},
 };
 
@@ -40,19 +40,41 @@ fn describe() -> serde_json::Value {
     })
 }
 
-fn linked(shape: &'static str) -> Linked {
-    let functions: &'static [FunctionDecl] = Box::leak(Box::new([FunctionDecl {
-        name: "walk",
-        shape,
-    }]));
-    let program: &'static Program = Box::leak(Box::new(Program {
-        functions,
-        types: &["Node", "Address", "Color"],
-    }));
+const NODE: &str = r#"{kind:lit:"leaf",next:@Node?}"#;
+const ADDRESS: &str = "{street:string,zip:int}";
+const COLOR: &str = "#(Red,Green)";
+
+fn linked_with(functions: Vec<(&'static str, &'static str)>, types: [&'static str; 3]) -> Linked {
+    let functions: &'static [FunctionDecl] = Box::leak(
+        functions
+            .into_iter()
+            .map(|(name, shape)| FunctionDecl { name, shape })
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    );
+    let types: &'static [TypeDecl] = Box::leak(Box::new([
+        TypeDecl {
+            name: "Node",
+            shape: types[0],
+        },
+        TypeDecl {
+            name: "Address",
+            shape: types[1],
+        },
+        TypeDecl {
+            name: "Color",
+            shape: types[2],
+        },
+    ]));
+    let program: &'static Program = Box::leak(Box::new(Program { functions, types }));
     Linked::new(program, &describe())
 }
 
-const WALK: &str = r#"(a:Node{kind:lit:"leaf",next:Node?},?pick:<lit:"red"|lit:7>)->Node"#;
+fn linked(shape: &'static str) -> Linked {
+    linked_with(vec![("walk", shape)], [NODE, ADDRESS, COLOR])
+}
+
+const WALK: &str = r#"(a:@Node,?pick:<lit:"red"|lit:7>)->@Node"#;
 
 fn write(linked: &Linked, f: impl FnOnce(&mut Writer<'_>)) -> (Vec<u8>, Option<EncodeError>) {
     let mut buf = Vec::new();
@@ -196,11 +218,128 @@ fn shapes_match_with_literals_names_and_back_references() {
 
 #[test]
 fn a_changed_literal_or_parameter_name_does_not_link() {
-    let swapped = r#"(a:Node{kind:lit:"leaf",next:Node?},?pick:<lit:7|lit:"red">)->Node"#;
-    let renamed = r#"(b:Node{kind:lit:"leaf",next:Node?},?pick:<lit:"red"|lit:7>)->Node"#;
+    let swapped = r#"(a:@Node,?pick:<lit:7|lit:"red">)->@Node"#;
+    let renamed = r#"(b:@Node,?pick:<lit:"red"|lit:7>)->@Node"#;
     for shape in [swapped, renamed] {
         let errors = linked(shape).link_errors_for_tests();
         assert_eq!(errors.len(), 1, "{shape}");
         assert!(errors[0].contains("another signature"), "{errors:?}");
     }
+}
+
+#[test]
+fn a_changed_class_or_enum_disables_what_reaches_it_and_its_thrown_values() {
+    // The library's `Address` has `zip` as an int; an SDK generated for a
+    // float `zip`, and for `Color` with its variants reordered.
+    let l = linked_with(
+        vec![("walk", WALK)],
+        [NODE, "{street:string,zip:float}", "#(Green,Red)"],
+    );
+    let errors = l.link_errors_for_tests();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors.iter().any(|e| e.contains("`Address` differs")),
+        "{errors:?}"
+    );
+    // `walk` reaches neither, so it still links.
+    assert!(!errors.iter().any(|e| e.contains("walk")), "{errors:?}");
+    // A thrown `Address` (library id 1, SDK number 1) is an error, not a value.
+    assert!(matches!(
+        l.is_type(1, 1),
+        Err(DecodeError::TypeMismatch { .. })
+    ));
+    assert_eq!(l.is_type(0, 0), Ok(true));
+    assert_eq!(l.is_type(0, 1), Ok(false));
+    // Sending one is refused too.
+    let (_, error) = write(&l, |w| {
+        w.type_id(1);
+    });
+    assert!(
+        matches!(error, Some(EncodeError::TypeMismatch { .. })),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_function_that_reaches_a_changed_class_is_disabled() {
+    let l = linked_with(
+        vec![("walk", WALK)],
+        [r#"{kind:lit:"leaf",next:@Node}"#, ADDRESS, COLOR],
+    );
+    let errors = l.link_errors_for_tests();
+    assert!(
+        errors.iter().any(|e| e.contains("`walk` cannot be called")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn shapes_parse_and_compare_modulo_union_nesting() {
+    use crate::{check, value::DescribedTy};
+    let l = linked(WALK);
+    // The library nests a nullable member union; the SDK reads it flat.
+    let lib = DescribedTy::parse(
+        &json!({"kind": "optional", "of": {"kind": "union", "members": [
+        {"kind": "union", "members": [{"kind": "int"}, {"kind": "string"}]},
+        {"kind": "bool"}]}}),
+    );
+    let sdk = check::parse_function("(x:<int|string|bool>?)-><int|string|bool>?").unwrap();
+    assert_eq!(check::same(&lib, &sdk.params[0].2, &l), Some(true));
+    let flat = DescribedTy::parse(
+        &json!({"kind": "optional", "of": {"kind": "union", "members": [
+        {"kind": "int"}, {"kind": "string"}, {"kind": "bool"}]}}),
+    );
+    assert_eq!(check::same(&flat, &sdk.returns, &l), Some(false));
+    let other = check::parse_function("(x:<int|bool>?)->null").unwrap();
+    assert_eq!(check::same(&lib, &other.params[0].2, &l), None);
+    assert_eq!(
+        check::parse_type(r#"{a:lit:"x,|y",b:map<string,@Node[]>}"#),
+        Some(check::TypeShape::Class(vec![
+            ("a".into(), check::ShapeTy::Literal(r#""x,|y""#.into())),
+            (
+                "b".into(),
+                check::ShapeTy::Map(
+                    Box::new(check::ShapeTy::String),
+                    Box::new(check::ShapeTy::List(Box::new(check::ShapeTy::Named(
+                        "Node".into()
+                    )))),
+                )
+            ),
+        ]))
+    );
+}
+
+#[test]
+fn nested_union_bytes_are_rewritten_to_the_flat_layout() {
+    use crate::{check, value::DescribedTy};
+    let l = linked(WALK);
+    let lib = DescribedTy::parse(
+        &json!({"kind": "optional", "of": {"kind": "union", "members": [
+        {"kind": "union", "members": [{"kind": "int"}, {"kind": "string"}]},
+        {"kind": "bool"}]}}),
+    );
+    // present, member 0 (the nested union), its member 1 (string) "hi".
+    let mut bytes = vec![1u8];
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&2u32.to_le_bytes());
+    bytes.extend_from_slice(b"hi");
+    let mut out = Vec::new();
+    check::transcode(&lib, &mut Reader::new(&bytes, &l), &mut out, &l, 0).unwrap();
+    // present, flat member 1 (string), "hi".
+    let mut want = vec![1u8];
+    want.extend_from_slice(&1u32.to_le_bytes());
+    want.extend_from_slice(&2u32.to_le_bytes());
+    want.extend_from_slice(b"hi");
+    assert_eq!(out, want);
+    // member 1 of the outer union (bool) is flat member 2.
+    let mut bytes = vec![1u8];
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.push(1);
+    let mut out = Vec::new();
+    check::transcode(&lib, &mut Reader::new(&bytes, &l), &mut out, &l, 0).unwrap();
+    let mut want = vec![1u8];
+    want.extend_from_slice(&2u32.to_le_bytes());
+    want.push(1);
+    assert_eq!(out, want);
 }
