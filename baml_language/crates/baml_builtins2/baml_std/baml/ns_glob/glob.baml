@@ -27,7 +27,6 @@ rust class Glob {
     /// no filesystem, so there is nothing for it to throw.
     //rust:async
     rust function matches(self, path: string) -> bool throws never
-
 }
 
 /// Compiles a glob `pattern` and returns a `Glob` object for scanning or matching.

@@ -221,9 +221,7 @@ class TlsConfig {
 }
 
 /// (internal) A `Server`'s bound listener, held between serves.
-rust class _ServerState {
-}
+rust class _ServerState {}
 
 /// (internal) A `TlsConfig`'s parsed certificate chain and private key.
-rust class _TlsKeys {
-}
+rust class _TlsKeys {}

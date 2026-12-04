@@ -223,15 +223,16 @@ impl<'t> Items<'t> {
         let Some(modifier) = self.v.node(id).modifier else {
             return;
         };
-        self.diags.push(LoweringDiagnostic::BodilessFunctionInBlock {
-            keyword: if self.v.tree.tokens().kind(modifier.idx) == TokenKind::Builtin {
-                "builtin"
-            } else {
-                "rust"
-            },
-            block,
-            span: self.v.token_range(modifier.idx),
-        });
+        self.diags
+            .push(LoweringDiagnostic::BodilessFunctionInBlock {
+                keyword: if self.v.tree.tokens().kind(modifier.idx) == TokenKind::Builtin {
+                    "builtin"
+                } else {
+                    "rust"
+                },
+                block,
+                span: self.v.token_range(modifier.idx),
+            });
     }
 
     /// The `//rust:` directives among a function's docs.
@@ -488,10 +489,11 @@ impl<'t> Items<'t> {
         if let (Some(modifier), Some(throws)) = (modifier, &throws)
             && throws_is_open(throws)
         {
-            self.diags.push(LoweringDiagnostic::OpenThrowsOnBodilessFunction {
-                keyword: modifier.keyword(),
-                span: throws.span,
-            });
+            self.diags
+                .push(LoweringDiagnostic::OpenThrowsOnBodilessFunction {
+                    keyword: modifier.keyword(),
+                    span: throws.span,
+                });
         }
 
         let (body, declarative_meta) = match (func.body, modifier) {
@@ -532,7 +534,7 @@ impl<'t> Items<'t> {
                 self.env_var_refs.extend(env);
                 (Some(FunctionBodyDef::Expr(expr_body, source_map)), None)
             }
-            (Some(Ok(AnyFunctionBody::Bogus(_)) | Err(_)), None) | (None, None) => (None, None),
+            (Some(Ok(AnyFunctionBody::Bogus(_)) | Err(_)) | None, None) => (None, None),
         };
 
         let attributes = Vec::new();

@@ -34,8 +34,7 @@ class Field {
 }
 
 /// (internal) A `Builder`'s state: the class it is defining, field by field.
-rust class _BuilderState {
-}
+rust class _BuilderState {}
 
 /// (internal) How a `PendingType` is built from its roots.
 enum _PendingOp {

@@ -29,5 +29,4 @@ rust function _call_host_value<T, E>(
 /// A value the host owns, held by the host's reference to it: the host that
 /// sent it resolves it back to its own object, so it round-trips as itself.
 /// A program holds and passes it, but cannot build or look into one.
-rust class Value {
-}
+rust class Value {}

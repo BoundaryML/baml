@@ -10,9 +10,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchemaAttributeArguments {
     None,
-    String {
-        placeholder: &'static str,
-    },
+    String { placeholder: &'static str },
 }
 
 /// The kind of Rust-owned state a `rust class` keeps, one per runtime payload

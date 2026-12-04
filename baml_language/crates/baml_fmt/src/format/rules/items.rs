@@ -91,8 +91,9 @@ impl Signature {
         let head = self.modifier.map_or(self.kw.idx, |modifier| modifier.idx);
         d.concat([
             f.docs(self.docs, head),
-            self.modifier
-                .map_or(Doc::NIL, |modifier| d.concat([f.token(modifier), Doc::SPACE])),
+            self.modifier.map_or(Doc::NIL, |modifier| {
+                d.concat([f.token(modifier), Doc::SPACE])
+            }),
             f.token(self.kw),
             Doc::SPACE,
             f.node(self.name),

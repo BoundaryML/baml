@@ -178,7 +178,6 @@ rust class _ResponseBody {
 
     //rust:async
     rust function end(self) -> null throws root.errors.Io
-
 }
 
 /// A Server-Sent Events (SSE) stream. Created by `baml.http.send_sse`.
@@ -211,7 +210,6 @@ rust class _SseState {
 
     //rust:async
     rust function close(self) -> null throws never
-
 }
 
 /// (internal) The limit a request runs under, as the nanosecond count carried
@@ -282,8 +280,11 @@ function send(request: Request, timeout: root.time.Duration? = null) -> Response
 }
 
 //rust:async
-rust function _send(request: Request, timeout_nanos: bigint, connect_timeout_nanos: bigint) -> Response
-    throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
+rust function _send(
+    request: Request,
+    timeout_nanos: bigint,
+    connect_timeout_nanos: bigint,
+) -> Response throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
 
 /// Sends an HTTP request and returns a Server-Sent Events stream for streaming responses.
 ///

@@ -40,7 +40,8 @@ pub struct RustInstance {
 }
 
 /// The payload type of each kind, named as the kind: what a native reads
-/// from, and builds, an instance of a class tagged `rust class("Kind")`.
+/// from, and builds, an instance of a `rust class`. The class's kind is the
+/// one whose `RustPayloadKind::class_path` is the class's qualified path.
 pub mod payload {
     use std::sync::Arc;
 
@@ -196,7 +197,8 @@ pub enum RustPayload {
 }
 
 impl RustPayload {
-    /// The kind this payload is, which the class's `rust class` names.
+    /// The kind this payload is: the kind of the `rust class` whose qualified
+    /// path `RustPayloadKind::of_class` maps to it.
     pub fn kind(&self) -> RustPayloadKind {
         match self {
             Self::Foreign(_) => RustPayloadKind::Foreign,

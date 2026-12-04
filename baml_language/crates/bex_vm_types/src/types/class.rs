@@ -63,7 +63,7 @@ pub enum ClassBody {
     /// with one slot per field, read through
     /// [`InstanceRef`](crate::InstanceRef).
     Fields(Vec<ClassField>),
-    /// `rust class("Kind")`: an instance is a
+    /// A `rust class`, of the kind its qualified path maps to: an instance is a
     /// [`RustInstance`](super::RustInstance) holding the kind's payload, which
     /// only the runtime builds.
     RustType(baml_base::RustPayloadKind),

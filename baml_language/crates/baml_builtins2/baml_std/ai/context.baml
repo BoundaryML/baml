@@ -18,7 +18,6 @@ rust class OutputFormat {
         map_style: "angle" | "object" | root.internal.OutputFormatDefault,
         render_null_as: string | null | root.internal.OutputFormatDefault,
     ) -> string throws never
-
 }
 
 /// A typed chat-role marker produced by `${role("system")}` in a prompt.

@@ -108,7 +108,6 @@ rust class Xoshiro256PlusPlus {
             self._random_int()
         }
     }
-
 }
 
 /// A seedable, deterministic CSPRNG (ChaCha20). Given the same seed it always
@@ -156,5 +155,4 @@ rust class ChaCha20 {
             self._random_int()
         }
     }
-
 }

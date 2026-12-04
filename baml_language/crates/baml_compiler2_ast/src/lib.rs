@@ -1533,7 +1533,9 @@ class C {
 
     #[test]
     fn old_rust_function_marker_is_an_ordinary_path() {
-        let func = only_function(parse_and_lower("function f() -> int {\n  $rust_function\n}\n"));
+        let func = only_function(parse_and_lower(
+            "function f() -> int {\n  $rust_function\n}\n",
+        ));
         assert!(
             matches!(func.body, Some(FunctionBodyDef::Expr(..))),
             "{:?}",

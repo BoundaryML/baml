@@ -54,5 +54,4 @@ rust class Sha256 {
             self._finish()
         }
     }
-
 }

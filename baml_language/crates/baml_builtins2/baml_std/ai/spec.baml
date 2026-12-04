@@ -93,7 +93,6 @@ rust class Prompt {
             self.text()
         }
     }
-
 }
 
 /// Standalone tagged prompt constructor. The returned closure renders a
