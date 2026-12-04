@@ -139,6 +139,15 @@ extern "C" {
                                            and throws it in BAML; allowed where the declared
                                            throws type is HostCallable, a union with it, or
                                            not declared (README.md, "Host errors") */
+#define BAML_LIB_REPLY_PANIC 3          /* the host function panicked (format 5, added after
+                                           the first format-5 headers): bytes = one
+                                           self-describing value, a string or an instance
+                                           (tag 10) of a listed baml.panics class. The
+                                           library raises it in the waiting task as a panic:
+                                           ordinary catch arms skip it, catch_all_panics
+                                           catches it, and uncaught it ends the call
+                                           Panicked with that value, whatever the throws
+                                           type. Any other value is a contract violation */
 
 /* Self-describing tag of a host value (format 5): then a u64 token the host chose.
    The same 9 bytes in the typed form, wherever the declared type is baml.host.Value. */
@@ -230,7 +239,8 @@ void baml_lib_shutdown(void);
  * opaque, except baml.errors.HostCallable, listed as a class with its five
  * fields). When an exported signature has a function type, `unknown` or
  * baml.host.Value in it, the list also has baml.errors.HostCallable,
- * baml.host.Value and baml.panics.HostContractViolation. A host cannot send an instance of a
+ * baml.host.Value and every baml.panics class, with its fields (a host can
+ * build any of them for BAML_LIB_REPLY_PANIC). A host cannot send an instance of a
  * generic class ("type_params" > 0). `baml pack --shared` leaves out (with a
  * warning) every generic function, and every function whose parameters or
  * result reach, through type arguments, class fields, lists, maps, optionals,
@@ -338,9 +348,9 @@ int32_t baml_lib_cancel(uint64_t call);
 
 /*
  * Answers a host call (a BAML_LIB_EVENT_HOST_CALL event), from any thread:
- * `status` BAML_LIB_REPLY_RETURNED or BAML_LIB_REPLY_THREW with `bytes` one
- * self-describing value, or BAML_LIB_REPLY_HOST_ERROR with a HostCallable
- * record. A returned value is checked against the result type of the
+ * `status` BAML_LIB_REPLY_RETURNED, BAML_LIB_REPLY_THREW or
+ * BAML_LIB_REPLY_PANIC with `bytes` one self-describing value, or
+ * BAML_LIB_REPLY_HOST_ERROR with a HostCallable record. A returned value is checked against the result type of the
  * function type the BAML code declared, a thrown one against its throws
  * type: `throws never` accepts no throw, and a function type written
  * without a `throws` clause accepts any thrown value, as `unknown`; a host

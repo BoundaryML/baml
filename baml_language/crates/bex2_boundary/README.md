@@ -13,7 +13,7 @@ This is the contract between a compiled BAML library and its hosts. Host code
 library never trusts the bytes it receives: anything malformed ends the call
 with status `Refused` and a message.
 
-Format version: **5** (reported as `"format": 5` by `baml_lib_describe`). Version 3 laid every union out flat (see Unions and optionals); version 4 adds handles, host functions, the member form (tag `16`), bigint literal types and the runtime panic form; version 5 adds host values (tag `17`, `describe` kind `"host_value"`, the event `HOST_VALUE_DROPPED`), host errors (reply status `2`, `baml.errors.HostCallable` crossing as a class) and reports a host reply the library cannot accept as a `baml.panics.HostContractViolation` panic. A host checks the number and refuses a library whose format it was not built for: records, tags and event kinds it does not know can arrive.
+Format version: **5** (reported as `"format": 5` by `baml_lib_describe`). Version 3 laid every union out flat (see Unions and optionals); version 4 adds handles, host functions, the member form (tag `16`), bigint literal types and the runtime panic form; version 5 adds host values (tag `17`, `describe` kind `"host_value"`, the event `HOST_VALUE_DROPPED`), host errors (reply status `2`, `baml.errors.HostCallable` crossing as a class), panics from a host function (reply status `3`, added while format 5 was unreleased: no library that refuses it was ever shipped) and reports a host reply the library cannot accept as a `baml.panics.HostContractViolation` panic. A host checks the number and refuses a library whose format it was not built for: records, tags and event kinds it does not know can arrive.
 
 ## Conventions
 
@@ -215,14 +215,23 @@ The host answers an event with `baml_lib_host_reply` and a host call that
 `baml_lib_reply_sync` then waits for the call); the other function refuses
 it with `BAML_LIB_WRONG_REPLY` and delivers nothing. The answer is status
 `0` with the result, or `1` with a value BAML code receives as thrown, one
-self-describing value either way, or `2`, a host error (see Host errors).
+self-describing value either way, or `2`, a host error (see Host errors),
+or `3`, a **panic**: one self-describing value, a string or an instance
+(tag 10) of a `baml.panics` class that `describe` lists. The library
+raises a panic in the waiting task marked as one, so ordinary catch arms
+skip it and `catch_all_panics` catches it, like any runtime panic; uncaught,
+it ends the call Panicked with that value, whatever the throws type. A host
+uses it to pass on a panic from a nested call into BAML (a `DivisionByZero`
+it got back), or to report a result it cannot encode (an instance of
+`baml.panics.HostContractViolation` it builds itself).
 The result is checked against the function type's result type and a thrown
 value against its throws type; a function type that declares `throws never`
 takes no throw, and one that declares no throws takes any thrown value as
 `unknown`. A host error is allowed where the throws type accepts
 `baml.errors.HostCallable`.
 
-An answer that does not fit, a status other than `0`, `1` and `2`, or bytes
+An answer that does not fit, a panic that is neither a string nor a listed
+`baml.panics` instance, a status other than `0` to `3`, or bytes
 that do not parse, are a **contract violation**. They are never given to BAML
 code: the call running the host function ends, as a cancel ends it (a task
 waiting elsewhere in it gets Cancelled), with status **Panicked** and an
@@ -326,9 +335,10 @@ call, returned, a field, inside `unknown`) is written as an ordinary instance
 (tag 10 when listed), `_handle` as tag `17` with the token, so the host can
 give its caller the original exception back. A host can also send one with
 tag 10. `baml pack --shared` keeps `baml.errors.HostCallable`,
-`baml.host.Value` and `baml.panics.HostContractViolation` in the library, and
-lists them in `describe`, whenever an exported signature has a function
-type, `unknown` or `baml.host.Value` in it.
+`baml.host.Value` and every `baml.panics` class (`HostContractViolation`
+among them) in the library, and lists them in `describe` with their fields,
+whenever an exported signature has a function type, `unknown` or
+`baml.host.Value` in it.
 
 ## Failures nobody awaited
 
