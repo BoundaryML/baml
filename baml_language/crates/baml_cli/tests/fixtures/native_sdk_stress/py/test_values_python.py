@@ -159,3 +159,18 @@ def test_unions_cross_flat():
     with pytest.raises(BamlError) as e:
         s.fu_throw_enum_sync(1)
     assert e.value.value == Color.Green
+
+
+def test_enum_variant_types_extra_keys_and_tuples_as_today():
+    assert s.p_variant_sync(Color.Red) == Color.Red
+    refused(s.p_variant_sync, Color.Green)
+    assert s.p_variants_sync(Color.Red) == Color.Red
+    refused(s.p_variants_sync, Color.Green)
+    # A dict with a key the class does not have is refused.
+    refused(s.p_cls_sync, {"a": 1, "b": 2})
+    assert s.p_cls_or_int_sync({"a": 1}) == C0(a=1)
+    refused(s.p_cls_or_int_sync, {"a": 1, "b": 2})
+    t = s.lt_sync((7, 2))
+    assert t == (7, 2) and isinstance(t, tuple)
+    l = s.lt_sync([7, 2])
+    assert l == [7, 2] and isinstance(l, list)

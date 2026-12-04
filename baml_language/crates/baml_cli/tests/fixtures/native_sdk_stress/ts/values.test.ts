@@ -154,6 +154,15 @@ describe("native values", () => {
     expect(err.value).toBe(Color.Green);
   });
 
+  it("enum variant types and extra keys, as today", () => {
+    expect(s.p_variant_sync(Color.Red)).toBe(Color.Red);
+    refused(s.p_variant_sync, Color.Green);
+    expect(s.p_variants_sync(Color.Red)).toBe(Color.Red);
+    refused(s.p_variants_sync, Color.Green);
+    refused(s.p_cls_sync, { a: 1, b: 2 });
+    refused(s.p_cls_or_int_sync, { a: 1, b: 2 });
+  });
+
   it("a thrown enum names its enum", () => {
     let err: any;
     try {

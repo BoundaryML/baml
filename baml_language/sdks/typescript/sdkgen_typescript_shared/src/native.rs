@@ -377,6 +377,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
          function tupleOf(t: unknown, n: number): any[] {\n  if (!Array.isArray(t) || t.length !== n) throw new TypeError(`expected a tuple of ${n}`);\n  return t;\n}\n\
          function hasKeys(v: any, keys: string[]): boolean {\n  if (v === null || typeof v !== \"object\") return false;\n  const proto = Object.getPrototypeOf(v);\n  if (proto !== Object.prototype && proto !== null) return false;\n  for (const k of keys) if (own(v, k) === undefined) return false;\n  return true;\n}\n\
          function objectOf(v: unknown, what: string): any {\n  if (v === null || typeof v !== \"object\") throw new TypeError(`expected ${what}, got ${v === null ? \"null\" : typeof v}`);\n  return v;\n}\n\
+         function onlyKeys(v: any, keys: string[], what: string): void {\n  for (const k of Object.keys(v)) if (!keys.includes(k)) throw new TypeError(`${what} has no field \\`${k}\\``);\n}\n\
          function missing(field: string): never {\n  throw new TypeError(`requires field \\`${field}\\``);\n}\n\
          function plainObject(m: unknown): Record<string, unknown> {\n  const proto = m !== null && typeof m === \"object\" ? Object.getPrototypeOf(m) : undefined;\n  if (proto !== Object.prototype && proto !== null) throw new TypeError(\"expected a map (a plain object; a Map is not accepted)\");\n  return m as Record<string, unknown>;\n}\n\
          function setKey(m: Record<string, unknown>, k: string, v: unknown): void {\n  if (k === \"__proto__\") Object.defineProperty(m, k, { value: v, enumerable: true, writable: true, configurable: true });\n  else m[k] = v;\n}\n\n",
@@ -612,6 +613,39 @@ impl Gen<'_> {
         self.ctx.enum_index[n]
     }
 
+    /// The SDK's indexes of the variants `vals` of enum `n`, as a JS array.
+    fn enum_lit_indexes(&self, n: &Name, vals: &[String]) -> String {
+        let variants = &self.ctx.plan.enums[self.enum_idx(n)].variants;
+        let ix: Vec<String> = vals
+            .iter()
+            .filter_map(|v| variants.iter().position(|x| x == v))
+            .map(|k| k.to_string())
+            .collect();
+        format!("[{}]", ix.join(", "))
+    }
+
+    /// Writes the index of an enum variant `expr` that must be one of `vals`
+    /// (the library reads any variant: the host checks it).
+    fn enum_lit_write(&mut self, n: &Name, vals: &[String], expr: &str, ind: usize) {
+        let i = self.enum_idx(n);
+        let what = ts_string(&n.to_string());
+        let allowed = self.enum_lit_indexes(n, vals);
+        let want = ts_string(&format!(
+            "expected {}",
+            vals.iter()
+                .map(|v| format!("{}.{v}", n.name()))
+                .collect::<Vec<_>>()
+                .join(" or ")
+        ));
+        let k = self.var("k");
+        self.line(ind, &format!("const {k} = index(E{i}_B, {expr}, {what});"));
+        self.line(
+            ind,
+            &format!("if (!{allowed}.includes({k})) throw new TypeError({want});"),
+        );
+        self.line(ind, &format!("w.u32({k});"));
+    }
+
     fn bind(&mut self, ind: usize, expr: &str) -> String {
         let v = self.var("v");
         self.line(ind, &format!("const {v} = {expr};"));
@@ -632,6 +666,17 @@ impl Gen<'_> {
                 &format!(
                     "objectOf(v, {});",
                     ts_string(&format!("a {}", c.name.name()))
+                ),
+            );
+            // A plain object stands for the class only with the class's
+            // fields: another key is refused, as today.
+            let keys: Vec<String> = c.fields.iter().map(|(n, _)| ts_string(n)).collect();
+            self.line(
+                1,
+                &format!(
+                    "if (!(v instanceof C{i})) onlyKeys(v, [{}], {});",
+                    keys.join(", "),
+                    ts_string(c.name.name())
                 ),
             );
         }
@@ -727,6 +772,7 @@ impl Gen<'_> {
                 let what = ts_string(&n.to_string());
                 self.line(ind, &format!("w.u32(index(E{i}_B, {expr}, {what}));"));
             }
+            NTy::EnumLit(n, vals) => self.enum_lit_write(n, vals, expr, ind),
             NTy::Optional(inner) => {
                 let x = self.var("o");
                 self.line(ind, &format!("const {x} = {expr};"));
@@ -868,6 +914,12 @@ impl Gen<'_> {
                     ),
                 );
             }
+            NTy::EnumLit(n, vals) => {
+                let i = self.enum_idx(n);
+                let what = ts_string(&n.to_string());
+                self.line(ind, &format!("w.raw(listed(P_e{i}, {what}));"));
+                self.enum_lit_write(n, vals, expr, ind);
+            }
             NTy::Optional(inner) => {
                 let x = self.var("o");
                 self.line(ind, &format!("const {x} = {expr};"));
@@ -995,6 +1047,13 @@ impl Gen<'_> {
                 let i = self.enum_idx(n);
                 format!("E{i}_B.has({v})")
             }
+            NTy::EnumLit(n, vals) => {
+                let i = self.enum_idx(n);
+                format!(
+                    "{}.includes(E{i}_B.get({v}))",
+                    self.enum_lit_indexes(n, vals)
+                )
+            }
             NTy::Optional(inner) => {
                 let inner = self.test(inner, exact, v, deep)?;
                 format!("({v} === null || {v} === undefined || {inner})")
@@ -1110,7 +1169,7 @@ impl Gen<'_> {
                     self.line(ind, &format!("const {v} = d_c{i}(r);"));
                     v
                 }
-                NTy::Enum(n) => {
+                NTy::Enum(n) | NTy::EnumLit(n, _) => {
                     let i = self.enum_idx(n);
                     self.bind(ind, &format!("E{i}_V[r.u32()]"))
                 }
@@ -1390,7 +1449,7 @@ mod tests {
         let sdk = generate(&pool());
         let codecs = file(&sdk, "_baml_codecs.ts");
         assert!(codecs.contains(
-            "function e_c0(v: any, w: Writer): void { // user.Person\n  objectOf(v, \"a Person\");\n  const f1 = own(v, \"name\");\n  if (f1 === undefined) missing(\"name\");\n  w.str(f1);\n"
+            "function e_c0(v: any, w: Writer): void { // user.Person\n  objectOf(v, \"a Person\");\n  if (!(v instanceof C0)) onlyKeys(v, [\"name\", \"age\", \"nick\"], \"Person\");\n  const f1 = own(v, \"name\");\n  if (f1 === undefined) missing(\"name\");\n  w.str(f1);\n"
         ), "{codecs}");
         assert!(codecs.contains(
             "  const o = Object.create(C0.prototype);\n  o[\"name\"] = v1;\n  o[\"age\"] = v2;\n  o[\"nick\"] = o3;\n  return o;\n"

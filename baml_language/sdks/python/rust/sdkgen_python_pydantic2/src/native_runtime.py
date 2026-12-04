@@ -1578,6 +1578,12 @@ def class_arg(cls, v):
     if isinstance(v, cls):
         return v
     if type(v) is dict:
+        # A key the class does not have is refused, as today.
+        fields = cls.model_fields
+        known = set(fields) | {f.alias for f in fields.values() if f.alias}
+        for k in v:
+            if k not in known:
+                raise TypeError(f"{cls.__name__} has no field {k!r}")
         return cls.model_validate(v)
     bad_value(f"a {cls.__name__}", v)
 

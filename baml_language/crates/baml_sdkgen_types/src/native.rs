@@ -59,6 +59,10 @@ pub enum NTy {
     Class(Name),
     /// An enum: a `u32` variant index in declaration order.
     Enum(Name),
+    /// Variants of an enum as literal types (`E0.A`), sorted and unique:
+    /// bytes and layout of the enum, as the library describes them; the host
+    /// checks the variant before sending.
+    EnumLit(Name, Vec<String>),
     /// `T?`: a presence byte, then `T`. `T` is never an optional; around a
     /// union it is the union's nullability (decoded as `describe` says).
     Optional(Box<NTy>),
@@ -386,7 +390,7 @@ impl NativePlan {
                     }
                 }
             }
-            NTy::Enum(n) => {
+            NTy::Enum(n) | NTy::EnumLit(n, _) => {
                 out.insert(describe_name(n));
             }
             NTy::Optional(t) | NTy::List(t) => self.reach(t, out),
@@ -465,6 +469,11 @@ impl NTy {
                 .map(|v| format!("{v}n"))
                 .collect::<Vec<_>>()
                 .join(" | "),
+            NTy::EnumLit(n, vals) => vals
+                .iter()
+                .map(|v| format!("{}.{v}", n.name()))
+                .collect::<Vec<_>>()
+                .join(" | "),
             t => t.key(plan),
         }
     }
@@ -481,7 +490,7 @@ impl NTy {
             NTy::Any => "unknown".into(),
             NTy::Literal(lit) => literal_key(lit),
             NTy::Class(n) => format!("class:{}", describe_name(n)),
-            NTy::Enum(n) => format!("enum:{}", describe_name(n)),
+            NTy::Enum(n) | NTy::EnumLit(n, _) => format!("enum:{}", describe_name(n)),
             NTy::Optional(t) => format!("opt({})", t.key(plan)),
             NTy::List(t) => format!("list({})", t.key(plan)),
             NTy::Map(k, v) => format!("map({},{})", k.key(plan), v.key(plan)),
@@ -729,6 +738,32 @@ impl Builder<'_> {
                     out.push(NTy::BigintLit(vals));
                 }
             }
+            // Variants of one enum merge the same way; the whole enum admits
+            // them all.
+            NTy::EnumLit(name, vals) => {
+                if out.contains(&NTy::Enum(name.clone())) {
+                    return;
+                }
+                if let Some(NTy::EnumLit(_, have)) = out
+                    .iter_mut()
+                    .find(|m| matches!(m, NTy::EnumLit(n, _) if *n == name))
+                {
+                    have.extend(vals);
+                    sort_bigint_values(have);
+                } else {
+                    out.push(NTy::EnumLit(name, vals));
+                }
+            }
+            NTy::Enum(name) => {
+                if let Some(at) = out
+                    .iter()
+                    .position(|m| matches!(m, NTy::EnumLit(n, _) if *n == name))
+                {
+                    out[at] = NTy::Enum(name);
+                } else if !out.contains(&NTy::Enum(name.clone())) {
+                    out.push(NTy::Enum(name));
+                }
+            }
             NTy::Bigint => {
                 if let Some(at) = out.iter().position(|m| matches!(m, NTy::BigintLit(_))) {
                     out[at] = NTy::Bigint;
@@ -759,7 +794,13 @@ impl Builder<'_> {
             Ty::Literal(lit, _) => NTy::Literal(lit.clone()),
             Ty::Media(_) => return Err("media values do not cross the native library yet".into()),
             Ty::Class(name, _) => self.class(name)?,
-            Ty::Enum(name) | Ty::EnumVariant(name, _) => self.enum_(name)?,
+            Ty::Enum(name) => self.enum_(name)?,
+            // One variant as a type: the library carries the enum; the host
+            // checks the variant.
+            Ty::EnumVariant(name, variant) => {
+                self.enum_(name)?;
+                NTy::EnumLit(name.clone(), vec![variant.to_string()])
+            }
             Ty::Interface(_, generics, associated) => {
                 // The value is self-described, but `baml pack --shared`
                 // leaves the function out when the type arguments reach a

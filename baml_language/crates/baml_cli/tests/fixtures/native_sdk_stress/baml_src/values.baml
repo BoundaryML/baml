@@ -78,3 +78,9 @@ class FlatHolder {
 function fu_holder(x: FlatHolder) -> FlatHolder { x }
 function fu_throw(x: int) -> int throws (int | bool)? | bool { throw true }
 function fu_throw_enum(x: int) -> int throws Color | Color.Red { throw Color.Green }
+
+// An enum variant as a type: the host checks the variant.
+function p_variant(x: Color.Red) -> Color.Red { x }
+function p_variants(x: Color.Red | int) -> Color.Red | int { x }
+// A tuple takes the tuple member, a list the list member.
+function lt(x: int[] | (int, int)) -> int[] | (int, int) { x }

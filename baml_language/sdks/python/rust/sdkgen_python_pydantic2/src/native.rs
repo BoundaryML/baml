@@ -629,6 +629,24 @@ impl Gen<'_> {
         self.ctx.enum_index[n]
     }
 
+    /// The `E{i}_B` values (u32 index bytes) of the variants `vals` of enum
+    /// `n`, as a Python tuple of bytes literals.
+    fn enum_lit_bytes(&self, n: &Name, vals: &[String]) -> String {
+        let variants = &self.ctx.plan.enums[self.enum_idx(n)].variants;
+        let items: Vec<String> = vals
+            .iter()
+            .filter_map(|v| variants.iter().position(|x| x == v))
+            .map(|k| {
+                let b = u32::try_from(k).unwrap_or(u32::MAX).to_le_bytes();
+                format!(
+                    "b\"\\x{:02x}\\x{:02x}\\x{:02x}\\x{:02x}\"",
+                    b[0], b[1], b[2], b[3]
+                )
+            })
+            .collect();
+        format!("({},)", items.join(", "))
+    }
+
     fn class_codec(&mut self, i: usize, c: &baml_sdkgen_types::NClass) {
         let host: Vec<String> = match self.classes.get(&c.name) {
             Some((_, pc)) => {
@@ -822,6 +840,27 @@ impl Gen<'_> {
                 );
                 self.line(ind, &format!("w += {x}"));
             }
+            // A variant as a type: the library reads any variant, the host
+            // checks it.
+            NTy::EnumLit(n, vals) => {
+                let i = self.enum_idx(n);
+                let x = self.var("b");
+                let allowed = self.enum_lit_bytes(n, vals);
+                let want = vals
+                    .iter()
+                    .map(|v| format!("{}.{v}", n.name()))
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                self.line(ind, &format!("{x} = E{i}_B.get({expr})"));
+                self.line(
+                    ind,
+                    &format!(
+                        "if {x} not in {allowed}: bad_value({}, {expr})",
+                        py_string(&want)
+                    ),
+                );
+                self.line(ind, &format!("w += {x}"));
+            }
             NTy::Optional(inner) => {
                 let x = self.var("o");
                 self.line(ind, &format!("{x} = {expr}"));
@@ -954,7 +993,7 @@ impl Gen<'_> {
                 let i = self.class_idx(n);
                 self.line(ind, &format!("w += P_c{i}; e_c{i}({expr}, w)"));
             }
-            NTy::Enum(n) => {
+            NTy::Enum(n) | NTy::EnumLit(n, _) => {
                 let i = self.enum_idx(n);
                 self.line(ind, &format!("w += P_e{i}"));
                 self.enc(t, expr, ind);
@@ -1052,6 +1091,15 @@ impl Gen<'_> {
                     format!("isinstance({v}, str) and {v} in E{i}_B")
                 }
             }
+            NTy::EnumLit(n, vals) => {
+                let i = self.enum_idx(n);
+                let allowed = self.enum_lit_bytes(n, vals);
+                if exact {
+                    format!("type({v}) is E{i} and E{i}_B[{v}] in {allowed}")
+                } else {
+                    format!("isinstance({v}, str) and E{i}_B.get({v}) in {allowed}")
+                }
+            }
             NTy::Optional(inner) => {
                 let inner = self.test(inner, exact, v, deep)?;
                 format!("{v} is None or ({inner})")
@@ -1059,9 +1107,13 @@ impl Gen<'_> {
             NTy::List(inner) => {
                 let x = format!("{v}_");
                 match self.test(inner, exact, &x, false) {
+                    // The exact pass takes a list only (a tuple is first a
+                    // tuple member's, as today); the widening pass a tuple too.
                     Some(t) if deep => {
-                        format!("isinstance({v}, (list, tuple)) and all({t} for {x} in {v})")
+                        let kinds = if exact { "list" } else { "(list, tuple)" };
+                        format!("isinstance({v}, {kinds}) and all({t} for {x} in {v})")
                     }
+                    _ if exact => format!("isinstance({v}, list)"),
                     _ => format!("isinstance({v}, (list, tuple))"),
                 }
             }
@@ -1074,10 +1126,10 @@ impl Gen<'_> {
                     _ => format!("isinstance({v}, dict)"),
                 }
             }
-            NTy::Tuple(items) => format!(
-                "isinstance({v}, (tuple, list)) and len({v}) == {}",
-                items.len()
-            ),
+            NTy::Tuple(items) => {
+                let kinds = if exact { "tuple" } else { "(tuple, list)" };
+                format!("isinstance({v}, {kinds}) and len({v}) == {}", items.len())
+            }
             NTy::Union(_) => return None,
             NTy::Any => "True".into(),
         })
@@ -1185,7 +1237,7 @@ impl Gen<'_> {
                         self.line(ind, &format!("{v}, p = d_c{i}(b, p)"));
                         v
                     }
-                    NTy::Enum(n) => {
+                    NTy::Enum(n) | NTy::EnumLit(n, _) => {
                         let i = self.enum_idx(n);
                         let v = self.var("n");
                         self.line(ind, &format!("{v} = E{i}_V[_U32u(b, p)[0]]; p += 4"));
