@@ -204,6 +204,11 @@ pub(crate) enum Commands {
     #[command(about = "Start a language server", name = "lsp")]
     LanguageServer(crate::lsp::LanguageServerArgs),
 
+    // A compiler debugging aid whose output is not a stable format: public,
+    // but hidden from help.
+    #[command(name = "mir", about = "Print the MIR of BAML code", hide = true)]
+    Mir(crate::mir_command::MirArgs),
+
     // The detached telemetry flush child (see `telemetry::queue`). Spawned
     // by the CLI itself on exit / rotation; hidden from help but callable
     // by name.
@@ -420,6 +425,7 @@ impl RuntimeCli {
             Commands::Telemetry(args) => run_command(args, cx),
             Commands::Help(args) => run_command(args, cx),
             Commands::LanguageServer(args) => run_raw(args, cx),
+            Commands::Mir(args) => run_command(args, cx),
             // Handled by the early return above, before telemetry wiring.
             Commands::FlushTelemetry(args) => args.run(),
         }

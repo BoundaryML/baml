@@ -444,6 +444,11 @@ impl<'db> Groups<'db> {
                 continue;
             };
             let declared = layout::class_fields(scope.db, object.class);
+            // A field of a class with no type parameters is declared at one
+            // type, whatever is stored in it.
+            let aliases = layout::class_generic_params(scope.db, object.class)
+                .is_empty()
+                .then(|| crate::resolved_aliases_for_package(scope.db, scope.root));
             for (field, initial) in initial[root].iter().enumerate() {
                 let ty = match (initial, declared.get(field)) {
                     // Only the constructions store here, so the slot holds
@@ -460,7 +465,13 @@ impl<'db> Groups<'db> {
                     {
                         ty.clone()
                     }
-                    _ => RuntimeTy::Unknown,
+                    // A field written after construction holds its declared
+                    // type.
+                    (_, Some((_, declared))) => aliases
+                        .as_ref()
+                        .and_then(|aliases| baml_type::lower_to_runtime(declared, &aliases.0).ok())
+                        .unwrap_or(RuntimeTy::Unknown),
+                    (_, None) => RuntimeTy::Unknown,
                 };
                 slots[root].push(Local(body.locals.len()));
                 body.locals.push(LocalDecl {

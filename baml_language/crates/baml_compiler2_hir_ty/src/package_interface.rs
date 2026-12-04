@@ -2499,7 +2499,23 @@ impl<'db> PackageResolutionContext<'db> {
                 let exported = dependency
                     .then(|| exported_type_row(db, package, namespace, item))
                     .flatten()?;
-                Some((ResolvedSource::Builtin, exported.to_ty()))
+                let ty = match exported {
+                    ExportedType::Class {
+                        qtn,
+                        generic_params,
+                        ..
+                    } => crate::lower::reject_holes(&crate::lower::class_lowering_ty(
+                        baml_compiler2_hir::package::lang_roots(db),
+                        qtn.clone(),
+                        generic_params
+                            .iter()
+                            .cloned()
+                            .map(baml_type::LoweringTy::TypeVar)
+                            .collect(),
+                    )),
+                    _ => exported.to_ty(),
+                };
+                Some((ResolvedSource::Builtin, ty))
             }
             PathHead::Plain => {
                 let [item] = path else {
@@ -2581,16 +2597,9 @@ fn def_to_ty<'db>(db: &'db dyn baml_compiler2_hir::Db, def: Definition<'db>) -> 
         Definition::Function(_) | Definition::Let(_) => return None,
     };
     match def {
-        Definition::Class(loc) => {
-            // Declared generics live on the type as `TypeVar` args, matching
-            // `ExportedType::to_ty` so own-package and dependency resolution
-            // produce the same `Ty::Class(qtn, [TypeVar…])` shape.
-            let args = crate::lower::class_generic_frame(db, loc)
-                .iter()
-                .map(|p| Ty::TypeVar(p.clone()))
-                .collect();
-            Some(Ty::Class(qualify_def(db, def, &name), args))
-        }
+        // The class at its own generic params, a builtin's carrier bridged
+        // to the builtin, as for a dependency's row in `resolve_type`.
+        Definition::Class(loc) => Some(crate::lower::class_self_ty(db, loc)),
         Definition::Interface(_) => Some(Ty::Interface(
             qualify_def(db, def, &name),
             Box::new([]),

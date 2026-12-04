@@ -190,11 +190,6 @@ impl<'db> MirBuilder<'db> {
         &self.locals[local.0]
     }
 
-    /// Refine a local's declared type once TIR has a more specific one.
-    pub(crate) fn set_local_ty(&mut self, local: Local, ty: RuntimeTy) {
-        self.locals[local.0].ty = ty;
-    }
-
     // ========================================================================
     // Block Management
     // ========================================================================
