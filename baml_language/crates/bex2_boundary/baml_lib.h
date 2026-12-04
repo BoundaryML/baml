@@ -117,13 +117,15 @@ void baml_lib_shutdown(void);
 
 /*
  * The program's functions and types as JSON:
- *   {"format": 2,
+ *   {"format": 3,
  *    "functions": [{"id", "name", "doc", "params": [{"name", "type", "has_default"}], "returns"}],
  *    "types": [{"id", "name", "kind": "class"|"enum"|"interface"|"opaque",
  *               "fields": [{"name", "type"}] | "variants": ["Name", ...]}]}
  * A type is a JSON tree: {"kind": "int"}, {"kind": "list", "of": T},
  * {"kind": "map", "key": K, "value": V}, {"kind": "optional", "of": T},
- * {"kind": "tuple", "items": [...]}, {"kind": "union", "members": [...]},
+ * {"kind": "tuple", "items": [...]}, {"kind": "union", "members": [...]}
+ * (unions are always flat: no member is a union or optional, and null shows
+ * as one optional around the union; README.md, "Unions and optionals"),
  * {"kind": "class"|"enum", "id": N, "name": "..."}, {"kind": "literal", "value": v},
  * {"kind": "unknown"} (any value, self-describing), {"kind": "erased"} (a type
  * parameter or recursive alias the compiled code does not know at run time:

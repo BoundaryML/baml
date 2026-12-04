@@ -901,6 +901,20 @@ function fanout(n: int) -> int {
     }
     total
 }
+function opt_union(x: (int | string)?) -> (int | string)? throws never { x }
+function union_opt_member(x: (int | string)? | bool) -> (int | string)? | bool throws never { x }
+type OptUnionOrBool = (int | string)? | bool;
+function alias_ou(x: OptUnionOrBool) -> OptUnionOrBool throws never { x }
+class HoldsOU {
+    v: (int | string)? | bool,
+}
+function holds_ou(h: HoldsOU) -> HoldsOU throws never { h }
+function list_ou(xs: ((int | string)? | bool)[]) -> ((int | string)? | bool)[] throws never { xs }
+function dup_member(x: (int | bool)? | bool) -> (int | bool)? | bool throws never { x }
+type A1 = int | bool;
+function alias_dup(x: A1 | bool) -> A1 | bool throws never { x }
+function null_nested(x: ((bool | null) | int) | bool) -> ((bool | null) | int) | bool throws never { x }
+function throw_ou(x: (int | string)? | bool) -> int throws (int | string)? | bool { throw x }
 "#;
 
 const OTHER_SRC: &str = r#"
@@ -2425,4 +2439,162 @@ fn shared_out_parameters_on_errors() {
     };
     assert_eq!(rc, -2);
     assert_eq!((res.call, res.status, res.len), (0, 0, 0));
+}
+
+/// Unions cross fully flat: every union member is inlined, an optional
+/// member gives null and its inner type, null becomes one presence byte for
+/// the whole value, duplicates are dropped keeping the first. The README's
+/// examples, byte for byte, as argument, result, class field, list element
+/// and thrown value, with `describe` for each.
+#[test]
+fn shared_unions_cross_flat() {
+    let h = main_host();
+    let w32 = |n: u32| n.to_le_bytes().to_vec();
+    let w64 = |n: i64| n.to_le_bytes().to_vec();
+    let cat = |parts: &[Vec<u8>]| parts.concat();
+    let int = json!({ "kind": "int" });
+    let string = json!({ "kind": "string" });
+    let boolean = json!({ "kind": "bool" });
+    let opt = |members: Vec<Json>| json!({ "kind": "optional", "of": { "kind": "union", "members": members } });
+    let returned = |f: &str, args: Vec<u8>| {
+        let r = h.sync(f, &args);
+        assert_eq!(r.0, RETURNED, "{f}: {}", text(&r));
+        r.1
+    };
+    let arg = |v: Vec<u8>| cat(&[vec![1], v]); // an argument: its presence byte first
+    let dyn_int = |n: i64| cat(&[vec![2], w64(n)]);
+    let dyn_str = |s: &str| cat(&[vec![4], w32(s.len() as u32), s.as_bytes().to_vec()]);
+    let dyn_bool = |b: bool| vec![1, u8::from(b)];
+    let str_typed = |s: &str| cat(&[w32(s.len() as u32), s.as_bytes().to_vec()]);
+
+    // `(int | string)?`
+    assert_eq!(
+        h.func("opt_union")["params"][0]["type"],
+        opt(vec![int.clone(), string.clone()])
+    );
+    assert_eq!(
+        returned("opt_union", arg(cat(&[vec![1], dyn_int(7)]))),
+        cat(&[vec![1], w32(0), w64(7)])
+    );
+    assert_eq!(
+        returned("opt_union", arg(cat(&[vec![1], dyn_str("a")]))),
+        cat(&[vec![1], w32(1), str_typed("a")])
+    );
+    assert_eq!(returned("opt_union", arg(vec![0])), vec![0]);
+
+    // `(int | string)? | bool`, and the same through an alias.
+    let flat3 = opt(vec![int.clone(), string, boolean.clone()]);
+    for f in ["union_opt_member", "alias_ou"] {
+        assert_eq!(h.func(f)["params"][0]["type"], flat3, "{f}");
+        assert_eq!(h.func(f)["returns"], flat3, "{f}");
+        assert_eq!(
+            returned(f, arg(cat(&[vec![1], dyn_int(7)]))),
+            cat(&[vec![1], w32(0), w64(7)])
+        );
+        assert_eq!(
+            returned(f, arg(cat(&[vec![1], dyn_str("a")]))),
+            cat(&[vec![1], w32(1), str_typed("a")])
+        );
+        assert_eq!(
+            returned(f, arg(cat(&[vec![1], dyn_bool(true)]))),
+            cat(&[vec![1], w32(2), vec![1]])
+        );
+        assert_eq!(returned(f, arg(vec![0])), vec![0]);
+    }
+
+    // As a class field: the same bytes.
+    let def = h.type_def(u64::from(h.type_id("HoldsOU")));
+    assert_eq!(def["fields"][0]["type"], flat3);
+    assert_eq!(
+        returned("holds_ou", arg(cat(&[vec![1], dyn_int(7)]))),
+        cat(&[vec![1], w32(0), w64(7)])
+    );
+    assert_eq!(
+        returned("holds_ou", arg(cat(&[vec![1], dyn_bool(false)]))),
+        cat(&[vec![1], w32(2), vec![0]])
+    );
+    assert_eq!(returned("holds_ou", arg(vec![0])), vec![0]);
+
+    // As list elements: [7, "a", true, null].
+    assert_eq!(
+        h.func("list_ou")["params"][0]["type"],
+        json!({ "kind": "list", "of": flat3 })
+    );
+    let args = arg(cat(&[
+        w32(4),
+        vec![1],
+        dyn_int(7),
+        vec![1],
+        dyn_str("a"),
+        vec![1],
+        dyn_bool(true),
+        vec![0],
+    ]));
+    let out = cat(&[
+        w32(4),
+        vec![1],
+        w32(0),
+        w64(7),
+        vec![1],
+        w32(1),
+        str_typed("a"),
+        vec![1],
+        w32(2),
+        vec![1],
+        vec![0],
+    ]);
+    assert_eq!(returned("list_ou", args), out);
+
+    // `(int | bool)? | bool`: `bool` once.
+    assert_eq!(
+        h.func("dup_member")["returns"],
+        opt(vec![int.clone(), boolean.clone()])
+    );
+    assert_eq!(
+        returned("dup_member", arg(cat(&[vec![1], dyn_int(7)]))),
+        cat(&[vec![1], w32(0), w64(7)])
+    );
+    assert_eq!(
+        returned("dup_member", arg(cat(&[vec![1], dyn_bool(true)]))),
+        cat(&[vec![1], w32(1), vec![1]])
+    );
+    assert_eq!(returned("dup_member", arg(vec![0])), vec![0]);
+
+    // `type A1 = int | bool`, then `A1 | bool`: no null, no presence byte.
+    assert_eq!(
+        h.func("alias_dup")["returns"],
+        json!({ "kind": "union", "members": [int, boolean] })
+    );
+    assert_eq!(
+        returned("alias_dup", arg(dyn_int(7))),
+        cat(&[w32(0), w64(7)])
+    );
+    assert_eq!(
+        returned("alias_dup", arg(dyn_bool(true))),
+        cat(&[w32(1), vec![1]])
+    );
+
+    // `((bool | null) | int) | bool`: null hoisted from deep inside, `bool` once.
+    assert_eq!(h.func("null_nested")["returns"], opt(vec![boolean, int]));
+    assert_eq!(
+        returned("null_nested", arg(cat(&[vec![1], dyn_bool(true)]))),
+        cat(&[vec![1], w32(0), vec![1]])
+    );
+    assert_eq!(
+        returned("null_nested", arg(cat(&[vec![1], dyn_int(7)]))),
+        cat(&[vec![1], w32(1), w64(7)])
+    );
+    assert_eq!(returned("null_nested", arg(vec![0])), vec![0]);
+
+    // Thrown: the self-describing form, whatever the declared type.
+    assert_eq!(h.func("throw_ou")["throws"], flat3);
+    for (value, thrown) in [
+        (cat(&[vec![1], dyn_int(7)]), dyn_int(7)),
+        (cat(&[vec![1], dyn_str("a")]), dyn_str("a")),
+        (cat(&[vec![1], dyn_bool(true)]), dyn_bool(true)),
+    ] {
+        let r = h.sync("throw_ou", &arg(value));
+        assert_eq!(r.0, THREW, "{}", text(&r));
+        assert_eq!(r.1, thrown);
+    }
 }
