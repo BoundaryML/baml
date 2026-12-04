@@ -4,8 +4,9 @@
 //! - `SysOp` enum with `path()`, `allowed_error_categories()`,
 //!   `allowed_panic_categories()`, `Display`, and `sys_op_for_path()`
 //! - Resource traits (`{Kind}Resource`, in `bex_vm_types`): the operations of
-//!   a `rust class("Kind")` class, which each platform implements on its own
-//!   handle, and the choice enums their signatures state
+//!   `rust class`, which each platform implements on its own handle, and the
+//!   choice enums their signatures state. A class's kind is the one its
+//!   qualified path maps to through `RustPayloadKind::of_class`.
 //! - View structs (`view::{ns}::{ClassName}<'a>`) wrapping `BexClass<'a>`
 //! - Owned structs (`owned::{ns}::{ClassName}`) with `AsBexExternalValue`; a
 //!   tagged class's owned form is its payload
@@ -842,7 +843,9 @@ pub fn generate_sys_op_enum(io_builtins: &[NativeBuiltin]) -> String {
             } else {
                 let cats: Vec<_> = cats
                     .iter()
-                    .map(|t| format_ident!("{}", t.rsplit('.').next().expect("throw type has a name")))
+                    .map(|t| {
+                        format_ident!("{}", t.rsplit('.').next().expect("throw type has a name"))
+                    })
                     .collect();
                 quote! { SysOp::#variant => &[#(SysOpErrorCategory::#cats),*] }
             }
@@ -1037,8 +1040,9 @@ fn is_tagged(cd: &NativeClassDef) -> bool {
     }
 }
 
-/// The kind of a class tagged `rust class("Kind")`; `None` for a plain
-/// class, or one tagged bare (whose payload has no variant of its own).
+/// The kind of a `rust class`, looked up by its qualified path; `None` for a
+/// plain class, or a `rust class` whose path names no kind (a `Foreign`
+/// payload, which has no variant of its own).
 fn tagged_kind(cd: &NativeClassDef) -> Option<baml_base::RustPayloadKind> {
     match cd.body {
         crate::types::NativeClassBody::RustType(kind)

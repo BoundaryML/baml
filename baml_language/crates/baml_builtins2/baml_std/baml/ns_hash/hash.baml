@@ -50,5 +50,4 @@ rust class DefaultHasher {
             self._finish()
         }
     }
-
 }

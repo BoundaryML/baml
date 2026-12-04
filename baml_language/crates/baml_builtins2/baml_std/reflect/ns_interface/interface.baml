@@ -22,5 +22,4 @@ rust class Implementation {
     //rust:gc
     rust function _field(self, interface_field: string, class_field: string?) -> Implementation
         throws root.errors.CompilationError
-
 }

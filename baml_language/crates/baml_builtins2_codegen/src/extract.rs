@@ -451,7 +451,10 @@ fn class_is_instance_backed(class_def: &ClassDef, namespace_prefix: &str) -> boo
 
 /// The kind of Rust state of `class_def` if it is a `rust class`, looked up
 /// by its path.
-fn rust_type_of(class_def: &ClassDef, namespace_prefix: &str) -> Option<baml_base::RustPayloadKind> {
+fn rust_type_of(
+    class_def: &ClassDef,
+    namespace_prefix: &str,
+) -> Option<baml_base::RustPayloadKind> {
     class_def.is_rust.then(|| {
         baml_base::RustPayloadKind::of_class(&format!(
             "{namespace_prefix}.{}",

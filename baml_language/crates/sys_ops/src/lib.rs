@@ -2792,9 +2792,7 @@ impl IoSysOpsBuilder {
         self.inner.baml_random_systemrandom__random_int = {
             let t = instance;
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_random_systemrandom__random_int(
-                    heap, permit, args, ctx, call_id,
-                )
+                t.__glue_baml_random_systemrandom__random_int(heap, permit, args, ctx, call_id)
             })
         };
         self

@@ -39,7 +39,6 @@ rust class CancelToken {
     /// `true` if this token has been cancelled.
     //rust:gc
     rust function is_cancelled(self) -> bool throws never
-
 }
 
 /// A value written after `with` in a `spawn`: it transforms the spawn's

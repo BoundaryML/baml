@@ -109,7 +109,6 @@ rust class File {
     function write(self, data: string | uint8array) -> int throws root.errors.Io {
         self.upcast<root.io.Write>().write(data)
     }
-
 }
 
 /// Opens the file at `path` with the given `mode`.
@@ -285,7 +284,6 @@ rust class Lock {
     //baml:effects FsWrite
     //rust:async
     rust function close(self) -> void throws never
-
 }
 
 /// Acquires an exclusive advisory lock, waiting up to timeout_ms. Creates missing parent directories.

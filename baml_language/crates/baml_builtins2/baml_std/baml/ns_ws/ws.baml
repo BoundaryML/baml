@@ -42,7 +42,6 @@ rust class WebSocket {
     //baml:effects Net
     //rust:async
     rust function close(self, code: int, reason: string) -> void throws root.errors.InvalidArgument
-
 }
 
 /// How a connection ended, as reported by `WebSocket.next`. Mirrors the
@@ -72,5 +71,8 @@ function connect(
 
 //baml:effects Net
 //rust:async
-rust function _connect(url: string, headers: map<string, string>, timeout_nanos: bigint) -> WebSocket
-    throws root.errors.Io | root.errors.Timeout
+rust function _connect(
+    url: string,
+    headers: map<string, string>,
+    timeout_nanos: bigint,
+) -> WebSocket throws root.errors.Io | root.errors.Timeout

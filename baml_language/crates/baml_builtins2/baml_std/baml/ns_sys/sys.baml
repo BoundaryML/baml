@@ -168,7 +168,6 @@ rust class _SubprocessState {
     //baml:effects Process
     //rust:async
     rust function close(self) -> null throws never
-
 }
 
 /// A system pipe for reading data, typically from another process.
@@ -196,7 +195,6 @@ rust class ReadPipe {
             self._read(limit)
         }
     }
-
 }
 
 /// A system pipe for writing data, typically to another process.
@@ -225,7 +223,6 @@ rust class WritePipe {
             self._flush()
         }
     }
-
 }
 
 /// Execute a program directly and wait for its result. Arguments are passed

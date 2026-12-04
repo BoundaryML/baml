@@ -435,8 +435,7 @@ class InvalidArgumentError {
 }
 
 /// One-shot compiler output consumed by Package._finish.
-rust class CompileArtifact {
-}
+rust class CompileArtifact {}
 
 /// (internal) A value through which a package's tests are reached. The
 /// testing package depends on this one, not the other way round, so
@@ -481,8 +480,10 @@ class Package {
 
     //baml:effects none
     //rust:async
-    rust function _compile(files: map<string, string>, packages: map<string, Package>) -> CompileArtifact
-        throws root.errors.CompilationError
+    rust function _compile(
+        files: map<string, string>,
+        packages: map<string, Package>,
+    ) -> CompileArtifact throws root.errors.CompilationError
 
     //baml:dispatches none
     //rust:gc
@@ -719,5 +720,7 @@ rust function signature(f: AnyFunction) -> Signature throws never
 //baml:dispatches none
 //rust:gc
 //rust:async
-rust function call_any<R, E>(f: AnyFunction<Returns = R, Throws = E>, args: map<string, unknown>) -> R
-    throws E | InvalidArgumentError | root.errors.CompilationError
+rust function call_any<R, E>(
+    f: AnyFunction<Returns = R, Throws = E>,
+    args: map<string, unknown>,
+) -> R throws E | InvalidArgumentError | root.errors.CompilationError

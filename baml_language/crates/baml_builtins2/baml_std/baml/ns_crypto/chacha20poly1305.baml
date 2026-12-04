@@ -47,20 +47,20 @@ rust class ChaCha20Poly1305 {
     /// (internal) The Rust implementation of `encrypt`.
     //rust:gc
     rust function _encrypt(
-            self,
-            nonce: uint8array,
-            plaintext: uint8array,
-            aad: uint8array,
-        ) -> uint8array throws root.errors.InvalidArgument
+        self,
+        nonce: uint8array,
+        plaintext: uint8array,
+        aad: uint8array,
+    ) -> uint8array throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `decrypt`.
     //rust:gc
     rust function _decrypt(
-            self,
-            nonce: uint8array,
-            ciphertext: uint8array,
-            aad: uint8array,
-        ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure
+        self,
+        nonce: uint8array,
+        ciphertext: uint8array,
+        aad: uint8array,
+    ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure
 
     implements Aead {
         /// Encrypts `plaintext` under `nonce`, authenticating `aad` alongside
@@ -113,7 +113,6 @@ rust class ChaCha20Poly1305 {
             rng.random(32)
         }
     }
-
 }
 
 /// XChaCha20-Poly1305: [`ChaCha20Poly1305`] with a 192-bit nonce.
@@ -159,20 +158,20 @@ rust class XChaCha20Poly1305 {
     /// (internal) The Rust implementation of `encrypt`.
     //rust:gc
     rust function _encrypt(
-            self,
-            nonce: uint8array,
-            plaintext: uint8array,
-            aad: uint8array,
-        ) -> uint8array throws root.errors.InvalidArgument
+        self,
+        nonce: uint8array,
+        plaintext: uint8array,
+        aad: uint8array,
+    ) -> uint8array throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `decrypt`.
     //rust:gc
     rust function _decrypt(
-            self,
-            nonce: uint8array,
-            ciphertext: uint8array,
-            aad: uint8array,
-        ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure
+        self,
+        nonce: uint8array,
+        ciphertext: uint8array,
+        aad: uint8array,
+    ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure
 
     implements Aead {
         /// Encrypts `plaintext` under `nonce`, authenticating `aad` alongside
@@ -219,5 +218,4 @@ rust class XChaCha20Poly1305 {
             rng.random(32)
         }
     }
-
 }

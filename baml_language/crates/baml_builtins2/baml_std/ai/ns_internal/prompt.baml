@@ -94,4 +94,5 @@ function make_cache(args: baml.json.json = null) -> root.CacheDelimiter throws n
 /// compatibility; the `ai.Agent` path uses lexical type arguments instead.
 //baml:effects none
 //rust:async
-rust function get_return_type(function_name: string) -> reflect.Type throws baml.errors.InvalidArgument
+rust function get_return_type(function_name: string) -> reflect.Type
+    throws baml.errors.InvalidArgument

@@ -29,7 +29,6 @@ rust class Glob {
     //baml:effects none
     //rust:async
     rust function matches(self, path: string) -> bool throws never
-
 }
 
 /// Compiles a glob `pattern` and returns a `Glob` object for scanning or matching.

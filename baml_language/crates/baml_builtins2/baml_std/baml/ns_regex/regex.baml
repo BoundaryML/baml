@@ -182,7 +182,6 @@ rust class Regex {
     //rust:gc
     rust function _replace_all_template(self, haystack: string, template: string) -> string
         throws never
-
 }
 
 /// Compiles `pattern` into a reusable regex.

@@ -310,9 +310,7 @@ pub fn class_crossing<'db>(
         &class_head(db, class),
     );
     let rust_type = match class {
-        DeclRef::Source(class) => {
-            baml_compiler2_hir::item_data::class_data(db, class).rust_type
-        }
+        DeclRef::Source(class) => baml_compiler2_hir::item_data::class_data(db, class).rust_type,
         DeclRef::External(class) => match extern_class_row(db, class).body {
             ClassRowBody::RustType(kind) => Some(kind),
             ClassRowBody::Fields(_) => None,
