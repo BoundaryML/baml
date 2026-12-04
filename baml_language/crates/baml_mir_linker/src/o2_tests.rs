@@ -48,6 +48,7 @@ fn empty_module(meta: &BcuMeta) -> BcuModule {
         global_init_order: Vec::new(),
         init_func: None,
         test_init: None,
+        type_spans: Vec::new(),
     }
 }
 
@@ -135,6 +136,7 @@ fn make_class_decl(
         generic_param_count,
         methods: Vec::new(),
         cleanup,
+        json_omit_nulls: false,
     })
 }
 
@@ -2039,6 +2041,7 @@ fn p2_scalar_replace_self_referential_reconstruct_and_media_refusal() {
             generic_param_count: 0,
             methods: Vec::new(),
             cleanup: None,
+            json_omit_nulls: false,
         }),
     });
 

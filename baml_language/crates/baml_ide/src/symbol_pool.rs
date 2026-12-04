@@ -95,6 +95,23 @@ fn hide_from_host_sdk(name: &str) -> bool {
         .is_some_and(|(_, suffix)| !matches!(suffix, "spec" | "stream"))
 }
 
+/// A parameter or return type as the package's interface exports it: ground
+/// associated-type projections reduced (`T.Item` with `T extends
+/// Src<Item = string>` is `string`), as `exported_function` reduces them.
+fn exported(db: &ProjectDatabase, ty: &TirTy) -> TirTy {
+    baml_compiler2_hir_ty::impls::reduce_ground_projections_plain(db, ty, 8)
+}
+
+/// A builtin lowered where it is called (an intrinsic, `$await_any`, the
+/// spawn terminal) has no function a host could call by name: it owns no
+/// slot, so the engine has nothing to resolve.
+fn lowers_at_call_site(db: &ProjectDatabase, function: FunctionLoc<'_>) -> bool {
+    matches!(
+        baml_compiler2_hir::body::function_body(db, function).as_ref(),
+        baml_compiler2_hir::body::FunctionBody::Builtin(kind) if kind.lowers_at_call_site()
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Build SymbolPool
 // ---------------------------------------------------------------------------
@@ -261,10 +278,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                      in `class.methods`",
                 );
 
-                if matches!(
-                    baml_compiler2_hir::body::function_body(db, method_loc).as_ref(),
-                    baml_compiler2_hir::body::FunctionBody::Builtin(ast::BuiltinKind::Intrinsic)
-                ) {
+                if lowers_at_call_site(db, method_loc) {
                     continue;
                 }
 
@@ -314,7 +328,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                         !(strips_injected_client && param.name.as_str() == "client")
                     })
                     .map(|(index, param)| {
-                        let ty = to_codegen(&param.ty);
+                        let ty = to_codegen(&exported(db, &param.ty));
                         cg::FunctionArgument {
                             injected: strips_injected_client
                                 && param.name.as_str() == "on_event"
@@ -330,7 +344,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                     })
                     .collect();
 
-                let return_type = to_codegen(&signature.ret);
+                let return_type = to_codegen(&exported(db, &signature.ret));
 
                 let cg_method = cg::Function {
                     name: method.name.clone(),
@@ -482,10 +496,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                 continue;
             }
 
-            if matches!(
-                baml_compiler2_hir::body::function_body(db, func_loc).as_ref(),
-                baml_compiler2_hir::body::FunctionBody::Builtin(ast::BuiltinKind::Intrinsic)
-            ) {
+            if lowers_at_call_site(db, func_loc) {
                 continue;
             }
 
@@ -542,7 +553,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                 .enumerate()
                 .filter(|(_, param)| !(strips_injected_client && param.name.as_str() == "client"))
                 .map(|(index, param)| {
-                    let ty = to_codegen(&param.ty);
+                    let ty = to_codegen(&exported(db, &param.ty));
                     cg::FunctionArgument {
                         injected: strips_injected_client
                             && param.name.as_str() == "on_event"
@@ -558,7 +569,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                 })
                 .collect();
 
-            let return_type = to_codegen(&signature.ret);
+            let return_type = to_codegen(&exported(db, &signature.ret));
 
             let cg_func = cg::Function {
                 name: func.name.clone(),
@@ -637,9 +648,12 @@ fn resolve_throws<'db>(
     func_loc: FunctionLoc<'db>,
     alias_map: &HashMap<DeclName, TirTy>,
 ) -> Option<cg::Ty> {
-    match &baml_compiler2_hir_ty::callable::callable_throws(db, func_loc).0 {
+    match exported(
+        db,
+        &baml_compiler2_hir_ty::callable::callable_throws(db, func_loc).0,
+    ) {
         TirTy::Never => None,
-        ty => Some(convert_tir_to_codegen_ty(db, viewer, ty, alias_map)),
+        ty => Some(convert_tir_to_codegen_ty(db, viewer, &ty, alias_map)),
     }
 }
 
@@ -886,6 +900,25 @@ mod tests {
                 "{expected} must be a Function symbol",
             );
         }
+    }
+
+    /// A builtin lowered at its call site has no function a host can call,
+    /// so no SDK exports it; a sibling with a body is exported.
+    #[test]
+    fn builtins_lowered_at_the_call_site_are_not_exported() {
+        let root = Path::new("/tmp/call_site_builtins");
+        let mut db = ProjectDatabase::new();
+        db.workspace(root);
+        let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
+        let exported = |namespace: &str, name: &str| {
+            pool.keys().any(|key| {
+                key.name().as_str() == name
+                    && matches!(key.namespace().as_slice(), [ns] if ns.as_str() == namespace)
+            })
+        };
+        assert!(!exported("future", "__await_any"));
+        assert!(!exported("spawn", "__spawn"));
+        assert!(exported("future", "race"));
     }
 
     /// Nothing in `baml.sync` is callable from a host SDK, and its classes

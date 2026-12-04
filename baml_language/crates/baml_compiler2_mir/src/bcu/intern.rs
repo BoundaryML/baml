@@ -1149,6 +1149,7 @@ impl<'db> ModuleInterner<'db> {
                 .expect("generic_param_count fits u32"),
             methods,
             cleanup,
+            json_omit_nulls: class.attrs.json_omit_nulls,
         }
     }
 
