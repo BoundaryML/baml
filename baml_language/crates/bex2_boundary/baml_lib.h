@@ -222,7 +222,10 @@ int32_t baml_lib_release(uint64_t handle);
  * Copies the 32-byte interface digest (SHA-256) into `out` when `out` is
  * non-NULL and cap >= 32; returns 32 (0 when not initialized). It covers
  * everything a host relies on (the content of baml_lib_describe without doc
- * comments: ids, names, types, field order, defaults, flags). Generated code
+ * comments: ids, names, types, field order, flags, and each default value's
+ * expression, token by token, so reformatting it changes nothing). A
+ * function a default calls is not followed: changing that function's body
+ * leaves the digest unchanged. Generated code
  * compares it when it loads the library.
  */
 size_t baml_lib_interface_digest(uint8_t *out, size_t cap);
@@ -288,14 +291,17 @@ int32_t baml_lib_cancel(uint64_t call);
  * `status` BAML_LIB_REPLY_RETURNED or BAML_LIB_REPLY_THREW, `bytes` one
  * self-describing value. A returned value is checked against the result type
  * of the function type the BAML code declared, a thrown one against its
- * throws type (a function type that declares no throws, `throws never`,
- * accepts no throw). An answer that does not fit, or bytes that do not parse,
- * are never given to BAML code: the call running the host function ends
- * with BAML_LIB_REFUSED and a message naming the host function and what was
- * wrong. Returns BAML_LIB_UNKNOWN_REPLY when the id is unknown or already
- * answered (the call was cancelled meanwhile, for example): the answer is
- * dropped. Returns BAML_LIB_WRONG_REPLY, delivering nothing, for a host call
- * that baml_lib_call_sync or baml_lib_reply_sync returned. A host that never
+ * throws type: `throws never` accepts no throw, and a function type written
+ * without a `throws` clause accepts any thrown value, as `unknown`. An
+ * answer that does not fit, or bytes that do not parse, are never given to
+ * BAML code: the call running the host function ends with BAML_LIB_REFUSED
+ * and a message naming the host function and what was wrong (BAML code sees
+ * a cancellation there, which only `catch_all_panics` catches; the call
+ * still ends Refused, and its tasks make no further host calls). Returns
+ * BAML_LIB_UNKNOWN_REPLY when the id is unknown or already answered (the
+ * call was cancelled meanwhile, for example): the answer is dropped. Returns
+ * BAML_LIB_WRONG_REPLY, delivering nothing, for a host call that
+ * baml_lib_call_sync or baml_lib_reply_sync returned. A host that never
  * answers can cancel the call.
  */
 int32_t baml_lib_host_reply(uint64_t reply, uint32_t status, const uint8_t *bytes, size_t len);
@@ -308,7 +314,11 @@ int32_t baml_lib_host_reply(uint64_t reply, uint32_t status, const uint8_t *byte
  * baml_lib_call_sync. When the call ended while the host call was
  * unanswered (its deadline passed, or another host reply was refused), the
  * answer is dropped and this returns how the call ended (BAML_LIB_TIMED_OUT,
- * ...). BAML_LIB_UNKNOWN_REPLY when the id is unknown or already answered;
+ * ...). Such a call's end is kept until then: a host that holds a host call
+ * of a sync call must answer it with this function, even after the deadline
+ * (until it does, the call's state stays in the library). Host calls of the
+ * call still queued when it ended are dropped, never returned.
+ * BAML_LIB_UNKNOWN_REPLY when the id is unknown or already answered;
  * BAML_LIB_WRONG_REPLY, delivering nothing, for a host call that came as an
  * event (answer it with baml_lib_host_reply).
  */

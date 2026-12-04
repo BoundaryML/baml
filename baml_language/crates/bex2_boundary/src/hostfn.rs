@@ -253,19 +253,24 @@ unsafe extern "C" fn host_fn_body(
         // SAFETY: the calling worker.
         return unsafe { raise_cancelled(None, worker) };
     };
+    // SAFETY: compiled code calls this from a running task.
+    let task = unsafe { (*worker).header.current_task.cast::<BexTask>() };
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: called by compiled code with its live worker and argument array.
         unsafe { call_host(lib, worker, args, argc, out) }
     }));
     match outcome {
         Ok(w) => w,
-        // SAFETY: the worker the call started on is still registered; after a
-        // panic before any park it is still the live one.
+        // A panic after the task parked: it may have moved to another worker,
+        // the one the scheduler records as running it.
+        // SAFETY: the task is running (this code runs inside it), so its
+        // current worker is the live one.
         Err(_) => unsafe {
-            let task = (*worker).header.current_task.cast::<BexTask>();
+            let live = (*task).current_worker.cast::<OSWorker>();
+            let live = if live.is_null() { worker } else { live };
             refuse(
                 lib,
-                worker,
+                live,
                 task,
                 0,
                 "the library failed while calling a host function",
@@ -348,6 +353,16 @@ unsafe fn call_host(
     //    call tag), not the one that made the closure.
     // SAFETY: the running task's slot.
     let (generation, call) = unsafe { ((*task).generation(Ordering::Acquire), (*task).call_tag) };
+    // A cancelled or refused task never reaches the host again (under
+    // `catch_all_panics` in a loop it would otherwise post host calls without
+    // end): it gets `Cancelled` here, as at its next wait. A shielded task
+    // (cleanup code) still may, unless its call was refused.
+    // SAFETY: the running task's slot.
+    let (cancelled, shielded) = unsafe { ((*task).is_cancelled(), (*task).shielded_depth > 0) };
+    if cancelled && (!shielded || lib.call_refused(call)) {
+        // SAFETY: the calling worker.
+        return unsafe { raise_cancelled(Some(lib), worker) };
+    }
     let slot = lib.post_host_call(task, generation, call, host_fn, bytes);
     crate::library::debug_delay(crate::library::DebugPoint::Post);
     // 3. Wait. The reply stores the result and wakes us under the slot's lock,

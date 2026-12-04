@@ -1452,26 +1452,28 @@ fn planned(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> usize {
     }
 }
 
-/// Whether member `m` is the value's own, natural type (`[1, 2]` is an `int[]`).
+/// Whether `m` is the value's natural type, the type its shape states (as
+/// today's SDK, `bridge_encode`'s `natural` and `equivalent`): a scalar's own
+/// type, a class or enum instance's own class, and for a list (or a map's
+/// values) the union of its elements' natural types: `[1]` is an `int[]`,
+/// `[1, "a"]` an `(int | string)[]`. So `[1]` is natural for neither
+/// `float[]` nor `(int | string)[]`, and the rule then finds them ambiguous,
+/// whatever their order. An empty container states no element type (none is
+/// natural for it), except beside siblings that do (`[[], [1]]` is `int[][]`).
 fn natural(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> bool {
     let Some(t) = ty_ref(m) else { return false };
     if depth >= MAX_DEPTH {
         return false;
     }
     match (d, t.kind) {
+        // A value that names its member: that member's type, if natural.
         (Dyn::Member(idx, inner), TypeKind::Optional | TypeKind::Union) => flatten(t)
             .members
             .get(*idx as usize)
             .is_some_and(|&m| natural(inner, m, depth + 1)),
-        // A union is natural when null is (for `null`) or some member is.
-        (_, TypeKind::Optional | TypeKind::Union) => {
-            let flat = flatten(t);
-            (matches!(d, Dyn::Null) && flat.nullable)
-                || flat.members.iter().any(|&x| natural(d, x, depth + 1))
-        }
-        (Dyn::List(items), TypeKind::Array) => {
-            !items.is_empty() && items.iter().all(|x| natural(x, arg(t, 0), depth + 1))
-        }
+        // No single value's natural type is a union.
+        (_, TypeKind::Optional | TypeKind::Union) => false,
+        (Dyn::List(items), TypeKind::Array) => elements_natural(items.iter(), arg(t, 0), depth),
         (Dyn::Tuple(items), TypeKind::Tuple) => {
             let types = type_args(t);
             items.len() == types.len()
@@ -1481,10 +1483,10 @@ fn natural(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> bool {
                     .all(|(x, &ty)| natural(x, ty, depth + 1))
         }
         (Dyn::Map(entries), TypeKind::Map) => {
-            !entries.is_empty()
-                && entries.iter().all(|(k, v)| {
-                    natural(k, arg(t, 0), depth + 1) && natural(v, arg(t, 1), depth + 1)
-                })
+            entries
+                .iter()
+                .all(|(k, _)| natural(k, arg(t, 0), depth + 1))
+                && elements_natural(entries.iter().map(|(_, v)| v), arg(t, 1), depth)
         }
         (
             Dyn::Bool(_)
@@ -1507,6 +1509,45 @@ fn natural(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether element type `elem` is the union of the natural types of `items`
+/// (each item's natural type is a member, every member is some item's, and
+/// null is in it exactly when an item is null). Empty containers take what
+/// their siblings state; all of them empty states nothing.
+fn elements_natural<'x, 'a: 'x>(
+    items: impl Iterator<Item = &'x Dyn<'a>> + Clone,
+    elem: *const TypeObject,
+    depth: usize,
+) -> bool {
+    let is_hole = |x: &Dyn<'_>| match x {
+        Dyn::List(v) | Dyn::Tuple(v) => v.is_empty(),
+        Dyn::Map(e) => e.is_empty(),
+        _ => false,
+    };
+    if items.clone().all(is_hole) {
+        return false;
+    }
+    let Some(t) = ty_ref(elem) else { return false };
+    if !matches!(t.kind, TypeKind::Optional | TypeKind::Union) {
+        return items
+            .filter(|x| !is_hole(x))
+            .all(|x| natural(x, elem, depth + 1));
+    }
+    let flat = flatten(t);
+    let mut used = vec![false; flat.members.len()];
+    let mut saw_null = false;
+    for x in items.filter(|x| !is_hole(x)) {
+        if matches!(x, Dyn::Null) {
+            saw_null = true;
+            continue;
+        }
+        match flat.members.iter().position(|&m| natural(x, m, depth + 1)) {
+            Some(i) => used[i] = true,
+            None => return false,
+        }
+    }
+    saw_null == flat.nullable && used.iter().all(|&u| u)
 }
 
 /// The union rule of today's SDK (`bridge_encode`, `plan.rs`, `union` and
@@ -1691,6 +1732,7 @@ fn describe_kind(t: &TypeObject) -> String {
     match t.kind {
         TypeKind::Class | TypeKind::Enum => format!("`{}`", class_name(t.class)),
         TypeKind::Array => "list".to_string(),
+        TypeKind::Bigint if let Some(lit) = bigint_literal(t) => format!("the literal {lit}n"),
         TypeKind::LiteralInt
         | TypeKind::LiteralBool
         | TypeKind::LiteralFloat

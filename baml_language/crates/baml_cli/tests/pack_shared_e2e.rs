@@ -1042,6 +1042,11 @@ class Cm {
     v: int | string,
 }
 function u_cm(x: Cm | bool) -> Cm | bool throws never { x }
+function u_fl_is(x: float[] | (int | string)[]) -> float[] | (int | string)[] throws never { x }
+function u_is_fl(x: (int | string)[] | float[]) -> (int | string)[] | float[] throws never { x }
+function u_if_fl(x: (int | float)[] | float[]) -> (int | float)[] | float[] throws never { x }
+function u_fl_if(x: float[] | (int | float)[]) -> float[] | (int | float)[] throws never { x }
+function u_is_i(x: (int | string)[] | int[]) -> (int | string)[] | int[] throws never { x }
 function u_nat_lists(x: (int | string)[] | (int | string | bool)[]) -> (int | string)[] | (int | string | bool)[] throws never { x }
 function call_many(f: (int) -> int, n: int) -> int {
     let i = 0;
@@ -1102,6 +1107,24 @@ function catch_code(f: (int) -> int throws Boom) -> int {
     f(1) catch (e) { _ => e.code }
 }
 function apply_never(f: (int) -> int throws never, x: int) -> int { f(x) }
+function apply_big(f: (int) -> 5n throws never) -> bigint { f(1) }
+function host_loop(f: (int) -> int throws never) -> int {
+    let i = 0;
+    while (i < 200) {
+        let _r = {
+            f(i)
+        } catch_all_panics (e) {
+            _ => 0,
+        };
+        i += 1;
+    }
+    i
+}
+function two_hosts(f: (int) -> int throws never) -> int {
+    let a = spawn { f(1) };
+    let b = spawn { f(2) };
+    (await a) + (await b)
+}
 function make_throw_enum() -> ((int) -> int throws Color) throws never {
     (x: int) -> int throws Color {
         let c: Color = Color.Green;
@@ -4255,7 +4278,13 @@ const DIGEST_DEFAULT_B: &str = r#"
 function d(a: int, b: int = 11) -> int throws never { a + b }
 "#;
 const DIGEST_DEFAULT_SPACES: &str = r#"
-function d(a: int, b: int =   10) -> int throws never { a + b }
+function d(a: int, b: int =   10 /* ten */) -> int throws never { a + b }
+"#;
+const DIGEST_STRING_TWO: &str = r#"
+function s(a: string = "a  b") -> string throws never { a }
+"#;
+const DIGEST_STRING_ONE: &str = r#"
+function s(a: string = "a b") -> string throws never { a }
 "#;
 
 /// Item 9: `describe` writes a function type in full (parameters, result,
@@ -4269,6 +4298,11 @@ fn shared_digest_covers_function_types_and_defaults() {
     let d = digest_of("digest_default_a", DIGEST_DEFAULT_A);
     assert_ne!(digest_of("digest_default_b", DIGEST_DEFAULT_B), d);
     assert_eq!(digest_of("digest_default_spaces", DIGEST_DEFAULT_SPACES), d);
+    // Whitespace inside a string literal is part of the value.
+    assert_ne!(
+        digest_of("digest_string_two", DIGEST_STRING_TWO),
+        digest_of("digest_string_one", DIGEST_STRING_ONE)
+    );
     let h = main_host();
     assert_eq!(
         h.func("apply")["params"][0]["type"],
@@ -4624,6 +4658,32 @@ fn shared_union_rule_follows_the_sdk() {
     let r = h.sync("u_nat_lists", &list.bytes());
     assert_eq!(r.0, RETURNED, "{}", text(&r));
     assert_eq!(&r.1[..4], &0u32.to_le_bytes(), "the first member");
+    // `[1]`'s natural type is `int[]`: under `float[] | (int | string)[]` and
+    // `(int | float)[] | float[]`, in either order, no member is it, both fit
+    // and both omit nothing: ambiguous, as the generated Python SDK reports
+    // ("list of length 1 fits more than one of ...").
+    let one = || W::new().arg().u8(7).u32(1).u8(2).i64(1).bytes();
+    for f in ["u_fl_is", "u_is_fl", "u_if_fl", "u_fl_if"] {
+        let r = h.sync(f, &one());
+        assert_eq!(r.0, REFUSED, "{f}: {}", text(&r));
+        assert!(text(&r).contains("ambiguous"), "{f}: {}", text(&r));
+    }
+    // Where a member is the natural type it is taken (`int[]` here; the value
+    // built is the same list either way, and a result names the first member
+    // that accepts it), and `[1, 2.5]` is an `(int | float)[]`.
+    let r = h.sync("u_is_i", &one());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let mixed = W::new()
+        .arg()
+        .u8(7)
+        .u32(2)
+        .u8(2)
+        .i64(1)
+        .u8(3)
+        .f64(2.5)
+        .bytes();
+    let r = h.sync("u_if_fl", &mixed);
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
 }
 
 /// From the automated review: a field that names its union member (tag 16) inside a
@@ -4638,4 +4698,55 @@ fn shared_member_form_inside_a_union_member() {
     assert_eq!(r.0, RETURNED, "{}", text(&r));
     let plain = W::new().arg().u8(10).u32(id).u8(2).i64(7).bytes();
     assert_eq!(h.sync("u_cm", &plain).1, r.1);
+}
+
+/// A refused or cancelled task never reaches the host again: under
+/// `catch_all_panics` in a loop, a refused reply used to be followed by a
+/// new host call each time round.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_refused_task_makes_no_more_host_calls() {
+    let h = main_host();
+    h.add_host_fn(680, |_| Some((0, W::new().u8(4).str("not an int").bytes())));
+    let r = h.run("host_loop", &host_fn_arg(W::new(), 680).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(text(&r).contains("host function 680"), "{}", text(&r));
+    let n = h
+        .seen_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|x| x.2 == 680)
+        .count();
+    assert_eq!(n, 1, "host calls after the refusal");
+}
+
+/// A host function declared `-> 5n` that answers `6n` is refused, naming the
+/// literal.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_bigint_literal_reply_names_the_literal() {
+    let h = main_host();
+    h.add_host_fn(681, |_| Some((0, W::new().u8(6).u8(0).blob(&[6]).bytes())));
+    let r = h.run("apply_big", &host_fn_arg(W::new(), 681).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(text(&r).contains("literal 5n"), "{}", text(&r));
+}
+
+/// A sync call whose deadline passes while two host calls of its tasks are
+/// queued: the late `reply_sync` to the first returns `TimedOut`; the second is
+/// never handed over.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_sync_deadline_drops_queued_host_calls() {
+    let h = main_host();
+    let (rc, res, _) = h.sync_rc("two_hosts", &host_fn_arg(W::new(), 682).bytes(), 200);
+    assert_eq!(rc, HOST_CALL);
+    thread::sleep(Duration::from_millis(600));
+    let (rc, res2, _) = h.reply_sync_rc(res.reply, 0, &dyn_int(1));
+    assert_eq!(
+        (rc, res2.status, res2.kind),
+        (OK, TIMED_OUT, 1),
+        "a queued host call came back"
+    );
 }

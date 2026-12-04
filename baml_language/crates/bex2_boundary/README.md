@@ -169,8 +169,10 @@ refused wherever it is used (status Refused, or `BAML_LIB_UNKNOWN_HANDLE` from
 of its library (which loaded copy, and which successful init of it), a
 counter that changes each time its slot is released (a slot is retired
 before its counter wraps), and the slot index, so an id from another
-library, or from before a shutdown and init, names nothing. At most
-2^24 - 1 handles are live at once. Handles a host never
+library, or from before a shutdown and init, names nothing. One init has
+2^24 - 1 slots, and a retired slot is not used again, so it issues at most
+about 2^24 x 65,535 handles (and at most 2^24 - 1 live at once); past that,
+values that cross as handles are refused until shutdown and init. Handles a host never
 releases live until `baml_lib_shutdown`. If the library fails to copy a result
 after creating handles for parts of it, it releases them again.
 
@@ -216,7 +218,10 @@ declares no throws takes any thrown value as `unknown`. An answer that does
 not fit, or bytes that do not parse, are never given to BAML code: the call
 running the host function ends with status Refused and a message naming the
 host function and what was wrong (as a cancel ends it: a task waiting
-elsewhere in it gets Cancelled).
+elsewhere in it gets Cancelled). BAML code sees that cancellation where it
+called the host function; `catch_all_panics` catches it (no other catch
+does), but the call still ends Refused, no value from the host reaches BAML
+code, and the call's tasks make no further host calls.
 
 The BAML task waits for the answer; cancelling the call (or its deadline)
 ends the wait with Cancelled (or TimedOut), and a late `baml_lib_host_reply`

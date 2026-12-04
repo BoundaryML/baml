@@ -38,7 +38,9 @@ use bex2_scheduler::{
 use serde_json::json;
 
 use crate::{
-    deadline::{CAUSE_CANCELLED, CAUSE_REFUSED, CAUSE_TIMED_OUT, CallControl, DeadlineTimer},
+    deadline::{
+        CAUSE_CANCELLED, CAUSE_NONE, CAUSE_REFUSED, CAUSE_TIMED_OUT, CallControl, DeadlineTimer,
+    },
     decode::{HostCtx, decode_arguments, decode_callable_arguments},
     encode::Encoder,
     handles::{HandleTable, Origin, visit_handles},
@@ -188,6 +190,9 @@ pub struct HostCallMsg {
     pub reply: u64,
     pub host_fn: u64,
     pub args: Vec<u8>,
+    /// The waiting task's slot: a queued host call whose task stopped
+    /// waiting (cancelled, deadline) is dropped instead of handed over.
+    slot: Arc<ReplySlot>,
 }
 
 /// How a `call_sync` (or `reply_sync`) returns.
@@ -337,6 +342,9 @@ struct SyncState {
     /// Threads blocked on the condition variable: a call that finishes before
     /// its thread waits (most sync calls) skips the notification.
     waiters: usize,
+    /// The call was ended by a cancel, its deadline or a refused reply: host
+    /// calls still queued belong to cancelled tasks and are not handed over.
+    cut: bool,
 }
 
 /// Result slot of one `call_sync`, and the host calls it must serve. Any
@@ -354,9 +362,10 @@ impl SyncSlot {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn fill(&self, status: Status, bytes: Vec<u8>) {
+    fn fill(&self, status: Status, bytes: Vec<u8>, cut: bool) {
         let mut st = self.lock();
         st.result = Some((status, bytes));
+        st.cut = cut;
         let wake = st.waiters != 0;
         drop(st);
         if wake {
@@ -874,7 +883,7 @@ impl Library {
                 let (status, bytes) = st.result.take().unwrap_or((Status::Cancelled, Vec::new()));
                 return SyncOutcome::Finished(status, bytes);
             }
-            if let Some(msg) = st.host_calls.pop_front() {
+            if let Some(msg) = self.next_host_call(&mut st) {
                 return SyncOutcome::HostCall(msg);
             }
             if let Some((status, bytes)) = st.result.take() {
@@ -883,7 +892,7 @@ impl Library {
                 // (they are pushed under the `running` lock).
                 let entry = self.running.lock().unwrap().remove(&call);
                 let mut st = slot.lock();
-                if let Some(msg) = st.host_calls.pop_front() {
+                if let Some(msg) = self.next_host_call(&mut st) {
                     st.result = Some((status, bytes));
                     drop(st);
                     if let Some(entry) = entry {
@@ -912,6 +921,22 @@ impl Library {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             st.waiters -= 1;
         }
+    }
+
+    /// The next queued host call whose task still waits. One whose task
+    /// stopped waiting, or any once the call was ended by its deadline (or a
+    /// cancel or refused reply: its tasks are cancelled), is never handed to
+    /// the host: it is forgotten, and the call's end is returned instead.
+    fn next_host_call(&self, st: &mut SyncState) -> Option<HostCallMsg> {
+        while let Some(msg) = st.host_calls.pop_front() {
+            let cut = st.cut && st.result.is_some();
+            if !cut && !msg.slot.lock().abandoned {
+                return Some(msg);
+            }
+            // Lock order: a slot, then `replies` (nothing takes them the other way).
+            self.replies.lock().unwrap().remove(&msg.reply);
+        }
+        None
     }
 
     /// Answers a host call that came as an event (any thread).
@@ -1001,6 +1026,7 @@ impl Library {
             reply,
             host_fn,
             args,
+            slot: Arc::clone(&slot),
         };
         if let Some(sync) = sync {
             // Under the `running` lock: `wait_sync` removes the entry under it
@@ -1057,6 +1083,16 @@ impl Library {
                 }
             }
         }
+    }
+
+    /// Whether call `call` was ended by a refused host reply.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub fn call_refused(&self, call: u64) -> bool {
+        self.running
+            .lock()
+            .unwrap()
+            .get(&call)
+            .is_some_and(|e| e.ctl.cause() == CAUSE_REFUSED)
     }
 
     /// A `baml.panics.Cancelled` value, as a cancelled wait raises it.
@@ -1198,7 +1234,7 @@ impl Library {
         // The call is over: its deadline entry goes now, not when it is due.
         self.deadlines.disarm(ctl);
         match delivery {
-            Delivery::Waiter(slot) => slot.fill(status, bytes),
+            Delivery::Waiter(slot) => slot.fill(status, bytes, ctl.cause() != CAUSE_NONE),
             Delivery::Queue => {
                 self.running.lock().unwrap().remove(&call);
                 self.events.push(Event::finished(call, status, bytes));
@@ -1539,7 +1575,7 @@ impl Drop for Request {
             // Shutdown: only a blocked `call_sync` thread hears about it.
             if let Delivery::Waiter(slot) = delivery {
                 slot.lock().shut_down = true;
-                slot.fill(Status::Cancelled, Vec::new());
+                slot.fill(Status::Cancelled, Vec::new(), true);
             }
             return;
         }

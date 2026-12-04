@@ -98,22 +98,27 @@ pub(crate) fn interface_method<'db>(
     }
 }
 
-/// FNV-1a of a default expression's source text with whitespace runs
-/// collapsed to one space; never 0 (0 means no default).
+/// FNV-1a of a default expression's tokens: the lexer's tokens with trivia
+/// (whitespace and comments between tokens) left out, each token's text
+/// verbatim, so a changed string literal (even only its spaces) changes it
+/// and reformatting does not. Never 0 (0 means no default). A function the
+/// default calls is not followed: changing its body leaves this unchanged.
 fn default_digest(src: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut last_space = true;
-    for c in src.trim().chars() {
-        let c = if c.is_whitespace() { ' ' } else { c };
-        if c == ' ' && last_space {
-            continue;
-        }
-        last_space = c == ' ';
-        let mut buf = [0u8; 4];
-        for b in c.encode_utf8(&mut buf).bytes() {
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
             h ^= u64::from(b);
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
+    };
+    let tokens = baml_syntax::lexer::lex(src);
+    for idx in tokens.iter() {
+        if tokens.kind(idx).is_trivia() {
+            continue;
+        }
+        feed(tokens.text(src, idx).as_bytes());
+        // A separator: `a b` and `ab` are different token sequences.
+        feed(&[0]);
     }
     h.max(1)
 }
