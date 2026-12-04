@@ -380,47 +380,55 @@ pub(crate) fn realized_ty_to_type_key(program: &LinkedMirProgram, ty: &RealizedT
     realized_ty_to_type_key_inner(program, ty, &mut visiting)
 }
 
-fn normalize_union_keys(mut members: Vec<TypeKey>) -> TypeKey {
-    let mut has_null = false;
-    let mut non_null = Vec::with_capacity(members.len());
-    for m in members.drain(..) {
+/// Builds the canonical key of the union of `members`.
+///
+/// The type checker treats `(int | string)? | bool`, `(int | string | bool)?` and
+/// `int | string | bool | null` as the same type, so they must get the same key (and
+/// so the same static type object). Every `Optional` and `Union` found in a member, at
+/// any depth, is spliced into one flat member list (depth first, declaration order),
+/// null is hoisted out, and duplicates are dropped keeping the first occurrence. The
+/// result is one of `Never`, `Null`, a single type, `Optional(single type)`,
+/// `Union[2+ members]` or `Optional(Union[2+ members])`, where no union member is
+/// `Null`, `Optional` or `Union`.
+///
+/// Keeping the first occurrence preserves first-match order for the runtime, which
+/// tests and decodes union members in order.
+fn normalize_union_keys(members: Vec<TypeKey>) -> TypeKey {
+    fn splice(m: TypeKey, has_null: &mut bool, out: &mut Vec<TypeKey>) {
         match m {
-            TypeKey::Null => has_null = true,
+            TypeKey::Null => *has_null = true,
             TypeKey::Optional(inner) => {
-                has_null = true;
-                non_null.push(*inner);
+                *has_null = true;
+                splice(*inner, has_null, out);
             }
             TypeKey::Union(sub) => {
                 for s in sub {
-                    if s == TypeKey::Null {
-                        has_null = true;
-                    } else {
-                        non_null.push(s);
-                    }
+                    splice(s, has_null, out);
                 }
             }
-            other => non_null.push(other),
+            other => {
+                if !out.contains(&other) {
+                    out.push(other);
+                }
+            }
         }
     }
-    // Deduplicate while preserving order.
-    let mut deduped = Vec::with_capacity(non_null.len());
-    for m in non_null {
-        if !deduped.contains(&m) {
-            deduped.push(m);
-        }
+
+    let mut has_null = false;
+    let mut flat = Vec::with_capacity(members.len());
+    for m in members {
+        splice(m, &mut has_null, &mut flat);
     }
-    if has_null {
-        match deduped.len() {
-            0 => TypeKey::Null,
-            1 => TypeKey::Optional(Box::new(deduped.pop().expect("len == 1"))),
-            _ => TypeKey::Optional(Box::new(TypeKey::Union(deduped))),
-        }
-    } else {
-        match deduped.len() {
-            0 => TypeKey::Never,
-            1 => deduped.pop().expect("len == 1"),
-            _ => TypeKey::Union(deduped),
-        }
+    let single = match flat.len() {
+        0 => None,
+        1 => flat.pop(),
+        _ => Some(TypeKey::Union(flat)),
+    };
+    match (has_null, single) {
+        (false, None) => TypeKey::Never,
+        (true, None) => TypeKey::Null,
+        (false, Some(ty)) => ty,
+        (true, Some(ty)) => TypeKey::Optional(Box::new(ty)),
     }
 }
 
@@ -2524,5 +2532,181 @@ fn compute_can_throw(
 
     for (spec, throws) in funcs.iter_mut().zip(can_throw) {
         spec.can_throw = throws;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The three callers convert each member first, so every member they pass
+    //! is already a normalised key: a plain type, `Null`, `Optional(plain)`,
+    //! `Optional(Union[plain..])` or `Union[plain..]`. The `real_*` tests use
+    //! only those shapes. The first five of them fail on the old normaliser,
+    //! which kept an `Optional(Union)` member's union as one member; the last
+    //! three (`int? | string?`, `int? | int`, flat unions) pass there too and
+    //! guard what already worked. The `defensive_*` tests pass shapes the
+    //! callers never produce (a union holding null or an optional,
+    //! `Optional(Null)`, a one-member union): the function must still return a
+    //! canonical key for them.
+
+    use super::{TypeKey, normalize_union_keys};
+
+    fn opt(inner: TypeKey) -> TypeKey {
+        TypeKey::Optional(Box::new(inner))
+    }
+
+    fn union(members: &[TypeKey]) -> TypeKey {
+        TypeKey::Union(members.to_vec())
+    }
+
+    #[test]
+    fn real_optional_union_member_is_spliced() {
+        // `(int | string)? | bool`
+        let key = normalize_union_keys(vec![
+            opt(union(&[TypeKey::Int, TypeKey::String])),
+            TypeKey::Bool,
+        ]);
+        assert_eq!(
+            key,
+            opt(union(&[TypeKey::Int, TypeKey::String, TypeKey::Bool]))
+        );
+    }
+
+    #[test]
+    fn real_optional_union_member_after_a_plain_member() {
+        // `bool | (int | string)?`
+        let key = normalize_union_keys(vec![
+            TypeKey::Bool,
+            opt(union(&[TypeKey::Int, TypeKey::String])),
+        ]);
+        assert_eq!(
+            key,
+            opt(union(&[TypeKey::Bool, TypeKey::Int, TypeKey::String]))
+        );
+    }
+
+    #[test]
+    fn real_optional_union_member_duplicate_is_dropped() {
+        // `(int | bool)? | bool`
+        let key = normalize_union_keys(vec![
+            opt(union(&[TypeKey::Int, TypeKey::Bool])),
+            TypeKey::Bool,
+        ]);
+        assert_eq!(key, opt(union(&[TypeKey::Int, TypeKey::Bool])));
+    }
+
+    #[test]
+    fn real_union_and_optional_union_members() {
+        // `(int | string) | (float | bool)?`
+        let key = normalize_union_keys(vec![
+            union(&[TypeKey::Int, TypeKey::String]),
+            opt(union(&[TypeKey::Float, TypeKey::Bool])),
+        ]);
+        assert_eq!(
+            key,
+            opt(union(&[
+                TypeKey::Int,
+                TypeKey::String,
+                TypeKey::Float,
+                TypeKey::Bool,
+            ]))
+        );
+    }
+
+    #[test]
+    fn real_three_levels_built_like_the_callers() {
+        // `((int | (string | float?)?) | bool)?`, each level normalised before
+        // it becomes a member of the next, as the recursive callers do.
+        let float_opt = normalize_union_keys(vec![TypeKey::Float, TypeKey::Null]);
+        let level1 = normalize_union_keys(vec![
+            normalize_union_keys(vec![TypeKey::String, float_opt]),
+            TypeKey::Null,
+        ]);
+        let level2 = normalize_union_keys(vec![TypeKey::Int, level1]);
+        let level3 = normalize_union_keys(vec![level2, TypeKey::Bool]);
+        let key = normalize_union_keys(vec![level3, TypeKey::Null]);
+        assert_eq!(
+            key,
+            opt(union(&[
+                TypeKey::Int,
+                TypeKey::String,
+                TypeKey::Float,
+                TypeKey::Bool,
+            ]))
+        );
+    }
+
+    #[test]
+    fn real_two_optionals_share_one_null() {
+        // `int? | string?`
+        let key = normalize_union_keys(vec![opt(TypeKey::Int), opt(TypeKey::String)]);
+        assert_eq!(key, opt(union(&[TypeKey::Int, TypeKey::String])));
+    }
+
+    #[test]
+    fn real_optional_and_its_inner_type() {
+        // `int? | int`
+        let key = normalize_union_keys(vec![opt(TypeKey::Int), TypeKey::Int]);
+        assert_eq!(key, opt(TypeKey::Int));
+    }
+
+    #[test]
+    fn real_flat_union_is_unchanged() {
+        let flat = vec![TypeKey::Int, TypeKey::String, TypeKey::Bool];
+        assert_eq!(normalize_union_keys(flat.clone()), TypeKey::Union(flat));
+        let with_null = vec![TypeKey::Int, TypeKey::Null, TypeKey::String];
+        assert_eq!(
+            normalize_union_keys(with_null),
+            opt(union(&[TypeKey::Int, TypeKey::String]))
+        );
+        assert_eq!(normalize_union_keys(vec![]), TypeKey::Never);
+        assert_eq!(normalize_union_keys(vec![TypeKey::Null]), TypeKey::Null);
+        assert_eq!(normalize_union_keys(vec![TypeKey::Int]), TypeKey::Int);
+    }
+
+    #[test]
+    fn defensive_union_holding_null_and_optionals() {
+        // `((bool | null) | int) | bool`, the inner unions left un-normalised.
+        let key = normalize_union_keys(vec![
+            union(&[union(&[TypeKey::Bool, TypeKey::Null]), TypeKey::Int]),
+            TypeKey::Bool,
+        ]);
+        assert_eq!(key, opt(union(&[TypeKey::Bool, TypeKey::Int])));
+        // `(int | null) | int`
+        let key = normalize_union_keys(vec![union(&[TypeKey::Int, TypeKey::Null]), TypeKey::Int]);
+        assert_eq!(key, opt(TypeKey::Int));
+    }
+
+    #[test]
+    fn defensive_three_levels_un_normalised() {
+        // `((int | (string | float?)?) | bool | int)?` with every level raw.
+        let key = normalize_union_keys(vec![opt(union(&[
+            union(&[
+                TypeKey::Int,
+                opt(union(&[TypeKey::String, opt(TypeKey::Float)])),
+            ]),
+            TypeKey::Bool,
+            TypeKey::Int,
+        ]))]);
+        assert_eq!(
+            key,
+            opt(union(&[
+                TypeKey::Int,
+                TypeKey::String,
+                TypeKey::Float,
+                TypeKey::Bool,
+            ]))
+        );
+    }
+
+    #[test]
+    fn defensive_degenerate_members() {
+        assert_eq!(
+            normalize_union_keys(vec![TypeKey::Null, opt(TypeKey::Null)]),
+            TypeKey::Null
+        );
+        assert_eq!(
+            normalize_union_keys(vec![union(&[TypeKey::Int]), TypeKey::Int]),
+            TypeKey::Int
+        );
     }
 }

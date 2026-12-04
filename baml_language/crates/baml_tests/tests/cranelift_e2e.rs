@@ -449,6 +449,127 @@ function main_test() -> string throws never {
     assert_eq!(out, "int:42|str:hi|none|78|true");
 }
 
+/// `(int | string)? | bool` and `(int | bool)? | bool` are flat unions to the type
+/// checker, and their native type keys are flat too (`Optional(Union[...])`, no union
+/// nested in a union, no member twice). Each line differs from what the nested keys
+/// gave, so this fails on a compiler that leaves the key nested:
+/// - `deep40`: JSON decode spends one depth level per type object it enters (128 in
+///   all). The nested key spent 4 per `Node`, so 40 nodes ran out (`decode_error`);
+///   the flat key spends 3.
+/// - `dup`: `A` was a member twice, so its `FromJson` hook ran twice when nothing
+///   matched; now once (and the error is the last distinct member's, `B`'s).
+/// - `msg`: the nested union reported its own wrapped error inside the outer one.
+#[test]
+fn e2e_optional_union_member_is_flattened() {
+    let src = r#"
+class Node {
+    v: int,
+    next: (Node | int)? | string,
+}
+
+class A {
+    x: int,
+
+    implements baml.FromJson {
+        function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
+            baml.io.println("A.from_json");
+            let raw = baml.json.field(j, "x");
+            A { x: baml.json.to<int>(raw) }
+        }
+    }
+}
+
+class B {
+    y: int,
+}
+
+function chain(n: int) -> string throws never {
+    let s = "0";
+    let i = 0;
+    while (i < n) {
+        s = `{"v":${i},"next":${s}}`;
+        i += 1;
+    }
+    s
+}
+
+function depth_of(n: Node) -> int throws never {
+    let d = 1;
+    let cur: (Node | int)? | string = n.next;
+    let go = true;
+    while (go) {
+        match (cur) {
+            let c: Node => {
+                d += 1;
+                cur = c.next;
+            },
+            _ => {
+                go = false;
+            },
+        }
+    }
+    d
+}
+
+function deep(n: int) -> string throws never {
+    let r = {
+        let node = baml.json.decode<Node>(chain(n));
+        `ok:${depth_of(node)}`
+    } catch (e) {
+        let err: baml.json.DecodeError => "decode_error",
+        let p: baml.json.ParseError => "parse_error",
+    };
+    r
+}
+
+function dup_hook(text: string) -> string throws never {
+    let r = {
+        let v = baml.json.decode<(A | B)? | A>(text);
+        match (v) {
+            let a: A => `A:${a.x}`,
+            let b: B => `B:${b.y}`,
+            null => "null",
+        }
+    } catch (e) {
+        let err: baml.json.DecodeError => `decode_error:${err.message}`,
+        let p: baml.json.ParseError => "parse_error",
+    };
+    r
+}
+
+function no_member(text: string) -> string throws never {
+    let r = {
+        let _ = baml.json.decode<bool | (int | string)?>(text);
+        "ok"
+    } catch (e) {
+        let err: baml.json.DecodeError => `decode_error:${err.message}`,
+        let p: baml.json.ParseError => "parse_error",
+    };
+    r
+}
+
+function main_test() -> string throws never {
+    baml.io.println(`deep40=${deep(40)}`);
+    baml.io.println(`dup=${dup_hook("{\"z\":1}")}`);
+    baml.io.println(`dup_x=${dup_hook("{\"x\":3}")}`);
+    baml.io.println(`msg=${no_member("[1]")}`);
+    "done"
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(
+        out,
+        "deep40=ok:40\n\
+         A.from_json\n\
+         dup=decode_error:value did not match any union variant \
+         (.y: missing required field `y` on class `B`)\n\
+         A.from_json\n\
+         dup_x=A:3\n\
+         msg=decode_error:value did not match any union variant (expected `string`, got [1])\n\
+         done"
+    );
+}
+
 // ============================================================================
 // 4. Closures over mutable cells, Array.map (inlined loop_form), bound methods
 // ============================================================================
