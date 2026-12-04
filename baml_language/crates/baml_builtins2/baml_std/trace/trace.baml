@@ -45,8 +45,7 @@ class ContextOptions {
 /// An opaque, immutable, globally scoped span identity.
 /// Equality includes the recording scope, not just its local span number.
 /// There is no public constructor, component access, or serialization API.
-rust class SpanId {
-}
+rust class SpanId {}
 
 /// Immutable, reusable tracing options. Builders leave their receiver unchanged.
 rust class Options {
@@ -99,7 +98,6 @@ rust class Options {
     /// Reattaching the same reservation, including through an alias, is an error.
     //rust:gc
     rust function reserve(self) -> ReservedSpan throws never
-
 }
 
 /// A single-use reservation. Inspection remains available after attachment.
@@ -110,7 +108,6 @@ rust class ReservedSpan {
     /// Return a detached snapshot of the reserved configuration.
     //rust:gc
     rust function inspect(self) -> Settings throws never
-
 }
 
 function options(mode: Mode? = null) -> Options throws never {
@@ -233,7 +230,6 @@ rust class Span {
     /// calling frame, which `run` scopes to its body.
     //rust:gc
     rust function _activate(self) -> void throws SpanError
-
 }
 
 /// Start an operation associated with a name or an existing function value.

@@ -1408,11 +1408,10 @@ impl<'db> SemanticIndexBuilder<'db> {
         if c.is_rust
             && let Some(first) = c.fields.first()
         {
-            self.diagnostics
-                .push(Hir2Diagnostic::RustClassHasFields {
-                    class_name: c.name.clone(),
-                    span: first.name_span,
-                });
+            self.diagnostics.push(Hir2Diagnostic::RustClassHasFields {
+                class_name: c.name.clone(),
+                span: first.name_span,
+            });
         }
         let field_attrs: Vec<crate::item_tree::ClassFieldAttrs> = c
             .fields

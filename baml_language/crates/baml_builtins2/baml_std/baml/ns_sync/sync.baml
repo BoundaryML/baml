@@ -103,8 +103,7 @@ rust function _enter(key: reflect.AnyClass | reflect.AnyClass[]) -> Ticket? thro
 rust function _wait(ticket: Ticket) -> null throws never
 
 /// (internal) A task's place in line for the keys `_enter` queued it for.
-rust class Ticket {
-}
+rust class Ticket {}
 
 /// (internal) Undoes one `_enter` of `key` by this task.
 //rust:gc
@@ -204,7 +203,6 @@ rust class Semaphore {
     /// permit for it.
     //rust:gc
     rust function _admit(self) -> Permit throws never
-
 }
 
 /// One slot of a [`Semaphore`], from `Semaphore.acquire`.
@@ -217,7 +215,6 @@ rust class Permit {
     /// granted yet. Releasing it again does nothing.
     //rust:gc
     rust function release(self) -> void throws never
-
 }
 
 implement<T, E> root.spawn.Modifier<T, E> for Semaphore {

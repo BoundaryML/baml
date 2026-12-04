@@ -17,7 +17,10 @@ use baml_syntax::{
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, lit, punct,
-        sets::{FunctionModifier, ImplementsKw, LetIntroducer, MemberSep, NameToken, StringToken, TestKw},
+        sets::{
+            FunctionModifier, ImplementsKw, LetIntroducer, MemberSep, NameToken, StringToken,
+            TestKw,
+        },
     },
     tree::{AnyNodeId, Bogus, Id, List, Missing, TokenRange},
 };

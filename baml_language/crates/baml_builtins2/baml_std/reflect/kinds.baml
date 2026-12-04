@@ -70,7 +70,8 @@ class Class {
 
     /// Assert-read a named field from a runtime-shaped class instance.
     //rust:gc
-    rust function get_field<T>(value: unknown, name: string) -> T throws root.errors.CompilationError
+    rust function get_field<T>(value: unknown, name: string) -> T
+        throws root.errors.CompilationError
 
     /// Builds an instance of the class `T` from its field values.
     ///
@@ -118,7 +119,8 @@ class Class {
     /// let value = reflect.Class.instantiate<T>(fields);
     /// ```
     //rust:gc
-    rust function instantiate<T>(fields: map<string, unknown>) -> T throws root.errors.InvalidArgument
+    rust function instantiate<T>(fields: map<string, unknown>) -> T
+        throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `as_type`.
     //rust:gc
@@ -429,7 +431,8 @@ class Tuple {
     rust function instantiate<T>(values: unknown[]) -> T throws root.errors.InvalidArgument
 
     //rust:gc
-    rust function get_element(value: unknown, index: int) -> unknown throws root.errors.InvalidArgument
+    rust function get_element(value: unknown, index: int) -> unknown
+        throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `as_type`.
     //rust:gc

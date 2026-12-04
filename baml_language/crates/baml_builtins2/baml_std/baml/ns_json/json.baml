@@ -192,8 +192,12 @@ function stringify(
 /// `aliased` holds.
 //rust:gc
 //rust:async
-rust function _stringify(value: unknown, aliased: bool, indent: int | string, omit_nulls: bool) -> string
-    throws SerializationError
+rust function _stringify(
+    value: unknown,
+    aliased: bool,
+    indent: int | string,
+    omit_nulls: bool,
+) -> string throws SerializationError
 
 /// Converts any BAML value to a `json` value.
 ///
@@ -240,7 +244,8 @@ function from(value: unknown, naming: Naming = Naming.Declared, omit_nulls: bool
 /// holds.
 //rust:gc
 //rust:async
-rust function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json throws SerializationError
+rust function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json
+    throws SerializationError
 
 /// Decodes a `json` value into `T`.
 ///

@@ -93,7 +93,9 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
         ClassData {
             name: data.name.clone(),
             generic_params,
-            rust_type: data.is_rust.then(|| rust_payload_kind(db, file, &data.name)),
+            rust_type: data
+                .is_rust
+                .then(|| rust_payload_kind(db, file, &data.name)),
             type_refs: store,
             fields,
             methods: data

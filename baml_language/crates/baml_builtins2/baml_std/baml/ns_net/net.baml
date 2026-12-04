@@ -49,7 +49,6 @@ rust class TcpStream {
     /// Closes the connection.
     //rust:async
     rust function close(self) -> null throws root.errors.Io
-
 }
 
 /// A bound TCP listener. Created by `baml.net.TcpListener.bind`. Calling `accept`
@@ -79,7 +78,6 @@ rust class TcpListener {
 
     //rust:async
     rust function close(self) -> null throws root.errors.Io
-
 }
 
 /// A UDP socket. Created by `baml.net.UdpSocket.bind`. UDP is connectionless and
@@ -128,7 +126,6 @@ rust class UdpSocket {
     /// Closes the socket.
     //rust:async
     rust function close(self) -> null throws root.errors.Io
-
 }
 
 /// A received UDP datagram: the payload bytes and the address of the sender.

@@ -312,16 +312,13 @@ rust class Record {
     ///   — a duplicate name would silently lose a column.
     //rust:gc
     rust function to_map(self) -> map<string, string> throws Error
-
 }
 
 /// (internal) A `Reader`'s state: its options, its input and its position.
-rust class _ReaderState {
-}
+rust class _ReaderState {}
 
 /// (internal) A `Writer`'s state: its options, its counts and its buffer.
-rust class _WriterState {
-}
+rust class _WriterState {}
 
 /// A streaming CSV reader. Create one with `baml.csv.open` or
 /// `baml.csv.reader`.
