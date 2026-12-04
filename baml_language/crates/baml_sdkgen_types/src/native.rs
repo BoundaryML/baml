@@ -47,9 +47,10 @@ pub enum NTy {
     /// `uint8array`.
     Bytes,
     Bigint,
-    /// Bigint literals (decimal values, sorted, unique): bytes and layout of
-    /// a `bigint`, because the library has no literal form for them and
-    /// describes them as `bigint`; the host checks the value before sending.
+    /// A bigint literal (its decimal value; always one): the bytes of a
+    /// `bigint`. `describe` lists it as a literal with its value (format 4),
+    /// and a union keeps each bigint literal as a member of its own. The
+    /// host checks the value before sending.
     BigintLit(Vec<String>),
     /// `null`: no bytes.
     Null,
@@ -69,7 +70,7 @@ pub enum NTy {
     List(Box<NTy>),
     Map(Box<NTy>, Box<NTy>),
     Tuple(Vec<NTy>),
-    /// A union, by its index in [`NativePlan::unions`]: flat (format 3), as
+    /// A union, by its index in [`NativePlan::unions`]: flat (since format 3), as
     /// the library lays every union out. Library to host: one member index
     /// into the member list `describe` gives. Host to library: the
     /// self-describing form.
@@ -485,7 +486,11 @@ impl NTy {
             NTy::Bool => "bool".into(),
             NTy::String => "string".into(),
             NTy::Bytes => "bytes".into(),
-            NTy::Bigint | NTy::BigintLit(_) => "bigint".into(),
+            NTy::Bigint => "bigint".into(),
+            NTy::BigintLit(vals) => match vals.as_slice() {
+                [v] => format!("lit:{v}n"),
+                _ => "bigint".into(),
+            },
             NTy::Null => "null".into(),
             NTy::Any => "unknown".into(),
             NTy::Literal(lit) => literal_key(lit),
@@ -722,22 +727,9 @@ impl Builder<'_> {
                     self.flatten_into(m, out, nullable);
                 }
             }
-            // Bigint literals are one `bigint` member to the library: they
-            // merge into one set of allowed values, and a plain `bigint`
-            // admits them all.
-            NTy::BigintLit(vals) => {
-                if out.contains(&NTy::Bigint) {
-                    return;
-                }
-                if let Some(NTy::BigintLit(have)) =
-                    out.iter_mut().find(|m| matches!(m, NTy::BigintLit(_)))
-                {
-                    have.extend(vals);
-                    sort_bigint_values(have);
-                } else {
-                    out.push(NTy::BigintLit(vals));
-                }
-            }
+            // Each bigint literal is a member of its own (format 4: the
+            // library describes `5n` as a literal type, with the bytes of a
+            // bigint), and a plain `bigint` next to it does not absorb it.
             // Variants of one enum merge the same way; the whole enum admits
             // them all.
             NTy::EnumLit(name, vals) => {
@@ -762,13 +754,6 @@ impl Builder<'_> {
                     out[at] = NTy::Enum(name);
                 } else if !out.contains(&NTy::Enum(name.clone())) {
                     out.push(NTy::Enum(name));
-                }
-            }
-            NTy::Bigint => {
-                if let Some(at) = out.iter().position(|m| matches!(m, NTy::BigintLit(_))) {
-                    out[at] = NTy::Bigint;
-                } else if !out.contains(&NTy::Bigint) {
-                    out.push(NTy::Bigint);
                 }
             }
             m => {
@@ -1091,7 +1076,7 @@ mod tests {
     }
 
     #[test]
-    fn bigint_literals_cross_as_bigint_and_nullable_unions_are_optional() {
+    fn bigint_literals_are_members_of_their_own_and_nullable_unions_are_optional() {
         let lit = |i: i64| Ty::Literal(Literal::Bigint(i.into()), Freshness::Regular);
         let plan = plan_of(
             func(
@@ -1101,18 +1086,21 @@ mod tests {
             vec![],
         );
         let f = plan.function("user.f").unwrap();
-        // One `bigint` to the library, the allowed values for the host.
+        // Two literal members, as `describe` lists them (format 4).
+        let NTy::Union(u) = f.params[0].1 else {
+            panic!("expected a union, got {:?}", f.params[0].1)
+        };
         assert_eq!(
-            f.params,
-            vec![(
-                "a0".to_string(),
-                NTy::BigintLit(vec!["1".into(), "2".into()])
-            )]
+            plan.unions[u].members,
+            vec![
+                NTy::BigintLit(vec!["1".into()]),
+                NTy::BigintLit(vec!["2".into()])
+            ]
         );
-        assert_eq!(f.params[0].1.key(&plan), "bigint");
+        assert_eq!(f.params[0].1.key(&plan), "union(lit:1n|lit:2n)");
         assert!(matches!(&f.ret, NTy::Optional(inner) if matches!(**inner, NTy::Union(_))));
 
-        // A plain `bigint` admits every literal.
+        // A plain `bigint` keeps the literals next to it, as the library does.
         let plan = plan_of(
             func(
                 vec![Ty::Union(vec![lit(1), Ty::Bigint, lit(2)].into())],
@@ -1120,7 +1108,10 @@ mod tests {
             ),
             vec![],
         );
-        assert_eq!(plan.function("user.f").unwrap().params[0].1, NTy::Bigint);
+        assert_eq!(
+            plan.function("user.f").unwrap().params[0].1.key(&plan),
+            "union(bigint|lit:1n|lit:2n)"
+        );
     }
 
     #[test]

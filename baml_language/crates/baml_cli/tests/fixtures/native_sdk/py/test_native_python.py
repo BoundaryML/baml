@@ -199,7 +199,8 @@ def test_panics():
     assert "kaboom" in str(e.value)
     with pytest.raises(BamlPanic) as e:
         divide_sync(1, 0)
-    assert isinstance(e.value.value, str)
+    # Runtime panics arrive as `baml.panics` classes, as today.
+    assert e.value.class_name == "baml.panics.DivisionByZero"
 
 
 def test_arguments_the_encoder_or_library_refuses():

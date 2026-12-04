@@ -23,14 +23,33 @@ pub mod dyn_tag {
     pub const INSTANCE: u8 = 10;
     /// A variant of an enum listed in the export table: `u32` type id, `u32` variant index.
     pub const ENUM: u8 = 11;
-    /// A value that needs a handle (function, future, file, ...). Reserved for step 2.
+    /// A value that crosses as a handle (function, future, opaque object):
+    /// `u64` handle, then a `u8` kind (see [`super::handle_kind`]).
     pub const HANDLE: u8 = 12;
     /// An instance of a class not listed in the export table: class name, then
     /// `u32` field count and `(field name, dynamic value)` pairs.
     pub const UNLISTED_INSTANCE: u8 = 13;
     /// A variant of an enum not listed in the export table: enum name, variant name.
     pub const UNLISTED_ENUM: u8 = 14;
+    /// Host to library only: a host function, `u64` host function id.
+    pub const HOST_FUNCTION: u8 = 15;
+    /// Host → library, only where the declared type is a union: `u32` member
+    /// index (as `describe` lists the members), then the value in that
+    /// member's typed form. Lets a host that knows the member say so.
+    pub const MEMBER: u8 = 16;
 }
+
+/// What a dynamic handle (tag 12) names.
+pub mod handle_kind {
+    pub const FUNCTION: u8 = 0;
+    pub const FUTURE: u8 = 1;
+    pub const OBJECT: u8 = 2;
+}
+
+/// `u8` before a function-typed argument: a handle the host got from the library.
+pub const FUNCTION_ARG_HANDLE: u8 = 0;
+/// `u8` before a function-typed argument: a host function id.
+pub const FUNCTION_ARG_HOST: u8 = 1;
 
 /// Presence byte before each top-level argument.
 pub const ARG_OMITTED: u8 = 0;
@@ -111,6 +130,11 @@ impl<'a> Reader<'a> {
 
     pub fn u8(&mut self) -> Result<u8, String> {
         Ok(self.take(1)?[0])
+    }
+
+    /// The next byte, without consuming it.
+    pub fn peek_u8(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
     }
 
     pub fn u32(&mut self) -> Result<u32, String> {

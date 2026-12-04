@@ -220,9 +220,21 @@ pub struct Scheduler {
     shutdown: AtomicBool,
     /// Set by `start_service`: task steps then run under `catch_unwind`.
     service_mode: AtomicBool,
+    /// Embedders' root visitors with their contexts (as addresses).
+    extra_roots: Mutex<Vec<(ExtraRootsFn, usize)>>,
     telemetry_hooks: Mutex<TelemetryHooks>,
     has_telemetry_hooks: AtomicBool,
+    /// Called when a spawned task of a service call ends with an error (see
+    /// [`TaskFailedHook`]), with its context (as an address).
+    task_failed_hook: Mutex<Option<(TaskFailedHook, usize)>>,
+    has_task_failed_hook: AtomicBool,
 }
+
+/// Called on the worker, outside any task, right after a spawned task whose
+/// `call_tag` is non-zero settled its future with an error: `(ctx, worker,
+/// call_tag, future, error)`. It must not allocate on the heap or park; the
+/// values stay valid only during the call.
+pub type TaskFailedHook = unsafe fn(*const c_void, &mut OSWorker, u64, Value, Value);
 
 unsafe impl Send for Scheduler {}
 unsafe impl Sync for Scheduler {}
@@ -257,7 +269,18 @@ unsafe fn visit_scheduler_roots(context: *const c_void, visitor: &mut dyn RootVi
             .visit_gc_roots(&scheduler.runtime.stack_maps, visitor);
         scheduler.pkg_init.visit_gc_roots(visitor);
     }
+    // Roots added by embedders (the library boundary's handle table). Nobody
+    // holds this lock across an allocation, so it is free during a collection.
+    let extra = scheduler.extra_roots.lock().unwrap();
+    for &(f, ctx) in extra.iter() {
+        // SAFETY: each visitor's context stays valid until it is removed.
+        unsafe { f(ctx as *const c_void, visitor) };
+    }
 }
+
+/// An embedder's root visitor, called during every collection after the
+/// scheduler's own roots (see [`Scheduler::add_extra_roots`]).
+pub type ExtraRootsFn = unsafe fn(context: *const c_void, visitor: &mut dyn RootVisitor);
 
 impl Scheduler {
     /// Creates a [`Scheduler`] attached to `runtime` with worker count determined
@@ -297,8 +320,11 @@ impl Scheduler {
             root_done: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             service_mode: AtomicBool::new(false),
+            extra_roots: Mutex::new(Vec::new()),
             telemetry_hooks: Mutex::new(TelemetryHooks::default()),
             has_telemetry_hooks: AtomicBool::new(false),
+            task_failed_hook: Mutex::new(None),
+            has_task_failed_hook: AtomicBool::new(false),
         });
 
         let raw_ptr = Arc::as_ptr(&sched).cast::<c_void>().cast_mut();
@@ -345,6 +371,37 @@ impl Scheduler {
     }
 
     /// Registers optional Phase 3 (`bex2_telemetry`) lifecycle hooks.
+    /// Sets (or clears) the hook for failed spawned tasks of service calls.
+    ///
+    /// # Safety
+    /// `ctx` must stay valid until the hook is cleared (or the scheduler
+    /// dropped). Clearing waits for a hook that is running; the hook must not
+    /// call this.
+    pub unsafe fn set_task_failed_hook(&self, hook: Option<(TaskFailedHook, *const c_void)>) {
+        *self.task_failed_hook.lock().unwrap() = hook.map(|(f, c)| (f, c as usize));
+        self.has_task_failed_hook
+            .store(hook.is_some(), Ordering::Release);
+    }
+
+    /// Runs the failed-task hook for `task` (a spawned task that settled its
+    /// future with `error`).
+    fn report_task_failure(&self, worker: &mut OSWorker, task: *mut BexTask, error: Value) {
+        if !self.has_task_failed_hook.load(Ordering::Acquire) {
+            return;
+        }
+        let t = unsafe { &*task };
+        if t.call_tag == 0 {
+            return;
+        }
+        // Held through the call: `set_task_failed_hook(None)` then cannot
+        // return (and its caller free `ctx`) while a hook still runs. A hook
+        // must not set the hook itself.
+        let hook = self.task_failed_hook.lock().unwrap();
+        if let Some((f, ctx)) = *hook {
+            unsafe { f(ctx as *const c_void, worker, t.call_tag, t.future, error) };
+        }
+    }
+
     pub fn set_telemetry_hooks(&self, hooks: TelemetryHooks) {
         let any = hooks.on_worker_idle.is_some()
             || hooks.on_task_spawn.is_some()
@@ -1072,7 +1129,11 @@ impl Scheduler {
                         self.push_global(task);
                         return;
                     }
-                    // Fast inline resume on the same worker!
+                    // Fast inline resume on the same worker. Poll a safepoint
+                    // first (one atomic load): a task that resumes itself over
+                    // and over (an I/O wait whose flag is already set) must not
+                    // keep a collection waiting.
+                    worker.poll_safepoint();
                     continue;
                 }
                 StepNext::RunTask(next_task) => {
@@ -1148,6 +1209,7 @@ impl Scheduler {
                     },
                 );
             }
+            self.report_task_failure(worker, task, msg);
         }
         self.finish_and_free_spawned_task(task);
     }
@@ -1532,6 +1594,9 @@ impl Scheduler {
                         self.wake_task(w, g);
                     });
                 }
+                if status == FUTURE_ERROR {
+                    self.report_task_failure(worker, task, exc);
+                }
             } else {
                 let res = t.boot_out;
                 unsafe {
@@ -1658,6 +1723,7 @@ impl Scheduler {
         let child_ref = unsafe { &mut *child };
         child_ref.future = future_val;
         child_ref.entry = body_val;
+        child_ref.call_tag = parent_ref.call_tag;
 
         if self.has_telemetry_hooks.load(Ordering::Acquire) {
             let hook = self.telemetry_hooks.lock().unwrap().on_task_spawn;
@@ -2254,6 +2320,26 @@ impl Scheduler {
         }
     }
 
+    /// Adds a root visitor that every collection calls after the scheduler's
+    /// own roots. Returns an id for [`Self::remove_extra_roots`].
+    ///
+    /// # Safety
+    /// `context` must stay valid until the visitor is removed, and `f` must not
+    /// allocate on the heap.
+    pub unsafe fn add_extra_roots(&self, f: ExtraRootsFn, context: *const c_void) -> usize {
+        let mut v = self.extra_roots.lock().unwrap();
+        v.push((f, context as usize));
+        v.len() - 1
+    }
+
+    /// Removes the visitor added with this context.
+    pub fn remove_extra_roots(&self, context: *const c_void) {
+        self.extra_roots
+            .lock()
+            .unwrap()
+            .retain(|&(_, ctx)| ctx != context as usize);
+    }
+
     /// Takes a task slot for `call` and links it to `token`. Touches no heap
     /// memory, so any thread may call it (it writes only fields the GC never reads).
     fn new_service_task(
@@ -2270,6 +2356,7 @@ impl Scheduler {
         // SAFETY: as above.
         unsafe {
             (*task).cancel_token = Some(token);
+            (*task).call_tag = call.call_tag();
             (*task).service = Some(call);
         }
         task
@@ -2327,7 +2414,16 @@ impl Scheduler {
         let Some(svc) = t.service.as_mut() else {
             return false;
         };
-        let (trampoline, argc) = svc.entry();
+        let (trampoline, argc) = match svc.entry(worker) {
+            Ok(e) => e,
+            Err(why) => {
+                self.finish_service_task(worker, task, ServiceOutcome::Refused(why));
+                return false;
+            }
+        };
+        let Some(svc) = t.service.as_mut() else {
+            return false;
+        };
         // Sized before any allocation; a collection cannot run while this worker
         // is RUNNING_BAML outside a safepoint, so the resize is not observed.
         t.root_args.clear();

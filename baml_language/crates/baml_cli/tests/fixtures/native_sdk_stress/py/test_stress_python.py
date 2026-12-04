@@ -126,7 +126,7 @@ def test_bigint_literals_are_checked_on_the_host():
     assert s.lit_bigs_or_string_sync(1) == "ok"
     with pytest.raises(TypeError, match="expected 5"):
         s.lit_big_sync(6)
-    with pytest.raises(TypeError, match="expected 1 or 2"):
+    with pytest.raises(TypeError, match=r"not a member of 1n \| 2n"):
         s.lit_bigs_sync(3)
     with pytest.raises(TypeError, match="1n [|] 2n [|] string"):
         s.lit_bigs_or_string_sync(3)

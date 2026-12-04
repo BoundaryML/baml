@@ -362,6 +362,9 @@ pub struct BexTask {
     pub service: Option<Box<dyn crate::service::ServiceCall>>,
     /// Arguments of a service-mode root call, decoded on the task's first run (GC-traced).
     pub root_args: Vec<Value>,
+    /// Embedder tag of the service call this task belongs to (`ServiceCall::call_tag`
+    /// of its root, inherited by every task it spawns); 0 otherwise.
+    pub call_tag: u64,
 }
 
 unsafe impl Send for BexTask {}
@@ -439,6 +442,7 @@ impl BexTask {
             next_free: ptr::null_mut(),
             service: None,
             root_args: Vec::new(),
+            call_tag: 0,
         }
     }
 
@@ -572,6 +576,7 @@ impl BexTask {
         self.active_wait = ActiveWait::None;
         self.service = None;
         self.root_args.clear();
+        self.call_tag = 0;
     }
 }
 

@@ -174,7 +174,7 @@ const EMPTY = 2;
 const ALREADY = 3;
 const EVENT_FINISHED = 1;
 /** The byte format this runtime reads (`"format"` in describe). */
-const FORMAT = 3;
+const FORMAT = 4;
 const OUT_CAP = 4096;
 const STALE =
   "the library was built from another version of the program (regenerate the SDK or repack the library): ";
@@ -259,8 +259,9 @@ export class State {
   readonly bad = new Map<string, string>();
   broken: string | null = null;
   private out = Buffer.alloc(OUT_CAP);
-  private res = Buffer.alloc(24);
-  private ev = Buffer.alloc(24);
+  // `baml_lib_result` / `baml_lib_event`: 40 bytes since format 4.
+  private res = Buffer.alloc(40);
+  private ev = Buffer.alloc(40);
   private evbuf = Buffer.alloc(OUT_CAP);
   private readonly pending = new Map<number, Pending>();
   private socket: net.Socket | null = null;
@@ -508,7 +509,7 @@ export class State {
   }
 
   /** A decoder for a union occurrence, from the library's layout: unions
-   * cross flat (format 3), so it is one presence byte when the union admits
+   * cross flat (since format 3), so it is one presence byte when the union admits
    * null, then one member index into the flat member list `describe` gives.
    * Each member's bytes go to the generated decoder of the SDK member with
    * the same key, whatever the order. */
@@ -558,6 +559,7 @@ export class State {
         return `${k}:${qn}`;
       }
       case "literal":
+        if (t.bigint) return `lit:${t.value}n`;
         return typeof t.value === "number" ? `lit:${String(t.value)}` : `lit:${JSON.stringify(t.value)}`;
       case "interface":
         return "unknown";

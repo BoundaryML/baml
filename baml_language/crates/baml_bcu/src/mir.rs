@@ -296,6 +296,10 @@ pub struct RuntimeSignature {
     pub param_types: Vec<TyTemplate>,
     /// Whether each parameter has a default, parallel to `param_names`.
     pub param_has_default: Vec<bool>,
+    /// Per parameter, a hash of its default expression's source text
+    /// (whitespace runs collapsed), 0 without a default; empty when not
+    /// computed (lambdas). A library's interface digest covers it.
+    pub param_default_digests: Vec<u64>,
     /// The return type, as a template over the callee frame's type-arg slots.
     pub return_type: TyTemplate,
     /// The throws type, as a template over the callee frame's type-arg slots.

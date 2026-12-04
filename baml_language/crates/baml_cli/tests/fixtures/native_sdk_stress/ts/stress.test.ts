@@ -120,7 +120,7 @@ describe("native stress", () => {
     expect(s.lit_bigs_or_string_sync(1n)).toBe("ok");
     expect(() => s.lit_big_sync(6n as any)).toThrow(/expected 5n/);
     expect(() => s.lit_big_sync(5 as any)).toThrow(TypeError);
-    expect(() => s.lit_bigs_sync(3n as any)).toThrow(/expected 1n or 2n/);
+    expect(() => s.lit_bigs_sync(3n as any)).toThrow(/not a member of 1n \| 2n/);
     expect(() => s.lit_bigs_or_string_sync(3n as any)).toThrow(/1n \| 2n \| string/);
   });
 

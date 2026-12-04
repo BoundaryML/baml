@@ -54,13 +54,13 @@ pub use pkg_init::{
     PKG_INIT_WAIT, PackageInitState, PackageInitTable, RustTaskTrampolineFn,
     allocate_dynamic_package_id, baml_rt_pkg_init_begin, baml_rt_pkg_init_end,
     baml_rt_program_init_once, bex2_rust_closure_trampoline, call_program_init_in_task,
-    call_trampoline_in_task, ensure_package_initialized, task_await_future, task_program_init_once,
-    task_sleep_ns, task_spawn_simple, task_yield,
+    call_trampoline_in_task, ensure_package_initialized, task_await_future, task_io_wait,
+    task_program_init_once, task_sleep_ns, task_spawn_simple, task_yield,
 };
 pub use scheduler::{
-    SERVICE_WORKER_STACK, Scheduler, SchedulerWakeGate, TelemetryHooks, extract_delay_nanos,
-    extract_instance_handle_arc, extract_owned_arc, extract_permit_hold, monotonic_now_ns,
-    wake_task_from_io,
+    ExtraRootsFn, SERVICE_WORKER_STACK, Scheduler, SchedulerWakeGate, TaskFailedHook,
+    TelemetryHooks, extract_delay_nanos, extract_instance_handle_arc, extract_owned_arc,
+    extract_permit_hold, monotonic_now_ns, wake_task_from_io,
 };
 pub use service::{ServiceCall, ServiceOutcome};
 pub use stack::{

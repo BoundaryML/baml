@@ -24,6 +24,14 @@
  * dlclose after baml_lib_shutdown is not supported (a runtime thread for I/O
  * outlives shutdown).
  *
+ * Versions: there is no binary compatibility between library versions yet.
+ * Build a host with the baml_lib.h of the library it loads: the records and
+ * function signatures change between versions (baml_lib_result and
+ * baml_lib_event are 40 bytes since "format" 4; baml_lib_call takes a
+ * deadline), and the library cannot tell an older host. A host checks
+ * `"format"` in baml_lib_describe (4 here) and the interface digest right
+ * after baml_lib_init, before any call, as generated code does.
+ *
  * Out-parameters: on an error return (a negative code), out-parameters hold
  * zeros where the function documents it, and are otherwise left untouched.
  *
@@ -48,6 +56,13 @@ extern "C" {
 #define BAML_LIB_EMPTY 2                 /* no event queued */
 #define BAML_LIB_ALREADY 3               /* already initialized */
 #define BAML_LIB_UNKNOWN_CALL 4          /* no such call (finished, or never started) */
+#define BAML_LIB_UNKNOWN_HANDLE 5        /* no such handle (released, or never given out) */
+#define BAML_LIB_HOST_CALL 6             /* call_sync / reply_sync: BAML called a host function */
+#define BAML_LIB_UNKNOWN_REPLY 7         /* no such host call waiting (answered, or cancelled) */
+#define BAML_LIB_WRONG_REPLY 8           /* the host call belongs to the other reply function:
+                                            one call_sync / reply_sync returned is answered with
+                                            baml_lib_reply_sync, an event with
+                                            baml_lib_host_reply; nothing was delivered */
 #define BAML_LIB_ERR_NOT_INITIALIZED (-1)
 #define BAML_LIB_ERR_INVALID_ARGUMENT (-2) /* null pointer with a non-zero length */
 #define BAML_LIB_ERR_INIT_FAILED (-3)      /* init failed: program init threw, or a worker
@@ -65,10 +80,30 @@ extern "C" {
 
 /* Call targets. */
 #define BAML_LIB_TARGET_EXPORT 0   /* target = function id from describe */
-#define BAML_LIB_TARGET_CALLABLE 1 /* target = function handle (not supported yet) */
+#define BAML_LIB_TARGET_CALLABLE 1 /* target = handle of a function value; arguments are a
+                                      u32 count then self-describing values; the result is
+                                      self-describing (see README.md, "Calls through a
+                                      function value") */
 
-/* Event kinds. */
-#define BAML_LIB_EVENT_FINISHED 1
+/* Event kinds (also `baml_lib_result.kind`). */
+#define BAML_LIB_EVENT_FINISHED 1       /* a call finished: status and bytes as in README.md */
+#define BAML_LIB_EVENT_HOST_CALL 2      /* BAML called host function `host_fn`; bytes = u32
+                                           count, then the arguments self-describing; answer
+                                           with baml_lib_host_reply(reply, ...). `call` is the
+                                           call whose code made the host call (see
+                                           baml_lib_event.call) */
+#define BAML_LIB_EVENT_HOST_FN_DROPPED 3 /* the closure for host function `host_fn` was
+                                           collected: the host may forget that function once
+                                           it has answered every host call to it it holds (a
+                                           host call can still be waiting: answer it). `call`
+                                           is the call that created the closure */
+#define BAML_LIB_EVENT_UNHANDLED 4      /* a task call `call` started failed and nobody
+                                           awaited it; status THREW or PANICKED, bytes = the
+                                           error self-describing (REFUSED: a message) */
+
+/* Status of a host function's answer (baml_lib_host_reply, baml_lib_reply_sync). */
+#define BAML_LIB_REPLY_RETURNED 0       /* bytes = the result, self-describing */
+#define BAML_LIB_REPLY_THREW 1          /* bytes = a value BAML code receives as thrown */
 
 typedef struct {
     uint32_t size;      /* sizeof(baml_lib_config); fields beyond it are not read */
@@ -79,16 +114,23 @@ typedef struct {
 
 typedef struct {
     uint64_t call;     /* call id (for baml_lib_take) */
-    uint32_t status;   /* BAML_LIB_RETURNED, ... */
-    uint32_t reserved;
-    uint64_t len;      /* length of the result bytes */
+    uint32_t status;   /* BAML_LIB_RETURNED, ... (kind FINISHED) */
+    uint32_t kind;     /* BAML_LIB_EVENT_FINISHED or BAML_LIB_EVENT_HOST_CALL */
+    uint64_t len;      /* length of the bytes (the result, or the host call's arguments) */
+    uint64_t reply;    /* HOST_CALL: the id to answer with baml_lib_reply_sync */
+    uint64_t host_fn;  /* HOST_CALL: the host function id */
 } baml_lib_result;
 
 typedef struct {
-    uint64_t call;     /* call id returned by baml_lib_call */
-    uint32_t kind;     /* BAML_LIB_EVENT_FINISHED */
-    uint32_t status;   /* BAML_LIB_RETURNED, ... */
+    uint64_t call;     /* call id returned by baml_lib_call (or by baml_lib_call_sync). For a
+                          host call: the call whose code (or a task it spawned) runs the host
+                          function, whichever call created it. Tasks outlive the call that
+                          started them, so this can name a call that has already returned */
+    uint32_t kind;     /* BAML_LIB_EVENT_* */
+    uint32_t status;   /* FINISHED, UNHANDLED: BAML_LIB_RETURNED, ... */
     uint64_t len;      /* length of the event bytes */
+    uint64_t reply;    /* HOST_CALL: the id to answer with baml_lib_host_reply */
+    uint64_t host_fn;  /* HOST_CALL, HOST_FN_DROPPED: the host function id */
 } baml_lib_event;
 
 /*
@@ -117,7 +159,7 @@ void baml_lib_shutdown(void);
 
 /*
  * The program's functions and types as JSON:
- *   {"format": 3,
+ *   {"format": 4,
  *    "functions": [{"id", "name", "doc", "params": [{"name", "type", "has_default"}], "returns"}],
  *    "types": [{"id", "name", "kind": "class"|"enum"|"interface"|"opaque",
  *               "fields": [{"name", "type"}] | "variants": ["Name", ...]}]}
@@ -126,12 +168,17 @@ void baml_lib_shutdown(void);
  * {"kind": "tuple", "items": [...]}, {"kind": "union", "members": [...]}
  * (unions are always flat: no member is a union or optional, and null shows
  * as one optional around the union; README.md, "Unions and optionals"),
- * {"kind": "class"|"enum", "id": N, "name": "..."}, {"kind": "literal", "value": v},
+ * {"kind": "class"|"enum", "id": N, "name": "..."}, {"kind": "literal", "value": v}
+ * (a bigint literal: {"kind": "literal", "value": "5", "bigint": true}, decimal),
  * {"kind": "unknown"} (any value, self-describing), {"kind": "erased"} (a type
  * parameter or recursive alias the compiled code does not know at run time:
  * no value is accepted there), ...
  * Functions also carry "qualified_name", "throws" (a type), "type_params" (a
- * count), "method_of" (a type id or null) and "may_wait" (true when the
+ * count), "method_of" (a type id or null: methods of the project's classes are
+ * exported as "Class.method"; an instance method's first parameter is `self`),
+ * "returns_type_param" / "returns_generic" and, per parameter, "type_param" (the
+ * parameter's type is that type parameter) / "generic" (it mentions one; such
+ * types are `unknown` and cross self-describing), and "may_wait" (true when the
  * function can sleep, await, spawn, do I/O or call a function value: such a
  * function is refused on targets that cannot switch tasks, today every target
  * but aarch64; when a class hook can wait, every function is marked, and the
@@ -151,8 +198,10 @@ size_t baml_lib_describe(uint8_t *out, size_t cap);
 /*
  * Counters as JSON ("calls_in_flight", "max_calls", "sync_inline",
  * "sync_submitted", "refused_full", "guests", "events_queued",
- * "results_kept", "generation"), copied like baml_lib_describe. For
- * monitoring and tests. "generation" is the number of this library's
+ * "results_kept", "host_calls_waiting", "handles", "deadlines", "generation"),
+ * copied like baml_lib_describe. For monitoring and tests. "deadlines" counts
+ * calls whose deadline is armed (a call that finishes removes its own).
+ * "generation" is the number of this library's
  * successful baml_lib_init in the process: it goes up at every successful
  * init and never repeats within a process, so a thread that waited across a
  * shutdown and a new init can tell (the wake fd's number may be reused).
@@ -162,10 +211,32 @@ size_t baml_lib_describe(uint8_t *out, size_t cap);
 size_t baml_lib_stats(uint8_t *out, size_t cap);
 
 /*
+ * Forgets a handle (a function value, future or opaque object the library
+ * returned). Using it afterwards is refused. Returns BAML_LIB_OK, or
+ * BAML_LIB_UNKNOWN_HANDLE for an unknown or already released handle. Handles
+ * never released live until baml_lib_shutdown.
+ */
+int32_t baml_lib_release(uint64_t handle);
+
+/*
+ * Copies the 32-byte interface digest (SHA-256) into `out` when `out` is
+ * non-NULL and cap >= 32; returns 32 (0 when not initialized). It covers
+ * everything a host relies on (the content of baml_lib_describe without doc
+ * comments: ids, names, types, field order, flags, and each default value's
+ * expression, token by token, so reformatting it changes nothing). A
+ * function a default calls is not followed: changing that function's body
+ * leaves the digest unchanged. Generated code
+ * compares it when it loads the library.
+ */
+size_t baml_lib_interface_digest(uint8_t *out, size_t cap);
+
+/*
  * Starts an async call. Returns its call id at once; the result arrives as a
  * BAML_LIB_EVENT_FINISHED event (see baml_lib_next_event). A bad target or bad
  * arguments also arrive as an event, with status BAML_LIB_REFUSED.
- * `timeout_ms` must be 0 for now (deadlines come later).
+ * `timeout_ms` > 0 sets a deadline that many milliseconds from now: the call
+ * is cancelled then and ends with BAML_LIB_TIMED_OUT. Like baml_lib_cancel it
+ * acts where the code waits. 0 = no deadline. baml_lib_call_sync takes it too.
  * Returns 0 when the library is not initialized or `args` is invalid (no
  * event follows). The event can be queued, and read by another thread,
  * before this returns the id: a host that reads events on several threads
@@ -182,6 +253,16 @@ uint64_t baml_lib_call(uint32_t target_kind, uint64_t target, const uint8_t *arg
  * were copied into `out`, or BAML_LIB_TOO_SMALL when they did not fit: then
  * `result->len` is the needed length and the bytes are kept for
  * baml_lib_take(result->call, ...). On a negative return `*result` is zeroed.
+ * Returns BAML_LIB_HOST_CALL when the call needs a host function the host
+ * passed: `result->kind` is BAML_LIB_EVENT_HOST_CALL, `host_fn` and `reply`
+ * say which, and `out` holds the arguments. When they do not fit, the return
+ * is BAML_LIB_TOO_SMALL with that same `result`, and the arguments are kept
+ * for baml_lib_take(result->reply, ...); answering the host call forgets
+ * them. Answer with baml_lib_reply_sync, which then keeps waiting for the
+ * call. Every host call that the call's code makes (in its own task or one
+ * it spawned, through a host function passed to it or to an earlier call)
+ * comes back here, until the call's result has been returned; later ones are
+ * events.
  */
 int32_t baml_lib_call_sync(uint32_t target_kind, uint64_t target, const uint8_t *args,
                            size_t args_len, uint64_t timeout_ms, uint8_t *out, size_t out_cap,
@@ -204,6 +285,45 @@ int32_t baml_lib_take(uint64_t call, uint8_t *out, size_t cap, size_t *len);
  * when it returns).
  */
 int32_t baml_lib_cancel(uint64_t call);
+
+/*
+ * Answers a host call (a BAML_LIB_EVENT_HOST_CALL event), from any thread:
+ * `status` BAML_LIB_REPLY_RETURNED or BAML_LIB_REPLY_THREW, `bytes` one
+ * self-describing value. A returned value is checked against the result type
+ * of the function type the BAML code declared, a thrown one against its
+ * throws type: `throws never` accepts no throw, and a function type written
+ * without a `throws` clause accepts any thrown value, as `unknown`. An
+ * answer that does not fit, or bytes that do not parse, are never given to
+ * BAML code: the call running the host function ends with BAML_LIB_REFUSED
+ * and a message naming the host function and what was wrong (BAML code sees
+ * a cancellation there, which only `catch_all_panics` catches; the call
+ * still ends Refused, and its tasks make no further host calls). Returns
+ * BAML_LIB_UNKNOWN_REPLY when the id is unknown or already answered (the
+ * call was cancelled meanwhile, for example): the answer is dropped. Returns
+ * BAML_LIB_WRONG_REPLY, delivering nothing, for a host call that
+ * baml_lib_call_sync or baml_lib_reply_sync returned. A host that never
+ * answers can cancel the call.
+ */
+int32_t baml_lib_host_reply(uint64_t reply, uint32_t status, const uint8_t *bytes, size_t len);
+
+/*
+ * Answers a host call that baml_lib_call_sync (or this function) returned
+ * with BAML_LIB_HOST_CALL, as baml_lib_host_reply does, then waits for that
+ * call on the calling thread, which may be any thread (not only the one
+ * that called baml_lib_call_sync): returns and fills `*result` / `out` like
+ * baml_lib_call_sync. When the call ended while the host call was
+ * unanswered (its deadline passed, or another host reply was refused), the
+ * answer is dropped and this returns how the call ended (BAML_LIB_TIMED_OUT,
+ * ...). Such a call's end is kept until then: a host that holds a host call
+ * of a sync call must answer it with this function, even after the deadline
+ * (until it does, the call's state stays in the library). Host calls of the
+ * call still queued when it ended are dropped, never returned.
+ * BAML_LIB_UNKNOWN_REPLY when the id is unknown or already answered;
+ * BAML_LIB_WRONG_REPLY, delivering nothing, for a host call that came as an
+ * event (answer it with baml_lib_host_reply).
+ */
+int32_t baml_lib_reply_sync(uint64_t reply, uint32_t status, const uint8_t *bytes, size_t len,
+                            uint8_t *out, size_t out_cap, baml_lib_result *result);
 
 /*
  * A file descriptor that is readable exactly while at least one event is

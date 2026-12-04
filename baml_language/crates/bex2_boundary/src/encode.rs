@@ -24,28 +24,156 @@ use bex2_runtime::ops::{is_type, read_bytes_slice, read_string_bytes};
 use bex2_scheduler::snapshot_array_len_and_storage;
 
 use crate::{
-    format::{MAX_DEPTH, Writer, dyn_tag},
+    format::{MAX_DEPTH, Writer, dyn_tag, handle_kind},
+    handles::{HandleTable, Origin},
     program::{
-        Program, class_fields, class_name, enum_variants, flatten, is_opaque_class, type_args,
+        Program, bigint_is_literal, bigint_literal, class_fields, class_name, enum_variants,
+        flatten, is_opaque_class, type_args,
     },
 };
+
+/// A field of a runtime panic, as reported to the host.
+pub enum PanicField {
+    Str(String),
+}
+
+/// A panic the runtime raises as a message string marked as a panic, not
+/// as an instance of its `baml.panics` class (natives have no class objects
+/// to build one): `panic: DivisionByZero: ...`, `panic: StackOverflow: ...`.
+/// Only a string the runtime marked is read this way (see
+/// [`Encoder::encode_runtime_panic`]): a string user code throws stays a
+/// string, whatever it says. `IndexOutOfBounds: ...` and `MapKeyNotFound:
+/// ...` are not marked (compiled code's catch-all arms catch them as
+/// strings, unlike the interpreter's panic classes), so they cross as the
+/// thrown strings they are.
+///
+/// Returns the class and the fields the message carries (fields it does not
+/// carry, such as `DivisionByZero.dividend`, are left out).
+pub fn runtime_panic(msg: &str) -> Option<(&'static str, Vec<(&'static str, PanicField)>)> {
+    let rest = msg.strip_prefix("panic: ")?;
+    if rest.starts_with("DivisionByZero") {
+        return Some(("baml.panics.DivisionByZero", Vec::new()));
+    }
+    if let Some(m) = rest.strip_prefix("StackOverflow") {
+        let m = m.strip_prefix(": ").unwrap_or(m);
+        return Some((
+            "baml.panics.StackOverflow",
+            vec![("message", PanicField::Str(m.to_string()))],
+        ));
+    }
+    None
+}
+
+/// Whether a live bigint is the value of bigint literal `lit`.
+///
+/// # Safety
+/// `v` is a live bigint.
+unsafe fn bigint_value_is(v: Value, lit: &str) -> bool {
+    let b = v.as_ptr_unchecked().cast::<BigintObject>();
+    // SAFETY: caller contract; limbs are inline and immutable.
+    let (negative, limbs) = unsafe {
+        let n = usize::try_from((*b).limb_count).unwrap_or(0);
+        (
+            (*b).header.payload_27() != 0,
+            std::slice::from_raw_parts(BigintObject::limbs_ptr(b), n),
+        )
+    };
+    bigint_is_literal(lit, negative, limbs)
+}
 
 /// Encoder state: the output buffer and the containers on the current path.
 pub struct Encoder<'a> {
     program: &'a Program,
+    handles: &'a HandleTable,
     worker: &'a mut OSWorker,
     pub out: Vec<u8>,
     path: Vec<usize>,
+    /// Handles created by this encoding, released again if it fails.
+    added: Vec<u64>,
+    /// The declared type of the top-level value, recorded on a handle made
+    /// for a top-level function value or future (see `handles::Origin`).
+    origin: Origin,
 }
 
 impl<'a> Encoder<'a> {
-    pub fn new(program: &'a Program, worker: &'a mut OSWorker) -> Self {
+    pub fn new(program: &'a Program, handles: &'a HandleTable, worker: &'a mut OSWorker) -> Self {
         Self {
             program,
+            handles,
             worker,
             out: Vec::with_capacity(64),
             path: Vec::new(),
+            added: Vec::new(),
+            origin: Origin::UNKNOWN,
         }
+    }
+
+    /// Records `origin` on a handle made for the top-level value.
+    pub fn with_origin(mut self, origin: Origin) -> Self {
+        self.origin = origin;
+        self
+    }
+
+    /// Releases the handles this encoding created (after an error: the host
+    /// never learns their ids).
+    /// If `e` is a runtime panic raised as a message string (see
+    /// [`runtime_panic`]), writes it as an instance of its `baml.panics` class
+    /// (tag 13: class name, then the fields) and returns `true`.
+    ///
+    /// # Safety
+    /// `e` is a live value.
+    pub unsafe fn encode_runtime_panic(&mut self, e: Value) -> Result<bool, String> {
+        // Only a value the runtime marked as a panic; never by its text alone.
+        let marked = match e.as_ptr() {
+            // SAFETY: a heap value points at a live object starting with its header.
+            Some(p) if tag::is_heap_tag(e.type_id()) => unsafe {
+                (*p.cast::<ObjectHeader>()).is_panic()
+            },
+            _ => false,
+        };
+        if !marked {
+            return Ok(false);
+        }
+        // SAFETY: caller contract; string bytes are read in place.
+        let Some(bytes) = (unsafe { bex2_runtime::ops::read_string_bytes(e) }) else {
+            return Ok(false);
+        };
+        let Some((class, fields)) = std::str::from_utf8(bytes).ok().and_then(runtime_panic) else {
+            return Ok(false);
+        };
+        self.out.put_u8(dyn_tag::UNLISTED_INSTANCE);
+        self.out.put_blob(class.as_bytes())?;
+        self.out.put_count(fields.len())?;
+        for (name, value) in fields {
+            self.out.put_blob(name.as_bytes())?;
+            let PanicField::Str(s) = value;
+            self.out.put_u8(dyn_tag::STRING);
+            self.out.put_blob(s.as_bytes())?;
+        }
+        Ok(true)
+    }
+
+    /// Whether this encoding issued any handle.
+    pub fn issued_handles(&self) -> bool {
+        !self.added.is_empty()
+    }
+
+    pub fn roll_back(&mut self) {
+        for h in self.added.drain(..) {
+            self.handles.release(h);
+        }
+    }
+
+    /// Writes a new handle for `v` (a live value; the worker is running, so it
+    /// cannot move before the table holds it).
+    fn put_handle(&mut self, v: Value, origin: Origin) -> Result<(), String> {
+        let h = self
+            .handles
+            .insert(v, origin)
+            .ok_or("too many live handles (2^24 - 1): release some")?;
+        self.added.push(h);
+        self.out.put_u64(h);
+        Ok(())
     }
 
     /// Enters a container: checks the depth and that the container is not
@@ -128,7 +256,17 @@ impl<'a> Encoder<'a> {
                 self.out.put_blob(bytes)
             }
             // SAFETY: forwarded contract.
-            TypeKind::Bigint => unsafe { self.encode_bigint(v) },
+            TypeKind::Bigint => {
+                // A bigint literal type takes only its own value (`is_type`
+                // treats it as any bigint).
+                if let Some(lit) = bigint_literal(t)
+                    && (v.type_id() != tag::BIGINT || !unsafe { bigint_value_is(v, lit) })
+                {
+                    return Err(format!("expected the literal {lit}n"));
+                }
+                // SAFETY: forwarded contract.
+                unsafe { self.encode_bigint(v) }
+            }
             TypeKind::Class => {
                 if v.type_id() != tag::INSTANCE {
                     return Err(mismatch("class instance", v.type_id()));
@@ -167,18 +305,35 @@ impl<'a> Encoder<'a> {
                     // SAFETY: forwarded contract.
                     return unsafe { self.encode(v, *only, depth + 1) };
                 }
+                let mut why = None;
                 for (i, &m) in flat.members.iter().enumerate() {
                     // SAFETY: `is_type` reads the value and static types; it does not allocate.
-                    if unsafe { is_type(self.worker, v, m) } {
-                        self.out.put_u32(u32::try_from(i).unwrap_or(u32::MAX));
-                        // SAFETY: forwarded contract.
-                        return unsafe { self.encode(v, m, depth + 1) };
+                    if !unsafe { is_type(self.worker, v, m) } {
+                        continue;
+                    }
+                    // `is_type` does not see bigint literal values (`[2n]` passes
+                    // as a `1n[]`): the encoding checks them at every depth, and
+                    // a member it refuses is undone before the next is tried.
+                    let (mark, handles) = (self.out.len(), self.added.len());
+                    self.out.put_u32(u32::try_from(i).unwrap_or(u32::MAX));
+                    // SAFETY: forwarded contract.
+                    match unsafe { self.encode(v, m, depth + 1) } {
+                        Ok(()) => return Ok(()),
+                        Err(e) => {
+                            self.out.truncate(mark);
+                            for h in self.added.drain(handles..) {
+                                self.handles.release(h);
+                            }
+                            why = Some(e);
+                        }
                     }
                 }
-                Err(format!(
-                    "value (tag {}) matches no member of its union type",
-                    v.type_id()
-                ))
+                Err(why.unwrap_or_else(|| {
+                    format!(
+                        "value (tag {}) matches no member of its union type",
+                        v.type_id()
+                    )
+                }))
             }
             TypeKind::Array => {
                 if v.type_id() != tag::ARRAY {
@@ -217,8 +372,31 @@ impl<'a> Encoder<'a> {
             }
             // SAFETY: forwarded contract.
             TypeKind::Unknown | TypeKind::Interface => unsafe { self.encode_dynamic(v, depth) },
-            TypeKind::Function | TypeKind::Future | TypeKind::Type => Err(format!(
-                "a value of type {} needs a handle, which this library does not support yet",
+            TypeKind::Function => {
+                if !tag::is_callable_tag(v.type_id()) {
+                    return Err(mismatch("function", v.type_id()));
+                }
+                // Only a top-level value has a known declared type.
+                let origin = if depth == 0 {
+                    self.origin
+                } else {
+                    Origin::UNKNOWN
+                };
+                self.put_handle(v, origin)
+            }
+            TypeKind::Future => {
+                if v.type_id() != tag::FUTURE {
+                    return Err(mismatch("future", v.type_id()));
+                }
+                let origin = if depth == 0 {
+                    self.origin
+                } else {
+                    Origin::UNKNOWN
+                };
+                self.put_handle(v, origin)
+            }
+            TypeKind::Type => Err(format!(
+                "a value of type {} cannot cross the boundary",
                 kind_name(t.kind)
             )),
             TypeKind::Never => Err("a value of type `never` cannot exist".to_string()),
@@ -329,8 +507,20 @@ impl<'a> Encoder<'a> {
                 }
                 Ok(())
             }
+            t if tag::is_callable_tag(t) => {
+                self.out.put_u8(dyn_tag::HANDLE);
+                self.put_handle(v, Origin::UNKNOWN)?;
+                self.out.put_u8(handle_kind::FUNCTION);
+                Ok(())
+            }
+            tag::FUTURE => {
+                self.out.put_u8(dyn_tag::HANDLE);
+                self.put_handle(v, Origin::UNKNOWN)?;
+                self.out.put_u8(handle_kind::FUTURE);
+                Ok(())
+            }
             other => Err(format!(
-                "a value of kind `{}` needs a handle, which this library does not support yet",
+                "a value of kind `{}` cannot cross the boundary",
                 tag_name(other)
             )),
         }
@@ -364,10 +554,8 @@ impl<'a> Encoder<'a> {
         // SAFETY: `v` is a live instance with a static class.
         let class: &ClassObject = unsafe { &*(*inst).class };
         if is_opaque_class(class) {
-            return Err(format!(
-                "a `{}` needs a handle, which this library does not support yet",
-                self.program.qualified_name(class)
-            ));
+            // The typed form of an opaque object is its handle.
+            return self.put_handle(v, Origin::UNKNOWN);
         }
         self.enter(v, depth)?;
         let generic = class.generic_count as usize;
@@ -397,10 +585,10 @@ impl<'a> Encoder<'a> {
         // SAFETY: static class object.
         let cls = unsafe { &*class };
         if is_opaque_class(cls) {
-            return Err(format!(
-                "a `{}` needs a handle, which this library does not support yet",
-                self.program.qualified_name(class)
-            ));
+            self.out.put_u8(dyn_tag::HANDLE);
+            self.put_handle(v, Origin::UNKNOWN)?;
+            self.out.put_u8(handle_kind::OBJECT);
+            return Ok(());
         }
         self.out.put_u8(dyn_tag::UNLISTED_INSTANCE);
         self.out
@@ -633,5 +821,24 @@ fn kind_name(k: TypeKind) -> &'static str {
         TypeKind::Future => "future",
         TypeKind::Type => "type",
         _ => "this kind",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PanicField, runtime_panic};
+
+    #[test]
+    fn runtime_panic_messages_become_classes() {
+        let (c, f) = runtime_panic("panic: DivisionByZero: integer division by zero").unwrap();
+        assert_eq!((c, f.len()), ("baml.panics.DivisionByZero", 0));
+        let (c, f) = runtime_panic("panic: StackOverflow: call stack limit exceeded").unwrap();
+        assert_eq!(c, "baml.panics.StackOverflow");
+        assert!(
+            matches!(f.as_slice(), [("message", PanicField::Str(m))] if m == "call stack limit exceeded")
+        );
+        assert!(runtime_panic("boom").is_none());
+        assert!(runtime_panic("IndexOutOfBounds: index 7 out of range for length 3").is_none());
+        assert!(runtime_panic("panic: something else").is_none());
     }
 }

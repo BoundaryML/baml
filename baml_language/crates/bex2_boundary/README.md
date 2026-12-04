@@ -13,7 +13,7 @@ This is the contract between a compiled BAML library and its hosts. Host code
 library never trusts the bytes it receives: anything malformed ends the call
 with status `Refused` and a message.
 
-Format version: **3** (reported as `"format": 3` by `baml_lib_describe`). Version 3 lays every union out flat (see Unions and optionals).
+Format version: **4** (reported as `"format": 4` by `baml_lib_describe`). Version 3 laid every union out flat (see Unions and optionals); version 4 adds handles, host functions, the member form (tag `16`), bigint literal types and the runtime panic form.
 
 ## Conventions
 
@@ -53,21 +53,25 @@ A value is written in one of two forms.
 | `bool` | `u8`: `0` or `1` (anything else is refused; the same holds for every byte below that is described as 0 or 1) |
 | `null` | nothing |
 | literal (`"a"`, `3`, `true`, `1.5`) | nothing (the type says the value) |
+| bigint literal (`5n`; `describe`: `{"kind": "literal", "value": "5", "bigint": true}`, the value in decimal) | as `bigint`. Host → library, any other value is refused |
 | `string` | `len`, then `bytes(len)` of UTF-8 (invalid UTF-8 is refused) |
 | `uint8array` | `len`, then `bytes(len)` |
 | `bigint` | `u8` sign (`0` or `1` = negative), `len`, then `bytes(len)`: magnitude, little-endian. The library writes the shortest magnitude (no trailing zero bytes; zero has length 0) and accepts any length |
 | class `C` | each declared field, in declaration order, in its typed form (no names, no count). Host → library, a generic class (`"type_params"` > 0 in `describe`) is refused, here and in tag 10: compiled code reads an instance's type arguments from the instance (a generic interface impl, `x is T`), and a host cannot give it any yet. An instance BAML built reaches a host through `unknown` (tag 10) but cannot be sent back |
-| opaque class (`"kind": "opaque"` in `describe`: files, sockets, tokens, and classes with a private field, whose name starts with `_`) | not supported yet; refused (it will cross as a handle) |
+| opaque class (`"kind": "opaque"` in `describe`: files, sockets, cancel tokens, and classes with a private field, whose name starts with `_`) | `u64` handle (see Handles). Host to library: the handle must name an instance of that class |
 | enum `E` | `u32` variant index (declaration order, as listed by `describe`) |
 | `T?` | `u8` present (`0` or `1`), then `T` when present. An optional of a union, or a union with null anywhere in it, is laid out as in Unions and optionals: one presence byte for the whole value |
 | `T[]` | `len` elements, then each element as `T` |
 | `map<K, V>` | `len` entries, then for each entry `K` then `V` (insertion order). Host to library: a repeated key keeps its first position and takes the last value. Keys must be hashable (strings, ints, bools, floats, enums); anything else is refused |
 | `(A, B, ...)` | each item in order (no count) |
 | union `A \| B \| ...`, library → host | in its flat form (see Unions and optionals): `u32` member index into the flat member list `describe` gives, then the value as that member. The index is the first member, in that order, that accepts the value (so `string \| "a"` reports `"a"` as the `string` member). A union left with one member has no index |
-| union, host → library | the self-describing form (the library picks the member, see below) |
+| union, host → library | either the self-describing form (the library picks the member from the flat member list, see Union arguments), or tag `16`, one `u32` index into the flat member list `describe` gives, then the value in that member's typed form. A host that knows the member uses the second: it is never ambiguous, and the library still checks the value against the member. A union left with one member takes that member's own forms (no tag `16`) |
 | `unknown`, interface | the self-describing form |
 | erased (`"kind": "erased"`: a type parameter, the self-reference of a recursive alias, a resource or prompt type) | host → library: refused, whatever the value. Compiled code still assumes the declared type there, which the library cannot know (a `Box<T>`'s field `value`, read as a `Person` by `Box<Person>` code). Library → host: the value's own type decides (the self-describing form), which is always safe to read; such values reach a host only through `unknown` |
-| function, future, type, files, sockets, tokens | not supported yet (they need handles); refused |
+| function, library → host | `u64` handle |
+| function, host → library | `u8` kind, then `u64`: kind `0` = a handle the host got from the library (it must name a function issued under exactly this type, see Handles); kind `1` = a host function id (see Host functions) |
+| future | `u64` handle (both directions; host to library it must name a future) |
+| type | refused |
 
 `baml pack --shared` leaves out of the library (with a warning; it fails when
 such a function is named with `-f`):
@@ -112,13 +116,132 @@ A tag byte, then:
 | 9 | tuple | `len`, then each item self-describing |
 | 10 | instance of a listed class | `u32` type id, then the fields in the **typed** form |
 | 11 | value of a listed enum | `u32` type id, `u32` variant index |
-| 12 | handle | reserved (step 2); refused today |
+| 12 | handle | `u64` handle, then `u8` kind: `0` function, `1` future, `2` object. Same layout both ways; the library ignores the kind it receives. Host → library, a function or future handle is refused here (it carries no type to check, see Handles). Instances of listed opaque classes use tag 10 instead (type id, then the handle) |
+| 15 | host function | `u64` host function id. Host → library only, and refused wherever the value is self-describing (it has no declared function type there) |
+| 16 | union member | `u32` index into the flat member list (see Unions and optionals), then the value in that member's typed form. Host → library only, and only where the declared type has two or more flat members (see the typed form) |
 | 13 | instance of a class that is not listed | class name (`len`, UTF-8), `len` field count, then per field: name (`len`, UTF-8) and the value self-describing. Library → host only (thrown runtime errors, for example) |
 | 14 | value of an enum that is not listed | enum name, variant name (each `len`, UTF-8). Library → host only |
 
 Class names of tags 13 and 14 are qualified: `package.namespace.Name` for
 library types (`baml.panics.UserPanic`) and `namespace.Name` for the program's
 own types.
+
+## Generic functions and methods
+
+Generic functions, and methods of generic classes, are not exported: compiled
+code assumes the type arguments of its caller, which a host cannot pass yet,
+so their type parameters are erased types (see the typed form). `baml pack
+--shared` leaves them out with a warning. `describe` still has the fields
+for them (`type_params`, `type_param`, `generic`, `returns_type_param`,
+`returns_generic`).
+
+Methods of the project's classes are exported as `Class.method`; an instance
+method's first parameter is `self`, sent in its typed form (a handle for an
+opaque class).
+
+## Handles
+
+Values that cannot be copied cross as handles: function values, futures, and
+instances of opaque classes. A handle is a number (`u64`, never 0), not a
+pointer. It keeps its object alive and names the same object every time it is
+passed back, including across garbage collections. Every time the library
+returns such a value it creates a new handle, even for an object the host
+already holds.
+
+Function values and futures carry no type at run time, so the library
+checks them against the type it issued them under: a handle for one is
+accepted only as a whole parameter (not inside a list, a class or an
+optional, and not where the value is self-describing) whose declared type is
+the same type as the one it was issued under, which is the declared return
+type when an exported function returned it as its whole result. Parameter
+names do not count; the throws type does, because compiled code reads a
+caught value as the declared throws type (a catch-all arm does not check
+it). A parameter whose function type declares no throws (written without a
+`throws` clause, so `unknown` at run time: `describe` says `"throws":
+{"kind": "unknown"}`) takes a function value of any throws type, since
+compiled code checks such a caught value before using it. A function value
+or future returned inside another value can be released, not called or
+passed back.
+
+`baml_lib_release(handle)` forgets a handle. A released or unknown handle is
+refused wherever it is used (status Refused, or `BAML_LIB_UNKNOWN_HANDLE` from
+`release`); ids are never reused for another object: an id carries a tag
+of its library (which loaded copy, and which successful init of it), a
+counter that changes each time its slot is released (a slot is retired
+before its counter wraps), and the slot index, so an id from another
+library, or from before a shutdown and init, names nothing. One init has
+2^24 - 1 slots, and a retired slot is not used again, so it issues at most
+about 2^24 x 65,535 handles (and at most 2^24 - 1 live at once); past that,
+values that cross as handles are refused until shutdown and init. Handles a host never
+releases live until `baml_lib_shutdown`. If the library fails to copy a result
+after creating handles for parts of it, it releases them again.
+
+## Calls through a function value
+
+`baml_lib_call` / `baml_lib_call_sync` with target kind `1` and a handle that
+names a function value. The argument bytes are a `u32` count, then that many
+self-describing values (no presence bytes); the count must equal the
+function's number of parameters, and each value is checked (and converted, as
+for union arguments) against the declared parameter type. So only a function
+value whose declared type is exact can be called: one returned as the whole
+result of an exported function whose return type is a function type with no
+type parameter, function value or future in it. The result (status Returned)
+is one self-describing value.
+
+## Host functions
+
+A function-typed parameter can take a host function: kind `1`, then a `u64`
+id the host chose. The library makes it a BAML closure. It is accepted only
+where the parameter's function type is exact (no type parameter, function
+value or future in it), because every answer is checked against it.
+
+When BAML code calls it, the host gets a host call for the call that is
+running the code (the call whose task, or a task it spawned, calls the host
+function, whichever call created it). While that call is a
+`baml_lib_call_sync` whose result has not been returned yet,
+`baml_lib_call_sync` (or `baml_lib_reply_sync`) returns
+`BAML_LIB_HOST_CALL`; otherwise it is an event of kind `HOST_CALL` carrying
+that call's id, which can name a call that has already returned (tasks
+outlive the call that started them). Its bytes are a `u32` count, then the
+arguments, self-describing; it carries the host function id and a reply id.
+
+The host answers an event with `baml_lib_host_reply` and a host call that
+`baml_lib_call_sync` or `baml_lib_reply_sync` returned with
+`baml_lib_reply_sync`, from any thread (the thread that calls
+`baml_lib_reply_sync` then waits for the call); the other function refuses
+it with `BAML_LIB_WRONG_REPLY` and delivers nothing. The answer is status
+`0` with the result, or `1` with a value BAML code receives as thrown, one
+self-describing value either way. The result is checked against the
+function type's result type and a thrown value against its throws type; a
+function type that declares `throws never` takes no throw, and one that
+declares no throws takes any thrown value as `unknown`. An answer that does
+not fit, or bytes that do not parse, are never given to BAML code: the call
+running the host function ends with status Refused and a message naming the
+host function and what was wrong (as a cancel ends it: a task waiting
+elsewhere in it gets Cancelled). BAML code sees that cancellation where it
+called the host function; `catch_all_panics` catches it (no other catch
+does), but the call still ends Refused, no value from the host reaches BAML
+code, and the call's tasks make no further host calls.
+
+The BAML task waits for the answer; cancelling the call (or its deadline)
+ends the wait with Cancelled (or TimedOut), and a late `baml_lib_host_reply`
+is refused with `BAML_LIB_UNKNOWN_REPLY`. For a `baml_lib_call_sync`, the
+late `baml_lib_reply_sync` returns how the call ended (TimedOut, ...), and
+nothing of the call is left after it. When the collector frees the closure,
+the host gets `HOST_FN_DROPPED` with the id and the id of the call that
+created it, and may forget the function once it has answered the host calls
+to it that it holds (one can still be waiting). Host functions need task
+switching (aarch64 only for now).
+
+## Failures nobody awaited
+
+A task that a call spawned and that ended with an error nobody awaited is
+reported as an `UNHANDLED` event: the call's id, status Threw or Panicked,
+and the error, self-describing (status Refused and a message when the error
+cannot be copied without a handle). The library knows nobody awaited it only
+when the collector finds the task's future unreachable, so the event comes
+after a collection, possibly long after the call returned. An awaited failure
+never produces one. Tasks still referenced at shutdown are not reported.
 
 ## Unions and optionals
 
@@ -137,7 +260,8 @@ arguments, whatever nesting and aliases the source used:
 4. What is left is a union of two or more members (`describe`:
    `{"kind": "union", "members": [...]}`; library → host writes one `u32`
    index into that list, then the member's typed form; host → library sends
-   the self-describing form and the library picks the member from that list),
+   the self-describing form and the library picks the member from that list,
+   or tag `16`, one `u32` index into that list and the member's typed form),
    or one member, which is just that type (no index, no union in
    `describe`). A type left with no member at all is `null`.
 
@@ -150,12 +274,12 @@ Worked examples. `i64(7)` is the 8 bytes of 7, `u32(n)` the 4 bytes of n,
 
 | Type (`describe`) | Value | Host → library | Library → host |
 |---|---|---|---|
-| `(int \| string)?` (`optional(union[int, string])`) | `7` | `01 02 i64(7)` | `01 u32(0) i64(7)` |
+| `(int \| string)?` (`optional(union[int, string])`) | `7` | `01 02 i64(7)`, or `01 10 u32(0) i64(7)` (member form) | `01 u32(0) i64(7)` |
 | | `"a"` | `01 04 str("a")` | `01 u32(1) str("a")` |
 | | `null` | `00` | `00` |
 | `(int \| string)? \| bool`, or an alias of it (`optional(union[int, string, bool])`) | `7` | `01 02 i64(7)` | `01 u32(0) i64(7)` |
 | | `"a"` | `01 04 str("a")` | `01 u32(1) str("a")` |
-| | `true` | `01 01 01` | `01 u32(2) 01` |
+| | `true` | `01 01 01`, or `01 10 u32(2) 01` (member form: one index into the flat list) | `01 u32(2) 01` |
 | | `null` | `00` | `00` |
 | class field `v: (int \| string)? \| bool` | `v = 7` | the field's bytes: `01 02 i64(7)` | `01 u32(0) i64(7)` |
 | list `((int \| string)? \| bool)[]` | `[7, "a", true, null]` | `u32(4) 01 02 i64(7) 01 04 str("a") 01 01 01 00` | `u32(4) 01 u32(0) i64(7) 01 u32(1) str("a") 01 u32(2) 01 00` |
@@ -165,6 +289,7 @@ Worked examples. `i64(7)` is the 8 bytes of 7, `u32(n)` the 4 bytes of n,
 | `((bool \| null) \| int) \| bool` (`optional(union[bool, int])`) | `true` | `01 01 01` | `01 u32(0) 01` |
 | | `7` | `01 02 i64(7)` | `01 u32(1) i64(7)` |
 | | `null` | `00` | `00` |
+| `string[] \| int[]` | `[]` | self-describing `07 u32(0)` is ambiguous and refused; `10 u32(1) u32(0)` names `int[]` | `u32(0) u32(0)` (the first member that accepts it) |
 
 A thrown value is always self-describing, whatever its declared type: `7`
 thrown from a function that `throws (int | string)? | bool` is `02 i64(7)`.
@@ -181,16 +306,33 @@ presence byte:
 Too few arguments, an omitted argument without a default, or bytes left over
 after the last argument are refused.
 
-### Union arguments (step 1 rule)
+### Union arguments
 
-A union-typed argument (or field, or element) is sent self-describing. The
-library picks the member whose type is the value's own type: an `int` goes to
-an `int` member (or a literal member with the same value), an instance of class
-`C` (tag 10) goes to the `C` member, a list goes to the only list member, and
-so on. Members `unknown` and interfaces are tried last. A value that matches no
-member is refused; a list, map or tuple that matches several members (for
-example `int[] | string[]`) is refused as ambiguous. The full rule of today's
-SDK (shape, conversion, fewest omitted fields) comes in step 2.
+A union-typed argument (or field, or element) is sent self-describing, and the
+library picks the member of the flat member list (see Unions and optionals)
+with the rule of today's SDK:
+
+1. Rank each member by how the value's shape stands to it: *identity* (the
+   value's own type: an `int` under `int` or a matching literal, a tag 10
+   instance under its class, a handle under its class or `future`), *natural*
+   (the structural type of its shape: a list under `T[]` or a tuple of the same
+   length, a map under `map<K, V>`, a function handle under a function type),
+   *open* (`unknown`, an interface), *conversion* (an `int` under `float` or
+   `bigint`, a string under an enum that has a variant of that name, a map with
+   string keys under a class whose fields they name).
+2. Take the best rank in which some member fits the whole value (elements,
+   fields and nested unions included).
+3. Within that rank, members that build the same value count as one (`null`
+   under `int? | string?`). Among different types, the value's natural type
+   wins (`[1, 2]` under `int[] | float[]` is an `int[]`). Then the member that
+   reads the fewest missing fields as `null` in a map-to-class conversion
+   (`{"text": ...}` under `Note { text, meta: string? } | Tag { text }` is a
+   `Tag`). Otherwise the value is ambiguous and refused (`[]` under
+   `int[] | string[]`, a map that fits two classes alike).
+
+A map converted to a class must name only fields of that class; a missing
+field must accept `null`. An `int` is accepted by a `float` member only by
+this conversion; a `float` never fits an `int`.
 
 ## Results
 
@@ -200,11 +342,11 @@ Each finished call has a status and bytes:
 |---|---|---|
 | Returned | 0 | the result in the typed form of the return type |
 | Threw | 1 | the thrown value, self-describing |
-| Panicked | 2 | the panic value, self-describing. Runtime panics (division by zero, index out of bounds) are strings (tag 4); their text is a message for people, not a stable format |
+| Panicked | 2 | the panic value, self-describing: an instance of a `baml.panics` class (tag 10 when listed, else tag 13). The runtime raises division by zero and stack overflow as message strings marked as panics; the library reports them as tag 13 instances of their class: `DivisionByZero` (no field: the runtime does not record the dividend), `StackOverflow { message }`. Only a value the runtime marked is read this way: a string user code throws is Threw, whatever it says. An index out of bounds and a missing map key are raised as plain strings, which compiled code's catch-all arms catch (the interpreter raises panic classes there), so they arrive as Threw strings (for example `IndexOutOfBounds: index 7 out of range for length 3`). Any other panic the runtime raises as a string stays a string |
 | Exited | 3 | the code passed to `baml.sys.exit`, as `i64` |
 | Cancelled | 4 | nothing. Reported whenever the host cancelled the call, even if BAML code caught the cancellation and returned |
-| TimedOut | 5 | nothing (deadlines are refused until step 2) |
-| Refused | 6 | a UTF-8 message, not length-prefixed. The library did not run the call (bad arguments, an unknown function id or target kind, a non-zero deadline, too many calls in flight, a function that can wait on a platform that cannot switch tasks, an internal failure), or could not copy its result or thrown value (a cycle, more than 256 levels, a value that needs a handle). In the last case the function did run |
+| TimedOut | 5 | nothing. The call's deadline (`timeout_ms`) passed. Like cancellation, it acts where the code waits (sleep, I/O, await); code that only computes runs on. If the host also cancelled the call, the first of the two decides the status |
+| Refused | 6 | a UTF-8 message, not length-prefixed. The library did not run the call (bad arguments, an unknown function id, handle or target kind, too many calls in flight, a function that can wait on a platform that cannot switch tasks, an internal failure), or could not copy its result or thrown value (a cycle, more than 256 levels, a type object). In the last case the function did run |
 
 ## Limits and checks
 

@@ -308,7 +308,7 @@ RETURNED, THREW, PANICKED, EXITED, CANCELLED, TIMED_OUT, REFUSED = range(7)
 _OK, _TOO_SMALL, _EMPTY, _ALREADY = 0, 1, 2, 3
 _EVENT_FINISHED = 1
 # The byte format this runtime reads (`"format"` in describe).
-_FORMAT = 3
+_FORMAT = 4
 
 
 def e_bigint(v, w):
@@ -546,8 +546,10 @@ class _Result(ctypes.Structure):
     _fields_ = [
         ("call", ctypes.c_uint64),
         ("status", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
+        ("kind", ctypes.c_uint32),
         ("len", ctypes.c_uint64),
+        ("reply", ctypes.c_uint64),
+        ("host_fn", ctypes.c_uint64),
     ]
 
 
@@ -557,6 +559,8 @@ class _Event(ctypes.Structure):
         ("kind", ctypes.c_uint32),
         ("status", ctypes.c_uint32),
         ("len", ctypes.c_uint64),
+        ("reply", ctypes.c_uint64),
+        ("host_fn", ctypes.c_uint64),
     ]
 
 
@@ -905,7 +909,7 @@ class _State:
 
     def _union_decoder(self, t, nullable, keys, members, decs, c):
         """A decoder for a union occurrence, from the library's layout: unions
-        cross flat (format 3), so it is one presence byte when the union
+        cross flat (since format 3), so it is one presence byte when the union
         admits null, then one member index into the flat member list
         `describe` gives. Each member's bytes go to the generated decoder of
         the SDK member with the same key, whatever the order."""
@@ -962,6 +966,8 @@ class _State:
             return f"{k}:{qn}"
         if k == "literal":
             v = t["value"]
+            if t.get("bigint"):
+                return f"lit:{v}n"
             if isinstance(v, float):
                 if v.is_integer() and abs(v) < 2**53:
                     return f"lit:{int(v)}"
@@ -1028,6 +1034,8 @@ class _State:
         if k in ("null", "never"):
             return None, p
         if k == "literal":
+            if t.get("bigint"):
+                return d_bigint(b, p)
             return t["value"], p
         if k == "class":
             return self.decode_instance(t["id"], b, p)
@@ -1182,6 +1190,10 @@ class _State:
         elif k in ("null", "never"):
             if v is not None:
                 bad_value("None", v)
+        elif k == "literal" and t.get("bigint"):
+            if type(v) is not int or str(v) != t["value"]:
+                raise ArgError(f"expected {t['value']}n, got {v!r}")
+            e_bigint(v, w)
         elif k == "literal":
             want = t["value"]
             if type(v) is not type(want) or v != want:
@@ -1677,7 +1689,8 @@ def _load_cffi(path):
         return None
     ffi = cffi.FFI()
     ffi.cdef(
-        "typedef struct { uint64_t call; uint32_t status; uint32_t reserved; uint64_t len; } baml_lib_result;"
+        "typedef struct { uint64_t call; uint32_t status; uint32_t kind; uint64_t len; uint64_t reply;"
+        " uint64_t host_fn; } baml_lib_result;"
         "int32_t baml_lib_call_sync(uint32_t, uint64_t, const uint8_t *, size_t, uint64_t, uint8_t *, size_t,"
         " baml_lib_result *);"
         "int32_t baml_lib_take(uint64_t, uint8_t *, size_t, size_t *);"

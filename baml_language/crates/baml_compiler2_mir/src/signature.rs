@@ -98,6 +98,31 @@ pub(crate) fn interface_method<'db>(
     }
 }
 
+/// FNV-1a of a default expression's tokens: the lexer's tokens with trivia
+/// (whitespace and comments between tokens) left out, each token's text
+/// verbatim, so a changed string literal (even only its spaces) changes it
+/// and reformatting does not. Never 0 (0 means no default). A function the
+/// default calls is not followed: changing its body leaves this unchanged.
+fn default_digest(src: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    let tokens = baml_syntax::lexer::lex(src);
+    for idx in tokens.iter() {
+        if tokens.kind(idx).is_trivia() {
+            continue;
+        }
+        feed(tokens.text(src, idx).as_bytes());
+        // A separator: `a b` and `ab` are different token sequences.
+        feed(&[0]);
+    }
+    h.max(1)
+}
+
 /// Build a declared function's run-time signature ([`RuntimeSignature`]),
 /// interning all `TypeDefId`s into `interner`.
 pub(crate) fn build_runtime_signature<'db>(
@@ -233,6 +258,24 @@ fn compute_function_metadata<'db>(
         .iter()
         .map(Option::is_some)
         .collect();
+    let param_default_digests: Vec<u64> = {
+        let text = file.text(db);
+        parameter_defaults
+            .params
+            .iter()
+            .map(|d| {
+                let Some(d) = d else { return 0 };
+                let r = parameter_defaults
+                    .defaults
+                    .source_map
+                    .expr_span(d.expr.expr());
+                let src = text
+                    .get(usize::from(r.start())..usize::from(r.end()))
+                    .unwrap_or("");
+                default_digest(src)
+            })
+            .collect()
+    };
 
     // The item this method belongs to, via the firewall (mirrors MIR's enclosing
     // lookups; replaces the removed `method_owners`/`implements_for` flat fields).
@@ -570,6 +613,7 @@ fn compute_function_metadata<'db>(
         param_names,
         param_types,
         param_has_default,
+        param_default_digests,
         return_type,
         // TIR's inferred transitive throw set — richer than the declared
         // clause (a declared clause is a firewall the inference respects).

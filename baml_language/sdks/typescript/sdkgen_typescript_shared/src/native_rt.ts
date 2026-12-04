@@ -446,6 +446,10 @@ function encodeTyped(t: any, v: any, w: Writer): void {
       if (v !== null && v !== undefined) throw new ArgError(`expected null, got ${describeValue(v)}`);
       return;
     case "literal":
+      if (t.bigint) {
+        if (typeof v !== "bigint" || String(v) !== t.value) throw new ArgError(`expected ${t.value}n, got ${describeValue(v)}`);
+        return w.bigint(v);
+      }
       if (!(v === t.value || (typeof t.value === "number" && typeof v === "bigint" && v === BigInt(t.value)))) {
         throw new ArgError(`expected ${JSON.stringify(t.value)}, got ${describeValue(v)}`);
       }
@@ -700,7 +704,7 @@ export function decodeTyped(t: any, r: Reader): unknown {
     case "never":
       return null;
     case "literal":
-      return t.value;
+      return t.bigint ? r.bigint() : t.value;
     case "class":
       return decodeInstance(t.id, r);
     case "enum":
