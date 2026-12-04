@@ -2,6 +2,7 @@
 //! client.
 
 use std::{
+    borrow::Cow,
     io::{self, Write},
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -13,8 +14,8 @@ use serde::Serialize;
 
 use crate::{
     ExitCode,
-    output::{Command, CommandContext, Outcome, Report, Style, run_command},
-    recordings::CloudScope,
+    cloud::CloudScope,
+    output::{Command, CommandContext, Outcome, Report, Style, layout::Fields, run_command},
 };
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -209,17 +210,24 @@ impl Command for Status<'_> {
         let api_key = baml_env::string_var("BOUNDARY_API_KEY")?
             .filter(|key| key != bcs_api::credentials::LOCAL_API_KEY)
             .map(bcs_api::Secret::new);
-        let project = match (
-            &self.scope.project,
-            baml_env::string_var("BOUNDARY_PROJECT")?,
-        ) {
-            (Some(project), _) => format!("{project} (--project)"),
-            (None, Some(project)) => format!("{project} (BOUNDARY_PROJECT)"),
-            (None, None) => match boundary.project {
-                Some(project) => format!("{project} (baml.toml)"),
-                None if root.is_some() => "Not configured (baml.toml)".into(),
-                None => "Not selected (outside a BAML project)".into(),
-            },
+        let default = match baml_env::string_var("BOUNDARY_PROJECT")? {
+            Some(project) => Some((project, "BOUNDARY_PROJECT")),
+            None => boundary.project.map(|project| (project, "baml.toml")),
+        };
+        let project = match (self.scope.qualified_project(), default, &self.scope.org) {
+            (Err(conflict), _, _) => format!("Not selected ({conflict})"),
+            (Ok(Some(project)), _, _) => format!("{project} (--project)"),
+            (Ok(None), Some((project, source)), _) if self.scope.default_applies(&project) => {
+                format!("{project} ({source})")
+            }
+            (Ok(None), Some((project, source)), Some(org)) => {
+                format!("Not selected ({project} from {source} is not in --org {org})")
+            }
+            (Ok(None), _, Some(org)) => {
+                format!("Not selected (pick one in --org {org} with --project)")
+            }
+            (Ok(None), _, None) if root.is_some() => "Not configured (baml.toml)".into(),
+            (Ok(None), _, None) => "Not selected (outside a BAML project)".into(),
         };
         let client = bcs_api::Client::new(endpoint.clone()).map_err(report_login)?;
         if let Some(key) = &api_key {
@@ -278,24 +286,30 @@ pub(crate) struct AuthenticationStatus {
 }
 
 impl Report for AuthenticationStatus {
-    fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
-        match &self.user {
-            Some(email) => writeln!(out, "User: {email} (verified)")?,
-            None => writeln!(out, "User: Not logged in")?,
-        }
+    fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
+        let mut fields: Vec<(Cow<'static, str>, String)> = vec![(
+            "User".into(),
+            match &self.user {
+                Some(email) => format!("{email} {}", style.dim("(verified)")),
+                None => style.bad("Not logged in"),
+            },
+        )];
         if self.api_key {
             let label = if self.user.is_some() {
                 "Credential overridden by"
             } else {
                 "Credential"
             };
-            writeln!(out, "{label}: BOUNDARY_API_KEY (verified)")?;
+            fields.push((
+                label.into(),
+                format!("BOUNDARY_API_KEY {}", style.dim("(verified)")),
+            ));
         }
-        writeln!(out, "Project: {}", self.project)?;
+        fields.push(("Project".into(), self.project.clone()));
         if self.endpoint != bcs_api::auth::DEFAULT_API_URL {
-            writeln!(out, "Endpoint: {}", self.endpoint)?;
+            fields.push(("Endpoint".into(), style.url(&self.endpoint)));
         }
-        Ok(())
+        Fields::new(fields).write(out, style)
     }
 }
 
@@ -381,28 +395,28 @@ mod status_tests {
             (
                 Some("alice@acme.com"),
                 true,
-                r#"User: alice@acme.com (verified)
-Credential overridden by: BOUNDARY_API_KEY (verified)
-Project: acme/app (baml.toml)"#,
+                r#"User                      alice@acme.com (verified)
+Credential overridden by  BOUNDARY_API_KEY (verified)
+Project                   acme/app (baml.toml)"#,
             ),
             (
                 Some("alice@acme.com"),
                 false,
-                r#"User: alice@acme.com (verified)
-Project: acme/app (baml.toml)"#,
+                r#"User     alice@acme.com (verified)
+Project  acme/app (baml.toml)"#,
             ),
             (
                 None,
                 true,
-                r#"User: Not logged in
-Credential: BOUNDARY_API_KEY (verified)
-Project: acme/app (baml.toml)"#,
+                r#"User        Not logged in
+Credential  BOUNDARY_API_KEY (verified)
+Project     acme/app (baml.toml)"#,
             ),
             (
                 None,
                 false,
-                r#"User: Not logged in
-Project: acme/app (baml.toml)"#,
+                r#"User     Not logged in
+Project  acme/app (baml.toml)"#,
             ),
         ] {
             let status = AuthenticationStatus {

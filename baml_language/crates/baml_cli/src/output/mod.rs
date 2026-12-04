@@ -8,6 +8,7 @@ use std::{io::IsTerminal, sync::RwLock};
 use baml_db::baml_compiler_diagnostics::render::{DiagnosticFormat, RenderConfig};
 use clap::{Args, ValueEnum};
 
+pub(crate) mod layout;
 mod report;
 
 #[cfg(test)]
