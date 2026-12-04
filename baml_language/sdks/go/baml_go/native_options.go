@@ -96,3 +96,47 @@ func NativeArgumentTypeError(function, param string, value any) error {
 func inputSet(value Input) bool {
 	return value.value != nil || value.deferred != nil || value.err != nil
 }
+
+// nativePayload is a thrown BAML value as the native library sent it
+// (self-describing bytes) and the host values it carries.
+type nativePayload struct {
+	bytes []byte
+	held  any
+}
+
+// NewNativeBamlError is the error a package generated with the native back
+// end returns for a thrown or panicking BAML value. It keeps the value's
+// bytes, so a callback that returns the error (or panics with it) throws the
+// same value on, as with the default back end.
+func NewNativeBamlError(kind, className, message string, value any, payload []byte, held any) error {
+	failure := &BamlError{Kind: kind, ClassName: className, Message: message, Value: value}
+	if payload != nil {
+		failure.native = &nativePayload{bytes: payload, held: held}
+	}
+	return failure
+}
+
+// NativeErrorPayload reports the bytes, host values and kind ("error" or
+// "panic") of a BAML error the native back end returned (err itself, or an
+// error type embedding BamlError, as the default back end tells them apart).
+func NativeErrorPayload(err error) ([]byte, any, string, bool) {
+	carrier, ok := err.(bamlErrorCarrier)
+	if !ok {
+		return nil, nil, "", false
+	}
+	failure := carrier.bamlError()
+	if failure == nil || failure.native == nil {
+		return nil, nil, "", false
+	}
+	return failure.native.bytes, failure.native.held, failure.Kind, true
+}
+
+// NativeThrownType reports the Go type of the value of an error made by
+// Throw (the native back end checks the declared type itself).
+func NativeThrownType(err error) (string, bool) {
+	thrown, ok := err.(thrownByCallback)
+	if !ok {
+		return "", false
+	}
+	return thrown.thrownGoType().String(), true
+}

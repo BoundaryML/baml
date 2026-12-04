@@ -33,14 +33,138 @@ const (
 	TagHandle       = 12
 	TagForeignClass = 13
 	TagForeignEnum  = 14
+	TagHostFn       = 15
+	TagMember       = 16
+	TagHostValue    = 17
 )
 
 // Writer appends values in the byte format. Its buffer belongs to the call
 // that hands it out; never keep a Writer after the call returns.
+//
+// What a write hands to the library (host functions, host value counts,
+// handles) is recorded, so that bytes which never reach it (an encoding
+// error, a call that does not start) give it back (rollback).
 type Writer struct {
 	B   []byte
 	err error
 	arg string
+
+	lib    *Library
+	fns    []uint64  // host functions registered by this write
+	tokens []uint64  // host value sends counted by this write
+	pins   []*Handle // handles this write sends
+}
+
+// HostFn writes a Go function for a function-typed parameter: kind 1 and
+// the id it is registered under.
+func (w *Writer) HostFn(p *Program, fn HostFn) {
+	if fn == nil {
+		w.Failf("host callable is nil")
+		return
+	}
+	if w.lib == nil {
+		w.Failf("a Go function can only be passed in a call")
+		return
+	}
+	if err := w.lib.startPump(); err != nil {
+		w.Fail(err)
+		return
+	}
+	id := w.lib.registerHostFn(p, fn)
+	w.fns = append(w.fns, id)
+	w.U8(1)
+	w.B = binary.LittleEndian.AppendUint64(w.B, id)
+}
+
+// Handle writes a handle the library issued (an instance of an opaque
+// class), and keeps it valid until the call ends.
+func (w *Writer) Handle(h *Handle) {
+	if h == nil || h.ID() == 0 || h.lib != w.lib || !h.pin() {
+		w.Failf("only a value the BAML library returned (and that is not released) can be sent back")
+		return
+	}
+	w.pins = append(w.pins, h)
+	w.B = binary.LittleEndian.AppendUint64(w.B, h.id)
+}
+
+// HostValue writes a host value: tag 17 and its token (the same 9 bytes in
+// the typed and the self-describing form). key is its identity: one key
+// keeps one token while BAML holds it (nil: a fresh token).
+func (w *Writer) HostValue(key, value any) {
+	if w.lib == nil {
+		w.Failf("a host value can only be sent in a call")
+		return
+	}
+	if err := w.lib.startPump(); err != nil {
+		w.Fail(err)
+		return
+	}
+	token := w.lib.hv.send(key, value)
+	w.tokens = append(w.tokens, token)
+	w.U8(TagHostValue)
+	w.B = binary.LittleEndian.AppendUint64(w.B, token)
+}
+
+// retainToken writes nothing: it counts one more send of a token that bytes
+// already written carry (a BAML error thrown on).
+func (w *Writer) retainToken(token uint64, value any) {
+	w.lib.hv.retain(token, value)
+	w.tokens = append(w.tokens, token)
+}
+
+// Member writes tag 16 and the library's index of generated arm `arm` of
+// union site `site`: the member is named, so the library never has to
+// guess it. The member's value follows in its typed form.
+func (w *Writer) Member(p *Program, site, arm int) {
+	s := &p.sites[site]
+	if arm < 0 || arm >= len(s.libIndex) {
+		w.Failf("union member %d out of range", arm)
+		return
+	}
+	w.U8(TagMember)
+	w.U32(uint32(s.libIndex[arm]))
+}
+
+// SiteCollapsed reports whether the library carries the union at an encode
+// site as one type (no member index): its value is then written in that
+// type's own form.
+func (w *Writer) SiteCollapsed(p *Program, site int) bool { return p.sites[site].collapsed }
+
+// commit keeps what the write handed over (the bytes reached the library).
+func (w *Writer) commit() {
+	w.fns = w.fns[:0]
+	w.tokens = w.tokens[:0]
+}
+
+// rollback gives back what the write handed over (the bytes never reached
+// the library).
+func (w *Writer) rollback() {
+	if w.lib != nil {
+		w.lib.unregisterHostFns(w.fns)
+		for _, token := range w.tokens {
+			w.lib.hv.drop(token)
+		}
+	}
+	w.fns = w.fns[:0]
+	w.tokens = w.tokens[:0]
+	w.unpinAll()
+}
+
+func (w *Writer) unpinAll() {
+	for i, h := range w.pins {
+		h.unpin()
+		w.pins[i] = nil
+	}
+	w.pins = w.pins[:0]
+}
+
+// discard drops what was written so far (a reply being replaced).
+func (w *Writer) discard() {
+	lib := w.lib
+	w.rollback()
+	w.B = w.B[:0]
+	w.err = nil
+	w.lib = lib
 }
 
 func (w *Writer) U8(x uint8)   { w.B = append(w.B, x) }
@@ -134,6 +258,13 @@ func (w *Writer) reset() {
 	w.B = w.B[:0]
 	w.err = nil
 	w.arg = ""
+	w.fns = w.fns[:0]
+	w.tokens = w.tokens[:0]
+	for i := range w.pins {
+		w.pins[i] = nil
+	}
+	w.pins = w.pins[:0]
+	w.lib = nil
 }
 
 // Reader reads values in the byte format with a sticky error: after the
@@ -148,6 +279,8 @@ type Reader struct {
 	// generic reads self-describing classes as maps and enums as names
 	// even where the package has a decoder for them (thrown values).
 	generic bool
+	// held collects the host values read (thrown values keep them).
+	held []heldValue
 }
 
 // NewReader reads b. prog may be nil when no self-describing value with type
@@ -325,6 +458,154 @@ func (r *Reader) SiteOptional(site int) bool { return r.prog.sites[site].optiona
 // SiteCollapsed reports whether the library writes the union at this site
 // as the one type all its members share (no member index).
 func (r *Reader) SiteCollapsed(site int) bool { return r.prog.sites[site].collapsed }
+
+// SDString, SDInt, SDFloat, SDBool, SDBytes and SDBigint read a
+// self-describing value of that type (its tag, then the value).
+func (r *Reader) SDString() string {
+	if r.Tag(TagString) != TagString {
+		return ""
+	}
+	return r.String()
+}
+
+func (r *Reader) SDInt() int64 {
+	if r.Tag(TagInt) != TagInt {
+		return 0
+	}
+	return r.I64()
+}
+
+// SDFloat also takes an int (a float position may hold one).
+func (r *Reader) SDFloat() float64 {
+	switch r.Tag(TagFloat, TagInt) {
+	case TagFloat:
+		return r.F64()
+	case TagInt:
+		return float64(r.I64())
+	}
+	return 0
+}
+
+func (r *Reader) SDBool() bool {
+	if r.Tag(TagBool) != TagBool {
+		return false
+	}
+	return r.Bool()
+}
+
+func (r *Reader) SDBytes() []byte {
+	if r.Tag(TagBytes) != TagBytes {
+		return []byte{}
+	}
+	return r.Bytes()
+}
+
+func (r *Reader) SDBigint() *big.Int {
+	if r.Tag(TagBigint) != TagBigint {
+		return new(big.Int)
+	}
+	return r.Bigint()
+}
+
+// Count reads the u32 count of a host call's (or a function value call's)
+// arguments and checks it.
+func (r *Reader) Count(want int) bool {
+	n := r.U32()
+	if r.err == nil && int(n) != want {
+		r.Failf("%d arguments, the function type has %d", n, want)
+	}
+	return r.err == nil
+}
+
+// Tag reads the tag of a self-describing value and checks it is one of
+// want.
+func (r *Reader) Tag(want ...uint8) uint8 {
+	t := r.U8()
+	if r.err != nil {
+		return 0
+	}
+	for _, w := range want {
+		if t == w {
+			return t
+		}
+	}
+	r.Failf("self-describing tag %d where %v was expected", t, want)
+	return 0
+}
+
+// PeekTag is the tag of the next self-describing value, without reading it
+// (-1 at the end).
+func (r *Reader) PeekTag() int {
+	if r.err != nil || r.P >= len(r.B) {
+		return -1
+	}
+	return int(r.B[r.P])
+}
+
+// Mark and Reset let a decoder try one reading and go back (a union member
+// told apart by its value).
+func (r *Reader) Mark() int { return r.P }
+
+// Reset goes back to mark and forgets an error since.
+func (r *Reader) Reset(mark int) {
+	r.P = mark
+	r.err = nil
+}
+
+// TypeID reads a type id (tags 10 and 11) and checks it is type index t of
+// the program.
+func (r *Reader) TypeID(t int) bool {
+	id := r.U32()
+	if r.err != nil {
+		return false
+	}
+	if want := r.prog.typeIDs[t]; id != want {
+		r.Failf("an instance of type %d where type %d was expected", id, want)
+		return false
+	}
+	return true
+}
+
+// Handle reads a handle the library issued (a function value, an opaque
+// instance); Go owns it from here on.
+func (r *Reader) Handle() *Handle {
+	id := uint64(r.I64())
+	if r.err != nil {
+		return nil
+	}
+	if id == 0 {
+		r.Failf("a zero handle")
+		return nil
+	}
+	return r.prog.lib.newHandle(id)
+}
+
+// HostValue reads tag 17 and a token, and returns the value Go sent under
+// it.
+func (r *Reader) HostValue() any {
+	if r.Tag(TagHostValue) != TagHostValue {
+		return nil
+	}
+	return r.hostValueToken()
+}
+
+func (r *Reader) hostValueToken() any {
+	token := uint64(r.I64())
+	if r.err != nil {
+		return nil
+	}
+	if r.prog == nil {
+		r.Failf("host value %d without a program", token)
+		return nil
+	}
+	v, ok := r.prog.lib.hv.lookup(token)
+	if !ok {
+		r.Failf("BAML returned host value %d, which this process does not hold", token)
+		return nil
+	}
+	r.held = append(r.held, heldValue{token: token, value: v})
+	return v
+}
 
 // Enter counts one nesting level; a value deeper than MaxDepth is an error.
 func (r *Reader) Enter(depth int) bool {

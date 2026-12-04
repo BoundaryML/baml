@@ -716,6 +716,9 @@ type BamlError struct {
 	Trace     []string
 	Value     any
 	payload   *errorPayload
+	// native is the value as a library built with `baml pack --native
+	// --shared` sent it (packages generated with `backend = "native"`).
+	native *nativePayload
 }
 
 func (failure *BamlError) Error() string { return renderBamlError(failure) }
