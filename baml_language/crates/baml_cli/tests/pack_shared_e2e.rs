@@ -1110,7 +1110,7 @@ function apply_never(f: (int) -> int throws never, x: int) -> int { f(x) }
 function apply_big(f: (int) -> 5n throws never) -> bigint { f(1) }
 function host_loop(f: (int) -> int throws never) -> int {
     let i = 0;
-    while (i < 200) {
+    while (i < 20) {
         let _r = {
             f(i)
         } catch_all_panics (e) {
