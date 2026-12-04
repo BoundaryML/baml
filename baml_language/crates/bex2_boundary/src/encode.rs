@@ -25,7 +25,9 @@ use bex2_scheduler::snapshot_array_len_and_storage;
 
 use crate::{
     format::{MAX_DEPTH, Writer, dyn_tag},
-    program::{Program, class_fields, class_name, enum_variants, is_opaque_class, type_args},
+    program::{
+        Program, class_fields, class_name, enum_variants, flatten, is_opaque_class, type_args,
+    },
 };
 
 /// Encoder state: the output buffer and the containers on the current path.
@@ -143,16 +145,40 @@ impl<'a> Encoder<'a> {
                 self.out.put_u32(idx);
                 Ok(())
             }
-            TypeKind::Optional => {
-                if v.is_null() {
-                    self.out.put_u8(0);
-                    Ok(())
-                } else {
-                    self.out.put_u8(1);
-                    let inner = type_args(t).first().copied().unwrap_or(std::ptr::null());
-                    // SAFETY: forwarded contract.
-                    unsafe { self.encode(v, inner, depth + 1) }
+            TypeKind::Optional | TypeKind::Union => {
+                // The flat view: one presence byte when null is in the type,
+                // then one member index when more than one member is left.
+                let flat = flatten(t);
+                if flat.members.is_empty() {
+                    return if v.is_null() {
+                        Ok(())
+                    } else {
+                        Err(mismatch("null", v.type_id()))
+                    };
                 }
+                if flat.nullable {
+                    if v.is_null() {
+                        self.out.put_u8(0);
+                        return Ok(());
+                    }
+                    self.out.put_u8(1);
+                }
+                if let [only] = flat.members.as_slice() {
+                    // SAFETY: forwarded contract.
+                    return unsafe { self.encode(v, *only, depth + 1) };
+                }
+                for (i, &m) in flat.members.iter().enumerate() {
+                    // SAFETY: `is_type` reads the value and static types; it does not allocate.
+                    if unsafe { is_type(self.worker, v, m) } {
+                        self.out.put_u32(u32::try_from(i).unwrap_or(u32::MAX));
+                        // SAFETY: forwarded contract.
+                        return unsafe { self.encode(v, m, depth + 1) };
+                    }
+                }
+                Err(format!(
+                    "value (tag {}) matches no member of its union type",
+                    v.type_id()
+                ))
             }
             TypeKind::Array => {
                 if v.type_id() != tag::ARRAY {
@@ -188,21 +214,6 @@ impl<'a> Encoder<'a> {
                 let r = unsafe { self.encode_tuple(v, Some(items), depth) };
                 self.leave();
                 r
-            }
-            TypeKind::Union => {
-                let members = type_args(t);
-                for (i, &m) in members.iter().enumerate() {
-                    // SAFETY: `is_type` reads the value and static types; it does not allocate.
-                    if unsafe { is_type(self.worker, v, m) } {
-                        self.out.put_u32(u32::try_from(i).unwrap_or(u32::MAX));
-                        // SAFETY: forwarded contract.
-                        return unsafe { self.encode(v, m, depth + 1) };
-                    }
-                }
-                Err(format!(
-                    "value (tag {}) matches no member of its union type",
-                    v.type_id()
-                ))
             }
             // SAFETY: forwarded contract.
             TypeKind::Unknown | TypeKind::Interface => unsafe { self.encode_dynamic(v, depth) },

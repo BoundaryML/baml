@@ -134,6 +134,12 @@ pub struct Config {
     pub max_calls: u32,
 }
 
+/// Successful starts of a library in this process. Each library reports its
+/// own number in `stats`, so a host thread that waited across a shutdown and
+/// a new init can tell (the wake descriptor's number may be reused). Taken
+/// only once nothing else can fail, so it counts successful inits only.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
 /// Library-wide state. One per loaded library, shared through an `Arc` by
 /// the C functions and by every request in flight, so a thread still
 /// finishing a call after shutdown never touches freed memory.
@@ -163,6 +169,8 @@ pub struct Library {
     stat_sync_inline: AtomicU64,
     stat_sync_submitted: AtomicU64,
     stat_refused_full: AtomicU64,
+    /// Which successful `init` of this process made this library (see `GENERATION`).
+    generation: u64,
 }
 
 /// The program's static entry points, as linked into the library.
@@ -249,6 +257,7 @@ impl Library {
             stat_sync_inline: AtomicU64::new(0),
             stat_sync_submitted: AtomicU64::new(0),
             stat_refused_full: AtomicU64::new(0),
+            generation: GENERATION.fetch_add(1, Ordering::Relaxed) + 1,
         })
     }
 
@@ -312,6 +321,7 @@ impl Library {
             "sync_inline": self.stat_sync_inline.load(Ordering::Relaxed),
             "sync_submitted": self.stat_sync_submitted.load(Ordering::Relaxed),
             "refused_full": self.stat_refused_full.load(Ordering::Relaxed),
+            "generation": self.generation,
             "guests": self.guest_count.load(Ordering::Relaxed),
             "events_queued": self.events.lock().unwrap().len(),
             "results_kept": self.kept.lock().unwrap().len(),
