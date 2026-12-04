@@ -82,6 +82,8 @@ bex_str = { path = "crates/bex_str" }
 baml_base = { path = "crates/baml_base" }
 baml_artifact = { path = "crates/baml_artifact" }
 baml_bcu = { path = "crates/baml_bcu" }
+baml_rust_workspace = { path = "crates/baml_rust_workspace" }
+baml_native_rt = { path = "crates/baml_native_rt" }
 baml_mir_linker = { path = "crates/baml_mir_linker" }
 baml_linker = { path = "crates/baml_linker" }
 baml_linker_types = { path = "crates/baml_linker_types" }
