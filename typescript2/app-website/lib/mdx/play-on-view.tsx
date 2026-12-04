@@ -12,7 +12,9 @@ export function PlayOnView({ children }: { children: ReactNode }) {
     if (!el) return;
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (!entry?.isIntersecting) return;
+        // `isIntersecting` is true at any visible fraction (and on the initial
+        // observation), so wait for the threshold itself.
+        if (!entry || entry.intersectionRatio < 0.6) return;
         el.dataset.play = '';
         observer.disconnect();
       },

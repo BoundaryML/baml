@@ -1,4 +1,0 @@
-[toolchain]
-channel = "1.98.0"
-targets = ["wasm32-unknown-unknown"]
-components = ["clippy", "rust-analyzer", "rustfmt"]

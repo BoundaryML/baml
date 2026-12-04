@@ -197,7 +197,7 @@ ignore_effects = ["FsRead", "Clock", "Process", "Random"]
 Most incremental test libraries are written on top of older programming languages and can only guarantee so much. That's why
 they advise you to configure your CI to periodically run the entire test suite, using up a runner's capacity. In contrast, in BAML,
 if you do not use either escape hatch, we aim to guarantee that you can run the incremental test runner in place of the full
-test suite **without ever** needing to run the full test suite.
+test suite **without ever** needing to run the full test suite[^3].
 
 Using an escape hatch? We also provide a simple command to periodically check for a drifted test suite:
 
@@ -284,3 +284,5 @@ Want to play with it yourself and understand how it works? Grab the latest BAML 
 [^1]: We primarily want to guarantee this for _non-flaky_ tests.
 
 [^2]: BAML will add support for this in a future version of the incremental test runner.
+
+[^3]: Assuming the BAML compiler version stays the same between the compared revision and the working tree.
