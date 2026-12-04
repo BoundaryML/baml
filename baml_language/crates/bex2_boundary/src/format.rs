@@ -37,6 +37,9 @@ pub mod dyn_tag {
     /// index (as `describe` lists the members), then the value in that
     /// member's typed form. Lets a host that knows the member say so.
     pub const MEMBER: u8 = 16;
+    /// A host value, both directions: `u64` token the host chose. Also the
+    /// typed form wherever the declared type is `baml.host.Value`.
+    pub const HOST_VALUE: u8 = 17;
 }
 
 /// What a dynamic handle (tag 12) names.

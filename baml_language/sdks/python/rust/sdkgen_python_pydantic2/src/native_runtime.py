@@ -308,7 +308,7 @@ RETURNED, THREW, PANICKED, EXITED, CANCELLED, TIMED_OUT, REFUSED = range(7)
 _OK, _TOO_SMALL, _EMPTY, _ALREADY = 0, 1, 2, 3
 _EVENT_FINISHED = 1
 # The byte format this runtime reads (`"format"` in describe).
-_FORMAT = 4
+_FORMAT = 5
 
 
 def e_bigint(v, w):

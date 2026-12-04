@@ -1,7 +1,7 @@
 //! Byte-exact `.rodata` descriptor emission for `bex2_heap_types` structures,
 //! export tables, `baml pack` dispatch tables, unwind tables, and GC stack maps.
 
-use baml_bcu::{LocalTypeDecl, mir::TyTemplate};
+use baml_bcu::{LocalTypeDecl, TypeDefId, mir::TyTemplate};
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use bex2_heap_types::{
     exports::{
@@ -873,8 +873,15 @@ fn emit_export_table<M: Module>(
     }
 
     // 2. Exported types.
-    let exported_types: Vec<(String, DataId)> = roots
-        .types
+    // The root package's types, then the classes a shared library builds from
+    // host bytes (`ReachableSet::host_types`), so its `describe` lists them.
+    let mut listed: Vec<TypeDefId> = roots.types.clone();
+    for &tid in &reach.host_types {
+        if !listed.contains(&tid) {
+            listed.push(tid);
+        }
+    }
+    let exported_types: Vec<(String, DataId)> = listed
         .iter()
         .filter_map(|&tid| {
             let (_, td) = program.type_def(tid);

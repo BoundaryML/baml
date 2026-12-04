@@ -27,10 +27,12 @@ use crate::{
         dyn_tag, handle_kind,
     },
     handles::{HandleTable, Origin},
+    hostvalue::{new_host_value, report_unkept},
     library::EventSink,
     program::{
         Program, bigint_is_literal, bigint_literal, class_fields, class_name, enum_variants,
-        flatten, is_erased, is_opaque_class, sig_params, static_str, type_args,
+        flatten, is_erased, is_host_value_class, is_opaque_class, sig_params, static_str,
+        type_args,
     },
 };
 
@@ -46,7 +48,7 @@ use crate::{
 pub unsafe fn decode_arguments(
     program: &Program,
     handles: &HandleTable,
-    host: Option<&HostCtx>,
+    host: &HostCtx,
     worker: &mut OSWorker,
     func_id: u32,
     bytes: &[u8],
@@ -55,54 +57,64 @@ pub unsafe fn decode_arguments(
     let func: &'static ExportedFunc = program
         .func(func_id)
         .ok_or_else(|| format!("no function with id {func_id}"))?;
-    let info = program.info(func_id);
-    let mut d = Decoder {
-        program,
-        handles,
-        host,
-        worker,
-        r: Reader::new(bytes),
-        param: Origin::UNKNOWN,
-    };
-    for (i, p) in Program::params(func).iter().enumerate() {
-        // What a function value or future passed here must have been issued as.
-        d.param = Origin {
-            type_hash: info.param_hashes.get(i).copied().unwrap_or(0),
-            sig: info
-                .param_sigs
-                .get(i)
-                .copied()
-                .flatten()
-                .map_or(ptr::null(), ptr::from_ref),
-        };
-        // SAFETY: parameter names are static strings.
-        let name = unsafe { static_str(p.name_ptr, p.name_len) };
-        let marker =
-            d.r.u8()
-                .map_err(|_| format!("missing required argument `{name}`"))?;
-        let v = match marker {
-            ARG_OMITTED if p.has_default != 0 => Value::OMITTED,
-            ARG_OMITTED => return Err(format!("missing required argument `{name}`")),
-            // SAFETY: forwarded contract.
-            ARG_PRESENT => {
-                unsafe { d.decode(p.ty, 0) }.map_err(|e| format!("argument `{name}`: {e}"))?
-            }
-            other => {
-                return Err(format!(
-                    "argument `{name}`: invalid presence byte {other} (expected 0 or 1)"
-                ));
-            }
-        };
-        // SAFETY: `i < param_count`; nothing allocated since `v` was produced.
-        unsafe { *args.add(i) = v };
+    let mut d = Decoder::new(program, handles, host, true, worker, bytes);
+    // SAFETY: forwarded contract.
+    let r = unsafe { d.arguments(func_id, func, args) };
+    d.report_unkept_tokens();
+    r
+}
+
+impl Decoder<'_, '_, '_> {
+    /// The body of [`decode_arguments`].
+    unsafe fn arguments(
+        &mut self,
+        func_id: u32,
+        func: &'static ExportedFunc,
+        args: *mut Value,
+    ) -> Result<(), String> {
+        let program = self.program;
+        let info = program.info(func_id);
+        let d = self;
+        for (i, p) in Program::params(func).iter().enumerate() {
+            // What a function value or future passed here must have been issued as.
+            d.param = Origin {
+                type_hash: info.param_hashes.get(i).copied().unwrap_or(0),
+                sig: info
+                    .param_sigs
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .map_or(ptr::null(), ptr::from_ref),
+            };
+            // SAFETY: parameter names are static strings.
+            let name = unsafe { static_str(p.name_ptr, p.name_len) };
+            let marker =
+                d.r.u8()
+                    .map_err(|_| format!("missing required argument `{name}`"))?;
+            let v = match marker {
+                ARG_OMITTED if p.has_default != 0 => Value::OMITTED,
+                ARG_OMITTED => return Err(format!("missing required argument `{name}`")),
+                // SAFETY: forwarded contract.
+                ARG_PRESENT => {
+                    unsafe { d.decode(p.ty, 0) }.map_err(|e| format!("argument `{name}`: {e}"))?
+                }
+                other => {
+                    return Err(format!(
+                        "argument `{name}`: invalid presence byte {other} (expected 0 or 1)"
+                    ));
+                }
+            };
+            // SAFETY: `i < param_count`; nothing allocated since `v` was produced.
+            unsafe { *args.add(i) = v };
+        }
+        if d.r.remaining() != 0 {
+            return Err(format!(
+                "{} trailing bytes after the last argument",
+                d.r.remaining()
+            ));
+        }
+        Ok(())
     }
-    if d.r.remaining() != 0 {
-        return Err(format!(
-            "{} trailing bytes after the last argument",
-            d.r.remaining()
-        ));
-    }
-    Ok(())
 }
 
 /// Decodes the arguments of a call through a function value: `u32 count`,
@@ -112,52 +124,68 @@ pub unsafe fn decode_arguments(
 ///
 /// # Safety
 /// As [`decode_arguments`]; `args` has `skip + param_count` GC-scanned slots.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the library's tables, the call's context, and the call's own inputs"
+)]
 pub unsafe fn decode_callable_arguments(
     program: &Program,
     handles: &HandleTable,
+    host: &HostCtx,
     worker: &mut OSWorker,
     sig: &FnSig,
     bytes: &[u8],
     args: *mut Value,
     skip: usize,
 ) -> Result<(), String> {
-    let mut d = Decoder {
-        program,
-        handles,
-        host: None,
-        worker,
-        r: Reader::new(bytes),
-        param: Origin::UNKNOWN,
-    };
-    let params = sig_params(sig);
-    let count = d.r.u32()? as usize;
-    if count != params.len() {
-        return Err(format!(
-            "this function value takes {} arguments, got {count}",
-            params.len()
-        ));
-    }
-    for (i, &ty) in params.iter().enumerate() {
-        if ty.is_null() {
-            return Err(format!("argument {i}: the parameter type is not known"));
-        }
-        let dv = d.read_dyn(0).map_err(|e| format!("argument {i}: {e}"))?;
-        // SAFETY: forwarded contract.
-        let v = unsafe { d.build(&dv, ty, 0) }.map_err(|e| format!("argument {i}: {e}"))?;
-        // SAFETY: `skip + i < skip + expected`; nothing allocated since `v` was built.
-        unsafe { *args.add(skip + i) = v };
-    }
-    if d.r.remaining() != 0 {
-        return Err(format!(
-            "{} trailing bytes after the last argument",
-            d.r.remaining()
-        ));
-    }
-    Ok(())
+    let mut d = Decoder::new(program, handles, host, false, worker, bytes);
+    // SAFETY: forwarded contract.
+    let r = unsafe { d.callable_arguments(sig, args, skip) };
+    d.report_unkept_tokens();
+    r
 }
 
-/// Where host functions passed as arguments report: the event sink (for
-/// their drop notice) and the call that created them (for routing).
+impl Decoder<'_, '_, '_> {
+    /// The body of [`decode_callable_arguments`].
+    unsafe fn callable_arguments(
+        &mut self,
+        sig: &FnSig,
+        args: *mut Value,
+        skip: usize,
+    ) -> Result<(), String> {
+        let d = self;
+        let params = sig_params(sig);
+        let count = d.r.u32()? as usize;
+        if count != params.len() {
+            return Err(format!(
+                "this function value takes {} arguments, got {count}",
+                params.len()
+            ));
+        }
+        for (i, &ty) in params.iter().enumerate() {
+            if ty.is_null() {
+                return Err(format!("argument {i}: the parameter type is not known"));
+            }
+            let dv = d.read_dyn(0).map_err(|e| format!("argument {i}: {e}"))?;
+            // SAFETY: forwarded contract.
+            let v = unsafe { d.build(&dv, ty, 0) }.map_err(|e| format!("argument {i}: {e}"))?;
+            // SAFETY: `skip + i < skip + expected`; nothing allocated since `v` was built.
+            unsafe { *args.add(skip + i) = v };
+        }
+        if d.r.remaining() != 0 {
+            return Err(format!(
+                "{} trailing bytes after the last argument",
+                d.r.remaining()
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Where values made from host bytes report: the event sink (for the drop
+/// notices of host functions and host values) and the call whose bytes
+/// these are (host functions route their host calls by it; host values name
+/// it in their drop event).
 pub struct HostCtx {
     pub sink: Arc<EventSink>,
     pub call: u64,
@@ -170,25 +198,120 @@ pub struct HostCtx {
 pub fn decode_result_value(
     program: &Program,
     handles: &HandleTable,
+    host: &HostCtx,
     worker: &mut OSWorker,
     bytes: &[u8],
     ty: *const TypeObject,
 ) -> Result<Value, String> {
-    let mut d = Decoder {
-        program,
-        handles,
-        host: None,
-        worker,
-        r: Reader::new(bytes),
-        param: Origin::UNKNOWN,
+    let mut d = Decoder::new(program, handles, host, false, worker, bytes);
+    let r = (|| {
+        let dv = d.read_dyn(0)?;
+        if d.r.remaining() != 0 {
+            return Err(format!("{} trailing bytes", d.r.remaining()));
+        }
+        // SAFETY: a running worker; the caller stores the value before allocating again.
+        unsafe { d.build(&dv, ty, 0) }
+    })();
+    d.report_unkept_tokens();
+    r
+}
+
+/// A host error the library could not accept (a contract violation), with
+/// what it knows of the host's exception.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub struct HostErrorRefused {
+    pub why: String,
+    pub class_name: Option<String>,
+    pub language: Option<String>,
+}
+
+/// Decodes a host error reply (`baml.errors.HostCallable` in the typed form)
+/// on `worker`, which must be running a task, into an instance of that class
+/// checked against the declared throws type `throws` (it must accept the
+/// class: that class, a union that has it, or `unknown`). No trailing bytes.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub fn decode_host_error(
+    program: &Program,
+    handles: &HandleTable,
+    host: &HostCtx,
+    worker: &mut OSWorker,
+    bytes: &[u8],
+    throws: *const TypeObject,
+) -> Result<Value, HostErrorRefused> {
+    let mut d = Decoder::new(program, handles, host, false, worker, bytes);
+    let refused = |why: String| HostErrorRefused {
+        why,
+        class_name: None,
+        language: None,
     };
-    let dv = d.read_dyn(0)?;
-    // SAFETY: a running worker; the caller stores the value before allocating again.
-    let v = unsafe { d.build(&dv, ty, 0) }?;
-    if d.r.remaining() != 0 {
-        return Err(format!("{} trailing bytes", d.r.remaining()));
+    let r = (|| {
+        let class = program.host_callable;
+        if class.is_null() {
+            return Err(refused(
+                "the host replied with a host error, and this library has no \
+                 `baml.errors.HostCallable`"
+                    .to_string(),
+            ));
+        }
+        let dv = d
+            .read_instance_dyn(class, 0)
+            .map_err(|e| refused(format!("the host error does not parse: {e}")))?;
+        if d.r.remaining() != 0 {
+            return Err(refused(format!(
+                "{} trailing bytes after the host error",
+                d.r.remaining()
+            )));
+        }
+        // The host's own description, for the violation's fields.
+        let field = |name: &str| -> Option<String> {
+            let Dyn::Instance(_, values) = &dv else {
+                return None;
+            };
+            // SAFETY: static class object and field names.
+            let descs = class_fields(unsafe { &*class });
+            descs.iter().zip(values).find_map(|(fd, v)| match v {
+                Dyn::Str(s) if unsafe { static_str(fd.name_ptr, fd.name_len) } == name => {
+                    Some((*s).to_string())
+                }
+                _ => None,
+            })
+        };
+        if !throws_accept_host_callable(throws, class) {
+            return Err(HostErrorRefused {
+                why: format!(
+                    "the host raised an error ({}), and the function type's throws type does \
+                     not accept `baml.errors.HostCallable`",
+                    field("class_name").unwrap_or_default()
+                ),
+                class_name: field("class_name"),
+                language: field("language"),
+            });
+        }
+        // SAFETY: a running worker; the caller stores the value before allocating again.
+        unsafe { d.build(&dv, throws, 0) }.map_err(|e| HostErrorRefused {
+            why: format!("the host error does not fit the declared throws type: {e}"),
+            class_name: field("class_name"),
+            language: field("language"),
+        })
+    })();
+    d.report_unkept_tokens();
+    r
+}
+
+/// Whether a declared throws type takes a `baml.errors.HostCallable`: no
+/// declared throws (`unknown` at run time), that class, or a union with it.
+fn throws_accept_host_callable(throws: *const TypeObject, class: *const ClassObject) -> bool {
+    let Some(t) = ty_ref(throws) else {
+        return false;
+    };
+    match t.kind {
+        TypeKind::Unknown => !is_erased(t),
+        TypeKind::Class => ptr::eq(t.class, class),
+        TypeKind::Optional | TypeKind::Union => flatten(t).members.iter().any(|&m| {
+            ty_ref(m).is_some_and(|m| m.kind == TypeKind::Class && ptr::eq(m.class, class))
+        }),
+        _ => false,
     }
-    Ok(v)
 }
 
 /// A value read in the self-describing form, before it is built on the heap.
@@ -214,6 +337,8 @@ enum Dyn<'a> {
     /// A union value the host gave with its member index (tag 16), read in
     /// that member's typed form.
     Member(u32, Box<Dyn<'a>>),
+    /// A host value (tag 17): the index of its token in `Decoder::tokens`.
+    HostValue(usize),
 }
 
 impl Dyn<'_> {
@@ -234,6 +359,7 @@ impl Dyn<'_> {
             Dyn::Handle(..) => "handle",
             Dyn::HostFn(..) => "host function",
             Dyn::Member(..) => "union member",
+            Dyn::HostValue(_) => "host value",
         }
     }
 }
@@ -241,13 +367,20 @@ impl Dyn<'_> {
 struct Decoder<'p, 'w, 'a> {
     program: &'p Program,
     handles: &'p HandleTable,
-    host: Option<&'p HostCtx>,
+    host: &'p HostCtx,
+    /// Host functions are accepted (exported functions' arguments only).
+    host_fns: bool,
     worker: &'w mut OSWorker,
     r: Reader<'a>,
     /// The declared type of the top-level parameter being decoded: function
     /// values and futures carry no type at run time, so one is accepted only
     /// as a whole parameter whose type equals the one it was issued under.
     param: Origin,
+    /// Every host value token read, and whether its object was made. A token
+    /// read but not kept (the bytes were refused, or a repeated map key's
+    /// value was dropped) is reported dropped at the end, so the host's count
+    /// for it balances.
+    tokens: Vec<(u64, bool)>,
 }
 
 fn arg(t: &TypeObject, i: usize) -> *const TypeObject {
@@ -268,6 +401,75 @@ fn refuse_erased(ty: *const TypeObject) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+impl<'p, 'w, 'a> Decoder<'p, 'w, 'a> {
+    fn new(
+        program: &'p Program,
+        handles: &'p HandleTable,
+        host: &'p HostCtx,
+        host_fns: bool,
+        worker: &'w mut OSWorker,
+        bytes: &'a [u8],
+    ) -> Self {
+        Self {
+            program,
+            handles,
+            host,
+            host_fns,
+            worker,
+            r: Reader::new(bytes),
+            param: Origin::UNKNOWN,
+            tokens: Vec::new(),
+        }
+    }
+
+    /// Reports every token read whose object was not made (see `tokens`).
+    fn report_unkept_tokens(&mut self) {
+        for &(token, kept) in &self.tokens {
+            if !kept {
+                report_unkept(&self.host.sink, token, self.host.call);
+            }
+        }
+        self.tokens.clear();
+    }
+
+    /// Reads a host value (tag 17 and its token), records the token and
+    /// returns its index in `tokens`.
+    fn read_host_value(&mut self) -> Result<usize, String> {
+        match self.r.u8()? {
+            dyn_tag::HOST_VALUE => {}
+            other => {
+                return Err(format!(
+                    "expected a host value (tag {}), found tag {other}",
+                    dyn_tag::HOST_VALUE
+                ));
+            }
+        }
+        self.read_token()
+    }
+
+    fn read_token(&mut self) -> Result<usize, String> {
+        let token = self.r.u64()?;
+        self.tokens.push((token, false));
+        Ok(self.tokens.len() - 1)
+    }
+
+    /// Makes the `baml.host.Value` object for token `idx` (once).
+    fn make_host_value(&mut self, idx: usize) -> Result<Value, String> {
+        let class = self.program.host_value;
+        let (token, made) = self.tokens[idx];
+        if class.is_null() {
+            return Err("this library has no `baml.host.Value`".to_string());
+        }
+        if made {
+            return Err("a host value was used twice".to_string());
+        }
+        self.tokens[idx].1 = true;
+        // SAFETY: a running worker; `class` is the program's host value class;
+        // the caller stores the value before allocating again.
+        Ok(unsafe { new_host_value(self.worker, &self.host.sink, class, token, self.host.call) })
+    }
 }
 
 impl<'a> Decoder<'_, '_, 'a> {
@@ -543,7 +745,7 @@ impl<'a> Decoder<'_, '_, 'a> {
         if !cfg!(target_arch = "aarch64") {
             return Err("host functions need task switching, which this platform lacks".into());
         }
-        if self.host.is_none() {
+        if !self.host_fns {
             return Err("a host function cannot be passed here".into());
         }
         // The library checks every reply against the declared result type, so
@@ -588,6 +790,11 @@ impl<'a> Decoder<'_, '_, 'a> {
     ) -> Result<Value, String> {
         if class.is_null() {
             return Err("class type without a class object".to_string());
+        }
+        if is_host_value_class(class) {
+            // The typed form of a host value is tag 17 and its token.
+            let idx = self.read_host_value()?;
+            return self.make_host_value(idx);
         }
         // SAFETY: static class object.
         let cls = unsafe { &*class };
@@ -679,6 +886,12 @@ impl<'a> Decoder<'_, '_, 'a> {
                     .program
                     .class_of(id)
                     .ok_or_else(|| format!("unknown type id {id}"))?;
+                if is_host_value_class(class) {
+                    return Err(format!(
+                        "a host value is sent as tag {} and its token, not as an instance",
+                        dyn_tag::HOST_VALUE
+                    ));
+                }
                 // SAFETY: static class object.
                 let cls = unsafe { &*class };
                 if cls.is_enum != 0 {
@@ -740,6 +953,7 @@ impl<'a> Decoder<'_, '_, 'a> {
                 d
             }
             dyn_tag::HOST_FUNCTION => self.read_host_fn(depth)?,
+            dyn_tag::HOST_VALUE => Dyn::HostValue(self.read_token()?),
             dyn_tag::UNLISTED_INSTANCE | dyn_tag::UNLISTED_ENUM => {
                 return Err(
                     "a host cannot send a value of a type that is not in the export table"
@@ -805,36 +1019,7 @@ impl<'a> Decoder<'_, '_, 'a> {
                 check_bigint_literal(t, neg, &limbs)?;
                 Dyn::Bigint(neg, limbs)
             }
-            TypeKind::Class => {
-                if t.class.is_null() {
-                    return Err("class type without a class object".to_string());
-                }
-                // SAFETY: static class object.
-                let cls = unsafe { &*t.class };
-                if is_opaque_class(cls) {
-                    let d = self.read_handle()?;
-                    if !matches!(d, Dyn::Handle(_, tg, c) if tg == tag::INSTANCE && ptr::eq(c, t.class))
-                    {
-                        return Err(format!(
-                            "the handle does not name a `{}`",
-                            class_name(t.class)
-                        ));
-                    }
-                    return Ok(d);
-                }
-                self.refuse_generic(cls, t.class)?;
-                let fields = class_fields(cls);
-                let mut values = Vec::with_capacity(fields.len().min(self.r.remaining()));
-                for fd in fields {
-                    let v = self.read_typed_dyn(fd.ty, depth + 1).map_err(|e| {
-                        // SAFETY: static field name.
-                        let name = unsafe { static_str(fd.name_ptr, fd.name_len) };
-                        format!("field `{name}`: {e}")
-                    })?;
-                    values.push(v);
-                }
-                Dyn::Instance(t.class, values)
-            }
+            TypeKind::Class => return self.read_class_dyn(t.class, depth),
             TypeKind::Enum => {
                 let idx = self.r.u32()?;
                 enum_value(t.class, idx)?;
@@ -892,6 +1077,56 @@ impl<'a> Decoder<'_, '_, 'a> {
                 unreachable!()
             }
         })
+    }
+
+    /// Reads an instance of `class` in the typed form (depth already
+    /// entered): a handle for an opaque class, tag 17 and a token for a host
+    /// value, else the fields.
+    fn read_class_dyn(
+        &mut self,
+        class: *const ClassObject,
+        depth: usize,
+    ) -> Result<Dyn<'a>, String> {
+        if class.is_null() {
+            return Err("class type without a class object".to_string());
+        }
+        if is_host_value_class(class) {
+            return Ok(Dyn::HostValue(self.read_host_value()?));
+        }
+        // SAFETY: static class object.
+        let cls = unsafe { &*class };
+        if is_opaque_class(cls) {
+            let d = self.read_handle()?;
+            if !matches!(d, Dyn::Handle(_, tg, c) if tg == tag::INSTANCE && ptr::eq(c, class)) {
+                return Err(format!(
+                    "the handle does not name a `{}`",
+                    class_name(class)
+                ));
+            }
+            return Ok(d);
+        }
+        self.refuse_generic(cls, class)?;
+        let fields = class_fields(cls);
+        let mut values = Vec::with_capacity(fields.len().min(self.r.remaining()));
+        for fd in fields {
+            let v = self.read_typed_dyn(fd.ty, depth + 1).map_err(|e| {
+                // SAFETY: static field name.
+                let name = unsafe { static_str(fd.name_ptr, fd.name_len) };
+                format!("field `{name}`: {e}")
+            })?;
+            values.push(v);
+        }
+        Ok(Dyn::Instance(class, values))
+    }
+
+    /// Reads a whole instance of `class` in the typed form (a host error).
+    fn read_instance_dyn(
+        &mut self,
+        class: *const ClassObject,
+        depth: usize,
+    ) -> Result<Dyn<'a>, String> {
+        self.enter(depth)?;
+        self.read_class_dyn(class, depth)
     }
 
     /// Builds `d` on the heap as a value of static type `ty` (null = unknown).
@@ -959,6 +1194,9 @@ impl<'a> Decoder<'_, '_, 'a> {
                 let t = unsafe { &*ty };
                 // SAFETY (every arm): forwarded contract.
                 match (d, t.kind) {
+                    (Dyn::HostValue(idx), TypeKind::Class) if is_host_value_class(t.class) => {
+                        self.make_host_value(*idx)
+                    }
                     (Dyn::Instance(class, fields), TypeKind::Class) if ptr::eq(*class, t.class) => unsafe {
                         self.build_instance(*class, fields, depth)
                     },
@@ -1016,9 +1254,13 @@ impl<'a> Decoder<'_, '_, 'a> {
             // SAFETY: forwarded contract.
             Dyn::Member(_, inner) => unsafe { self.build_dynamic(inner, depth + 1)? },
             Dyn::HostFn(id, sig) => {
-                let host = self.host.ok_or("a host function cannot be passed here")?;
+                if !self.host_fns {
+                    return Err("a host function cannot be passed here".to_string());
+                }
+                let host = self.host;
                 crate::hostfn::new_host_closure(self.worker, &host.sink, *id, host.call, *sig)
             }
+            Dyn::HostValue(idx) => self.make_host_value(*idx)?,
         })
     }
 
@@ -1028,6 +1270,9 @@ impl<'a> Decoder<'_, '_, 'a> {
         fields: &[Dyn<'a>],
         depth: usize,
     ) -> Result<Value, String> {
+        if is_host_value_class(class) {
+            return Err("a host value is sent as tag 17 and its token".to_string());
+        }
         // SAFETY: static class object (checked when read).
         let cls = unsafe { &*class };
         self.refuse_generic(cls, class)?;
@@ -1078,7 +1323,7 @@ impl<'a> Decoder<'_, '_, 'a> {
         }
         // SAFETY: static class object.
         let cls = unsafe { &*class };
-        if is_opaque_class(cls) {
+        if is_opaque_class(cls) || is_host_value_class(class) {
             return Err(format!("a map cannot become a `{}`", class_name(class)));
         }
         self.refuse_generic(cls, class)?;
@@ -1335,6 +1580,9 @@ fn rank(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> Option<Rank> {
             Some(Rank::Natural)
         }
         (Dyn::HostFn(..), TypeKind::Function) => Some(Rank::Natural),
+        (Dyn::HostValue(_), TypeKind::Class) if is_host_value_class(t.class) => {
+            Some(Rank::Identity)
+        }
         _ => None,
     }
 }
@@ -1383,7 +1631,7 @@ fn fits(d: &Dyn<'_>, ty: *const TypeObject, depth: usize) -> Option<usize> {
             // SAFETY: static class object.
             let cls = unsafe { &*t.class };
             // The builder refuses these (generic classes: no type arguments).
-            if is_opaque_class(cls) || cls.generic_count != 0 {
+            if is_opaque_class(cls) || is_host_value_class(t.class) || cls.generic_count != 0 {
                 return None;
             }
             let descs = class_fields(cls);
@@ -1504,9 +1752,14 @@ fn natural(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> bool {
             | TypeKind::Bigint
             | TypeKind::Null,
         )
-        | (Dyn::Instance(..) | Dyn::Enum(..) | Dyn::Handle(..) | Dyn::HostFn(..), _) => {
-            own_type_matches(d, t)
-        }
+        | (
+            Dyn::Instance(..)
+            | Dyn::Enum(..)
+            | Dyn::Handle(..)
+            | Dyn::HostFn(..)
+            | Dyn::HostValue(_),
+            _,
+        ) => own_type_matches(d, t),
         _ => false,
     }
 }
@@ -1609,13 +1862,110 @@ fn pick_member(
         if let [(_, m, omitted)] = cheapest.as_slice() {
             return Ok((*m, *omitted));
         }
+        // Today's SDK's wording (`bridge_encode`'s `Ambiguous`), then how a
+        // host names the member in this format.
         return Err(format!(
-            "a {} fits {} union members equally well; it is ambiguous",
-            d.kind(),
-            cheapest.len()
+            "{} fits more than one of {}; the host names the member it means with tag 16 \
+             (its index in this list, then the value in that member's typed form)",
+            value_text(d),
+            members_text(members)
         ));
     }
     Err(format!("a {} is not one of the union's members", d.kind()))
+}
+
+/// A short description of a value, as today's SDK writes it in refusals
+/// (`list of length 0`); never the value itself.
+fn value_text(d: &Dyn<'_>) -> String {
+    match d {
+        Dyn::List(items) => format!("list of length {}", items.len()),
+        Dyn::Tuple(items) => format!("tuple of length {}", items.len()),
+        Dyn::Map(entries) => format!("map of {} entries", entries.len()),
+        Dyn::Instance(c, _) | Dyn::Enum(c, _) => format!("a `{}`", class_name(*c)),
+        Dyn::Member(_, inner) => value_text(inner),
+        other => other.kind().to_string(),
+    }
+}
+
+/// A union's members in BAML syntax, `string[] | int[]`.
+fn members_text(members: &[*const TypeObject]) -> String {
+    members
+        .iter()
+        .map(|&m| type_text(m, 0))
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// A type in BAML syntax (`map<string, int>`, `(int, string)`, `Person?`).
+fn type_text(ty: *const TypeObject, depth: usize) -> String {
+    let Some(t) = ty_ref(ty) else {
+        return "unknown".to_string();
+    };
+    if depth > 16 {
+        return "...".to_string();
+    }
+    let arg = |i: usize| type_text(arg(t, i), depth + 1);
+    match t.kind {
+        TypeKind::Null => "null".to_string(),
+        TypeKind::Bool => "bool".to_string(),
+        TypeKind::Int => "int".to_string(),
+        TypeKind::Float => "float".to_string(),
+        TypeKind::String => "string".to_string(),
+        TypeKind::Bytes => "uint8array".to_string(),
+        TypeKind::Bigint => match bigint_literal(t) {
+            Some(lit) => format!("{lit}n"),
+            None => "bigint".to_string(),
+        },
+        TypeKind::Class | TypeKind::Enum if is_host_value_class(t.class) => {
+            "root.host.Value".to_string()
+        }
+        TypeKind::Class | TypeKind::Enum => class_name(t.class),
+        TypeKind::Array => {
+            let inner = arg(0);
+            if inner.contains(' ') {
+                format!("({inner})[]")
+            } else {
+                format!("{inner}[]")
+            }
+        }
+        TypeKind::Map => format!("map<{}, {}>", arg(0), arg(1)),
+        TypeKind::Tuple => format!(
+            "({})",
+            (0..t.args_len).map(arg).collect::<Vec<_>>().join(", ")
+        ),
+        TypeKind::Optional | TypeKind::Union => {
+            let flat = flatten(t);
+            let inner = match flat.members.as_slice() {
+                [] => return "null".to_string(),
+                [one] => type_text(*one, depth + 1),
+                ms => format!(
+                    "({})",
+                    ms.iter()
+                        .map(|&m| type_text(m, depth + 1))
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                ),
+            };
+            if flat.nullable {
+                format!("{inner}?")
+            } else {
+                inner
+            }
+        }
+        TypeKind::LiteralInt => (t.literal_payload as u64).cast_signed().to_string(),
+        TypeKind::LiteralBool => (t.literal_payload != 0).to_string(),
+        TypeKind::LiteralFloat => f64::from_bits(t.literal_payload as u64).to_string(),
+        // SAFETY: literal strings are static bytes.
+        TypeKind::LiteralString => format!("{:?}", unsafe {
+            static_str(t.literal_payload as *const u8, t.literal_tag)
+        }),
+        TypeKind::Interface => "an interface".to_string(),
+        TypeKind::Function => "a function".to_string(),
+        TypeKind::Future => "future".to_string(),
+        TypeKind::Unknown => "unknown".to_string(),
+        TypeKind::Never => "never".to_string(),
+        TypeKind::Type => "type".to_string(),
+    }
 }
 
 /// Whether a type accepts `null` (an optional, `null`, `unknown`, or a union with one of those).
@@ -1721,6 +2071,7 @@ fn own_type_matches(d: &Dyn<'_>, t: &TypeObject) -> bool {
         (Dyn::Handle(_, tg, c), TypeKind::Class) => *tg == tag::INSTANCE && ptr::eq(*c, t.class),
         (Dyn::Handle(_, tg, _), TypeKind::Function) => tag::is_callable_tag(*tg),
         (Dyn::HostFn(..), TypeKind::Function) => true,
+        (Dyn::HostValue(_), TypeKind::Class) => is_host_value_class(t.class),
         (Dyn::Handle(_, tg, _), TypeKind::Future) => *tg == tag::FUTURE,
         _ => false,
     }
