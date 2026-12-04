@@ -22,7 +22,10 @@ pub use embedded_bytecode::embedded_bytecode_base64;
 pub use errors::*;
 pub use generator_fields::*;
 pub use naming::{Candidate, Case, allocate_distinct, allocate_one};
-pub use native::{DTy, NClass, NEnum, NFunction, NTy, NUnion, NativePlan, describe_name};
+pub use native::{
+    DTy, FnKind, NClass, NEnum, NFn, NFunction, NThrows, NTy, NUnion, NativeCaps, NativePlan,
+    describe_name,
+};
 pub use output_writer::*;
 pub use routing::{dependency_root_segments, namespace_segments};
 pub use skip_warning::SkipWarning;

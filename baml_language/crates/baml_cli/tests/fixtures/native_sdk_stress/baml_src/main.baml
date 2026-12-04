@@ -69,6 +69,13 @@ function refused_optional(x: (map<string, int> | map<string, string>)?) -> int {
 function refused_wider(x: (int, int) | (string, string) | bool) -> int { 1 }
 function refused_in_list(x: (string[] | int[])[]) -> int { 1 }
 function refused_in_map(x: map<string, string[] | int[]>) -> int { 1 }
+// The same unions given back: a host that names the member (tag 16) sends
+// them, and the result shows the member it named.
+function pick_lists(x: string[] | int[]) -> string[] | int[] { x }
+function pick_maps(x: map<string, int> | map<string, string>) -> map<string, int> | map<string, string> { x }
+function pick_tuples(x: (int, string) | (string, int)) -> (int, string) | (string, int) { x }
+function pick_field(x: HoldsLists) -> HoldsLists { x }
+function pick_in_list(x: (string[] | int[])[]) -> (string[] | int[])[] { x }
 // Only returned: kept, since a result carries its member index.
 function returns_lists(b: bool) -> string[] | int[] {
   if (b) { ["a"] } else { [1] }

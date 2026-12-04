@@ -77,6 +77,100 @@ pub enum NTy {
     Union(usize),
     /// The self-describing form: `unknown` and interfaces.
     Any,
+    /// An instance of an opaque class (files, sockets, cancel tokens, a
+    /// class with a private field): a `u64` handle both ways
+    /// ([`NativeCaps::handles`]). Self-describing: tag 10, its type id,
+    /// then the handle.
+    Handle(Name),
+    /// A function type, only as a whole parameter or result (the library
+    /// accepts and calls nothing else). Host to library: `u8` kind (0 a
+    /// handle the library issued under this same type, 1 a host function
+    /// id), then a `u64`. Library to host: a `u64` handle.
+    Function(Box<NFn>),
+}
+
+/// A function type the library can check every value against: no type
+/// parameter, function or future in it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NFn {
+    /// `(name the program gave it, if any, shape)`, in order.
+    pub params: Vec<(Option<String>, NTy)>,
+    pub ret: NTy,
+    pub throws: NThrows,
+}
+
+/// What a function type says it throws.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NThrows {
+    /// No `throws` clause: any thrown value, read as `unknown`.
+    Undeclared,
+    /// `throws never`: nothing may be thrown.
+    Never,
+    /// A thrown value must be of this type (self-describing on the wire).
+    Ty(NTy),
+}
+
+/// What a generator's native runtime implements beyond plain values. The
+/// plan decides from it what is available and, when not, why; a generator
+/// switches a capability on when its runtime handles it, which changes
+/// nothing for the other generators.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// Independent switches, one per thing a runtime may implement.
+#[allow(clippy::struct_excessive_bools)]
+pub struct NativeCaps {
+    /// `timeout_ms` goes to the library (`baml_lib_call`), not a host timer.
+    pub deadlines: bool,
+    /// Methods of the project's classes (`Class.method`, `self` first).
+    pub methods: bool,
+    /// Values that cross as handles: opaque class instances.
+    pub handles: bool,
+    /// Function values the library returns (called with target kind 1),
+    /// and passed back where the same function type is declared.
+    pub function_values: bool,
+    /// Host functions: a host callable passed for a function-typed
+    /// parameter.
+    pub host_functions: bool,
+    /// The host sends unions whose members the library cannot tell apart
+    /// by shape alone (two lists, two maps, two tuples of one length). It
+    /// either names the member (tag 16, one index into the flat member list
+    /// of that site: member orders follow the source, so they differ by
+    /// site), or sends the self-describing form where its tag already says
+    /// what today's SDK of its language picks (Python: a list is a list, a
+    /// tuple a tuple); the library then picks by today's rule and refuses
+    /// what today refuses (`[]` under `int[] | string[]`). Without it such
+    /// a function is not available.
+    pub union_member_index: bool,
+}
+
+impl NativeCaps {
+    /// Plain values only.
+    pub const NONE: Self = Self {
+        deadlines: false,
+        methods: false,
+        handles: false,
+        function_values: false,
+        host_functions: false,
+        union_member_index: false,
+    };
+    /// Everything the library has.
+    pub const ALL: Self = Self {
+        deadlines: true,
+        methods: true,
+        handles: true,
+        function_values: true,
+        host_functions: true,
+        union_member_index: true,
+    };
+}
+
+/// What a function is to the library.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FnKind {
+    Free,
+    /// A static method of this class.
+    Static(Name),
+    /// An instance method of this class: its first parameter is `self`.
+    Instance(Name),
 }
 
 /// One union: its members, flattened (never a union, an optional or
@@ -134,6 +228,9 @@ pub struct NFunction {
     /// then fine).
     pub defaults: Vec<bool>,
     pub ret: NTy,
+    pub kind: FnKind,
+    /// Its name in `describe` (`raises_test.Parse`, `Greeter.create`).
+    pub describe_name: String,
 }
 
 /// Everything the native back end needs, computed once from the pool.
@@ -149,12 +246,17 @@ pub struct NativePlan {
     /// Unions a host value is written as (self-describing, so one encoder
     /// per member list is enough).
     pub unions: Vec<NUnion>,
+    /// Opaque classes reached from a supported function (their values are
+    /// handles), in a fixed order.
+    pub handles: Vec<Name>,
     /// Decoding shapes of each supported function's result, by FQN.
     pub returns: BTreeMap<String, DTy>,
     /// Decoding shapes of each class's fields, in declaration order.
     pub class_fields: BTreeMap<Name, Vec<DTy>>,
     /// Number of union occurrences on the decoding side (ids `0..n`).
     pub union_occurrences: usize,
+    /// What the generator's runtime implements.
+    pub caps: NativeCaps,
 }
 
 /// The name `describe` gives a function or type of the program: the
@@ -168,11 +270,15 @@ pub fn describe_name(name: &Name) -> String {
 const GENERIC: &str = "the library leaves out functions that reach a type parameter or a generic class until it passes type arguments";
 
 impl NativePlan {
-    /// Builds the plan for every function of `pool`.
-    pub fn build(pool: &SymbolPool) -> Self {
+    /// Builds the plan for every function of `pool`, for a runtime with
+    /// the capabilities `caps`.
+    pub fn build(pool: &SymbolPool, caps: NativeCaps) -> Self {
         let mut b = Builder {
             pool,
-            plan: NativePlan::default(),
+            plan: NativePlan {
+                caps,
+                ..NativePlan::default()
+            },
             class_state: HashMap::new(),
             enum_index: HashMap::new(),
             union_index: HashMap::new(),
@@ -182,12 +288,21 @@ impl NativePlan {
         for (name, symbol) in entries {
             match symbol {
                 Symbol::Function(f) => {
-                    let result = b.function(name, f, false);
+                    let result = b.function(name, f, &FnKind::Free);
                     b.plan.functions.insert(name.to_string(), result);
                 }
                 Symbol::Class(c) => {
-                    for m in c.static_methods.iter().chain(&c.instance_methods) {
-                        let result = b.function(name, m, true);
+                    let kinds = c
+                        .static_methods
+                        .iter()
+                        .map(|m| (m, FnKind::Static(name.clone())))
+                        .chain(
+                            c.instance_methods
+                                .iter()
+                                .map(|m| (m, FnKind::Instance(name.clone()))),
+                        );
+                    for (m, kind) in kinds {
+                        let result = b.function(name, m, &kind);
                         b.plan
                             .functions
                             .insert(format!("{name}.{}", m.name), result);
@@ -404,6 +519,18 @@ impl NativePlan {
                 .members
                 .iter()
                 .for_each(|t| self.reach(t, out)),
+            NTy::Handle(n) => {
+                out.insert(describe_name(n));
+            }
+            NTy::Function(f) => {
+                for (_, t) in &f.params {
+                    self.reach(t, out);
+                }
+                self.reach(&f.ret, out);
+                if let NThrows::Ty(t) = &f.throws {
+                    self.reach(t, out);
+                }
+            }
             _ => {}
         }
     }
@@ -517,6 +644,23 @@ impl NTy {
                 members.dedup();
                 format!("union({})", members.join("|"))
             }
+            NTy::Handle(n) => format!("class:{}", describe_name(n)),
+            // `describe` writes a whole parameter's or result's function
+            // type in full: parameter types (no names), result, throws.
+            NTy::Function(f) => format!(
+                "fn({})->{}!{}",
+                f.params
+                    .iter()
+                    .map(|(_, t)| t.key(plan))
+                    .collect::<Vec<_>>()
+                    .join(","),
+                f.ret.key(plan),
+                match &f.throws {
+                    NThrows::Undeclared => "unknown".to_string(),
+                    NThrows::Never => "null".to_string(),
+                    NThrows::Ty(t) => t.key(plan),
+                }
+            ),
         }
     }
 }
@@ -596,8 +740,10 @@ fn ambiguous_members(members: &[NTy]) -> Option<&'static str> {
 }
 
 impl Builder<'_> {
-    fn function(&mut self, name: &Name, f: &Function, method: bool) -> Result<NFunction, String> {
-        if method {
+    fn function(&mut self, name: &Name, f: &Function, kind: &FnKind) -> Result<NFunction, String> {
+        let caps = self.plan.caps;
+        let method = !matches!(kind, FnKind::Free);
+        if method && !caps.methods {
             return Err(
                 "methods are not exported by the native library (free functions only)".into(),
             );
@@ -608,7 +754,7 @@ impl Builder<'_> {
                 name.package()
             ));
         }
-        if name.name().as_str().contains('@') {
+        if name.name().as_str().contains('@') || f.name.as_str().contains('@') {
             return Err("LLM spec and stream companions do not compile natively yet".into());
         }
         if f.arguments.iter().any(|a| a.injected) {
@@ -617,6 +763,10 @@ impl Builder<'_> {
         if !f.generic_params.is_empty() {
             return Err(GENERIC.into());
         }
+        let describe_name = match kind {
+            FnKind::Free => describe_name(name),
+            FnKind::Static(c) | FnKind::Instance(c) => format!("{}.{}", describe_name(c), f.name),
+        };
         // Lower into a scratch copy first, so a function that fails halfway
         // leaves no classes or unions behind for the emitters.
         let snapshot = (
@@ -626,30 +776,47 @@ impl Builder<'_> {
         );
         let result = (|| {
             let mut params = Vec::new();
+            let mut defaults = Vec::new();
+            if let FnKind::Instance(class) = kind {
+                // The receiver, in its typed form (a handle for an opaque
+                // class).
+                let t = self
+                    .class(class)
+                    .map_err(|e| format!("its class (`self`): {e}"))?;
+                params.push(("self".to_string(), t));
+                defaults.push(false);
+            }
             for a in &f.arguments {
                 let t = self
-                    .lower(&a.ty)
+                    .lower_whole(&a.ty, true)
                     .map_err(|e| format!("parameter `{}`: {e}", a.name))?;
                 // The library refuses every value of a union whose members it
-                // cannot tell apart; such a function can never be called.
+                // cannot tell apart by shape; a host that names the member
+                // (tag 16) can still send them.
                 let mut seen = HashSet::new();
-                if let Some(kind) = self.ambiguous(&t, &mut seen) {
+                if !caps.union_member_index
+                    && let Some(kind) = self.ambiguous(&t, &mut seen)
+                {
                     return Err(format!(
                         "parameter `{}`: a union with two {kind} members, which the library refuses for every value (it cannot choose a member yet)",
                         a.name
                     ));
                 }
                 params.push((a.name.to_string(), t));
+                defaults.push(a.default.is_some());
             }
             let ret = match &f.return_type {
                 Ty::Never => NTy::Null,
-                t => self.lower(t).map_err(|e| format!("return type: {e}"))?,
+                t => self
+                    .lower_whole(t, false)
+                    .map_err(|e| format!("return type: {e}"))?,
             };
-            let defaults = f.arguments.iter().map(|a| a.default.is_some()).collect();
             Ok(NFunction {
                 params,
                 defaults,
                 ret,
+                kind: kind.clone(),
+                describe_name: describe_name.clone(),
             })
         })();
         if result.is_ok() {
@@ -675,6 +842,72 @@ impl Builder<'_> {
             self.rollback(snapshot);
         }
         result
+    }
+
+    /// A whole parameter (`param`) or result: where a function type may
+    /// stand (the library takes and calls function values nowhere else).
+    fn lower_whole(&mut self, ty: &Ty, param: bool) -> Result<NTy, String> {
+        let caps = self.plan.caps;
+        let mut t = ty;
+        let mut hops = 0;
+        while let Ty::TypeAlias(name) = t
+            && hops < 64
+        {
+            match self.pool.get(name) {
+                Some(Symbol::TypeAlias(a)) if !a.recursive => t = &a.resolves_to,
+                _ => break,
+            }
+            hops += 1;
+        }
+        let Ty::Function {
+            params,
+            ret,
+            throws,
+        } = t
+        else {
+            return self.lower(ty);
+        };
+        // A parameter takes a host callable (a host function) or a function
+        // value the library returned; a result is a function value.
+        let usable = if param {
+            caps.host_functions || caps.function_values
+        } else {
+            caps.function_values
+        };
+        if !usable {
+            return Err("function values need handles, not supported natively yet".into());
+        }
+        let why = |e: String| {
+            format!(
+                "its function type must be exact for the library to check every value (no type parameter, function or future in it): {e}"
+            )
+        };
+        let mut ps = Vec::new();
+        for p in params {
+            if p.mode == crate::CodegenFunctionParamMode::Optional {
+                return Err(
+                    "a function type with optional parameters does not compile natively yet".into(),
+                );
+            }
+            ps.push((
+                p.name.as_ref().map(ToString::to_string),
+                self.lower(&p.ty).map_err(why)?,
+            ));
+        }
+        let ret = match &**ret {
+            Ty::Never => NTy::Null,
+            t => self.lower(t).map_err(why)?,
+        };
+        let throws = match &**throws {
+            Ty::TypeVar(p) if crate::is_synthetic_effect_param(p.name()) => NThrows::Undeclared,
+            Ty::Never => NThrows::Never,
+            t => NThrows::Ty(self.lower(t).map_err(why)?),
+        };
+        Ok(NTy::Function(Box::new(NFn {
+            params: ps,
+            ret,
+            throws,
+        })))
     }
 
     /// A union a value of `t` is written through (host to library) whose
@@ -831,7 +1064,13 @@ impl Builder<'_> {
             }
             Ty::TypeAlias(name) => self.alias(name)?,
             Ty::Function { .. } => {
-                return Err("function values need handles, not supported natively yet".into());
+                return Err(
+                    if self.plan.caps.function_values || self.plan.caps.host_functions {
+                        "a function value inside another value can be released, not called, by the native library".into()
+                    } else {
+                        "function values need handles, not supported natively yet".into()
+                    },
+                );
             }
             Ty::Future(..) => {
                 return Err("futures need handles, not supported natively yet".into());
@@ -844,6 +1083,13 @@ impl Builder<'_> {
             }
             Ty::Never => return Err("`never` cannot be passed".into()),
         })
+    }
+
+    fn handle(&mut self, name: &Name) -> NTy {
+        if !self.plan.handles.contains(name) {
+            self.plan.handles.push(name.clone());
+        }
+        NTy::Handle(name.clone())
     }
 
     fn union(&mut self, members: Vec<NTy>) -> usize {
@@ -881,17 +1127,25 @@ impl Builder<'_> {
             return Err(format!("class `{name}` is not in the program"));
         };
         let refuse = |why: &str| Err(format!("class `{name}` {why}"));
+        let handles = self.plan.caps.handles;
+        let private = c
+            .properties
+            .iter()
+            .any(|p| p.name.as_str().starts_with('_'));
         match c.crossing {
             ClassCrossing::Fields => {}
             ClassCrossing::Media(_) => {
                 return refuse("is media, which does not cross natively yet");
             }
+            ClassCrossing::Opaque if handles && c.generic_params.is_empty() => {
+                return Ok(self.handle(name));
+            }
             _ => return refuse("crosses as a handle, not supported natively yet"),
         }
-        if c.properties
-            .iter()
-            .any(|p| p.name.as_str().starts_with('_'))
-        {
+        if private {
+            if handles && c.generic_params.is_empty() {
+                return Ok(self.handle(name));
+            }
             return refuse("has a private field, so it crosses as a handle (not supported yet)");
         }
         if !c.generic_params.is_empty() {
@@ -1032,10 +1286,82 @@ mod tests {
     }
 
     fn plan_of(f: Symbol, extra: Vec<(Name, Symbol)>) -> NativePlan {
+        plan_with(f, extra, NativeCaps::NONE)
+    }
+
+    fn plan_with(f: Symbol, extra: Vec<(Name, Symbol)>, caps: NativeCaps) -> NativePlan {
         let mut pool = SymbolPool::new();
         pool.insert(name("f"), f);
         pool.extend(extra);
-        NativePlan::build(&pool)
+        NativePlan::build(&pool, caps)
+    }
+
+    fn fn_ty(params: Vec<Ty>, ret: Ty, throws: Ty) -> Ty {
+        Ty::Function {
+            params: params
+                .into_iter()
+                .map(|t| crate::CallableParam::required(None, t))
+                .collect(),
+            ret: Box::new(ret),
+            throws: Box::new(throws),
+        }
+    }
+
+    #[test]
+    fn capabilities_decide_what_is_available() {
+        let effect = Ty::TypeVar(crate::ParamTy::new(0, "__effect_param_0".into()));
+        let callback = fn_ty(vec![Ty::Int], Ty::String, effect);
+        // Without capabilities a callback is unavailable, with the reason
+        // the TypeScript SDK gives today.
+        let err = plan_of(func(vec![callback.clone()], Ty::Int), vec![])
+            .function("user.f")
+            .unwrap_err();
+        assert!(err.contains("function values need handles"), "{err}");
+        // With host functions it is a whole-parameter function type whose
+        // undeclared throws is `unknown`, as `describe` writes it.
+        let plan = plan_with(func(vec![callback], Ty::Int), vec![], NativeCaps::ALL);
+        let f = plan.function("user.f").unwrap();
+        assert_eq!(f.params[0].1.key(&plan), "fn(int)->string!unknown");
+        // A function type inside another value is never callable.
+        let nested = Ty::List(Box::new(fn_ty(vec![], Ty::Int, Ty::Never)));
+        let err = plan_with(func(vec![nested], Ty::Int), vec![], NativeCaps::ALL)
+            .function("user.f")
+            .unwrap_err();
+        assert!(err.contains("inside another value"), "{err}");
+        // A result function type needs function values.
+        let ret = fn_ty(vec![Ty::Int], Ty::Int, Ty::Never);
+        let caps = NativeCaps {
+            host_functions: true,
+            ..NativeCaps::NONE
+        };
+        assert!(
+            plan_with(func(vec![], ret.clone()), vec![], caps)
+                .function("user.f")
+                .is_err()
+        );
+        let plan = plan_with(func(vec![], ret), vec![], NativeCaps::ALL);
+        assert_eq!(
+            plan.function("user.f").unwrap().ret.key(&plan),
+            "fn(int)->int!null"
+        );
+        // Two list members: refused by shape, usable when the host names
+        // the member.
+        let two =
+            Ty::Union(vec![Ty::List(Box::new(Ty::Int)), Ty::List(Box::new(Ty::String))].into());
+        assert!(
+            plan_of(func(vec![two.clone()], Ty::Int), vec![])
+                .function("user.f")
+                .is_err()
+        );
+        let caps = NativeCaps {
+            union_member_index: true,
+            ..NativeCaps::NONE
+        };
+        assert!(
+            plan_with(func(vec![two], Ty::Int), vec![], caps)
+                .function("user.f")
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1129,7 +1455,7 @@ mod tests {
     }
 
     #[test]
-    fn functions_the_library_cannot_run_say_why() {
+    fn functions_the_library_cannot_run_say_why_without_capabilities() {
         let plan = plan_of(
             func(
                 vec![Ty::Function {

@@ -1,0 +1,151 @@
+// Calls beyond plain values: Python functions BAML calls back (host
+// functions), BAML function values, values that cross as handles, methods,
+// deadlines, failures nobody awaited.
+
+function apply(f: (int) -> int, x: int) -> int {
+  f(x)
+}
+
+function apply_person(f: (Person) -> Person, p: Person) -> string {
+  f(p).name
+}
+
+function apply_never(f: (int) -> int throws never, x: int) -> int {
+  f(x)
+}
+
+function call_many(f: (int) -> int, n: int) -> int {
+  let i = 0;
+  let s = 0;
+  while (i < n) {
+    s += f(i);
+    i += 1;
+  }
+  s
+}
+
+// The callback runs in a task the call spawned.
+function call_in_task(f: (int) -> int, x: int) -> int {
+  let fut = spawn { f(x) };
+  await fut
+}
+
+// The callback runs after the call has returned.
+function call_later(f: (int) -> int, ms: int) -> int {
+  let _t = spawn {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+    f(ms)
+  };
+  0
+}
+
+// BAML code catches what the callback throws (a BamlError of MyError).
+function call_catch(f: (int) -> int throws MyError, x: int) -> string {
+  let r = {
+    let v = f(x);
+    `ok ${v}`
+  } catch (e) {
+    MyError => `caught ${e.code}`,
+  };
+  r
+}
+
+function nap_then_apply(f: (int) -> int, ms: int) -> int {
+  baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+  f(ms)
+}
+
+function make_adder(n: int) -> (int) -> int throws never {
+  (x: int) -> int { x + n }
+}
+
+function make_greeter(greeting: string) -> (name: string, times: int) -> string throws never {
+  (name: string, times: int) -> string {
+    let out = "";
+    for (let i = 0; i < times; i += 1) {
+      out = out + greeting + " " + name + ";";
+    }
+    out
+  }
+}
+
+// A callback kept inside an object that crosses as a handle (a private
+// field), and called by a later call.
+class Holder {
+  _f: (int) -> int throws never,
+}
+
+function make_holder(f: (int) -> int throws never) -> Holder throws never {
+  Holder { _f: f }
+}
+
+function holder_run(h: Holder, x: int) -> int {
+  let g = h._f;
+  g(x)
+}
+
+function make_duration(ms: int) -> baml.time.Duration {
+  baml.time.Duration.from_milliseconds(ms)
+}
+
+function nap_for(d: baml.time.Duration) -> string {
+  baml.sys.sleep(d);
+  "slept"
+}
+
+function new_token() -> baml.spawn.CancelToken throws never {
+  baml.spawn.CancelToken.new()
+}
+
+function fire_token(t: baml.spawn.CancelToken) -> int throws never {
+  t.cancel()
+}
+
+function token_fired(t: baml.spawn.CancelToken) -> bool throws never {
+  t.is_cancelled()
+}
+
+class Counter {
+  n int
+
+  function zero() -> Counter {
+    Counter { n: 0 }
+  }
+
+  function bump(self, by: int) -> Counter {
+    Counter { n: self.n + by }
+  }
+
+  function wait_and_read(self, ms: int) -> int {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+    self.n
+  }
+}
+
+function fail_unawaited(code: int) -> int {
+  let _f = spawn {
+    throw MyError { code: code, message: "lost" }
+  };
+  0
+}
+
+function collect() -> int {
+  baml.sys.collect_garbage();
+  0
+}
+
+// Allocates enough to make the collector run.
+function churn(n: int) -> int {
+  let i = 0;
+  let total = 0;
+  while (i < n) {
+    let xs = [i, i + 1, i + 2];
+    total += xs.length();
+    i += 1;
+  }
+  total
+}
+
+function pick_lists(x: string[] | int[]) -> string[] | int[] {
+  x
+}

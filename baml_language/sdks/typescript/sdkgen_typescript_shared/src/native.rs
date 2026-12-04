@@ -57,7 +57,7 @@ pub(crate) struct NativeCtx {
 
 impl NativeCtx {
     pub(crate) fn build(pool: &SymbolPool) -> Self {
-        let plan = NativePlan::build(pool);
+        let plan = NativePlan::build(pool, baml_sdkgen_types::NativeCaps::NONE);
         let mut functions = Vec::new();
         let mut function_index = BTreeMap::new();
         let mut local = HashMap::new();
@@ -835,6 +835,9 @@ impl Gen<'_> {
             }
             NTy::Union(i) => self.line(ind, &format!("s_u{i}({expr}, w);")),
             NTy::Any => self.line(ind, &format!("encAny({expr}, w);")),
+            NTy::Handle(_) | NTy::Function(_) => {
+                unreachable!("handles and function types need capabilities")
+            }
         }
     }
 
@@ -980,6 +983,9 @@ impl Gen<'_> {
             }
             NTy::Union(i) => self.line(ind, &format!("s_u{i}({expr}, w);")),
             NTy::Any => self.line(ind, &format!("encAny({expr}, w);")),
+            NTy::Handle(_) | NTy::Function(_) => {
+                unreachable!("handles and function types need capabilities")
+            }
         }
     }
 
@@ -1082,6 +1088,10 @@ impl Gen<'_> {
             NTy::Tuple(items) => format!("(Array.isArray({v}) && {v}.length === {})", items.len()),
             NTy::Union(_) => return None,
             NTy::Any => "true".into(),
+            // This runtime passes no capabilities: the plan never makes these.
+            NTy::Handle(_) | NTy::Function(_) => {
+                unreachable!("handles and function types need capabilities")
+            }
         })
     }
 
