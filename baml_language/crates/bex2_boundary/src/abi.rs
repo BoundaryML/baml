@@ -205,7 +205,9 @@ pub unsafe extern "C" fn baml_lib_init(
         // SAFETY: the tables come from the program linked into this library.
         match unsafe { Library::start(&tables, cfg) } {
             Ok(lib) => {
-                LIB.store(Arc::into_raw(Arc::new(lib)).cast_mut(), Ordering::SeqCst);
+                let lib = Arc::new(lib);
+                lib.install();
+                LIB.store(Arc::into_raw(lib).cast_mut(), Ordering::SeqCst);
                 BAML_LIB_OK
             }
             Err(msg) => {

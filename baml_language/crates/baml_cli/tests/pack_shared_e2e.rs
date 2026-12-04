@@ -297,6 +297,8 @@ struct Host {
     seen_calls: Mutex<Vec<(u64, u64, u64)>>,
     /// Host function ids whose closures the collector freed.
     dropped: Mutex<Vec<u64>>,
+    /// `(call, status, bytes)` of every `Unhandled` event.
+    unhandled: Mutex<Vec<(u64, u32, Vec<u8>)>>,
 }
 
 impl Host {
@@ -362,6 +364,7 @@ impl Host {
                 fn_impls: Mutex::new(HashMap::new()),
                 seen_calls: Mutex::new(Vec::new()),
                 dropped: Mutex::new(Vec::new()),
+                unhandled: Mutex::new(Vec::new()),
             }
         };
         let host = Arc::new(host);
@@ -423,6 +426,11 @@ impl Host {
                                 }
                             }
                             3 => self.dropped.lock().unwrap().push(ev.host_fn),
+                            4 => self
+                                .unhandled
+                                .lock()
+                                .unwrap()
+                                .push((ev.call, ev.status, bytes)),
                             _ => {
                                 self.done
                                     .lock()
@@ -1073,6 +1081,24 @@ function apply_first(fs: ((int) -> int throws never)[], x: int) -> int { fs[0](x
 function apply_hof(g: ((int) -> int throws never) -> int) -> int { g((x: int) -> int { x + 1 }) }
 function make_adders(n: int) -> ((int) -> int throws never)[] throws never {
     [(x: int) -> int { x + n }]
+}
+function spawn_fail_unawaited(code: int) -> int {
+    let _f = spawn {
+        throw Boom { code: code, msg: "lost" }
+    };
+    0
+}
+function spawn_fail_awaited(code: int) -> string {
+    let f = spawn {
+        throw Boom { code: code, msg: "seen" }
+    };
+    let r = {
+        let _ = await f;
+        "no"
+    } catch (e) {
+        _ => "caught",
+    };
+    r
 }
 function collect() -> int {
     baml.sys.collect_garbage();
@@ -3368,4 +3394,42 @@ fn shared_function_values_are_checked_against_their_types() {
         assert_eq!(v, json!("caught"));
     }
     assert_eq!(h.release(add10), OK);
+}
+
+/// K: a task a call started fails and nobody awaits it: once its future is
+/// collected, the host gets an `Unhandled` event (call id, the thrown value).
+/// A failure that was awaited produces none.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_unhandled_failures() {
+    let h = main_host();
+    let seen = h.call("spawn_fail_awaited", &W::new().arg().i64(41).bytes());
+    let v = h.returned("spawn_fail_awaited", h.wait(seen, Duration::from_secs(60)));
+    assert_eq!(v, json!("caught"));
+    let lost = h.call("spawn_fail_unawaited", &W::new().arg().i64(42).bytes());
+    let v = h.returned(
+        "spawn_fail_unawaited",
+        h.wait(lost, Duration::from_secs(60)),
+    );
+    assert_eq!(v, json!(0));
+    let reported = h.wait_for(Duration::from_secs(60), |h| {
+        // The child may still be running; collections find its future dead.
+        let _ = h.sync("collect", &[]);
+        h.unhandled.lock().unwrap().iter().any(|e| e.0 == lost)
+    });
+    assert!(reported, "no Unhandled event for call {lost}");
+    let events = h.unhandled.lock().unwrap().clone();
+    let (_, status, bytes) = events.iter().find(|e| e.0 == lost).unwrap();
+    assert_eq!(*status, THREW);
+    let err = h.dyn_dec(&mut Rd::new(bytes));
+    assert_eq!(err["class"], "Boom", "{err}");
+    assert_eq!(err["fields"]["code"], 42, "{err}");
+    // More collections: the awaited failure never reports.
+    for _ in 0..3 {
+        let _ = h.sync("collect", &[]);
+    }
+    assert!(
+        !h.unhandled.lock().unwrap().iter().any(|e| e.0 == seen),
+        "an awaited failure was reported"
+    );
 }

@@ -224,7 +224,17 @@ pub struct Scheduler {
     extra_roots: Mutex<Vec<(ExtraRootsFn, usize)>>,
     telemetry_hooks: Mutex<TelemetryHooks>,
     has_telemetry_hooks: AtomicBool,
+    /// Called when a spawned task of a service call ends with an error (see
+    /// [`TaskFailedHook`]), with its context (as an address).
+    task_failed_hook: Mutex<Option<(TaskFailedHook, usize)>>,
+    has_task_failed_hook: AtomicBool,
 }
+
+/// Called on the worker, outside any task, right after a spawned task whose
+/// `call_tag` is non-zero settled its future with an error: `(ctx, worker,
+/// call_tag, future, error)`. It must not allocate on the heap or park; the
+/// values stay valid only during the call.
+pub type TaskFailedHook = unsafe fn(*const c_void, &mut OSWorker, u64, Value, Value);
 
 unsafe impl Send for Scheduler {}
 unsafe impl Sync for Scheduler {}
@@ -313,6 +323,8 @@ impl Scheduler {
             extra_roots: Mutex::new(Vec::new()),
             telemetry_hooks: Mutex::new(TelemetryHooks::default()),
             has_telemetry_hooks: AtomicBool::new(false),
+            task_failed_hook: Mutex::new(None),
+            has_task_failed_hook: AtomicBool::new(false),
         });
 
         let raw_ptr = Arc::as_ptr(&sched).cast::<c_void>().cast_mut();
@@ -359,6 +371,32 @@ impl Scheduler {
     }
 
     /// Registers optional Phase 3 (`bex2_telemetry`) lifecycle hooks.
+    /// Sets (or clears) the hook for failed spawned tasks of service calls.
+    ///
+    /// # Safety
+    /// `ctx` must stay valid until the hook is cleared (or the scheduler dropped).
+    pub unsafe fn set_task_failed_hook(&self, hook: Option<(TaskFailedHook, *const c_void)>) {
+        *self.task_failed_hook.lock().unwrap() = hook.map(|(f, c)| (f, c as usize));
+        self.has_task_failed_hook
+            .store(hook.is_some(), Ordering::Release);
+    }
+
+    /// Runs the failed-task hook for `task` (a spawned task that settled its
+    /// future with `error`).
+    fn report_task_failure(&self, worker: &mut OSWorker, task: *mut BexTask, error: Value) {
+        if !self.has_task_failed_hook.load(Ordering::Acquire) {
+            return;
+        }
+        let t = unsafe { &*task };
+        if t.call_tag == 0 {
+            return;
+        }
+        let hook = *self.task_failed_hook.lock().unwrap();
+        if let Some((f, ctx)) = hook {
+            unsafe { f(ctx as *const c_void, worker, t.call_tag, t.future, error) };
+        }
+    }
+
     pub fn set_telemetry_hooks(&self, hooks: TelemetryHooks) {
         let any = hooks.on_worker_idle.is_some()
             || hooks.on_task_spawn.is_some()
@@ -1162,6 +1200,7 @@ impl Scheduler {
                     },
                 );
             }
+            self.report_task_failure(worker, task, msg);
         }
         self.finish_and_free_spawned_task(task);
     }
@@ -1546,6 +1585,9 @@ impl Scheduler {
                         self.wake_task(w, g);
                     });
                 }
+                if status == FUTURE_ERROR {
+                    self.report_task_failure(worker, task, exc);
+                }
             } else {
                 let res = t.boot_out;
                 unsafe {
@@ -1672,6 +1714,7 @@ impl Scheduler {
         let child_ref = unsafe { &mut *child };
         child_ref.future = future_val;
         child_ref.entry = body_val;
+        child_ref.call_tag = parent_ref.call_tag;
 
         if self.has_telemetry_hooks.load(Ordering::Acquire) {
             let hook = self.telemetry_hooks.lock().unwrap().on_task_spawn;
@@ -2304,6 +2347,7 @@ impl Scheduler {
         // SAFETY: as above.
         unsafe {
             (*task).cancel_token = Some(token);
+            (*task).call_tag = call.call_tag();
             (*task).service = Some(call);
         }
         task

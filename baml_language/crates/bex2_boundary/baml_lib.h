@@ -80,6 +80,9 @@ extern "C" {
                                            with baml_lib_host_reply(reply, ...) */
 #define BAML_LIB_EVENT_HOST_FN_DROPPED 3 /* the closure for host function `host_fn` was
                                            collected: the host may forget that function */
+#define BAML_LIB_EVENT_UNHANDLED 4      /* a task call `call` started failed and nobody
+                                           awaited it; status THREW or PANICKED, bytes = the
+                                           error self-describing (REFUSED: a message) */
 
 /* Status of a host function's answer (baml_lib_host_reply, baml_lib_reply_sync). */
 #define BAML_LIB_REPLY_RETURNED 0       /* bytes = the result, self-describing */

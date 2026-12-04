@@ -58,9 +58,9 @@ pub use pkg_init::{
     task_program_init_once, task_sleep_ns, task_spawn_simple, task_yield,
 };
 pub use scheduler::{
-    ExtraRootsFn, SERVICE_WORKER_STACK, Scheduler, SchedulerWakeGate, TelemetryHooks,
-    extract_delay_nanos, extract_instance_handle_arc, extract_owned_arc, extract_permit_hold,
-    monotonic_now_ns, wake_task_from_io,
+    ExtraRootsFn, SERVICE_WORKER_STACK, Scheduler, SchedulerWakeGate, TaskFailedHook,
+    TelemetryHooks, extract_delay_nanos, extract_instance_handle_arc, extract_owned_arc,
+    extract_permit_hold, monotonic_now_ns, wake_task_from_io,
 };
 pub use service::{ServiceCall, ServiceOutcome};
 pub use stack::{

@@ -12,7 +12,7 @@ use std::{
     ffi::c_void,
     mem::ManuallyDrop,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering},
     },
     thread::{self, Thread},
@@ -83,7 +83,6 @@ pub const EVENT_HOST_CALL: u32 = 2;
 /// The collector freed a host function value; the host may free its side.
 pub const EVENT_HOST_FN_DROPPED: u32 = 3;
 /// A task a call started ended with an error nobody awaited.
-#[allow(dead_code)]
 pub const EVENT_UNHANDLED: u32 = 4;
 
 /// What `next_event` reports about an event (its bytes are copied separately).
@@ -459,6 +458,17 @@ impl Library {
         })
     }
 
+    /// Installs the hooks that need the library's final address (it lives in
+    /// an `Arc` from here on): failed spawned tasks are watched for `Unhandled`.
+    pub fn install(self: &Arc<Self>) {
+        // SAFETY: the context is this library, which outlives the scheduler's
+        // use of the hook: `stop` clears it after joining the workers.
+        unsafe {
+            self.sched()
+                .set_task_failed_hook(Some((on_task_failed, Arc::as_ptr(self).cast::<c_void>())));
+        }
+    }
+
     /// The scheduler (see the field for who may call this).
     fn sched(&self) -> &Arc<Scheduler> {
         // SAFETY: `stop` drops it only after `stopped` is set and `active` is
@@ -493,6 +503,8 @@ impl Library {
         }
         self.deadlines.shutdown();
         self.sched().stop_service();
+        // SAFETY: no worker runs any more; clearing needs no context.
+        unsafe { self.sched().set_task_failed_hook(None) };
         self.sched()
             .remove_extra_roots(std::ptr::from_ref(&*self.handles).cast::<c_void>());
         self.sched().detach();
@@ -1101,6 +1113,91 @@ unsafe fn run_program_init(sched: &Arc<Scheduler>, boot: &mut OSWorker, init: Pr
     }
 }
 
+/// A failed task's error, kept until its future is collected: reported as
+/// `Unhandled` if nobody observed the failure by then, dropped otherwise.
+struct UnhandledNote {
+    sink: Weak<EventSink>,
+    call: u64,
+    status: Status,
+    bytes: Vec<u8>,
+}
+
+/// The scheduler's failed-task hook (on a worker, outside any task): the
+/// error is copied to bytes now (encoding reads the heap and never
+/// allocates), and the future is watched. Whether anyone awaited the task is
+/// known only when its future becomes garbage (see `Heap::watch_future`).
+unsafe fn on_task_failed(
+    ctx: *const c_void,
+    worker: &mut OSWorker,
+    call: u64,
+    future: Value,
+    error: Value,
+) {
+    // SAFETY: `install` passes the live library.
+    let lib = unsafe { &*ctx.cast::<Library>() };
+    let mut enc = Encoder::new(&lib.program, &lib.handles, worker);
+    // SAFETY: `error` is the live thrown value, held by the settled future.
+    let (status, bytes) = match unsafe { enc.encode_dynamic(error, 0) } {
+        // A handle in a report that may never be sent would never be released.
+        Ok(()) if enc.issued_handles() => {
+            enc.roll_back();
+            (
+                Status::Refused,
+                b"cannot copy the error: it holds a value that crosses as a handle".to_vec(),
+            )
+        }
+        Ok(()) => (
+            if is_panic(error) {
+                Status::Panicked
+            } else {
+                Status::Threw
+            },
+            std::mem::take(&mut enc.out),
+        ),
+        Err(e) => {
+            enc.roll_back();
+            (
+                Status::Refused,
+                format!("cannot copy the error: {e}").into_bytes(),
+            )
+        }
+    };
+    let note = Box::into_raw(Box::new(UnhandledNote {
+        sink: Arc::downgrade(&lib.events),
+        call,
+        status,
+        bytes,
+    }));
+    worker.watch_future(
+        future,
+        report_unhandled,
+        forget_unhandled,
+        note.cast::<c_void>(),
+    );
+}
+
+/// The failed task's future died unobserved: tell the host.
+unsafe extern "C" fn report_unhandled(data: *mut c_void) {
+    // SAFETY: the `Box<UnhandledNote>` made in `on_task_failed`, used once.
+    let note = unsafe { Box::from_raw(data.cast::<UnhandledNote>()) };
+    if let Some(sink) = note.sink.upgrade() {
+        sink.push(Event {
+            call: note.call,
+            kind: EVENT_UNHANDLED,
+            status: note.status,
+            bytes: note.bytes,
+            reply: 0,
+            host_fn: 0,
+        });
+    }
+}
+
+/// The failed task's future died after someone observed it: nothing to report.
+unsafe extern "C" fn forget_unhandled(data: *mut c_void) {
+    // SAFETY: as in `report_unhandled`.
+    drop(unsafe { Box::from_raw(data.cast::<UnhandledNote>()) });
+}
+
 /// Counts a thread in [`Library::active`] while it lives.
 struct Active<'a>(&'a Library);
 
@@ -1172,6 +1269,10 @@ impl Drop for Request {
 }
 
 impl ServiceCall for Request {
+    fn call_tag(&self) -> u64 {
+        self.call
+    }
+
     fn entry(&mut self, _worker: &mut OSWorker) -> Result<(TrampolineFn, usize), String> {
         let handle = match self.target {
             Target::Export(f, _) => return Ok((f.trampoline, f.param_count)),

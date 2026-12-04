@@ -194,6 +194,16 @@ When the collector frees the closure, the host gets `HOST_FN_DROPPED` with
 the id, and may forget the function. Host functions need task switching
 (aarch64 only for now).
 
+## Failures nobody awaited
+
+A task that a call spawned and that ended with an error nobody awaited is
+reported as an `UNHANDLED` event: the call's id, status Threw or Panicked,
+and the error, self-describing (status Refused and a message when the error
+cannot be copied without a handle). The library knows nobody awaited it only
+when the collector finds the task's future unreachable, so the event comes
+after a collection, possibly long after the call returned. An awaited failure
+never produces one. Tasks still referenced at shutdown are not reported.
+
 ## Arguments
 
 The argument bytes of a call are the parameters in order, each preceded by a

@@ -64,6 +64,11 @@ impl<'a> Encoder<'a> {
 
     /// Releases the handles this encoding created (after an error: the host
     /// never learns their ids).
+    /// Whether this encoding issued any handle.
+    pub fn issued_handles(&self) -> bool {
+        !self.added.is_empty()
+    }
+
     pub fn roll_back(&mut self) {
         for h in self.added.drain(..) {
             self.handles.release(h);
