@@ -397,10 +397,7 @@ test "llm_function_returning_interface_enumerates_implementors_in_schema" {
     AssertNoInterfaceErrors(
         {
             "llm_function_returning_interface_enumerates_implementors_in_schema.baml": `
-                client<llm> GPT4o {
-                    provider openai
-                    options { model "gpt-4o" }
-                }
+                const GPT4o = openai.ResponsesClient.new(model = "gpt-4o");
                 interface Animal {
                     function speak(self) -> string throws never
                 }

@@ -1191,7 +1191,7 @@ fn reflect_package_resolution_uses_ordinary_builtin_items() {
     // Joins the stdlib `reflect` root: reflect is its own root package.
     db.file(
         "<builtin>/reflect/raw_only.baml",
-        "interface RawOnly {}\nclient raw_only = openai.ResponsesClient.new(model = \"gpt-4\");\n",
+        "interface RawOnly {}\nconst raw_only = openai.ResponsesClient.new(model = \"gpt-4\");\n",
     );
     db.file(
         "main.baml",

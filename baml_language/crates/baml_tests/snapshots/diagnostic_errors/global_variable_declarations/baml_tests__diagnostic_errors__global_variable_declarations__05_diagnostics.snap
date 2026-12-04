@@ -49,11 +49,11 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [validation] E0011
 
-  × name `Duplicated` defined 2 times as: let, function
+  × name `Duplicated` defined 2 times as: const, function
     ╭─[declarations.baml:27:7]
  27 │ const Duplicated = 8;
     ·       ─────┬────
-    ·            ╰── first defined as let here
+    ·            ╰── first defined as const here
     ╰────
     ╭─[declarations.baml:29:10]
  29 │ function Duplicated() -> int {

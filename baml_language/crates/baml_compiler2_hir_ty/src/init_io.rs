@@ -5,12 +5,7 @@
 //!
 //! Every **top-level binding with an initializer** is evaluated once, eagerly,
 //! by the synthesized `$init` chainer that `baml_compiler2_emit` appends to the
-//! program tail. Two surfaces produce one: a global variable (`const NAME =
-//! <expr>;` at file scope) and `client Foo = <expr>;`, which
-//! `lower_client_value_def` lowers to a
-//! [`LetOrigin::Client`][baml_compiler2_ast::ast::LetOrigin] top-level let.
-//! The analysis is keyed on the *item* (every [`LetLoc`]), not on either
-//! keyword.
+//! program tail. The analysis checks each global initializer by its [`LetLoc`].
 //!
 //! `$init` runs when the engine is *created*, before any host request, on a
 //! path that cannot suspend: the VM has no scheduler turn to yield into yet.
@@ -380,7 +375,6 @@ pub fn let_init_io_diagnostics<'db>(
         return Vec::new();
     };
     let data = baml_compiler2_hir::item_data::let_data(db, let_loc);
-    let is_client = matches!(data.origin, baml_compiler2_ast::ast::LetOrigin::Client);
 
     // Every offending site in the initializer, as (anchor, effect, via):
     // direct `await`s, then each call hop. The first in source order wins.
@@ -411,19 +405,16 @@ pub fn let_init_io_diagnostics<'db>(
     let error = match effect {
         InitEffect::Io(sysop) => TirTypeError::InitIoNotAllowed {
             declaration,
-            is_client,
             sysop,
             via,
         },
         InitEffect::Spawn => TirTypeError::InitSuspendNotAllowed {
             declaration,
-            is_client,
             operation: "spawn",
             via,
         },
         InitEffect::Await => TirTypeError::InitSuspendNotAllowed {
             declaration,
-            is_client,
             operation: "await",
             via,
         },

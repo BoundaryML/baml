@@ -67,7 +67,7 @@ pub struct PackageInterface<N: Head = DeclName> {
     pub types: IndexMap<Vec<Name>, IndexMap<Name, ExportedType<N>>>,
     /// All exported free functions: namespace path -> name -> `ExportedFunction`
     pub functions: IndexMap<Vec<Name>, IndexMap<Name, ExportedFunction<N>>>,
-    /// All exported top-level bindings — global variables and clients:
+    /// All exported global variables:
     /// namespace path -> name -> `ExportedValue`. A consumer reads one by the
     /// slot its package's `$init` filled.
     pub values: IndexMap<Vec<Name>, IndexMap<Name, ExportedValue<N>>>,

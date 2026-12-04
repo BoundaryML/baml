@@ -8,11 +8,11 @@ use baml_syntax::{
     Token,
     nodes::{
         AnyDoc, AnyFunctionBody, AnyLlmField, AnyType, AssocTypeDecl, AssocTypeDef, Attribute,
-        ClassDef, ClientField, ClientValueDef, DefaultValue, Directive, DocLine, EnumDef,
-        EnumVariant, Field, FunctionDef, GenericParamList, HeaderLine, ImplementsBlock,
-        ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, LlmBody, MethodSig, Name, Param,
-        ParamList, PromptField, RequiresClause, ReturnType, TestDef, ThrowsClause, ToolsField,
-        TypeAliasDef, TypeAscription, WithClause,
+        ClassDef, ClientField, DefaultValue, Directive, DocLine, EnumDef, EnumVariant, Field,
+        FunctionDef, GenericParamList, HeaderLine, ImplementsBlock, ImplementsFor, InterfaceDef,
+        InterfaceFieldLink, LetItem, LlmBody, MethodSig, Name, Param, ParamList, PromptField,
+        RequiresClause, ReturnType, TestDef, ThrowsClause, ToolsField, TypeAliasDef,
+        TypeAscription, WithClause,
     },
     token::{Token, TokenIdx, TokenSet},
     tree::{AnyNodeId, Id, List, Missing, NodeUnion},
@@ -717,28 +717,6 @@ impl FormatNode for TypeAliasDef {
                     Doc::SPACE,
                     f.token(eq),
                     f.after_operator([eq.idx], f.tree.present(node.ty)),
-                ]),
-            ),
-            f.separator(node.semi, ";"),
-        ])
-    }
-}
-
-/// `client Name = value;`
-impl FormatNode for ClientValueDef {
-    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        let node = f.tree.get(id);
-        f.docs.concat([
-            f.docs(node.docs, node.kw.idx),
-            f.token(node.kw),
-            Doc::SPACE,
-            f.node(node.name),
-            f.continuation(
-                AnyNodeId::of(node.name),
-                f.docs.concat([
-                    Doc::SPACE,
-                    f.token(node.eq),
-                    f.assigned([node.eq.idx], f.tree.present(node.value)),
                 ]),
             ),
             f.separator(node.semi, ";"),

@@ -203,7 +203,6 @@ module.exports = grammar({
         $.implements_for_declaration,
         $.function_declaration,
         $.client_declaration,
-        $.client_value_declaration,
         $.generator_declaration,
         $.retry_policy_declaration,
         $.template_string_declaration,
@@ -432,20 +431,6 @@ module.exports = grammar({
       ),
 
     client_type: ($) => seq('<', field('kind', $.identifier), '>'),
-
-    // `client Fast = openai.ResponsesClient.new(model = "gpt-6-luna");`
-    // binds a client value. The config-block form above is legacy; the real
-    // parser still accepts it so it can point at the migration.
-    client_value_declaration: ($) =>
-      prec.right(
-        seq(
-          'client',
-          field('name', $.identifier),
-          '=',
-          field('value', $._expression),
-          optional(';'),
-        ),
-      ),
 
     generator_declaration: ($) =>
       seq(

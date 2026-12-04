@@ -197,7 +197,7 @@ test "coerce refuses a json value that contains itself" {
     )
 }
 
-client NonFiniteClient = openai.GenericClient.new(
+const NonFiniteClient = openai.GenericClient.new(
     model = "non-finite-test",
     base_url = "http://localhost:1234/v1",
 );

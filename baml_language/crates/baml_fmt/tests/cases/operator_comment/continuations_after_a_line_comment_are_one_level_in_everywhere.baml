@@ -1,7 +1,7 @@
 type X // c
 = int;
 
-client K // c
+const K // c
 = "x";
 
 class C {

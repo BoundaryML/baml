@@ -200,9 +200,4 @@ class FunctionSpec<Out> {
     function requested_model(self) -> string {
         self.default_client.requested_model()
     }
-
-    // NOTE: `client` is a keyword, so the default client is read as the
-    // `default_client` field rather than a `client()` getter. Holding an
-    // eager value is safe because client construction is pure — credentials
-    // resolve from the environment at request time, never in `new()`.
 }

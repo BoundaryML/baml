@@ -17,7 +17,7 @@ use sys_native::SysOpsExt;
 const SUCCESSFUL_INIT_SOURCE: &str = r####"
 function main() -> bool {
   let pkg = reflect.Package.compile({ "schema.baml": `
-client InitClient = openai.ResponsesClient.new(
+const InitClient = openai.ResponsesClient.new(
     model = "unused-network-free-init-check",
     api_key = "unused",
 );
@@ -34,7 +34,7 @@ class Ready { value string }
 const REJECTED_INIT_SOURCE: &str = r####"
 function main() -> null {
   reflect.Package.compile({ "schema.baml": `
-client InitClient = openai.ResponsesClient.new(
+const InitClient = openai.ResponsesClient.new(
     model = "unused-network-free-init-check",
     api_key = "unused",
 );

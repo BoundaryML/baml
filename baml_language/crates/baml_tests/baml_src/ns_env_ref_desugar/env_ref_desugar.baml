@@ -3,9 +3,9 @@
 // It used to desugar to `baml.env.get_or_panic("X")` — an eager read. That was
 // wrong in two ways:
 //
-//   1. `client Foo = ...` declarations are evaluated during `$init`, which
+//   1. `const Foo = ...` declarations are evaluated during `$init`, which
 //      cannot perform io. An eager env read there died at runtime with an
-//      opaque `InitFailed`. The `client EnvRefDesugarClient = ...` declaration
+//      opaque `InitFailed`. The `const EnvRefDesugarClient = ...` declaration
 //      below is that exact repro; today it is a passing test.
 //   2. Hosts routinely load secrets *after* the runtime initializes, so a
 //      snapshot taken at declaration time is stale.
@@ -63,20 +63,20 @@ function EnvRefExplicit() -> string {
     r.or("explicit-fallback")
 }
 
-// ─── the `$init` repro: a client declaration reading env ─────────────────────
+// ─── the `$init` repro: a global initializer reading env ─────────────────────
 
 // THIS DECLARATION IS THE TEST. It is evaluated during `$init`, which cannot
 // do io. With the old eager desugar the `env.X` read here aborted startup with
 // `InitFailed`; with the late-bound `Ref` the field just holds the name, and
 // the credential is read when a request is built.
-client EnvRefDesugarClient = openai.ResponsesClient.new(
+const EnvRefDesugarClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = env.BAML_TEST_ENV_REF_UNSET,
     base_url = "http://localhost:1234",
 );
 
 // Reaching the client value at all proves `$init` completed. (Member access
-// straight off a top-level `client`/`let` binding does not resolve today —
+// straight off a global binding does not resolve today —
 // `EnvRefDesugarClient.requested_model()` reports `unresolved name: requested_model` — so bind it to an
 // `ai.Client` local first and dispatch through the interface.)
 function EnvRefClientId() -> string {
@@ -167,11 +167,11 @@ test "env_ref_explicit_ref_matches_sugar" {
     assert.equal(EnvRefExplicit(), "explicit-fallback")
 }
 
-test "env_ref_client_declaration_initializes" {
+test "env_ref_client_global_initializes" {
     assert.equal(EnvRefClientId(), "gpt-4o-mini")
 }
 
-test "env_ref_client_declaration_reaches_spec" {
+test "env_ref_client_global_reaches_spec" {
     assert.equal(EnvRefDesugarFnClientId(), "gpt-4o-mini")
 }
 

@@ -28,7 +28,7 @@ async fn vertex_project_id_accepts_late_bound_env_ref_in_preview() {
     }
 
     let source = r#"
-client Vertex = google.VertexClient.new(
+const Vertex = google.VertexClient.new(
   model = "gemini-test",
   project_id = env.VERTEX_PROJECT_ID,
   location = "us-central1",

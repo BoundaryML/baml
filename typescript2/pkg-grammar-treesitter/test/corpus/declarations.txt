@@ -885,18 +885,20 @@ let y = {
           (number))))))
 
 ==================
-client value declarations
+client values bound with const
 ==================
 
-client Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
+const Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
 
-client Smart = anthropic.Client.new(model = "claude-sonnet-5-5");
+const Smart = anthropic.Client.new(model = "claude-sonnet-5-5");
 
 ---
 
 (source_file
-  (client_value_declaration
-    (identifier)
+  (let_declaration
+    (type_pattern
+      (type_path
+        (identifier)))
     (call_expression
       (member_expression
         (member_expression
@@ -912,8 +914,10 @@ client Smart = anthropic.Client.new(model = "claude-sonnet-5-5");
           (member_expression
             (identifier)
             (property_identifier))))))
-  (client_value_declaration
-    (identifier)
+  (let_declaration
+    (type_pattern
+      (type_path
+        (identifier)))
     (call_expression
       (member_expression
         (member_expression
