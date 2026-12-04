@@ -358,9 +358,6 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
         Ty::String => out.push_str("string"),
         Ty::Uint8Array => out.push_str("bytes"),
         Ty::Bigint => out.push_str("bigint"),
-        // The library describes a bigint literal as plain `bigint` (it does
-        // not carry the value yet); the value is checked on the host.
-        Ty::Literal(baml_base::Literal::Bigint(_), ..) => out.push_str("bigint"),
         Ty::Literal(lit, ..) => {
             let _ = write!(out, "lit:{}", literal_shape(lit));
         }
@@ -1626,14 +1623,14 @@ pub(crate) fn function_bodies(
         #(#binds)*
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
-            .call_sync(#number, 0, #args)
+            .call_sync(#number, ::std::option::Option::None, #args)
     };
     let async_ = quote! {
         #(#converts)*
         #(#binds)*
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
-            .call(#number, 0, #args)
+            .call(#number, ::std::option::Option::None, #args)
             .await
     };
     let sync_with = quote! {
@@ -1743,8 +1740,7 @@ pub(crate) fn root_items() -> TokenStream {
         #[doc(inline)]
         pub use ::baml_bridge;
 
-        /// Per-call options. On the native back end only the timeout exists;
-        /// the library refuses a non-zero timeout until it supports deadlines.
+        /// Per-call options. On the native back end only the timeout exists.
         #[derive(Debug, Clone, Default)]
         pub struct BamlOptions {
             timeout_ms: ::std::option::Option<::core::primitive::u32>,
@@ -1753,7 +1749,7 @@ pub(crate) fn root_items() -> TokenStream {
             pub fn new() -> Self { Self::default() }
             pub fn timeout_ms(mut self, timeout: ::core::primitive::u32) -> Self { self.timeout_ms = ::std::option::Option::Some(timeout); self }
             #[doc(hidden)]
-            pub fn timeout_ms_value(&self) -> ::core::primitive::u64 { self.timeout_ms.map_or(0, ::core::convert::From::from) }
+            pub fn timeout_ms_value(&self) -> ::std::option::Option<::core::primitive::u32> { self.timeout_ms }
         }
         impl ::std::convert::From<&BamlOptions> for BamlOptions {
             fn from(value: &BamlOptions) -> Self { value.clone() }

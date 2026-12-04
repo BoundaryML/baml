@@ -248,6 +248,7 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
         | (L::BigInt, S::BigInt)
         | (L::Dynamic, S::Unknown) => true,
         (L::Literal(v), S::Literal(s)) => crate::library::literal_spelling(v) == *s,
+        (L::BigIntLiteral(v), S::Literal(s)) => format!("{v}n") == *s,
         (L::Class(id) | L::Enum(id), S::Named(name)) => linked
             .described(*id)
             .is_some_and(|def| def.qualified == *name),

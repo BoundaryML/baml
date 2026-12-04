@@ -38,8 +38,16 @@ pub enum ServiceOutcome {
 /// Plain Rust data: the GC never reads it, and the thread that submits it never
 /// touches the heap.
 pub trait ServiceCall: Send {
+    /// A tag for this call, copied to its task and every task it spawns
+    /// (`BexTask::call_tag`), so hooks can tell which call a task belongs to.
+    fn call_tag(&self) -> u64 {
+        0
+    }
+
     /// The C-ABI trampoline of the function to run and its argument count.
-    fn entry(&self) -> (TrampolineFn, usize);
+    /// Called on the task's first run, on the worker (it may read the heap
+    /// without allocating). An error finishes the call as refused.
+    fn entry(&mut self, worker: &mut OSWorker) -> Result<(TrampolineFn, usize), String>;
 
     /// Decodes the argument bytes into `args[0..argc]`, which is pre-filled with
     /// `null` and scanned by the GC (it lives in the task slot).

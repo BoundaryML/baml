@@ -1113,6 +1113,7 @@ impl Relocator<'_> {
             param_names: sig.param_names.clone(),
             param_types: sig.param_types.iter().map(|t| self.template(t)).collect(),
             param_has_default: sig.param_has_default.clone(),
+            param_default_digests: sig.param_default_digests.clone(),
             return_type: self.template(&sig.return_type),
             throws_type: self.template(&sig.throws_type),
             docstring: sig.docstring.clone(),

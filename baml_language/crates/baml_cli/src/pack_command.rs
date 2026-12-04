@@ -397,7 +397,16 @@ impl PackArgs {
             }
             targets.iter().map(|t| t.func_id).collect()
         } else {
-            all.funcs
+            // Free functions, then the methods of the project's classes.
+            let mut funcs = all.funcs;
+            let pkg = linked.package(linked.root_package);
+            funcs.extend(pkg.func_range.clone().map(FuncId::new).filter(|&fid| {
+                let (_, lf) = linked.func(fid);
+                matches!(lf.key, FuncKey::Method { .. })
+                    && lf.body.origin.is_user_callable()
+                    && matches!(lf.body.kind, MirFunctionKind::Bytecode(_))
+            }));
+            funcs
                 .into_iter()
                 .filter(
                     |&f| match baml_cranelift::shared_library_refusal(linked, f) {

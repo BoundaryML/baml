@@ -233,10 +233,10 @@ fn function_bodies_call_the_library_by_number_with_a_checked_shape() {
         "{lib}"
     );
     assert!(lib.contains(&flat(
-        "crate::_native::library().map_err(::baml_bridge::Error::Sdk)?.call_sync(0usize, 0,"
+        "crate::_native::library().map_err(::baml_bridge::Error::Sdk)?.call_sync(0usize, ::std::option::Option::None,"
     )));
     assert!(lib.contains(&flat("pub async fn birthday(")));
-    assert!(lib.contains(&flat(".call(0usize, 0,")));
+    assert!(lib.contains(&flat(".call(0usize, ::std::option::Option::None,")));
     assert!(lib.contains(&flat(
         "|r: &mut ::baml_bridge::Reader<'_>| ::baml_bridge::codec::Decode::decode(r),"
     )));
@@ -714,7 +714,7 @@ fn primitive_types_are_named_by_full_path() {
 }
 
 #[test]
-fn bigint_literals_cross_as_bigint_and_are_checked_on_the_host() {
+fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
     let f = name("user", &[], "big5");
     let mut pool = SymbolPool::new();
     let lit = Ty::Literal(
@@ -728,7 +728,7 @@ fn bigint_literals_cross_as_bigint_and_are_checked_on_the_host() {
     let generated = generate(&pool);
     let native = flat(text(&generated, "src/_native.rs"));
     assert!(
-        native.contains(&flat(r#"shape: "(x:bigint)->bigint","#)),
+        native.contains(&flat(r#"shape: "(x:lit:5n)->lit:5n","#)),
         "{native}"
     );
     let lib = flat(text(&generated, "src/lib.rs"));

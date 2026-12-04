@@ -93,6 +93,9 @@ pub(crate) enum DescribedTy {
     Bytes,
     BigInt,
     Literal(Json),
+    /// A bigint literal (`5n`), its value in decimal: typed bytes of a
+    /// `bigint`.
+    BigIntLiteral(String),
     Class(u32),
     Enum(u32),
     Optional(Box<DescribedTy>),
@@ -118,6 +121,9 @@ impl DescribedTy {
             "string" => Self::String,
             "bytes" | "uint8array" => Self::Bytes,
             "bigint" => Self::BigInt,
+            "literal" if ty["bigint"].as_bool() == Some(true) => {
+                Self::BigIntLiteral(ty["value"].as_str().unwrap_or("").to_string())
+            }
             "literal" => Self::Literal(ty["value"].clone()),
             "class" => Self::Class(id()),
             "enum" => Self::Enum(id()),
@@ -285,6 +291,7 @@ fn typed(
         DescribedTy::Bytes => Value::Bytes(r.bytes()?),
         DescribedTy::BigInt => Value::BigInt(r.bigint()?),
         DescribedTy::Literal(v) => literal_value(v),
+        DescribedTy::BigIntLiteral(_) => Value::BigInt(r.bigint()?),
         DescribedTy::Class(id) => instance(r, linked, *id, d)?,
         DescribedTy::Enum(id) => {
             let index = r.u32()?;
@@ -509,6 +516,7 @@ fn write_typed_inner(value: &Value, ty: &DescribedTy, w: &mut Writer<'_>, linked
         (DescribedTy::String, Value::String(s)) => w.str(s),
         (DescribedTy::Bytes, Value::Bytes(b)) => w.bytes(b),
         (DescribedTy::BigInt, Value::BigInt(b)) => w.bigint(b),
+        (DescribedTy::BigIntLiteral(v), Value::BigInt(b)) if b.to_string() == *v => w.bigint(b),
         (DescribedTy::Class(id), Value::Instance { class, fields }) => {
             // The instance must be of the declared class, not merely one
             // with a compatible layout.

@@ -603,6 +603,12 @@ pub enum TypeKind {
 /// boundary) must not, because compiled code still assumes the declared type.
 pub const TYPE_FLAG_ERASED: u32 = 1;
 
+/// [`TypeObject::flags`] on a `Bigint` type: the type is one bigint literal
+/// (`5n`), whose decimal digits (a leading `-` when negative) are the
+/// `literal_tag` bytes at `literal_payload`. The runtime treats it as
+/// `bigint`; a library boundary checks the value.
+pub const TYPE_FLAG_LITERAL_BIGINT: u32 = 2;
+
 /// Tag `TYPE`: runtime type descriptor used for `is`, JSON encode/decode, and CLI parsing.
 #[repr(C, align(16))]
 pub struct TypeObject {

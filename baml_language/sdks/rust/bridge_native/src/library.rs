@@ -67,7 +67,7 @@ const TARGET_EXPORT: u32 = 0;
 const EVENT_FINISHED: u32 = 1;
 
 /// The byte format this crate reads and writes (`bex2_boundary/README.md`).
-const FORMAT: u64 = 3;
+const FORMAT: u64 = 5;
 
 #[repr(C)]
 struct Config {
@@ -81,8 +81,10 @@ struct Config {
 struct CallResult {
     call: u64,
     status: u32,
-    reserved: u32,
+    kind: u32,
     len: u64,
+    reply: u64,
+    host_fn: u64,
 }
 
 #[repr(C)]
@@ -92,6 +94,8 @@ struct Event {
     kind: u32,
     status: u32,
     len: u64,
+    reply: u64,
+    host_fn: u64,
 }
 
 type InitFn = unsafe extern "C" fn(*const Config, *mut u8, usize, *mut usize) -> i32;
@@ -567,6 +571,9 @@ mod shape {
             DescribedTy::Literal(value) => {
                 let _ = write!(out, "lit:{}", literal(value));
             }
+            DescribedTy::BigIntLiteral(value) => {
+                let _ = write!(out, "lit:{value}n");
+            }
             // Classes and enums by name: their bodies have their own shape.
             DescribedTy::Class(id) | DescribedTy::Enum(id) => {
                 let name = linked.described(*id).map_or("?", |d| d.qualified.as_str());
@@ -1006,7 +1013,7 @@ impl Library {
     pub fn call_sync<T, E>(
         &self,
         function: usize,
-        timeout_ms: u64,
+        timeout_ms: Option<u32>,
         encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
@@ -1014,6 +1021,9 @@ impl Library {
         let link = self.linked.function(function)?;
         let id = link.id;
         let api = &self.shared.api;
+        let Some(timeout_ms) = deadline(timeout_ms)? else {
+            return self.finish(TIMED_OUT, &[], decode, thrown);
+        };
         BUFFERS.with(|cell| {
             // A decoder never calls back into BAML, so the buffers are free
             // here; a fresh pair keeps a nested use correct anyway.
@@ -1081,13 +1091,16 @@ impl Library {
     pub async fn call<T, E>(
         &'static self,
         function: usize,
-        timeout_ms: u64,
+        timeout_ms: Option<u32>,
         encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
     ) -> Result<T, Error<E>> {
         let link = self.linked.function(function)?;
         let id = link.id;
+        let Some(timeout_ms) = deadline(timeout_ms)? else {
+            return self.finish(TIMED_OUT, &[], decode, thrown);
+        };
         let mut args = Vec::new();
         {
             let mut w = Writer::new(&mut args, &self.linked);
@@ -1184,6 +1197,19 @@ impl Library {
     fn dynamic(&self, bytes: &[u8]) -> Value {
         let mut r = Reader::new(bytes, &self.linked);
         decode_dynamic(&mut r).unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>")))
+    }
+}
+
+/// The deadline a call's `timeout_ms` option gives the library (0: none),
+/// checked as today's back end checks it: more than 2,147,483,647 ms is
+/// refused before the call, and 0 (`None` here) times the call out before
+/// it runs (the library reads 0 as "no deadline").
+fn deadline(timeout_ms: Option<u32>) -> Result<Option<u64>, SdkError> {
+    match timeout_ms {
+        None => Ok(Some(0)),
+        Some(0) => Ok(None),
+        Some(t) if t > 2_147_483_647 => Err(SdkError::new("timeout_ms exceeds 2147483647")),
+        Some(t) => Ok(Some(u64::from(t))),
     }
 }
 
