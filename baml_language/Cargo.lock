@@ -720,6 +720,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "baml_heap2"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_heap2_types",
+ "baml_type",
+]
+
+[[package]]
+name = "baml_heap2_types"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_heap2_types_macros",
+ "baml_type",
+ "bitflags 2.11.1",
+ "paste",
+ "ptr_meta",
+]
+
+[[package]]
+name = "baml_heap2_types_macros"
+version = "0.0.0-beta"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
 name = "baml_ide"
 version = "0.0.0-beta"
 dependencies = [
@@ -6130,6 +6158,26 @@ checksum = "4dcd034599e63b970727f70d79e02d62390a4a84f7c6b827c27c46d5ac3fa622"
 dependencies = [
  "ar_archive_writer",
  "cc",
+]
+
+[[package]]
+name = "ptr_meta"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "743da816b98c921cdbe8628ef7381b76f25ecf4da599fc80aca90eae7ef70cc0"
+dependencies = [
+ "ptr_meta_derive",
+]
+
+[[package]]
+name = "ptr_meta_derive"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c8d9ca532f185d5d4db7a7c9d51420b452168ea1c2b913953281bd6fe1fcbd0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
 ]
 
 [[package]]
