@@ -630,6 +630,13 @@ impl std::ops::Deref for Members {
 /// See [`Flat`]. Type objects are interned per type, so a type repeated
 /// through nesting or an alias is the same pointer. Any other type is its
 /// own one-member view.
+///
+/// The compiler already emits optional and union type objects in this form
+/// (`normalize_union_keys` in `baml_cranelift`): a union's members are never
+/// null, optional or union, and an optional holds one member or one such
+/// union. Then the flat view is the type object's own members, which `checks`
+/// builds assert. The walk stays as a guard for a library packed by a
+/// compiler that left an optional union nested inside a union.
 pub fn flatten(t: &TypeObject) -> Flat {
     fn walk(ty: *const TypeObject, flat: &mut Flat, depth: usize) {
         // SAFETY: a non-null type pointer is a static type object.
@@ -672,7 +679,37 @@ pub fn flatten(t: &TypeObject) -> Flat {
         return flat;
     }
     walk(t, &mut flat, 0);
+    #[cfg(feature = "checks")]
+    assert_already_flat(t, &flat);
     flat
+}
+
+/// `checks` builds: the compiler emitted `t` flat, so [`flatten`] returned
+/// exactly its own members (a union's members; an optional's inner type, or
+/// that inner union's members) and found null only in an optional.
+#[cfg(feature = "checks")]
+fn assert_already_flat(t: &TypeObject, flat: &Flat) {
+    let own: &[*const TypeObject] = match t.kind {
+        TypeKind::Union => type_args(t),
+        TypeKind::Optional => match type_args(t) {
+            &[inner] if !inner.is_null() => {
+                // SAFETY: a non-null type pointer is a static type object.
+                let inner = unsafe { &*inner };
+                if inner.kind == TypeKind::Union {
+                    type_args(inner)
+                } else {
+                    type_args(t)
+                }
+            }
+            args => args,
+        },
+        _ => return,
+    };
+    assert!(
+        flat.nullable == (t.kind == TypeKind::Optional) && flat.members.as_slice() == own,
+        "the compiler emitted a {:?} type object that is not flat",
+        t.kind
+    );
 }
 
 /// Type arguments of a type object (`list` element, `map` key and value, tuple

@@ -449,6 +449,73 @@ function main_test() -> string throws never {
     assert_eq!(out, "int:42|str:hi|none|78|true");
 }
 
+/// `(int | string)? | bool` and `(int | bool)? | bool` are flat unions to the type
+/// checker; the native type keys must be flat too (one `Optional(Union[...])`, no
+/// union nested in a union, no member twice). Exercises member matches, a type test
+/// against the whole union, and JSON decode/encode through the union type objects.
+#[test]
+fn e2e_optional_union_member_is_flattened() {
+    let src = r#"
+class Holder {
+    a: (int | string)? | bool,
+    b: (int | bool)? | bool,
+}
+
+function pick_a(n: int) -> (int | string)? | bool throws never {
+    if (n == 0) { 7 } else if (n == 1) { "s" } else if (n == 2) { true } else { null }
+}
+
+function pick_b(n: int) -> (int | bool)? | bool throws never {
+    if (n == 0) { 8 } else if (n == 1) { false } else { null }
+}
+
+function show_a(v: (int | string)? | bool) -> string throws never {
+    match (v) {
+        let i: int => `int:${i}`,
+        let s: string => `str:${s}`,
+        let b: bool => `bool:${b}`,
+        null => "null",
+    }
+}
+
+function show_b(v: (int | bool)? | bool) -> string throws never {
+    match (v) {
+        let i: int => `int:${i}`,
+        let b: bool => `bool:${b}`,
+        null => "null",
+    }
+}
+
+function in_a(x: int | string | bool | float | null) -> string throws never {
+    match (x) {
+        let v: (int | string)? | bool => `a:${show_a(v)}`,
+        let f: float => `float:${f}`,
+    }
+}
+
+function main_test() -> string throws baml.json.DecodeError | baml.json.ParseError | baml.json.SerializationError {
+    let a = `${show_a(pick_a(0))},${show_a(pick_a(1))},${show_a(pick_a(2))},${show_a(pick_a(3))}`;
+    let b = `${show_b(pick_b(0))},${show_b(pick_b(1))},${show_b(pick_b(2))}`;
+    let t = `${in_a(3)},${in_a(1.5)},${in_a(null)},${in_a(false)}`;
+    let h1: Holder = baml.json.decode<Holder>(`{"a":"x","b":true}`);
+    let h2: Holder = baml.json.decode<Holder>(`{"a":null,"b":5}`);
+    let h3: Holder = baml.json.decode<Holder>(`{"a":false,"b":null}`);
+    let d = `${show_a(h1.a)}/${show_b(h1.b)},${show_a(h2.a)}/${show_b(h2.b)},${show_a(h3.a)}/${show_b(h3.b)}`;
+    let v: (int | string)? | bool = baml.json.decode<(int | string)? | bool>("12");
+    let e = baml.json.stringify(Holder { a: 4, b: false });
+    `${a}|${b}|${t}|${d}|${show_a(v)}|${e}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(
+        out,
+        "int:7,str:s,bool:true,null|int:8,bool:false,null\
+         |a:int:3,float:1.5,a:null,a:bool:false\
+         |str:x/bool:true,null/int:5,bool:false/null\
+         |int:12|{\"a\":4,\"b\":false}"
+    );
+}
+
 // ============================================================================
 // 4. Closures over mutable cells, Array.map (inlined loop_form), bound methods
 // ============================================================================
