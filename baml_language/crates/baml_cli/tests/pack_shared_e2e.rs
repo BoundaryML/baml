@@ -1090,6 +1090,17 @@ function big_lit_text() -> string throws never { `${9223372036854775808n}` }
 function pick_big(flag: bool) -> 1n | 2n throws never {
     if (flag) { 1n } else { 2n }
 }
+function oob(i: int) -> int {
+    let a = [1, 2, 3];
+    a[i]
+}
+function missing_key(k: string) -> int {
+    let m: map<string, int> = { "a": 1 };
+    m[k]
+}
+function recurse_forever(n: int) -> int {
+    recurse_forever(n + 1) + 1
+}
 function opt_union(x: (int | string)?) -> (int | string)? throws never { x }
 function union_opt_member(x: (int | string)? | bool) -> (int | string)? | bool throws never { x }
 type OptUnionOrBool = (int | string)? | bool;
@@ -3549,6 +3560,33 @@ fn shared_bigint_literal_types() {
         r.1,
         [&1u32.to_le_bytes()[..], &[0], &1u32.to_le_bytes(), &[2]].concat()
     );
+}
+
+/// Panics the runtime raises as message strings reach the host as instances
+/// of their `baml.panics` class, with status Panicked, like `baml.sys.panic`.
+#[test]
+fn shared_runtime_panics_are_classes() {
+    let h = main_host();
+    let panic_of = |f: &str, args: Vec<u8>| {
+        let r = h.sync(f, &args);
+        assert_eq!(r.0, PANICKED, "{f}: {}", text(&r));
+        h.dyn_dec(&mut Rd::new(&r.1))
+    };
+    let v = panic_of("oob", W::new().arg().i64(7).bytes());
+    assert_eq!(v["class"], "baml.panics.IndexOutOfBounds", "{v}");
+    assert_eq!(
+        (v["fields"]["index"].clone(), v["fields"]["length"].clone()),
+        (json!(7), json!(3))
+    );
+    let v = panic_of("missing_key", W::new().arg().str("zz").bytes());
+    assert_eq!(v["class"], "baml.panics.MapKeyNotFound", "{v}");
+    assert_eq!(v["fields"]["key"], "zz");
+    let v = panic_of("divide", W::new().arg().i64(1).arg().i64(0).bytes());
+    assert_eq!(v["class"], "baml.panics.DivisionByZero", "{v}");
+    if cfg!(target_arch = "aarch64") {
+        let v = panic_of("recurse_forever", W::new().arg().i64(0).bytes());
+        assert_eq!(v["class"], "baml.panics.StackOverflow", "{v}");
+    }
 }
 
 /// K: a task a call started fails and nobody awaits it: once its future is

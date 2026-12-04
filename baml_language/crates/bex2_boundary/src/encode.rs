@@ -32,6 +32,57 @@ use crate::{
     },
 };
 
+/// A field of a runtime panic, as reported to the host.
+pub enum PanicField {
+    Int(i64),
+    Str(String),
+}
+
+/// A panic the runtime raises as a message string, not as an instance of its
+/// `baml.panics` class (natives have no class objects to build one):
+/// - `IndexOutOfBounds: index 7 out of range for length 3` (not marked as a panic),
+/// - `MapKeyNotFound: key `k` not found` (not marked as a panic),
+/// - `panic: DivisionByZero: ...`, `panic: StackOverflow: ...` (marked).
+///
+/// Returns the class and the fields the message carries (fields it does not
+/// carry, such as `DivisionByZero.dividend`, are left out).
+pub fn runtime_panic(msg: &str) -> Option<(&'static str, Vec<(&'static str, PanicField)>)> {
+    if let Some(rest) = msg.strip_prefix("IndexOutOfBounds: ") {
+        let fields = rest
+            .strip_prefix("index ")
+            .and_then(|r| r.split_once(" out of range for length "))
+            .and_then(|(i, n)| Some((i.parse::<i64>().ok()?, n.parse::<i64>().ok()?)))
+            .map(|(i, n)| {
+                vec![
+                    ("index", PanicField::Int(i)),
+                    ("length", PanicField::Int(n)),
+                ]
+            })
+            .unwrap_or_default();
+        return Some(("baml.panics.IndexOutOfBounds", fields));
+    }
+    if let Some(rest) = msg.strip_prefix("MapKeyNotFound: ") {
+        let fields = rest
+            .strip_prefix("key `")
+            .and_then(|r| r.strip_suffix("` not found"))
+            .map(|k| vec![("key", PanicField::Str(k.to_string()))])
+            .unwrap_or_default();
+        return Some(("baml.panics.MapKeyNotFound", fields));
+    }
+    let rest = msg.strip_prefix("panic: ")?;
+    if rest.starts_with("DivisionByZero") {
+        return Some(("baml.panics.DivisionByZero", Vec::new()));
+    }
+    if let Some(m) = rest.strip_prefix("StackOverflow") {
+        let m = m.strip_prefix(": ").unwrap_or(m);
+        return Some((
+            "baml.panics.StackOverflow",
+            vec![("message", PanicField::Str(m.to_string()))],
+        ));
+    }
+    None
+}
+
 /// The decimal value of a live bigint (as bigint literal types store theirs).
 ///
 /// # Safety
@@ -84,6 +135,39 @@ impl<'a> Encoder<'a> {
 
     /// Releases the handles this encoding created (after an error: the host
     /// never learns their ids).
+    /// If `e` is a runtime panic raised as a message string (see
+    /// [`runtime_panic`]), writes it as an instance of its `baml.panics` class
+    /// (tag 13: class name, then the fields) and returns `true`.
+    ///
+    /// # Safety
+    /// `e` is a live value.
+    pub unsafe fn encode_runtime_panic(&mut self, e: Value) -> Result<bool, String> {
+        // SAFETY: caller contract; string bytes are read in place.
+        let Some(bytes) = (unsafe { bex2_runtime::ops::read_string_bytes(e) }) else {
+            return Ok(false);
+        };
+        let Some((class, fields)) = std::str::from_utf8(bytes).ok().and_then(runtime_panic) else {
+            return Ok(false);
+        };
+        self.out.put_u8(dyn_tag::UNLISTED_INSTANCE);
+        self.out.put_blob(class.as_bytes())?;
+        self.out.put_count(fields.len())?;
+        for (name, value) in fields {
+            self.out.put_blob(name.as_bytes())?;
+            match value {
+                PanicField::Int(i) => {
+                    self.out.put_u8(dyn_tag::INT);
+                    self.out.extend_from_slice(&i.to_le_bytes());
+                }
+                PanicField::Str(s) => {
+                    self.out.put_u8(dyn_tag::STRING);
+                    self.out.put_blob(s.as_bytes())?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Whether this encoding issued any handle.
     pub fn issued_handles(&self) -> bool {
         !self.added.is_empty()
@@ -727,5 +811,37 @@ fn kind_name(k: TypeKind) -> &'static str {
         TypeKind::Future => "future",
         TypeKind::Type => "type",
         _ => "this kind",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PanicField, runtime_panic};
+
+    #[test]
+    fn runtime_panic_messages_become_classes() {
+        let (c, f) = runtime_panic("IndexOutOfBounds: index 7 out of range for length 3").unwrap();
+        assert_eq!(c, "baml.panics.IndexOutOfBounds");
+        assert!(matches!(
+            f.as_slice(),
+            [
+                ("index", PanicField::Int(7)),
+                ("length", PanicField::Int(3))
+            ]
+        ));
+        let (c, f) = runtime_panic("IndexOutOfBounds: null array storage").unwrap();
+        assert_eq!((c, f.len()), ("baml.panics.IndexOutOfBounds", 0));
+        let (c, f) = runtime_panic("MapKeyNotFound: key `zz` not found").unwrap();
+        assert_eq!(c, "baml.panics.MapKeyNotFound");
+        assert!(matches!(f.as_slice(), [("key", PanicField::Str(k))] if k == "zz"));
+        let (c, f) = runtime_panic("panic: DivisionByZero: integer division by zero").unwrap();
+        assert_eq!((c, f.len()), ("baml.panics.DivisionByZero", 0));
+        let (c, f) = runtime_panic("panic: StackOverflow: call stack limit exceeded").unwrap();
+        assert_eq!(c, "baml.panics.StackOverflow");
+        assert!(
+            matches!(f.as_slice(), [("message", PanicField::Str(m))] if m == "call stack limit exceeded")
+        );
+        assert!(runtime_panic("boom").is_none());
+        assert!(runtime_panic("panic: something else").is_none());
     }
 }

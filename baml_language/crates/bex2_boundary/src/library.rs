@@ -997,6 +997,12 @@ impl Library {
         if let Some(code) = unsafe { exit_code(e) } {
             return (Status::Exited, code.to_le_bytes().to_vec());
         }
+        // A runtime panic raised as a message string reaches the host as an
+        // instance of its `baml.panics` class, with status Panicked.
+        // SAFETY: as above.
+        if let Ok(true) = unsafe { enc.encode_runtime_panic(e) } {
+            return (Status::Panicked, enc.out);
+        }
         let status = if is_panic(e) {
             Status::Panicked
         } else {
@@ -1137,6 +1143,22 @@ unsafe fn on_task_failed(
     let lib = unsafe { &*ctx.cast::<Library>() };
     let mut enc = Encoder::new(&lib.program, &lib.handles, worker);
     // SAFETY: `error` is the live thrown value, held by the settled future.
+    if let Ok(true) = unsafe { enc.encode_runtime_panic(error) } {
+        let note = Box::into_raw(Box::new(UnhandledNote {
+            sink: Arc::downgrade(&lib.events),
+            call,
+            status: Status::Panicked,
+            bytes: std::mem::take(&mut enc.out),
+        }));
+        worker.watch_future(
+            future,
+            report_unhandled,
+            forget_unhandled,
+            note.cast::<c_void>(),
+        );
+        return;
+    }
+    // SAFETY: as above.
     let (status, bytes) = match unsafe { enc.encode_dynamic(error, 0) } {
         // A handle in a report that may never be sent would never be released.
         Ok(()) if enc.issued_handles() => {

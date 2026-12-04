@@ -283,7 +283,7 @@ Each finished call has a status and bytes:
 |---|---|---|
 | Returned | 0 | the result in the typed form of the return type |
 | Threw | 1 | the thrown value, self-describing |
-| Panicked | 2 | the panic value, self-describing. Runtime panics (division by zero, index out of bounds) are strings (tag 4); their text is a message for people, not a stable format |
+| Panicked | 2 | the panic value, self-describing: an instance of a `baml.panics` class (tag 10 when listed, else tag 13). The runtime raises some panics as message strings (index out of bounds, a missing map key, division by zero, stack overflow); the library reports them as tag 13 instances of their class with the fields the message carries: `IndexOutOfBounds { index, length }`, `MapKeyNotFound { key }`, `DivisionByZero` (no field: the runtime does not record the dividend), `StackOverflow { message }`. Any other panic the runtime raises as a string stays a string |
 | Exited | 3 | the code passed to `baml.sys.exit`, as `i64` |
 | Cancelled | 4 | nothing. Reported whenever the host cancelled the call, even if BAML code caught the cancellation and returned |
 | TimedOut | 5 | nothing. The call's deadline (`timeout_ms`) passed. Like cancellation, it acts where the code waits (sleep, I/O, await); code that only computes runs on. If the host also cancelled the call, the first of the two decides the status |
