@@ -1468,6 +1468,66 @@ class C {
     }
 
     #[test]
+    fn rust_crate_syntax_lowers_crate_name_and_directives() {
+        let source = r#"
+//rust:async
+rust "http" function get(url: string) -> string
+
+rust function bare() -> int
+
+rust "http" class Response {
+  //rust:gc
+  rust function status(self) -> int
+  rust "other" function helper() -> int
+}
+
+rust class BareClass {}
+"#;
+        let (items, diags) = parse_and_lower_with_diagnostics(source);
+        assert!(diags.is_empty(), "unexpected diagnostics: {diags:#?}");
+
+        let funcs: Vec<&crate::ast::FunctionDef> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Function(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(funcs.len(), 2);
+        assert_eq!(funcs[0].name.as_str(), "get");
+        assert_eq!(funcs[0].rust_crate.as_deref(), Some("http"));
+        assert!(funcs[0].rust_crate_span.is_some());
+        assert!(funcs[0].directives.has(crate::ast::RustDirective::Async));
+        assert_eq!(funcs[1].name.as_str(), "bare");
+        assert_eq!(funcs[1].rust_crate, None);
+        assert_eq!(funcs[1].rust_crate_span, None);
+
+        let classes: Vec<&crate::ast::ClassDef> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Class(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(classes.len(), 2);
+        assert_eq!(classes[0].name.as_str(), "Response");
+        assert!(classes[0].is_rust);
+        assert_eq!(classes[0].rust_crate.as_deref(), Some("http"));
+        assert!(classes[0].rust_crate_span.is_some());
+        assert_eq!(classes[0].methods.len(), 2);
+        assert_eq!(classes[0].methods[0].rust_crate, None);
+        assert!(
+            classes[0].methods[0]
+                .directives
+                .has(crate::ast::RustDirective::Gc)
+        );
+        assert_eq!(classes[0].methods[1].rust_crate.as_deref(), Some("other"));
+        assert_eq!(classes[1].name.as_str(), "BareClass");
+        assert!(classes[1].is_rust);
+        assert_eq!(classes[1].rust_crate, None);
+    }
+
+    #[test]
     fn bodiless_function_with_body_is_reported() {
         let (_, diags) = parse_and_lower_with_diagnostics(
             "rust function f() -> int {\n  1\n}\nbuiltin function g() -> int {\n  1\n}\n",

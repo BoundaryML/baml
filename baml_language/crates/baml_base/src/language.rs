@@ -13,6 +13,42 @@ pub enum SchemaAttributeArguments {
     String { placeholder: &'static str },
 }
 
+/// A `//rust:` directive on a rust function: how its Rust method is bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+pub enum RustDirective {
+    /// `//rust:async`: the Rust method is async and may suspend the task.
+    Async,
+    /// `//rust:gc`: the Rust method receives the GC scope and rooted BAML
+    /// heap handles instead of marshaled Rust values.
+    Gc,
+}
+
+impl RustDirective {
+    const fn bit(self) -> u8 {
+        1 << (self as u8)
+    }
+}
+
+/// The set of [`RustDirective`]s written on a rust function.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+pub struct RustDirectives(u8);
+
+impl RustDirectives {
+    /// No directives.
+    pub const NONE: Self = Self(0);
+
+    /// This set with `directive` in it.
+    #[must_use]
+    pub const fn with(self, directive: RustDirective) -> Self {
+        Self(self.0 | directive.bit())
+    }
+
+    /// Whether `directive` was written.
+    pub const fn has(self, directive: RustDirective) -> bool {
+        self.0 & directive.bit() != 0
+    }
+}
+
 /// The kind of Rust-owned state a `rust class` keeps, one per runtime payload
 /// variant. A class's kind is looked up by its path ([`Self::of_class`]); a
 /// rust class with no kind of its own is [`Self::Foreign`].

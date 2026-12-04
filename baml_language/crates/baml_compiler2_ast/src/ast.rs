@@ -1842,9 +1842,13 @@ pub struct FunctionDef {
     /// `//baml:trust_me_bro(suspend)`, its body is a single literal string
     /// containing inline MIR.
     pub trust_me_bro: Option<TrustMeBroKind>,
-    /// The `//rust:` directives a rust function is declared with. They feed
-    /// Rust binding generation only and stop at the AST.
+    /// The `//rust:` directives a rust function is declared with.
     pub directives: RustDirectives,
+    /// Optional crate name from `rust "<crate>" function ...`. `None` for bare
+    /// `rust function` (default crate) and non-rust functions.
+    pub rust_crate: Option<Name>,
+    /// Source span of the `"<crate>"` string literal when written.
+    pub rust_crate_span: Option<TextRange>,
     /// Declaration-only trace policy; resolved in the declaration scope.
     pub trace_hook: Option<TraceHookDirective>,
     pub span: TextRange,
@@ -1860,41 +1864,7 @@ pub enum TrustMeBroKind {
     Suspend,
 }
 
-/// A `//rust:` directive on a rust function: how its Rust method is bound.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RustDirective {
-    /// `//rust:async`: the Rust method is async and may suspend the task.
-    Async,
-    /// `//rust:gc`: the Rust method receives the GC scope and rooted BAML
-    /// heap handles instead of marshaled Rust values.
-    Gc,
-}
-
-impl RustDirective {
-    const fn bit(self) -> u8 {
-        1 << (self as u8)
-    }
-}
-
-/// The set of [`RustDirective`]s written on a rust function.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RustDirectives(u8);
-
-impl RustDirectives {
-    /// No directives.
-    pub const NONE: Self = Self(0);
-
-    /// This set with `directive` in it.
-    #[must_use]
-    pub const fn with(self, directive: RustDirective) -> Self {
-        Self(self.0 | directive.bit())
-    }
-
-    /// Whether `directive` was written.
-    pub const fn has(self, directive: RustDirective) -> bool {
-        self.0 & directive.bit() != 0
-    }
-}
+pub use baml_base::{RustDirective, RustDirectives};
 
 /// What produced a [`LambdaDef`], where that changes how TIR types it.
 ///
@@ -2041,6 +2011,11 @@ pub struct ClassDef {
     /// Declared `rust class`: an instance's state is a Rust value that BAML
     /// code cannot inspect.
     pub is_rust: bool,
+    /// Optional crate name from `rust "<crate>" class ...`. `None` for bare
+    /// `rust class` (default crate) and plain classes.
+    pub rust_crate: Option<Name>,
+    /// Source span of the `"<crate>"` string literal when written.
+    pub rust_crate_span: Option<TextRange>,
     /// Generic type parameters (e.g., `["T"]` for `Array<T>`). Empty for non-generic classes.
     pub generic_params: Vec<GenericParam>,
     pub fields: Vec<FieldDef>,

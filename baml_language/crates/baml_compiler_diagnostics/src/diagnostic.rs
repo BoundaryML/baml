@@ -462,6 +462,12 @@ pub enum DiagnosticId {
     /// A namespace or class that declares a rust function named `Rust` or
     /// `Natives`, the names generated Rust bindings take (E0192).
     RustNameReserved,
+    /// A `rust "<crate>"` declaration specifies an invalid Rust crate
+    /// identifier (E0193).
+    InvalidRustCrateName,
+    /// A `self` method on a `rust class` explicitly specifies a different rust
+    /// crate than the enclosing `rust class` (E0194).
+    RustMethodCrateMismatch,
 }
 
 impl DiagnosticId {
@@ -672,6 +678,8 @@ impl DiagnosticId {
             DiagnosticId::InvalidSpreadOperand => "E0190",
             DiagnosticId::RustFunctionDefault => "E0191",
             DiagnosticId::RustNameReserved => "E0192",
+            DiagnosticId::InvalidRustCrateName => "E0193",
+            DiagnosticId::RustMethodCrateMismatch => "E0194",
         }
     }
 }

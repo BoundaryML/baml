@@ -40,6 +40,13 @@ pub struct FunctionData {
     pub is_tagged_template_tag: bool,
     /// Set when the fn def had a `//baml:trust_me_bro` or `//baml:trust_me_bro(suspend)` directive.
     pub trust_me_bro: Option<ast::TrustMeBroKind>,
+    /// Effective rust crate name for a `rust function`: the function's own
+    /// `rust "<crate>"`, or inherited from an enclosing `rust "<crate>" class`
+    /// when omitted. `None` for bare `rust function` (default crate) and
+    /// non-rust functions.
+    pub rust_crate: Option<Name>,
+    /// The `//rust:` directives (`//rust:async`, `//rust:gc`) on a `rust function`.
+    pub rust_directives: baml_base::RustDirectives,
 }
 
 /// Spans for a `Function`, parallel to [`FunctionData`].
@@ -449,6 +456,26 @@ fn lower<'db>(
 
     let (store, spans) = type_refs.finish();
 
+    let is_rust_fn = matches!(
+        data.body,
+        Some(ast::FunctionBodyDef::Builtin(
+            ast::BuiltinKind::Vm | ast::BuiltinKind::Io
+        ))
+    );
+    let rust_crate = if is_rust_fn {
+        data.rust_crate.clone().or_else(|| {
+            if let Some(crate::item_tree::MethodOwner::Class(class_id)) =
+                item_tree.method_owners.get(&function.id(db))
+            {
+                item_tree[*class_id].rust_crate.clone()
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
     (
         FunctionData {
             name: data.name.clone(),
@@ -462,6 +489,8 @@ fn lower<'db>(
             header_title: data.header_title.clone(),
             is_tagged_template_tag: data.is_tagged_template_tag,
             trust_me_bro: data.trust_me_bro,
+            rust_crate,
+            rust_directives: data.rust_directives,
         },
         FunctionSourceMap {
             span: data.span,
