@@ -1082,6 +1082,16 @@ function apply_hof(g: ((int) -> int throws never) -> int) -> int { g((x: int) ->
 function make_adders(n: int) -> ((int) -> int throws never)[] throws never {
     [(x: int) -> int { x + n }]
 }
+function echo_lists(x: string[] | int[]) -> string[] | int[] throws never { x }
+function opt_union(x: (int | string)?) -> (int | string)? throws never { x }
+function union_opt_member(x: (int | string)? | bool) -> (int | string)? | bool throws never { x }
+type OptUnionOrBool = (int | string)? | bool;
+function alias_ou(x: OptUnionOrBool) -> OptUnionOrBool throws never { x }
+class HoldsOU {
+    v: (int | string)? | bool,
+}
+function holds_ou(h: HoldsOU) -> HoldsOU throws never { h }
+function list_ou(xs: ((int | string)? | bool)[]) -> ((int | string)? | bool)[] throws never { xs }
 function spawn_fail_unawaited(code: int) -> int {
     let _f = spawn {
         throw Boom { code: code, msg: "lost" }
@@ -3394,6 +3404,105 @@ fn shared_function_values_are_checked_against_their_types() {
         assert_eq!(v, json!("caught"));
     }
     assert_eq!(h.release(add10), OK);
+}
+
+/// Unions and optionals nested in each other, as the README's worked
+/// examples write them: `describe` flattens `(int | string)? | bool` to
+/// `optional(union[union[int, string], bool])` (null hoisted out, the inner
+/// union kept as one member), the same through an alias, a class field and a
+/// list element. Each example is checked as argument and as result.
+#[test]
+fn shared_nested_unions_and_optionals() {
+    let h = main_host();
+    let i7 = 7i64.to_le_bytes();
+    let returned = |f: &str, args: Vec<u8>| {
+        let r = h.sync(f, &args);
+        assert_eq!(r.0, RETURNED, "{f}: {}", text(&r));
+        r.1
+    };
+    let cat = |parts: &[&[u8]]| parts.concat();
+    // `(int | string)?`: presence byte, then the union (self-describing, or
+    // tag 16 + member index + the member's typed form).
+    let out = returned("opt_union", cat(&[&[1, 1, 2], &i7]));
+    assert_eq!(out, cat(&[&[1], &0u32.to_le_bytes(), &i7]));
+    let out = returned("opt_union", cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &i7]));
+    assert_eq!(out, cat(&[&[1], &0u32.to_le_bytes(), &i7]));
+    assert_eq!(returned("opt_union", vec![1, 0]), vec![0]);
+    // `(int | string)? | bool` (and its alias): one presence byte for the whole
+    // value, then the outer union; no second presence byte for the inner one.
+    for f in ["union_opt_member", "alias_ou"] {
+        let int_out = cat(&[&[1], &0u32.to_le_bytes(), &0u32.to_le_bytes(), &i7]);
+        assert_eq!(returned(f, cat(&[&[1, 1, 2], &i7])), int_out);
+        let member = cat(&[
+            &[1, 1, 16],
+            &0u32.to_le_bytes(),
+            &[16],
+            &0u32.to_le_bytes(),
+            &i7,
+        ]);
+        assert_eq!(returned(f, member), int_out);
+        let bool_out = cat(&[&[1], &1u32.to_le_bytes(), &[1]]);
+        assert_eq!(returned(f, vec![1, 1, 1, 1]), bool_out);
+        assert_eq!(
+            returned(f, cat(&[&[1, 1, 16], &1u32.to_le_bytes(), &[1]])),
+            bool_out
+        );
+        assert_eq!(returned(f, vec![1, 0]), vec![0]);
+    }
+    // As a class field: the field's typed form is the same bytes.
+    let out = returned("holds_ou", cat(&[&[1, 1, 2], &i7]));
+    assert_eq!(
+        out,
+        cat(&[&[1], &0u32.to_le_bytes(), &0u32.to_le_bytes(), &i7])
+    );
+    // As list elements: [7, true, null].
+    let args = cat(&[&[1], &3u32.to_le_bytes(), &[1, 2], &i7, &[1, 1, 1], &[0]]);
+    let out = returned("list_ou", args);
+    let expected = cat(&[
+        &3u32.to_le_bytes(),
+        &[1],
+        &0u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        &i7,
+        &[1],
+        &1u32.to_le_bytes(),
+        &[1],
+        &[0],
+    ]);
+    assert_eq!(out, expected);
+}
+
+/// A host that knows the union member can say so (tag 16): `string[] |
+/// int[]` refuses an empty list in the self-describing form (ambiguous), and
+/// takes it with a member index.
+#[test]
+fn shared_union_member_index_form() {
+    let h = main_host();
+    let r = h.sync("echo_lists", &W::new().arg().u8(7).u32(0).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    let r = h.sync("echo_lists", &W::new().arg().u8(16).u32(1).u32(0).bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let r = h.sync(
+        "echo_lists",
+        &W::new().arg().u8(16).u32(1).u32(2).i64(4).i64(5).bytes(),
+    );
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(
+        r.1,
+        [
+            &1u32.to_le_bytes()[..],
+            &2u32.to_le_bytes(),
+            &4i64.to_le_bytes(),
+            &5i64.to_le_bytes()
+        ]
+        .concat()
+    );
+    let r = h.sync("echo_lists", &W::new().arg().u8(16).u32(5).u32(0).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(text(&r).contains("does not exist"), "{}", text(&r));
+    // Only where the declared type is a union.
+    let r = h.sync("echo_unknown", &W::new().arg().u8(16).u32(0).i64(1).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
 }
 
 /// K: a task a call started fails and nobody awaits it: once its future is

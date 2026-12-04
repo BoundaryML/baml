@@ -33,6 +33,10 @@ pub mod dyn_tag {
     pub const UNLISTED_ENUM: u8 = 14;
     /// Host to library only: a host function, `u64` host function id.
     pub const HOST_FUNCTION: u8 = 15;
+    /// Host → library, only where the declared type is a union: `u32` member
+    /// index (as `describe` lists the members), then the value in that
+    /// member's typed form. Lets a host that knows the member say so.
+    pub const MEMBER: u8 = 16;
 }
 
 /// What a dynamic handle (tag 12) names.
@@ -126,6 +130,11 @@ impl<'a> Reader<'a> {
 
     pub fn u8(&mut self) -> Result<u8, String> {
         Ok(self.take(1)?[0])
+    }
+
+    /// The next byte, without consuming it.
+    pub fn peek_u8(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
     }
 
     pub fn u32(&mut self) -> Result<u32, String> {

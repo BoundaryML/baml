@@ -211,6 +211,9 @@ enum Dyn<'a> {
     /// A host function id, and the exact signature it is called with.
     HostFn(u64, *const FnSig),
     Enum(*const ClassObject, u32),
+    /// A union value the host gave with its member index (tag 16), read in
+    /// that member's typed form.
+    Member(u32, Box<Dyn<'a>>),
 }
 
 impl Dyn<'_> {
@@ -230,6 +233,7 @@ impl Dyn<'_> {
             Dyn::Enum(..) => "enum value",
             Dyn::Handle(..) => "handle",
             Dyn::HostFn(..) => "host function",
+            Dyn::Member(..) => "union member",
         }
     }
 }
@@ -286,6 +290,17 @@ impl<'a> Decoder<'_, '_, 'a> {
             )
         {
             refuse_erased(ty)?;
+            // SAFETY: a non-null type pointer is a static type object.
+            if !ty.is_null()
+                && unsafe { (*ty).kind } == TypeKind::Union
+                && self.r.peek_u8() == Some(dyn_tag::MEMBER)
+            {
+                self.enter(depth)?;
+                // SAFETY: as above.
+                let (_, member) = self.read_member_type(unsafe { &*ty })?;
+                // SAFETY: forwarded contract.
+                return unsafe { self.decode(member, depth + 1) };
+            }
             let d = self.read_dyn(depth)?;
             // SAFETY: forwarded contract.
             return unsafe { self.build(&d, ty, depth) };
@@ -435,6 +450,24 @@ impl<'a> Decoder<'_, '_, 'a> {
             TypeKind::Type => Err("a type cannot cross the boundary".to_string()),
             TypeKind::Never => Err("no value has type `never`".to_string()),
         }
+    }
+
+    /// Reads tag 16 and a member index of union `t`; returns the index and
+    /// that member's type.
+    fn read_member_type(&mut self, t: &TypeObject) -> Result<(u32, *const TypeObject), String> {
+        let _ = self.r.u8()?;
+        let idx = self.r.u32()?;
+        let members = type_args(t);
+        let m = members.get(idx as usize).copied().ok_or_else(|| {
+            format!(
+                "union member {idx} does not exist (the union has {})",
+                members.len()
+            )
+        })?;
+        if m.is_null() {
+            return Err(format!("union member {idx} has no type object"));
+        }
+        Ok((idx, m))
     }
 
     /// Reads a `u64` handle and records what its value is (on the worker).
@@ -701,6 +734,12 @@ impl<'a> Decoder<'_, '_, 'a> {
         // SAFETY: static type object.
         let t = unsafe { &*ty };
         match t.kind {
+            TypeKind::Union if self.r.peek_u8() == Some(dyn_tag::MEMBER) => {
+                self.enter(depth)?;
+                let (idx, member) = self.read_member_type(t)?;
+                let inner = self.read_typed_dyn(member, depth + 1)?;
+                return Ok(Dyn::Member(idx, Box::new(inner)));
+            }
             TypeKind::Union | TypeKind::Unknown | TypeKind::Interface => {
                 return self.read_dyn(depth);
             }
@@ -836,6 +875,23 @@ impl<'a> Decoder<'_, '_, 'a> {
             // SAFETY: static type object.
             unsafe { (*ty).kind }
         };
+        // A union value given with its member index: build it as that member
+        // (read only where the declared type is a union, possibly optional).
+        if let Dyn::Member(idx, inner) = d {
+            return match kind {
+                TypeKind::Union => {
+                    // SAFETY: static type object; the index was checked when read.
+                    let member = type_args(unsafe { &*ty })[*idx as usize];
+                    // SAFETY: forwarded contract.
+                    unsafe { self.build(inner, member, depth + 1) }
+                }
+                TypeKind::Optional => {
+                    // SAFETY: static type object; forwarded contract.
+                    unsafe { self.build(d, arg(&*ty, 0), depth + 1) }
+                }
+                _ => Err("a union member index where the type is not a union".to_string()),
+            };
+        }
         let mismatch = |want: &str| format!("expected {want}, found {}", d.kind());
         match kind {
             TypeKind::Unknown => {
@@ -925,6 +981,8 @@ impl<'a> Decoder<'_, '_, 'a> {
             Dyn::Instance(class, fields) => unsafe { self.build_instance(*class, fields, depth)? },
             Dyn::Enum(class, idx) => enum_value(*class, *idx)?,
             Dyn::Handle(id, ..) => self.handle_value(*id)?,
+            // SAFETY: forwarded contract.
+            Dyn::Member(_, inner) => unsafe { self.build_dynamic(inner, depth + 1)? },
             Dyn::HostFn(id, sig) => {
                 let host = self.host.ok_or("a host function cannot be passed here")?;
                 crate::hostfn::new_host_closure(self.worker, &host.sink, *id, host.call, *sig)
