@@ -692,7 +692,28 @@ fn stage_native_edges(crate_dir: &Path) {
         )
         .arguments;
     }
+    // The four flat-union cases of format 3: a member repeated inside an
+    // optional union, an alias repeating a member, null nested two unions
+    // deep, and null added to an alias that is already nullable.
+    let a1 = user("A1");
+    let na = user("NA");
+    let repeated = ty_union(vec![
+        ty_union(vec![ty_int(), ty_bool(), Ty::Null]),
+        ty_bool(),
+    ]);
+    let alias_repeated = ty_union(vec![ty_alias(a1.clone()), ty_bool()]);
+    let deep_null = ty_union(vec![
+        ty_union(vec![ty_union(vec![ty_bool(), Ty::Null]), ty_int()]),
+        ty_bool(),
+    ]);
+    let nullable_alias = ty_union(vec![ty_alias(na.clone()), Ty::Null]);
     let pool = SymbolPool::from([
+        synthetic_type_alias(a1, ty_union(vec![ty_int(), ty_bool()]), false),
+        synthetic_type_alias(na, ty_union(vec![ty_int(), Ty::Null]), false),
+        round_trip_function(user("flat_repeated"), repeated),
+        round_trip_function(user("flat_alias_repeated"), alias_repeated),
+        round_trip_function(user("flat_deep_null"), deep_null),
+        round_trip_function(user("flat_nullable_alias"), nullable_alias),
         synthetic_type_alias(ab.clone(), ty_union(vec![ty_int(), ty_string()]), false),
         synthetic_class(holder.clone(), vec![("v", nested())]),
         round_trip_function(user("direct"), nested()),
