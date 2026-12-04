@@ -415,7 +415,8 @@ def e_any(v, w):
     elif t is bool:
         w.append(1)
         w.append(1 if v else 0)
-    elif t is int:
+    elif t is int or is_int(v):
+        v = int(v)
         if _I64_MIN <= v <= _I64_MAX:
             w.append(2)
             w += _I64p(v)
@@ -432,8 +433,8 @@ def e_any(v, w):
             raise TypeError(f"{v!r}: the library's enum {t.__name__} has no such variant")
         w += prefix
         w += ix
-    elif t is str:
-        s = v.encode()
+    elif t is str or is_str(v):
+        s = str(v).encode()
         w.append(4)
         w += _U32p(len(s))
         w += s
@@ -1136,7 +1137,9 @@ class _State:
         """Writes `v` in the typed form of a describe type."""
         k = t["kind"]
         if k == "int":
-            if type(v) is not int or not _I64_MIN <= v <= _I64_MAX:
+            if type(v) is not int:
+                v = as_int(v)
+            if not _I64_MIN <= v <= _I64_MAX:
                 bad_value("int", v)
             w += _I64p(v)
         elif k == "float":
@@ -1147,7 +1150,7 @@ class _State:
             w.append(1 if v else 0)
         elif k == "string":
             if type(v) is not str:
-                bad_value("str", v)
+                v = as_str(v)
             s = v.encode()
             w += _U32p(len(s))
             w += s
@@ -1158,7 +1161,7 @@ class _State:
             w += v
         elif k == "bigint":
             if type(v) is not int:
-                bad_value("int", v)
+                v = as_int(v)
             e_bigint(v, w)
         elif k in ("null", "never"):
             if v is not None:
@@ -1528,6 +1531,29 @@ def bad_value(want, x) -> typing.NoReturn:
     if len(text) > 60:
         text = text[:57] + "..."
     raise TypeError(f"expected {want}, got {type(x).__name__} {text}")
+
+
+def is_int(x):
+    """An int subclass that today's back end takes as an int: not a bool, not
+    an enum member (an IntEnum)."""
+    return isinstance(x, int) and not isinstance(x, (bool, enum.Enum))
+
+
+def is_str(x):
+    """A str subclass that today's back end takes as a str: not an enum member."""
+    return isinstance(x, str) and not isinstance(x, enum.Enum)
+
+
+def as_int(x):
+    if is_int(x):
+        return int(x)
+    bad_value("int", x)
+
+
+def as_str(x):
+    if is_str(x):
+        return str(x)
+    bad_value("str", x)
 
 
 def as_float(x):

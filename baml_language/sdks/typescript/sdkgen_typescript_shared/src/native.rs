@@ -1011,7 +1011,9 @@ impl Gen<'_> {
             NTy::Map(_, val) => {
                 let x = format!("{v}_");
                 let base = format!(
-                    "({v} !== null && typeof {v} === \"object\" && !Array.isArray({v}) && !({v} instanceof Uint8Array) && Object.getPrototypeOf({v}) === Object.prototype)"
+                    // A plain object, with or without a prototype (decoded
+                    // maps have none).
+                    "({v} !== null && typeof {v} === \"object\" && !Array.isArray({v}) && !({v} instanceof Uint8Array) && (Object.getPrototypeOf({v}) === Object.prototype || Object.getPrototypeOf({v}) === null))"
                 );
                 match self.test(val, exact, &x, false) {
                     Some(t) if deep => {

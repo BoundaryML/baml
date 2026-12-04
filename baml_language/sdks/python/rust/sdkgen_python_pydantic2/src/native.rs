@@ -239,11 +239,11 @@ pub(crate) fn render_function(f: &PyFunction, ctx: &NativeCtx) -> Option<String>
             params.push("*".to_string());
             keyword_only = true;
         }
-        if default.is_some() {
-            params.push(format!("{name}=_baml_UNSET"));
-        } else {
-            params.push(name.clone());
-        }
+        // Every parameter defaults to UNSET: an omitted required argument
+        // reaches the encoder, which raises `InvalidArgument` as today's back
+        // end does (its bindings take their arguments generically), instead
+        // of Python's own TypeError. The stubs keep them required.
+        params.push(format!("{name}=_baml_UNSET"));
     }
     if !keyword_only {
         params.push("*".to_string());
@@ -316,7 +316,7 @@ pub(crate) fn render_codecs(
          # so they are looked up when it loads (`_bind_*`), never written here.\n\n\
          import importlib\n\n\
          from . import _baml_native as _rt\n\
-         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, BamlError, as_float, bad_argument, bad_value, class_arg, d_any,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u,\n)\n\n\
+         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    class_arg, d_any, is_int, is_str,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u,\n)\n\n\
          # Per function: True once the library is loaded, its tables are bound\n\
          # and the library can run it (the runtime sets it).\n_OK = []\n\n\
          _new = object.__new__\n_osa = object.__setattr__\n_BOOL = {True: b\"\\x01\", False: b\"\\x00\"}\n",
@@ -697,16 +697,18 @@ impl Gen<'_> {
     fn enc(&mut self, t: &NTy, expr: &str, ind: usize) {
         match t {
             // Each value is checked as today's back end checks it: exact
-            // types (`bool` and `IntEnum` are not ints, a str-enum member is
-            // not a str), an int in the i64 range, a float or an int a
-            // double holds exactly, bytes or bytearray.
+            // types and their subclasses, except `bool` and enum members (an
+            // `IntEnum` is not an int, a str-enum member is not a str); an int
+            // in the i64 range; a float or an int a double holds exactly;
+            // bytes or bytearray.
             NTy::Int => {
                 let x = self.var("x");
                 self.line(ind, &format!("{x} = {expr}"));
+                self.line(ind, &format!("if type({x}) is not int: {x} = as_int({x})"));
                 self.line(
                     ind,
                     &format!(
-                        "if type({x}) is not int or not -9223372036854775808 <= {x} <= 9223372036854775807: bad_value(\"int\", {x})"
+                        "if not -9223372036854775808 <= {x} <= 9223372036854775807: bad_value(\"int\", {x})"
                     ),
                 );
                 self.line(ind, &format!("w += _I64p({x})"));
@@ -733,10 +735,7 @@ impl Gen<'_> {
                 let x = self.var("x");
                 let s = self.var("s");
                 self.line(ind, &format!("{x} = {expr}"));
-                self.line(
-                    ind,
-                    &format!("if type({x}) is not str: bad_value(\"str\", {x})"),
-                );
+                self.line(ind, &format!("if type({x}) is not str: {x} = as_str({x})"));
                 self.line(
                     ind,
                     &format!("{s} = {x}.encode(); w += _U32p(len({s})); w += {s}"),
@@ -756,10 +755,7 @@ impl Gen<'_> {
             NTy::Bigint => {
                 let x = self.var("x");
                 self.line(ind, &format!("{x} = {expr}"));
-                self.line(
-                    ind,
-                    &format!("if type({x}) is not int: bad_value(\"int\", {x})"),
-                );
+                self.line(ind, &format!("if type({x}) is not int: {x} = as_int({x})"));
                 self.line(ind, &format!("e_bigint({x}, w)"));
             }
             // The library reads any bigint here: the literal is checked on
@@ -791,9 +787,11 @@ impl Gen<'_> {
                 let test = match lit {
                     Literal::Bool(_) => format!("{x} is not {lit_s}"),
                     Literal::Int(_) | Literal::Bigint(_) => {
-                        format!("type({x}) is not int or {x} != {lit_s}")
+                        format!("(type({x}) is not int and not is_int({x})) or {x} != {lit_s}")
                     }
-                    Literal::String(_) => format!("type({x}) is not str or {x} != {lit_s}"),
+                    Literal::String(_) => {
+                        format!("(type({x}) is not str and not is_str({x})) or {x} != {lit_s}")
+                    }
                     Literal::Float(_) => format!("type({x}) is not float or {x} != {lit_s}"),
                 };
                 self.line(
@@ -1014,7 +1012,7 @@ impl Gen<'_> {
             NTy::Bool => format!("type({v}) is bool"),
             // Exact types, as today's back end: `bool` and `IntEnum` are not
             // ints, a str-enum member is not a str.
-            NTy::Int | NTy::Bigint => format!("type({v}) is int"),
+            NTy::Int | NTy::Bigint => format!("(type({v}) is int or is_int({v}))"),
             NTy::Float => {
                 if exact {
                     format!("type({v}) is float")
@@ -1023,12 +1021,14 @@ impl Gen<'_> {
                     format!("(type({v}) is int or isinstance({v}, float))")
                 }
             }
-            NTy::String => format!("type({v}) is str"),
+            NTy::String => format!("(type({v}) is str or is_str({v}))"),
             NTy::Literal(lit) => {
                 let base = match lit {
-                    Literal::Int(_) | Literal::Bigint(_) => format!("type({v}) is int"),
+                    Literal::Int(_) | Literal::Bigint(_) => {
+                        format!("(type({v}) is int or is_int({v}))")
+                    }
                     Literal::Float(_) => format!("type({v}) is float"),
-                    Literal::String(_) => format!("type({v}) is str"),
+                    Literal::String(_) => format!("(type({v}) is str or is_str({v}))"),
                     Literal::Bool(_) => format!("type({v}) is bool"),
                 };
                 format!("{base} and {v} == {}", py_literal(lit))
@@ -1453,13 +1453,15 @@ mod tests {
         let sdk = generate(&pool());
         let root = file(&sdk, "__init__.py");
         assert!(root.contains(
-            "def birthday_sync(p, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_c.r0(_baml_rt.call_sync(0, _baml_c.a0(p), _baml, \"user.birthday\"))\n"
+            "def birthday_sync(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_c.r0(_baml_rt.call_sync(0, _baml_c.a0(p), _baml, \"user.birthday\"))\n"
         ));
         assert!(root.contains(
-            "async def birthday(p, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_c.r0(await _baml_rt.call_async(0, _baml_c.a0(p), _baml, \"user.birthday\"))\n"
+            "async def birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_c.r0(await _baml_rt.call_async(0, _baml_c.a0(p), _baml, \"user.birthday\"))\n"
         ));
         // Defaulted parameters are keyword-only and omitted as UNSET.
-        assert!(root.contains("def pick_sync(x, *, opt=_baml_UNSET, _baml=None, **_baml_extra):"));
+        assert!(root.contains(
+            "def pick_sync(x=_baml_UNSET, *, opt=_baml_UNSET, _baml=None, **_baml_extra):"
+        ));
         assert!(root.contains("from . import _baml_codecs as _baml_c, _baml_native as _baml_rt\n"));
         // No engine, no bytecode, no type map.
         assert!(!root.contains("BamlRuntime"));
@@ -1480,10 +1482,10 @@ mod tests {
         let codecs = file(&sdk, "_baml_codecs.py");
         // An instance or a dict, then each field checked as today does.
         assert!(codecs.contains(
-            "def e_c0(v, w):  # user.Person\n    if type(v) is not C0: v = class_arg(C0, v)\n    x1 = v.name\n    if type(x1) is not str: bad_value(\"str\", x1)\n"
+            "def e_c0(v, w):  # user.Person\n    if type(v) is not C0: v = class_arg(C0, v)\n    x1 = v.name\n    if type(x1) is not str: x1 = as_str(x1)\n"
         ), "{codecs}");
         assert!(codecs.contains(
-            "    x3 = v.age\n    if type(x3) is not int or not -9223372036854775808 <= x3 <= 9223372036854775807: bad_value(\"int\", x3)\n    w += _I64p(x3)\n"
+            "    x3 = v.age\n    if type(x3) is not int: x3 = as_int(x3)\n    if not -9223372036854775808 <= x3 <= 9223372036854775807: bad_value(\"int\", x3)\n    w += _I64p(x3)\n"
         ), "{codecs}");
         // Decoding builds the model without validation.
         assert!(codecs.contains("    o = _new(C0)\n    _osa(o, \"__dict__\", {\"name\": s1, \"age\": i2, \"nick\": o3})\n"));
@@ -1500,7 +1502,7 @@ mod tests {
         let codecs = file(&sdk, "_baml_codecs.py");
         // Members in order; one whose contents do not fit is rolled back.
         assert!(codecs.contains(
-            "def s_u0(v, w):  # int | string\n    p0 = len(w)\n    first = None\n    if type(v) is int:\n        try:\n            w.append(2)\n"
+            "def s_u0(v, w):  # int | string\n    p0 = len(w)\n    first = None\n    if (type(v) is int or is_int(v)):\n        try:\n            w.append(2)\n"
         ), "{codecs}");
         assert!(codecs.contains("        except MISMATCH as e:\n            if isinstance(e, UnicodeError): raise\n            del w[p0:]\n"), "{codecs}");
         // The result union reads through a decoder the runtime builds from
@@ -1531,7 +1533,7 @@ mod tests {
         let sdk = generate(&pool);
         let root = file(&sdk, "__init__.py");
         assert!(
-            root.contains("def init_native__sync(_baml_c_, _c, *, _baml=None, **_baml_extra):"),
+            root.contains("def init_native__sync(_baml_c_=_baml_UNSET, _c=_baml_UNSET, *, _baml=None, **_baml_extra):"),
             "{root}"
         );
         assert!(root.contains("from ._baml_native import init as init_native\n"));

@@ -37,6 +37,9 @@ describe("native values", () => {
     expect(s.st_sync(["a"])).toEqual(["a"]);
     expect(s.msc_sync({ a: 1 } as any)).toBeInstanceOf(C0);
     expect(s.msc_sync({ a: "x" })).toEqual({ a: "x" });
+    // A map the library returned (no prototype) goes back in as the map.
+    const back = s.msc_sync({ a: "x" });
+    expect(s.msc_sync(back as any)).toEqual({ a: "x" });
     expect(s.mbc_sync({ a: 1 } as any)).toBeInstanceOf(C0);
   });
 
