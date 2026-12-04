@@ -11828,6 +11828,28 @@ impl<'db> InferenceContext<'db> {
         // An arm's binding would carry the fact's type past the block that
         // scoped it.
         let channel = self.drop_escaping_effects(channel, None);
+        // What the arms leave is re-recorded at `base`. When `base` is a
+        // call that carries an E0096 parameter marker, the marker stays only
+        // if that call's callee is the sole source of `unknown` in the base:
+        // an argument that also throws `unknown` (`f((tool.run)())`) makes
+        // the merged fact unattributable.
+        if let Some(marker) = self.unknown_throws_params.get(&base).cloned() {
+            let mut sole = true;
+            for (at, contribution) in &channel {
+                if *at == base || self.unknown_throws_params.get(at) == Some(&marker) {
+                    continue;
+                }
+                let finalized = self.finalize_incoming_effect(contribution);
+                let resolved = self.table.resolve_completely(&finalized);
+                if self.effect_may_be_unknown(&resolved) {
+                    sole = false;
+                    break;
+                }
+            }
+            if !sole {
+                self.unknown_throws_params.remove(&base);
+            }
+        }
         self.flow = entry_flow;
         // catch discharges a SET of throw FACTS, never a value of a
         // union type (match scrutinizes values; catch removes facts):
@@ -12682,6 +12704,24 @@ impl<'db> InferenceContext<'db> {
         })
     }
 
+    /// Whether an effect may be `unknown` at its root: through unions and
+    /// type aliases (`type AnyError = unknown`), not inside containers. Out
+    /// of fuel counts as yes, so a deep or recursive alias never yields an
+    /// attribution.
+    fn effect_may_be_unknown(&self, ty: &Ty) -> bool {
+        fn walk(this: &InferenceContext<'_>, ty: &Ty, fuel: u8) -> bool {
+            match ty.kind() {
+                InferTy::Unknown => true,
+                InferTy::Union(members) => members.iter().any(|member| walk(this, member, fuel)),
+                InferTy::TypeAlias(..) => {
+                    fuel == 0 || walk(this, &this.expand_alias_ty(ty), fuel - 1)
+                }
+                _ => false,
+            }
+        }
+        walk(self, ty, 8)
+    }
+
     /// The one own parameter every `unknown` among the owner's effect
     /// contributions comes from (see `InferenceResult::unknown_throws_param`).
     /// `contributions` and `resolved` are parallel: the raw entries and
@@ -12691,25 +12731,9 @@ impl<'db> InferenceContext<'db> {
         contributions: &[(ExprId, Ty)],
         resolved: &[Ty],
     ) -> Option<Name> {
-        // Whether an effect may be `unknown` at its root: through unions
-        // and type aliases (`type AnyError = unknown`), not inside
-        // containers. Out of fuel counts as yes, so a deep or recursive
-        // alias never yields an attribution.
-        fn may_be_unknown(this: &InferenceContext<'_>, ty: &Ty, fuel: u8) -> bool {
-            match ty.kind() {
-                InferTy::Unknown => true,
-                InferTy::Union(members) => members
-                    .iter()
-                    .any(|member| may_be_unknown(this, member, fuel)),
-                InferTy::TypeAlias(..) => {
-                    fuel == 0 || may_be_unknown(this, &this.expand_alias_ty(ty), fuel - 1)
-                }
-                _ => false,
-            }
-        }
         let mut found: Option<Name> = None;
         for ((at, _), ty) in contributions.iter().zip(resolved) {
-            if !may_be_unknown(self, ty, 8) {
+            if !self.effect_may_be_unknown(ty) {
                 continue;
             }
             let param = self.own_unknown_param_callees.get(at)?;

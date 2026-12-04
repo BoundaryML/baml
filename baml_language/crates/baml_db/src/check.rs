@@ -3013,6 +3013,65 @@ function caller(e: AnyError) -> int throws never {
     }
 
     #[test]
+    fn own_parameter_is_not_blamed_when_a_catch_merges_an_unknown_argument() {
+        // The `catch` base is the call `f(...)`, and its argument also throws
+        // `unknown`. What the arm leaves is re-recorded at that call, so `f`
+        // is not the only source and is not named.
+        let messages = throws_violations(
+            r#"class Boom {
+    message: string,
+}
+
+class Tool {
+    run: () -> int throws unknown,
+}
+
+function call_it(tool: Tool, f: (int) -> int throws unknown) -> int throws never {
+    f((tool.run)()) catch (e) {
+        Boom => 0,
+    }
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        assert!(message.contains("may also throw `unknown`"), "{message}");
+        assert!(!message.contains("parameter"), "{message}");
+        assert_eq!(message.lines().count(), 3, "{message}");
+    }
+
+    #[test]
+    fn callee_parameter_is_not_blamed_when_a_catch_merges_an_unknown_argument() {
+        let messages = throws_violations(
+            r#"class Boom {
+    message: string,
+}
+
+class Tool {
+    run: () -> int throws unknown,
+}
+
+function apply(f: () -> int throws unknown, x: int) -> int {
+    f() + x
+}
+
+function caller(tool: Tool) -> int throws never {
+    apply(() -> int { 1 }, (tool.run)()) catch (e) {
+        Boom => 0,
+    }
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        assert!(message.contains("may also throw `unknown`"), "{message}");
+        assert!(!message.contains("parameter"), "{message}");
+        assert_eq!(message.lines().count(), 3, "{message}");
+    }
+
+    #[test]
     fn uncovered_known_type_carries_no_unknown_error_help() {
         let messages = throws_violations(
             r#"class Boom {
