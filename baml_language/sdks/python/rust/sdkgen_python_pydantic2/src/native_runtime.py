@@ -1088,8 +1088,18 @@ class _State:
         from another version of the program) is not used: the functions that
         reach it raise, with what differs; the rest of the library works."""
         global _state_sd_class, _state_sd_enum
-        funcs = {f["name"]: f for f in self.describe["functions"]}
         by_name = {t["qualified_name"]: t for t in self.types}
+        funcs = {}
+        for f in self.describe["functions"]:
+            # A method is matched by its class's qualified name: `describe`
+            # names it `<class>.<method>` with the class's bare name, which
+            # leaves out the namespace (`Greeter.create` for
+            # `methods_on_classes.Greeter`).
+            owner = f.get("method_of")
+            if owner is not None and owner < len(self.types):
+                funcs[self.types[owner]["qualified_name"] + "." + f["name"].rpartition(".")[2]] = f
+            else:
+                funcs[f["name"]] = f
         if c.FUNCS and not any(name in funcs for name in c.FUNCS):
             raise RuntimeError(
                 f"the BAML library {self.path} was not built from this program: "
@@ -1749,8 +1759,6 @@ class _State:
             self.slots.append(slot)
             if pins:
                 _unpin(pins)
-        if self.host_fns:
-            self.drain(None)
         if status:
             self.raise_call(status, data, fqn, cid, opts)
         if self.host_errors:
@@ -2341,8 +2349,6 @@ class _Cffi:
             status, cid = res.status, res.call
         finally:
             self.slots.append((out, res))
-        if st.host_fns:
-            st.drain(None)
         if status:
             st.raise_call(status, data, fqn, cid, opts)
         if st.host_errors:
