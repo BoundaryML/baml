@@ -59,8 +59,8 @@ use rustc_hash::FxHashMap;
 use crate::{
     CompileError, CompileRoots, PackMode,
     reach::{
-        ReachableSet, TypeKey, compute_may_park, format_func_display_name, runtime_ty_to_type_key,
-        template_to_type_key,
+        ReachableSet, TypeKey, compute_may_park, export_func_name, format_func_display_name,
+        runtime_ty_to_type_key, template_to_type_key,
     },
     symbols::CompiledSymbols,
 };
@@ -804,7 +804,7 @@ fn emit_export_table<M: Module>(
         for (i, &fid) in exported_funcs.iter().enumerate() {
             let base = i * EXPORTED_FUNC_SIZE;
             let (pkg_idx, lf) = program.func(fid);
-            let name = format_func_display_name(program, *pkg_idx, &lf.key);
+            let name = export_func_name(program, *pkg_idx, &lf.key);
             raw_bytes.write_str_slice(
                 module,
                 &mut fw,
@@ -1003,7 +1003,7 @@ fn emit_export_ext<M: Module>(
         for (i, &fid) in exported.iter().enumerate() {
             let base = i * EXPORTED_FUNC_EXT_SIZE;
             let (pkg_idx, lf) = program.func(fid);
-            let name = format_func_display_name(program, *pkg_idx, &lf.key);
+            let name = export_func_name(program, *pkg_idx, &lf.key);
             raw_bytes.write_str_slice(
                 module,
                 &mut w,

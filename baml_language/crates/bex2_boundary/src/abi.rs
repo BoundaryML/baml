@@ -386,8 +386,8 @@ unsafe fn report_sync(
     buf: &mut [u8],
     result: *mut BamlLibResult,
 ) -> i32 {
-    let (res, data, keep_id, ok) = match outcome {
-        SyncOutcome::Finished(status, data) => (
+    let (res, data, pins, keep_id, ok) = match outcome {
+        SyncOutcome::Finished(status, data, pins) => (
             BamlLibResult {
                 call,
                 status: status as u32,
@@ -397,6 +397,7 @@ unsafe fn report_sync(
                 host_fn: 0,
             },
             data,
+            pins,
             call,
             BAML_LIB_OK,
         ),
@@ -410,6 +411,7 @@ unsafe fn report_sync(
                 host_fn: msg.host_fn,
             },
             msg.args,
+            msg.pins,
             msg.reply,
             BAML_LIB_HOST_CALL,
         ),
@@ -419,6 +421,8 @@ unsafe fn report_sync(
     unsafe { *result = res };
     if data.len() <= buf.len() {
         buf[..data.len()].copy_from_slice(&data);
+        // The host has the bytes: their pins can go (see `hostvalue`).
+        drop(pins);
         ok
     } else {
         let status = if status == 0 {
@@ -426,7 +430,7 @@ unsafe fn report_sync(
         } else {
             status_from(status)
         };
-        lib.keep(keep_id, status, data);
+        lib.keep(keep_id, status, data, pins);
         BAML_LIB_TOO_SMALL
     }
 }

@@ -179,13 +179,40 @@ fn pack_shared(name: &str, source: &str) -> PathBuf {
 /// Runs `baml pack --native --shared` with `extra` arguments; returns the
 /// library path and the command's output (success or not).
 fn pack_shared_with(name: &str, source: &str, extra: &[&str]) -> (PathBuf, std::process::Output) {
+    pack_shared_dir(name, extra, &|dir| common::write_project(dir, source))
+}
+
+/// Packs a project of several files (`baml_src`-relative path, source).
+fn pack_shared_files(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let (out, res) = pack_shared_dir(name, &[], &|dir| {
+        fs::write(dir.join("baml.toml"), "[package]\nname = \"pack_e2e\"\n").unwrap();
+        for (path, src) in files {
+            let p = dir.join("baml_src").join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, src).unwrap();
+        }
+    });
+    assert!(
+        res.status.success(),
+        "pack --shared failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&res.stdout),
+        String::from_utf8_lossy(&res.stderr)
+    );
+    out
+}
+
+fn pack_shared_dir(
+    name: &str,
+    extra: &[&str],
+    write: &dyn Fn(&Path),
+) -> (PathBuf, std::process::Output) {
     let built = ensure_built();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("pack_shared_e2e")
         .join(format!("{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    common::write_project(&dir, source);
+    write(&dir);
     let ext = if cfg!(target_os = "macos") {
         "dylib"
     } else {
@@ -301,6 +328,9 @@ struct Host {
     unhandled: Mutex<Vec<(u64, u32, Vec<u8>)>>,
     /// `(call, token)` of every `HOST_VALUE_DROPPED` event.
     hv_dropped: Mutex<Vec<(u64, u64)>>,
+    /// Every `UNHANDLED` (4) and `HOST_VALUE_DROPPED` (5) event in arrival
+    /// order: `(kind, token for 5, bytes for 4)`.
+    order: Mutex<Vec<(u32, u64, Vec<u8>)>>,
 }
 
 impl Host {
@@ -370,6 +400,7 @@ impl Host {
                 dropped: Mutex::new(Vec::new()),
                 unhandled: Mutex::new(Vec::new()),
                 hv_dropped: Mutex::new(Vec::new()),
+                order: Mutex::new(Vec::new()),
             }
         };
         let host = Arc::new(host);
@@ -438,13 +469,16 @@ impl Host {
                                 }
                             }
                             3 => self.dropped.lock().unwrap().push(ev.host_fn),
-                            4 => self
-                                .unhandled
-                                .lock()
-                                .unwrap()
-                                .push((ev.call, ev.status, bytes)),
+                            4 => {
+                                self.order.lock().unwrap().push((4, 0, bytes.clone()));
+                                self.unhandled
+                                    .lock()
+                                    .unwrap()
+                                    .push((ev.call, ev.status, bytes));
+                            }
                             5 => {
                                 assert!(bytes.is_empty(), "HOST_VALUE_DROPPED has no bytes");
+                                self.order.lock().unwrap().push((5, ev.host_fn, Vec::new()));
                                 self.hv_dropped.lock().unwrap().push((ev.call, ev.host_fn));
                             }
                             _ => {
@@ -479,7 +513,12 @@ impl Host {
                 return r;
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "call {call} did not finish in {timeout:?}");
+            if left.is_zero() {
+                // Not under the lock: a poisoned map would fail every later test.
+                drop(done);
+                let stats = self.stats();
+                panic!("call {call} did not finish in {timeout:?}; stats {stats}");
+            }
             done = self.done_cv.wait_timeout(done, left).unwrap().0;
         }
     }
@@ -4879,6 +4918,7 @@ function hv_as_unknown(v: baml.host.Value) -> unknown throws never {
 }
 function hv_throw(v: baml.host.Value) -> int throws baml.host.Value { throw v }
 function hv_drop(v: baml.host.Value) -> int throws never { 0 }
+function hv_pair(flag: bool, v: baml.host.Value) -> int throws never { 0 }
 function hv_keeper(v: baml.host.Value) -> Keeper throws never { Keeper { _v: v } }
 function hv_from_keeper(k: Keeper) -> baml.host.Value throws never { k._v }
 function hv_churn(v: baml.host.Value, n: int) -> baml.host.Value throws never {
@@ -4951,6 +4991,64 @@ function he_any(f: () -> int) -> string {
     r
 }
 function he_uncaught(f: () -> int throws baml.errors.HostCallable) -> int { f() }
+function h_spawned(f: () -> int throws baml.errors.HostCallable) -> int {
+    let a = spawn { f() };
+    let b = spawn { f() };
+    (await a) + (await b)
+}
+class Pick {
+    u: string | int,
+    n: int,
+}
+function ap_u(f: (int) -> string | int, x: int) -> string | int { f(x) }
+function ap_lists(f: () -> string[] | int[]) -> string[] | int[] { f() }
+function ap_nested(f: () -> (string | int)[]) -> (string | int)[] { f() }
+function ap_class(f: () -> Pick) -> Pick { f() }
+function ap_map(f: () -> map<string, string | int>) -> map<string, string | int> { f() }
+function ap_unknown(f: () -> unknown) -> unknown { f() }
+function ap_int(f: () -> int) -> int { f() }
+function ap_throw(f: () -> int throws string | int) -> string {
+    let r = {
+        let x = f();
+        `returned ${x}`
+    } catch (e) {
+        _ => {
+            let bound = e;
+            match (bound) {
+                let s: string => `s ${s}`,
+                let i: int => `i ${i}`,
+            }
+        },
+    };
+    r
+}
+function make_u() -> ((string | int) -> string throws never) throws never {
+    (u: string | int) -> string throws never {
+        match (u) {
+            let s: string => `s ${s}`,
+            let i: int => `i ${i}`,
+        }
+    }
+}
+function pn_all(f: () -> int) -> string {
+    let r = {
+        let x = f();
+        `returned ${x}`
+    } catch_all_panics (e) {
+        _ => "caught",
+    };
+    r
+}
+function rt_lists(x: int[] | (int?)[]) -> int[] | (int?)[] throws never { x }
+function rt_maps(x: map<string, int> | map<string, int?>) -> map<string, int> | map<string, int?> throws never { x }
+function rt_built() -> int[] | (int?)[] throws never {
+    let xs: (int?)[] = [1, 2];
+    xs
+}
+function hv_nap(v: baml.host.Value, ms: int) -> int {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+    ms
+}
 function he_never(f: () -> int throws never) -> int { f() }
 function he_other(f: () -> int throws Boom) -> int {
     f() catch (e) { _ => e.code }
@@ -5009,6 +5107,16 @@ impl Host {
         v["fields"].clone()
     }
 
+    /// How many `HOST_FN_DROPPED` events named host function `id`.
+    fn fn_drops(&self, id: u64) -> usize {
+        self.dropped
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|&&d| d == id)
+            .count()
+    }
+
     /// How many `HOST_VALUE_DROPPED` events named `token`.
     fn hv_drops(&self, token: u64) -> usize {
         self.hv_dropped
@@ -5026,7 +5134,17 @@ impl Host {
             let _ = h.sync("collect", &[]);
             want.iter().all(|&(t, n)| h.hv_drops(t) >= n)
         });
-        assert!(ok, "missing HOST_VALUE_DROPPED events: {want:?}");
+        if !ok {
+            let missing: Vec<_> = want
+                .iter()
+                .filter(|&&(t, n)| self.hv_drops(t) < n)
+                .collect();
+            panic!(
+                "missing HOST_VALUE_DROPPED events for {} of {} tokens: {missing:?}",
+                missing.len(),
+                want.len()
+            );
+        }
         for _ in 0..3 {
             let _ = self.sync("collect", &[]);
             thread::sleep(Duration::from_millis(20));
@@ -5561,10 +5679,10 @@ fn shared_host_error_payloads() {
         2 * (1 << 20) + "BigError|".len() + "|python|".len()
     );
     // Unknown reply status: a violation too.
-    h.add_host_fn(751, |_| Some((3, dyn_int(1))));
+    h.add_host_fn(751, |_| Some((4, dyn_int(1))));
     let v = h.violation(&h.run("he_fields", &host_fn_arg(W::new(), 751).bytes()));
     assert!(
-        v["message"].as_str().unwrap().contains("unknown status 3"),
+        v["message"].as_str().unwrap().contains("unknown status 4"),
         "{v}"
     );
     h.collect_until_dropped(&[(7050, 1)]);
@@ -5624,4 +5742,809 @@ fn shared_compute_past_deadline_or_cancel_returns_its_value() {
     assert!(rc == OK || rc == UNKNOWN_CALL, "cancel returned {rc}");
     let v = h.returned("spin", h.wait(c, Duration::from_secs(120)));
     assert_eq!(v, json!(spin_value(n)));
+}
+
+// ============================================================================
+// The counting contract (review of host values): every token in accepted
+// bytes gets exactly one dropped event, and it is the last event naming it
+// ============================================================================
+
+/// Whether `bytes` carry host value `token` (tag 17, then the token).
+fn carries_token(bytes: &[u8], token: u64) -> bool {
+    let want = hv(W::new(), token).bytes();
+    bytes.windows(want.len()).any(|w| w == want.as_slice())
+}
+
+/// C1: a failure nobody awaited (`UNHANDLED`) that carries a token comes
+/// before that token's `HOST_VALUE_DROPPED`, although the collector frees
+/// the failed future and the host value in one collection.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_unhandled_comes_before_its_tokens_drop() {
+    let h = hv_host();
+    for round in 0..6u64 {
+        let id = 800 + round;
+        let base = 8000 + 10 * round;
+        let n = Arc::new(Mutex::new(0u64));
+        let n2 = Arc::clone(&n);
+        h.add_host_fn(id, move |_| {
+            let mut n = n2.lock().unwrap();
+            *n += 1;
+            Some((2, he_bytes("spawned", "E", "python", None, base + *n)))
+        });
+        let r = h.run("h_spawned", &host_fn_arg(W::new(), id).bytes());
+        assert_eq!(r.0, THREW, "{}", text(&r));
+        let (t1, t2) = (base + 1, base + 2);
+        // The awaited one threw out of the call; the other is unhandled.
+        let unawaited = if carries_token(&r.1, t1) { t2 } else { t1 };
+        h.collect_until_dropped(&[(t1, 1), (t2, 1)]);
+        let ok = h.wait_for(Duration::from_secs(30), |h| {
+            let _ = h.sync("collect", &[]);
+            h.order
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(k, _, b)| *k == 4 && carries_token(b, unawaited))
+        });
+        assert!(ok, "no UNHANDLED event for token {unawaited}");
+        // A copy: asserting under the lock would poison it for the dispatcher.
+        let order = h.order.lock().unwrap().clone();
+        let report = order
+            .iter()
+            .position(|(k, _, b)| *k == 4 && carries_token(b, unawaited))
+            .unwrap();
+        let dropped = order
+            .iter()
+            .position(|(k, t, _)| *k == 5 && *t == unawaited)
+            .unwrap();
+        assert!(
+            report < dropped,
+            "round {round}: HOST_VALUE_DROPPED({unawaited}) at {dropped} before its UNHANDLED at {report}"
+        );
+    }
+}
+
+/// M1: a reply the library accepted (`OK`) while a cancel or deadline races
+/// it is never read by BAML code, yet its token gets its one event; so does
+/// one given to `reply_sync` after the deadline. A reply refused with
+/// `UNKNOWN_REPLY` was not accepted: no event.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_replies_racing_a_cancel_report_their_tokens() {
+    let h = hv_host();
+    h.add_host_fn(820, |_| None);
+    // The host call's reply id, or `None` when the call ended first (its
+    // deadline passed before BAML called the host).
+    let reply_of = |h: &Host, c: u64| -> Option<u64> {
+        assert!(h.wait_for(Duration::from_secs(30), |h| {
+            h.seen_calls.lock().unwrap().iter().any(|x| x.0 == c)
+                || h.done.lock().unwrap().contains_key(&c)
+        }));
+        h.seen_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|x| x.0 == c)
+            .map(|x| x.1)
+    };
+    let mut accepted = Vec::new();
+    let mut refused = Vec::new();
+    for i in 0..120u64 {
+        let token = 82_000 + i;
+        let c = if i % 3 == 2 {
+            h.call_t(
+                "he_uncaught",
+                &host_fn_arg(W::new(), 820).bytes(),
+                1 + i % 3,
+            )
+        } else {
+            h.call("he_uncaught", &host_fn_arg(W::new(), 820).bytes())
+        };
+        let Some(reply) = reply_of(&h, c) else {
+            let _ = h.wait(c, Duration::from_secs(30));
+            continue;
+        };
+        if i % 3 == 0 {
+            h.cancel(c);
+        }
+        if i % 2 == 0 {
+            thread::sleep(Duration::from_micros(i * 3));
+        }
+        let rc = h.host_reply(reply, 2, &he_bytes("r", "E", "python", None, token));
+        if rc == OK {
+            accepted.push(token);
+        } else {
+            assert_eq!(rc, UNKNOWN_REPLY);
+            refused.push(token);
+        }
+        let _ = h.wait(c, Duration::from_secs(30));
+    }
+    // `reply_sync` after the deadline: OK, the call's end (TimedOut), and
+    // the answer is dropped unread.
+    for i in 0..3u64 {
+        let token = 82_500 + i;
+        let (rc, res, _) = h.sync_rc("he_uncaught", &host_fn_arg(W::new(), 821).bytes(), 50);
+        assert_eq!(rc, HOST_CALL);
+        thread::sleep(Duration::from_millis(150));
+        let (rc, res2, _) =
+            h.reply_sync_rc(res.reply, 2, &he_bytes("late", "E", "python", None, token));
+        assert_eq!((rc, res2.status), (OK, TIMED_OUT));
+        accepted.push(token);
+    }
+    let want: Vec<(u64, usize)> = accepted.iter().map(|&t| (t, 1)).collect();
+    h.collect_until_dropped(&want);
+    for t in refused {
+        assert_eq!(
+            h.hv_drops(t),
+            0,
+            "event for a reply refused with UNKNOWN_REPLY"
+        );
+    }
+}
+
+/// M2: argument bytes of a call that got a call id are counted whether or
+/// not the call decodes them: cancelled or timed out before it starts,
+/// refused for too many calls in flight. An unknown function id has no
+/// layout (malformed from the first byte): no event.
+#[test]
+fn shared_unread_arguments_report_their_tokens() {
+    let h = hv_host();
+    let mut sent = Vec::new();
+    if cfg!(target_arch = "aarch64") {
+        for i in 0..80u64 {
+            let token = 83_000 + i;
+            let args = hv(W::new().arg(), token).arg().i64(30).bytes();
+            let c = if i % 2 == 0 {
+                h.call_t("hv_nap", &args, i % 3)
+            } else {
+                let c = h.call("hv_nap", &args);
+                if i % 4 == 1 {
+                    thread::sleep(Duration::from_micros(i * 5));
+                }
+                h.cancel(c);
+                c
+            };
+            let _ = h.wait(c, Duration::from_secs(30));
+            sent.push(token);
+        }
+    }
+    // Too many calls in flight: a library of its own allowing one call.
+    let max = Host::load_with(&pack_shared("boundary_hv_max", HV_SRC), true, 2, 1);
+    let busy = max.call("spin", &W::new().arg().i64(400_000_000).bytes());
+    let mut refused_full = 0;
+    for i in 0..20u64 {
+        let token = 83_500 + i;
+        let r = max.run("hv_drop", &hv(W::new().arg(), token).bytes());
+        if r.0 == REFUSED {
+            assert!(text(&r).contains("too many calls"), "{}", text(&r));
+            refused_full += 1;
+        }
+        sent.push(token);
+    }
+    assert!(refused_full > 0, "no call was refused for the cap");
+    // An unknown function id: no layout, no event.
+    // SAFETY: valid argument buffer.
+    let c = unsafe {
+        let args = hv(W::new().arg(), 83_999).bytes();
+        (max.call_fn)(0, 9_999, args.as_ptr(), args.len(), 0)
+    };
+    assert_eq!(max.wait(c, Duration::from_secs(30)).0, REFUSED);
+    let _ = max.wait(busy, Duration::from_secs(120));
+    let (mine, theirs): (Vec<u64>, Vec<u64>) = sent.iter().partition(|&&t| t < 83_500);
+    h.collect_until_dropped(&mine.iter().map(|&t| (t, 1)).collect::<Vec<_>>());
+    max.collect_until_dropped(&theirs.iter().map(|&t| (t, 1)).collect::<Vec<_>>());
+    assert_eq!(max.hv_drops(83_999), 0);
+}
+
+/// Every path a token can take, with cancels, deadlines, refusals and bad
+/// replies mixed in, for a number of rounds; at the end the events equal the
+/// sends exactly (each token sent once, one event each, nothing else).
+#[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names for the many tokens"
+)]
+fn shared_host_value_counting_soak() {
+    let h = hv_host();
+    let mut next = 90_000u64;
+    let mut tok = || {
+        next += 1;
+        next
+    };
+    let mut sent: Vec<u64> = Vec::new();
+    let mut next_fn = 190_000u64;
+    let mut fns_sent: Vec<u64> = Vec::new();
+    let waits = cfg!(target_arch = "aarch64");
+    if waits {
+        h.add_host_fn(900, |_| Some((2, he_bytes("c", "E", "python", None, 0))));
+    }
+    let rounds = 25;
+    for round in 0..rounds {
+        // Accepted and kept: whole, in a list, inside `unknown`, thrown.
+        let t = tok();
+        let _ = h.sync("hv_echo", &hv(W::new().arg(), t).bytes());
+        sent.push(t);
+        let (a, b) = (tok(), tok());
+        let _ = h.run("hv_list", &hv(hv(W::new().arg().u32(2), a), b).bytes());
+        sent.extend([a, b]);
+        let t = tok();
+        let _ = h.sync("hv_unknown", &hv(W::new().arg().u8(7).u32(1), t).bytes());
+        sent.push(t);
+        let t = tok();
+        let _ = h.sync("hv_throw", &hv(W::new().arg(), t).bytes());
+        sent.push(t);
+        // Refused for a value (a bool byte of 2): the token after it counts.
+        let t = tok();
+        let r = h.sync("hv_pair", &hv(W::new().arg().u8(2).arg(), t).bytes());
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        sent.push(t);
+        // Refused after a token, the next element not a host value: the
+        // bytes break there (a typed host value is tag 17), so only the
+        // first counts.
+        let (a, b) = (tok(), tok());
+        let r = h.sync(
+            "hv_list",
+            &hv(hv(W::new().arg().u32(3), a).u8(4).str("x"), b).bytes(),
+        );
+        assert_eq!(r.0, REFUSED);
+        sent.push(a);
+        let _ = b;
+        // Truncated after a token.
+        let t = tok();
+        let r = h.sync("hv_box", &hv(W::new().arg(), t).u8(2).u8(0).bytes());
+        assert_eq!(r.0, REFUSED);
+        sent.push(t);
+        // Malformed after a token: only the token before the break counts.
+        let (a, b) = (tok(), tok());
+        let r = h.sync(
+            "hv_unknown",
+            &hv(hv(W::new().arg().u8(7).u32(3), a).u8(99), b).bytes(),
+        );
+        assert_eq!(r.0, REFUSED);
+        sent.push(a);
+        if !waits {
+            continue;
+        }
+        // Fresh host function ids for this round: each gets exactly one
+        // HOST_FN_DROPPED, whatever happens to its call.
+        let [f1, f2, f3, f4, f5, f6, f7] = [(); 7].map(|()| {
+            next_fn += 1;
+            next_fn
+        });
+        fns_sent.extend([f1, f2, f3, f4, f5, f6, f7]);
+        // A host function in a call cancelled at once (never answered: if
+        // the call got to calling it, the cancel ends that wait).
+        h.add_host_fn(f7, |_| None);
+        let c = h.call("he_uncaught", &host_fn_arg(W::new(), f7).bytes());
+        h.cancel(c);
+        let _ = h.wait(c, Duration::from_secs(30));
+        // Host errors: caught, refused by the throws type, through reply_sync.
+        let t = tok();
+        h.add_host_fn(f1, move |_| {
+            Some((2, he_bytes("c", "E", "python", None, t)))
+        });
+        let _ = h.run("he_fields", &host_fn_arg(W::new(), f1).bytes());
+        sent.push(t);
+        let t = tok();
+        h.add_host_fn(f2, move |_| {
+            Some((2, he_bytes("n", "E", "python", None, t)))
+        });
+        let _ = h.run("he_never", &host_fn_arg(W::new(), f2).bytes());
+        sent.push(t);
+        // Bad replies with a token: a host value where `int` is declared, a
+        // throw under `throws never`.
+        let t = tok();
+        h.add_host_fn(f3, move |_| Some((0, hv(W::new(), t).bytes())));
+        let _ = h.run("he_fields", &host_fn_arg(W::new(), f3).bytes());
+        sent.push(t);
+        let t = tok();
+        h.add_host_fn(f4, move |_| Some((1, hv(W::new(), t).bytes())));
+        let _ = h.run("he_never", &host_fn_arg(W::new(), f4).bytes());
+        sent.push(t);
+        // Unhandled failures.
+        let (a, b) = (tok(), tok());
+        let pair = Arc::new(Mutex::new(vec![b, a]));
+        h.add_host_fn(f5, move |_| {
+            let t = pair.lock().unwrap().pop().unwrap_or(0);
+            Some((2, he_bytes("s", "E", "python", None, t)))
+        });
+        let _ = h.run("h_spawned", &host_fn_arg(W::new(), f5).bytes());
+        sent.extend([a, b]);
+        // Deadlines and cancels on a call holding a token.
+        let t = tok();
+        let c = h.call_t(
+            "hv_nap",
+            &hv(W::new().arg(), t).arg().i64(20).bytes(),
+            round % 3,
+        );
+        let _ = h.wait(c, Duration::from_secs(30));
+        sent.push(t);
+        let t = tok();
+        let c = h.call("hv_nap", &hv(W::new().arg(), t).arg().i64(20).bytes());
+        h.cancel(c);
+        let _ = h.wait(c, Duration::from_secs(30));
+        sent.push(t);
+        // A reply racing a cancel.
+        h.add_host_fn(f6, |_| None);
+        let c = h.call("he_uncaught", &host_fn_arg(W::new(), f6).bytes());
+        let found = h.wait_for(Duration::from_secs(30), |h| {
+            h.seen_calls.lock().unwrap().iter().any(|x| x.0 == c)
+        });
+        assert!(found);
+        let reply = h
+            .seen_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|x| x.0 == c)
+            .unwrap()
+            .1;
+        h.cancel(c);
+        let t = tok();
+        if h.host_reply(reply, 2, &he_bytes("x", "E", "python", None, t)) == OK {
+            sent.push(t);
+        }
+        let _ = h.wait(c, Duration::from_secs(30));
+    }
+    let want: Vec<(u64, usize)> = sent.iter().map(|&t| (t, 1)).collect();
+    h.collect_until_dropped(&want);
+    let ok = h.wait_for(Duration::from_secs(60), |h| {
+        let _ = h.sync("collect", &[]);
+        fns_sent.iter().all(|&f| h.fn_drops(f) >= 1)
+    });
+    assert!(ok, "missing HOST_FN_DROPPED events");
+    for &f in &fns_sent {
+        assert_eq!(
+            h.fn_drops(f),
+            1,
+            "HOST_FN_DROPPED events for host function {f}"
+        );
+    }
+    let dropped = h.hv_dropped.lock().unwrap().clone();
+    let ours = dropped
+        .iter()
+        .filter(|(_, t)| (90_000..=next).contains(t))
+        .count();
+    assert_eq!(ours, sent.len(), "events in the soak's range against sends");
+}
+
+// ============================================================================
+// The member form (tag 16) wherever a host value is read against a union
+// ============================================================================
+
+/// Tag 16, `member`, then `typed` (the member's typed form).
+fn member(member: u32, typed: W) -> Vec<u8> {
+    let mut w = W::new().u8(16).u32(member);
+    w.0.extend(typed.bytes());
+    w.bytes()
+}
+
+/// A host function's result, thrown value and a function value's argument
+/// can name their union member (tag 16) at any depth the self-describing
+/// form reaches, checked against the declared type; under `unknown` or a
+/// type that is not a union, tag 16 stays refused.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_member_form_in_replies_and_function_value_arguments() {
+    let h = hv_host();
+    // The Go worker's case: `(int) -> string | int`, member 1 (int) 7.
+    h.add_host_fn(1101, |_| Some((0, member(1, W::new().i64(7)))));
+    let v = h.returned(
+        "ap_u",
+        h.run("ap_u", &host_fn_arg(W::new(), 1101).arg().i64(1).bytes()),
+    );
+    assert_eq!(v, json!({ "member": 1, "value": 7 }));
+    // An empty list named as either member of `string[] | int[]`.
+    for m in [0u32, 1] {
+        let id = 1102 + u64::from(m);
+        h.add_host_fn(id, move |_| Some((0, member(m, W::new().u32(0)))));
+        let v = h.returned(
+            "ap_lists",
+            h.run("ap_lists", &host_fn_arg(W::new(), id).bytes()),
+        );
+        assert_eq!(v, json!({ "member": m, "value": [] }), "member {m}");
+    }
+    // Without the member form the empty list is ambiguous (a violation).
+    h.add_host_fn(1104, |_| Some((0, W::new().u8(7).u32(0).bytes())));
+    let v = h.violation(&h.run("ap_lists", &host_fn_arg(W::new(), 1104).bytes()));
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("fits more than one of"),
+        "{v}"
+    );
+    // Nested: list elements of a self-describing list, a map value, a class field.
+    h.add_host_fn(1105, |_| {
+        let mut w = W::new().u8(7).u32(2);
+        w.0.extend(member(1, W::new().i64(5)));
+        w.0.extend(member(0, W::new().str("a")));
+        Some((0, w.bytes()))
+    });
+    let v = h.returned(
+        "ap_nested",
+        h.run("ap_nested", &host_fn_arg(W::new(), 1105).bytes()),
+    );
+    assert_eq!(
+        v,
+        json!([{ "member": 1, "value": 5 }, { "member": 0, "value": "a" }])
+    );
+    h.add_host_fn(1106, |_| {
+        let mut w = W::new().u8(8).u32(1).u8(4).str("k");
+        w.0.extend(member(1, W::new().i64(9)));
+        Some((0, w.bytes()))
+    });
+    let v = h.returned(
+        "ap_map",
+        h.run("ap_map", &host_fn_arg(W::new(), 1106).bytes()),
+    );
+    assert_eq!(v, json!([["k", { "member": 1, "value": 9 }]]));
+    let pick = h.type_id("Pick");
+    h.add_host_fn(1107, move |_| {
+        let mut w = W::new().u8(10).u32(pick);
+        w.0.extend(member(0, W::new().str("f")));
+        w.0.extend(W::new().i64(3).bytes());
+        Some((0, w.bytes()))
+    });
+    let v = h.returned(
+        "ap_class",
+        h.run("ap_class", &host_fn_arg(W::new(), 1107).bytes()),
+    );
+    assert_eq!(v, json!({ "u": { "member": 0, "value": "f" }, "n": 3 }));
+    // A thrown value under `throws string | int`.
+    h.add_host_fn(1108, |_| Some((1, member(1, W::new().i64(4)))));
+    let v = h.returned(
+        "ap_throw",
+        h.run("ap_throw", &host_fn_arg(W::new(), 1108).bytes()),
+    );
+    assert_eq!(v, json!("i 4"));
+    // A function value called with a member-form argument.
+    let f = handle_of(&h.returned("make_u", h.sync("make_u", &[])));
+    let mut args = W::new().u32(1);
+    args.0.extend(member(1, W::new().i64(7)));
+    let v = h.call_value_sync(f, &args.bytes());
+    assert_eq!(v.0, RETURNED, "{}", text(&v));
+    assert_eq!(h.dyn_dec(&mut Rd::new(&v.1)), json!("i 7"));
+    let mut args = W::new().u32(1);
+    args.0.extend(member(0, W::new().str("z")));
+    let v = h.call_value_sync(f, &args.bytes());
+    assert_eq!(h.dyn_dec(&mut Rd::new(&v.1)), json!("s z"));
+    // Refusals: index out of range, under `unknown`, where the type is not a union.
+    let mut args = W::new().u32(1);
+    args.0.extend(member(5, W::new().i64(7)));
+    let v = h.call_value_sync(f, &args.bytes());
+    assert_eq!(v.0, REFUSED, "{}", text(&v));
+    assert!(text(&v).contains("does not exist"), "{}", text(&v));
+    assert_eq!(h.release(f), OK);
+    h.add_host_fn(1109, |_| Some((0, member(2, W::new().i64(7)))));
+    let v = h.violation(&h.run("ap_u", &host_fn_arg(W::new(), 1109).arg().i64(1).bytes()));
+    assert!(
+        v["message"].as_str().unwrap().contains("does not exist"),
+        "{v}"
+    );
+    h.add_host_fn(1110, |_| Some((0, member(0, W::new().i64(7)))));
+    let v = h.violation(&h.run("ap_unknown", &host_fn_arg(W::new(), 1110).bytes()));
+    assert!(v["message"].as_str().unwrap().contains("tag 16"), "{v}");
+    let v = h.violation(&h.run("ap_int", &host_fn_arg(W::new(), 1110).bytes()));
+    assert!(v["message"].as_str().unwrap().contains("tag 16"), "{v}");
+    // The member's value must fit the member.
+    h.add_host_fn(1111, |_| Some((0, member(1, W::new().str("x")))));
+    let v = h.violation(&h.run("ap_u", &host_fn_arg(W::new(), 1111).arg().i64(1).bytes()));
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("host function 1111"),
+        "{v}"
+    );
+}
+
+// ============================================================================
+// A host function's panic reply (status 3)
+// ============================================================================
+
+/// A panic reply is raised as a panic: ordinary catch arms skip it,
+/// `catch_all_panics` catches it, and uncaught it ends the call Panicked
+/// with the value, whatever the throws type. Only a string or a listed
+/// `baml.panics` instance is a panic; anything else is a contract violation.
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names for the many replies"
+)]
+fn shared_host_function_panics() {
+    let h = hv_host();
+    // A string panic: skipped by `catch (e) { _ => ... }`, caught by catch_all_panics.
+    h.add_host_fn(1201, |_| Some((3, W::new().u8(4).str("boom").bytes())));
+    let r = h.run("he_any", &host_fn_arg(W::new(), 1201).bytes());
+    assert_eq!(r.0, PANICKED, "{}", text(&r));
+    assert_eq!(h.dyn_dec(&mut Rd::new(&r.1)), json!("boom"));
+    let v = h.returned(
+        "pn_all",
+        h.run("pn_all", &host_fn_arg(W::new(), 1201).bytes()),
+    );
+    assert_eq!(v, json!("caught"));
+    // A DivisionByZero passed on from a nested call (its dividend `int |
+    // bigint` named with the member form), under `throws never`.
+    let dbz = h.type_id("DivisionByZero");
+    h.add_host_fn(1202, move |_| {
+        let mut w = W::new().u8(10).u32(dbz);
+        w.0.extend(member(0, W::new().i64(5)));
+        Some((3, w.bytes()))
+    });
+    let r = h.run("he_never", &host_fn_arg(W::new(), 1202).bytes());
+    assert_eq!(r.0, PANICKED, "{}", text(&r));
+    assert_eq!(
+        h.dyn_dec(&mut Rd::new(&r.1)),
+        json!({ "class": "DivisionByZero", "fields": { "dividend": { "member": 0, "value": 5 } } })
+    );
+    // A HostContractViolation the host built itself (a result it cannot encode).
+    let hcv = h.type_id("HostContractViolation");
+    h.add_host_fn(1203, move |_| {
+        Some((
+            3,
+            W::new()
+                .u8(10)
+                .u32(hcv)
+                .str("cannot encode the result")
+                .u8(1)
+                .str("TypeError")
+                .u8(1)
+                .str("python")
+                .bytes(),
+        ))
+    });
+    let v = h.violation(&h.run("he_fields", &host_fn_arg(W::new(), 1203).bytes()));
+    assert_eq!(
+        v,
+        json!({ "message": "cannot encode the result", "class_name": "TypeError", "language": "python" })
+    );
+    // Through `reply_sync`.
+    let (rc, res, _) = h.sync_rc("he_any", &host_fn_arg(W::new(), 1204).bytes(), 0);
+    assert_eq!(rc, HOST_CALL);
+    let (rc, res, out) = h.reply_sync_rc(res.reply, 3, &W::new().u8(4).str("sync").bytes());
+    assert_eq!((rc, res.status), (OK, PANICKED));
+    assert_eq!(h.dyn_dec(&mut Rd::new(&out)), json!("sync"));
+    // Not a panic: an int, a class outside baml.panics, garbage.
+    let boom = h.type_id("Boom");
+    let bad: Vec<Vec<u8>> = vec![
+        dyn_int(3),
+        W::new().u8(10).u32(boom).i64(1).bytes(),
+        vec![0xff],
+        Vec::new(),
+    ];
+    for (i, bytes) in bad.into_iter().enumerate() {
+        let id = 1210 + i as u64;
+        h.add_host_fn(id, move |_| Some((3, bytes.clone())));
+        let v = h.violation(&h.run("he_any", &host_fn_arg(W::new(), id).bytes()));
+        assert!(
+            v["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("host function {id}")),
+            "{v}"
+        );
+    }
+    // Every baml.panics class is listed with its fields.
+    for name in [
+        "DivisionByZero",
+        "IndexOutOfBounds",
+        "MapKeyNotFound",
+        "StackOverflow",
+        "Cancelled",
+        "UserPanic",
+        "HostContractViolation",
+    ] {
+        let q = format!("baml.panics.{name}");
+        let t = h.describe["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["qualified_name"] == q.as_str())
+            .unwrap_or_else(|| panic!("{q} is not listed"));
+        assert_eq!(t["kind"], "class", "{t}");
+        assert!(!t["fields"].as_array().unwrap().is_empty(), "{t}");
+    }
+}
+
+// ============================================================================
+// Methods are named by their class's qualified name
+// ============================================================================
+
+const GREETER_SRC: &str = r#"
+class Greeter {
+    name: string,
+
+    function who(self) -> string throws never {
+        `NS ${self.name}`
+    }
+
+    function create(name: string) -> Greeter throws never {
+        Greeter { name: name }
+    }
+}
+"#;
+
+/// A method is named `namespace.Class.method`, the class's qualified name in
+/// `describe`: two classes named `Greeter` in two namespaces, each with
+/// `who` and `create`, give four distinct names, and each reaches its own
+/// class.
+#[test]
+fn shared_methods_are_named_by_their_qualified_class() {
+    let alpha = GREETER_SRC.replace("NS", "alpha");
+    let beta = GREETER_SRC.replace("NS", "beta");
+    let path = pack_shared_files(
+        "boundary_two_greeters",
+        &[
+            (
+                "main.baml",
+                "function hello() -> string throws never { \"hi\" }\n",
+            ),
+            ("ns_alpha/types.baml", alpha.as_str()),
+            ("ns_beta/types.baml", beta.as_str()),
+        ],
+    );
+    let h = Host::load(&path, true);
+    let funcs = h.describe["functions"].as_array().unwrap();
+    let names: Vec<&str> = funcs.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    for want in [
+        "alpha.Greeter.who",
+        "alpha.Greeter.create",
+        "beta.Greeter.who",
+        "beta.Greeter.create",
+    ] {
+        assert_eq!(
+            names.iter().filter(|n| **n == want).count(),
+            1,
+            "{want} in {names:?}"
+        );
+    }
+    for ns in ["alpha", "beta"] {
+        let create = h.func(&format!("{ns}.Greeter.create")).clone();
+        assert_eq!(create["qualified_name"], format!("{ns}.Greeter.create"));
+        let class = h.type_def(create["method_of"].as_u64().unwrap());
+        assert_eq!(class["qualified_name"], format!("{ns}.Greeter"));
+        let g = h.returned(
+            &format!("{ns}.Greeter.create"),
+            h.sync(
+                &format!("{ns}.Greeter.create"),
+                &W::new().arg().str("Ada").bytes(),
+            ),
+        );
+        assert_eq!(g, json!({ "name": "Ada" }));
+        let v = h.returned(
+            &format!("{ns}.Greeter.who"),
+            h.sync(
+                &format!("{ns}.Greeter.who"),
+                &W::new().arg().str("Ada").bytes(),
+            ),
+        );
+        assert_eq!(v, json!(format!("{ns} Ada")));
+    }
+}
+
+/// A union result names the member that is exactly the value's run-time
+/// type (a list or map keeps the element types it was built under), then
+/// falls back to the first member that accepts it: `[1, 2]` sent as
+/// `(int?)[]` comes back as that member, not as `int[]`.
+#[test]
+fn shared_union_results_name_the_run_time_member() {
+    let h = hv_host();
+    let ints = |w: W| w.u32(2).i64(1).i64(2);
+    let opt_ints = |w: W| w.u32(2).u8(1).i64(1).u8(1).i64(2);
+    // Sent as `int[]` (member 0), and as `(int?)[]` (member 1).
+    let v = h.returned(
+        "rt_lists",
+        h.sync("rt_lists", &member_arg(0, ints(W::new()))),
+    );
+    assert_eq!(v["member"], 0, "{v}");
+    let v = h.returned(
+        "rt_lists",
+        h.sync("rt_lists", &member_arg(1, opt_ints(W::new()))),
+    );
+    assert_eq!(v, json!({ "member": 1, "value": [1, 2] }));
+    // Self-describing: `[1, 2]`'s natural type is `int[]`.
+    let v = h.returned(
+        "rt_lists",
+        h.sync(
+            "rt_lists",
+            &W::new()
+                .arg()
+                .u8(7)
+                .u32(2)
+                .u8(2)
+                .i64(1)
+                .u8(2)
+                .i64(2)
+                .bytes(),
+        ),
+    );
+    assert_eq!(v["member"], 0, "{v}");
+    // Maps.
+    let entry = |w: W| w.u32(1).str("k").i64(3);
+    let opt_entry = |w: W| w.u32(1).str("k").u8(1).i64(3);
+    let v = h.returned(
+        "rt_maps",
+        h.sync("rt_maps", &member_arg(0, entry(W::new()))),
+    );
+    assert_eq!(v["member"], 0, "{v}");
+    let v = h.returned(
+        "rt_maps",
+        h.sync("rt_maps", &member_arg(1, opt_entry(W::new()))),
+    );
+    assert_eq!(v, json!({ "member": 1, "value": [["k", 3]] }));
+    // Built by BAML under its declared type.
+    let v = h.returned("rt_built", h.sync("rt_built", &[]));
+    assert_eq!(v, json!({ "member": 1, "value": [1, 2] }));
+}
+
+/// A whole argument in the member form: presence byte, tag 16, the index,
+/// then the member's typed form.
+fn member_arg(m: u32, typed: W) -> Vec<u8> {
+    let mut w = W::new().arg();
+    w.0.extend(member(m, typed));
+    w.bytes()
+}
+
+/// Host function ids follow the counting rule of tokens: every id in bytes
+/// the library accepted gets exactly one `HOST_FN_DROPPED`, also when no
+/// closure was made for it (a call cancelled or timed out before its
+/// arguments were decoded, an id in a reply or in a function value's
+/// arguments, which are refused).
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_function_ids_are_counted_like_tokens() {
+    let h = hv_host();
+    let mut sent = Vec::new();
+    for i in 0..60u64 {
+        let id = 300_000 + i;
+        h.add_host_fn(id, |_| None);
+        let args = host_fn_arg(W::new(), id).bytes();
+        let c = if i % 2 == 0 {
+            // 1 to 3 ms (0 would mean no deadline, and nobody answers).
+            h.call_t("he_uncaught", &args, 1 + i % 3)
+        } else {
+            let c = h.call("he_uncaught", &args);
+            h.cancel(c);
+            c
+        };
+        let _ = h.wait(c, Duration::from_secs(30));
+        sent.push(id);
+    }
+    // An id in a host reply (a host function cannot be passed there).
+    h.add_host_fn(300_100, |_| Some((0, W::new().u8(15).u64(300_101).bytes())));
+    let v = h.violation(&h.run("ap_unknown", &host_fn_arg(W::new(), 300_100).bytes()));
+    assert!(
+        v["message"].as_str().unwrap().contains("host function"),
+        "{v}"
+    );
+    sent.extend([300_100, 300_101]);
+    // An id in a function value's arguments (refused there too).
+    let f = handle_of(&h.returned("make_u", h.sync("make_u", &[])));
+    let r = h.call_value_sync(f, &W::new().u32(1).u8(15).u64(300_102).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert_eq!(h.release(f), OK);
+    sent.push(300_102);
+    let ok = h.wait_for(Duration::from_secs(60), |h| {
+        let _ = h.sync("collect", &[]);
+        sent.iter().all(|&f| h.fn_drops(f) >= 1)
+    });
+    let missing: Vec<u64> = sent
+        .iter()
+        .copied()
+        .filter(|&f| h.fn_drops(f) == 0)
+        .collect();
+    assert!(
+        ok,
+        "no HOST_FN_DROPPED for {} of {}: {missing:?}",
+        missing.len(),
+        sent.len()
+    );
+    for _ in 0..3 {
+        let _ = h.sync("collect", &[]);
+    }
+    for &f in &sent {
+        assert_eq!(h.fn_drops(f), 1, "HOST_FN_DROPPED events for {f}");
+    }
 }

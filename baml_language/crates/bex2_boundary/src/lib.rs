@@ -48,5 +48,6 @@ mod hostfn;
 mod hostvalue;
 mod library;
 mod program;
+mod scan;
 #[cfg(target_arch = "aarch64")]
 mod stack_switch;
