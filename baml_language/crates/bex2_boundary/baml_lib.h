@@ -150,8 +150,13 @@ extern "C" {
                                            not declared (README.md, "Host errors") */
 #define BAML_LIB_REPLY_PANIC 3          /* the host function panicked (format 5, added after
                                            the first format-5 headers): bytes = one
-                                           self-describing value, a string or an instance
-                                           (tag 10) of a listed baml.panics class. The
+                                           self-describing value, exactly what the library
+                                           hands a host as a panic value: a string, an
+                                           instance (tag 10) of a listed baml.panics class,
+                                           or a runtime panic in the tag 13 form of
+                                           README.md, "Results" (DivisionByZero with no
+                                           field, StackOverflow with `message`), so a host
+                                           can pass on a panic it received unchanged. The
                                            library raises it in the waiting task as a panic:
                                            ordinary catch arms skip it, catch_all_panics
                                            catches it, and uncaught it ends the call

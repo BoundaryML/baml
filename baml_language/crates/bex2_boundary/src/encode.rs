@@ -50,6 +50,21 @@ pub enum PanicField {
 ///
 /// Returns the class and the fields the message carries (fields it does not
 /// carry, such as `DivisionByZero.dividend`, are left out).
+/// The runtime's message string for a panic it reports as a tag 13 instance:
+/// the inverse of [`runtime_panic`], so a host that passes such a panic back
+/// (a panic reply) gets the same value raised, and reported again the same way.
+pub fn runtime_panic_message(class: &str, fields: &[(&str, &str)]) -> Option<String> {
+    match (class, fields) {
+        ("baml.panics.DivisionByZero", []) => {
+            Some("panic: DivisionByZero: integer division by zero".to_string())
+        }
+        ("baml.panics.StackOverflow", [("message", m)]) => {
+            Some(format!("panic: StackOverflow: {m}"))
+        }
+        _ => None,
+    }
+}
+
 pub fn runtime_panic(msg: &str) -> Option<(&'static str, Vec<(&'static str, PanicField)>)> {
     let rest = msg.strip_prefix("panic: ")?;
     if rest.starts_with("DivisionByZero") {

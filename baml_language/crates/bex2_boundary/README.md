@@ -219,8 +219,14 @@ The host answers an event with `baml_lib_host_reply` and a host call that
 it with `BAML_LIB_WRONG_REPLY` and delivers nothing. The answer is status
 `0` with the result, or `1` with a value BAML code receives as thrown, one
 self-describing value either way, or `2`, a host error (see Host errors),
-or `3`, a **panic**: one self-describing value, a string or an instance
-(tag 10) of a `baml.panics` class that `describe` lists. The library
+or `3`, a **panic**: one self-describing value, exactly what the library
+hands a host as a panic value: a string, an instance (tag 10) of a
+`baml.panics` class that `describe` lists, or a runtime panic in the tag 13
+form the library reports it in (see Results: `baml.panics.DivisionByZero`
+with no field, `baml.panics.StackOverflow` with `message`; a tag 13 form
+with any other class or fields is refused), raised as the runtime raised it.
+So a host passes on a panic it got from a nested call by sending its bytes
+back unchanged, and the outer call ends Panicked with the same value. The library
 raises a panic in the waiting task marked as one, so ordinary catch arms
 skip it and `catch_all_panics` catches it, like any runtime panic; uncaught,
 it ends the call Panicked with that value, whatever the throws type. A host

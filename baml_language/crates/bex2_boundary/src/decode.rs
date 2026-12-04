@@ -324,21 +324,33 @@ pub fn decode_panic_reply(
 ) -> Result<Value, String> {
     let mut d = Decoder::new(program, handles, host, false, worker, bytes);
     let r = (|| {
+        // A panic the library reports as an unlisted instance (tag 13: a
+        // runtime panic the runtime raised as a marked message string) is
+        // taken back in that form and raised as the runtime raised it, so a
+        // host passes on a panic it received unchanged.
+        let marked_string = |d: &mut Decoder<'_, '_, '_>, s: &str| {
+            let v = d.worker.alloc_string(s);
+            if let Some(p) = v.as_ptr() {
+                let hdr = p.cast::<bex2_heap_types::value::ObjectHeader>();
+                // SAFETY: a fresh string object starting with its header;
+                // nothing allocated since.
+                unsafe { *hdr = (*hdr).with_panic() };
+            }
+            v
+        };
+        if d.r.peek_u8() == Some(dyn_tag::UNLISTED_INSTANCE) {
+            let msg = d.read_runtime_panic()?;
+            if d.r.remaining() != 0 {
+                return Err(format!("{} trailing bytes", d.r.remaining()));
+            }
+            return Ok(marked_string(&mut d, &msg));
+        }
         let dv = d.read_dyn(0)?;
         if d.r.remaining() != 0 {
             return Err(format!("{} trailing bytes", d.r.remaining()));
         }
         match &dv {
-            Dyn::Str(s) => {
-                let v = d.worker.alloc_string(s);
-                if let Some(p) = v.as_ptr() {
-                    let hdr = p.cast::<bex2_heap_types::value::ObjectHeader>();
-                    // SAFETY: a fresh string object starting with its header;
-                    // nothing allocated since.
-                    unsafe { *hdr = (*hdr).with_panic() };
-                }
-                Ok(v)
-            }
+            Dyn::Str(s) => Ok(marked_string(&mut d, s)),
             // SAFETY: a listed class object (checked when read).
             Dyn::Instance(c, _) if unsafe { (**c).is_panic } != 0 => {
                 // SAFETY: a running worker; the caller stores the value
@@ -947,6 +959,47 @@ impl<'a> Decoder<'_, '_, 'a> {
         let out = self.worker.get_root(r_inst);
         self.worker.pop_roots_to(mark);
         Ok(out)
+    }
+
+    /// Reads a panic in the tag 13 form the library reports runtime panics in
+    /// (class name, then named fields) and returns the runtime's message
+    /// string for it. Only a listed `baml.panics` class with exactly the
+    /// fields the library reports for it (`DivisionByZero` with none,
+    /// `StackOverflow` with `message`) is taken.
+    fn read_runtime_panic(&mut self) -> Result<String, String> {
+        self.enter(0)?;
+        let _ = self.r.u8()?;
+        let name = self.r.str()?;
+        let (n, _) = self.r.count()?;
+        let mut fields: Vec<(&'a str, &'a str)> = Vec::new();
+        for _ in 0..n {
+            let field = self.r.str()?;
+            match self.read_dyn(1)? {
+                Dyn::Str(s) => fields.push((field, s)),
+                other => {
+                    return Err(format!(
+                        "field `{field}` of a `{name}` panic: expected a string, found {}",
+                        other.kind()
+                    ));
+                }
+            }
+        }
+        let class = self
+            .program
+            .class_named(name)
+            .filter(|&c| self.program.type_id_of(c).is_some())
+            .ok_or_else(|| format!("`{name}` is not a listed class"))?;
+        // SAFETY: a static class object of the program.
+        if unsafe { (*class).is_panic } == 0 {
+            return Err(format!("`{name}` is not a `baml.panics` class"));
+        }
+        crate::encode::runtime_panic_message(name, &fields).ok_or_else(|| {
+            format!(
+                "a `{name}` panic with fields {:?} is not one the library reports in this \
+                 form (send it as an instance, tag 10)",
+                fields.iter().map(|(f, _)| *f).collect::<Vec<_>>()
+            )
+        })
     }
 
     /// Reads one self-describing value whose declared type is `ty` (a host

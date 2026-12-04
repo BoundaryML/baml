@@ -5045,6 +5045,14 @@ function rt_built() -> int[] | (int?)[] throws never {
     let xs: (int?)[] = [1, 2];
     xs
 }
+function pn_div(a: int, b: int) -> int { a / b }
+function pn_deep(n: int) -> int {
+    pn_deep(n + 1) + 1
+}
+function pn_user() -> int {
+    baml.sys.panic("bad")
+}
+function pn_shift(n: int) -> int { 1 << n }
 function hv_nap(v: baml.host.Value, ms: int) -> int {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
     ms
@@ -5731,13 +5739,16 @@ fn shared_host_error_after_cancel_or_deadline() {
 #[test]
 fn shared_compute_past_deadline_or_cancel_returns_its_value() {
     let h = hv_host();
-    let n = 20_000_000;
-    let c = h.call_t("spin", &W::new().arg().i64(n).bytes(), 1);
+    // Long enough to compute past the deadline or cancel (about a second),
+    // which comes late enough that the call has surely started: one cancelled
+    // before it starts ends Cancelled or TimedOut, as documented (under
+    // BAML_MIGRATE_STRESS a call waits in the global queue first).
+    let n = 1_000_000_000;
+    let c = h.call_t("spin", &W::new().arg().i64(n).bytes(), 200);
     let v = h.returned("spin", h.wait(c, Duration::from_secs(120)));
     assert_eq!(v, json!(spin_value(n)));
-    let n = 300_000_000;
     let c = h.call("spin", &W::new().arg().i64(n).bytes());
-    thread::sleep(Duration::from_millis(20));
+    thread::sleep(Duration::from_millis(200));
     let rc = h.cancel(c);
     assert!(rc == OK || rc == UNKNOWN_CALL, "cancel returned {rc}");
     let v = h.returned("spin", h.wait(c, Duration::from_secs(120)));
@@ -6546,5 +6557,100 @@ fn shared_host_function_ids_are_counted_like_tokens() {
     }
     for &f in &sent {
         assert_eq!(h.fn_drops(f), 1, "HOST_FN_DROPPED events for {f}");
+    }
+}
+
+/// A host passes on a panic it received unchanged: every panic value the
+/// library hands a host (a runtime panic as a tag 13 instance, a listed
+/// `baml.panics` instance, a plain string) is taken back in a panic reply,
+/// and the outer call ends Panicked with the same bytes.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_panic_replies_pass_on_what_the_library_reports() {
+    let h = hv_host();
+    let mut cases: Vec<(String, (u32, Vec<u8>))> = vec![
+        (
+            "DivisionByZero".into(),
+            h.sync("pn_div", &W::new().arg().i64(1).arg().i64(0).bytes()),
+        ),
+        (
+            "StackOverflow".into(),
+            h.sync("pn_deep", &W::new().arg().i64(0).bytes()),
+        ),
+        ("UserPanic".into(), h.sync("pn_user", &[])),
+        (
+            "a string".into(),
+            h.sync("pn_shift", &W::new().arg().i64(-1).bytes()),
+        ),
+    ];
+    h.add_host_fn(1300, |_| {
+        Some((0, W::new().u8(4).str("not an int").bytes()))
+    });
+    cases.push((
+        "HostContractViolation".into(),
+        h.run("ap_int", &host_fn_arg(W::new(), 1300).bytes()),
+    ));
+    for (i, (what, inner)) in cases.into_iter().enumerate() {
+        assert_eq!(inner.0, PANICKED, "{what}: {}", text(&inner));
+        let shown = h.dyn_dec(&mut Rd::new(&inner.1));
+        let id = 1310 + i as u64;
+        let bytes = inner.1.clone();
+        h.add_host_fn(id, move |_| Some((3, bytes.clone())));
+        let outer = h.run("he_any", &host_fn_arg(W::new(), id).bytes());
+        assert_eq!(outer.0, PANICKED, "{what} ({shown}): {}", text(&outer));
+        assert_eq!(
+            outer.1,
+            inner.1,
+            "{what}: {shown} came back as {}",
+            h.dyn_dec(&mut Rd::new(&outer.1))
+        );
+        // The same through `reply_sync`.
+        let (rc, res, _) = h.sync_rc("he_any", &host_fn_arg(W::new(), id + 100).bytes(), 0);
+        assert_eq!(rc, HOST_CALL);
+        let (rc, res, out) = h.reply_sync_rc(res.reply, 3, &inner.1);
+        assert_eq!((rc, res.status), (OK, PANICKED), "{what}");
+        if inner.1.len() <= 256 {
+            assert_eq!(out, inner.1, "{what} through reply_sync");
+        }
+    }
+    // Tag 13 forms the library never reports are refused.
+    let unlisted = |class: &str, fields: &[(&str, Vec<u8>)]| {
+        let mut w = W::new().u8(13).str(class).u32(fields.len() as u32);
+        for (name, v) in fields {
+            w = w.str(name);
+            w.0.extend(v);
+        }
+        w.bytes()
+    };
+    let bad = vec![
+        unlisted("baml.panics.DivisionByZero", &[("dividend", dyn_int(5))]),
+        unlisted("baml.panics.StackOverflow", &[]),
+        unlisted("baml.panics.StackOverflow", &[("message", dyn_int(1))]),
+        unlisted(
+            "baml.panics.StackOverflow",
+            &[
+                ("message", W::new().u8(4).str("m").bytes()),
+                ("extra", W::new().u8(4).str("x").bytes()),
+            ],
+        ),
+        unlisted(
+            "baml.panics.UserPanic",
+            &[("message", W::new().u8(4).str("m").bytes())],
+        ),
+        unlisted("baml.errors.HostCallable", &[]),
+        unlisted("Boom", &[("code", dyn_int(1))]),
+        unlisted("no.such.Class", &[]),
+    ];
+    for (i, bytes) in bad.into_iter().enumerate() {
+        let id = 1350 + i as u64;
+        h.add_host_fn(id, move |_| Some((3, bytes.clone())));
+        let v = h.violation(&h.run("he_any", &host_fn_arg(W::new(), id).bytes()));
+        assert!(
+            v["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("host function {id}")),
+            "{v}"
+        );
     }
 }
