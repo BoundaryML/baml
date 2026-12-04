@@ -114,17 +114,6 @@ pub(crate) fn skip_reason(
                 .to_string(),
         );
     }
-    for argument in &function.arguments {
-        let mut visited = BTreeSet::new();
-        if let Some(reason) = ambiguous_union(
-            &projection.project(&argument.ty),
-            pool,
-            projection,
-            &mut visited,
-        ) {
-            return Some(format!("parameter `{}`: {reason}", argument.name));
-        }
-    }
     let mut visiting = BTreeSet::new();
     for argument in &function.arguments {
         if let Err(reason) = supported_whole(
@@ -201,89 +190,6 @@ fn mentions_type_var(ty: &GoTy) -> bool {
         }
         GoTy::Function(key) => key.component_tys().any(mentions_type_var),
         _ => false,
-    }
-}
-
-/// A dynamic union (Go `any`), reachable from an argument, that the library
-/// cannot receive values of: such a union is written self-describing and
-/// the library picks the member by the value's own type, so two list
-/// members, two map members or two tuple members of one length make every
-/// list, map or tuple value ambiguous, and it refuses them (`bex2_boundary`
-/// README, "Union arguments"). A typed union names its member (tag 16) and
-/// is never ambiguous; functions that only return such a union work too.
-fn ambiguous_union(
-    ty: &GoTy,
-    pool: &SymbolPool,
-    projection: &GoTypeProjection<'_>,
-    visited: &mut BTreeSet<Name>,
-) -> Option<String> {
-    match ty {
-        // A typed union names its member (tag 16): never ambiguous.
-        GoTy::TypedUnion(key) => key
-            .members()
-            .iter()
-            .find_map(|member| ambiguous_union(member, pool, projection, visited)),
-        GoTy::DynamicUnion { key, .. } => {
-            // Members the library carries alike are one member there.
-            let members = &distinct_library_members(key.members());
-            let lists = members
-                .iter()
-                .filter(|m| matches!(m, GoTy::List(_)))
-                .count();
-            let maps = members
-                .iter()
-                .filter(|m| matches!(m, GoTy::Map { .. }))
-                .count();
-            let mut tuple_lengths = members
-                .iter()
-                .filter_map(|m| match m {
-                    GoTy::Tuple(tuple) => Some(tuple.slots().len()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            let tuples = tuple_lengths.len();
-            tuple_lengths.sort_unstable();
-            tuple_lengths.dedup();
-            let what = if lists > 1 {
-                Some("two list members")
-            } else if maps > 1 {
-                Some("two map members")
-            } else if tuple_lengths.len() < tuples {
-                Some("two tuple members of one length")
-            } else {
-                None
-            };
-            if let Some(what) = what {
-                return Some(format!(
-                    "a union with {what} cannot be passed to the native library yet: it picks the member by the value's own type and refuses a value that matches several"
-                ));
-            }
-            members
-                .iter()
-                .find_map(|member| ambiguous_union(member, pool, projection, visited))
-        }
-        GoTy::List(inner) | GoTy::Optional(inner) => {
-            ambiguous_union(inner, pool, projection, visited)
-        }
-        GoTy::Map { key, value } => ambiguous_union(key, pool, projection, visited)
-            .or_else(|| ambiguous_union(value, pool, projection, visited)),
-        GoTy::Tuple(key) => key
-            .slots()
-            .iter()
-            .find_map(|slot| ambiguous_union(slot, pool, projection, visited)),
-        GoTy::Class(name, _) => {
-            if !visited.insert(name.clone()) {
-                return None;
-            }
-            let Symbol::Class(class) = &pool[name] else {
-                return None;
-            };
-            class.properties.iter().find_map(|property| {
-                ambiguous_union(&projection.project(&property.ty), pool, projection, visited)
-                    .map(|reason| format!("field `{name}.{}`: {reason}", property.name))
-            })
-        }
-        _ => None,
     }
 }
 
@@ -609,14 +515,6 @@ fn alike_groups(members: &[GoTy]) -> Vec<Vec<usize>> {
         }
     }
     groups.into_iter().map(|(_, group)| group).collect()
-}
-
-/// One member per library member: the first of each group.
-fn distinct_library_members(members: &[GoTy]) -> Vec<GoTy> {
-    alike_groups(members)
-        .into_iter()
-        .map(|group| members[group[0]].clone())
-        .collect()
 }
 
 /// Whether the library writes a union of `members` as one plain type, with
@@ -1283,6 +1181,16 @@ impl<'a> NativeRenderer<'a> {
             // `json` and a nullable dynamic union are written as an optional
             // around a self-describing value (unions cross flat: one presence
             // byte for the whole nullable union).
+            GoTy::DynamicUnion {
+                nullable: true,
+                key,
+            } if place.is_some() && !collapses(key.members()) => {
+                // One presence byte, then the member named (tag 16).
+                let encoder = self.dyn_union_encoder(key, owner, place.expect("place"));
+                format!(
+                    "{tabs}if {value} == nil {{\n{tabs}\t\u{1}w.Present(false)\n{tabs}}} else {{\n{tabs}\t\u{1}w.Present(true)\n{tabs}\t{encoder}(\u{1}w, {value}, {depth})\n{tabs}}}\n"
+                )
+            }
             GoTy::Json | GoTy::DynamicUnion { nullable: true, .. } => {
                 self.native_import();
                 if let GoTy::DynamicUnion { key, .. } = ty {
@@ -1321,6 +1229,10 @@ impl<'a> NativeRenderer<'a> {
                     "{tabs}if _bamlU_, ok := {value}.({go}); ok {{\n{check}{stmt}{tabs}}} else {{\n{tabs}\t\u{1}w.Failf(\"a Go %T is not a {}\", {value})\n{tabs}}}\n",
                     go.replace('"', "")
                 )
+            }
+            GoTy::DynamicUnion { key, .. } if place.is_some() => {
+                let encoder = self.dyn_union_encoder(key, owner, place.expect("place"));
+                line(format!("{encoder}(\u{1}w, {value}, {depth})"))
             }
             GoTy::DynamicUnion { key, .. } => {
                 self.native_import();
@@ -1762,6 +1674,112 @@ impl<'a> NativeRenderer<'a> {
             out,
             "\t{switch} {{\n{clauses}\tdefault:\n\t\t\u{1}w.Failf(\"zero or invalid {} union value\")\n\t}}\n}}\n",
             go.rsplit('.').next().unwrap_or(&go)
+        );
+        self.helpers.push_str(&out);
+        function
+    }
+
+    /// A function that writes a dynamic union (Go `any`) at encode site
+    /// `place`: a type switch over the members' Go types names the member
+    /// (tag 16), then writes its value in the typed form. Members of one Go
+    /// type are told apart by value: literals and enum variants first, then
+    /// the general member. Any other Go value is written self-describing, as
+    /// today, and BAML picks the member or refuses it.
+    fn dyn_union_encoder(
+        &mut self,
+        key: &crate::types::GoUnionKey,
+        owner: &BaseName,
+        place: &Place,
+    ) -> String {
+        self.lib_import();
+        self.native_import();
+        let members = key.members().to_vec();
+        let site = self.new_site(place, Some(members.iter().map(type_key).collect()));
+        let child = Place {
+            root: SiteRoot::Site(site),
+            path: Vec::new(),
+        };
+        let function = self.fresh("EncodeDynUnion");
+        // Group by Go type, in member order.
+        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+        for (index, member) in members.iter().enumerate() {
+            let go = self.go_type(member, owner);
+            match groups.iter_mut().find(|(g, _)| *g == go) {
+                Some((_, group)) => group.push(index),
+                None => groups.push((go, vec![index])),
+            }
+        }
+        let mut out = format!(
+            "func {function}(w *{LIB}.Writer, v any, d int) {{\n\tswitch x := v.(type) {{\n"
+        );
+        for (go, group) in &groups {
+            let _ = writeln!(out, "\tcase {go}:\n\t\t_ = x");
+            let mut narrow = group
+                .iter()
+                .copied()
+                .filter(|&index| matches!(members[index], GoTy::Literal(_) | GoTy::EnumVariant(..)))
+                .collect::<Vec<_>>();
+            narrow.sort_unstable();
+            let general = group
+                .iter()
+                .copied()
+                .find(|&index| !matches!(members[index], GoTy::Literal(_) | GoTy::EnumVariant(..)));
+            for index in narrow {
+                let check = match &members[index] {
+                    GoTy::Literal(GoLiteral::Bigint(_)) => {
+                        let literal = self.literal_value(&members[index]);
+                        format!("x != nil && x.Cmp({literal}) == 0")
+                    }
+                    GoTy::Literal(GoLiteral::Int(value)) => format!("x == int64({value})"),
+                    GoTy::Literal(_) => {
+                        let literal = self.literal_value(&members[index]);
+                        format!("x == {literal}")
+                    }
+                    GoTy::EnumVariant(name, variant) => {
+                        format!("x == {}", self.variant_ident(name, variant))
+                    }
+                    _ => unreachable!(),
+                };
+                let stmt = self.encode_stmt(
+                    &members[index],
+                    owner,
+                    "x",
+                    "d+1",
+                    3,
+                    Some(&child.step(format!("m{index}"))),
+                );
+                let _ = write!(
+                    out,
+                    "\t\tif {check} {{\n\t\t\t\u{1}w.Member({NATIVE}.Program, {site}, {index})\n{stmt}\t\t\treturn\n\t\t}}\n"
+                );
+            }
+            match general {
+                Some(index) => {
+                    let stmt = self.encode_stmt(
+                        &members[index],
+                        owner,
+                        "x",
+                        "d+1",
+                        2,
+                        Some(&child.step(format!("m{index}"))),
+                    );
+                    let _ = write!(
+                        out,
+                        "\t\t\u{1}w.Member({NATIVE}.Program, {site}, {index})\n{stmt}"
+                    );
+                }
+                None => {
+                    // As today: BAML checks a value of no member.
+                    let _ = writeln!(out, "\t\t\u{1}w.Any({NATIVE}.Program, v, d)");
+                }
+            }
+        }
+        // Any other Go value (an `int`, a `[]any`, ...) is written plain, as
+        // the default back end does, and BAML picks the member or refuses it.
+        self.register_members(&members, owner);
+        let _ = writeln!(
+            out,
+            "\tdefault:\n\t\t\u{1}w.Any({NATIVE}.Program, v, d)\n\t}}\n}}\n"
         );
         self.helpers.push_str(&out);
         function
