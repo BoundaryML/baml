@@ -62,10 +62,6 @@ pub enum TypeExprKind {
     Never,
     /// `Uint8Array` (binary data) type
     Uint8Array,
-    /// Media types
-    Media {
-        kind: baml_base::MediaKind,
-    },
     /// T?
     Optional {
         inner: Box<TypeExpr>,
@@ -248,7 +244,6 @@ impl TypeExpr {
             | TypeExprKind::Uint8Array
             | TypeExprKind::Never
             | TypeExprKind::Literal { .. }
-            | TypeExprKind::Media { .. }
             | TypeExprKind::Unknown
             | TypeExprKind::Type
             | TypeExprKind::Error
@@ -338,7 +333,6 @@ impl std::fmt::Display for TypeExprKind {
             TypeExprKind::Null => write!(f, "null"),
             TypeExprKind::Never => write!(f, "never"),
             TypeExprKind::Uint8Array => write!(f, "uint8array"),
-            TypeExprKind::Media { kind, .. } => write!(f, "{}", format!("{kind:?}").to_lowercase()),
             TypeExprKind::Optional { inner, .. } => {
                 write_postfix_base(f, inner)?;
                 write!(f, "?")

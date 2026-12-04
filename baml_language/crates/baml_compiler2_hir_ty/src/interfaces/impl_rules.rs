@@ -1615,7 +1615,6 @@ fn is_concrete_receiver(ty: &Ty) -> bool {
             | Ty::Bool
             | Ty::Null
             | Ty::Uint8Array
-            | Ty::Media(..)
             | Ty::List(..)
             | Ty::Map { .. }
             | Ty::Future(..)
@@ -1728,7 +1727,6 @@ fn collect_ty_packages(ty: &Ty, out: &mut Vec<baml_base::SourceRoot>) {
         | Ty::Bool
         | Ty::Null
         | Ty::Uint8Array
-        | Ty::Media(..)
         | Ty::Literal(..)
         | Ty::TypeVar(..)
         | Ty::Type

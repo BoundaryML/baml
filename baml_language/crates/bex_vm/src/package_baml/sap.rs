@@ -592,7 +592,6 @@ impl ReachWalk<'_> {
             | RealizedTy::String
             | RealizedTy::Uint8Array
             | RealizedTy::Literal(..)
-            | RealizedTy::Media(_)
             | RealizedTy::Function { .. }
             | RealizedTy::Future(..)
             | RealizedTy::Type
@@ -1706,6 +1705,10 @@ pub(super) fn empty_value(
             let Object::Class(declaration) = vm.get_object(class) else {
                 return Ok(None);
             };
+            // Media has no empty value, whatever its fields admit.
+            if declaration.media.is_some() {
+                return Ok(None);
+            }
             // A class only the runtime builds has no empty value.
             let Ok(declared) = declaration.buildable_fields() else {
                 return Ok(None);
@@ -1744,8 +1747,7 @@ pub(super) fn empty_value(
             within.pop();
             return Ok(value);
         }
-        RealizedTy::Media(_)
-        | RealizedTy::Function { .. }
+        RealizedTy::Function { .. }
         | RealizedTy::Future(..)
         | RealizedTy::Interface(..)
         | RealizedTy::Type

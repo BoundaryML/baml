@@ -321,6 +321,16 @@ fn tag_error(
     let mut untagged = Vec::new();
     for member in members {
         match member {
+            // Media reads its own tagged object, with nothing to match on.
+            Ty::Class(head, _)
+                if baml_type::compiler_aliases::media_class(
+                    baml_compiler2_hir::package::lang_roots(db),
+                    head,
+                )
+                .is_some() =>
+            {
+                untagged.push(member);
+            }
             Ty::Class(head, _) => {
                 // A class this check can't see is taken at its word.
                 let Some(fields) = source_fields(db, head) else {
@@ -336,7 +346,7 @@ fn tag_error(
                 }
             }
             // Each reads any object, with nothing to match on.
-            Ty::Map { .. } | Ty::Unknown | Ty::Interface(..) | Ty::Media(_) | Ty::TypeVar(_) => {
+            Ty::Map { .. } | Ty::Unknown | Ty::Interface(..) | Ty::TypeVar(_) => {
                 untagged.push(member);
             }
             member if is_json(db, member) => untagged.push(member),

@@ -120,6 +120,9 @@ pub struct OutputFormatContent {
     /// as its `baml.FromLlmOutput` shape. It renders as the shape, and its
     /// fields or variants are not collected.
     pub shapes: IndexMap<SapTy, Shaped>,
+    /// Each class the target reaches that implements `baml.media.Media`, with
+    /// its kind. It renders as its kind, and its fields are not collected.
+    pub media: IndexMap<::sys_types::DefKey, baml_base::MediaKind>,
     /// Which parts of the target a model's JSON answer can fill, under the
     /// names a model is shown. A union member with no JSON form or no value
     /// is left out of the schema. `None` when the definitions the target
@@ -314,8 +317,17 @@ impl OutputFormatContent {
             recursive_classes: indexmap::IndexSet::new(),
             recursive_type_aliases: IndexMap::new(),
             shapes: IndexMap::new(),
+            media: IndexMap::new(),
             json: None,
             build_error: None,
+        }
+    }
+
+    /// The media kind of `ty`: a media class the target reaches, or media.
+    fn media_kind(&self, ty: &SapTy) -> Option<baml_base::MediaKind> {
+        match ty {
+            SapTy::Class(head, _) => self.media.get(head).copied(),
+            _ => None,
         }
     }
 
@@ -473,7 +485,7 @@ impl OutputFormatContent {
         let target = &self.shown(&answerable);
 
         if matches!(options.prefix, RenderSetting::Auto) {
-            if let Some(instruction) = media_output_instruction(target, options) {
+            if let Some(instruction) = self.media_output_instruction(target, options) {
                 return Ok(Some(instruction));
             }
         }
@@ -1053,6 +1065,9 @@ impl OutputFormatContent {
                 }
             }
 
+            SapTy::Class(tn, _) if self.media.contains_key(tn) => {
+                Ok(Some(self.media[tn].to_string()))
+            }
             SapTy::Class(tn, _) | SapTy::Interface(tn, _, _) => {
                 let class_key = class_instantiation_key(ty);
                 if let Some(cls) = self
@@ -1074,7 +1089,6 @@ impl OutputFormatContent {
             SapTy::Uint8Array => {
                 Err(RenderError::UnsupportedType("uint8array".to_string()))
             }
-            SapTy::Media(kind) => Ok(Some(kind.to_string())),
 
             SapTy::Literal(lit, _) => Ok(Some(render_literal(lit))),
 
@@ -1326,66 +1340,75 @@ fn rendered_null_type(options: &RenderOptions) -> &str {
     }
 }
 
-fn media_output_instruction(target: &SapTy, options: &RenderOptions) -> Option<String> {
-    let null_type = rendered_null_type(options);
-    match target {
-        SapTy::Media(kind) => Some(format!("Return an {kind} output.")),
-        SapTy::Union(variants) if nullable_media_union_kind(variants).is_some() => {
-            let kind = nullable_media_union_kind(variants).expect("checked above");
-            Some(format!("Return an {kind} output or {null_type}."))
+impl OutputFormatContent {
+    fn media_output_instruction(&self, target: &SapTy, options: &RenderOptions) -> Option<String> {
+        let null_type = rendered_null_type(options);
+        if let Some(kind) = self.media_kind(target) {
+            return Some(format!("Return an {kind} output."));
         }
-        SapTy::List(inner) => match inner.as_ref() {
-            SapTy::Media(kind) => Some(format!("Return one or more {kind} outputs.")),
-            inner if is_text_or_image_union(inner) => {
-                Some("Return an ordered sequence of text and image outputs.".to_string())
+        match target {
+            SapTy::Union(variants) if self.nullable_media_union_kind(variants).is_some() => {
+                let kind = self
+                    .nullable_media_union_kind(variants)
+                    .expect("checked above");
+                Some(format!("Return an {kind} output or {null_type}."))
+            }
+            SapTy::List(inner) => match self.media_kind(inner) {
+                Some(kind) => Some(format!("Return one or more {kind} outputs.")),
+                None if self.is_text_or_image_union(inner) => {
+                    Some("Return an ordered sequence of text and image outputs.".to_string())
+                }
+                None => None,
+            },
+            target if self.is_text_or_image_union(target) => {
+                Some("Return either text or an image output.".to_string())
             }
             _ => None,
-        },
-        target if is_text_or_image_union(target) => {
-            Some("Return either text or an image output.".to_string())
         }
-        _ => None,
     }
-}
 
-fn nullable_media_union_kind(variants: &[SapTy]) -> Option<baml_base::MediaKind> {
-    let mut kind = None;
-    let mut has_null = false;
-    for variant in variants {
-        match variant {
-            SapTy::Media(media_kind) => {
+    fn nullable_media_union_kind(&self, variants: &[SapTy]) -> Option<baml_base::MediaKind> {
+        let mut kind = None;
+        let mut has_null = false;
+        for variant in variants {
+            if let Some(media_kind) = self.media_kind(variant) {
                 if kind
-                    .replace(*media_kind)
-                    .is_some_and(|prev| prev != *media_kind)
+                    .replace(media_kind)
+                    .is_some_and(|prev| prev != media_kind)
                 {
                     return None;
                 }
+                continue;
             }
-            SapTy::Null => has_null = true,
-            _ => return None,
+            match variant {
+                SapTy::Null => has_null = true,
+                _ => return None,
+            }
         }
+
+        if has_null { kind } else { None }
     }
 
-    if has_null { kind } else { None }
-}
+    fn is_text_or_image_union(&self, target: &SapTy) -> bool {
+        let SapTy::Union(variants) = target else {
+            return false;
+        };
 
-pub(crate) fn is_text_or_image_union(target: &SapTy) -> bool {
-    let SapTy::Union(variants) = target else {
-        return false;
-    };
-
-    let mut has_string = false;
-    let mut has_image = false;
-    for variant in variants {
-        match variant {
-            SapTy::String => has_string = true,
-            SapTy::Media(baml_base::MediaKind::Image) => has_image = true,
-            SapTy::Null => {}
-            _ => return false,
+        let mut has_string = false;
+        let mut has_image = false;
+        for variant in variants {
+            match variant {
+                SapTy::String => has_string = true,
+                SapTy::Null => {}
+                _ if self.media_kind(variant) == Some(baml_base::MediaKind::Image) => {
+                    has_image = true;
+                }
+                _ => return false,
+            }
         }
-    }
 
-    has_string && has_image
+        has_string && has_image
+    }
 }
 
 /// Tri-state setting: Auto (default behavior), Always(value), or Never.
@@ -1659,6 +1682,11 @@ fn walk_ty(
             let ty = &SapTy::Class(type_name.clone(), type_args.into());
             if let Some(shape) = llm_shape(ctx, ty) {
                 return walk_shaped(ty, shape, ctx, content, visited, ancestry);
+            }
+            if let Some(kind) = find_class_definition(ctx, type_name).and_then(|class| class.media)
+            {
+                content.media.insert(type_name.clone(), kind);
+                return Ok(());
             }
             let output_key = class_instantiation_key(ty);
             let output_name = type_name.display_name().to_string();
@@ -2200,14 +2228,23 @@ mod tests {
 
     #[test]
     fn test_render_media_output_instructions() {
-        let image = RuntimeTy::Media(baml_base::MediaKind::Image);
+        let head = key(&TypeName::local(baml_type::Name::new("Image")));
+        let image = RuntimeTy::Class(head.clone(), Box::new([]));
+        // The target reaches `image`, a class that implements `baml.media.Media`.
+        let content = |target: RuntimeTy| {
+            let mut content = OutputFormatContent::new(target);
+            content
+                .media
+                .insert(head.clone(), baml_base::MediaKind::Image);
+            content
+        };
 
-        let rendered = OutputFormatContent::new(image.clone())
+        let rendered = content(image.clone())
             .render(&RenderOptions::default())
             .unwrap();
         assert_eq!(rendered, Some("Return an image output.".to_string()));
 
-        let rendered = OutputFormatContent::new(RuntimeTy::List(Box::new(image.clone())))
+        let rendered = content(RuntimeTy::List(Box::new(image.clone())))
             .render(&RenderOptions::default())
             .unwrap();
         assert_eq!(
@@ -2217,7 +2254,7 @@ mod tests {
 
         let text_or_image = RuntimeTy::Union(Box::new([RuntimeTy::String, image.clone()]));
 
-        let rendered = OutputFormatContent::new(text_or_image.clone())
+        let rendered = content(text_or_image.clone())
             .render(&RenderOptions::default())
             .unwrap();
         assert_eq!(
@@ -2225,7 +2262,7 @@ mod tests {
             Some("Return either text or an image output.".to_string())
         );
 
-        let rendered = OutputFormatContent::new(RuntimeTy::List(Box::new(text_or_image)))
+        let rendered = content(RuntimeTy::List(Box::new(text_or_image)))
             .render(&RenderOptions::default())
             .unwrap();
         assert_eq!(
@@ -2233,7 +2270,7 @@ mod tests {
             Some("Return an ordered sequence of text and image outputs.".to_string())
         );
 
-        let rendered = OutputFormatContent::new(RuntimeTy::optional(image.clone()))
+        let rendered = content(RuntimeTy::optional(image.clone()))
             .render(&RenderOptions::default())
             .unwrap();
         assert_eq!(
@@ -2241,7 +2278,7 @@ mod tests {
             Some("Return an image output or null.".to_string())
         );
 
-        let rendered = OutputFormatContent::new(RuntimeTy::optional(image.clone()))
+        let rendered = content(RuntimeTy::optional(image.clone()))
             .render(&RenderOptions {
                 render_null_as: RenderSetting::Always("omit".to_string()),
                 ..RenderOptions::default()
@@ -2252,10 +2289,9 @@ mod tests {
             Some("Return an image output or omit.".to_string())
         );
 
-        let rendered =
-            OutputFormatContent::new(RuntimeTy::Union(Box::new([image, RuntimeTy::Null])))
-                .render(&RenderOptions::default())
-                .unwrap();
+        let rendered = content(RuntimeTy::Union(Box::new([image, RuntimeTy::Null])))
+            .render(&RenderOptions::default())
+            .unwrap();
         assert_eq!(
             rendered,
             Some("Return an image output or null.".to_string())
@@ -2864,6 +2900,7 @@ mod tests {
             alias: None,
             body: sys_types::ClassDefinitionBody::Fields(fields),
             stream_done: false,
+            media: None,
         }
     }
 

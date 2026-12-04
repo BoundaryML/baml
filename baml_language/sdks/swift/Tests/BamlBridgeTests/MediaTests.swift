@@ -29,6 +29,17 @@ final class MediaTests: XCTestCase {
         }
     }
 
+    /// The runtime gives a PDF built from a URL its MIME type when none is
+    /// given; the portable payload says the same, and an image gets none.
+    func testThePortablePayloadCarriesTheMimeTypeTheRuntimeChose() throws {
+        let pdf = try BamlMedia.fromUrl(.pdf, "https://example.com/doc", mimeType: nil)
+        XCTAssertEqual(try BamlMedia.mimeType(of: pdf), "application/pdf")
+        XCTAssertEqual(try XCTUnwrap(pdf.portableMedia).mimeType, "application/pdf")
+        let image = try BamlMedia.fromUrl(.image, "https://example.com/pic", mimeType: nil)
+        XCTAssertNil(try BamlMedia.mimeType(of: image))
+        XCTAssertFalse(try XCTUnwrap(image.portableMedia).hasMimeType)
+    }
+
     func testOnlyContentReadFromAFileHasAName() throws {
         let plain = try XCTUnwrap(
             BamlMedia.fromBase64(.image, "aGk=", mimeType: nil).portableMedia)

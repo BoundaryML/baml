@@ -102,7 +102,6 @@ pub fn classify_type<N: Clone>(ty: &RealizedTy<N>) -> TypeKind {
         | RealizedTy::Bool
         | RealizedTy::Null
         | RealizedTy::Uint8Array
-        | RealizedTy::Media(..)
         | RealizedTy::Future(..)
         | RealizedTy::Type
         | RealizedTy::Resource
@@ -198,7 +197,7 @@ fn companion(alias: &CompilerAlias) -> Option<BuiltinCompanion> {
             carries_methods,
             members_reachable_without_carrier: alias.members_reachable_without_carrier(),
         }),
-        Construction::Alias | Construction::None => None,
+        Construction::Alias | Construction::Class | Construction::None => None,
     }
 }
 
@@ -245,7 +244,6 @@ mod tests {
             ("baml.Array", "array"),
             ("baml.Map", "map"),
             ("reflect.Type", "reflect.Type"),
-            ("baml.media.Image", "image"),
             ("baml.future.Future", "baml.future.Future"),
         ] {
             assert_eq!(
@@ -272,6 +270,9 @@ mod tests {
             "baml.iter.Done",
             // A root-namespace `baml` class that really does hold fields.
             "baml.TaggedString",
+            // The media classes are ordinary classes that `image` and the
+            // rest name.
+            "baml.media.Image",
         ] {
             assert_eq!(
                 builtin_companion_of(&TypeName::from_dotted_path(path)),

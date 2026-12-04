@@ -227,9 +227,6 @@ impl SchemaCx<'_, '_> {
             Ty::Bool => FieldSchema::Bool,
             Ty::Null => FieldSchema::Null,
             Ty::Bigint => FieldSchema::Bigint,
-            Ty::Media(kind) => FieldSchema::Media {
-                kind: kind.tag_str().to_string(),
-            },
             Ty::Literal(lit, _) => match literal_value(lit) {
                 Some(value) => FieldSchema::Literal { value },
                 None => self.unsupported(ty),
@@ -258,6 +255,16 @@ impl SchemaCx<'_, '_> {
                 },
                 None => self.unsupported(ty),
             },
+            Ty::Class(qtn, _)
+                if let Some(kind) = baml_type::compiler_aliases::media_class(
+                    baml_compiler2_hir::package::lang_roots(self.db),
+                    qtn,
+                ) =>
+            {
+                FieldSchema::Media {
+                    kind: kind.tag_str().to_string(),
+                }
+            }
             Ty::Class(qtn, args) => {
                 // Generic instantiations are out of scope: the `$baml` marker
                 // encodes `typeArgs: []`, which the engine treats as unbound.

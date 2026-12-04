@@ -653,8 +653,9 @@ function _chat_media_part(
     compat: ChatCompat,
     preview: bool = false,
 ) -> ChatContentPart {
-    match (media) {
-        let image: baml.media.Image => {
+    match (ai.internal.modality(media)) {
+        "image" => {
+            let image = media;
             let resolved = if (preview) {
                 ai.wire.resolve_media_preview(image)
             } else {
@@ -673,7 +674,8 @@ function _chat_media_part(
                 },
             }
         },
-        let audio: baml.media.Audio => {
+        "audio" => {
+            let audio = media;
             // `input_audio` has no URL form, so remote audio is fetched and
             // inlined. The engine put the URL in `data`, which the API rejects.
             let resolved = if (preview) {
@@ -695,7 +697,8 @@ function _chat_media_part(
                 },
             }
         },
-        let pdf: baml.media.Pdf => {
+        "pdf" => {
+            let pdf = media;
             // The API requires a filename; the basename of the source is more
             // useful than a constant, and this is the same derivation the
             // Responses client uses (query stripped, `document.pdf` when there
@@ -764,7 +767,8 @@ function _chat_media_part(
                 },
             }
         },
-        let video: baml.media.Video => {
+        _ => {
+            let video = media;
             throw _reject(
                 compat.provider,
                 "OpenAI Chat Completions has no video input part; extract frames as images, or use the Realtime API",

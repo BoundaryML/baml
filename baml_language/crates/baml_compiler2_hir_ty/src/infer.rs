@@ -9085,8 +9085,18 @@ impl<'db> InferenceContext<'db> {
     /// the target; our lazy-alias design expands at the demand point.
     fn static_qualifier_ty(&self, head: PathHead, prefix: &[baml_type::Name]) -> Option<Ty> {
         let builtin = match prefix {
-            [single] => baml_type::compiler_aliases::by_spelling(single.as_str())
-                .and_then(|alias| alias.lower_class(&[])),
+            [single] => {
+                baml_type::compiler_aliases::by_spelling(single.as_str()).and_then(|alias| {
+                    match alias.construction {
+                        // `image` names its class, wherever the qualifier is.
+                        baml_type::compiler_aliases::Construction::Class => {
+                            let name = alias.definition?.decl_name(self.lang())?;
+                            Some(crate::lower::class_ty(self.lang(), name, Vec::new()))
+                        }
+                        _ => alias.lower_class(&[]),
+                    }
+                })
+            }
             _ => None,
         };
         let ty = builtin.unwrap_or_else(|| {
@@ -16216,7 +16226,6 @@ fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -
         | Plain::Bool
         | Plain::Null
         | Plain::Uint8Array
-        | Plain::Media(..)
         | Plain::Literal(..)
         | Plain::Enum(..)
         | Plain::EnumVariant(..)
@@ -16570,7 +16579,6 @@ fn may_become_unit(ty: &Ty) -> bool {
         | InferTy::Bool
         | InferTy::Null
         | InferTy::Uint8Array
-        | InferTy::Media(..)
         | InferTy::Literal(..)
         | InferTy::Class(..)
         | InferTy::Interface(..)

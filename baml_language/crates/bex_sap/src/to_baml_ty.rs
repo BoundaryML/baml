@@ -7,8 +7,8 @@
 //! empty is still a `Speaker[]`, never a `never[]` or an `unknown[]`.
 
 use crate::sap_model::{
-    ArrayTy, ClassTy, EnumTy, EnumVariantTy, MapTy, MediaTy, NamedTy, ParseTy, ShapedTy,
-    StreamStateTy, TupleTy, Ty, TyResolvedRef, UnionTy,
+    ArrayTy, ClassTy, EnumTy, EnumVariantTy, MapTy, NamedTy, ParseTy, ShapedTy, StreamStateTy,
+    TupleTy, Ty, TyResolvedRef, UnionTy,
 };
 
 // ============================================================================
@@ -35,7 +35,8 @@ impl ToBamlTy for TyResolvedRef<'_, NamedTy> {
             TyResolvedRef::String(_) => ParseTy::String,
             TyResolvedRef::Bool(_) => ParseTy::Bool,
             TyResolvedRef::Null(_) => ParseTy::Null,
-            TyResolvedRef::Media(media) => ParseTy::Media(media.to_baml_media_kind()),
+            // A media target is refused: no parse builds a value of it.
+            TyResolvedRef::Media(_) => ParseTy::Never,
             TyResolvedRef::LiteralInt(v) => {
                 ParseTy::Literal(baml_type::Literal::Int(v.0), baml_type::Freshness::Regular)
             }
@@ -139,16 +140,5 @@ impl ToBamlTy for StreamStateTy<'_, NamedTy> {
     /// `StreamState` is a value-level concept; at the type level we return the inner type.
     fn to_baml_ty(&self) -> ParseTy {
         self.value.to_baml_ty()
-    }
-}
-
-impl MediaTy {
-    fn to_baml_media_kind(self) -> baml_type::MediaKind {
-        match self {
-            MediaTy::Image => baml_type::MediaKind::Image,
-            MediaTy::Audio => baml_type::MediaKind::Audio,
-            MediaTy::Pdf => baml_type::MediaKind::Pdf,
-            MediaTy::Video => baml_type::MediaKind::Video,
-        }
     }
 }

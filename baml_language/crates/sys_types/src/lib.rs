@@ -811,6 +811,9 @@ pub struct ClassDefinition {
     pub body: ClassDefinitionBody,
     /// `@@stream.done`: no partial parse until the whole object is complete.
     pub stream_done: bool,
+    /// Set when the class implements `baml.media.Media`: its kind, `Generic`
+    /// for a class outside `baml.media`. Such a class is media, not fields.
+    pub media: Option<baml_type::MediaKind>,
 }
 
 /// What a [`ClassDefinition`]'s values are made of.

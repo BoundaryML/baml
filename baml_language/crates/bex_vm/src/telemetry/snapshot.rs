@@ -14,6 +14,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::{definitions, network::NetworkPayload};
+use crate::package_baml::media::OverLimit;
 
 #[derive(Clone, Copy)]
 pub(super) enum Input<'a> {
@@ -51,22 +52,6 @@ impl Scratch {
     #[cfg(all(not(test), not(target_arch = "wasm32")))]
     pub(super) fn shaper(&mut self) -> &mut Shaper {
         &mut self.shaper
-    }
-    /// The one object a piece of runtime state captures as, keyed by the
-    /// identity of what it shares: made by `make` the first time it is met.
-    fn rust_object(
-        &mut self,
-        leaves: &mut Leaves<'_>,
-        identity: usize,
-        make: impl FnOnce(&mut Leaves<'_>, &[(String, String)]) -> SnapshotObject,
-    ) -> Option<ObjectId> {
-        if let Some(id) = self.rust_seen.get(&identity) {
-            return Some(*id);
-        }
-        let object = make(leaves, &self.rewrites);
-        let id = leaves.object(object)?;
-        self.rust_seen.insert(identity, id);
-        Some(id)
     }
 
     /// [`Self::add`] for an instance field, which may be a raw float.
@@ -141,32 +126,30 @@ impl Scratch {
             {
                 SnapshotValue::Redacted(RedactionReason::Declared)
             }
-            // Media is the one runtime value captured by content: one object
-            // per media value, however many instances share it.
-            Object::RustInstance(bex_vm_types::RustInstance {
-                payload:
-                    bex_vm_types::RustPayload::Image(value)
-                    | bex_vm_types::RustPayload::Audio(value)
-                    | bex_vm_types::RustPayload::Pdf(value)
-                    | bex_vm_types::RustPayload::Video(value),
-                ..
-            }) => {
-                let identity = std::sync::Arc::as_ptr(value).cast::<()>() as usize;
-                match self.rust_object(leaves, identity, |leaves, rewrites| {
-                    media(leaves, rewrites, value)
-                }) {
-                    Some(id) => SnapshotValue::Object(id),
-                    None => return SnapshotValue::Truncated(Limit::Objects),
+            // Media is captured by content, as one object: not as the
+            // instance whose fields hold it. It is read once: another thread
+            // may write the fields that decide whether it is media.
+            // SAFETY: the instance lives under the same heap permit.
+            _ => match unsafe { captured_media(ptr, leaves.limits().max_leaf_bytes) } {
+                Some(value) => {
+                    let object = match value {
+                        Ok(value) => media(leaves, &self.rewrites, &value),
+                        Err(OverLimit) => SnapshotObject::Truncated(Limit::Bytes),
+                    };
+                    match leaves.object(object) {
+                        Some(id) => SnapshotValue::Object(id),
+                        None => return SnapshotValue::Truncated(Limit::Objects),
+                    }
                 }
-            }
-            _ => {
-                let Some(slot) = leaves.reserve() else {
-                    return SnapshotValue::Truncated(Limit::Objects);
-                };
-                let value = SnapshotValue::Object(slot.id());
-                self.work.push((slot, ptr, depth));
-                value
-            }
+                None => {
+                    let Some(slot) = leaves.reserve() else {
+                        return SnapshotValue::Truncated(Limit::Objects);
+                    };
+                    let value = SnapshotValue::Object(slot.id());
+                    self.work.push((slot, ptr, depth));
+                    value
+                }
+            },
         };
         self.seen.insert(ptr, result);
         result
@@ -309,10 +292,6 @@ impl Scratch {
                                 | bex_vm_types::RustPayload::HttpServer(_)
                                 | bex_vm_types::RustPayload::TlsKeys(_)
                                 | bex_vm_types::RustPayload::HostValue(_)
-                                | bex_vm_types::RustPayload::Image(_)
-                                | bex_vm_types::RustPayload::Audio(_)
-                                | bex_vm_types::RustPayload::Pdf(_)
-                                | bex_vm_types::RustPayload::Video(_)
                                 | bex_vm_types::RustPayload::Prompt(_) => {}
                             }
                             let type_arguments: SmallVec<[(OwnedType, bool); 2]> =
@@ -535,6 +514,8 @@ fn owned_type(
     ty: &bex_vm_types::RealizedTy,
 ) -> (OwnedType, bool) {
     let mut defined = false;
+    // SAFETY: the capture holds the heap permit.
+    let ty = unsafe { definitions::recorded_realized(ty) };
     let ty = ty.map_heads(&mut |head| {
         let identity = identity(leaves, carried, head);
         defined |= matches!(identity, TypeIdentity::Defined(_));
@@ -566,6 +547,32 @@ fn identity(leaves: &mut Leaves<'_>, carried: &mut Carried, head: &TypeHead) -> 
         None => TypeIdentity::Unresolved(head.tag()),
     }
 }
+/// The media the object at `ptr` is captured as, or `None` when it is
+/// captured as what it is: anything that is not media, and media whose class
+/// declares a field redacted, which is captured field by field so that the
+/// redacted ones are never read. Content past the leaf limit `max_leaf_bytes`
+/// truncates the media, and is not encoded to find that out.
+///
+/// # Safety
+///
+/// `ptr` is live under the caller's heap permit.
+unsafe fn captured_media(
+    ptr: HeapPtr,
+    max_leaf_bytes: usize,
+) -> Option<Result<std::sync::Arc<MediaValue>, OverLimit>> {
+    // SAFETY: the caller's.
+    let instance = unsafe { InstanceRef::of(ptr) }?;
+    if instance
+        .class_object()
+        .instance_fields()
+        .iter()
+        .any(|field| field.redact)
+    {
+        return None;
+    }
+    crate::package_baml::media::read_media_within(instance, max_leaf_bytes)
+}
+
 /// A media value as the runtime holds it: its kind, MIME type and source, and
 /// loaded content as base64 text shared by handle. Fetches nothing. A part
 /// past the byte limit truncates the whole object.
@@ -677,6 +684,7 @@ mod tests {
         payload: Arc<dyn bex_vm_types::BexRustData>,
     ) -> Value {
         let class = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
+            media: None,
             declared_crossing: baml_type::ClassCrossing::Opaque,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Opaque")),
             body: bex_vm_types::ClassBody::RustType(baml_base::RustPayloadKind::Foreign),
@@ -700,27 +708,42 @@ mod tests {
         )
     }
 
-    /// A media value as the VM holds one: an instance of a wrapper class
-    /// around it. The capture reads only the payload, so the class is bare.
-    fn media_instance(vm: &mut crate::BexVm, media: Arc<MediaValue>) -> Value {
+    /// A media value as the VM holds one: an instance of a class whose
+    /// fields hold its content.
+    fn media_instance(vm: &mut crate::BexVm, media: &MediaValue) -> Value {
         media_instance_of_class(vm, media, false)
     }
 
     /// A media instance whose class is declared redacted as `redact` says.
-    fn media_instance_of_class(
-        vm: &mut crate::BexVm,
-        media: Arc<MediaValue>,
-        redact: bool,
-    ) -> Value {
-        let class = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
+    fn media_instance_of_class(vm: &mut crate::BexVm, media: &MediaValue, redact: bool) -> Value {
+        let field = |name: &str| bex_vm_types::ClassField {
+            name: name.into(),
+            field_type: baml_type::RuntimeTy::Null,
+            field_template: baml_type::TyTemplate::Null,
+            description: None,
+            alias: None,
+            docstring: None,
+            other: indexmap::IndexMap::new(),
+            skip: false,
+            stream_done: false,
+            must_exist: false,
+            runtime_type: None,
+            json_fallback: false,
+            json_flatten: false,
+            json_rename: None,
+            json_omit_null: false,
+            redact: false,
+        };
+        let class = bex_vm_types::Class {
             declared_crossing: baml_type::ClassCrossing::Media(media.kind),
+            media: Some(media.kind.into()),
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Media")),
-            body: bex_vm_types::ClassBody::RustType(match media.kind {
-                baml_base::ConcreteMediaKind::Image => baml_base::RustPayloadKind::Image,
-                baml_base::ConcreteMediaKind::Audio => baml_base::RustPayloadKind::Audio,
-                baml_base::ConcreteMediaKind::Pdf => baml_base::RustPayloadKind::Pdf,
-                baml_base::ConcreteMediaKind::Video => baml_base::RustPayloadKind::Video,
-            }),
+            body: bex_vm_types::ClassBody::Fields(
+                ["_url", "_bytes", "_base64", "_mime_type", "_name"]
+                    .into_iter()
+                    .map(field)
+                    .collect(),
+            ),
             description: None,
             alias: None,
             docstring: None,
@@ -733,12 +756,11 @@ mod tests {
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
             redact,
-        })));
-        vm.alloc_rust_instance(
-            class,
-            bex_vm_types::ThinVec::new(),
-            bex_vm_types::RustPayload::media(media),
-        )
+        };
+        let names = crate::package_baml::media::field_names(&class);
+        let class = vm.tlab.alloc(Object::Class(Box::new(class)));
+        let fields = crate::package_baml::media::media_fields(&names, media, vm);
+        Value::object(vm.tlab.alloc_instance(class, fields))
     }
 
     fn capture(values: &[Value]) -> Snapshot {
@@ -855,20 +877,18 @@ mod tests {
                 Some("audio/wav"),
             ),
         ];
-        let weak: Vec<_> = sources.iter().map(Arc::downgrade).collect();
-        // Two host wrappers of one media value are one captured object.
-        let values: Vec<_> = [&sources[0], &sources[1], &sources[2], &sources[2]]
-            .into_iter()
-            .map(|source| media_instance(&mut vm, Arc::clone(source)))
+        let instances: Vec<_> = sources
+            .iter()
+            .map(|source| media_instance(&mut vm, source))
             .collect();
         drop(sources);
+        // One media instance named twice is one captured object.
+        let values = [instances[0], instances[1], instances[2], instances[2]];
         let snapshot = capture(&values);
         unsafe { vm.heap.collect_garbage(&[]) };
         drop(vm);
-        assert!(weak.iter().all(|weak| weak.upgrade().is_none()));
         let roots = snapshot.roots();
         assert_eq!(roots[2], roots[3]);
-        assert_eq!(snapshot.object_count(), 3);
         let media = |value| match captured_object(&snapshot, value) {
             Obj::Media {
                 kind,
@@ -1004,7 +1024,7 @@ mod tests {
                 bex_str::BexStr::from("A".repeat(length)),
                 None,
             );
-            media_instance(vm, media)
+            media_instance(vm, &media)
         };
         // Each kind at the limit, then just over it.
         let values = [
@@ -1054,6 +1074,7 @@ mod tests {
         let mut vm = crate::vm::tests::test_vm(Vec::new());
         let class_ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(
                 Vec::new(),
                 baml_type::Name::new("TestClass"),
@@ -1192,7 +1213,7 @@ mod tests {
         else {
             panic!()
         };
-        let Some(baml_type::RealizedTy::Class(head, ..)) =
+        let Some(baml_type::RecordedTy::Class(head, ..)) =
             snapshot.type_arguments(*type_arguments).next()
         else {
             panic!("lost class type argument");
@@ -1260,6 +1281,7 @@ mod tests {
             .collect();
         vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new(name)),
             body: bex_vm_types::ClassBody::Fields(fields),
             description: None,
@@ -1388,8 +1410,8 @@ mod tests {
                 Some("image/png"),
             )
         };
-        let redacted = media_instance_of_class(&mut vm, media(), true);
-        let plain = media_instance_of_class(&mut vm, media(), false);
+        let redacted = media_instance_of_class(&mut vm, &media(), true);
+        let plain = media_instance_of_class(&mut vm, &media(), false);
         let snapshot = capture(&[redacted, plain]);
         assert_eq!(
             snapshot.roots()[0],
@@ -1598,7 +1620,7 @@ mod tests {
         let message = format!("GET {raw} failed");
         let values = [
             Value::object(vm.tlab.alloc_string(message.as_str())),
-            media_instance(&mut vm, media),
+            media_instance(&mut vm, &media),
         ];
         let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default());
         let mut scratch = Scratch {

@@ -185,8 +185,6 @@ pub enum BamlType {
     Generic(String),
     /// `Uint8Array` (binary data) type.
     Uint8Array,
-    /// A named media class: `"Pdf"`, `"Audio"`, `"Image"`, `"Video"`.
-    Media(String),
     /// Some other named type (class reference, path type).
     Named(String),
     /// A stdlib enum, resolved from the path naming it.

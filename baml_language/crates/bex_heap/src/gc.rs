@@ -735,10 +735,6 @@ pub(crate) fn visit_refs(obj: &mut Object, visit: &mut impl FnMut(&mut HeapPtr))
                 | RustPayload::HttpServer(_)
                 | RustPayload::TlsKeys(_)
                 | RustPayload::HostValue(_)
-                | RustPayload::Image(_)
-                | RustPayload::Audio(_)
-                | RustPayload::Pdf(_)
-                | RustPayload::Video(_)
                 | RustPayload::Prompt(_) => {}
             }
         }
@@ -1084,6 +1080,7 @@ mod tests {
     fn one_int_class() -> Object {
         Object::Class(Box::new(bex_vm_types::Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("C")),
             body: bex_vm_types::ClassBody::Fields(vec![bex_vm_types::ClassField {
                 name: "x".to_string(),
@@ -1817,6 +1814,7 @@ mod tests {
             other: Default::default(),
             stream_done: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag: baml_type::typetag::TypeTag::from_i64(0),
             cleanup: None,
             methods: indexmap::IndexMap::new(),
@@ -2064,6 +2062,7 @@ mod tests {
             other: Default::default(),
             stream_done: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag: baml_type::typetag::TypeTag::from_i64(42),
             cleanup: None,
             methods: indexmap::IndexMap::new(),
@@ -2217,6 +2216,7 @@ mod tests {
             other: Default::default(),
             stream_done: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag,
             cleanup: None,
             methods: indexmap::IndexMap::new(),
@@ -2622,6 +2622,7 @@ mod tests {
             other: Default::default(),
             stream_done: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag: baml_type::typetag::TypeTag::from_i64(0),
             cleanup: None,
             methods: indexmap::IndexMap::new(),
@@ -2868,6 +2869,7 @@ mod tests {
             .collect();
         Object::Class(Box::new(Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("Resource")),
             body: bex_vm_types::ClassBody::Fields(vec![]),
             description: None,

@@ -20,7 +20,7 @@
 
 use std::time::{Duration, Instant};
 
-use baml_type::{DeclarationName, RealizedTy, TypeName, typetag::TypeTag};
+use baml_type::{DeclarationName, RecordedTy, TypeName, typetag::TypeTag};
 use btel_snapshot::{
     BlobScratch, Builder, Limits, ObjectId, ShapePolicy, Shaper, Snapshot, SnapshotObject as O,
     SnapshotPool, SnapshotValue as V,
@@ -46,14 +46,14 @@ fn object(b: &mut Builder, object: O) -> V {
 }
 
 fn list(b: &mut Builder, items: &[V]) -> V {
-    let element_type = b.leaves().ty(RealizedTy::Unknown);
+    let element_type = b.leaves().ty(RecordedTy::Unknown);
     let list = b.list(element_type, items.iter(), |_, item| *item);
     object(b, list)
 }
 
 fn map(b: &mut Builder, entries: &[(String, V)]) -> V {
-    let key_type = b.leaves().ty(RealizedTy::String);
-    let value_type = b.leaves().ty(RealizedTy::String);
+    let key_type = b.leaves().ty(RecordedTy::String);
+    let value_type = b.leaves().ty(RecordedTy::String);
     let map = b.map(
         key_type,
         value_type,

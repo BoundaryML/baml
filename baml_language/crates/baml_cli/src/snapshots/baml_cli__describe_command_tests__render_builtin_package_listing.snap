@@ -176,10 +176,12 @@ class            baml.json.PathError              <builtin>/baml/ns_json/json.ba
 function         baml.json.path                   <builtin>/baml/ns_json/json.baml:397
 function         baml.json.path_or                <builtin>/baml/ns_json/json.baml:414
 function         baml.json.schema                 <builtin>/baml/ns_json/json.baml:495
-class            baml.media.Pdf                   <builtin>/baml/ns_media/media.baml:5
-class            baml.media.Audio                 <builtin>/baml/ns_media/media.baml:78
-class            baml.media.Video                 <builtin>/baml/ns_media/media.baml:151
-class            baml.media.Image                 <builtin>/baml/ns_media/media.baml:224
+interface        baml.media.Media                 <builtin>/baml/ns_media/media.baml:10
+function         baml.media.mime_for              <builtin>/baml/ns_media/media.baml:153
+class            baml.media.Pdf                   <builtin>/baml/ns_media/media.baml:389
+class            baml.media.Audio                 <builtin>/baml/ns_media/media.baml:523
+class            baml.media.Video                 <builtin>/baml/ns_media/media.baml:657
+class            baml.media.Image                 <builtin>/baml/ns_media/media.baml:791
 class            baml.net.TcpStream               <builtin>/baml/ns_net/net.baml:5
 class            baml.net.TcpListener             <builtin>/baml/ns_net/net.baml:66
 class            baml.net.UdpSocket               <builtin>/baml/ns_net/net.baml:87

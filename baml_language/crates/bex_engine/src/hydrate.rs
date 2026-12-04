@@ -224,7 +224,6 @@ impl Restricted {
                 | Ty::Bool
                 | Ty::Null
                 | Ty::Uint8Array
-                | Ty::Media(_)
                 | Ty::Class(..)
                 | Ty::Enum(_)
                 | Ty::EnumVariant(..)
@@ -296,7 +295,6 @@ fn mentions_literal(vm: &BexVm, ty: &Ty, seen: &mut Vec<HeapPtr>) -> bool {
         | Ty::Bool
         | Ty::Null
         | Ty::Uint8Array
-        | Ty::Media(_)
         | Ty::Class(..)
         | Ty::Interface(..)
         | Ty::Enum(_)
@@ -587,8 +585,9 @@ impl<H: HeapPermit<BexThread>> Hydrator<'_, H> {
                 heap_handle: handle,
                 ..
             }) => self.live(handle)?,
-            // The engine's own media and prompt payloads are values of the
-            // standard library's wrapper classes.
+            // The engine's own media values are instances of the standard
+            // library's media classes; its prompts are values of a wrapper
+            // class.
             BexExternalValue::Adt(BexExternalAdt::Media(media)) => {
                 let class = self
                     .vm()
@@ -601,7 +600,23 @@ impl<H: HeapPermit<BexThread>> Hydrator<'_, H> {
                         )
                     })?
                     .ptr();
-                self.rust_instance(class, bex_vm_types::RustPayload::media(media.clone()))
+                let names = {
+                    let Object::Class(declared) = self.vm().get_object(class) else {
+                        return Err(self.malformed("a media class is not a class"));
+                    };
+                    bex_vm::package_baml::media::field_names(declared)
+                };
+                let fields = bex_vm::package_baml::media::media_fields(
+                    &names,
+                    media,
+                    self.holder.holder_mut(),
+                );
+                Value::object(
+                    self.holder
+                        .holder_mut()
+                        .tlab_mut()
+                        .alloc_instance_with_type_args(class, Box::new([]), fields),
+                )
             }
             // A token this runtime issued to a host body becomes the
             // instance it stands for; one from another runtime died with it.

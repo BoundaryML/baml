@@ -33,27 +33,29 @@ pub enum ClassCrossing {
 
 impl ClassCrossing {
     /// The crossing of the class `head`: a standard-library class with a
-    /// rule of its own ([`BoundaryClass`]) crosses by that rule; any other
-    /// class crosses by its fields. A `@@rust_type` class crosses by its kind
-    /// instead ([`Self::of_kind`]).
+    /// rule of its own ([`BoundaryClass`], a media wrapper) crosses by that
+    /// rule; any other class crosses by its fields. A `@@rust_type` class
+    /// crosses by its kind instead ([`Self::of_kind`]).
     pub fn of_declaration(lang: LangRoots, head: &DeclName) -> Self {
         let is = |item: LangItem| DeclName::of_lang_item(lang, item).as_ref() == Some(head);
+        if let Some(kind) = ConcreteMediaKind::ALL
+            .into_iter()
+            .find(|kind| is(kind.wrapper_class()))
+        {
+            return Self::Media(kind);
+        }
         BoundaryClass::ALL
             .into_iter()
             .find(|class| is(class.item()))
             .map_or(Self::Fields, BoundaryClass::crossing)
     }
 
-    /// The crossing of a `@@rust_type` class of kind `kind`: a media value
-    /// and a rendered prompt by their own value arms, a host's value as the
+    /// The crossing of a `@@rust_type` class of kind `kind`: a rendered
+    /// prompt by its own value arm, a host's value as the
     /// host's reference, and any other state as a reference to the engine's
     /// instance.
     pub const fn of_kind(kind: RustPayloadKind) -> Self {
         match kind {
-            RustPayloadKind::Image => Self::Media(ConcreteMediaKind::Image),
-            RustPayloadKind::Audio => Self::Media(ConcreteMediaKind::Audio),
-            RustPayloadKind::Pdf => Self::Media(ConcreteMediaKind::Pdf),
-            RustPayloadKind::Video => Self::Media(ConcreteMediaKind::Video),
             RustPayloadKind::Prompt => Self::Prompt,
             RustPayloadKind::HostValue => Self::HostValue,
             RustPayloadKind::Foreign
@@ -100,13 +102,13 @@ impl ClassCrossing {
     /// (which crosses by reference or by a form of its own) or a capability
     /// such as `reflect.Package`. Such a class has no JSON form, hashes only
     /// through an explicit implementation, and no structural builder (a
-    /// decoder, a parser, reflection) makes one. A stream and a function spec
-    /// keep the structural reading their fields give them.
+    /// decoder, a parser, reflection) makes one. A stream, a function spec
+    /// and a media value keep the structural reading their fields give them.
     #[must_use]
     pub const fn runtime_owned(self) -> bool {
         match self {
-            Self::Opaque | Self::Media(_) | Self::Prompt | Self::HostValue => true,
-            Self::Fields | Self::Stream | Self::FunctionSpec => false,
+            Self::Opaque | Self::Prompt | Self::HostValue => true,
+            Self::Fields | Self::Stream | Self::FunctionSpec | Self::Media(_) => false,
         }
     }
 
