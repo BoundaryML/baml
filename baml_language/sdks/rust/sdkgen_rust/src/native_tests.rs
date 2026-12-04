@@ -385,14 +385,17 @@ fn what_the_library_cannot_run_is_skipped_with_a_reason() {
 }
 
 #[test]
-fn handle_classes_and_methods_are_skipped() {
+fn handle_classes_and_methods_are_generated() {
     let mut pool = SymbolPool::new();
     let opaque = name("user", &[], "Socket");
     let Symbol::Class(mut opaque_class) = class(&opaque, vec![("_fd", Ty::Int)]) else {
         unreachable!()
     };
     opaque_class.crossing = ClassCrossing::Opaque;
-    pool.insert(opaque, Symbol::Class(opaque_class));
+    opaque_class
+        .instance_methods
+        .push(function(&name("user", &[], "fd"), vec![], Ty::Int));
+    pool.insert(opaque.clone(), Symbol::Class(opaque_class));
     let counter = name("user", &[], "Counter");
     let Symbol::Class(mut counter_class) = class(&counter, vec![("n", Ty::Int)]) else {
         unreachable!()
@@ -403,26 +406,37 @@ fn handle_classes_and_methods_are_skipped() {
         Ty::Class(counter.clone(), Box::new([])),
     ));
     pool.insert(counter, Symbol::Class(counter_class));
+    let open = name("user", &[], "open");
+    pool.insert(
+        open.clone(),
+        Symbol::Function(function(&open, vec![], Ty::Class(opaque, Box::new([])))),
+    );
     let generated = generate(&pool);
     assert!(
-        generated
-            .warnings
-            .iter()
-            .any(|w| w.fqn.ends_with("Socket") && w.reason.contains("handle")),
+        !generated.warnings.iter().any(|w| w.fqn.contains("Socket")
+            || w.fqn.contains("Counter")
+            || w.fqn.ends_with("open")),
         "{:?}",
         generated.warnings
+    );
+    let lib = flat(text(&generated, "src/lib.rs"));
+    // The opaque class owns a handle; its method sends it as `self`.
+    assert!(
+        lib.contains(&flat("pub struct Socket(::baml_bridge::Handle);")),
+        "{lib}"
+    );
+    assert!(lib.contains(&flat("w.handle(&self.0);")), "{lib}");
+    assert!(lib.contains(&flat("pub fn fd_sync(&self")), "{lib}");
+    assert!(lib.contains(&flat("pub fn zero_sync(")), "{lib}");
+    let native = flat(text(&generated, "src/_native.rs"));
+    assert!(
+        native.contains(&flat(r#"name: "Socket.fd", shape: "(self:@Socket)->int""#)),
+        "{native}"
     );
     assert!(
-        generated
-            .warnings
-            .iter()
-            .any(|w| w.reason.contains("does not export class methods")),
-        "{:?}",
-        generated.warnings
+        native.contains(&flat(r#"name: "Socket", shape: "!opaque""#)),
+        "{native}"
     );
-    let lib = text(&generated, "src/lib.rs");
-    assert!(lib.contains("pub struct Counter"));
-    assert!(!lib.contains("Socket"));
 }
 
 #[test]
@@ -594,7 +608,7 @@ fn a_union_behind_an_alias_is_flattened_like_the_library() {
 }
 
 #[test]
-fn a_union_the_library_cannot_receive_is_skipped() {
+fn a_union_of_two_lists_names_its_member() {
     let f = name("user", &[], "lists");
     let mut pool = SymbolPool::new();
     let union = Ty::Union(vec![Ty::List(Box::new(Ty::String)), Ty::List(Box::new(Ty::Int))].into());
@@ -602,22 +616,26 @@ fn a_union_the_library_cannot_receive_is_skipped() {
         f.clone(),
         Symbol::Function(function(&f, vec![("x", union.clone())], Ty::Int)),
     );
-    // As a result it is fine: the library sends the member index.
     let g = name("user", &[], "make_lists");
     pool.insert(g.clone(), Symbol::Function(function(&g, vec![], union)));
     let generated = generate(&pool);
-    let skip = generated
-        .warnings
-        .iter()
-        .find(|w| w.fqn.ends_with("lists") && !w.fqn.ends_with("make_lists"));
     assert!(
-        skip.is_some_and(|w| w.reason.contains("refuses every such value")),
+        !generated.warnings.iter().any(|w| w.fqn.ends_with("lists")),
         "{:?}",
         generated.warnings
     );
-    let lib = text(&generated, "src/lib.rs");
-    assert!(!lib.contains("pub fn lists_sync"));
-    assert!(lib.contains("pub fn make_lists_sync"));
+    let lib = flat(text(&generated, "src/lib.rs"));
+    assert!(lib.contains("pubfnlists_sync"), "{lib}");
+    assert!(lib.contains("pubfnmake_lists_sync"), "{lib}");
+    // Host to library the member is named: tag 16 and its index.
+    assert!(
+        lib.contains(&flat("w.u8(::baml_bridge::tag::MEMBER);")),
+        "{lib}"
+    );
+    assert!(
+        lib.contains(&flat("Self::IntList(__value) => 1u32,")),
+        "{lib}"
+    );
 }
 
 fn alias(n: &Name, ty: Ty) -> Symbol {
@@ -742,8 +760,9 @@ fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
 }
 
 #[test]
-fn a_class_with_a_private_field_is_skipped_like_the_library_treats_it() {
-    // `baml.time.Duration { _nanoseconds bigint }` is opaque to the library.
+fn a_class_with_a_private_field_is_a_handle_like_the_library_treats_it() {
+    // `baml.time.Duration { _nanoseconds bigint }` is opaque to the library:
+    // the SDK holds its handle.
     let duration = name("baml", &["time"], "Duration");
     let f = name("user", &[], "wait");
     let mut pool = SymbolPool::new();
@@ -761,19 +780,24 @@ fn a_class_with_a_private_field_is_skipped_like_the_library_treats_it() {
     );
     let generated = generate(&pool);
     assert!(
-        generated
-            .warnings
-            .iter()
-            .any(|w| w.fqn.ends_with("Duration") && w.reason.contains("private field")),
+        !generated.warnings.iter().any(|w| w.fqn.ends_with("wait")),
         "{:?}",
         generated.warnings
     );
+    let lib = flat(text(&generated, "src/lib.rs"));
+    assert!(lib.contains("pubfnwait_sync"), "{lib}");
+    let all: String = generated
+        .files
+        .values()
+        .filter_map(|content| match content {
+            FileContent::Text(text) => Some(flat(text)),
+            FileContent::Binary(_) => None,
+        })
+        .collect();
     assert!(
-        generated.warnings.iter().any(|w| w.fqn.ends_with("wait")),
-        "{:?}",
-        generated.warnings
+        all.contains(&flat("pub struct Duration(::baml_bridge::Handle);")),
+        "{all}"
     );
-    assert!(!text(&generated, "src/lib.rs").contains("pub fn wait_sync"));
 }
 
 #[test]

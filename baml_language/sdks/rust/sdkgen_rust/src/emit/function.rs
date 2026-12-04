@@ -248,6 +248,29 @@ fn emit_binding(
                 host_params,
             } = translate_callable(&arg.ty, &gctx)
                 .map_err(|u| skip(format!("callback `{arg_name}`: {}", u.reason)))?;
+            if native_backend {
+                // The closure is registered as a host function when the
+                // arguments are written (kind 1 and its id).
+                let cb_ident = format_ident!("__BamlCb{callable_index}");
+                let marker_ident = format_ident!("__BamlCbMarker{callable_index}");
+                callable_index += 1;
+                let _ = host_params;
+                callable_generic_decls.push(quote! {
+                    #cb_ident: ::baml_bridge::HostCallback<
+                        #args_tuple, #ret, #marker_ident, Throws = #cb_throws
+                    >
+                });
+                callable_generic_decls.push(quote! { #marker_ident });
+                params.push(quote! { #param: #cb_ident });
+                native_params.push(crate::native::Param {
+                    ident: param.clone(),
+                    baml_name: arg_name,
+                    ty: &arg.ty,
+                    has_default: false,
+                    value: quote! { #param },
+                });
+                continue;
+            }
             let baml_sdkgen_types::Ty::Function {
                 params: callback_params,
                 ret: callback_ret,

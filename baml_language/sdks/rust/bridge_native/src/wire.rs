@@ -6,10 +6,14 @@
 //! list, a length over `u32::MAX`) is kept as the first error and reported
 //! once encoding ends, so generated encoders stay straight-line code.
 
+use std::sync::Arc;
+
 use num_bigint::{BigInt, Sign};
 
 use crate::{
     error::{DecodeError, EncodeError},
+    function::Handle,
+    host::Sent,
     library::Linked,
 };
 
@@ -27,15 +31,27 @@ pub mod tag {
     pub const TUPLE: u8 = 9;
     pub const INSTANCE: u8 = 10;
     pub const ENUM: u8 = 11;
+    pub const HANDLE: u8 = 12;
     pub const UNLISTED_INSTANCE: u8 = 13;
     pub const UNLISTED_ENUM: u8 = 14;
+    pub const HOST_FN: u8 = 15;
+    pub const MEMBER: u8 = 16;
+    pub const HOST_VALUE: u8 = 17;
 }
 
 /// Writes argument bytes (host → library).
 pub struct Writer<'a> {
     buf: &'a mut Vec<u8>,
-    linked: &'a Linked,
+    linked: &'a Arc<Linked>,
     error: Option<EncodeError>,
+    /// What the bytes hand over to the library (host values, host
+    /// functions, pinned handles).
+    pub(crate) sent: Sent,
+    /// Whether a union names its member (tag 16). The library takes that
+    /// form in the typed arguments of an exported function; elsewhere (a
+    /// host reply, a call through a function value) unions are
+    /// self-describing for now.
+    member_form: bool,
     /// Nesting depth of the value being written (classes and dynamic
     /// values count; see [`Writer::enter`]).
     depth: usize,
@@ -45,12 +61,14 @@ pub struct Writer<'a> {
 pub(crate) const MAX_DEPTH: usize = 256;
 
 impl<'a> Writer<'a> {
-    pub(crate) fn new(buf: &'a mut Vec<u8>, linked: &'a Linked) -> Self {
+    pub(crate) fn new(buf: &'a mut Vec<u8>, linked: &'a Arc<Linked>) -> Self {
         buf.clear();
         Self {
             buf,
             linked,
             error: None,
+            sent: Sent::default(),
+            member_form: true,
             depth: 0,
         }
     }
@@ -85,10 +103,23 @@ impl<'a> Writer<'a> {
         });
     }
 
-    pub(crate) fn finish(self) -> Result<(), EncodeError> {
+    /// Whether a union names its member here (see the field).
+    #[inline]
+    pub fn member_form(&self) -> bool {
+        self.member_form
+    }
+
+    pub(crate) fn self_describing_unions(&mut self) {
+        self.member_form = false;
+    }
+
+    /// The first error, and what the bytes sent: on an error the caller
+    /// gives that back (`Sent::undo`), since the bytes never reach the
+    /// library.
+    pub(crate) fn finish_sent(self) -> Result<Sent, (EncodeError, Sent)> {
         match self.error {
-            None => Ok(()),
-            Some(e) => Err(e),
+            None => Ok(self.sent),
+            Some(e) => Err((e, self.sent)),
         }
     }
 
@@ -122,6 +153,36 @@ impl<'a> Writer<'a> {
     #[inline]
     pub fn i64(&mut self, v: i64) {
         self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    pub fn u64(&mut self, v: u64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    /// A handle the library issued, pinned until the call ends.
+    pub fn handle(&mut self, handle: &Handle) {
+        self.u64(handle.id());
+        self.sent.pins.push(handle.clone());
+    }
+
+    /// A host function: kind 1 and the id of the closure, registered for
+    /// these bytes.
+    pub fn host_fn<Args, Ret, Marker, C: crate::host::HostCallback<Args, Ret, Marker>>(
+        &mut self,
+        callback: C,
+    ) {
+        callback.send(self);
+    }
+
+    /// A function value sent back (kind 0 and its handle).
+    pub fn function<A, R, E>(&mut self, function: &crate::BamlFunction<A, R, E>) {
+        function.encode(self);
+    }
+
+    /// A `baml.host.Value` (tag 17 and its token).
+    pub fn host_value(&mut self, value: &crate::HostValue) {
+        value.send(self);
     }
 
     #[inline]
@@ -198,6 +259,10 @@ impl<'a> Writer<'a> {
         self.linked
     }
 
+    pub(crate) fn linked_arc(&self) -> &'a Arc<Linked> {
+        self.linked
+    }
+
     pub(crate) fn record(&mut self, error: EncodeError) {
         self.fail(error);
     }
@@ -207,11 +272,11 @@ impl<'a> Writer<'a> {
 pub struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
-    linked: &'a Linked,
+    linked: &'a Arc<Linked>,
 }
 
 impl<'a> Reader<'a> {
-    pub(crate) fn new(buf: &'a [u8], linked: &'a Linked) -> Self {
+    pub(crate) fn new(buf: &'a [u8], linked: &'a Arc<Linked>) -> Self {
         Self {
             buf,
             pos: 0,
@@ -281,6 +346,33 @@ impl<'a> Reader<'a> {
         Ok(f64::from_bits(u64::from_le_bytes(self.array()?)))
     }
 
+    #[inline]
+    pub fn u64(&mut self) -> Result<u64, DecodeError> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+
+    /// A handle the library issued (released when the last owner drops it).
+    pub fn handle(&mut self) -> Result<Handle, DecodeError> {
+        let id = self.u64()?;
+        if id == 0 {
+            return Err(DecodeError::WrongType {
+                expected: "a handle",
+                got: "0",
+            });
+        }
+        Ok(Handle::new(id, self.linked.release_fn()))
+    }
+
+    /// A `baml.host.Value` (tag 17 and its token).
+    pub fn host_value(&mut self) -> Result<crate::HostValue, DecodeError> {
+        <crate::HostValue as crate::codec::Decode>::decode(self)
+    }
+
+    /// The qualified name of the library's type `id`.
+    pub fn type_name(&self, id: u32) -> Option<&'a str> {
+        self.linked.described(id).map(|d| d.qualified.as_str())
+    }
+
     /// An element count.
     #[inline]
     pub fn count(&mut self) -> Result<usize, DecodeError> {
@@ -337,6 +429,10 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn linked(&self) -> &'a Linked {
         self.linked
+    }
+
+    pub(crate) fn linked_arc(&self) -> Arc<Linked> {
+        Arc::clone(self.linked)
     }
 
     /// The position, to come back to (used to read a thrown value twice).

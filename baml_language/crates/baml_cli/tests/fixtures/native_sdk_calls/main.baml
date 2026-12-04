@@ -1,0 +1,247 @@
+class Person {
+  name string
+  age int
+}
+
+class MyError {
+  code int
+  message string
+}
+
+enum Mood {
+  Happy
+  Sad
+}
+
+function echo_int(x: int) -> int throws never { x }
+
+function divide(a: int, b: int) -> int { a / b }
+
+function nap(ms: int) -> int {
+  baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+  ms
+}
+
+// ── callbacks ──
+
+function apply(f: (int) -> int, x: int) -> int { f(x) }
+
+function apply_str(f: (int) -> string, x: int) -> string { f(x) }
+
+function apply_two(f: (int, string) -> string, x: int, s: string) -> string { f(x, s) }
+
+function apply_person(f: (Person) -> Person, p: Person) -> Person { f(p) }
+
+function apply_mood(f: (Mood) -> Mood, m: Mood) -> Mood { f(m) }
+
+function apply_union(f: (int | string) -> int | string, x: int | string) -> int | string { f(x) }
+
+function apply_lists(f: (int[]) -> map<string, int>, xs: int[]) -> map<string, int> { f(xs) }
+
+function apply_opt(f: (int?) -> string?, x: int?) -> string? { f(x) }
+
+function apply_void(f: (int) -> void, x: int) -> int {
+  f(x);
+  x
+}
+
+function apply_never(f: (int) -> int throws never, x: int) -> int { f(x) }
+
+function call_many(f: (int) -> int, n: int) -> int {
+  let i = 0;
+  let s = 0;
+  while (i < n) {
+    s += f(i);
+    i += 1;
+  }
+  s
+}
+
+function call_in_task(f: (int) -> int, x: int) -> int {
+  let fut = spawn { f(x) };
+  await fut
+}
+
+function call_later(f: (int) -> int, ms: int) -> int {
+  let _t = spawn {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+    f(ms)
+  };
+  0
+}
+
+function nap_then_apply(f: (int) -> int, ms: int) -> int {
+  baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+  f(ms)
+}
+
+function apply_then_nap(f: (int) -> int, ms: int) -> int {
+  let v = f(ms);
+  baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+  v
+}
+
+// A callback whose error type the closure decides (no `throws` clause).
+function rethrow(f: (int) -> int, x: int) -> int { f(x) }
+
+function call_typed(f: (int) -> int throws MyError, x: int) -> int throws MyError { f(x) }
+
+function call_catch(f: (int) -> int throws MyError, x: int) -> string {
+  let r = {
+    let v = f(x);
+    `ok ${v}`
+  } catch (e) {
+    MyError => `caught ${e.code}`,
+  };
+  r
+}
+
+function call_catch_host(f: (int) -> int throws baml.errors.HostCallable, x: int) -> string {
+  let r = {
+    let v = f(x);
+    `ok ${v}`
+  } catch (e) {
+    _ => "caught " + e.class_name + ": " + e.message,
+  };
+  r
+}
+
+function pass_host_error(f: (int) -> int throws baml.errors.HostCallable, x: int) -> int throws baml.errors.HostCallable {
+  f(x)
+}
+
+// ── function values ──
+
+function make_adder(n: int) -> (int) -> int throws never {
+  (x: int) -> int { x + n }
+}
+
+function make_greeter(greeting: string) -> (name: string, times: int) -> string throws never {
+  (name: string, times: int) -> string {
+    let out = "";
+    for (let i = 0; i < times; i += 1) {
+      out = out + greeting + " " + name + ";";
+    }
+    out
+  }
+}
+
+function make_napper() -> (ms: int) -> int throws never {
+  (ms: int) -> int {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+    ms
+  }
+}
+
+// A function value sent back to a callback parameter.
+function use_adder(f: (int) -> int throws never, x: int) -> int { f(x) }
+
+// ── handles ──
+
+function make_duration(ms: int) -> baml.time.Duration {
+  baml.time.Duration.from_milliseconds(ms)
+}
+
+function nap_for(d: baml.time.Duration) -> string {
+  baml.sys.sleep(d);
+  "slept"
+}
+
+function duration_ms(d: baml.time.Duration) -> bigint { d.to_milliseconds() }
+
+// Handles inside function types: a callback that gets and returns one, and
+// a function value that takes and returns one.
+function apply_duration(f: (baml.time.Duration, int) -> int, ms: int) -> int {
+  f(baml.time.Duration.from_milliseconds(ms), ms + 1)
+}
+
+function make_duration_cb(f: (int) -> baml.time.Duration, ms: int) -> bigint {
+  f(ms).to_milliseconds()
+}
+
+function make_stretcher() -> (d: baml.time.Duration, k: int) -> baml.time.Duration throws never {
+  (d: baml.time.Duration, k: int) -> baml.time.Duration {
+    d.add(baml.time.Duration.from_milliseconds(k))
+  }
+}
+
+class Holder {
+  _f: (int) -> int throws never,
+}
+
+function make_holder(f: (int) -> int throws never) -> Holder throws never {
+  Holder { _f: f }
+}
+
+function holder_run(h: Holder, x: int) -> int {
+  let g = h._f;
+  g(x)
+}
+
+// ── methods ──
+
+class Counter {
+  n int
+
+  function zero() -> Counter {
+    Counter { n: 0 }
+  }
+
+  function bump(self, by: int) -> Counter {
+    Counter { n: self.n + by }
+  }
+
+  function wait_and_read(self, ms: int) -> int {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+    self.n
+  }
+
+  function visit(self, f: (int) -> int) -> int {
+    f(self.n)
+  }
+}
+
+// ── host values ──
+
+function echo_host_value(v: baml.host.Value) -> baml.host.Value { v }
+
+function twice_host_value(v: baml.host.Value) -> baml.host.Value[] { [v, v] }
+
+function host_value_through_callback(f: (baml.host.Value) -> baml.host.Value, v: baml.host.Value) -> baml.host.Value {
+  f(v)
+}
+
+// ── unions ──
+
+function pick_lists(x: string[] | int[]) -> string[] | int[] { x }
+
+function pick_maps(x: map<string, int> | map<string, string>) -> map<string, int> | map<string, string> { x }
+
+function pick_tuples(x: (int, string) | (string, int)) -> (int, string) | (string, int) { x }
+
+function lists_cb(f: () -> string[] | int[]) -> string[] | int[] { f() }
+
+class ListsBox {
+  v string[] | int[]
+  m map<string, int> | map<string, string>
+}
+
+function pick_box(b: ListsBox) -> ListsBox { b }
+
+function pick_list_items(xs: (string[] | int[])[]) -> (string[] | int[])[] { xs }
+
+// ── the collector ──
+
+function collect() -> int {
+  baml.sys.collect_garbage();
+  0
+}
+
+function fail_unawaited(code: int) -> int {
+  let _f = spawn {
+    throw MyError { code: code, message: "lost" }
+  };
+  0
+}
+
+function nested_divide(f: (int) -> int, x: int) -> int { f(x) }

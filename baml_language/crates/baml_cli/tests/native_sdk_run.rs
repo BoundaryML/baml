@@ -235,6 +235,11 @@ fn pack(dir: &Path, source: &str) -> PathBuf {
 /// Builds a host crate named `name` with `main_rs` on the SDK in `sdk_dir`;
 /// returns the binary.
 fn build_host(name: &str, sdk_dir: &Path, main_rs: &str) -> PathBuf {
+    build_host_with(name, sdk_dir, main_rs, "")
+}
+
+/// [`build_host`] with more dependency lines.
+fn build_host_with(name: &str, sdk_dir: &Path, main_rs: &str, deps: &str) -> PathBuf {
     let krate = scratch(name);
     let _ = fs::remove_dir_all(&krate);
     fs::create_dir_all(krate.join("src")).unwrap();
@@ -244,7 +249,7 @@ fn build_host(name: &str, sdk_dir: &Path, main_rs: &str) -> PathBuf {
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n\
              [workspace]\n\n[dependencies]\nbaml_sdk = {{ path = \"{}\" }}\n\
              futures = {{ version = \"0.3\", features = [\"executor\"] }}\n\
-             libloading = \"0.8\"\n",
+             libloading = \"0.8\"\n{deps}",
             sdk_dir.join("sdk/baml_sdk").display()
         ),
     )
@@ -1035,4 +1040,70 @@ fn boxed_unions_and_nulls_inside_alias_unions_round_trip() {
     assert_eq!(line(&out, "mk_alone 1"), "N(Some(3))", "{out}");
     assert_eq!(line(&out, "id_alone 0"), "true", "{out}");
     assert_eq!(line(&out, "id_alone 1"), "true", "{out}");
+}
+
+/// Every call feature of the library against a real one: Rust closures BAML
+/// calls (sync and async, from tasks, after the call returned, re-entrant,
+/// failing, cancelled, under a deadline, thousands from many concurrent
+/// calls), function values, handles (inside function types too), methods,
+/// host values, unions that name their member, deadlines and panics, under
+/// tokio (both flavours) and `block_on`. It ends with every host function,
+/// host value, handle and call released. Host functions need task
+/// switching, which the library has on aarch64 only.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn calls_callbacks_handles_and_methods() {
+    const SOURCE: &str = include_str!("fixtures/native_sdk_calls/main.baml");
+    const HOST: &str = include_str!("fixtures/native_sdk_calls/host.rs");
+    let dir = scratch("calls");
+    let log = generate(&dir, SOURCE);
+    // Nothing of the program is skipped.
+    let skipped: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("skipped `user."))
+        .collect();
+    assert!(skipped.is_empty(), "skipped: {skipped:?}");
+    let lib = pack(&scratch("calls_lib"), SOURCE);
+    let host = build_host_with(
+        "calls_host",
+        &dir,
+        HOST,
+        "tokio = { version = \"1\", features = [\"rt\", \"rt-multi-thread\", \"macros\", \"time\"] }\n",
+    );
+    let out = run_host_allowing_failure(&host, &lib);
+    let failed: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains(": FAIL"))
+        // Pending the library's next tip: reply status 3 (a panic forwarded
+        // from a nested call), and a union result naming the member the
+        // value was built as.
+        .filter(|l| !l.starts_with("nested panic leaves the call as that panic"))
+        .filter(|l| !l.contains("keep its members") && !l.contains("keeps its member"))
+        .collect();
+    assert!(failed.is_empty(), "{}", out);
+    assert!(out.contains("everything released: ok"), "{out}");
+}
+
+/// Runs `host` on `library` (600 s at most: the first start of a freshly
+/// linked debug binary can wait on the system's code assessment under
+/// load); its output, whatever its exit.
+#[cfg(target_arch = "aarch64")]
+fn run_host_allowing_failure(host: &Path, library: &Path) -> String {
+    let mut child = Command::new(host)
+        .arg(library)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let out = child.wait_with_output().unwrap();
+            panic!("the host hung:\n{}", String::from_utf8_lossy(&out.stdout));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }

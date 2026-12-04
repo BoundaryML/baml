@@ -9,6 +9,8 @@ use serde_json::Value as Json;
 
 use crate::{
     error::{DecodeError, EncodeError},
+    function::Handle,
+    host::HostValue,
     library::{Linked, TypeKind},
     wire::{Reader, Writer, tag},
 };
@@ -38,13 +40,28 @@ pub enum Value {
         name: String,
         variant: String,
     },
+    /// An instance of an opaque class (a file, a class with a private
+    /// field): its class and its handle.
+    Object {
+        class: String,
+        handle: Handle,
+    },
+    /// A function value or a future inside an `unknown` (tag 12): it can be
+    /// released, not called or sent back. `kind` is `0` function, `1`
+    /// future, `2` object.
+    Handle {
+        handle: Handle,
+        kind: u8,
+    },
+    /// A `baml.host.Value`.
+    HostValue(HostValue),
 }
 
 impl Value {
     /// The class name of an instance (or the enum name of an enum value).
     pub fn class_name(&self) -> Option<&str> {
         match self {
-            Value::Instance { class, .. } => Some(class),
+            Value::Instance { class, .. } | Value::Object { class, .. } => Some(class),
             Value::Enum { name, .. } => Some(name),
             _ => None,
         }
@@ -96,6 +113,16 @@ pub(crate) enum DescribedTy {
     /// A bigint literal (`5n`), its value in decimal: typed bytes of a
     /// `bigint`.
     BigIntLiteral(String),
+    /// `baml.host.Value`: tag 17 and a token.
+    HostValue,
+    /// A function type. `params` is `None` where `describe` writes the
+    /// type without its parts (nested in another value: it can be released,
+    /// not called).
+    Function {
+        params: Option<Vec<DescribedTy>>,
+        returns: Box<DescribedTy>,
+        throws: Box<DescribedTy>,
+    },
     Class(u32),
     Enum(u32),
     Optional(Box<DescribedTy>),
@@ -146,12 +173,27 @@ impl DescribedTy {
                     .unwrap_or_default(),
             ),
             "unknown" | "interface" => Self::Dynamic,
+            "host_value" => Self::HostValue,
+            "function" => Self::Function {
+                params: ty["params"]
+                    .as_array()
+                    .map(|items| items.iter().map(Self::parse).collect()),
+                returns: Box::new(Self::parse(&ty["returns"])),
+                throws: Box::new(Self::parse(&ty["throws"])),
+            },
+            "never" => Self::Other("never".to_string()),
             other => Self::Other(other.to_string()),
         }
     }
 }
 
 const MAX_DEPTH: usize = 256;
+
+/// Reads a value in the typed form of a described type.
+pub(crate) fn decode_typed(r: &mut Reader<'_>, ty: &DescribedTy) -> Result<Value, DecodeError> {
+    let linked = r.linked();
+    typed(r, linked, ty, 0)
+}
 
 /// Reads a self-describing value.
 pub fn decode_dynamic(r: &mut Reader<'_>) -> Result<Value, DecodeError> {
@@ -222,6 +264,14 @@ fn dynamic(r: &mut Reader<'_>, linked: &Linked, depth: usize) -> Result<Value, D
             name: r.string()?,
             variant: r.string()?,
         },
+        tag::HANDLE => {
+            let handle = r.handle()?;
+            Value::Handle {
+                handle,
+                kind: r.u8()?,
+            }
+        }
+        tag::HOST_VALUE => Value::HostValue(HostValue::from_token(r.u64()?)?),
         other => return Err(DecodeError::UnknownTag { tag: other }),
     })
 }
@@ -235,6 +285,12 @@ fn instance(
     let def = linked
         .described(id)
         .ok_or(DecodeError::UnknownTypeId { id })?;
+    if matches!(def.kind, TypeKind::Opaque) {
+        return Ok(Value::Object {
+            class: def.qualified.clone(),
+            handle: r.handle()?,
+        });
+    }
     let TypeKind::Class(fields) = &def.kind else {
         return Err(DecodeError::FqnMismatch {
             expected: "a class",
@@ -342,6 +398,19 @@ fn typed(
             typed(r, linked, member, d)?
         }
         DescribedTy::Dynamic => dynamic(r, linked, d)?,
+        DescribedTy::HostValue => {
+            if r.u8()? != tag::HOST_VALUE {
+                return Err(DecodeError::WrongType {
+                    expected: "a host value",
+                    got: "another tag",
+                });
+            }
+            Value::HostValue(HostValue::from_token(r.u64()?)?)
+        }
+        DescribedTy::Function { .. } => Value::Handle {
+            handle: r.handle()?,
+            kind: 0,
+        },
         DescribedTy::Other(_) => {
             return Err(DecodeError::WrongType {
                 expected: "a value that crosses as bytes",
@@ -472,6 +541,22 @@ fn write_dynamic_inner(value: &Value, w: &mut Writer<'_>, linked: &Linked) {
                 }),
             }
         }
+        Value::Object { class, handle } => match linked.described_by_name(class) {
+            Some((id, def)) if matches!(def.kind, TypeKind::Opaque) => {
+                w.u8(tag::INSTANCE);
+                w.u32(id);
+                w.handle(handle);
+            }
+            _ => w.record(EncodeError::WrongValue {
+                expected: format!("an opaque class the library lists (got `{class}`)"),
+            }),
+        },
+        Value::Handle { handle, kind } => {
+            w.u8(tag::HANDLE);
+            w.handle(handle);
+            w.u8(*kind);
+        }
+        Value::HostValue(value) => value.send(w),
     }
 }
 
@@ -517,6 +602,14 @@ fn write_typed_inner(value: &Value, ty: &DescribedTy, w: &mut Writer<'_>, linked
         (DescribedTy::Bytes, Value::Bytes(b)) => w.bytes(b),
         (DescribedTy::BigInt, Value::BigInt(b)) => w.bigint(b),
         (DescribedTy::BigIntLiteral(v), Value::BigInt(b)) if b.to_string() == *v => w.bigint(b),
+        (DescribedTy::HostValue, Value::HostValue(value)) => value.send(w),
+        (DescribedTy::Class(id), Value::Object { class, handle })
+            if linked
+                .described_by_name(class)
+                .is_some_and(|(found, _)| found == *id) =>
+        {
+            w.handle(handle);
+        }
         (DescribedTy::Class(id), Value::Instance { class, fields }) => {
             // The instance must be of the declared class, not merely one
             // with a compatible layout.

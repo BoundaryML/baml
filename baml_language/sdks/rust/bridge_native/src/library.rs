@@ -34,7 +34,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll, Waker},
 };
 
@@ -43,6 +43,8 @@ use serde_json::Value as Json;
 use crate::{
     check,
     error::{ArgumentError, DecodeError, Error, SdkError, ThrownValue},
+    function::{Handle, ReleaseFn},
+    host::Window,
     value::{DescribedTy, Value, decode_dynamic},
     wire::{Reader, Writer},
 };
@@ -53,6 +55,9 @@ const TOO_SMALL: i32 = 1;
 #[cfg_attr(not(unix), allow(dead_code))]
 const EMPTY: i32 = 2;
 const ALREADY: i32 = 3;
+const HOST_CALL: i32 = 6;
+const UNKNOWN_REPLY: i32 = 7;
+const WRONG_REPLY: i32 = 8;
 
 const RETURNED: u32 = 0;
 const THREW: u32 = 1;
@@ -63,8 +68,14 @@ const TIMED_OUT: u32 = 5;
 const REFUSED: u32 = 6;
 
 const TARGET_EXPORT: u32 = 0;
+pub(crate) const TARGET_CALLABLE: u32 = 1;
 #[cfg_attr(not(unix), allow(dead_code))]
 const EVENT_FINISHED: u32 = 1;
+const EVENT_HOST_CALL: u32 = 2;
+#[cfg_attr(not(unix), allow(dead_code))]
+const EVENT_HOST_FN_DROPPED: u32 = 3;
+#[cfg_attr(not(unix), allow(dead_code))]
+const EVENT_HOST_VALUE_DROPPED: u32 = 5;
 
 /// The byte format this crate reads and writes (`bex2_boundary/README.md`).
 const FORMAT: u64 = 5;
@@ -107,6 +118,9 @@ type TakeFn = unsafe extern "C" fn(u64, *mut u8, usize, *mut usize) -> i32;
 type CancelFn = unsafe extern "C" fn(u64) -> i32;
 type WakeFdFn = unsafe extern "C" fn() -> i32;
 type NextEventFn = unsafe extern "C" fn(*mut Event, *mut u8, usize) -> i32;
+type HostReplyFn = unsafe extern "C" fn(u64, u32, *const u8, usize) -> i32;
+type ReplySyncFn =
+    unsafe extern "C" fn(u64, u32, *const u8, usize, *mut u8, usize, *mut CallResult) -> i32;
 
 /// What a generated SDK knows about its program, as static tables.
 #[doc(hidden)]
@@ -145,6 +159,8 @@ pub struct FunctionDecl {
 /// A function of the SDK linked to the library.
 pub(crate) struct FunctionLink {
     id: u64,
+    /// The result's type, to read a result nobody takes (its handles).
+    returns: Arc<DescribedTy>,
 }
 
 /// A class or enum of the loaded library.
@@ -156,11 +172,16 @@ pub(crate) struct TypeDef {
 pub(crate) enum TypeKind {
     Class(Vec<(String, DescribedTy)>),
     Enum(Vec<String>),
+    /// Crosses as a handle (a file, a class with a private field).
+    Opaque,
     Other,
 }
 
 /// The SDK's tables linked to one library's ids.
-pub(crate) struct Linked {
+#[doc(hidden)]
+pub struct Linked {
+    /// The loaded image (`None` only in unit tests).
+    shared: Option<&'static Shared>,
     program: &'static Program,
     functions: Vec<Result<FunctionLink, String>>,
     /// The SDK type number of every library type listed under an SDK
@@ -176,7 +197,11 @@ pub(crate) struct Linked {
 }
 
 impl Linked {
-    pub(crate) fn new(program: &'static Program, describe: &Json) -> Self {
+    pub(crate) fn new(
+        program: &'static Program,
+        describe: &Json,
+        shared: Option<&'static Shared>,
+    ) -> Self {
         let mut described = Vec::new();
         let mut by_name = HashMap::new();
         for (index, t) in describe["types"]
@@ -206,6 +231,7 @@ impl Linked {
                         })
                         .collect(),
                 ),
+                Some("opaque") => TypeKind::Opaque,
                 Some("enum") => TypeKind::Enum(
                     t["variants"]
                         .as_array()
@@ -250,6 +276,7 @@ impl Linked {
             }
         }
         let mut linked = Self {
+            shared,
             program,
             functions: Vec::new(),
             type_errors: vec![None; type_ids.len()],
@@ -308,11 +335,26 @@ impl Linked {
                 })
             })
             .collect();
+        // A method is listed as `<class name>.<method>` with the class's
+        // short name, which two namespaces can share: it is found by its
+        // class's id (`method_of`) and its own name.
+        let method = |decl_name: &str| -> Option<&Json> {
+            let (class, method) = decl_name.rsplit_once('.')?;
+            let class_id = u64::from(*linked.by_name.get(class)?);
+            describe["functions"].as_array()?.iter().find(|f| {
+                f["method_of"].as_u64() == Some(class_id)
+                    && f["name"]
+                        .as_str()
+                        .and_then(|n| n.rsplit_once('.'))
+                        .is_some_and(|(_, m)| m == method)
+            })
+        };
         linked.functions = program
             .functions
             .iter()
             .map(|decl| {
-                let Some(f) = library_functions.get(decl.name) else {
+                let Some(f) = method(decl.name).or_else(|| library_functions.get(decl.name).copied())
+                else {
                     return Err(format!(
                         "the library has no function `{}` (it was built from another version of the program)",
                         decl.name
@@ -357,7 +399,10 @@ impl Linked {
                 let id = f["id"]
                     .as_u64()
                     .ok_or_else(|| format!("`{}` has no id", decl.name))?;
-                Ok(FunctionLink { id })
+                Ok(FunctionLink {
+                    id,
+                    returns: Arc::new(returns),
+                })
             })
             .collect();
         linked
@@ -379,6 +424,7 @@ impl Linked {
                         })
             }
             (TypeKind::Enum(variants), Some(check::TypeShape::Enum(sdk))) => *variants == sdk,
+            (TypeKind::Opaque, Some(check::TypeShape::Opaque)) => true,
             _ => false,
         }
     }
@@ -463,6 +509,22 @@ impl Linked {
         self.described.get(id as usize)
     }
 
+    /// The loaded image.
+    pub(crate) fn shared(&self) -> Result<&'static Shared, SdkError> {
+        self.shared
+            .ok_or_else(|| SdkError::new("no BAML library is loaded for these tables"))
+    }
+
+    /// The function that releases this library's handles.
+    pub(crate) fn release_fn(&self) -> Option<ReleaseFn> {
+        self.shared.map(|s| s.api.release)
+    }
+
+    /// The library's id of the class or enum named `name`.
+    pub(crate) fn type_id_by_name(&self, name: &str) -> Option<u32> {
+        self.by_name.get(name).copied()
+    }
+
     pub(crate) fn described_by_name(&self, name: &str) -> Option<(u32, &TypeDef)> {
         let id = *self.by_name.get(name)?;
         Some((id, self.described.get(id as usize)?))
@@ -540,7 +602,7 @@ mod shape {
             Some(TypeKind::Enum(variants)) => {
                 let _ = write!(out, "#({})", variants.join(","));
             }
-            Some(TypeKind::Other) | None => out.push_str("!opaque"),
+            Some(TypeKind::Opaque | TypeKind::Other) | None => out.push_str("!opaque"),
         }
         out
     }
@@ -615,6 +677,26 @@ mod shape {
                 out.push('>');
             }
             DescribedTy::Dynamic => out.push_str("unknown"),
+            DescribedTy::HostValue => out.push_str("hostvalue"),
+            DescribedTy::Function {
+                params: Some(params),
+                returns,
+                throws,
+            } => {
+                out.push_str("fn(");
+                for (i, p) in params.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_ty(out, p, linked);
+                }
+                out.push_str(")->");
+                write_ty(out, returns, linked);
+                out.push('^');
+                write_ty(out, throws, linked);
+            }
+            DescribedTy::Function { params: None, .. } => out.push_str("!function"),
+            DescribedTy::Other(kind) if kind == "never" => out.push_str("never"),
             DescribedTy::Other(kind) => {
                 let _ = write!(out, "!{kind}");
             }
@@ -633,14 +715,55 @@ struct Api {
     wake_fd: WakeFdFn,
     next_event: NextEventFn,
     stats: DescribeFn,
+    release: ReleaseFn,
+    host_reply: HostReplyFn,
+    reply_sync: ReplySyncFn,
+}
+
+/// A host call that arrived as an event for an async call still running:
+/// the call's future runs the closure.
+struct QueuedHostCall {
+    reply: u64,
+    host_fn: u64,
+    bytes: Vec<u8>,
+    /// Open from the event's receipt until the arguments are read.
+    window: Window,
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
 enum Slot {
-    Pending(Option<Waker>),
+    Pending {
+        waker: Option<Waker>,
+        host_calls: Vec<QueuedHostCall>,
+    },
     Done(u32, Vec<u8>),
     /// The event thread stopped before the call finished.
     Failed(String),
+    /// The future was dropped before the call finished (and the call was
+    /// cancelled): its result, when it comes, is read only to release the
+    /// handles in it.
+    Abandoned(Drain),
+}
+
+/// What reading an abandoned result needs: the result's described type
+/// (`None`: self-describing, a call through a function value).
+#[derive(Clone)]
+struct Drain {
+    linked: Arc<Linked>,
+    returns: Option<Arc<DescribedTy>>,
+}
+
+impl Drain {
+    /// Reads a result nobody will take, so every handle in it is released.
+    fn run(&self, status: u32, bytes: &[u8]) {
+        let mut r = Reader::new(bytes, &self.linked);
+        let value = match (status, &self.returns) {
+            (RETURNED, Some(ty)) => crate::value::decode_typed(&mut r, ty),
+            (RETURNED | THREW | PANICKED, _) => decode_dynamic(&mut r),
+            _ => return,
+        };
+        drop(value);
+    }
 }
 
 #[derive(Default)]
@@ -659,7 +782,7 @@ struct Calls {
 /// the bound C functions, the one table of async calls in flight, and the
 /// one event thread. The handle is never closed (`baml_lib.h`: dlclose is
 /// unsupported), so this lives as long as the process.
-struct Shared {
+pub(crate) struct Shared {
     api: Api,
     calls: Mutex<Calls>,
     lib: libloading::Library,
@@ -685,6 +808,11 @@ fn wake(waker: Waker) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()));
 }
 
+/// Handles in replies to host calls of calls that already returned: the
+/// library reads a reply in the waiting task after `baml_lib_host_reply`
+/// returns, so they are kept a while (the event thread lets them go).
+static LATE_PINS: Mutex<Vec<(std::time::Instant, Vec<Handle>)>> = Mutex::new(Vec::new());
+
 impl Shared {
     /// The shared state of the library at `path`, loading and starting it
     /// the first time this process sees that image.
@@ -706,6 +834,9 @@ impl Shared {
             wake_fd: symbol(&lib, b"baml_lib_wake_fd")?,
             next_event: symbol(&lib, b"baml_lib_next_event")?,
             stats: symbol(&lib, b"baml_lib_stats")?,
+            release: symbol(&lib, b"baml_lib_release")?,
+            host_reply: symbol(&lib, b"baml_lib_host_reply")?,
+            reply_sync: symbol(&lib, b"baml_lib_reply_sync")?,
         };
         let init: InitFn = symbol(&lib, b"baml_lib_init")?;
         let key = api.call as usize;
@@ -836,8 +967,8 @@ impl Shared {
         #[cfg(not(unix))]
         {
             Err(SdkError::new(
-                "async calls on the native back end need a Unix platform for now; \
-                 call the `_sync` functions",
+                "async calls and callbacks on the native back end need a Unix platform for \
+                 now; call the `_sync` functions",
             ))
         }
     }
@@ -846,7 +977,7 @@ impl Shared {
     /// unknown return code, a poll error, a panic), every call still in
     /// flight fails with the reason and no async call starts after that.
     #[cfg(unix)]
-    fn run_reader(&self, fd: c_int, generation: Option<u64>) {
+    fn run_reader(&'static self, fd: c_int, generation: Option<u64>) {
         let reason = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.read_events(fd, generation)
         })) {
@@ -856,10 +987,10 @@ impl Shared {
         self.stop(generation, &reason);
     }
 
-    /// Takes every queued event and wakes the future of its call; waits on
-    /// the wake descriptor when the queue is empty. Returns why it stopped.
+    /// Takes every queued event and acts on it; waits on the wake
+    /// descriptor when the queue is empty. Returns why it stopped.
     #[cfg(unix)]
-    fn read_events(&self, fd: c_int, generation: Option<u64>) -> String {
+    fn read_events(&'static self, fd: c_int, generation: Option<u64>) -> String {
         const SMALL: usize = 64 * 1024;
         const CHECK: std::time::Duration = std::time::Duration::from_secs(1);
         let mut buf = vec![0u8; SMALL];
@@ -872,11 +1003,7 @@ impl Shared {
                 match rc {
                     OK => {
                         let len = usize::try_from(ev.len).unwrap_or(0).min(buf.len());
-                        // Other kinds (a later library's partial results)
-                        // are not calls finishing: skip them.
-                        if ev.kind == EVENT_FINISHED {
-                            self.deliver(ev.call, ev.status, buf[..len].to_vec());
-                        }
+                        self.event(&ev, &buf[..len]);
                         if buf.len() > 16 * SMALL {
                             buf = vec![0u8; SMALL];
                         }
@@ -902,6 +1029,7 @@ impl Shared {
             // generation is what tells.
             if rc == 0 || checked.elapsed() >= CHECK {
                 checked = std::time::Instant::now();
+                release_late_pins(false);
                 // SAFETY: plain query; -1 once the library shut down.
                 if unsafe { (self.api.wake_fd)() } != fd {
                     return "the library shut down".to_string();
@@ -926,18 +1054,116 @@ impl Shared {
         }
     }
 
+    /// One event. Kinds this crate does not know (a later library's) are
+    /// skipped.
+    #[cfg(unix)]
+    fn event(&'static self, ev: &Event, bytes: &[u8]) {
+        match ev.kind {
+            EVENT_FINISHED => self.deliver(ev.call, ev.status, bytes.to_vec()),
+            EVENT_HOST_CALL => self.host_call(ev.call, ev.reply, ev.host_fn, bytes),
+            EVENT_HOST_FN_DROPPED => crate::host::host_fn_dropped(ev.host_fn),
+            EVENT_HOST_VALUE_DROPPED => crate::host::host_value_dropped(ev.host_fn),
+            // Today's Rust back end installs no handler for failures nobody
+            // awaited: nothing is reported.
+            _ => {}
+        }
+    }
+
+    /// A host call that came as an event: the future of the async call
+    /// running the code answers it, in its caller's task. A host call of a
+    /// call that already returned (a task it left running) runs on the
+    /// host-call thread; one of a call whose future was dropped (cancelled)
+    /// is not run.
+    #[cfg(unix)]
+    fn host_call(&'static self, call: u64, reply: u64, host_fn: u64, bytes: &[u8]) {
+        let window = Window::open();
+        let waker = {
+            let mut calls = self.calls();
+            match calls.slots.get_mut(&call) {
+                Some(Slot::Pending { waker, host_calls }) => {
+                    host_calls.push(QueuedHostCall {
+                        reply,
+                        host_fn,
+                        bytes: bytes.to_vec(),
+                        window,
+                    });
+                    waker.take()
+                }
+                Some(Slot::Abandoned(_)) => return,
+                _ => {
+                    drop(calls);
+                    self.orphan(reply, host_fn, bytes, window);
+                    return;
+                }
+            }
+        };
+        if let Some(waker) = waker {
+            wake(waker);
+        }
+    }
+
+    /// Runs a host call of a call that already returned.
+    fn orphan(&'static self, reply: u64, host_fn: u64, bytes: &[u8], window: Window) {
+        let Some(linked) = crate::host::linked_of(host_fn) else {
+            // Released: answered by `dispatch` with a contract violation,
+            // which needs some program's tables; without one the call is
+            // gone anyway.
+            return;
+        };
+        let future = crate::host::dispatch(host_fn, bytes, &linked);
+        drop(window);
+        crate::host::ORPHANS.spawn(async move {
+            let reply_value = future.await;
+            let mut pins = Vec::new();
+            self.send_reply(reply, reply_value, &mut pins);
+            if !pins.is_empty() {
+                LATE_PINS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((std::time::Instant::now(), pins));
+            }
+        });
+    }
+
+    /// Answers a host call that came as an event. A reply the library does
+    /// not take (the call ended meanwhile) gives back what it sent; the
+    /// handles in one it takes are kept in `pins`.
+    fn send_reply(&self, reply: u64, answer: crate::host::Reply, pins: &mut Vec<Handle>) {
+        // SAFETY: `bytes` is valid for its length during the call.
+        let rc = unsafe {
+            (self.api.host_reply)(
+                reply,
+                answer.status,
+                answer.bytes.as_ptr(),
+                answer.bytes.len(),
+            )
+        };
+        if rc == OK {
+            pins.extend(answer.sent.pins);
+        } else {
+            answer.sent.undo();
+        }
+    }
+
     #[cfg_attr(not(unix), allow(dead_code))]
     fn deliver(&self, call: u64, status: u32, bytes: Vec<u8>) {
         let waker = {
             let mut calls = self.calls();
             match calls.slots.get_mut(&call) {
-                Some(slot @ Slot::Pending(_)) => {
+                Some(slot @ Slot::Pending { .. }) => {
                     match std::mem::replace(slot, Slot::Done(status, bytes)) {
-                        Slot::Pending(waker) => waker,
-                        Slot::Done(..) | Slot::Failed(_) => None,
+                        Slot::Pending { waker, .. } => waker,
+                        _ => None,
                     }
                 }
-                // Cancelled by drop, or not ours.
+                Some(Slot::Abandoned(_)) => {
+                    if let Some(Slot::Abandoned(drain)) = calls.slots.remove(&call) {
+                        drop(calls);
+                        drain.run(status, &bytes);
+                    }
+                    None
+                }
+                // Not ours.
                 _ => None,
             }
         };
@@ -956,28 +1182,51 @@ impl Shared {
             calls.stopped = Some((generation, reason.to_string()));
             calls
                 .slots
+                .retain(|_, slot| !matches!(slot, Slot::Abandoned(_)));
+            calls
+                .slots
                 .values_mut()
                 .filter_map(|slot| match slot {
-                    Slot::Pending(waker) => {
+                    Slot::Pending { waker, .. } => {
                         let waker = waker.take();
                         *slot = Slot::Failed(reason.to_string());
                         waker
                     }
-                    Slot::Done(..) | Slot::Failed(_) => None,
+                    _ => None,
                 })
                 .collect()
         };
         for waker in wakers {
             wake(waker);
         }
+        release_late_pins(true);
     }
+}
+
+/// Lets go of reply handles kept for host calls of returned calls: those
+/// older than a few seconds, or all of them.
+fn release_late_pins(all: bool) {
+    let mut late = LATE_PINS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let keep = std::time::Duration::from_secs(5);
+    let old: Vec<_> = if all {
+        std::mem::take(&mut *late)
+    } else {
+        let (old, young) = std::mem::take(&mut *late)
+            .into_iter()
+            .partition(|(at, _)| at.elapsed() >= keep);
+        *late = young;
+        old
+    };
+    drop(late);
+    drop(old);
 }
 
 /// One SDK's view of a loaded library: the shared image, and the SDK's
 /// tables linked to that library's ids.
 pub struct Library {
-    shared: &'static Shared,
-    linked: Linked,
+    linked: Arc<Linked>,
 }
 
 impl Library {
@@ -987,14 +1236,13 @@ impl Library {
         let shared = Shared::get(path)?;
         let doc = shared.describe()?;
         Ok(Self {
-            shared,
-            linked: Linked::new(program, &doc),
+            linked: Arc::new(Linked::new(program, &doc, Some(shared))),
         })
     }
 
     /// The library's counters as JSON (`calls_in_flight`, ...).
     pub fn stats(&self) -> String {
-        self.shared.stats()
+        self.linked.shared().map(Shared::stats).unwrap_or_default()
     }
 
     /// Why the SDK's function number `index` cannot be called, if it cannot.
@@ -1018,71 +1266,17 @@ impl Library {
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
     ) -> Result<T, Error<E>> {
-        let link = self.linked.function(function)?;
-        let id = link.id;
-        let api = &self.shared.api;
-        let Some(timeout_ms) = deadline(timeout_ms)? else {
-            return self.finish(TIMED_OUT, &[], decode, thrown);
-        };
-        BUFFERS.with(|cell| {
-            // A decoder never calls back into BAML, so the buffers are free
-            // here; a fresh pair keeps a nested use correct anyway.
-            let mut fresh = Buffers::default();
-            let mut borrowed = cell.try_borrow_mut();
-            let buffers = match borrowed.as_deref_mut() {
-                Ok(b) => b,
-                Err(_) => &mut fresh,
-            };
-            let Buffers { args, out } = buffers;
-            {
-                let mut w = Writer::new(args, &self.linked);
-                encode(&mut w)?;
-                w.finish().map_err(|error| ArgumentError {
-                    name: String::new(),
-                    error,
-                })?;
-            }
-            let mut res = CallResult::default();
-            // SAFETY: `args` and `out` are valid for their lengths during the call.
-            let rc = unsafe {
-                (api.call_sync)(
-                    TARGET_EXPORT,
-                    id,
-                    args.as_ptr(),
-                    args.len(),
-                    timeout_ms,
-                    out.as_mut_ptr(),
-                    out.len(),
-                    &raw mut res,
-                )
-            };
-            let len = usize::try_from(res.len).unwrap_or(usize::MAX);
-            match rc {
-                OK => self.finish(res.status, &out[..len.min(out.len())], decode, thrown),
-                TOO_SMALL => {
-                    let mut big = vec![0u8; len];
-                    let mut got = 0usize;
-                    // SAFETY: `big` holds `len` writable bytes.
-                    let rc = unsafe { (api.take)(res.call, big.as_mut_ptr(), len, &raw mut got) };
-                    if rc != OK {
-                        return Err(Error::Sdk(SdkError::new(format!(
-                            "baml_lib_take returned {rc}"
-                        ))));
-                    }
-                    big.truncate(got);
-                    // Keep the larger buffer for the next call on this thread.
-                    let result = self.finish(res.status, &big, decode, thrown);
-                    if big.capacity() <= 1 << 20 {
-                        big.resize(big.capacity(), 0);
-                        *out = big;
-                    }
-                    result
-                }
-                rc => Err(Error::Sdk(SdkError::new(format!(
-                    "baml_lib_call_sync returned {rc}"
-                )))),
-            }
-        })
+        let id = self.linked.function(function)?.id;
+        call_target_sync(
+            &self.linked,
+            TARGET_EXPORT,
+            id,
+            None,
+            timeout_ms,
+            encode,
+            decode,
+            thrown,
+        )
     }
 
     /// Runs a call on the library's workers; the future resolves when the
@@ -1097,107 +1291,323 @@ impl Library {
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
     ) -> Result<T, Error<E>> {
         let link = self.linked.function(function)?;
-        let id = link.id;
-        let Some(timeout_ms) = deadline(timeout_ms)? else {
-            return self.finish(TIMED_OUT, &[], decode, thrown);
-        };
-        let mut args = Vec::new();
-        {
-            let mut w = Writer::new(&mut args, &self.linked);
-            encode(&mut w)?;
-            w.finish().map_err(|error| ArgumentError {
-                name: String::new(),
-                error,
-            })?;
-        }
-        self.shared.start_reader()?;
-        let (status, bytes) = CallFuture {
-            shared: self.shared,
-            target: id,
-            args,
+        let (id, returns) = (link.id, Arc::clone(&link.returns));
+        call_target_inner(
+            Arc::clone(&self.linked),
+            TARGET_EXPORT,
+            id,
+            None,
+            Some(returns),
             timeout_ms,
-            call: None,
-        }
-        .await?;
-        self.finish(status, &bytes, decode, thrown)
+            encode,
+            decode,
+            thrown,
+        )
+        .await
     }
+}
 
-    fn finish<T, E>(
-        &self,
-        status: u32,
-        bytes: &[u8],
-        decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
-        thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
-    ) -> Result<T, Error<E>> {
-        match status {
-            RETURNED => {
-                let mut r = Reader::new(bytes, &self.linked);
-                let value = decode(&mut r)?;
-                r.finish()?;
-                Ok(value)
-            }
-            THREW => {
-                let value = self.dynamic(bytes);
-                let mut r = Reader::new(bytes, &self.linked);
-                match thrown(&mut r) {
-                    Ok(Some(e)) if r.finish().is_ok() => Err(Error::Thrown {
-                        value: Box::new(e),
-                        trace: Vec::new(),
-                        thrown: ThrownValue::new(value),
-                    }),
-                    // A thrown value of a type the library changed: never
-                    // a value of the SDK's type.
-                    Err(e @ DecodeError::TypeMismatch { .. }) => Err(Error::Decode(e)),
-                    _ => Err(Error::Runtime {
-                        class_name: value.class_name().map(str::to_string),
-                        message: value.message(),
-                        trace: Vec::new(),
-                        thrown: ThrownValue::new(value),
-                    }),
+/// Runs a call on the calling thread. Host calls BAML makes meanwhile come
+/// back here and run on this thread (an async closure is driven to its end
+/// here); the reply continues the call.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn call_target_sync<T, E>(
+    linked: &Arc<Linked>,
+    kind: u32,
+    target: u64,
+    pin: Option<Handle>,
+    timeout_ms: Option<u32>,
+    encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
+    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+    thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
+) -> Result<T, Error<E>> {
+    let shared = linked.shared()?;
+    let Some(timeout_ms) = deadline(timeout_ms)? else {
+        return finish(linked, TIMED_OUT, &[], decode, thrown);
+    };
+    let api = &shared.api;
+    // Results and host-call arguments of this call can carry host values.
+    let _window = Window::open();
+    let mut pins: Vec<Handle> = pin.into_iter().collect();
+    BUFFERS.with(|cell| {
+        // A host call can make another sync call on this thread: it takes
+        // a fresh pair.
+        let mut fresh = Buffers::default();
+        let mut borrowed = cell.try_borrow_mut();
+        let buffers = match borrowed.as_deref_mut() {
+            Ok(b) => b,
+            Err(_) => &mut fresh,
+        };
+        if buffers.out.is_empty() {
+            buffers.out.resize(16 * 1024, 0);
+        }
+        let Buffers { args, out } = buffers;
+        let sent = encode_args(args, linked, kind, encode)?;
+        if !sent.host_fns.is_empty()
+            && let Err(e) = shared.start_reader()
+        {
+            // Late host calls and drop notices need the event thread.
+            sent.undo();
+            return Err(Error::Sdk(e));
+        }
+        let mut res = CallResult::default();
+        // SAFETY: `args` and `out` are valid for their lengths during the call.
+        let mut rc = unsafe {
+            (api.call_sync)(
+                kind,
+                target,
+                args.as_ptr(),
+                args.len(),
+                timeout_ms,
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut res,
+            )
+        };
+        if rc < 0 {
+            sent.undo();
+            return Err(Error::Sdk(SdkError::new(format!(
+                "baml_lib_call_sync returned {rc}"
+            ))));
+        }
+        pins.extend(sent.pins);
+        loop {
+            let len = usize::try_from(res.len).unwrap_or(usize::MAX);
+            let host_call = res.kind == EVENT_HOST_CALL;
+            match rc {
+                OK | HOST_CALL | TOO_SMALL => {}
+                rc => {
+                    return Err(Error::Sdk(SdkError::new(format!(
+                        "baml_lib_call_sync returned {rc}"
+                    ))));
                 }
             }
-            PANICKED => {
-                let value = self.dynamic(bytes);
-                Err(Error::Panic {
+            // The bytes: in `out`, or kept by the library (by the call id
+            // for a result, by the reply id for host-call arguments).
+            let big;
+            let bytes: &[u8] = if rc == TOO_SMALL {
+                let mut taken = vec![0u8; len];
+                let mut got = 0usize;
+                let key = if host_call { res.reply } else { res.call };
+                // SAFETY: `taken` holds `len` writable bytes.
+                let rc = unsafe { (api.take)(key, taken.as_mut_ptr(), len, &raw mut got) };
+                if rc != OK {
+                    return Err(Error::Sdk(SdkError::new(format!(
+                        "baml_lib_take returned {rc}"
+                    ))));
+                }
+                taken.truncate(got);
+                big = taken;
+                &big
+            } else {
+                &out[..len.min(out.len())]
+            };
+            if !host_call {
+                let result = finish(linked, res.status, bytes, decode, thrown);
+                drop(pins);
+                return result;
+            }
+            let answer = crate::host::block_on(crate::host::dispatch(res.host_fn, bytes, linked));
+            let reply = res.reply;
+            // SAFETY: the reply's bytes and `out` are valid for their
+            // lengths during the call.
+            rc = unsafe {
+                (api.reply_sync)(
+                    reply,
+                    answer.status,
+                    answer.bytes.as_ptr(),
+                    answer.bytes.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &raw mut res,
+                )
+            };
+            if rc < 0 || rc == UNKNOWN_REPLY || rc == WRONG_REPLY {
+                answer.sent.undo();
+                return Err(Error::Sdk(SdkError::new(format!(
+                    "baml_lib_reply_sync returned {rc}"
+                ))));
+            }
+            pins.extend(answer.sent.pins);
+        }
+    })
+}
+
+/// Encodes a call's arguments; on an error, gives back what the encoding
+/// registered or counted.
+fn encode_args(
+    args: &mut Vec<u8>,
+    linked: &Arc<Linked>,
+    kind: u32,
+    encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
+) -> Result<crate::host::Sent, ArgumentError> {
+    let mut w = Writer::new(args, linked);
+    if kind == TARGET_CALLABLE {
+        // A call through a function value is self-describing.
+        w.self_describing_unions();
+    }
+    let encoded = encode(&mut w);
+    match (encoded, w.finish_sent()) {
+        (Ok(()), Ok(sent)) => Ok(sent),
+        (Err(e), Ok(sent) | Err((_, sent))) => {
+            sent.undo();
+            Err(e)
+        }
+        (Ok(()), Err((error, sent))) => {
+            sent.undo();
+            Err(ArgumentError {
+                name: String::new(),
+                error,
+            })
+        }
+    }
+}
+
+/// Runs a call on the library's workers (see [`Library::call`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn call_target<T, E>(
+    linked: Arc<Linked>,
+    kind: u32,
+    target: u64,
+    pin: Option<Handle>,
+    timeout_ms: Option<u32>,
+    encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
+    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+    thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
+) -> Result<T, Error<E>> {
+    call_target_inner(
+        linked, kind, target, pin, None, timeout_ms, encode, decode, thrown,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn call_target_inner<T, E>(
+    linked: Arc<Linked>,
+    kind: u32,
+    target: u64,
+    pin: Option<Handle>,
+    returns: Option<Arc<DescribedTy>>,
+    timeout_ms: Option<u32>,
+    encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
+    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+    thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
+) -> Result<T, Error<E>> {
+    let shared = linked.shared()?;
+    let Some(timeout_ms) = deadline(timeout_ms)? else {
+        return finish(&linked, TIMED_OUT, &[], decode, thrown);
+    };
+    let window = Window::open();
+    let mut args = Vec::new();
+    let sent = encode_args(&mut args, &linked, kind, encode)?;
+    if let Err(e) = shared.start_reader() {
+        sent.undo();
+        return Err(Error::Sdk(e));
+    }
+    let mut pins = sent.pins;
+    pins.extend(pin);
+    let host = crate::host::Sent {
+        tokens: sent.tokens,
+        host_fns: sent.host_fns,
+        pins: Vec::new(),
+    };
+    let (status, bytes) = CallFuture {
+        shared,
+        drain: Drain {
+            linked: Arc::clone(&linked),
+            returns,
+        },
+        kind,
+        target,
+        args,
+        timeout_ms,
+        call: None,
+        sent: Some(host),
+        pins,
+        running: Vec::new(),
+    }
+    .await?;
+    let result = finish(&linked, status, &bytes, decode, thrown);
+    drop(window);
+    result
+}
+
+fn finish<T, E>(
+    linked: &Arc<Linked>,
+    status: u32,
+    bytes: &[u8],
+    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+    thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
+) -> Result<T, Error<E>> {
+    match status {
+        RETURNED => {
+            let mut r = Reader::new(bytes, linked);
+            let value = decode(&mut r)?;
+            r.finish()?;
+            Ok(value)
+        }
+        THREW => {
+            let value = dynamic(linked, bytes);
+            let mut r = Reader::new(bytes, linked);
+            match thrown(&mut r) {
+                Ok(Some(e)) if r.finish().is_ok() => Err(Error::Thrown {
+                    value: Box::new(e),
+                    trace: Vec::new(),
+                    thrown: ThrownValue::new(value),
+                }),
+                // A thrown value of a type the library changed: never
+                // a value of the SDK's type.
+                Err(e @ DecodeError::TypeMismatch { .. }) => Err(Error::Decode(e)),
+                _ => Err(Error::Runtime {
                     class_name: value.class_name().map(str::to_string),
                     message: value.message(),
                     trace: Vec::new(),
                     thrown: ThrownValue::new(value),
-                })
+                }),
             }
-            EXITED => {
-                let mut r = Reader::new(bytes, &self.linked);
-                let code = r.i64().unwrap_or(1);
-                // Today's back end ends the process on `baml.sys.exit` too,
-                // and maps a code outside i32 to 1 the same way.
-                #[allow(clippy::exit)]
-                std::process::exit(i32::try_from(code).unwrap_or(1))
-            }
-            CANCELLED => Err(Error::Panic {
-                class_name: Some("baml.panics.Cancelled".to_string()),
-                message: "the call was cancelled".to_string(),
-                trace: Vec::new(),
-                thrown: ThrownValue::new(Value::Null),
-            }),
-            TIMED_OUT => Err(Error::Panic {
-                class_name: Some("baml.panics.Timeout".to_string()),
-                message: "the call ran out of time".to_string(),
-                trace: Vec::new(),
-                thrown: ThrownValue::new(Value::Null),
-            }),
-            REFUSED => Err(Error::Refused {
-                message: String::from_utf8_lossy(bytes).into_owned(),
-            }),
-            other => Err(Error::Sdk(SdkError::new(format!(
-                "unknown call status {other}"
-            )))),
         }
+        PANICKED => {
+            let value = dynamic(linked, bytes);
+            let message = value.message();
+            Err(Error::Panic {
+                class_name: value.class_name().map(str::to_string),
+                thrown: ThrownValue::panic(value, &message),
+                message,
+                trace: Vec::new(),
+            })
+        }
+        EXITED => {
+            let mut r = Reader::new(bytes, linked);
+            let code = r.i64().unwrap_or(1);
+            // Today's back end ends the process on `baml.sys.exit` too,
+            // and maps a code outside i32 to 1 the same way.
+            #[allow(clippy::exit)]
+            std::process::exit(i32::try_from(code).unwrap_or(1))
+        }
+        CANCELLED => Err(Error::Panic {
+            class_name: Some("baml.panics.Cancelled".to_string()),
+            message: "the call was cancelled".to_string(),
+            trace: Vec::new(),
+            thrown: ThrownValue::panic(Value::Null, "the call was cancelled"),
+        }),
+        TIMED_OUT => Err(Error::Panic {
+            class_name: Some("baml.panics.Timeout".to_string()),
+            message: "the call ran out of time".to_string(),
+            trace: Vec::new(),
+            thrown: ThrownValue::panic(Value::Null, "the call ran out of time"),
+        }),
+        REFUSED => Err(Error::Refused {
+            message: String::from_utf8_lossy(bytes).into_owned(),
+        }),
+        other => Err(Error::Sdk(SdkError::new(format!(
+            "unknown call status {other}"
+        )))),
     }
+}
 
-    fn dynamic(&self, bytes: &[u8]) -> Value {
-        let mut r = Reader::new(bytes, &self.linked);
-        decode_dynamic(&mut r).unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>")))
-    }
+fn dynamic(linked: &Arc<Linked>, bytes: &[u8]) -> Value {
+    let mut r = Reader::new(bytes, linked);
+    decode_dynamic(&mut r).unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>")))
 }
 
 /// The deadline a call's `timeout_ms` option gives the library (0: none),
@@ -1226,96 +1636,178 @@ thread_local! {
     });
 }
 
-/// The future of one async call. The call starts on the first poll.
+/// The future of one async call. The call starts on the first poll. Host
+/// calls of the call that arrive as events run here, in the caller's task:
+/// their futures are polled with this future's waker, and their replies
+/// go out from here. When the call ends, host calls still running are
+/// dropped (their replies could not reach anything).
 ///
 /// A future that is polled and then leaked (`mem::forget`) keeps its slot,
 /// and so its result and waker, for the life of the process: forgetting it
 /// is the only way to skip the cancel in `Drop`.
 struct CallFuture {
     shared: &'static Shared,
+    drain: Drain,
+    kind: u32,
     target: u64,
     args: Vec<u8>,
     timeout_ms: u64,
     call: Option<u64>,
+    /// Host values and host functions the arguments sent, until the call
+    /// starts (given back when it does not).
+    sent: Option<crate::host::Sent>,
+    /// Handles the arguments and the replies sent, kept until the call ends.
+    pins: Vec<Handle>,
+    /// Host calls being answered: (reply id, the answer's future).
+    running: Vec<(u64, crate::host::HostFuture)>,
+}
+
+impl CallFuture {
+    /// Starts the call, under the lock of the calls table, so the event
+    /// thread cannot see an event of it before its slot exists.
+    fn start(&mut self, cx: &Context<'_>) -> Result<(), SdkError> {
+        let mut calls = self.shared.calls();
+        if !calls.reader_running {
+            let reason = calls
+                .stopped
+                .as_ref()
+                .map_or("it is not running", |(_, reason)| reason.as_str());
+            let error = SdkError::new(format!("the BAML library's event thread stopped: {reason}"));
+            drop(calls);
+            if let Some(sent) = self.sent.take() {
+                sent.undo();
+            }
+            return Err(error);
+        }
+        // SAFETY: `args` is valid for its length during the call.
+        let call = unsafe {
+            (self.shared.api.call)(
+                self.kind,
+                self.target,
+                self.args.as_ptr(),
+                self.args.len(),
+                self.timeout_ms,
+            )
+        };
+        if call == 0 {
+            drop(calls);
+            if let Some(sent) = self.sent.take() {
+                sent.undo();
+            }
+            return Err(SdkError::new("the BAML library is not running"));
+        }
+        calls.slots.insert(
+            call,
+            Slot::Pending {
+                waker: Some(cx.waker().clone()),
+                host_calls: Vec::new(),
+            },
+        );
+        drop(calls);
+        self.sent = None;
+        self.call = Some(call);
+        self.args = Vec::new();
+        Ok(())
+    }
+
+    /// Polls the host calls being answered; replies to those done.
+    fn poll_host_calls(&mut self, cx: &mut Context<'_>) {
+        let mut i = 0;
+        while i < self.running.len() {
+            if let Poll::Ready(answer) = self.running[i].1.as_mut().poll(cx) {
+                let (reply, _) = self.running.swap_remove(i);
+                self.shared.send_reply(reply, answer, &mut self.pins);
+            } else {
+                i += 1;
+            }
+        }
+    }
 }
 
 impl Future for CallFuture {
     type Output = Result<(u32, Vec<u8>), SdkError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let shared = self.shared;
-        let mut calls = shared.calls();
-        let Some(call) = self.call else {
-            if !calls.reader_running {
-                let reason = calls
-                    .stopped
-                    .as_ref()
-                    .map_or("it is not running", |(_, reason)| reason.as_str());
-                return Poll::Ready(Err(SdkError::new(format!(
-                    "the BAML library's event thread stopped: {reason}"
-                ))));
-            }
-            // Start under the lock, so the event thread cannot see the call
-            // finish before its slot exists.
-            // SAFETY: `args` is valid for its length during the call.
-            let call = unsafe {
-                (shared.api.call)(
-                    TARGET_EXPORT,
-                    self.target,
-                    self.args.as_ptr(),
-                    self.args.len(),
-                    self.timeout_ms,
-                )
+        let this = &mut *self;
+        let Some(call) = this.call else {
+            return match this.start(cx) {
+                Ok(()) => Poll::Pending,
+                Err(e) => Poll::Ready(Err(e)),
             };
-            if call == 0 {
-                return Poll::Ready(Err(SdkError::new("the BAML library is not running")));
-            }
-            calls
-                .slots
-                .insert(call, Slot::Pending(Some(cx.waker().clone())));
-            drop(calls);
-            self.call = Some(call);
-            self.args = Vec::new();
-            return Poll::Pending;
         };
-        match calls.slots.get_mut(&call) {
-            Some(Slot::Pending(waker)) => {
-                match waker {
-                    Some(w) if w.will_wake(cx.waker()) => {}
-                    _ => *waker = Some(cx.waker().clone()),
+        loop {
+            let mut calls = this.shared.calls();
+            let queued = match calls.slots.get_mut(&call) {
+                Some(Slot::Pending { waker, host_calls }) => {
+                    match waker {
+                        Some(w) if w.will_wake(cx.waker()) => {}
+                        _ => *waker = Some(cx.waker().clone()),
+                    }
+                    std::mem::take(host_calls)
                 }
-                Poll::Pending
-            }
-            Some(Slot::Done(..) | Slot::Failed(_)) => {
-                let slot = calls.slots.remove(&call);
-                drop(calls);
-                self.call = None;
-                match slot {
-                    Some(Slot::Done(status, bytes)) => Poll::Ready(Ok((status, bytes))),
-                    Some(Slot::Failed(reason)) => Poll::Ready(Err(SdkError::new(format!(
-                        "the BAML library's event thread stopped: {reason}"
-                    )))),
-                    _ => unreachable!("matched a finished slot above"),
+                Some(Slot::Done(..) | Slot::Failed(_)) => {
+                    let slot = calls.slots.remove(&call);
+                    drop(calls);
+                    this.call = None;
+                    this.running.clear();
+                    return match slot {
+                        Some(Slot::Done(status, bytes)) => Poll::Ready(Ok((status, bytes))),
+                        Some(Slot::Failed(reason)) => Poll::Ready(Err(SdkError::new(format!(
+                            "the BAML library's event thread stopped: {reason}"
+                        )))),
+                        _ => unreachable!("matched a finished slot above"),
+                    };
                 }
+                Some(Slot::Abandoned(_)) | None => {
+                    drop(calls);
+                    this.call = None;
+                    return Poll::Ready(Err(SdkError::new("the call's result was lost")));
+                }
+            };
+            drop(calls);
+            let had = !queued.is_empty();
+            for host_call in queued {
+                let future =
+                    crate::host::dispatch(host_call.host_fn, &host_call.bytes, &this.drain.linked);
+                drop(host_call.window);
+                this.running.push((host_call.reply, future));
             }
-            None => Poll::Ready(Err(SdkError::new("the call's result was lost"))),
+            this.poll_host_calls(cx);
+            // More host calls may have arrived (or the call finished) while
+            // these ran: look again before waiting.
+            if !had {
+                return Poll::Pending;
+            }
         }
     }
 }
 
 impl Drop for CallFuture {
     fn drop(&mut self) {
+        if let Some(sent) = self.sent.take() {
+            sent.undo();
+        }
         let Some(call) = self.call else { return };
-        let was_pending = matches!(
-            self.shared.calls().slots.remove(&call),
-            Some(Slot::Pending(_))
-        );
-        if was_pending {
-            // SAFETY: plain call; an already finished call returns
-            // BAML_LIB_UNKNOWN_CALL, which is fine.
-            unsafe {
-                (self.shared.api.cancel)(call);
+        let mut calls = self.shared.calls();
+        match calls.slots.remove(&call) {
+            Some(Slot::Pending { .. }) => {
+                // The result is read when it comes, only to release what it
+                // holds.
+                calls
+                    .slots
+                    .insert(call, Slot::Abandoned(self.drain.clone()));
+                drop(calls);
+                // SAFETY: plain call; an already finished call returns
+                // BAML_LIB_UNKNOWN_CALL, which is fine.
+                unsafe {
+                    (self.shared.api.cancel)(call);
+                }
             }
+            Some(Slot::Done(status, bytes)) => {
+                drop(calls);
+                self.drain.run(status, &bytes);
+            }
+            _ => {}
         }
     }
 }
