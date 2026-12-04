@@ -164,3 +164,52 @@ function call_catch_host(f: (int) -> int throws baml.errors.HostCallable, x: int
 function pass_host_error(f: (int) -> int throws baml.errors.HostCallable, x: int) -> int throws baml.errors.HostCallable {
   f(x)
 }
+
+// Handles inside function types: a callback that takes one and returns one,
+// and function values that take and return one.
+function apply_dur(f: (baml.time.Duration, int) -> int, ms: int) -> int {
+  f(baml.time.Duration.from_milliseconds(ms), 7) + f(baml.time.Duration.from_milliseconds(ms), 8)
+}
+
+function dur_from_callback(f: (int) -> baml.time.Duration, x: int) -> string {
+  let d = f(x);
+  let e = f(x + 1);
+  baml.sys.sleep(d);
+  baml.sys.sleep(e);
+  "slept"
+}
+
+function make_dur_taker() -> (baml.time.Duration, int) -> int throws never {
+  (d: baml.time.Duration, x: int) -> int { x + 1 }
+}
+
+function make_dur_maker() -> (int) -> baml.time.Duration throws never {
+  (ms: int) -> baml.time.Duration { baml.time.Duration.from_milliseconds(ms) }
+}
+
+// A panic in BAML code the callback calls (a nested call) that the callback
+// does not handle.
+function apply_catch_all(f: (int) -> int, x: int) -> string {
+  let r = {
+    let v = f(x);
+    `ok ${v}`
+  } catch (e) {
+    _ => "caught",
+  };
+  r
+}
+
+// What BAML code sees of a host error.
+function host_error_fields(f: (int) -> int throws baml.errors.HostCallable, x: int) -> string {
+  let r = {
+    let v = f(x);
+    `ok ${v}`
+  } catch (e) {
+    _ => {
+      let tb = "none";
+      if (e.traceback != null) { tb = "some"; }
+      `${e.class_name}|${e.message}|${e.language}|${tb}`
+    },
+  };
+  r
+}

@@ -5,6 +5,8 @@
 import { describe, expect, it } from "vitest";
 import * as s from "./baml_sdk/index.js";
 import { Color, Holder, Named, NativeUnavailableError, BamlError, BamlPanic } from "./baml_sdk/index.js";
+import { Twin as TwinA } from "./baml_sdk/twin_a/index.js";
+import { Twin as TwinB } from "./baml_sdk/twin_b/index.js";
 
 const cases: [string, (x: any) => any, unknown[]][] = [
   ["u_alias", s.u_alias_sync, [1, "a", true]],
@@ -91,18 +93,8 @@ describe("native stress", () => {
   });
 
   for (const [name, why] of [
-    ["refused_lists", "two list members"],
-    ["refused_maps", "two map members"],
-    ["refused_tuples", "two tuple members"],
-    ["refused_field", "two list members"],
-    ["refused_optional", "two map members"],
-    ["refused_wider", "two tuple members"],
-    ["refused_in_list", "two list members"],
-    ["refused_in_map", "two list members"],
     ["generic_ident", "type parameter"],
     ["recursive", "recursive alias"],
-    ["with_duration", "private field"],
-    ["with_secret", "private field"],
   ] as const) {
     it(`${name} says why it is not available`, async () => {
       expect(() => (s as any)[`${name}_sync`](null)).toThrow(NativeUnavailableError);
@@ -110,6 +102,51 @@ describe("native stress", () => {
       await expect((s as any)[name](null)).rejects.toBeInstanceOf(NativeUnavailableError);
     });
   }
+
+  it("unions of two lists, maps or tuples pick as today", () => {
+    // Sent self-describing, a tuple member taking an array first (today's
+    // JavaScript rule); the library picks by today's rule and refuses what
+    // today refuses. Expected values taken from today's back end.
+    expect(s.refused_lists_sync(["a"])).toBe(1);
+    expect(s.refused_lists_sync([1])).toBe(1);
+    expect(s.pick_lists_sync(["a"])).toEqual(["a"]);
+    expect(s.pick_lists_sync([1, 2])).toEqual([1, 2]);
+    expect(s.pick_maps_sync({ k: 1 })).toEqual({ k: 1 });
+    expect(s.pick_maps_sync({ k: "v" })).toEqual({ k: "v" });
+    expect(s.pick_tuples_sync([1, "a"])).toEqual([1, "a"]);
+    expect(s.pick_tuples_sync(["a", 1])).toEqual(["a", 1]);
+    expect(s.pick_field_sync(new s.HoldsLists({ v: [3] })).v).toEqual([3]);
+    expect(s.pick_field_sync(new s.HoldsLists({ v: ["x"] })).v).toEqual(["x"]);
+    expect(s.pick_in_list_sync([["a"], [1]])).toEqual([["a"], [1]]);
+    expect(s.refused_optional_sync(null)).toBe(1);
+    expect(s.refused_optional_sync({ k: "v" })).toBe(1);
+    expect(s.refused_wider_sync(true)).toBe(1);
+    expect(s.refused_wider_sync(["a", "b"])).toBe(1);
+    expect(s.refused_wider_sync([1, 2])).toBe(1);
+    expect(s.refused_in_map_sync({ k: [1] })).toBe(1);
+    expect(s.refused_tuples_sync([1, "a"])).toBe(1);
+    expect(s.refused_maps_sync({ k: 1 })).toBe(1);
+    for (const bad of [[], [1.5], [1, "a"]]) expect(() => s.pick_lists_sync(bad as any)).toThrow();
+    expect(() => s.pick_maps_sync({})).toThrow();
+    expect(() => s.pick_tuples_sync(["a", "b"] as any)).toThrow();
+    expect(() => s.pick_in_list_sync([[]])).toThrow();
+  });
+
+  it("values that cross as handles come only from the library", () => {
+    // A class with a private field crosses as a handle natively (today it
+    // crosses by its fields): one built in JS has none to send.
+    expect(() => s.with_secret_sync(new s.Secret({ name: "n", _token: "t" }))).toThrow(/only a value the library returned/);
+    expect(() => s.with_duration_sync(null as any)).toThrow(TypeError);
+  });
+
+  it("two classes with one name in two namespaces keep their own methods", async () => {
+    expect(TwinA.make_sync(3).tag_sync()).toBe("a3");
+    expect((await TwinA.make(4)).n).toBe(4);
+    expect(await new TwinA({ n: 5 }).tag()).toBe("a5");
+    expect(TwinB.make_sync("x").tag_sync()).toBe("bx!");
+    expect((await TwinB.make("y")).s).toBe("y!");
+    expect(TwinB.make_sync("z")).toBeInstanceOf(TwinB);
+  });
 
   it("bigint literals are checked on the host", () => {
     // The library reads any bigint for a bigint literal; today's back end

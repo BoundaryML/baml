@@ -1,0 +1,468 @@
+// End to end: calls beyond plain values (calls.baml). JS functions BAML
+// calls back, BAML function values, handles, methods, deadlines, failures
+// nobody awaited.
+import { AsyncLocalStorage } from "node:async_hooks";
+import { spawnSync } from "node:child_process";
+import * as v8 from "node:v8";
+import * as vm from "node:vm";
+import { describe, expect, it } from "vitest";
+import * as s from "./baml_sdk/index.js";
+import { Address, Counter, MyError, Person } from "./baml_sdk/index.js";
+import { Duration } from "./baml_sdk/baml/time/index.js";
+import * as rt from "./baml_sdk/_baml_native.js";
+import { BamlAbortError, BamlError, BamlPanic, BamlRefusedError, BamlTimeoutError } from "./baml_sdk/_baml_native.js";
+
+v8.setFlagsFromString("--expose-gc");
+const gc: () => void = vm.runInNewContext("gc");
+
+const ada = () =>
+  new Person({ name: "Ada", age: 36, tags: [], address: new Address({ street: "x", zip: 1 }), nick: null });
+
+const st = (): any => rt.ensure();
+const stats = (): any => st().lib.stats();
+const tick = () => new Promise((r) => setImmediate(r));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Waits until `cond` holds, making BAML collect meanwhile. */
+async function until(cond: () => boolean, seconds = 20): Promise<boolean> {
+  const end = performance.now() + seconds * 1000;
+  while (performance.now() < end) {
+    if (cond()) return true;
+    s.churn_sync(20_000);
+    s.collect_sync();
+    gc();
+    await sleep(10);
+  }
+  return cond();
+}
+
+const SYNC_REFUSED = /host callables.*async/i;
+
+describe("host functions", () => {
+  it("a JS function is called back by an async call, sync or returning a Promise", async () => {
+    expect(await s.apply((x) => x * 3, 14)).toBe(42);
+    expect(await s.apply_person((p) => new Person({ ...p, name: p.name + "!" }), ada())).toBe("Ada!");
+    const slow = async (x: number) => {
+      await sleep(10);
+      return x * 10;
+    };
+    expect(await s.apply(slow, 4)).toBe(40);
+  });
+
+  it("a sync call refuses a JS function before running, as today", () => {
+    let ran = false;
+    expect(() =>
+      s.apply_sync((x) => {
+        ran = true;
+        return x;
+      }, 1),
+    ).toThrow(SYNC_REFUSED);
+    expect(ran).toBe(false);
+    // The refused function is not kept.
+    expect(s.echo_int_sync(3)).toBe(3);
+  });
+
+  it("a sync call whose BAML code reaches a JS function an async call passed is refused, and the library is left clean", async () => {
+    const seen: number[] = [];
+    const h = await s.make_holder((x) => {
+      seen.push(x);
+      return x + 1;
+    });
+    const waiting = () => stats().host_calls_waiting;
+    expect(() => s.holder_run_sync(h, 41)).toThrow(SYNC_REFUSED);
+    expect(seen).toEqual([]);
+    expect(waiting()).toBe(0);
+    expect(stats().calls_in_flight).toBe(0);
+    // Usable afterwards, sync and async.
+    expect(await s.holder_run(h, 1)).toBe(2);
+    expect(seen).toEqual([1]);
+    expect(() => s.holder_run_sync(h, 2)).toThrow(SYNC_REFUSED);
+    expect(s.echo_int_sync(4)).toBe(4);
+  });
+
+  it("callbacks run on the event loop thread in the async context of the call", async () => {
+    const store = new AsyncLocalStorage<string>();
+    const cb = (x: number) => {
+      expect(store.getStore()).toBe("call");
+      return x;
+    };
+    expect(await store.run("call", () => s.apply(cb, 9))).toBe(9);
+    // A callback reached through a later call sees that later call's store.
+    const h = await store.run("first", () => s.make_holder((x) => (store.getStore() === "second" ? x : -1)));
+    expect(await store.run("second", () => s.holder_run(h, 5))).toBe(5);
+  });
+
+  it("callbacks reenter BAML", async () => {
+    expect(await s.apply(async (x) => (await s.apply((y) => y + 100, x)) + 1, 1)).toBe(102);
+    expect(await s.apply((x) => s.echo_int_sync(x) * 2, 4)).toBe(8);
+    // A sync call that takes a callback, inside a callback: refused as any.
+    await expect(s.apply((x) => s.apply_sync((y) => y, x), 1)).rejects.toThrow();
+  });
+
+  it("a callback called many times and from many concurrent calls", async () => {
+    expect(await s.call_many((i) => i, 2000)).toBe((1999 * 2000) / 2);
+    let seen = 0;
+    const cb = (_i: number) => {
+      seen++;
+      return 1;
+    };
+    const results = await Promise.all(Array.from({ length: 50 }, () => s.call_many(cb, 100)));
+    expect(results).toEqual(Array(50).fill(100));
+    expect(seen).toBe(5000);
+  });
+
+  it("a callback from a spawned task, and after the call returned", async () => {
+    expect(await s.call_in_task((x) => x + 2, 1)).toBe(3);
+    const store = new AsyncLocalStorage<string>();
+    let resolve!: (v: [number, string | undefined]) => void;
+    const got = new Promise<[number, string | undefined]>((r) => (resolve = r));
+    expect(
+      await store.run("later", () =>
+        s.call_later((ms) => {
+          resolve([ms, store.getStore()]);
+          return 0;
+        }, 20),
+      ),
+    ).toBe(0);
+    expect(await got).toEqual([20, "later"]);
+  });
+
+  it("a callback that throws", async () => {
+    const raised = new Error("nope");
+    const boom = (_x: number): number => {
+      throw raised;
+    };
+    // Uncaught, the caller gets the same error object back.
+    await expect(s.apply(boom, 1)).rejects.toBe(raised);
+    await expect(s.pass_host_error(boom, 1)).rejects.toBe(raised);
+    await expect(s.apply(async () => Promise.reject(raised), 1)).rejects.toBe(raised);
+    // Caught in BAML as baml.errors.HostCallable, with the JS class name.
+    expect(await s.call_catch_host(boom, 1)).toBe("caught Error: nope");
+    const typeError = (_x: number): number => {
+      throw new TypeError("bad");
+    };
+    expect(await s.call_catch_host(typeError, 2)).toBe("caught TypeError: bad");
+    expect(await s.call_catch_host((x) => x, 3)).toBe("ok 3");
+    // Under `throws never`, or a result of the wrong type: a contract
+    // violation, as today.
+    const never = await s.apply_never(boom, 1).catch((e) => e);
+    expect(never).toBeInstanceOf(BamlPanic);
+    expect(never.className).toBe("baml.panics.HostContractViolation");
+    const wrong = await s.apply(() => "not an int" as any, 1).catch((e) => e);
+    expect(wrong).toBeInstanceOf(BamlPanic);
+    expect(wrong.className).toBe("baml.panics.HostContractViolation");
+    // A BamlError with a value of the declared throws type is thrown into BAML.
+    const typed = (x: number): number => {
+      throw new BamlError("typed", { value: new MyError({ code: x, message: "m" }) });
+    };
+    expect(await s.call_catch(typed, 4)).toBe("caught 4");
+    expect(await s.call_catch((x) => x, 6)).toBe("ok 6");
+    // The errors' host values are let go once BAML drops them.
+    expect(await until(() => st().hostValues.size === 0)).toBe(true);
+  });
+
+  it("cancelling a call during its callback", async () => {
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    let finish!: () => void;
+    const hold = new Promise<void>((r) => (finish = r));
+    let exited = false;
+    const ctl = new AbortController();
+    const p = s.apply(
+      async (x) => {
+        entered();
+        try {
+          await hold;
+          return x;
+        } finally {
+          exited = true;
+        }
+      },
+      1,
+      { $baml: { signal: ctl.signal } },
+    );
+    await inside;
+    ctl.abort();
+    await expect(p).rejects.toBeInstanceOf(BamlAbortError);
+    // The callback keeps running (as today); its late answer is dropped.
+    finish();
+    await tick();
+    await tick();
+    expect(exited).toBe(true);
+    expect(await s.apply((x) => x, 2)).toBe(2);
+    expect(stats().host_calls_waiting).toBe(0);
+  });
+
+  it("a deadline during a callback", async () => {
+    const t = performance.now();
+    const err = await s.apply(async (x) => (await sleep(2000), x), 1, { $baml: { timeoutMs: 50 } }).catch((e) => e);
+    expect(err).toBeInstanceOf(BamlAbortError);
+    expect(err.reason).toBeInstanceOf(BamlTimeoutError);
+    expect(() => s.nap_sync(5000, { $baml: { timeoutMs: 50 } })).toThrow(BamlAbortError);
+    expect(performance.now() - t).toBeLessThan(1900);
+  });
+
+  it("host functions are released when BAML drops them", async () => {
+    const before = st().hostFns.size;
+    for (let i = 0; i < 200; i++) expect(await s.apply((x) => x + i, 1)).toBe(1 + i);
+    expect(await until(() => st().hostFns.size < before + 50)).toBe(true);
+  });
+});
+
+describe("callbacks, as today's back end gives them", () => {
+  // Expected values taken from today's back end (bridge) on this project.
+  it("what BAML code sees of a host error", async () => {
+    expect(await s.host_error_fields(() => { throw new Error("boom"); }, 1)).toBe("Error|boom|nodejs|some");
+    expect(await s.host_error_fields(() => { throw new TypeError("bad"); }, 1)).toBe("TypeError|bad|nodejs|some");
+    expect(await s.host_error_fields(() => { throw new Error(""); }, 1)).toBe("Error|Error|nodejs|some");
+    expect(await s.host_error_fields(() => { throw undefined; }, 1)).toBe("Error|undefined|nodejs|none");
+    expect(await s.host_error_fields(() => { throw null; }, 1)).toBe("Error|null|nodejs|none");
+    expect(await s.host_error_fields(() => { throw "str"; }, 1)).toBe("Error|str|nodejs|none");
+    expect(await s.host_error_fields(() => { throw { a: 1 }; }, 1)).toBe("Error|[object Object]|nodejs|none");
+    expect(await s.host_error_fields(() => { throw new DOMException("stop", "AbortError"); }, 1)).toBe("AbortError|stop|nodejs|some");
+    expect(await s.host_error_fields(() => { throw new Error("\ud800 lone"); }, 1)).toMatch(/^Error\|/);
+  });
+
+  it("errors a callback throws come back as themselves, primitives as the HostCallable", async () => {
+    const abort = new DOMException("stop", "AbortError");
+    await expect(s.apply(() => { throw abort; }, 1)).rejects.toBe(abort);
+    const undef = await s.apply(() => Promise.reject(undefined), 1).catch((e) => e);
+    expect(undef).toBeInstanceOf(BamlError);
+    expect(undef.className).toBe("baml.errors.HostCallable");
+    // A class is not callable without `new`: its TypeError is the callback's.
+    await expect(s.apply(class Foo {} as any, 1)).rejects.toThrow(/cannot be invoked without 'new'/);
+    expect(await s.apply(((x: number) => x + 1).bind(null), 1)).toBe(2);
+    expect(await s.apply(new Proxy((x: number) => x + 2, {}), 1)).toBe(3);
+    await expect(s.apply({ call: () => 1 } as any, 1)).rejects.toThrow();
+    expect(await s.apply(() => 5n as any, 1)).toBe(5);
+  });
+
+  it("results that do not fit are contract violations", async () => {
+    for (const r of [Symbol("x"), 1.5, undefined, "s", {}]) {
+      const e = await s.apply(() => r as any, 1).catch((x) => x);
+      expect(e).toBeInstanceOf(BamlPanic);
+      expect(e.className).toBe("baml.panics.HostContractViolation");
+    }
+    expect(stats().host_calls_waiting).toBe(0);
+  });
+
+  it("a panic of a nested call leaves as that panic, whatever catches", async () => {
+    for (const f of [s.apply, s.call_catch_host, s.apply_catch_all, s.apply_never] as any[]) {
+      const e = await f(() => s.divide_sync(1, 0), 1).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(BamlPanic);
+      expect(e.className).toBe("baml.panics.DivisionByZero");
+    }
+    const e = await s.apply(() => s.throw_my_error_sync(3), 1).catch((x) => x);
+    expect(e).toBeInstanceOf(BamlError);
+    expect(e.value).toBeInstanceOf(MyError);
+    expect(await s.call_catch(() => s.throw_my_error_sync(3), 1)).toBe("caught 3");
+  });
+
+  it("handles inside function types, every position", async () => {
+    // A callback that takes a handle (Duration) before another argument.
+    expect(await s.apply_dur((d, x) => (d instanceof Duration ? x : -100), 5)).toBe(15);
+    // A callback that returns a handle.
+    expect(await s.dur_from_callback((x) => s.make_duration_sync(x), 3)).toBe("slept");
+    // Function values that take and return a handle.
+    const take = s.make_dur_taker_sync();
+    expect(take.callSync(s.make_duration_sync(5), 3)).toBe(4);
+    expect(await take(s.make_duration_sync(5), 9)).toBe(10);
+    const make = s.make_dur_maker_sync();
+    const d = make.callSync(7);
+    expect(d).toBeInstanceOf(Duration);
+    expect(await s.nap_for(await make(2))).toBe("slept");
+    expect(s.nap_for_sync(d)).toBe("slept");
+    // Handles received by callbacks are released when collected.
+    const handles = stats().handles;
+    for (let i = 0; i < 50; i++) await s.apply_dur((_d, x) => x, 1);
+    expect(await until(() => stats().handles <= handles + 5)).toBe(true);
+  });
+
+  it("calling a function value with a missing or extra argument", async () => {
+    const add = s.make_adder_sync(10);
+    expect(() => (add as any).callSync()).toThrow(rt.BamlInvalidArgumentError);
+    await expect((add as any)()).rejects.toBeInstanceOf(rt.BamlInvalidArgumentError);
+    expect(() => (add as any).callSync(1, 2)).toThrow(/must be passed as an object/);
+    expect(() => (add as any).callSync(1, {}, 3)).toThrow(/accepts 1 required arguments/);
+    expect(() => (add as any).callSync(1, { z: 1 })).toThrow(/unknown optional argument/);
+    expect([typeof add, typeof add.callSync, add.length, add.name]).toEqual(["function", "function", 0, "closure"]);
+  });
+
+  it("a deadline while a callback runs ends the call; the callback runs to its end, as today", async () => {
+    let after = "not finished";
+    const e = await s
+      .apply(async (x) => {
+        await sleep(200);
+        after = "finished";
+        return x;
+      }, 1, { $baml: { timeoutMs: 30 } })
+      .catch((x) => x);
+    expect(e).toBeInstanceOf(BamlAbortError);
+    await sleep(400);
+    expect(after).toBe("finished");
+    expect(stats().host_calls_waiting).toBe(0);
+  });
+
+  it("a deadline of 0 ends the call before it runs", async () => {
+    await expect(s.echo_int(1, { $baml: { timeoutMs: 0 } })).rejects.toBeInstanceOf(BamlAbortError);
+    expect(() => s.echo_int_sync(1, { $baml: { timeoutMs: 0 } })).toThrow(BamlAbortError);
+    expect(s.spin_sync(3_000_000, { $baml: { timeoutMs: 1 } })).toBe(3_000_000);
+  });
+});
+
+describe("function values", () => {
+  it("are called sync and async, and passed back", async () => {
+    const add = s.make_adder_sync(10);
+    expect(add.callSync(5)).toBe(15);
+    expect(await add(1)).toBe(11);
+    // A function value needs no host function: a sync call takes it.
+    expect(s.apply_sync(add, 7)).toBe(17);
+    expect(await s.apply(add, 8)).toBe(18);
+    const greet = s.make_greeter_sync("hi");
+    expect(greet.callSync("ada", 2)).toBe("hi ada;hi ada;");
+    expect(await greet("bo", 1)).toBe("hi bo;");
+    expect(() => (greet as any).callSync("x", 1, 2)).toThrow(TypeError);
+    expect(() => (greet as any).callSync("x", "y")).toThrow(/invalid argument/);
+    const handles = stats().handles;
+    rt.release(add);
+    rt.release(greet);
+    expect(stats().handles).toBeLessThanOrEqual(handles - 2);
+    expect(() => add.callSync(1)).toThrow(/released/);
+  });
+
+  it("are released when collected", async () => {
+    const handles = stats().handles;
+    for (let i = 0; i < 100; i++) s.make_adder_sync(i).callSync(1);
+    expect(await until(() => stats().handles <= handles + 10)).toBe(true);
+  });
+});
+
+describe("handles", () => {
+  it("values that cross as handles", async () => {
+    const h = await s.make_holder((x) => x + 1);
+    expect(h).toBeInstanceOf(s.Holder);
+    expect(await s.holder_run(h, 41)).toBe(42);
+
+    const t = s.new_token_sync();
+    expect(s.token_fired_sync(t)).toBe(false);
+    s.fire_token_sync(t);
+    expect(s.token_fired_sync(t)).toBe(true);
+  });
+
+  it("a handle released while a call uses it", async () => {
+    const d = s.make_duration_sync(30);
+    const p = s.nap_for(d);
+    rt.release(d);
+    gc();
+    expect(await p).toBe("slept");
+    expect(() => s.nap_for_sync(d)).toThrow(/released/);
+    // One built in JS has no handle to send.
+    expect(() => s.nap_for_sync(new Duration({} as any))).toThrow(/only a value the library returned/);
+  });
+
+  it("are released when collected", async () => {
+    const handles = stats().handles;
+    for (let i = 0; i < 100; i++) s.token_fired_sync(s.new_token_sync());
+    expect(await until(() => stats().handles <= handles + 10)).toBe(true);
+  });
+});
+
+describe("methods, unions, panics, failures nobody awaited", () => {
+  it("methods, static and instance, sync and async", async () => {
+    const c = Counter.zero_sync();
+    expect(c).toBeInstanceOf(Counter);
+    expect(c.n).toBe(0);
+    expect(c.bump_sync(2).bump_sync(3).n).toBe(5);
+    expect(await new Counter({ n: 3 }).wait_and_read(5)).toBe(3);
+    expect((await Counter.zero()).n).toBe(0);
+  });
+
+  it("unions of two list members pick as today", () => {
+    expect(s.pick_lists_sync([1])).toEqual([1]);
+    expect(s.pick_lists_sync(["a"])).toEqual(["a"]);
+    expect(() => s.pick_lists_sync([])).toThrow(BamlRefusedError);
+  });
+
+  it("a runtime panic has its class", () => {
+    let e: any;
+    try {
+      s.divide_sync(1, 0);
+    } catch (x) {
+      e = x;
+    }
+    expect(e).toBeInstanceOf(BamlPanic);
+    expect(e.className).toBe("baml.panics.DivisionByZero");
+  });
+
+  it("a failure nobody awaited is thrown on its own, as today", () => {
+    // In a process of its own: an uncaught exception ends it.
+    const r = spawnSync("node", ["unhandled.mjs"], { encoding: "utf8", timeout: 30000 });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain("returned 0");
+    expect(r.stderr).toMatch(/MyError|lost/);
+  });
+});
+
+describe("unhappy paths leave nothing behind", () => {
+  it("arguments refused after a callback was registered", async () => {
+    const before = st().hostFns.size;
+    await expect(s.apply((x) => x, "bad" as any)).rejects.toThrow(TypeError);
+    expect(st().hostFns.size).toBe(before);
+    const h = s.make_duration_sync(1);
+    await expect(s.dur_from_callback(() => h, "bad" as any)).rejects.toThrow(TypeError);
+    expect(st().hostFns.size).toBe(before);
+  });
+
+  it("a call given up after the library finished it still releases its result's handles", async () => {
+    const handles = stats().handles;
+    for (let i = 0; i < 50; i++) {
+      // The call computes without waiting: it ends Returned with a handle
+      // although the caller already gave up.
+      const ctl = new AbortController();
+      const q = s.make_duration(5, { $baml: { signal: ctl.signal } });
+      ctl.abort();
+      await expect(q).rejects.toBeInstanceOf(BamlAbortError);
+    }
+    expect(await until(() => stats().handles <= handles + 5)).toBe(true);
+  });
+
+  it("errors kept for replies the library refused (a cancelled call) are let go", async () => {
+    for (let i = 0; i < 20; i++) {
+      const ctl = new AbortController();
+      let go!: () => void;
+      const gate = new Promise<void>((r) => (go = r));
+      const p = s.apply(async () => { await gate; throw new Error("late"); }, 1, { $baml: { signal: ctl.signal } });
+      await sleep(1);
+      ctl.abort();
+      await expect(p).rejects.toBeInstanceOf(BamlAbortError);
+      go();
+      await tick();
+    }
+    expect(await until(() => st().hostValues.size === 0)).toBe(true);
+  });
+
+  it("thousands of raises come back as themselves", async () => {
+    const errs = Array.from({ length: 2000 }, (_, i) => new Error(`e${i}`));
+    for (let i = 0; i < errs.length; i++) {
+      if (i % 100 === 0) s.collect_sync();
+      const got = await s.apply(() => { throw errs[i]; }, i).catch((e) => e);
+      expect(got).toBe(errs[i]);
+    }
+  });
+});
+
+describe("accounting", () => {
+  it("everything returns to zero", async () => {
+    gc();
+    expect(
+      await until(
+        () =>
+          st().hostValues.size === 0 &&
+          st().running.size === 0 &&
+          st().hostFns.size < 30 &&
+          stats().host_calls_waiting === 0 &&
+          stats().calls_in_flight === 0,
+      ),
+    ).toBe(true);
+  });
+});

@@ -712,7 +712,7 @@ fn render_symbol_ts(
 ) {
     match sym {
         EmittedSymbol::Class(c) => match c.crossing {
-            ClassCrossing::Opaque => render_reference_class_ts(out, c, ctx, state),
+            ClassCrossing::Opaque => render_reference_class_ts(out, c, ctx, state, native),
             ClassCrossing::HostValue => {
                 unreachable!("`build_emitted` emits no definition for a host value")
             }
@@ -724,7 +724,7 @@ fn render_symbol_ts(
                 if let Some(rust_name) = runtime_owned_reexport_name(c) {
                     render_media_reexport_ts(out, &c.name, rust_name, runtime_package);
                 } else {
-                    render_class_ts(out, c, ctx, state);
+                    render_class_ts(out, c, ctx, state, native);
                 }
             }
         },
@@ -781,6 +781,7 @@ fn render_class_ts(
     c: &TypeScriptClass,
     ctx: &TranslateCtx,
     state: &mut RenderState,
+    native: Option<&crate::native::NativeCtx>,
 ) {
     write_class_doc(out, c);
     let generics = generic_decl(&c.generic_params);
@@ -859,10 +860,10 @@ fn render_class_ts(
 
     // Static + instance method bindings, as class fields.
     for m in &c.static_methods {
-        render_method_binding_ts(out, m, &c.generic_params, ctx, state);
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
     }
     for m in &c.instance_methods {
-        render_method_binding_ts(out, m, &c.generic_params, ctx, state);
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
     }
 
     out.push_str("}\n");
@@ -883,6 +884,7 @@ fn render_reference_class_ts(
     c: &TypeScriptClass,
     ctx: &TranslateCtx,
     state: &mut RenderState,
+    native: Option<&crate::native::NativeCtx>,
 ) {
     state.uses_baml_reference = true;
     write_doc_with_raises(out, c.docstring.as_deref(), &[]);
@@ -902,10 +904,10 @@ fn render_reference_class_ts(
         let _ = writeln!(out, "  static readonly $generic = [{params}] as const;");
     }
     for m in &c.static_methods {
-        render_method_binding_ts(out, m, &c.generic_params, ctx, state);
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
     }
     for m in &c.instance_methods {
-        render_method_binding_ts(out, m, &c.generic_params, ctx, state);
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
     }
     out.push_str("}\n");
 }
@@ -976,6 +978,7 @@ fn render_method_binding_ts(
     class_generics: &[String],
     ctx: &TranslateCtx,
     state: &mut RenderState,
+    native: Option<&crate::native::NativeCtx>,
 ) {
     write_doc_with_raises(out, m.docstring.as_deref(), &m.raises_names);
     let (names, tys, defaults, ret) = binding_surface(m, ctx, state);
@@ -1006,6 +1009,16 @@ fn render_method_binding_ts(
         MethodKind::Instance => class_generics,
     };
     let tail = factory_tail(&optional_arg, &m.generic_params, class_type_params);
+    // A method the native library runs gets a body of its own.
+    if let Some(body) = native.and_then(|ctx| crate::native::render_method(m, &sig, ctx)) {
+        state.uses_native_call = true;
+        let prefix = match m.kind {
+            MethodKind::Static => "static ",
+            MethodKind::Instance => "",
+        };
+        let _ = writeln!(out, "  {prefix}{} = {body};", m.name);
+        return;
+    }
     match m.kind {
         MethodKind::Static => {
             state.uses_define_function = true;

@@ -284,6 +284,15 @@ export class Writer {
     this.buf.set(b, this.p);
     this.p += b.length;
   }
+
+  /** A `u64` (a handle, a host function id, a host value token). */
+  u64(x: bigint | number): void {
+    const v = BigInt(x);
+    this.ensure(8);
+    this.dv.setUint32(this.p, Number(v & MASK32), true);
+    this.dv.setUint32(this.p + 4, Number((v >> B32) & MASK32), true);
+    this.p += 8;
+  }
 }
 
 export class Reader {
@@ -336,6 +345,13 @@ export class Reader {
     const p = this.p;
     this.p = p + n;
     return new Uint8Array(this.buf.subarray(p, p + n));
+  }
+
+  u64(): bigint {
+    const lo = this.dv.getUint32(this.p, true);
+    const hi = this.dv.getUint32(this.p + 4, true);
+    this.p += 8;
+    return (BigInt(hi) << B32) | BigInt(lo);
   }
 
   bigint(): bigint {
@@ -394,7 +410,73 @@ export const registry = {
    * reach one that does): their values are built by name, never with the
    * SDK's layout or class. */
   bad: new Set<string>(),
+  /** Type id of an opaque class -> its host class (values are handles). */
+  handleClass: new Map<number, any>(),
+  /** Host class of an opaque class -> its type id. */
+  handleTid: new Map<unknown, number>(),
+  /** Host classes of handle values whose constructor sets up instance
+   * methods (built with `new C({})`, not `Object.create`). */
+  handleWithMethods: new Set<unknown>(),
 };
+
+/** What the self-describing form needs from the part of the runtime that
+ * owns the library (`_baml_native.ts` fills it when it loads): handles and
+ * host values belong to one load of the library. */
+export const hooks = {
+  /** An object of host class `cls` owning handle `id`. */
+  handleObj: null as unknown as (cls: any, id: bigint) => unknown,
+  /** The handle a value holds, pinned for the call being encoded; undefined
+   * when it holds none. */
+  handleId: null as unknown as (v: unknown) => bigint | undefined,
+  /** A handle the library sent with no type (tag 12). */
+  untypedHandle: null as unknown as (id: bigint, kind: number) => unknown,
+  isHostValue: null as unknown as (v: unknown) => boolean,
+  hostValueBytes: null as unknown as (v: unknown, w: Writer) => void,
+  hostValueOfToken: null as unknown as (token: bigint) => unknown,
+};
+
+// ---------------------------------------------------------------------------
+// Argument frames: what one call's argument bytes send that must outlive the
+// encode (host functions registered for it, handles it pins, host value
+// tokens it counts). A frame per encode: a getter on an argument can start
+// another call, whose frame is opened and taken inside the outer encode.
+// ---------------------------------------------------------------------------
+
+export interface ArgFrame {
+  /** Host function ids registered by these bytes. */
+  hostFns: number[];
+  /** Handle owners pinned by these bytes (unpinned when the call ends). */
+  pins: any[];
+  /** Host value tokens these bytes send (counted when the library takes them). */
+  tokens: bigint[];
+}
+
+const frames: ArgFrame[] = [];
+
+export function beginArgs(): void {
+  frames.push({ hostFns: [], pins: [], tokens: [] });
+}
+
+/** The frame being encoded (null outside an argument encode). */
+export function currentFrame(): ArgFrame | null {
+  return frames.length > 0 ? frames[frames.length - 1] : null;
+}
+
+/** Ends the encode: the frame goes to the call that sends the bytes. */
+export function takeArgs(): ArgFrame {
+  return frames.pop() ?? { hostFns: [], pins: [], tokens: [] };
+}
+
+/** Called when the arguments failed to encode: the frame's effects are undone
+ * by whoever registered them (`onAbort`). */
+export const frameHooks = {
+  abort: null as unknown as (f: ArgFrame) => void,
+};
+
+export function abortArgs(): void {
+  const f = frames.pop();
+  if (f !== undefined && frameHooks.abort !== null) frameHooks.abort(f);
+}
 
 let hostToName: Map<unknown, string> | null = null;
 let typeByName: Map<string, any> | null = null;
@@ -493,12 +575,20 @@ function encodeTyped(t: any, v: any, w: Writer): void {
     case "unknown":
     case "interface":
       return encAny(v, w);
+    case "host_value":
+      return hooks.hostValueBytes(v, w);
   }
   throw new ArgError(`${describeValue(v)} cannot cross as ${t.kind}`);
 }
 
 function encodeInstance(t: any, v: any, w: Writer): void {
   if (v === null || typeof v !== "object") throw new ArgError(`expected a ${t.qualified_name}, got ${describeValue(v)}`);
+  if (t.kind === "opaque") {
+    const id = hooks.handleId(v);
+    if (id === undefined) throw new ArgError(`${t.qualified_name} crosses as a handle: only a value the library returned can be sent back`);
+    w.u64(id);
+    return;
+  }
   // A class that differs in the library (or reaches one that does) is never
   // sent, and neither is a value with a field the library's class lacks: a
   // renamed field would arrive as null and the SDK's value would be dropped,
@@ -557,6 +647,13 @@ export function encAny(v: unknown, w: Writer): void {
     w.bytesValue(v);
     return;
   }
+  if (hooks.isHostValue !== null && hooks.isHostValue(v)) {
+    hooks.hostValueBytes(v, w);
+    return;
+  }
+  if (typeof v === "function") {
+    throw new ArgError("a function cannot cross as a self-described value (only as a whole parameter of a function type)");
+  }
   if (Array.isArray(v)) {
     // By index: an Array subclass's own iterator is not what today reads.
     const n = v.length;
@@ -571,6 +668,18 @@ export function encAny(v: unknown, w: Writer): void {
   const own0 = Object.getPrototypeOf(v);
   for (let proto = own0; proto !== null && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
     const ctor = Object.getOwnPropertyDescriptor(proto, "constructor")?.value;
+    // A value that crosses as a handle: tag 10, its type id, the handle.
+    const htid = registry.handleTid.get(ctor);
+    if (htid !== undefined) {
+      const id = hooks.handleId(v);
+      if (id === undefined) {
+        throw new ArgError(`${describeValue(v)} crosses as a handle: only a value the library returned can be sent back`);
+      }
+      w.u8(10);
+      w.u32(htid);
+      w.u64(id);
+      return;
+    }
     const cls = registry.sdClass.get(ctor);
     if (cls !== undefined) {
       w.raw(cls[0]);
@@ -589,6 +698,17 @@ export function encAny(v: unknown, w: Writer): void {
       w.u8(10);
       w.u32(t.id);
       encodeInstance(t, v, w);
+      return;
+    }
+  }
+  // An instance of a class the SDK has no class for (a `baml.panics` value
+  // read back): tag 10 when the library lists its class.
+  if (v instanceof NativeObject) {
+    const t = describedType(v.className);
+    if (t !== undefined && t.kind === "class") {
+      w.u8(10);
+      w.u32(t.id);
+      encodeInstance(t, v.fields, w);
       return;
     }
   }
@@ -671,6 +791,12 @@ export function decAny(r: Reader): unknown {
       const name = r.str();
       return enumByName(name, r.str());
     }
+    case 12: {
+      const id = r.u64();
+      return hooks.untypedHandle(id, r.u8());
+    }
+    case 17:
+      return hooks.hostValueOfToken(r.u64());
   }
   throw new Error(`unknown self-describing tag ${tag}`);
 }
@@ -679,6 +805,11 @@ export function decodeInstance(tid: number, r: Reader): unknown {
   const dec = registry.classDec.get(tid);
   if (dec !== undefined) return dec(r);
   const t = registry.types[tid];
+  if (t !== undefined && t.kind === "opaque") {
+    const cls = registry.handleClass.get(tid);
+    const id = r.u64();
+    return cls !== undefined ? hooks.handleObj(cls, id) : hooks.untypedHandle(id, 2);
+  }
   const fields: Record<string, unknown> = {};
   for (const f of t.fields ?? []) setKey(fields, f.name, decodeTyped(f.type, r));
   return instanceByName(t.qualified_name, fields);
@@ -730,6 +861,11 @@ export function decodeTyped(t: any, r: Reader): unknown {
       return t.items.map((item: any) => decodeTyped(item, r));
     case "union":
       return decodeTyped(t.members[r.u32()], r);
+    case "host_value":
+      r.u8();
+      return hooks.hostValueOfToken(r.u64());
+    case "function":
+      return hooks.untypedHandle(r.u64(), 0);
   }
   return decAny(r);
 }
