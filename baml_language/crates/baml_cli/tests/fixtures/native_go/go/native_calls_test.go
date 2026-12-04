@@ -434,15 +434,21 @@ func TestUnionsOfTwoListsNameTheirMember(t *testing.T) {
 			t.Fatalf("ListKind(%#v) = %q, %v", tc.value, kind, err)
 		}
 	}
-	// An empty list is accepted under either member (self-describing, the
-	// library would refuse it as ambiguous). Which arm BAML's match takes
-	// for an empty list is BAML's own business.
-	for _, value := range []baml_sdk.StringListOrIntList{
-		baml_sdk.NewStringListOrIntListFromIntList([]int64{}),
-		baml_sdk.NewStringListOrIntListFromStringList([]string{}),
+	// An empty list is accepted under either member and comes back as the
+	// member it was sent as. (Which arm BAML's own match takes for an empty
+	// list is the compiled code's business: today it takes the first.)
+	for _, tc := range []struct {
+		value baml_sdk.StringListOrIntList
+	}{
+		{baml_sdk.NewStringListOrIntListFromIntList([]int64{})},
+		{baml_sdk.NewStringListOrIntListFromStringList([]string{})},
 	} {
-		if _, err := baml_sdk.ListKind(ctx, value); err != nil {
-			t.Fatalf("ListKind(%#v): %v", value, err)
+		if _, err := baml_sdk.ListKind(ctx, tc.value); err != nil {
+			t.Fatalf("ListKind(%#v): %v", tc.value, err)
+		}
+		back, err := baml_sdk.PickLists(ctx, tc.value)
+		if err != nil || back.Kind() != tc.value.Kind() {
+			t.Fatalf("PickLists(%#v) = %#v, %v", tc.value, back, err)
 		}
 	}
 	got, err := baml_sdk.PickLists(ctx, baml_sdk.NewStringListOrIntListFromStringList([]string{"x"}))
@@ -540,8 +546,8 @@ func TestPanicsHaveTheirClass(t *testing.T) {
 
 // A BAML panic a callback gets from a nested call stays that panic.
 func TestPanicFromANestedCallStaysAPanic(t *testing.T) {
-	if os.Getenv("BAML_NATIVE_PANIC_REPLY") != "1" {
-		t.Skip("pending: needs the library's PANIC reply (status 3)")
+	if os.Getenv("BAML_NATIVE_PANIC_PASSTHROUGH") != "1" {
+		t.Skip("pending: the library takes a received panic (tag 13) back in a PANIC reply from its next tip")
 	}
 	_, err := baml_sdk.CallCatchHost(context.Background(), func(ctx context.Context, x int64) (int64, error) {
 		return baml_sdk.Divide(ctx, x, 0)
@@ -554,9 +560,6 @@ func TestPanicFromANestedCallStaysAPanic(t *testing.T) {
 // A value thrown as another Go type breaks the callback's contract: a
 // HostContractViolation panic with today's message.
 func TestContractViolationsArePanics(t *testing.T) {
-	if os.Getenv("BAML_NATIVE_PANIC_REPLY") != "1" {
-		t.Skip("pending: needs the library's PANIC reply (status 3)")
-	}
 	_, err := baml_sdk.CallCatch(context.Background(), func(context.Context, int64) (int64, error) {
 		return 0, baml_go.Throw("not a MyError")
 	}, 1)
@@ -570,9 +573,6 @@ func TestContractViolationsArePanics(t *testing.T) {
 // that only tag 16 can name (an empty list): accepted, as on today's Go back
 // end.
 func TestUnionsOfTwoListsInsideFunctionTypes(t *testing.T) {
-	if os.Getenv("BAML_NATIVE_MEMBER_IN_REPLY") != "1" {
-		t.Skip("pending: needs the library to take tag 16 in host replies and function value arguments")
-	}
 	ctx := context.Background()
 	for _, value := range []baml_sdk.StringListOrIntList{
 		baml_sdk.NewStringListOrIntListFromStringList([]string{}),

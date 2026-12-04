@@ -45,7 +45,7 @@ use crate::{
 /// their member with tag 16. The library takes tag 16 in typed positions
 /// only for now; until it takes it there too, those unions are sent plain
 /// and the library picks the member.
-const MEMBER_FORM_IN_SELF_DESCRIBING: bool = false;
+const MEMBER_FORM_IN_SELF_DESCRIBING: bool = true;
 
 /// Import path of the runtime package of the native back end.
 pub(crate) const BAMLLIB_MODULE: &str = "github.com/boundaryml/baml-go/bamllib";
