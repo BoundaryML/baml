@@ -83,6 +83,17 @@ pub(crate) fn skip_reason(
                 .to_string(),
         );
     }
+    for argument in &function.arguments {
+        let mut visited = BTreeSet::new();
+        if let Some(reason) = ambiguous_union(
+            &projection.project(&argument.ty),
+            pool,
+            projection,
+            &mut visited,
+        ) {
+            return Some(format!("parameter `{}`: {reason}", argument.name));
+        }
+    }
     let mut visiting = BTreeSet::new();
     for argument in &function.arguments {
         if let Err(reason) = supported(
@@ -105,6 +116,83 @@ pub(crate) fn skip_reason(
         }
     }
     None
+}
+
+/// A union, reachable from an argument, that the library cannot receive
+/// values of: host to library, a union is written self-describing and the
+/// library picks the member by the value's own type, so two list members,
+/// two map members or two tuple members of one length make every list, map
+/// or tuple value ambiguous, and it refuses them (`bex2_boundary` README,
+/// "Union arguments"). Functions that only return such a union still work:
+/// the library writes the member index.
+fn ambiguous_union(
+    ty: &GoTy,
+    pool: &SymbolPool,
+    projection: &GoTypeProjection<'_>,
+    visited: &mut BTreeSet<Name>,
+) -> Option<String> {
+    match ty {
+        GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
+            let members = key.members();
+            let lists = members
+                .iter()
+                .filter(|m| matches!(m, GoTy::List(_)))
+                .count();
+            let maps = members
+                .iter()
+                .filter(|m| matches!(m, GoTy::Map { .. }))
+                .count();
+            let mut tuple_lengths = members
+                .iter()
+                .filter_map(|m| match m {
+                    GoTy::Tuple(tuple) => Some(tuple.slots().len()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let tuples = tuple_lengths.len();
+            tuple_lengths.sort_unstable();
+            tuple_lengths.dedup();
+            let what = if lists > 1 {
+                Some("two list members")
+            } else if maps > 1 {
+                Some("two map members")
+            } else if tuple_lengths.len() < tuples {
+                Some("two tuple members of one length")
+            } else {
+                None
+            };
+            if let Some(what) = what {
+                return Some(format!(
+                    "a union with {what} cannot be passed to the native library yet: it picks the member by the value's own type and refuses a value that matches several"
+                ));
+            }
+            members
+                .iter()
+                .find_map(|member| ambiguous_union(member, pool, projection, visited))
+        }
+        GoTy::List(inner) | GoTy::Optional(inner) => {
+            ambiguous_union(inner, pool, projection, visited)
+        }
+        GoTy::Map { key, value } => ambiguous_union(key, pool, projection, visited)
+            .or_else(|| ambiguous_union(value, pool, projection, visited)),
+        GoTy::Tuple(key) => key
+            .slots()
+            .iter()
+            .find_map(|slot| ambiguous_union(slot, pool, projection, visited)),
+        GoTy::Class(name, _) => {
+            if !visited.insert(name.clone()) {
+                return None;
+            }
+            let Symbol::Class(class) = &pool[name] else {
+                return None;
+            };
+            class.properties.iter().find_map(|property| {
+                ambiguous_union(&projection.project(&property.ty), pool, projection, visited)
+                    .map(|reason| format!("field `{name}.{}`: {reason}", property.name))
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Whether values of `ty` can cross the native library as bytes.
@@ -1694,9 +1782,9 @@ impl<'a> NativeRenderer<'a> {
                 scope,
             )]
         };
-        let zeros = return_types
-            .iter()
-            .map(|ty| format!("*new({ty})"))
+        // Named zero values, not `*new(T)`: a parameter may be called `new`.
+        let zeros = (0..return_types.len())
+            .map(|index| format!("_bamlZero{index}_"))
             .collect::<Vec<_>>();
         let fail = |err: &str| {
             if zeros.is_empty() {
@@ -1748,6 +1836,9 @@ impl<'a> NativeRenderer<'a> {
             format!("({}, error)", return_types.join(", "))
         };
         let mut out = format!("func {go_name}({}) {returns} {{\n", signature.join(", "));
+        for (zero, ty) in zeros.iter().zip(&return_types) {
+            let _ = writeln!(out, "\tvar {zero} {ty}");
+        }
         let has_options = routed
             .arguments
             .iter()
@@ -2614,5 +2705,42 @@ mod tests {
             manifest.contains(r#"ParamNames: []string{"a", "b"}, Defaulted: []bool{false, true}"#),
             "{manifest}"
         );
+    }
+
+    /// Verification review 2, C1: a parameter named `new` must not shadow
+    /// what the body uses (no `*new(T)`).
+    #[test]
+    fn a_parameter_named_new_does_not_break_the_body() {
+        let generated = native(&SymbolPool::from([function(
+            &user("f"),
+            vec![argument("new", Ty::Int)],
+            Ty::List(Box::new(Ty::Int)),
+        )]));
+        let functions = file(&generated, "native_functions.go");
+        assert!(!functions.contains("new("), "{functions}");
+        assert!(functions.contains("var _bamlZero0_ []int64"), "{functions}");
+    }
+
+    /// Verification review 2, M: a union with two list members cannot be
+    /// sent to the library; a function that only returns one is kept.
+    #[test]
+    fn unions_the_library_cannot_receive_are_skipped_as_arguments() {
+        let ambiguous =
+            || Ty::Union(vec![Ty::List(Box::new(Ty::Int)), Ty::List(Box::new(Ty::String))].into());
+        let generated = native(&SymbolPool::from([
+            function(&user("takes"), vec![argument("x", ambiguous())], Ty::Int),
+            function(&user("gives"), vec![argument("n", Ty::Int)], ambiguous()),
+        ]));
+        let warning = generated
+            .warnings
+            .iter()
+            .find(|warning| warning.fqn == "user.takes")
+            .expect("takes is skipped");
+        assert!(
+            warning.reason.contains("two list members"),
+            "{}",
+            warning.reason
+        );
+        assert!(file(&generated, "native_functions.go").contains("func Gives("));
     }
 }
