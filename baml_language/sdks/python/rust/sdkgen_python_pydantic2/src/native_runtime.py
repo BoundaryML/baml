@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import enum
 import json
 import os
 import select
@@ -136,7 +137,9 @@ def _unavailable(what: str):
 
 
 class _PlaceholderType(type):
-    def __getattr__(cls, name):
+    # `Any`: with no annotation pyright infers `None`, and `X.of(...)` on a
+    # placeholder becomes an error the bridge package does not have.
+    def __getattr__(cls, name) -> typing.Any:
         if name.startswith("__"):
             raise AttributeError(name)
         _unavailable(f"{cls.__name__}.{name}")
@@ -355,6 +358,9 @@ def literal_decoder(value):
     return lambda b, p: (value, p)
 
 
+_MISSING = object()
+
+
 class NativeObject:
     """A class instance the SDK has no class for (a runtime error class of
     the library, for example): its BAML name and fields."""
@@ -385,16 +391,21 @@ class NativeObject:
 
 def e_any(v, w):
     """Writes `v` in the self-describing form (static type `unknown`, an
-    interface, a type parameter)."""
+    interface, a type parameter), accepting what today's back end accepts."""
     t = type(v)
     cls = _state_sd_class.get(t) if _state_sd_class else None
     if cls is None and _state_sd_class:
-        # A parametrized pydantic generic (`Box[int]`) is a subclass of the
-        # generated class.
+        # A parametrized pydantic generic (`Box[int]`) or a user subclass of a
+        # generated class crosses as the generated class, as today.
         meta = getattr(t, "__pydantic_generic_metadata__", None)
         origin = meta.get("origin") if meta else None
         if origin is not None:
             cls = _state_sd_class.get(origin)
+        if cls is None:
+            for base in t.__mro__[1:]:
+                cls = _state_sd_class.get(base)
+                if cls is not None:
+                    break
     if cls is not None:
         w += cls[0]
         cls[1](v, w)
@@ -404,16 +415,16 @@ def e_any(v, w):
     elif t is bool:
         w.append(1)
         w.append(1 if v else 0)
-    elif t is int or (isinstance(v, int) and t not in _state_sd_enum):
+    elif t is int:
         if _I64_MIN <= v <= _I64_MAX:
             w.append(2)
             w += _I64p(v)
         else:
             w.append(6)
             e_bigint(v, w)
-    elif t is float:
+    elif isinstance(v, float):
         w.append(3)
-        w += _F64p(v)
+        w += _F64p(float(v))
     elif t in _state_sd_enum:
         prefix, index = _state_sd_enum[t]
         ix = index.get(v)
@@ -421,12 +432,12 @@ def e_any(v, w):
             raise TypeError(f"{v!r}: the library's enum {t.__name__} has no such variant")
         w += prefix
         w += ix
-    elif t is str or isinstance(v, str):
+    elif t is str:
         s = v.encode()
         w.append(4)
         w += _U32p(len(s))
         w += s
-    elif isinstance(v, (bytes, bytearray, memoryview)):
+    elif isinstance(v, (bytes, bytearray)):
         v = bytes(v)
         w.append(5)
         w += _U32p(len(v))
@@ -440,6 +451,8 @@ def e_any(v, w):
         w.append(8)
         w += _U32p(len(v))
         for k, x in v.items():
+            if type(k) is not str:
+                raise TypeError(f"a map key must be a str, got {type(k).__name__} {k!r}")
             e_any(k, w)
             e_any(x, w)
     elif isinstance(v, tuple):
@@ -447,6 +460,8 @@ def e_any(v, w):
         w += _U32p(len(v))
         for x in v:
             e_any(x, w)
+    elif _state is not None and _state.encode_by_describe(v, w):
+        pass
     else:
         raise TypeError(
             f"{t.__name__} cannot cross as a self-described value: the library lists no class for it"
@@ -682,6 +697,9 @@ class _State:
         self.class_dec = {}  # type id -> typed decoder
         self.enum_vals = {}  # type id -> tuple of host enum members
         self.names = {}  # describe name -> host class / enum (lazy)
+        self.host_names = None  # host class / enum -> describe name (lazy)
+        self.type_by_name = {}  # describe name -> describe type
+        self.bad = {}  # describe name of a class or enum -> what differs
         self._bind(codecs)
 
     # -- binding the generated codecs to this build of the library -------------
@@ -717,6 +735,8 @@ class _State:
                 self.fids.append(f["id"])
                 self.why.append("")
         shapes = json.loads(c.SHAPES)
+        self.type_by_name = by_name
+        self.host_names = None
         self.bad = {}  # describe name of a class or enum -> what differs
         for qn, keys in shapes["classes"]:
             t = by_name.get(qn)
@@ -745,6 +765,7 @@ class _State:
                     bad_results[owner[1]] = str(e)
                 else:
                     self.bad.setdefault(owner[1], f"class {owner[1]} field {owner[2]}: {e}")
+        self._close_bad(c)
         for i, ud in enumerate(c.UD):
             if ud is None:
                 c.UD[i] = _no_layout(i)
@@ -771,6 +792,56 @@ class _State:
         # Published last: a function is usable once every table is bound.
         for i, fid in enumerate(self.fids):
             c._OK[i] = fid >= 0
+
+    def _close_bad(self, c):
+        """A class is bad when anything its fields reach is bad: an unchanged
+        class around a changed one would otherwise be read with the SDK's
+        layout of the inner one (thrown values, values through `unknown`).
+        Then every typed codec of a bad class is unregistered, so its values
+        go by name (an enum that differs keeps its by-variant-name mapping)."""
+
+        def reach(t, out):
+            k = t.get("kind")
+            if k in ("class", "enum"):
+                ref = self.types[t["id"]] if "id" in t else None
+                qn = ref.get("qualified_name") if ref else t.get("name")
+                if qn:
+                    out.add(qn)
+            elif k in ("optional", "list"):
+                reach(t["of"], out)
+            elif k == "map":
+                reach(t["key"], out)
+                reach(t["value"], out)
+            elif k == "tuple":
+                for x in t.get("items", ()):
+                    reach(x, out)
+            elif k == "union":
+                for x in t.get("members", ()):
+                    reach(x, out)
+
+        direct = {}
+        for t in self.types:
+            if t.get("kind") == "class":
+                out = set()
+                for f in t.get("fields", ()):
+                    reach(f["type"], out)
+                direct[t["qualified_name"]] = out
+        changed = True
+        while changed:
+            changed = False
+            for qn, refs in direct.items():
+                if qn in self.bad:
+                    continue
+                r = next((r for r in refs if r in self.bad), None)
+                if r is not None:
+                    self.bad[qn] = f"class {qn} reaches {r}, which differs: {self.bad[r]}"
+                    changed = True
+        for host, qn in list(self.class_qn.items()):
+            if qn in self.bad:
+                c.SD_CLASS.pop(host, None)
+        for t in self.types:
+            if t.get("qualified_name") in self.bad and t.get("kind") == "class":
+                self.class_dec.pop(t["id"], None)
 
     def check_class(self, by_name, qn, fields):
         """The type id of class `qn` when the library lists it with the SDK's
@@ -1014,10 +1085,16 @@ class _State:
         return d_any(b, p)
 
     def instance_by_name(self, qn, fields):
-        cls = self.host_type(qn)
+        # The SDK's class only when the library's fields are the SDK's: a
+        # value of a class that differs (or reaches one that does) is a
+        # NativeObject with the library's fields, never a model with fields
+        # missing or mistyped.
+        cls = None if qn in self.bad else self.host_type(qn)
         if cls is not None and hasattr(cls, "model_construct"):
             renamed = {}
             by_alias = {(f.alias or n): n for n, f in cls.model_fields.items()}
+            if set(by_alias) != set(fields):
+                return NativeObject(self.fqn(qn), fields)
             for k, v in fields.items():
                 renamed[by_alias.get(k, k)] = v
             try:
@@ -1025,6 +1102,131 @@ class _State:
             except Exception:
                 pass
         return NativeObject(self.fqn(qn), fields)
+
+    # -- values of classes the SDK has no codec for ------------------------------
+
+    def name_of_host(self, cls):
+        """The describe name of a generated class or enum, from its host type."""
+        m = self.host_names
+        if m is None:
+            m = {}
+            for t in self.types:
+                qn = t.get("qualified_name")
+                if qn in self.codecs.NAMES:
+                    h = self.host_type(qn)
+                    if h is not None:
+                        m.setdefault(h, qn)
+            self.host_names = m
+        return m.get(cls)
+
+    def encode_by_describe(self, v, w):
+        """Writes an instance of a generated class the SDK has no codec for (one
+        reached only through `unknown`, or one that differs in the library):
+        tag 10 and its fields from describe, by name. False when `v` is not an
+        instance of a generated class."""
+        for base in type(v).__mro__:
+            qn = self.name_of_host(base)
+            if qn is not None:
+                break
+        else:
+            return False
+        t = self.type_by_name.get(qn)
+        if t is None or t.get("kind") != "class":
+            raise TypeError(f"{qn} cannot cross as a self-described value: the library does not list it")
+        w.append(10)
+        w += _U32p(t["id"])
+        self.encode_instance(t, v, w)
+        return True
+
+    def encode_instance(self, t, v, w):
+        if isinstance(v, dict):
+            get = v.get
+        elif hasattr(type(v), "model_fields"):
+            by_alias = {(f.alias or n): n for n, f in type(v).model_fields.items()}
+            get = lambda name, default: getattr(v, by_alias.get(name, name), default)  # noqa: E731
+        else:
+            bad_value(f"a {t['qualified_name']}", v)
+        for f in t.get("fields", ()):
+            x = get(f["name"], _MISSING)
+            if x is _MISSING:
+                if f["type"]["kind"] not in ("optional", "null"):
+                    raise TypeError(f"{t['qualified_name']} requires field `{f['name']}`")
+                x = None
+            self.encode_typed(f["type"], x, w)
+
+    def encode_typed(self, t, v, w):
+        """Writes `v` in the typed form of a describe type."""
+        k = t["kind"]
+        if k == "int":
+            if type(v) is not int or not _I64_MIN <= v <= _I64_MAX:
+                bad_value("int", v)
+            w += _I64p(v)
+        elif k == "float":
+            w += _F64p(v if type(v) is float else as_float(v))
+        elif k == "bool":
+            if type(v) is not bool:
+                bad_value("bool", v)
+            w.append(1 if v else 0)
+        elif k == "string":
+            if type(v) is not str:
+                bad_value("str", v)
+            s = v.encode()
+            w += _U32p(len(s))
+            w += s
+        elif k == "bytes":
+            if not isinstance(v, (bytes, bytearray)):
+                bad_value("bytes", v)
+            w += _U32p(len(v))
+            w += v
+        elif k == "bigint":
+            if type(v) is not int:
+                bad_value("int", v)
+            e_bigint(v, w)
+        elif k in ("null", "never"):
+            if v is not None:
+                bad_value("None", v)
+        elif k == "literal":
+            want = t["value"]
+            if type(v) is not type(want) or v != want:
+                raise TypeError(f"expected {want!r}, got {v!r}")
+        elif k == "optional":
+            if v is None:
+                w.append(0)
+            else:
+                w.append(1)
+                self.encode_typed(t["of"], v, w)
+        elif k == "list":
+            if not isinstance(v, (list, tuple)):
+                bad_value("a list", v)
+            w += _U32p(len(v))
+            for x in v:
+                self.encode_typed(t["of"], x, w)
+        elif k == "map":
+            if not isinstance(v, dict):
+                bad_value("a dict", v)
+            w += _U32p(len(v))
+            for key, x in v.items():
+                self.encode_typed(t["key"], key, w)
+                self.encode_typed(t["value"], x, w)
+        elif k == "tuple":
+            items = t["items"]
+            if not isinstance(v, (tuple, list)) or len(v) != len(items):
+                bad_value(f"a tuple of {len(items)}", v)
+            for it, x in zip(items, v):
+                self.encode_typed(it, x, w)
+        elif k == "class":
+            self.encode_instance(self.types[t["id"]], v, w)
+        elif k == "enum":
+            vt = self.types[t["id"]]
+            name = v.name if isinstance(v, enum.Enum) else v
+            try:
+                w += _U32p(vt.get("variants", []).index(name))
+            except ValueError:
+                raise TypeError(f"{v!r} is not a variant of {vt['qualified_name']}") from None
+        elif k in ("union", "unknown", "interface"):
+            e_any(v, w)
+        else:
+            raise TypeError(f"{type(v).__name__} cannot cross as {k}")
 
     def enum_value(self, tid, idx):
         vals = self.enum_vals.get(tid)
@@ -1129,8 +1331,12 @@ class _State:
         """Forgets a call whose waiter gave up (a timeout, a cancellation):
         its late result is dropped when it arrives, not kept."""
         with self.lock:
-            self.pending.pop(cid, None)
-            if self.early.pop(cid, None) is None:
+            waiting = self.pending.pop(cid, None) is not None
+            early = self.early.pop(cid, None) is not None
+            # Remember the id only while its result can still arrive: one the
+            # pump already delivered (to a waiter that was then cancelled)
+            # never comes back, and would stay in the set forever.
+            if waiting and not early:
                 self.abandoned.add(cid)
         self._cancel(cid)
 
@@ -1325,6 +1531,53 @@ def unknown_arguments(fqn, extra):
     raise BamlError(value, class_name="baml.errors.InvalidArgument")
 
 
+def missing_argument(fqn, name):
+    """A required argument not given: a BAML `InvalidArgument`, as today."""
+    message = f"{fqn}: missing required argument `{name}`"
+    st = _state
+    value = st.instance_by_name("baml.errors.InvalidArgument", {"message": message}) if st else message
+    raise BamlError(value, class_name="baml.errors.InvalidArgument")
+
+
+# What a union member that does not fit the value raises while it is written:
+# the next member is tried.
+MISMATCH = (TypeError, ValueError, KeyError, OverflowError, struct.error)
+
+
+def bad_value(want, x) -> typing.NoReturn:
+    """A value of the wrong type for its position, named as today does."""
+    text = repr(x)
+    if len(text) > 60:
+        text = text[:57] + "..."
+    raise TypeError(f"expected {want}, got {type(x).__name__} {text}")
+
+
+def as_float(x):
+    """A float position, as today's back end checks it: a float (or a float
+    subclass), or an int a double holds exactly (2**70 is, 2**60 + 1 is not);
+    never a bool, Decimal, Fraction or IntEnum."""
+    if isinstance(x, float):
+        return float(x)
+    if type(x) is int:
+        try:
+            f = float(x)
+        except OverflowError:
+            f = None
+        if f is not None and int(f) == x:
+            return f
+    bad_value("float", x)
+
+
+def class_arg(cls, v):
+    """A class position: an instance (or a subclass), or a dict validated into
+    the class, as today; an unrelated object with the right attributes is not."""
+    if isinstance(v, cls):
+        return v
+    if type(v) is dict:
+        return cls.model_validate(v)
+    bad_value(f"a {cls.__name__}", v)
+
+
 class _Cffi:
     """The hot `baml_lib_call_sync` through cffi (ABI mode, no compiler),
     used when cffi is installed: about 2x cheaper per call than ctypes
@@ -1418,7 +1671,10 @@ def raise_status(status, data, fqn, asynchronous=False):
 def _class_name(value):
     if isinstance(value, NativeObject):
         return value.class_name
-    qn = _state.class_qn.get(type(value)) if _state is not None else None
+    if _state is None:
+        return None
+    # A class decoded by type, or an enum value (thrown enums name their enum).
+    qn = _state.class_qn.get(type(value)) or _state.name_of_host(type(value))
     return _state.fqn(qn) if qn else None
 
 

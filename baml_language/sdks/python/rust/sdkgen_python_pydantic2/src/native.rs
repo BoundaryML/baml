@@ -316,7 +316,7 @@ pub(crate) fn render_codecs(
          # so they are looked up when it loads (`_bind_*`), never written here.\n\n\
          import importlib\n\n\
          from . import _baml_native as _rt\n\
-         from ._baml_native import (\n    UNSET as _UNSET, bad_argument, d_any, d_bigint, d_bool, d_bytes, d_float, d_int,\n    d_null, d_str, e_any, e_bigint, literal_decoder, _F64p, _F64u, _I64p, _I64u, _U32p, _U32u,\n)\n\n\
+         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, BamlError, as_float, bad_argument, bad_value, class_arg, d_any,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u,\n)\n\n\
          # Per function: True once the library is loaded, its tables are bound\n\
          # and the library can run it (the runtime sets it).\n_OK = []\n\n\
          _new = object.__new__\n_osa = object.__setattr__\n_BOOL = {True: b\"\\x01\", False: b\"\\x00\"}\n",
@@ -647,14 +647,17 @@ impl Gen<'_> {
         // Encoder.
         self.n = 0;
         writeln!(self.out, "def e_c{i}(v, w):  # {}", c.name).unwrap();
+        // An instance (or a subclass), or a dict validated into the class,
+        // as today; an unrelated object with the right attributes is not.
+        self.line(
+            1,
+            &format!("if type(v) is not C{i}: v = class_arg(C{i}, v)"),
+        );
         let before = self.out.len();
         for ((_, t), h) in c.fields.iter().zip(&host) {
             self.enc(t, &format!("v.{h}"), 1);
         }
-        if self.out.len() == before {
-            // Every field is a literal or null: nothing to write.
-            self.line(1, "return None");
-        }
+        let _ = before;
         self.out.push('\n');
         // Decoder.
         self.n = 0;
@@ -693,44 +696,72 @@ impl Gen<'_> {
     /// Statements writing `expr` (of shape `t`) in the typed form to `w`.
     fn enc(&mut self, t: &NTy, expr: &str, ind: usize) {
         match t {
-            // `bool` is an `int` subclass in Python; today's back end refuses
-            // it for `int` and `float`, and refuses `1` for `bool`.
-            NTy::Int | NTy::Float | NTy::Bool => {
+            // Each value is checked as today's back end checks it: exact
+            // types (`bool` and `IntEnum` are not ints, a str-enum member is
+            // not a str), an int in the i64 range, a float or an int a
+            // double holds exactly, bytes or bytearray.
+            NTy::Int => {
                 let x = self.var("x");
                 self.line(ind, &format!("{x} = {expr}"));
-                let (check, write) = match t {
-                    NTy::Int => (format!("type({x}) is bool"), format!("w += _I64p({x})")),
-                    NTy::Float => (format!("type({x}) is bool"), format!("w += _F64p({x})")),
-                    _ => (format!("type({x}) is not bool"), format!("w += _BOOL[{x}]")),
-                };
-                let want = match t {
-                    NTy::Int => "int",
-                    NTy::Float => "float",
-                    _ => "bool",
-                };
                 self.line(
                     ind,
                     &format!(
-                        "if {check}: raise TypeError(f\"expected {want}, found {{type({x}).__name__}} {{{x}!r}}\")"
+                        "if type({x}) is not int or not -9223372036854775808 <= {x} <= 9223372036854775807: bad_value(\"int\", {x})"
                     ),
                 );
-                self.line(ind, &write);
+                self.line(ind, &format!("w += _I64p({x})"));
             }
-            NTy::String => {
-                let s = self.var("s");
+            NTy::Float => {
+                let x = self.var("x");
+                self.line(ind, &format!("{x} = {expr}"));
                 self.line(
                     ind,
-                    &format!("{s} = {expr}.encode(); w += _U32p(len({s})); w += {s}"),
+                    &format!("if type({x}) is not float: {x} = as_float({x})"),
+                );
+                self.line(ind, &format!("w += _F64p({x})"));
+            }
+            NTy::Bool => {
+                let x = self.var("x");
+                self.line(ind, &format!("{x} = {expr}"));
+                self.line(
+                    ind,
+                    &format!("if type({x}) is not bool: bad_value(\"bool\", {x})"),
+                );
+                self.line(ind, &format!("w.append(1 if {x} else 0)"));
+            }
+            NTy::String => {
+                let x = self.var("x");
+                let s = self.var("s");
+                self.line(ind, &format!("{x} = {expr}"));
+                self.line(
+                    ind,
+                    &format!("if type({x}) is not str: bad_value(\"str\", {x})"),
+                );
+                self.line(
+                    ind,
+                    &format!("{s} = {x}.encode(); w += _U32p(len({s})); w += {s}"),
                 );
             }
             NTy::Bytes => {
-                let s = self.var("s");
+                let x = self.var("x");
+                self.line(ind, &format!("{x} = {expr}"));
                 self.line(
                     ind,
-                    &format!("{s} = bytes({expr}); w += _U32p(len({s})); w += {s}"),
+                    &format!(
+                        "if not isinstance({x}, (bytes, bytearray)): bad_value(\"bytes\", {x})"
+                    ),
                 );
+                self.line(ind, &format!("w += _U32p(len({x})); w += {x}"));
             }
-            NTy::Bigint => self.line(ind, &format!("e_bigint({expr}, w)")),
+            NTy::Bigint => {
+                let x = self.var("x");
+                self.line(ind, &format!("{x} = {expr}"));
+                self.line(
+                    ind,
+                    &format!("if type({x}) is not int: bad_value(\"int\", {x})"),
+                );
+                self.line(ind, &format!("e_bigint({x}, w)"));
+            }
             // The library reads any bigint here: the literal is checked on
             // this side, as today's back end does.
             NTy::BigintLit(vals) => {
@@ -753,12 +784,26 @@ impl Gen<'_> {
                 ),
             ),
             NTy::Literal(lit) => {
-                let lit = py_literal(lit);
+                let x = self.var("q");
+                self.line(ind, &format!("{x} = {expr}"));
+                let lit_s = py_literal(lit);
+                // `True == 1`: the type is compared too.
+                let test = match lit {
+                    Literal::Bool(_) => format!("{x} is not {lit_s}"),
+                    Literal::Int(_) | Literal::Bigint(_) => {
+                        format!("type({x}) is not int or {x} != {lit_s}")
+                    }
+                    Literal::String(_) => format!("type({x}) is not str or {x} != {lit_s}"),
+                    Literal::Float(_) => format!("type({x}) is not float or {x} != {lit_s}"),
+                };
                 self.line(
                     ind,
                     &format!(
-                        "if {expr} != {lit}: raise TypeError(f\"expected {}, got {{{expr}!r}}\")",
-                        lit.replace('"', "'").replace('{', "{{").replace('}', "}}")
+                        "if {test}: raise TypeError(f\"expected {}, got {{{x}!r}}\")",
+                        lit_s
+                            .replace('"', "'")
+                            .replace('{', "{{")
+                            .replace('}', "}}")
                     ),
                 );
             }
@@ -768,7 +813,16 @@ impl Gen<'_> {
             }
             NTy::Enum(n) => {
                 let i = self.enum_idx(n);
-                self.line(ind, &format!("w += E{i}_B[{expr}]"));
+                let x = self.var("b");
+                self.line(ind, &format!("{x} = E{i}_B.get({expr})"));
+                self.line(
+                    ind,
+                    &format!(
+                        "if {x} is None: bad_value({}, {expr})",
+                        py_string(&format!("a {}", n.name()))
+                    ),
+                );
+                self.line(ind, &format!("w += {x}"));
             }
             NTy::Optional(inner) => {
                 let x = self.var("o");
@@ -783,6 +837,7 @@ impl Gen<'_> {
                 let l = self.var("l");
                 let e = self.var("e");
                 self.line(ind, &format!("{l} = {expr}"));
+                self.list_check(&l, ind);
                 self.line(ind, &format!("w += _U32p(len({l}))"));
                 self.line(ind, &format!("for {e} in {l}:"));
                 self.enc_or_pass(inner, &e, ind + 1);
@@ -792,6 +847,7 @@ impl Gen<'_> {
                 let kk = self.var("k");
                 let vv = self.var("x");
                 self.line(ind, &format!("{m} = {expr}"));
+                self.map_check(&m, ind);
                 self.line(ind, &format!("w += _U32p(len({m}))"));
                 self.line(ind, &format!("for {kk}, {vv} in {m}.items():"));
                 let before = self.out.len();
@@ -814,12 +870,28 @@ impl Gen<'_> {
         }
     }
 
+    /// A tuple, or a list, of `n` items (as today's back end takes them).
     fn tuple_check(&mut self, tv: &str, n: usize, ind: usize) {
         self.line(
             ind,
             &format!(
-                "if len({tv}) != {n}: raise TypeError(f\"expected a tuple of {n}, got {{{tv}!r}}\")"
+                "if not isinstance({tv}, (tuple, list)) or len({tv}) != {n}: bad_value(\"a tuple of {n}\", {tv})"
             ),
+        );
+    }
+
+    /// A list, or a tuple (a string, a set, a dict or bytes is refused).
+    fn list_check(&mut self, l: &str, ind: usize) {
+        self.line(
+            ind,
+            &format!("if not isinstance({l}, (list, tuple)): bad_value(\"a list\", {l})"),
+        );
+    }
+
+    fn map_check(&mut self, m: &str, ind: usize) {
+        self.line(
+            ind,
+            &format!("if not isinstance({m}, dict): bad_value(\"a dict\", {m})"),
         );
     }
 
@@ -834,30 +906,43 @@ impl Gen<'_> {
     /// Statements writing `expr` in the self-describing form, given that
     /// its value has shape `t`.
     fn sd(&mut self, t: &NTy, expr: &str, ind: usize) {
+        // The type tag, then the typed write with its checks: a value inside
+        // a union member gets exactly the checks of a typed position (a
+        // `null` position refuses anything but None, a bool refuses 1).
         match t {
-            NTy::Null => self.line(ind, "w.append(0)"),
-            NTy::Bool => self.line(ind, &format!("w.append(1); w += _BOOL[{expr}]")),
-            NTy::Int => self.line(ind, &format!("w.append(2); w += _I64p({expr})")),
-            NTy::Float => self.line(ind, &format!("w.append(3); w += _F64p({expr})")),
+            NTy::Null => {
+                self.enc(t, expr, ind);
+                self.line(ind, "w.append(0)");
+            }
+            NTy::Bool => {
+                self.line(ind, "w.append(1)");
+                self.enc(t, expr, ind);
+            }
+            NTy::Int => {
+                self.line(ind, "w.append(2)");
+                self.enc(t, expr, ind);
+            }
+            NTy::Float => {
+                self.line(ind, "w.append(3)");
+                self.enc(t, expr, ind);
+            }
             NTy::String => {
-                let s = self.var("s");
-                self.line(
-                    ind,
-                    &format!("{s} = {expr}.encode(); w.append(4); w += _U32p(len({s})); w += {s}"),
-                );
+                self.line(ind, "w.append(4)");
+                self.enc(t, expr, ind);
             }
             NTy::Bytes => {
-                let s = self.var("s");
-                self.line(
-                    ind,
-                    &format!("{s} = bytes({expr}); w.append(5); w += _U32p(len({s})); w += {s}"),
-                );
+                self.line(ind, "w.append(5)");
+                self.enc(t, expr, ind);
             }
-            // A union member chosen by `test`, which checked the value.
             NTy::Bigint | NTy::BigintLit(_) => {
-                self.line(ind, &format!("w.append(6); e_bigint({expr}, w)"));
+                self.line(ind, "w.append(6)");
+                self.enc(t, expr, ind);
             }
             NTy::Literal(lit) => {
+                // The literal check writes nothing; then the value as its base.
+                let x = self.var("v");
+                self.line(ind, &format!("{x} = {expr}"));
+                self.enc(t, &x, ind);
                 let base = match lit {
                     Literal::Int(_) => NTy::Int,
                     Literal::Bigint(_) => NTy::Bigint,
@@ -865,7 +950,7 @@ impl Gen<'_> {
                     Literal::String(_) => NTy::String,
                     Literal::Bool(_) => NTy::Bool,
                 };
-                self.sd(&base, expr, ind);
+                self.sd(&base, &x, ind);
             }
             NTy::Class(n) => {
                 let i = self.class_idx(n);
@@ -873,7 +958,8 @@ impl Gen<'_> {
             }
             NTy::Enum(n) => {
                 let i = self.enum_idx(n);
-                self.line(ind, &format!("w += P_e{i}; w += E{i}_B[{expr}]"));
+                self.line(ind, &format!("w += P_e{i}"));
+                self.enc(t, expr, ind);
             }
             NTy::Optional(inner) => {
                 let x = self.var("o");
@@ -887,6 +973,7 @@ impl Gen<'_> {
                 let l = self.var("l");
                 let e = self.var("e");
                 self.line(ind, &format!("{l} = {expr}"));
+                self.list_check(&l, ind);
                 self.line(ind, &format!("w.append(7); w += _U32p(len({l}))"));
                 self.line(ind, &format!("for {e} in {l}:"));
                 self.sd(inner, &e, ind + 1);
@@ -896,6 +983,7 @@ impl Gen<'_> {
                 let kk = self.var("k");
                 let vv = self.var("x");
                 self.line(ind, &format!("{m} = {expr}"));
+                self.map_check(&m, ind);
                 self.line(ind, &format!("w.append(8); w += _U32p(len({m}))"));
                 self.line(ind, &format!("for {kk}, {vv} in {m}.items():"));
                 self.sd(k, &kk, ind + 1);
@@ -924,44 +1012,36 @@ impl Gen<'_> {
         Some(match t {
             NTy::Null => format!("{v} is None"),
             NTy::Bool => format!("type({v}) is bool"),
-            NTy::Int | NTy::Bigint => {
-                if exact {
-                    format!("type({v}) is int")
-                } else {
-                    format!("isinstance({v}, int) and not isinstance({v}, bool)")
-                }
-            }
+            // Exact types, as today's back end: `bool` and `IntEnum` are not
+            // ints, a str-enum member is not a str.
+            NTy::Int | NTy::Bigint => format!("type({v}) is int"),
             NTy::Float => {
                 if exact {
                     format!("type({v}) is float")
                 } else {
-                    format!("isinstance({v}, (int, float)) and not isinstance({v}, bool)")
+                    // An int (written as a float only when a double holds it).
+                    format!("(type({v}) is int or isinstance({v}, float))")
                 }
             }
-            NTy::String => {
-                if exact {
-                    format!("type({v}) is str")
-                } else {
-                    format!("isinstance({v}, str)")
-                }
-            }
+            NTy::String => format!("type({v}) is str"),
             NTy::Literal(lit) => {
                 let base = match lit {
                     Literal::Int(_) | Literal::Bigint(_) => format!("type({v}) is int"),
                     Literal::Float(_) => format!("type({v}) is float"),
-                    Literal::String(_) => format!("isinstance({v}, str)"),
+                    Literal::String(_) => format!("type({v}) is str"),
                     Literal::Bool(_) => format!("type({v}) is bool"),
                 };
                 format!("{base} and {v} == {}", py_literal(lit))
             }
             NTy::BigintLit(vals) => format!("type({v}) is int and {v} in ({},)", vals.join(", ")),
-            NTy::Bytes => format!("isinstance({v}, (bytes, bytearray, memoryview))"),
+            NTy::Bytes => format!("isinstance({v}, (bytes, bytearray))"),
             NTy::Class(n) => {
                 let i = self.class_idx(n);
                 if exact {
                     format!("type({v}) is C{i}")
                 } else {
-                    format!("isinstance({v}, C{i})")
+                    // A subclass, or a dict validated into the class (as today).
+                    format!("(isinstance({v}, C{i}) or type({v}) is dict)")
                 }
             }
             NTy::Enum(n) => {
@@ -980,9 +1060,9 @@ impl Gen<'_> {
                 let x = format!("{v}_");
                 match self.test(inner, exact, &x, false) {
                     Some(t) if deep => {
-                        format!("isinstance({v}, list) and all({t} for {x} in {v})")
+                        format!("isinstance({v}, (list, tuple)) and all({t} for {x} in {v})")
                     }
-                    _ => format!("isinstance({v}, list)"),
+                    _ => format!("isinstance({v}, (list, tuple))"),
                 }
             }
             NTy::Map(_, val) => {
@@ -1008,6 +1088,8 @@ impl Gen<'_> {
         self.n = 0;
         let keys: Vec<String> = members.iter().map(|m| m.key(&self.ctx.plan)).collect();
         writeln!(self.out, "def s_u{i}(v, w):  # {}", keys.join(" | ")).unwrap();
+        self.line(1, "p0 = len(w)");
+        self.line(1, "first = None");
         let lists = members.iter().filter(|m| matches!(m, NTy::List(_))).count();
         let maps = members.iter().filter(|m| matches!(m, NTy::Map(..))).count();
         for exact in [true, false] {
@@ -1023,16 +1105,26 @@ impl Gen<'_> {
                 let Some(test) = self.test(m, exact, "v", deep) else {
                     continue;
                 };
+                // The test looks at the outer shape; a member whose contents
+                // do not fit raises while it is written, and the next member
+                // is tried from the same position (a list against a tuple, a
+                // map against a class): the first member the value fits, as
+                // today's back end picks it.
                 self.line(1, &format!("if {test}:"));
-                self.sd(m, "v", 2);
-                self.line(2, "return");
+                self.line(2, "try:");
+                self.sd(m, "v", 3);
+                self.line(3, "return");
+                self.line(2, "except MISMATCH as e:");
+                self.line(3, "if isinstance(e, UnicodeError): raise");
+                self.line(3, "del w[p0:]");
+                self.line(3, "if first is None: first = e");
             }
         }
         let labels: Vec<String> = members.iter().map(|m| m.label(&self.ctx.plan)).collect();
         self.line(
             1,
             &format!(
-                "raise TypeError(f\"{{type(v).__name__}} is not a member of {}\")",
+                "raise TypeError(f\"{{type(v).__name__}} is not a member of {}\" + (\"\" if first is None else f\": {{first}}\"))",
                 labels
                     .join(" | ")
                     .replace('"', "'")
@@ -1176,13 +1268,30 @@ impl Gen<'_> {
         self.line(1, "w = bytearray()");
         if !f.params.is_empty() {
             self.line(1, "try:");
-            for (i, (_, t)) in f.params.iter().enumerate() {
+            for (i, ((name, t), defaulted)) in f.params.iter().zip(&f.defaults).enumerate() {
                 self.line(2, &format!("if a{i} is _UNSET:"));
-                self.line(3, "w.append(0)");
+                if *defaulted {
+                    // Omitted: the library applies the default.
+                    self.line(3, "w.append(0)");
+                } else {
+                    // As today: `BamlError(baml.errors.InvalidArgument)`.
+                    self.line(
+                        3,
+                        &format!(
+                            "_rt.missing_argument({}, {})",
+                            py_string(fqn),
+                            py_string(name)
+                        ),
+                    );
+                }
                 self.line(2, "else:");
                 self.line(3, "w.append(1)");
                 self.enc(t, &format!("a{i}"), 3);
             }
+            // A lone surrogate raises UnicodeEncodeError and a missing
+            // argument BamlError, as today; any other failure a TypeError.
+            self.line(1, "except (UnicodeError, BamlError):");
+            self.line(2, "raise");
             self.line(1, "except Exception as e:");
             self.line(
                 2,
@@ -1369,8 +1478,12 @@ mod tests {
     fn class_codec_is_straight_line() {
         let sdk = generate(&pool());
         let codecs = file(&sdk, "_baml_codecs.py");
+        // An instance or a dict, then each field checked as today does.
         assert!(codecs.contains(
-            "def e_c0(v, w):  # user.Person\n    s1 = v.name.encode(); w += _U32p(len(s1)); w += s1\n    x2 = v.age\n    if type(x2) is bool: raise TypeError(f\"expected int, found {type(x2).__name__} {x2!r}\")\n    w += _I64p(x2)\n    o3 = v.nick\n    if o3 is None:\n        w.append(0)\n    else:\n        w.append(1)\n        s4 = o3.encode(); w += _U32p(len(s4)); w += s4\n"
+            "def e_c0(v, w):  # user.Person\n    if type(v) is not C0: v = class_arg(C0, v)\n    x1 = v.name\n    if type(x1) is not str: bad_value(\"str\", x1)\n"
+        ), "{codecs}");
+        assert!(codecs.contains(
+            "    x3 = v.age\n    if type(x3) is not int or not -9223372036854775808 <= x3 <= 9223372036854775807: bad_value(\"int\", x3)\n    w += _I64p(x3)\n"
         ), "{codecs}");
         // Decoding builds the model without validation.
         assert!(codecs.contains("    o = _new(C0)\n    _osa(o, \"__dict__\", {\"name\": s1, \"age\": i2, \"nick\": o3})\n"));
@@ -1385,9 +1498,11 @@ mod tests {
     fn union_is_written_self_described_and_read_per_occurrence() {
         let sdk = generate(&pool());
         let codecs = file(&sdk, "_baml_codecs.py");
+        // Members in order; one whose contents do not fit is rolled back.
         assert!(codecs.contains(
-            "def s_u0(v, w):  # int | string\n    if type(v) is int:\n        w.append(2); w += _I64p(v)\n        return\n    if type(v) is str:\n"
+            "def s_u0(v, w):  # int | string\n    p0 = len(w)\n    first = None\n    if type(v) is int:\n        try:\n            w.append(2)\n"
         ), "{codecs}");
+        assert!(codecs.contains("        except MISMATCH as e:\n            if isinstance(e, UnicodeError): raise\n            del w[p0:]\n"), "{codecs}");
         // The result union reads through a decoder the runtime builds from
         // the library's layout in `describe`.
         assert!(codecs.contains("u1, p = UD[0](b, p)"));
