@@ -27,8 +27,8 @@ use crate::{
     format::{MAX_DEPTH, Writer, dyn_tag, handle_kind},
     handles::{HandleTable, Origin},
     program::{
-        Program, bigint_decimal, bigint_literal, class_fields, class_name, enum_variants, flatten,
-        is_opaque_class, type_args,
+        Program, bigint_is_literal, bigint_literal, class_fields, class_name, enum_variants,
+        flatten, is_opaque_class, type_args,
     },
 };
 
@@ -83,11 +83,11 @@ pub fn runtime_panic(msg: &str) -> Option<(&'static str, Vec<(&'static str, Pani
     None
 }
 
-/// The decimal value of a live bigint (as bigint literal types store theirs).
+/// Whether a live bigint is the value of bigint literal `lit`.
 ///
 /// # Safety
 /// `v` is a live bigint.
-unsafe fn bigint_value_decimal(v: Value) -> String {
+unsafe fn bigint_value_is(v: Value, lit: &str) -> bool {
     let b = v.as_ptr_unchecked().cast::<BigintObject>();
     // SAFETY: caller contract; limbs are inline and immutable.
     let (negative, limbs) = unsafe {
@@ -97,7 +97,7 @@ unsafe fn bigint_value_decimal(v: Value) -> String {
             std::slice::from_raw_parts(BigintObject::limbs_ptr(b), n),
         )
     };
-    bigint_decimal(negative, limbs)
+    bigint_is_literal(lit, negative, limbs)
 }
 
 /// Encoder state: the output buffer and the containers on the current path.
@@ -267,7 +267,17 @@ impl<'a> Encoder<'a> {
                 self.out.put_blob(bytes)
             }
             // SAFETY: forwarded contract.
-            TypeKind::Bigint => unsafe { self.encode_bigint(v) },
+            TypeKind::Bigint => {
+                // A bigint literal type takes only its own value (`is_type`
+                // treats it as any bigint).
+                if let Some(lit) = bigint_literal(t)
+                    && (v.type_id() != tag::BIGINT || !unsafe { bigint_value_is(v, lit) })
+                {
+                    return Err(format!("expected the literal {lit}n"));
+                }
+                // SAFETY: forwarded contract.
+                unsafe { self.encode_bigint(v) }
+            }
             TypeKind::Class => {
                 if v.type_id() != tag::INSTANCE {
                     return Err(mismatch("class instance", v.type_id()));
@@ -306,30 +316,35 @@ impl<'a> Encoder<'a> {
                     // SAFETY: forwarded contract.
                     return unsafe { self.encode(v, *only, depth + 1) };
                 }
+                let mut why = None;
                 for (i, &m) in flat.members.iter().enumerate() {
-                    // A bigint literal member takes only its own value (`is_type`
-                    // treats it as any bigint).
-                    // SAFETY: `m` is a static type object.
-                    if let Some(lit) = (!m.is_null())
-                        .then(|| bigint_literal(unsafe { &*m }))
-                        .flatten()
-                        && (v.type_id() != tag::BIGINT
-                            // SAFETY: `v` is a live bigint.
-                            || unsafe { bigint_value_decimal(v) } != lit)
-                    {
+                    // SAFETY: `is_type` reads the value and static types; it does not allocate.
+                    if !unsafe { is_type(self.worker, v, m) } {
                         continue;
                     }
-                    // SAFETY: `is_type` reads the value and static types; it does not allocate.
-                    if unsafe { is_type(self.worker, v, m) } {
-                        self.out.put_u32(u32::try_from(i).unwrap_or(u32::MAX));
-                        // SAFETY: forwarded contract.
-                        return unsafe { self.encode(v, m, depth + 1) };
+                    // `is_type` does not see bigint literal values (`[2n]` passes
+                    // as a `1n[]`): the encoding checks them at every depth, and
+                    // a member it refuses is undone before the next is tried.
+                    let (mark, handles) = (self.out.len(), self.added.len());
+                    self.out.put_u32(u32::try_from(i).unwrap_or(u32::MAX));
+                    // SAFETY: forwarded contract.
+                    match unsafe { self.encode(v, m, depth + 1) } {
+                        Ok(()) => return Ok(()),
+                        Err(e) => {
+                            self.out.truncate(mark);
+                            for h in self.added.drain(handles..) {
+                                self.handles.release(h);
+                            }
+                            why = Some(e);
+                        }
                     }
                 }
-                Err(format!(
-                    "value (tag {}) matches no member of its union type",
-                    v.type_id()
-                ))
+                Err(why.unwrap_or_else(|| {
+                    format!(
+                        "value (tag {}) matches no member of its union type",
+                        v.type_id()
+                    )
+                }))
             }
             TypeKind::Array => {
                 if v.type_id() != tag::ARRAY {

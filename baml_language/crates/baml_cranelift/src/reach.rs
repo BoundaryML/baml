@@ -341,8 +341,10 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
         if let Some(sig) = &lf.body.signature {
             for pty in &sig.param_types {
                 state.visit_ty_template(pty);
+                state.visit_fn_sig_types(pty);
             }
             state.visit_ty_template(&sig.return_type);
+            state.visit_fn_sig_types(&sig.return_type);
             state.visit_ty_template(&sig.throws_type);
         }
     }
@@ -1174,6 +1176,24 @@ impl<'a> ReachState<'a> {
     fn visit_ty_template(&mut self, ty: &TyTemplate) {
         let key = template_to_type_key(self.program, ty);
         self.register_type_key(&key);
+    }
+
+    /// For a function type (a whole parameter or result of an exported
+    /// function), the types its `FnSig` points at: its parameters, result and
+    /// throws type, so the library can check values against them.
+    fn visit_fn_sig_types(&mut self, ty: &TyTemplate) {
+        if let TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } = ty
+        {
+            for p in &**params {
+                self.visit_ty_template(&p.ty);
+            }
+            self.visit_ty_template(ret);
+            self.visit_ty_template(throws);
+        }
     }
 
     fn visit_runtime_ty(&mut self, ty: &RuntimeTy) {

@@ -98,6 +98,26 @@ pub(crate) fn interface_method<'db>(
     }
 }
 
+/// FNV-1a of a default expression's source text with whitespace runs
+/// collapsed to one space; never 0 (0 means no default).
+fn default_digest(src: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut last_space = true;
+    for c in src.trim().chars() {
+        let c = if c.is_whitespace() { ' ' } else { c };
+        if c == ' ' && last_space {
+            continue;
+        }
+        last_space = c == ' ';
+        let mut buf = [0u8; 4];
+        for b in c.encode_utf8(&mut buf).bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h.max(1)
+}
+
 /// Build a declared function's run-time signature ([`RuntimeSignature`]),
 /// interning all `TypeDefId`s into `interner`.
 pub(crate) fn build_runtime_signature<'db>(
@@ -233,6 +253,24 @@ fn compute_function_metadata<'db>(
         .iter()
         .map(Option::is_some)
         .collect();
+    let param_default_digests: Vec<u64> = {
+        let text = file.text(db);
+        parameter_defaults
+            .params
+            .iter()
+            .map(|d| {
+                let Some(d) = d else { return 0 };
+                let r = parameter_defaults
+                    .defaults
+                    .source_map
+                    .expr_span(d.expr.expr());
+                let src = text
+                    .get(usize::from(r.start())..usize::from(r.end()))
+                    .unwrap_or("");
+                default_digest(src)
+            })
+            .collect()
+    };
 
     // The item this method belongs to, via the firewall (mirrors MIR's enclosing
     // lookups; replaces the removed `method_owners`/`implements_for` flat fields).
@@ -570,6 +608,7 @@ fn compute_function_metadata<'db>(
         param_names,
         param_types,
         param_has_default,
+        param_default_digests,
         return_type,
         // TIR's inferred transitive throw set — richer than the declared
         // clause (a declared clause is a firewall the inference respects).

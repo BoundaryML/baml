@@ -45,6 +45,9 @@ pub struct FuncInfo {
     pub return_mark: u32,
     /// Hash of each parameter's exact declared type (0 when unknown).
     pub param_hashes: Vec<u64>,
+    /// Hash of each parameter's default expression (0 without one; empty
+    /// when no parameter has a default).
+    pub param_defaults: Vec<u64>,
     pub return_hash: u64,
     /// Declared signature of each function-typed parameter.
     pub param_sigs: Vec<Option<&'static FnSig>>,
@@ -130,6 +133,9 @@ impl Program {
                 // SAFETY: static arrays with `param_count` entries when non-null.
                 let param_hashes =
                     unsafe { static_slice(fx.param_type_hashes_ptr, f.param_count) }.to_vec();
+                // SAFETY: as above.
+                let param_defaults =
+                    unsafe { static_slice(fx.param_default_digests_ptr, f.param_count) }.to_vec();
                 // SAFETY: as above; each non-null entry is a static `FnSig`.
                 let param_sigs = unsafe { static_slice(fx.param_sigs_ptr, f.param_count) }
                     .iter()
@@ -137,6 +143,7 @@ impl Program {
                     .collect();
                 infos.push(FuncInfo {
                     param_hashes,
+                    param_defaults,
                     return_hash: fx.return_type_hash,
                     param_sigs,
                     // SAFETY: a static `FnSig` when non-null.
@@ -298,12 +305,20 @@ impl Program {
                             .get(i)
                             .copied()
                             .unwrap_or(TYPE_PARAM_MARK_NONE);
+                        let sig = info.param_sigs.get(i).copied().flatten();
                         let mut j = json!({
                             // SAFETY: parameter names are static strings.
                             "name": unsafe { static_str(p.name_ptr, p.name_len) },
-                            "type": self.describe_type(p.ty, 0),
+                            "type": self.describe_whole_type(p.ty, sig),
                             "has_default": p.has_default != 0,
                         });
+                        // Which default: a digest of its expression (the value
+                        // itself is computed by compiled code when omitted).
+                        if let Some(&d) = info.param_defaults.get(i)
+                            && d != 0
+                        {
+                            j["default_digest"] = Json::from(format!("{d:016x}"));
+                        }
                         add_type_param_mark(&mut j, mark);
                         j
                     })
@@ -321,7 +336,7 @@ impl Program {
                     "qualified_name": info.qualified,
                     "doc": unsafe { static_str(f.doc_ptr, f.doc_len) },
                     "params": params,
-                    "returns": self.describe_type(f.return_ty, 0),
+                    "returns": self.describe_whole_type(f.return_ty, info.return_sig),
                     "throws": self.describe_type(info.throws, 0),
                     "type_params": info.type_params,
                     "method_of": method_of,
@@ -399,6 +414,27 @@ impl Program {
             }
             _ => json!({ "id": id, "name": name, "qualified_name": qualified, "kind": "unknown" }),
         }
+    }
+
+    /// The type of a whole parameter or result: a function type with its
+    /// signature, `{"kind": "function", "params": [...], "returns": T,
+    /// "throws": T, "exact": bool}` ("exact": every type in it can be
+    /// checked, so host functions and handles are accepted there).
+    fn describe_whole_type(&self, ty: *const TypeObject, sig: Option<&FnSig>) -> Json {
+        let Some(sig) = sig else {
+            return self.describe_type(ty, 0);
+        };
+        let params: Vec<Json> = sig_params(sig)
+            .iter()
+            .map(|&p| self.describe_type(p, 1))
+            .collect();
+        json!({
+            "kind": "function",
+            "params": params,
+            "returns": self.describe_type(sig.ret, 1),
+            "throws": self.describe_type(sig.throws, 1),
+            "exact": sig.checked == 1,
+        })
     }
 
     /// A type as a JSON tree: `{"kind": "int"}`, `{"kind": "list", "of": ...}`,
@@ -613,8 +649,47 @@ pub fn bigint_literal(t: &TypeObject) -> Option<&'static str> {
         .then(|| unsafe { static_str(t.literal_payload as *const u8, t.literal_tag) })
 }
 
+/// Whether the bigint (sign, little-endian 64-bit limbs) is the value of the
+/// bigint literal `lit` (decimal digits, `-` when negative). Compares lengths
+/// and limbs, never the decimal text: a host can send a bigint of millions of
+/// limbs, and converting it is quadratic. The literal (at most 128 bits) is
+/// parsed into limbs; a longer value is refused by its length alone.
+pub fn bigint_is_literal(lit: &str, negative: bool, limbs: &[u64]) -> bool {
+    let (lit_neg, digits) = match lit.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, lit),
+    };
+    let mut want: Vec<u64> = Vec::new();
+    for b in digits.bytes() {
+        if !b.is_ascii_digit() {
+            return false;
+        }
+        let mut carry = u128::from(b - b'0');
+        for limb in &mut want {
+            let cur = u128::from(*limb) * 10 + carry;
+            *limb = cur as u64;
+            carry = cur >> 64;
+        }
+        if carry != 0 {
+            want.push(carry as u64);
+        }
+    }
+    let mut n = limbs.len();
+    // Trim high zero limbs; a value longer than the literal stops here.
+    while n > want.len() && limbs[n - 1] == 0 {
+        n -= 1;
+    }
+    let have = &limbs[..n];
+    if have.len() != want.len() || have != want.as_slice() {
+        return false;
+    }
+    // Zero has no sign.
+    want.is_empty() || negative == lit_neg
+}
+
 /// A bigint (sign, little-endian 64-bit limbs) in decimal, as the compiler
 /// writes bigint literals (`-` when negative; zero is `0`).
+#[cfg(test)]
 pub fn bigint_decimal(negative: bool, limbs: &[u64]) -> String {
     // Repeated division by 10^19, the largest power of ten in a `u64`.
     const CHUNK: u64 = 10_000_000_000_000_000_000;
@@ -691,7 +766,25 @@ pub fn class_name(class: *const ClassObject) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::bigint_decimal;
+    use super::{bigint_decimal, bigint_is_literal};
+
+    #[test]
+    fn bigint_is_literal_compares_limbs() {
+        assert!(bigint_is_literal("5", false, &[5]));
+        assert!(bigint_is_literal("5", false, &[5, 0, 0]));
+        assert!(!bigint_is_literal("5", true, &[5]));
+        assert!(bigint_is_literal("-5", true, &[5]));
+        assert!(bigint_is_literal("0", true, &[]));
+        assert!(bigint_is_literal("0", false, &[0, 0]));
+        assert!(!bigint_is_literal("5", false, &[5, 1]));
+        assert!(bigint_is_literal("18446744073709551616", false, &[0, 1]));
+        assert!(bigint_is_literal(
+            "340282366920938463463374607431768211455",
+            false,
+            &[u64::MAX, u64::MAX]
+        ));
+        assert!(!bigint_is_literal("5", false, &vec![0x5a5a; 1 << 20]));
+    }
 
     #[test]
     fn bigint_decimal_matches_the_compiler() {

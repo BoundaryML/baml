@@ -29,8 +29,8 @@ use crate::{
     handles::{HandleTable, Origin},
     library::EventSink,
     program::{
-        Program, bigint_decimal, bigint_literal, class_fields, class_name, enum_variants, flatten,
-        is_erased, is_opaque_class, sig_params, static_str, type_args,
+        Program, bigint_is_literal, bigint_literal, class_fields, class_name, enum_variants,
+        flatten, is_erased, is_opaque_class, sig_params, static_str, type_args,
     },
 };
 
@@ -514,7 +514,22 @@ impl<'a> Decoder<'_, '_, 'a> {
                 "a {what} can only be passed as a whole parameter of its exact type"
             ));
         }
-        if origin.type_hash == 0 || origin.type_hash != self.param.type_hash {
+        let same = origin.type_hash != 0 && origin.type_hash == self.param.type_hash;
+        // A parameter whose function type declares no throws (`unknown` at
+        // run time: compiled code checks a caught value before using it as
+        // anything) takes a function value of any throws type; every other
+        // throws type must be the same.
+        // SAFETY: non-null signatures are static `.rodata`.
+        let loose = unsafe {
+            let (p, o) = (self.param.sig, origin.sig);
+            !p.is_null()
+                && !o.is_null()
+                && !(*p).throws.is_null()
+                && (*(*p).throws).kind == TypeKind::Unknown
+                && (*p).loose_hash != 0
+                && (*p).loose_hash == (*o).loose_hash
+        };
+        if !same && !loose {
             return Err(format!(
                 "the {what} was not issued with this parameter's exact type"
             ));
@@ -1599,7 +1614,7 @@ fn enum_by_name(class: *const ClassObject, name: &str) -> Result<Value, String> 
 /// bigint fits the plain `bigint` type).
 fn check_bigint_literal(t: &TypeObject, negative: bool, limbs: &[u64]) -> Result<(), String> {
     match bigint_literal(t) {
-        Some(lit) if bigint_decimal(negative, limbs) != lit => {
+        Some(lit) if !bigint_is_literal(lit, negative, limbs) => {
             Err(format!("expected the literal {lit}n, found another bigint"))
         }
         _ => Ok(()),
@@ -1608,7 +1623,7 @@ fn check_bigint_literal(t: &TypeObject, negative: bool, limbs: &[u64]) -> Result
 
 /// Whether int `i` converts to the bigint type `t` (for a literal, `i` must be its value).
 fn int_fits_bigint_literal(i: i64, t: &TypeObject) -> bool {
-    bigint_literal(t).is_none_or(|lit| i.to_string() == lit)
+    bigint_literal(t).is_none_or(|lit| bigint_is_literal(lit, i < 0, &[i.unsigned_abs()]))
 }
 
 /// Whether `d`'s own type is exactly `t` (for literals, also the same value).

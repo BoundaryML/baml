@@ -957,12 +957,13 @@ fn emit_export_ext<M: Module>(
         EXPORTED_CALLABLE_FN_PTR_OFFSET, EXPORTED_CALLABLE_SIZE, EXPORTED_CLASS_NAME_CLASS_OFFSET,
         EXPORTED_CLASS_NAME_LEN_OFFSET, EXPORTED_CLASS_NAME_PTR_OFFSET, EXPORTED_CLASS_NAME_SIZE,
         EXPORTED_FUNC_EXT_FLAGS_OFFSET, EXPORTED_FUNC_EXT_NAME_LEN_OFFSET,
-        EXPORTED_FUNC_EXT_NAME_PTR_OFFSET, EXPORTED_FUNC_EXT_PARAM_HASHES_OFFSET,
-        EXPORTED_FUNC_EXT_PARAM_MARKS_OFFSET, EXPORTED_FUNC_EXT_PARAM_SIGS_OFFSET,
-        EXPORTED_FUNC_EXT_RETURN_HASH_OFFSET, EXPORTED_FUNC_EXT_RETURN_MARK_OFFSET,
-        EXPORTED_FUNC_EXT_RETURN_SIG_OFFSET, EXPORTED_FUNC_EXT_SELF_CLASS_OFFSET,
-        EXPORTED_FUNC_EXT_SIZE, EXPORTED_FUNC_EXT_THROWS_OFFSET,
-        EXPORTED_FUNC_EXT_TYPE_PARAMS_OFFSET, TYPE_PARAM_MARK_NESTED, TYPE_PARAM_MARK_NONE,
+        EXPORTED_FUNC_EXT_NAME_PTR_OFFSET, EXPORTED_FUNC_EXT_PARAM_DEFAULTS_OFFSET,
+        EXPORTED_FUNC_EXT_PARAM_HASHES_OFFSET, EXPORTED_FUNC_EXT_PARAM_MARKS_OFFSET,
+        EXPORTED_FUNC_EXT_PARAM_SIGS_OFFSET, EXPORTED_FUNC_EXT_RETURN_HASH_OFFSET,
+        EXPORTED_FUNC_EXT_RETURN_MARK_OFFSET, EXPORTED_FUNC_EXT_RETURN_SIG_OFFSET,
+        EXPORTED_FUNC_EXT_SELF_CLASS_OFFSET, EXPORTED_FUNC_EXT_SIZE,
+        EXPORTED_FUNC_EXT_THROWS_OFFSET, EXPORTED_FUNC_EXT_TYPE_PARAMS_OFFSET,
+        TYPE_PARAM_MARK_NESTED, TYPE_PARAM_MARK_NONE,
     };
     fn mark(t: &TyTemplate) -> u32 {
         match t {
@@ -1045,6 +1046,21 @@ fn emit_export_ext<M: Module>(
                     base + EXPORTED_FUNC_EXT_RETURN_HASH_OFFSET,
                     type_hash(&sig.return_type),
                 );
+                if sig.param_default_digests.iter().any(|&d| d != 0) {
+                    let d_did = module.declare_data(
+                        &format!("__baml_export_ext_defaults_{i}"),
+                        Linkage::Local,
+                        false,
+                        false,
+                    )?;
+                    let n = sig.param_types.len();
+                    let mut dw = StructWriter::new(n * 8);
+                    for (p_idx, &d) in sig.param_default_digests.iter().take(n).enumerate() {
+                        dw.write_u64(p_idx * 8, d);
+                    }
+                    dw.define(module, d_did, 8)?;
+                    w.write_data_ptr(base + EXPORTED_FUNC_EXT_PARAM_DEFAULTS_OFFSET, d_did);
+                }
                 let ret_name = format!("{i}_ret");
                 if let Some(did) =
                     emit_fn_sig(module, program, reach, symbols, &sig.return_type, &ret_name)?
@@ -1175,6 +1191,29 @@ fn type_hash(t: &TyTemplate) -> u64 {
     if !canonical_type(t, &mut text) {
         return 0;
     }
+    fnv(&text)
+}
+
+/// [`type_hash`] of a function type with its own throws type left out (0 for
+/// any other type).
+fn loose_fn_hash(t: &TyTemplate) -> u64 {
+    use std::fmt::Write as _;
+    let TyTemplate::Function { params, ret, .. } = t else {
+        return 0;
+    };
+    let mut text = String::from("fn(");
+    let mut ok = true;
+    for p in &**params {
+        let _ = write!(text, "{:?} ", p.mode);
+        ok &= canonical_type(&p.ty, &mut text);
+        text.push(',');
+    }
+    text.push_str(")->");
+    ok &= canonical_type(ret, &mut text);
+    if ok { fnv(&text) } else { 0 }
+}
+
+fn fnv(text: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in text.bytes() {
         h ^= u64::from(b);
@@ -1199,9 +1238,14 @@ fn canonical_type(t: &TyTemplate, out: &mut String) -> bool {
         TyTemplate::TypeArgRef(_)
         | TyTemplate::AssociatedTypeProjection { .. }
         | TyTemplate::TypeAlias(_) => false,
-        // The throws type is left out: compiled code treats every call
-        // through a function value as one that can throw, whatever it declares.
-        TyTemplate::Function { params, ret, .. } => {
+        // The throws type counts: a catch-all arm reads a caught value as
+        // the declared throws type without checking it, so a function value
+        // that throws something else is a different type.
+        TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } => {
             out.push_str("fn(");
             let mut ok = true;
             for p in &**params {
@@ -1210,7 +1254,9 @@ fn canonical_type(t: &TyTemplate, out: &mut String) -> bool {
                 out.push(',');
             }
             out.push_str(")->");
-            ok & canonical_type(ret, out)
+            ok &= canonical_type(ret, out);
+            out.push_str(" throws ");
+            ok & canonical_type(throws, out)
         }
         TyTemplate::Future(a, b) => {
             out.push_str("future(");
@@ -1302,13 +1348,20 @@ fn emit_fn_sig<M: Module>(
     name: &str,
 ) -> EmitResult<Option<DataId>> {
     use bex2_heap_types::exports::{
-        FN_SIG_CHECKED_OFFSET, FN_SIG_PARAM_COUNT_OFFSET, FN_SIG_PARAMS_PTR_OFFSET,
-        FN_SIG_RET_OFFSET, FN_SIG_SIZE,
+        FN_SIG_CHECKED_OFFSET, FN_SIG_LOOSE_HASH_OFFSET, FN_SIG_PARAM_COUNT_OFFSET,
+        FN_SIG_PARAMS_PTR_OFFSET, FN_SIG_RET_OFFSET, FN_SIG_SIZE, FN_SIG_THROWS_OFFSET,
     };
-    let TyTemplate::Function { params, ret, .. } = t else {
+    let TyTemplate::Function {
+        params,
+        ret,
+        throws,
+    } = t
+    else {
         return Ok(None);
     };
-    let mut checked = template_is_exact(ret) && params.iter().all(|p| template_is_exact(&p.ty));
+    let mut checked = template_is_exact(ret)
+        && template_is_exact(throws)
+        && params.iter().all(|p| template_is_exact(&p.ty));
     let mut obj = |t: &TyTemplate| {
         let key = template_to_type_key(program, t);
         let found = reach
@@ -1322,6 +1375,7 @@ fn emit_fn_sig<M: Module>(
     };
     let param_objs: Vec<Option<DataId>> = params.iter().map(|p| obj(&p.ty)).collect();
     let ret_obj = obj(ret);
+    let throws_obj = obj(throws);
     let did = module.declare_data(
         &format!("__baml_fn_sig_{name}"),
         Linkage::Local,
@@ -1349,7 +1403,11 @@ fn emit_fn_sig<M: Module>(
     if let Some(r) = ret_obj {
         w.write_data_ptr(FN_SIG_RET_OFFSET, r);
     }
+    if let Some(t) = throws_obj {
+        w.write_data_ptr(FN_SIG_THROWS_OFFSET, t);
+    }
     w.write_u32(FN_SIG_CHECKED_OFFSET, u32::from(checked));
+    w.write_u64(FN_SIG_LOOSE_HASH_OFFSET, loose_fn_hash(t));
     w.define(module, did, 8)?;
     Ok(Some(did))
 }
