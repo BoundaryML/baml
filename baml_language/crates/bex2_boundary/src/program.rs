@@ -7,7 +7,10 @@
 //! lists (the root package), then every other class or enum reachable from an
 //! exported signature, in a fixed walk order. Both are stable for one build.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use bex2_heap_types::{
     exports::{
@@ -54,6 +57,34 @@ pub struct FuncInfo {
     pub return_sig: Option<&'static FnSig>,
 }
 
+/// Qualified name of the class whose instances hold a host value.
+pub const HOST_VALUE_CLASS: &str = "baml.host.Value";
+/// Qualified name of the class a host error becomes.
+pub const HOST_CALLABLE_CLASS: &str = "baml.errors.HostCallable";
+/// Qualified name of the panic a host reply the library cannot accept becomes.
+pub const CONTRACT_VIOLATION_CLASS: &str = "baml.panics.HostContractViolation";
+
+/// Addresses of this program's `baml.host.Value` and `baml.errors.HostCallable`
+/// class objects (0 when the program has none). Static `.rodata` of the one
+/// program linked into this copy of the library, so the same at every init;
+/// set by [`Program::new`] and read by the free helpers below, which have no
+/// `Program` at hand.
+static HOST_VALUE: AtomicUsize = AtomicUsize::new(0);
+static HOST_CALLABLE: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether `class` is `baml.host.Value`: its instances hold a host value (a
+/// token the host chose) in their `@@rust_type` slot, and cross as tag 17
+/// and the token, never as a handle or fields.
+pub fn is_host_value_class(class: *const ClassObject) -> bool {
+    !class.is_null() && class as usize == HOST_VALUE.load(Ordering::Relaxed)
+}
+
+/// Whether `class` is `baml.errors.HostCallable`, the one class with a
+/// private field (`_handle`, a host value) that is not opaque.
+pub fn is_host_callable_class(class: *const ClassObject) -> bool {
+    !class.is_null() && class as usize == HOST_CALLABLE.load(Ordering::Relaxed)
+}
+
 /// Static tables of one compiled program.
 pub struct Program {
     pub funcs: &'static [ExportedFunc],
@@ -68,6 +99,11 @@ pub struct Program {
     pub wait_hook: Option<&'static str>,
     /// Trampoline address → (arity, `CALLABLE_FLAG_*`), for every function value.
     callables: HashMap<usize, (u32, u32)>,
+    /// `baml.host.Value`, `baml.errors.HostCallable` and
+    /// `baml.panics.HostContractViolation`, when the program has them.
+    pub host_value: *const ClassObject,
+    pub host_callable: *const ClassObject,
+    pub contract_violation: *const ClassObject,
 }
 
 // SAFETY: every pointer here targets immutable static `.rodata` of the program.
@@ -173,6 +209,17 @@ impl Program {
             });
         }
 
+        let class_named = |want: &str| {
+            qualified
+                .iter()
+                .find(|(_, q)| **q == want)
+                .map_or(std::ptr::null(), |(c, _)| *c as *const ClassObject)
+        };
+        let host_value = class_named(HOST_VALUE_CLASS);
+        let host_callable = class_named(HOST_CALLABLE_CLASS);
+        let contract_violation = class_named(CONTRACT_VIOLATION_CLASS);
+        HOST_VALUE.store(host_value as usize, Ordering::Relaxed);
+        HOST_CALLABLE.store(host_callable as usize, Ordering::Relaxed);
         let wait_hook = ext
             .filter(|e| !e.wait_hook_ptr.is_null())
             // SAFETY: static name bytes.
@@ -185,6 +232,9 @@ impl Program {
             qualified,
             wait_hook,
             callables,
+            host_value,
+            host_callable,
+            contract_violation,
         };
         for t in listed {
             if t.ty.is_null() {
@@ -359,7 +409,7 @@ impl Program {
             .map(|(id, t)| self.describe_type_def(id, t))
             .collect();
         json!({
-            "format": 4,
+            "format": 5,
             "functions": funcs,
             "types": types,
         })
@@ -374,6 +424,9 @@ impl Program {
         let ty = unsafe { &*t.ty };
         match ty.kind {
             TypeKind::Class if !ty.class.is_null() => {
+                if is_host_value_class(ty.class) {
+                    return json!({ "id": id, "name": name, "qualified_name": qualified, "kind": "host_value" });
+                }
                 // SAFETY: `ty.class` is a static `ClassObject`.
                 let class = unsafe { &*ty.class };
                 if is_opaque_class(class) {
@@ -463,6 +516,7 @@ impl Program {
                 Some(v) => json!({ "kind": "literal", "value": v, "bigint": true }),
                 None => json!({ "kind": "bigint" }),
             },
+            TypeKind::Class if is_host_value_class(t.class) => json!({ "kind": "host_value" }),
             TypeKind::Class | TypeKind::Enum => {
                 let kind = if t.kind == TypeKind::Class {
                     "class"
@@ -828,8 +882,16 @@ pub fn bigint_decimal(negative: bool, limbs: &[u64]) -> String {
 ///   class has slots but no declared fields (`@@rust_type`);
 /// - or it has a private field (a name starting with `_`), which the host must
 ///   not read or set (`baml.time.Duration` keeps `_nanoseconds`).
+///
+/// Two exceptions: `baml.host.Value` (a `@@rust_type` class whose slot holds
+/// a host value: tag 17 and its token, see [`is_host_value_class`]) and
+/// `baml.errors.HostCallable` (its private `_handle` is such a host value, so
+/// the host can read every field: it crosses as a class).
 pub fn is_opaque_class(class: &ClassObject) -> bool {
-    if class.is_enum != 0 {
+    if class.is_enum != 0
+        || is_host_value_class(std::ptr::from_ref(class))
+        || is_host_callable_class(std::ptr::from_ref(class))
+    {
         return false;
     }
     if class.field_count > 0 && class.fields_ptr.is_null() {

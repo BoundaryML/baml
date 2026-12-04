@@ -24,11 +24,18 @@
 //!    throws type; the entry sets `x21` to the live worker, which is the
 //!    indirect-call convention when a task moves between workers.
 //!
+//! A host error (reply status 2) becomes a `baml.errors.HostCallable` the
+//! library builds from the host's fields, thrown where the declared throws
+//! type accepts that class.
+//!
 //! A reply the library cannot accept (a result or thrown value of the wrong
-//! type, a throw where the type declares none, bytes that do not parse) is
-//! never thrown into compiled code: a catch-all arm would read it as the
-//! declared throws type. The running call ends instead, on the path a cancel
-//! takes, with status Refused and a message naming the host function.
+//! type, a throw or host error the throws type does not take, bytes that do
+//! not parse) is never thrown into compiled code: a catch-all arm would read
+//! it as the declared throws type. The running call ends instead, on the path
+//! a cancel takes, with status Panicked and a
+//! `baml.panics.HostContractViolation` naming the host function (a contract
+//! violation). Failures of the library's own (an argument it cannot copy)
+//! end it the same way with status Refused.
 //!
 //! No host thread touches a BAML value: the host only ever sees bytes.
 
@@ -46,7 +53,8 @@ use bex2_heap_types::{
 use bex2_scheduler::{BexTask, task_io_wait};
 
 use crate::{
-    decode::decode_result_value,
+    deadline::Refusal,
+    decode::{HostCtx, decode_host_error, decode_result_value},
     encode::Encoder,
     format::Writer,
     library::{EVENT_HOST_FN_DROPPED, Event, EventSink, Library, Status, active_library},
@@ -56,6 +64,9 @@ use crate::{
 pub const REPLY_RETURNED: u32 = 0;
 /// Status of a host reply: the function threw (bytes = one self-describing value, thrown in BAML).
 pub const REPLY_THREW: u32 = 1;
+/// Status of a host reply: the host raised an exception of its own (bytes = a
+/// `baml.errors.HostCallable` in the typed form, thrown in BAML).
+pub const REPLY_HOST_ERROR: u32 = 2;
 
 /// Creates the closure for host function `host_fn`, made by call `call`.
 pub fn new_host_closure(
@@ -221,9 +232,9 @@ unsafe fn raise_cancelled(lib: Option<&Library>, worker: *mut OSWorker) -> *mut 
     worker
 }
 
-/// Refuses what the host gave for a host-function call: ends the running
-/// call as Refused with `why` (see the module doc) and raises `Cancelled` in
-/// this task. Returns the worker.
+/// The library cannot make this host call: ends the running call as Refused
+/// with `why` (see the module doc) and raises `Cancelled` in this task.
+/// Returns the worker.
 ///
 /// # Safety
 /// `worker` is the live worker running `task`.
@@ -235,7 +246,38 @@ unsafe fn refuse(
     host_fn: u64,
     why: &str,
 ) -> *mut OSWorker {
-    lib.refuse_running_call(task, &format!("host function {host_fn}: {why}"));
+    let why = Refusal {
+        message: format!("host function {host_fn}: {why}"),
+        ..Refusal::default()
+    };
+    lib.refuse_running_call(task, why);
+    // SAFETY: forwarded contract.
+    unsafe { raise_cancelled(Some(lib), worker) }
+}
+
+/// The host's reply breaks the function type (a contract violation): ends
+/// the running call as Panicked with `baml.panics.HostContractViolation`
+/// (see the module doc) and raises `Cancelled` in this task. Returns the worker.
+///
+/// # Safety
+/// `worker` is the live worker running `task`.
+#[cfg(target_arch = "aarch64")]
+unsafe fn violation(
+    lib: &Library,
+    worker: *mut OSWorker,
+    task: *mut BexTask,
+    host_fn: u64,
+    why: &str,
+    class_name: Option<String>,
+    language: Option<String>,
+) -> *mut OSWorker {
+    let why = Refusal {
+        message: format!("host function {host_fn}: {why}"),
+        violation: true,
+        class_name,
+        language,
+    };
+    lib.refuse_running_call(task, why);
     // SAFETY: forwarded contract.
     unsafe { raise_cancelled(Some(lib), worker) }
 }
@@ -388,7 +430,12 @@ unsafe fn call_host(
         }
     };
     // 4. Check and build the answer on the live worker; store or throw it
-    //    before anything else allocates.
+    //    before anything else allocates. Host values in it report to the
+    //    running call.
+    let ctx = HostCtx {
+        sink: lib.events_sink(),
+        call,
+    };
     let ty = match status {
         REPLY_RETURNED => sig.ret,
         // A thrown value is checked against the declared throws type: compiled
@@ -402,31 +449,50 @@ unsafe fn call_host(
         REPLY_THREW => {
             // SAFETY: the live worker of the running task.
             return unsafe {
-                refuse(
+                violation(
                     lib,
                     w,
                     task,
                     host_fn,
                     "the host threw, and the function type declares no throws",
+                    None,
+                    None,
                 )
+            };
+        }
+        REPLY_HOST_ERROR => {
+            // SAFETY: the live worker of the running task.
+            let lw = unsafe { &mut *w };
+            return match decode_host_error(&lib.program, lib.handles(), &ctx, lw, &data, sig.throws)
+            {
+                Ok(v) => {
+                    lw.set_exception(v);
+                    w
+                }
+                // SAFETY: as above.
+                Err(r) => unsafe {
+                    violation(lib, w, task, host_fn, &r.why, r.class_name, r.language)
+                },
             };
         }
         _ => {
             // SAFETY: as above.
             return unsafe {
-                refuse(
+                violation(
                     lib,
                     w,
                     task,
                     host_fn,
                     &format!("the host replied with unknown status {status}"),
+                    None,
+                    None,
                 )
             };
         }
     };
     // SAFETY: the live worker of the running task.
     let lw = unsafe { &mut *w };
-    match decode_result_value(&lib.program, lib.handles(), lw, &data, ty) {
+    match decode_result_value(&lib.program, lib.handles(), &ctx, lw, &data, ty) {
         Ok(v) if status == REPLY_RETURNED => {
             // SAFETY: `out` is the caller's result slot; nothing allocated since `v` was built.
             unsafe { *out = v };
@@ -440,12 +506,14 @@ unsafe fn call_host(
             };
             // SAFETY: as above.
             return unsafe {
-                refuse(
+                violation(
                     lib,
                     w,
                     task,
                     host_fn,
                     &format!("the host's {what} does not fit the declared type: {e}"),
+                    None,
+                    None,
                 )
             };
         }

@@ -32,13 +32,26 @@ pub const CAUSE_TIMED_OUT: u8 = 2;
 /// The library refused a host function's reply (see `hostfn`).
 pub const CAUSE_REFUSED: u8 = 3;
 
+/// Why a call was refused (`CAUSE_REFUSED`).
+#[derive(Clone, Default)]
+pub struct Refusal {
+    pub message: String,
+    /// A host reply broke the function type (a contract violation): the call
+    /// ends Panicked with `baml.panics.HostContractViolation`, not Refused.
+    pub violation: bool,
+    /// The host exception's class and language, for a host error the throws
+    /// type refused.
+    pub class_name: Option<String>,
+    pub language: Option<String>,
+}
+
 /// Cancellation state of one call.
 pub struct CallControl {
     host: Arc<CancelTokenInner>,
     deadline: Option<Arc<CancelTokenInner>>,
     cause: AtomicU8,
     /// Why the call was refused (`CAUSE_REFUSED`).
-    refusal: Mutex<String>,
+    refusal: Mutex<Refusal>,
     /// The call's entry in the deadline timer, while armed.
     armed: Mutex<Option<Key>>,
 }
@@ -56,7 +69,7 @@ impl CallControl {
             host,
             deadline,
             cause: AtomicU8::new(CAUSE_NONE),
-            refusal: Mutex::new(String::new()),
+            refusal: Mutex::new(Refusal::default()),
             armed: Mutex::new(None),
         });
         (ctl, task_token)
@@ -82,22 +95,22 @@ impl CallControl {
         self.fire(sched, CAUSE_CANCELLED);
     }
 
-    /// Ends the call as Refused with `why` (through the host token, as a
+    /// Ends the call as refused with `why` (through the host token, as a
     /// cancel does), unless another cause came first.
-    pub fn refuse(&self, sched: &Scheduler, why: &str) {
-        let mut msg = self
+    pub fn refuse(&self, sched: &Scheduler, why: Refusal) {
+        let mut cur = self
             .refusal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.cause.load(Ordering::Acquire) == CAUSE_NONE && msg.is_empty() {
-            why.clone_into(&mut msg);
+        if self.cause.load(Ordering::Acquire) == CAUSE_NONE && cur.message.is_empty() {
+            *cur = why;
         }
-        drop(msg);
+        drop(cur);
         self.fire(sched, CAUSE_REFUSED);
     }
 
-    /// The message of a refused call.
-    pub fn refusal(&self) -> String {
+    /// Why the call was refused.
+    pub fn refusal(&self) -> Refusal {
         self.refusal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -273,6 +273,11 @@ pub(crate) struct ReachableSet {
     pub io_types: IoTypes,
     /// `true` iff any reachable function calls a `bex2_io` builtin.
     pub needs_io_runtime: bool,
+    /// `baml.errors.HostCallable`, `baml.host.Value` and
+    /// `baml.panics.HostContractViolation`, kept (and listed for the library's
+    /// `describe`) when an exported signature can carry host functions or host
+    /// values: a shared library builds them from host bytes.
+    pub host_types: Vec<TypeDefId>,
     /// Custom hooks (`FromJson`, `ToJson`, `Equals`, `ToString`, `cleanup`)
     /// resolved per reachable class.
     pub class_hooks: FxHashMap<TypeDefId, ClassHooks>,
@@ -355,6 +360,36 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
         state.enqueue_global(gid);
     }
 
+    // A shared library builds `baml.errors.HostCallable` (from a host error),
+    // `baml.host.Value` (from a host value) and reports
+    // `baml.panics.HostContractViolation` (a host reply it cannot accept)
+    // wherever a host function or a host value can enter: keep them when an
+    // exported signature has a function type, `unknown` or `baml.host.Value`.
+    let mut host_types = Vec::new();
+    let candidates = discover_host_boundary_types(program);
+    let host_value = candidates
+        .iter()
+        .find(|(n, _)| *n == "Value")
+        .map(|(_, t)| *t);
+    let needs = roots.funcs.iter().any(|&fid| {
+        let (_, lf) = program.func(fid);
+        lf.body.signature.as_ref().is_some_and(|sig| {
+            sig.param_types
+                .iter()
+                .chain(std::iter::once(&sig.return_type))
+                .any(|t| {
+                    let key = template_to_type_key(program, t);
+                    carries_host_values(program, &key, host_value, &mut BTreeSet::new())
+                })
+        })
+    });
+    if needs {
+        for (_, tid) in candidates {
+            state.register_type_key(&TypeKey::Class(tid, Vec::new()));
+            host_types.push(tid);
+        }
+    }
+
     // 2. Seed all `$init` functions in `program.init_order`.
     let mut init_funcs = Vec::new();
     for &pkg_idx in &program.init_order {
@@ -369,7 +404,83 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
     state.run_worklist();
 
     // 4. Finalize deterministic sorted tables.
-    state.finish(init_funcs)
+    let mut set = state.finish(init_funcs);
+    set.host_types = host_types;
+    set
+}
+
+/// `baml.errors.HostCallable`, `baml.host.Value` and
+/// `baml.panics.HostContractViolation`, when the program has them (by name).
+fn discover_host_boundary_types(program: &LinkedMirProgram) -> Vec<(&'static str, TypeDefId)> {
+    let mut found = Vec::new();
+    for pkg in &program.packages {
+        if !matches!(
+            pkg.kind,
+            PackageKind::Language(baml_base::LangPackage::Baml)
+        ) {
+            continue;
+        }
+        for raw in pkg.type_def_range.clone() {
+            let tid = TypeDefId::new(raw);
+            let (_, td) = program.type_def(tid);
+            let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
+            match (ns.as_slice(), td.name.as_str()) {
+                (["errors"], "HostCallable") => found.push(("HostCallable", tid)),
+                (["host"], "Value") => found.push(("Value", tid)),
+                (["panics"], "HostContractViolation") => {
+                    found.push(("HostContractViolation", tid));
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// Whether a value of type `key` can hold a host function or a host value:
+/// it mentions a function type, `unknown` or `baml.host.Value`, also through
+/// the fields of the classes it names.
+fn carries_host_values(
+    program: &LinkedMirProgram,
+    key: &TypeKey,
+    host_value: Option<TypeDefId>,
+    seen: &mut BTreeSet<TypeDefId>,
+) -> bool {
+    match key {
+        TypeKey::Function | TypeKey::Unknown => true,
+        TypeKey::Class(tid, args) => {
+            if Some(*tid) == host_value {
+                return true;
+            }
+            if args
+                .iter()
+                .any(|a| carries_host_values(program, a, host_value, seen))
+            {
+                return true;
+            }
+            if !seen.insert(*tid) {
+                return false;
+            }
+            let LocalTypeDecl::Class(class) = &program.type_def(*tid).1.decl else {
+                return false;
+            };
+            class.fields.iter().any(|f| {
+                let fk = runtime_ty_to_type_key(program, &f.ty);
+                carries_host_values(program, &fk, host_value, seen)
+            })
+        }
+        TypeKey::Interface(_, items) | TypeKey::Tuple(items) | TypeKey::Union(items) => items
+            .iter()
+            .any(|i| carries_host_values(program, i, host_value, seen)),
+        TypeKey::Array(inner) | TypeKey::Optional(inner) => {
+            carries_host_values(program, inner, host_value, seen)
+        }
+        TypeKey::Map(k, v) => {
+            carries_host_values(program, k, host_value, seen)
+                || carries_host_values(program, v, host_value, seen)
+        }
+        _ => false,
+    }
 }
 
 /// Converts a [`TyTemplate`] into its canonical [`TypeKey`].
@@ -2021,6 +2132,7 @@ impl<'a> ReachState<'a> {
             json_types,
             io_types,
             needs_io_runtime: self.needs_io_runtime,
+            host_types: Vec::new(),
             class_hooks: self.class_hooks,
             interface_rules,
             init_funcs,

@@ -148,7 +148,11 @@ class Library:
         size = lib.baml_lib_describe(None, 0)
         doc = ctypes.create_string_buffer(size)
         lib.baml_lib_describe(doc, size)
-        self.ids = {f["name"]: f["id"] for f in json.loads(doc.raw)["functions"]}
+        described = json.loads(doc.raw)
+        # This host is written for format 5 (baml_lib.h): refuse any other.
+        if described.get("format") != 5:
+            raise RuntimeError(f"library format {described.get('format')}, this host reads 5")
+        self.ids = {f["name"]: f["id"] for f in described["functions"]}
         self.lib, self.buf = lib, ctypes.create_string_buffer(4096)
         self.pending = {}  # call id -> asyncio.Future
         self.host_fns = {}  # host function id -> Python callable (int -> int here)

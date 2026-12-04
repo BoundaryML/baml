@@ -40,6 +40,7 @@ use serde_json::json;
 use crate::{
     deadline::{
         CAUSE_CANCELLED, CAUSE_NONE, CAUSE_REFUSED, CAUSE_TIMED_OUT, CallControl, DeadlineTimer,
+        Refusal,
     },
     decode::{HostCtx, decode_arguments, decode_callable_arguments},
     encode::Encoder,
@@ -86,6 +87,9 @@ pub const EVENT_HOST_CALL: u32 = 2;
 pub const EVENT_HOST_FN_DROPPED: u32 = 3;
 /// A task a call started ended with an error nobody awaited.
 pub const EVENT_UNHANDLED: u32 = 4;
+/// The collector freed a host value (`host_fn` = its token); the host
+/// counts one fewer reference to that token.
+pub const EVENT_HOST_VALUE_DROPPED: u32 = 5;
 
 /// What `next_event` reports about an event (its bytes are copied separately).
 #[derive(Clone, Copy)]
@@ -1068,11 +1072,12 @@ impl Library {
         }
     }
 
-    /// Ends the call that `task` runs as Refused with `why` (a host reply the
-    /// library cannot accept), on the path a cancel takes. When that call has
-    /// already finished, only `task` is cancelled. On the task's worker.
+    /// Ends the call that `task` runs, on the path a cancel takes: as
+    /// Panicked with `baml.panics.HostContractViolation` for a host reply the
+    /// library cannot accept (`why.violation`), else as Refused. When that
+    /// call has already finished, only `task` is cancelled. On the task's worker.
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-    pub fn refuse_running_call(&self, task: *mut BexTask, why: &str) {
+    pub fn refuse_running_call(&self, task: *mut BexTask, why: Refusal) {
         // SAFETY: the running task's slot (we are on its worker).
         let (call, own) = unsafe { ((*task).call_tag, (*task).cancel_token.clone()) };
         let ctl = self
@@ -1099,6 +1104,12 @@ impl Library {
             .unwrap()
             .get(&call)
             .is_some_and(|e| e.ctl.cause() == CAUSE_REFUSED)
+    }
+
+    /// The event queue, for drop notices of values made from host bytes.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub fn events_sink(&self) -> Arc<EventSink> {
+        Arc::clone(&self.events)
     }
 
     /// A `baml.panics.Cancelled` value, as a cancelled wait raises it.
@@ -1262,14 +1273,21 @@ impl Library {
         cause: u8,
         ctl: &CallControl,
     ) -> (Status, Vec<u8>) {
-        // A cancelled or timed-out call reports so even if BAML code caught the
-        // cancellation and returned normally: the host asked for it to stop.
-        // When both fired, the first one decides.
-        if let Some(end) = ended_by(cause, ctl) {
-            return end;
-        }
         // SAFETY: live task slot.
         let t = unsafe { &*task };
+        // The status says what ended the call. A refused host reply ends it
+        // whatever its code did after. A cancel or deadline ends it only when
+        // the cancellation it raised where the code waited ended the task
+        // (when both fired, the first decides); a task that ran to its end,
+        // computing without waiting or catching the cancellation, reports
+        // its value, as today's back end does.
+        let ended_by_cause = cause == CAUSE_REFUSED
+            || (cause != CAUSE_NONE
+                && t.has_exception != 0
+                && self.sched().is_cancelled_exception(t.thrown_value));
+        if ended_by_cause && let Some(end) = ended_by(&self.program, cause, ctl) {
+            return end;
+        }
         let mut enc = Encoder::new(&self.program, &self.handles, worker).with_origin(origin);
         if t.has_exception == 0 {
             // SAFETY: `boot_out` is the rooted result; encoding does not allocate
@@ -1317,13 +1335,86 @@ impl Library {
 
 /// The status of a call that a cause ended (cancel, deadline, refused host
 /// reply), whatever its task did afterwards.
-fn ended_by(cause: u8, ctl: &CallControl) -> Option<(Status, Vec<u8>)> {
+fn ended_by(program: &Program, cause: u8, ctl: &CallControl) -> Option<(Status, Vec<u8>)> {
     match cause {
         CAUSE_CANCELLED => Some((Status::Cancelled, Vec::new())),
         CAUSE_TIMED_OUT => Some((Status::TimedOut, Vec::new())),
-        CAUSE_REFUSED => Some((Status::Refused, ctl.refusal().into_bytes())),
+        CAUSE_REFUSED => {
+            let r = ctl.refusal();
+            match r
+                .violation
+                .then(|| contract_violation(program, &r))
+                .flatten()
+            {
+                Some(bytes) => Some((Status::Panicked, bytes)),
+                None => Some((Status::Refused, r.message.into_bytes())),
+            }
+        }
         _ => None,
     }
+}
+
+/// `baml.panics.HostContractViolation { message, class_name?, language? }`,
+/// self-describing (tag 10 when listed, else tag 13), or `None` when the
+/// program has no such class (or it is not shaped as expected).
+fn contract_violation(program: &Program, r: &Refusal) -> Option<Vec<u8>> {
+    use crate::format::{Writer, dyn_tag};
+    let class = program.contract_violation;
+    if class.is_null() {
+        return None;
+    }
+    // SAFETY: a static class object of the program.
+    let fields = crate::program::class_fields(unsafe { &*class });
+    let value = |name: &str| -> Option<Option<&str>> {
+        match name {
+            "message" => Some(Some(r.message.as_str())),
+            "class_name" => Some(r.class_name.as_deref()),
+            "language" => Some(r.language.as_deref()),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(64 + r.message.len());
+    let listed = program.type_id_of(class);
+    match listed {
+        Some(id) => {
+            out.put_u8(dyn_tag::INSTANCE);
+            out.put_u32(id);
+        }
+        None => {
+            out.put_u8(dyn_tag::UNLISTED_INSTANCE);
+            out.put_blob(program.qualified_name(class).as_bytes())
+                .ok()?;
+            out.put_count(fields.len()).ok()?;
+        }
+    }
+    for fd in fields {
+        // SAFETY: static field name and type.
+        let (name, ty) = unsafe { (static_str(fd.name_ptr, fd.name_len), &*fd.ty) };
+        let v = value(name)?;
+        let optional = ty.kind == bex2_heap_types::object::TypeKind::Optional;
+        if listed.is_some() {
+            // Typed form: `string`, or `string?` (a presence byte).
+            match (optional, v) {
+                (false, Some(s)) => out.put_blob(s.as_bytes()).ok()?,
+                (true, None) => out.put_u8(0),
+                (true, Some(s)) => {
+                    out.put_u8(1);
+                    out.put_blob(s.as_bytes()).ok()?;
+                }
+                (false, None) => return None,
+            }
+        } else {
+            out.put_blob(name.as_bytes()).ok()?;
+            match v {
+                Some(s) => {
+                    out.put_u8(dyn_tag::STRING);
+                    out.put_blob(s.as_bytes()).ok()?;
+                }
+                None => out.put_u8(dyn_tag::NULL),
+            }
+        }
+    }
+    Some(out)
 }
 
 /// `baml.panics.Exit { code }` → its code.
@@ -1700,7 +1791,7 @@ impl ServiceCall for Request {
                 (Ok(func), _) => decode_arguments(
                     &lib.program,
                     &lib.handles,
-                    Some(&host),
+                    &host,
                     &mut *worker,
                     func,
                     bytes,
@@ -1729,6 +1820,7 @@ impl ServiceCall for Request {
                     decode_callable_arguments(
                         &lib.program,
                         &lib.handles,
+                        &host,
                         &mut *worker,
                         layout.sig,
                         bytes,
@@ -1765,9 +1857,8 @@ impl ServiceCall for Request {
         }
         let cause = self.ctl.cause();
         let (status, bytes) = match outcome {
-            ServiceOutcome::Refused(why) => {
-                ended_by(cause, &self.ctl).unwrap_or((Status::Refused, why.into_bytes()))
-            }
+            ServiceOutcome::Refused(why) => ended_by(&self.lib.program, cause, &self.ctl)
+                .unwrap_or((Status::Refused, why.into_bytes())),
             ServiceOutcome::Completed => {
                 let return_ty = match self.target {
                     Target::Export(f, _) => f.return_ty,
