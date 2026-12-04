@@ -1124,7 +1124,11 @@ impl Scheduler {
                         self.push_global(task);
                         return;
                     }
-                    // Fast inline resume on the same worker!
+                    // Fast inline resume on the same worker. Poll a safepoint
+                    // first (one atomic load): a task that resumes itself over
+                    // and over (an I/O wait whose flag is already set) must not
+                    // keep a collection waiting.
+                    worker.poll_safepoint();
                     continue;
                 }
                 StepNext::RunTask(next_task) => {

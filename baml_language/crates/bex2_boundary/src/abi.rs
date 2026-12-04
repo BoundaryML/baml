@@ -17,7 +17,9 @@ use std::{
 
 use bex2_heap_types::exports::{ExportExt, ExportTable, UnwindTable};
 
-use crate::library::{Config, EventHeader, Library, ProgramTables, Status, SyncOutcome};
+use crate::library::{
+    Config, EventHeader, Library, ProgramTables, ReplyError, Status, SyncOutcome,
+};
 
 pub const BAML_LIB_OK: i32 = 0;
 pub const BAML_LIB_TOO_SMALL: i32 = 1;
@@ -27,6 +29,7 @@ pub const BAML_LIB_UNKNOWN_CALL: i32 = 4;
 pub const BAML_LIB_UNKNOWN_HANDLE: i32 = 5;
 pub const BAML_LIB_HOST_CALL: i32 = 6;
 pub const BAML_LIB_UNKNOWN_REPLY: i32 = 7;
+pub const BAML_LIB_WRONG_REPLY: i32 = 8;
 pub const BAML_LIB_ERR_NOT_INITIALIZED: i32 = -1;
 pub const BAML_LIB_ERR_INVALID_ARGUMENT: i32 = -2;
 pub const BAML_LIB_ERR_INIT_FAILED: i32 = -3;
@@ -234,10 +237,14 @@ unsafe fn write_message(msg: &str, out: *mut u8, cap: usize, len: *mut usize) {
     }
 }
 
-/// Stops the workers and frees the runtime. Threads may be inside
-/// `baml_lib_call_sync`: shutdown waits until each one is waiting or done
-/// (a call that computes without waiting finishes first), and a waiting one
-/// returns `Cancelled`. No other `baml_lib_*` call may run concurrently.
+/// Stops the workers and frees the runtime. Any other `baml_lib_*` function
+/// may run on another thread meanwhile (as the header says): each holds a
+/// counted reference (`lib_arc`), and the ones that use the scheduler
+/// (calls, `cancel`, the reply functions) are counted in `Library::active`,
+/// which `stop` waits for before it frees the scheduler. Threads inside
+/// `baml_lib_call_sync` or `baml_lib_reply_sync`: shutdown waits until each
+/// one is waiting or done (a call that computes without waiting finishes
+/// first), and a waiting one returns `Cancelled`.
 #[unsafe(no_mangle)]
 pub extern "C" fn baml_lib_shutdown() {
     guard((), || {
@@ -459,10 +466,9 @@ pub unsafe extern "C" fn baml_lib_host_reply(
         let Some(data) = (unsafe { input(bytes, len) }) else {
             return BAML_LIB_ERR_INVALID_ARGUMENT;
         };
-        if lib.host_reply(reply, status, data) {
-            BAML_LIB_OK
-        } else {
-            BAML_LIB_UNKNOWN_REPLY
+        match lib.host_reply(reply, status, data) {
+            Ok(()) => BAML_LIB_OK,
+            Err(e) => reply_error(e),
         }
     })
 }
@@ -504,10 +510,17 @@ pub unsafe extern "C" fn baml_lib_reply_sync(
         };
         match lib.reply_sync(reply, status, data) {
             // SAFETY: caller contract.
-            Some((call, outcome)) => unsafe { report_sync(&lib, call, outcome, buf, result) },
-            None => BAML_LIB_UNKNOWN_REPLY,
+            Ok((call, outcome)) => unsafe { report_sync(&lib, call, outcome, buf, result) },
+            Err(e) => reply_error(e),
         }
     })
+}
+
+fn reply_error(e: ReplyError) -> i32 {
+    match e {
+        ReplyError::Unknown => BAML_LIB_UNKNOWN_REPLY,
+        ReplyError::WrongFunction => BAML_LIB_WRONG_REPLY,
+    }
 }
 
 /// Copies a result kept by `baml_lib_call_sync` into `out` and forgets it.

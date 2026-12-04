@@ -1076,6 +1076,88 @@ function make_adder(n: int) -> (int) -> int throws never {
 }
 function get_add2() -> (int, int) -> int throws never { add2 }
 function apply(f: (int) -> int, x: int) -> int { f(x) }
+class Other {
+    msg: string,
+    extra: int,
+}
+function make_thrower_other() -> ((int) -> int throws Other) throws never {
+    (x: int) -> int throws Other { throw Other { msg: "other!", extra: x } }
+}
+function make_thrower_boom() -> ((int) -> int throws Boom) throws never {
+    (x: int) -> int throws Boom { throw Boom { code: x, msg: "boom" } }
+}
+function catch_code(f: (int) -> int throws Boom) -> int {
+    f(1) catch (e) { _ => e.code }
+}
+function apply_never(f: (int) -> int throws never, x: int) -> int { f(x) }
+function make_throw_enum() -> ((int) -> int throws Color) throws never {
+    (x: int) -> int throws Color {
+        let c: Color = Color.Green;
+        throw c
+    }
+}
+function make_throw_str() -> ((int) -> int throws string) throws never {
+    (x: int) -> int throws string { throw "s" }
+}
+function catch_any(f: (int) -> int) -> string {
+    let r = {
+        let _ = f(1);
+        "none"
+    } catch (e) {
+        _ => {
+            let bound = e;
+            match (bound) {
+                let b: Boom => `boom ${b.code} ${b.msg}`,
+                let c: Color => "color",
+                let s: string => `str ${s}`,
+                _ => "other",
+            }
+        },
+    };
+    r
+}
+function return_caught(f: (int) -> int) -> unknown {
+    let r: unknown = {
+        let _ = f(1);
+        null
+    } catch (e) {
+        _ => e,
+    };
+    r
+}
+function rethrow_caught(f: (int) -> int) -> int {
+    let r = {
+        f(1)
+    } catch (e) {
+        _ => throw e,
+    };
+    r
+}
+class Holder {
+    _f: (int) -> int throws never,
+}
+function make_holder(f: (int) -> int throws never) -> Holder throws never { Holder { _f: f } }
+function holder_run(h: Holder, x: int) -> int {
+    let g = h._f;
+    g(x)
+}
+function call_later(f: (int) -> int throws never, ms: int) -> int {
+    let _t = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+        f(1)
+    };
+    0
+}
+function churn(n: int) -> int throws never {
+    let i = 0;
+    let total = 0;
+    while (i < n) {
+        let xs = [i, i + 1, i + 2];
+        total += xs.length();
+        i += 1;
+    }
+    total
+}
 function apply_str(f: (string) -> string, s: string) -> string { f(s) }
 function apply_first(fs: ((int) -> int throws never)[], x: int) -> int { fs[0](x) }
 function apply_hof(g: ((int) -> int throws never) -> int) -> int { g((x: int) -> int { x + 1 }) }
@@ -1087,6 +1169,11 @@ function lit_big(x: 5n) -> 5n throws never { x }
 function big_lit() -> bigint throws never { 9223372036854775808n }
 function big_neg_lit() -> bigint throws never { -170141183460469231731687303715884105727n }
 function big_lit_text() -> string throws never { `${9223372036854775808n}` }
+function big_lists(flag: bool) -> 1n[] | 2n[] throws never {
+    let one: 1n[] = [1n];
+    let two: 2n[] = [2n];
+    if (flag) { one } else { two }
+}
 function pick_big(flag: bool) -> 1n | 2n throws never {
     if (flag) { 1n } else { 2n }
 }
@@ -3426,13 +3513,12 @@ fn shared_function_values_are_checked_against_their_types() {
             h.sync("apply_hof", &host_fn_arg(W::new(), 600).bytes()),
             "exact",
         );
-        // A reply of the wrong type is an error in BAML, not a wrong value.
+        // A reply of the wrong type is never given to BAML code (a catch-all
+        // arm would read it as the declared type): the call is refused.
         h.add_host_fn(601, |_| Some((0, W::new().u8(4).str("not an int").bytes())));
-        let v = h.returned(
-            "call_catch",
-            h.run("call_catch", &host_fn_arg(W::new(), 601).bytes()),
-        );
-        assert_eq!(v, json!("caught"));
+        let r = h.run("call_catch", &host_fn_arg(W::new(), 601).bytes());
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        assert!(text(&r).contains("host function 601"), "{}", text(&r));
     }
     assert_eq!(h.release(add10), OK);
 }
@@ -3809,4 +3895,601 @@ fn shared_unions_cross_flat() {
         assert_eq!(r.0, THREW, "{}", text(&r));
         assert_eq!(r.1, thrown);
     }
+}
+
+// ============================================================================
+// Fix pass on step 2: host calls, throws types, shutdown races
+// ============================================================================
+
+const HOST_CALL: i32 = 6;
+const UNKNOWN_REPLY: i32 = 7;
+const WRONG_REPLY: i32 = 8;
+
+type ReplySyncFn =
+    unsafe extern "C" fn(u64, u32, *const u8, usize, *mut u8, usize, *mut Res) -> i32;
+
+impl Host {
+    /// `baml_lib_call_sync` with its return code; a host call is returned, not served.
+    fn sync_rc(&self, name: &str, args: &[u8], timeout_ms: u64) -> (i32, Res, Vec<u8>) {
+        let mut out = vec![0u8; 256];
+        let mut res = Res::default();
+        // SAFETY: valid buffers.
+        let rc = unsafe {
+            (self.call_sync_fn)(
+                0,
+                self.id(name),
+                args.as_ptr(),
+                args.len(),
+                timeout_ms,
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut res,
+            )
+        };
+        out.truncate((res.len as usize).min(out.len()));
+        (rc, res, out)
+    }
+
+    /// `baml_lib_reply_sync` with its return code.
+    fn reply_sync_rc(&self, reply: u64, status: u32, bytes: &[u8]) -> (i32, Res, Vec<u8>) {
+        let mut out = vec![0u8; 256];
+        let mut res = Res::default();
+        // SAFETY: the symbol has this C signature; valid buffers.
+        let rc = unsafe {
+            let f: ReplySyncFn = *self.lib.get(b"baml_lib_reply_sync").unwrap();
+            f(
+                reply,
+                status,
+                bytes.as_ptr(),
+                bytes.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut res,
+            )
+        };
+        out.truncate((res.len as usize).min(out.len()));
+        (rc, res, out)
+    }
+}
+
+/// `Boom { code, msg }` as a self-describing map (converted to the class).
+fn dyn_boom(code: i64, msg: &str) -> Vec<u8> {
+    W::new()
+        .u8(8)
+        .u32(2)
+        .u8(4)
+        .str("code")
+        .u8(2)
+        .i64(code)
+        .u8(4)
+        .str("msg")
+        .u8(4)
+        .str(msg)
+        .bytes()
+}
+
+/// Item 1: a function type's throws type is part of its identity. A function
+/// value that throws `Other` is refused where `throws Boom` is declared
+/// (a catch-all arm would read the `Other` as a `Boom`: a heap address or a
+/// crash), and accepted where the throws type is the same.
+#[test]
+fn shared_throws_type_is_part_of_a_function_type() {
+    let h = main_host();
+    assert_eq!(
+        h.func("make_thrower_other")["returns"]["throws"]["name"],
+        "Other"
+    );
+    assert_eq!(
+        h.func("catch_code")["params"][0]["type"]["throws"]["name"],
+        "Boom"
+    );
+    let other = handle_of(&h.returned("make_thrower_other", h.sync("make_thrower_other", &[])));
+    let r = h.sync("catch_code", &W::new().arg().u8(0).u64(other).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    let waits = text(&r).contains("cannot switch tasks");
+    assert!(
+        text(&r).contains("not issued with this parameter's exact type")
+            || (waits && !cfg!(target_arch = "aarch64")),
+        "{}",
+        text(&r)
+    );
+    let boom = handle_of(&h.returned("make_thrower_boom", h.sync("make_thrower_boom", &[])));
+    let r = h.sync("catch_code", &W::new().arg().u8(0).u64(boom).bytes());
+    if cfg!(target_arch = "aarch64") {
+        assert_eq!(h.returned("catch_code", r), json!(1));
+    } else {
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+    }
+    assert_eq!(h.release(other), OK);
+    assert_eq!(h.release(boom), OK);
+}
+
+/// Item 1: a host function's answer is checked against the whole function
+/// type. A thrown value must fit the declared throws type; a throw where the
+/// type declares none, a result or thrown value of the wrong type, and bytes
+/// that do not parse are never given to BAML code: the call ends Refused,
+/// naming the host function, through events and through `call_sync` alike.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_replies_are_checked_against_the_function_type() {
+    let h = main_host();
+    h.add_host_fn(610, |_| Some((1, dyn_boom(7, "x"))));
+    let v = h.returned(
+        "catch_code",
+        h.run("catch_code", &host_fn_arg(W::new(), 610).bytes()),
+    );
+    assert_eq!(v, json!(7));
+    let refused = |r: (u32, Vec<u8>), id: u64, why: &str| {
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        let t = text(&r);
+        assert!(
+            t.contains(&format!("host function {id}")) && t.contains(why),
+            "{t}"
+        );
+    };
+    // A thrown int where `throws Boom` is declared (it crashed the process).
+    h.add_host_fn(611, |_| Some((1, dyn_int(0x4141_4141_4141))));
+    refused(
+        h.run("catch_code", &host_fn_arg(W::new(), 611).bytes()),
+        611,
+        "thrown value",
+    );
+    // A string result where `int` is declared, under a catch-all arm.
+    h.add_host_fn(612, |_| Some((0, W::new().u8(4).str("seven").bytes())));
+    refused(
+        h.run("catch_code", &host_fn_arg(W::new(), 612).bytes()),
+        612,
+        "result",
+    );
+    // A throw where the function type says `throws never`.
+    h.add_host_fn(613, |_| Some((1, W::new().u8(4).str("x").bytes())));
+    refused(
+        h.run(
+            "apply_never",
+            &host_fn_arg(W::new(), 613).arg().i64(1).bytes(),
+        ),
+        613,
+        "declares no throws",
+    );
+    // Bytes that do not parse.
+    h.add_host_fn(614, |_| Some((0, vec![0xff])));
+    refused(
+        h.run("catch_code", &host_fn_arg(W::new(), 614).bytes()),
+        614,
+        "does not fit",
+    );
+    // The same through `call_sync` and `reply_sync`.
+    let (rc, res, _) = h.sync_rc("catch_code", &host_fn_arg(W::new(), 615).bytes(), 0);
+    assert_eq!(rc, HOST_CALL);
+    let (rc, res, out) = h.reply_sync_rc(res.reply, 1, &dyn_int(5));
+    assert_eq!(rc, OK);
+    let r = (res.status, out);
+    refused(r, 615, "thrown value");
+}
+
+/// Item 4: a host call belongs to the call that runs it. A host function kept
+/// in an object by one call and called by a later `call_sync` comes back
+/// through that `call_sync` (a host that only uses `call_sync` used to hang);
+/// as an event it carries the running call's id, which can be a call that
+/// already returned (a task it spawned outlives it).
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_host_calls_belong_to_the_running_call() {
+    let h = main_host();
+    let holder = handle_of(&h.returned(
+        "make_holder",
+        h.sync("make_holder", &host_fn_arg(W::new(), 620).bytes()),
+    ));
+    let args = W::new().arg().u64(holder).arg().i64(3).bytes();
+    let (rc, res, out) = h.sync_rc("holder_run", &args, 0);
+    assert_eq!(rc, HOST_CALL, "the host call came through another way");
+    assert_eq!(res.host_fn, 620);
+    assert_eq!(host_int_arg(&out), 3);
+    let (rc, res, out) = h.reply_sync_rc(res.reply, 0, &dyn_int(42));
+    assert_eq!((rc, res.status), (OK, RETURNED));
+    assert_eq!(out, 42i64.to_le_bytes());
+    // Async: the event names the running call, not `make_holder`'s.
+    h.add_host_fn(620, |args| Some((0, dyn_int(host_int_arg(args) * 10))));
+    let c = h.call(
+        "holder_run",
+        &W::new().arg().u64(holder).arg().i64(4).bytes(),
+    );
+    assert_eq!(
+        h.returned("holder_run", h.wait(c, Duration::from_secs(60))),
+        json!(40)
+    );
+    assert!(
+        h.seen_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|x| x.0 == c && x.2 == 620)
+    );
+    // A task that outlives its call: the event names the finished call.
+    h.add_host_fn(621, |_| Some((0, dyn_int(1))));
+    let c = h.call(
+        "call_later",
+        &host_fn_arg(W::new(), 621).arg().i64(50).bytes(),
+    );
+    assert_eq!(
+        h.returned("call_later", h.wait(c, Duration::from_secs(60))),
+        json!(0)
+    );
+    assert!(h.wait_for(Duration::from_secs(30), |h| {
+        h.seen_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|x| x.0 == c && x.2 == 621)
+    }));
+    assert_eq!(h.release(holder), OK);
+}
+
+/// Item 3: `baml_lib_reply_sync` from a thread other than the one that called
+/// `call_sync` waits for the call itself and returns its result (it used to
+/// block for ever).
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_reply_sync_from_another_thread() {
+    let h = main_host();
+    let (rc, res, _) = h.sync_rc("apply", &host_fn_arg(W::new(), 630).arg().i64(5).bytes(), 0);
+    assert_eq!(rc, HOST_CALL);
+    let reply = res.reply;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h2 = Arc::clone(&h);
+    thread::spawn(move || {
+        let (rc, res, out) = h2.reply_sync_rc(reply, 0, &dyn_int(50));
+        let _ = tx.send((rc, res.status, out));
+    });
+    let (rc, status, out) = rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("reply_sync from another thread never returned");
+    assert_eq!((rc, status), (OK, RETURNED));
+    assert_eq!(out, 50i64.to_le_bytes());
+}
+
+/// Item 10: each reply function answers only its own host calls (nothing is
+/// delivered otherwise), and a sync call whose deadline passes during an
+/// unanswered host call still reports `TimedOut` to its `reply_sync`, after
+/// which nothing is left of it.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_reply_functions_and_sync_deadlines() {
+    let h = main_host();
+    // A host call that `call_sync` returned: `host_reply` refuses it.
+    let (rc, res, _) = h.sync_rc("apply", &host_fn_arg(W::new(), 640).arg().i64(1).bytes(), 0);
+    assert_eq!(rc, HOST_CALL);
+    assert_eq!(h.host_reply(res.reply, 0, &dyn_int(9)), WRONG_REPLY);
+    let (rc, res, out) = h.reply_sync_rc(res.reply, 0, &dyn_int(10));
+    assert_eq!((rc, res.status), (OK, RETURNED));
+    assert_eq!(out, 10i64.to_le_bytes());
+    // An event's host call: `reply_sync` refuses it and delivers nothing.
+    h.add_host_fn(641, |_| None);
+    let c = h.call("apply", &host_fn_arg(W::new(), 641).arg().i64(1).bytes());
+    assert!(h.wait_for(Duration::from_secs(30), |h| {
+        h.seen_calls.lock().unwrap().iter().any(|x| x.0 == c)
+    }));
+    let reply = h
+        .seen_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|x| x.0 == c)
+        .unwrap()
+        .1;
+    let (rc, ..) = h.reply_sync_rc(reply, 0, &dyn_int(1));
+    assert_eq!(rc, WRONG_REPLY);
+    assert_eq!(h.host_reply(reply, 0, &dyn_int(20)), OK);
+    assert_eq!(
+        h.returned("apply", h.wait(c, Duration::from_secs(60))),
+        json!(20)
+    );
+    // A deadline during an unanswered host call of a `call_sync`.
+    let (rc, res, _) = h.sync_rc(
+        "apply",
+        &host_fn_arg(W::new(), 642).arg().i64(1).bytes(),
+        100,
+    );
+    assert_eq!(rc, HOST_CALL);
+    thread::sleep(Duration::from_millis(400));
+    let (rc, res2, _) = h.reply_sync_rc(res.reply, 0, &dyn_int(1));
+    assert_eq!((rc, res2.status), (OK, TIMED_OUT));
+    assert_eq!(res2.call, res.call);
+    let (rc, ..) = h.reply_sync_rc(res.reply, 0, &dyn_int(1));
+    assert_eq!(rc, UNKNOWN_REPLY);
+}
+
+const DIGEST_SIG_A: &str = r#"
+function k(f: (int) -> int throws never, x: int) -> int throws never { x }
+function mk() -> (int) -> int throws never { (x: int) -> int { x } }
+"#;
+const DIGEST_SIG_B: &str = r#"
+function k(f: (string) -> bool throws never, x: int) -> int throws never { x }
+function mk() -> (int) -> int throws never { (x: int) -> int { x } }
+"#;
+const DIGEST_SIG_C: &str = r#"
+function k(f: (int) -> int throws never, x: int) -> int throws never { x }
+function mk() -> (string, string) -> string throws never { (a: string, b: string) -> string { a } }
+"#;
+const DIGEST_DEFAULT_A: &str = r#"
+function d(a: int, b: int = 10) -> int throws never { a + b }
+"#;
+const DIGEST_DEFAULT_B: &str = r#"
+function d(a: int, b: int = 11) -> int throws never { a + b }
+"#;
+const DIGEST_DEFAULT_SPACES: &str = r#"
+function d(a: int, b: int =   10) -> int throws never { a + b }
+"#;
+
+/// Item 9: `describe` writes a function type in full (parameters, result,
+/// throws) and which default each parameter has, so the digest changes with
+/// a function type or a default value, and not with spacing.
+#[test]
+fn shared_digest_covers_function_types_and_defaults() {
+    let a = digest_of("digest_sig_a", DIGEST_SIG_A);
+    assert_ne!(digest_of("digest_sig_b", DIGEST_SIG_B), a);
+    assert_ne!(digest_of("digest_sig_c", DIGEST_SIG_C), a);
+    let d = digest_of("digest_default_a", DIGEST_DEFAULT_A);
+    assert_ne!(digest_of("digest_default_b", DIGEST_DEFAULT_B), d);
+    assert_eq!(digest_of("digest_default_spaces", DIGEST_DEFAULT_SPACES), d);
+    let h = main_host();
+    assert_eq!(
+        h.func("apply")["params"][0]["type"],
+        json!({
+            "kind": "function",
+            "params": [{ "kind": "int" }],
+            "returns": { "kind": "int" },
+            "throws": { "kind": "unknown" },
+            "exact": true,
+        })
+    );
+    assert!(h.func("with_default")["params"][1]["default_digest"].is_string());
+    assert!(
+        h.func("with_default")["params"][0]
+            .get("default_digest")
+            .is_none()
+    );
+}
+
+/// Runs test `name` (marked `#[ignore]`) in a child process with `env`, and
+/// checks it passed. The debug delays widen races for that process only.
+/// `timing`: the child measures latency, so it runs without the collector and
+/// migration stress modes (which make every allocation slow).
+fn run_child_test(name: &str, env: &[(&str, &str)], timing: bool) {
+    let exe = std::env::current_exe().unwrap();
+    let mut cmd = Command::new(exe);
+    cmd.args([
+        "--exact",
+        name,
+        "--ignored",
+        "--nocapture",
+        "--test-threads=1",
+    ])
+    .envs(env.iter().copied())
+    .env("BAML_LIB_CHILD_TEST", "1");
+    if timing {
+        cmd.env_remove("BAML_GC_STRESS")
+            .env_remove("BAML_MIGRATE_STRESS");
+    }
+    let out = cmd.output().expect("run the child test");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "child test {name} failed:\n{text}");
+    assert!(
+        text.contains("1 passed"),
+        "child test {name} did not run:\n{text}"
+    );
+}
+
+/// Item 2: an answer stored before the task looked for it must not leave a
+/// wake for the task's next host call. With the windows widened (the task
+/// looks late, the waker wakes late), a stray wake made the next wait spin
+/// without a safepoint until its answer came, and every collection (here,
+/// another thread's allocating calls) waited for it.
+#[cfg(all(target_arch = "aarch64", debug_assertions))]
+#[test]
+fn shared_stray_wake_does_not_block_collections() {
+    run_child_test(
+        "child_stray_wake",
+        &[
+            ("BAML_LIB_DEBUG_DELAY_POST_US", "100000"),
+            ("BAML_LIB_DEBUG_DELAY_REPLY_WAKE_US", "300000"),
+        ],
+        true,
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "run by shared_stray_wake_does_not_block_collections"]
+fn child_stray_wake() {
+    if std::env::var("BAML_LIB_CHILD_TEST").is_err() {
+        return;
+    }
+    let h = Host::load(&pack_shared("boundary_stray", MAIN_SRC), true);
+    // Call 0 is answered at once; call 1 two seconds later.
+    h.add_host_fn(650, |args| {
+        let x = host_int_arg(args);
+        if x == 1 {
+            thread::sleep(Duration::from_secs(2));
+        }
+        Some((0, dyn_int(x)))
+    });
+    let c = h.call(
+        "call_many",
+        &host_fn_arg(W::new(), 650).arg().i64(2).bytes(),
+    );
+    let started = Instant::now();
+    let mut worst = Duration::ZERO;
+    while started.elapsed() < Duration::from_millis(2500) {
+        let t = Instant::now();
+        let r = h.sync("churn", &W::new().arg().i64(2000).bytes());
+        assert_eq!(r.0, RETURNED);
+        worst = worst.max(t.elapsed());
+    }
+    assert_eq!(
+        h.returned("call_many", h.wait(c, Duration::from_secs(60))),
+        json!(1)
+    );
+    assert!(
+        worst < Duration::from_millis(1200),
+        "an allocating call waited {worst:?}: a collection waited for a spinning task"
+    );
+}
+
+/// Item 5: `cancel` and `host_reply` hold the library while they use its
+/// scheduler, so a shutdown on another thread waits for them instead of
+/// freeing the scheduler under them.
+#[cfg(all(target_arch = "aarch64", debug_assertions))]
+#[test]
+fn shared_cancel_and_reply_race_shutdown() {
+    run_child_test(
+        "child_shutdown_races",
+        &[("BAML_LIB_DEBUG_DELAY_RACE_US", "400000")],
+        false,
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "run by shared_cancel_and_reply_race_shutdown"]
+fn child_shutdown_races() {
+    type ShutdownFn = unsafe extern "C" fn();
+    if std::env::var("BAML_LIB_CHILD_TEST").is_err() {
+        return;
+    }
+    let path = pack_shared("boundary_races", MAIN_SRC);
+    // Waits for the host call event of call `c` and returns its reply id.
+    let host_call_of = |h: &Host, c: u64| -> u64 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut buf = vec![0u8; 256];
+        while Instant::now() < deadline {
+            let mut ev = Ev::default();
+            // SAFETY: valid event and buffer.
+            let rc = unsafe { (h.next_event_fn)(&raw mut ev, buf.as_mut_ptr(), buf.len()) };
+            if rc == OK && ev.kind == 2 && ev.call == c {
+                return ev.reply;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no host call for call {c}");
+    };
+    for what in ["cancel", "host_reply"] {
+        let h = Host::load(&path, false);
+        let c = h.call("apply", &host_fn_arg(W::new(), 660).arg().i64(1).bytes());
+        let reply = host_call_of(&h, c);
+        let h2 = Arc::clone(&h);
+        let racer = thread::spawn(move || {
+            if what == "cancel" {
+                h2.cancel(c)
+            } else {
+                h2.host_reply(reply, 0, &dyn_int(1))
+            }
+        });
+        // The racer is now inside, sleeping where it holds its target.
+        thread::sleep(Duration::from_millis(100));
+        let t = Instant::now();
+        // SAFETY: the symbol has this C signature.
+        unsafe {
+            let shutdown: ShutdownFn = *h.lib.get(b"baml_lib_shutdown").unwrap();
+            shutdown();
+        }
+        let waited = t.elapsed();
+        let rc = racer.join().unwrap();
+        assert_eq!(rc, OK, "{what} failed while shutdown ran");
+        assert!(
+            waited >= Duration::from_millis(200),
+            "shutdown returned after {waited:?} while {what} still used the scheduler"
+        );
+    }
+}
+
+/// Decision A of item 1: a parameter whose function type declares no throws
+/// (`unknown` at run time) takes a function value of any throws type. The
+/// compiler lets a catch-all arm only bind the caught value, match on its
+/// type, return it and rethrow it (a field access is a compile error), and
+/// each of those checks the value: a class, an enum and a string thrown
+/// through such a parameter come back right, under every stress mode.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_any_throws_type_where_none_is_declared() {
+    let h = main_host();
+    let handle = |f: &str| handle_of(&h.returned(f, h.sync(f, &[])));
+    let makers = [
+        ("make_thrower_boom", "boom 1 boom"),
+        ("make_throw_enum", "color"),
+        ("make_throw_str", "str s"),
+    ];
+    for (maker, matched) in makers {
+        for _ in 0..20 {
+            let f = handle(maker);
+            let arg = W::new().arg().u8(0).u64(f).bytes();
+            assert_eq!(
+                h.returned("catch_any", h.sync("catch_any", &arg)),
+                json!(matched)
+            );
+            let r = h.sync("return_caught", &arg);
+            assert_eq!(r.0, RETURNED, "{}", text(&r));
+            let caught = h.dyn_dec(&mut Rd::new(&r.1));
+            let r = h.sync("rethrow_caught", &arg);
+            assert_eq!(r.0, THREW, "{}", text(&r));
+            assert_eq!(h.dyn_dec(&mut Rd::new(&r.1)), caught);
+            match maker {
+                "make_thrower_boom" => assert_eq!(caught["fields"]["code"], json!(1), "{caught}"),
+                "make_throw_str" => assert_eq!(caught, json!("s")),
+                _ => assert!(caught.to_string().contains("Green"), "{caught}"),
+            }
+            assert_eq!(h.sync("collect", &[]).0, RETURNED);
+            assert_eq!(h.release(f), OK);
+        }
+    }
+    // A host function there may throw any value; it is decoded as `unknown`.
+    h.add_host_fn(670, |_| Some((1, W::new().u8(4).str("from host").bytes())));
+    let v = h.returned(
+        "catch_any",
+        h.run("catch_any", &host_fn_arg(W::new(), 670).bytes()),
+    );
+    assert_eq!(v, json!("str from host"));
+    h.add_host_fn(671, |_| Some((1, dyn_boom(3, "m"))));
+    let v = h.returned(
+        "catch_any",
+        h.run("catch_any", &host_fn_arg(W::new(), 671).bytes()),
+    );
+    assert_eq!(v, json!("other"), "a map stays a map under `unknown`");
+}
+
+/// Item 6: a huge bigint where a bigint literal type is declared is refused
+/// at once (the check was quadratic: 192 KiB took 9 s and stopped every
+/// call); a zero-padded literal value is still accepted; and a nested bigint
+/// literal picks the right union member for a result (`[2n]` is a `2n[]`).
+#[test]
+fn shared_bigint_literals_compare_by_limbs() {
+    let h = main_host();
+    let t = Instant::now();
+    let r = h.sync(
+        "lit_big",
+        &W::new().arg().u8(0).blob(&vec![0x5a; 192 * 1024]).bytes(),
+    );
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    let mut five = vec![5u8];
+    five.extend(std::iter::repeat_n(0u8, 64 * 1024));
+    let r = h.sync("lit_big", &W::new().arg().u8(0).blob(&five).bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let r = h.sync("big_lists", &W::new().arg().u8(0).bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(
+        r.1,
+        [
+            &1u32.to_le_bytes()[..],
+            &1u32.to_le_bytes(),
+            &[0],
+            &1u32.to_le_bytes(),
+            &[2]
+        ]
+        .concat()
+    );
 }

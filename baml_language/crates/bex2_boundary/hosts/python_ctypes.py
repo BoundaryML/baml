@@ -149,16 +149,18 @@ class Library:
         doc = ctypes.create_string_buffer(size)
         lib.baml_lib_describe(doc, size)
         self.ids = {f["name"]: f["id"] for f in json.loads(doc.raw)["functions"]}
-        self.lib, self.buf, self.res = lib, ctypes.create_string_buffer(4096), Result()
+        self.lib, self.buf = lib, ctypes.create_string_buffer(4096)
         self.pending = {}  # call id -> asyncio.Future
         self.host_fns = {}  # host function id -> Python callable (int -> int here)
 
     def call_sync(self, name: str, args: bytes, target_kind: int = TARGET_EXPORT,
                   target: Optional[int] = None) -> bytes:
-        res = self.res
+        # Per call: a host function may call into the library again (a nested
+        # call_sync) before this call reads its reply id.
+        res, buf = Result(), ctypes.create_string_buffer(4096)
         target = self.ids[name] if target is None else target
         rc = self.lib.baml_lib_call_sync(target_kind, target, args, len(args), 0,
-                                         self.buf, len(self.buf), ctypes.byref(res))
+                                         buf, len(buf), ctypes.byref(res))
         while True:
             if rc == TOO_SMALL:  # a result, or host call arguments, kept for take
                 big = ctypes.create_string_buffer(res.len)
@@ -166,13 +168,13 @@ class Library:
                 self.lib.baml_lib_take(key, big, res.len, None)
                 data = big.raw
             else:
-                data = self.buf.raw[:res.len]
+                data = buf.raw[:res.len]
             if res.kind != EVENT_HOST_CALL:
                 break
             # BAML called a host function this thread passed: answer, keep waiting.
             status, answer = self.run_host_fn(res.host_fn, data)
             rc = self.lib.baml_lib_reply_sync(res.reply, status, answer, len(answer),
-                                              self.buf, len(self.buf), ctypes.byref(res))
+                                              buf, len(buf), ctypes.byref(res))
         if res.status != RETURNED:
             raise BamlError(res.status, data)
         return data

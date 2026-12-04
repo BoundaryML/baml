@@ -12,10 +12,10 @@ use std::{
     ffi::c_void,
     mem::ManuallyDrop,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering},
     },
-    thread::{self, Thread},
+    thread,
     time::Duration,
 };
 
@@ -38,7 +38,7 @@ use bex2_scheduler::{
 use serde_json::json;
 
 use crate::{
-    deadline::{CAUSE_CANCELLED, CAUSE_TIMED_OUT, CallControl, DeadlineTimer},
+    deadline::{CAUSE_CANCELLED, CAUSE_REFUSED, CAUSE_TIMED_OUT, CallControl, DeadlineTimer},
     decode::{HostCtx, decode_arguments, decode_callable_arguments},
     encode::Encoder,
     handles::{HandleTable, Origin, visit_handles},
@@ -201,25 +201,119 @@ pub enum SyncOutcome {
 pub struct ReplySlot {
     task: *mut BexTask,
     generation: u32,
+    /// The call the task was running when it called the host function.
     call: u64,
-    result: Mutex<Option<(u32, Vec<u8>)>>,
+    /// The host call went to that call's thread in `call_sync`: it is
+    /// answered with `reply_sync`, not `host_reply`.
+    sync: bool,
+    state: Mutex<ReplyState>,
+}
+
+#[derive(Default)]
+struct ReplyState {
+    result: Option<(u32, Vec<u8>)>,
+    /// The task stopped waiting (cancelled, or the deadline passed).
+    abandoned: bool,
 }
 
 // SAFETY: `task` is only an id for `wake_task_from_io`, which checks the
 // generation and is safe from any thread; nothing here dereferences it.
 unsafe impl Send for ReplySlot {}
-// SAFETY: as above; `result` is behind a mutex.
+// SAFETY: as above; `state` is behind a mutex.
 unsafe impl Sync for ReplySlot {}
 
 impl ReplySlot {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ReplyState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The host's answer, when it has come.
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub fn take_result(&self) -> Option<(u32, Vec<u8>)> {
-        self.result
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+        self.lock().result.take()
     }
+
+    /// Stores the answer and wakes the task, both under the slot's lock: the
+    /// task takes the result under the same lock, so it cannot leave this
+    /// wait (and start another) before the wake has landed. A wake is never
+    /// left over for a later wait.
+    fn answer(&self, runtime: &Arc<bex2_heap::Runtime>, status: u32, bytes: &[u8]) {
+        let mut st = self.lock();
+        if st.abandoned {
+            return;
+        }
+        st.result = Some((status, bytes.to_vec()));
+        debug_delay(DebugPoint::ReplyWake);
+        // SAFETY: the runtime and its scheduler are alive (the caller is
+        // counted in `active`); the wake is generation-checked, safe from any
+        // thread, and touches no BAML heap memory.
+        unsafe {
+            bex2_scheduler::wake_task_from_io(Arc::as_ptr(runtime), self.task, self.generation);
+        }
+    }
+}
+
+/// Points where debug builds can sleep, to widen races in tests.
+#[derive(Clone, Copy)]
+pub enum DebugPoint {
+    /// After a host call is posted, before the task first looks for the reply.
+    Post = 0,
+    /// In a reply, between storing the answer and waking the task.
+    ReplyWake = 1,
+    /// In `cancel` and the reply functions, once they hold their target.
+    Race = 2,
+}
+
+/// Debug builds only: sleeps the microseconds named by
+/// `BAML_LIB_DEBUG_DELAY_{POST,REPLY_WAKE,RACE}_US` (read once). Tests use it
+/// to widen windows reviewers found (a stray wake, `cancel` and `host_reply`
+/// against shutdown) and check the library still behaves. Compiled out of
+/// release builds.
+#[allow(clippy::missing_const_for_fn)]
+pub fn debug_delay(point: DebugPoint) {
+    #[cfg(debug_assertions)]
+    {
+        static DELAYS: std::sync::OnceLock<[u64; 3]> = std::sync::OnceLock::new();
+        let d = DELAYS.get_or_init(|| {
+            let read = |name: &str| {
+                std::env::var(name)
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0)
+            };
+            [
+                read("BAML_LIB_DEBUG_DELAY_POST_US"),
+                read("BAML_LIB_DEBUG_DELAY_REPLY_WAKE_US"),
+                read("BAML_LIB_DEBUG_DELAY_RACE_US"),
+            ]
+        })[point as usize];
+        if d != 0 {
+            thread::sleep(Duration::from_micros(d));
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = point;
+}
+
+/// How a reply function ended.
+#[derive(Clone, Copy)]
+pub enum ReplyError {
+    /// No host call waits for this reply id (unknown, answered, or its async
+    /// call was cancelled).
+    Unknown,
+    /// The host call belongs to the other reply function: a host call that
+    /// `call_sync` / `reply_sync` returned is answered with `reply_sync`, one
+    /// that came as an event with `host_reply`.
+    WrongFunction,
+}
+
+/// A call in flight: its cancellation state, and for a `call_sync` the slot
+/// its host thread waits on (host calls of the call go there).
+struct CallEntry {
+    ctl: Arc<CallControl>,
+    sync: Option<Arc<SyncSlot>>,
 }
 
 /// Where a finished call's result goes.
@@ -237,12 +331,17 @@ struct SyncState {
     /// Set when shutdown ended the call: the waiter must return without
     /// touching the library, which is being freed.
     shut_down: bool,
+    /// A waiting thread took the result: a second thread waiting for the
+    /// same call (two `reply_sync` at once) must not wait for ever.
+    done: bool,
 }
 
-/// Result slot of one `call_sync`, and the host calls it must serve.
+/// Result slot of one `call_sync`, and the host calls it must serve. Any
+/// thread may wait on it: the one in `call_sync`, or the one that later calls
+/// `reply_sync` for this call (each waits here while it is inside).
 struct SyncSlot {
     state: Mutex<SyncState>,
-    thread: Thread,
+    cv: Condvar,
 }
 
 impl SyncSlot {
@@ -254,13 +353,12 @@ impl SyncSlot {
 
     fn fill(&self, status: Status, bytes: Vec<u8>) {
         self.lock().result = Some((status, bytes));
-        self.thread.unpark();
+        self.cv.notify_all();
     }
 
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     fn push_host_call(&self, msg: HostCallMsg) {
         self.lock().host_calls.push_back(msg);
-        self.thread.unpark();
+        self.cv.notify_all();
     }
 }
 
@@ -329,13 +427,13 @@ pub struct Library {
     /// Threads between admitting a call and handing it over (to the
     /// scheduler, or through a guest step). `stop` waits for zero.
     active: AtomicUsize,
-    /// Async calls in flight: call id → host cancel token.
-    calls: Mutex<HashMap<u64, Arc<CallControl>>>,
+    /// Calls in flight: an async call until it finishes, a `call_sync` until
+    /// its thread has taken the result. Host calls of a sync call go to its
+    /// slot; `cancel` and refused host replies find the call's control here.
+    running: Mutex<HashMap<u64, CallEntry>>,
     deadlines: Arc<DeadlineTimer>,
     events: Arc<EventSink>,
-    /// `call_sync` calls whose thread waits: their host calls go to that thread.
-    sync_calls: Mutex<HashMap<u64, Arc<SyncSlot>>>,
-    /// Host-function calls waiting for `host_reply`: reply id → slot.
+    /// Host-function calls waiting for an answer: reply id → slot.
     replies: Mutex<HashMap<u64, Arc<ReplySlot>>>,
     runtime: Arc<bex2_heap::Runtime>,
     /// Results of `call_sync` that did not fit the caller's buffer.
@@ -350,6 +448,9 @@ pub struct Library {
     stat_sync_inline: AtomicU64,
     stat_sync_submitted: AtomicU64,
     stat_refused_full: AtomicU64,
+    /// Set just before `stop` frees the scheduler: debug builds check that
+    /// nothing uses it afterwards (a caller not counted in `active`).
+    sched_gone: AtomicBool,
     /// Boxed so its address (the GC visitor's context) never changes.
     handles: Box<HandleTable>,
     /// Which successful `init` of this process made this library (see `GENERATION`).
@@ -441,13 +542,12 @@ impl Library {
             program,
             sched: UnsafeCell::new(ManuallyDrop::new(sched)),
             active: AtomicUsize::new(0),
-            calls: Mutex::new(HashMap::new()),
+            running: Mutex::new(HashMap::new()),
             deadlines,
             events: Arc::new(EventSink {
                 events: Mutex::new(VecDeque::new()),
                 wake,
             }),
-            sync_calls: Mutex::new(HashMap::new()),
             replies: Mutex::new(HashMap::new()),
             runtime,
             kept: Mutex::new(HashMap::new()),
@@ -461,6 +561,7 @@ impl Library {
             stat_sync_inline: AtomicU64::new(0),
             stat_sync_submitted: AtomicU64::new(0),
             stat_refused_full: AtomicU64::new(0),
+            sched_gone: AtomicBool::new(false),
             handles,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed) + 1,
         })
@@ -479,6 +580,10 @@ impl Library {
 
     /// The scheduler (see the field for who may call this).
     fn sched(&self) -> &Arc<Scheduler> {
+        debug_assert!(
+            !self.sched_gone.load(Ordering::SeqCst),
+            "the scheduler was used after `stop` freed it"
+        );
         // SAFETY: `stop` drops it only after `stopped` is set and `active` is
         // zero, and after joining the workers; callers are counted in `active`
         // (or are workers), so none runs after that.
@@ -519,6 +624,7 @@ impl Library {
         let guests = std::mem::take(&mut *self.guests.lock().unwrap());
         // Dropping the scheduler drops the requests still held by tasks; each one
         // sees `stopped` and wakes its `call_sync` waiter with `Cancelled`.
+        self.sched_gone.store(true, Ordering::SeqCst);
         // SAFETY: dropped exactly once, here: no thread is counted in `active`,
         // new ones see `stopped`, and the workers are joined, so nothing reads
         // `sched` afterwards (requests that drop below only read `stopped`).
@@ -650,7 +756,13 @@ impl Library {
         if timeout_ms != 0 {
             self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms));
         }
-        self.calls.lock().unwrap().insert(call, Arc::clone(&ctl));
+        self.running.lock().unwrap().insert(
+            call,
+            CallEntry {
+                ctl: Arc::clone(&ctl),
+                sync: None,
+            },
+        );
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
@@ -696,16 +808,21 @@ impl Library {
         };
         let slot = Arc::new(SyncSlot {
             state: Mutex::new(SyncState::default()),
-            thread: thread::current(),
+            cv: Condvar::new(),
         });
-        self.sync_calls
-            .lock()
-            .unwrap()
-            .insert(call, Arc::clone(&slot));
         let (ctl, token) = CallControl::new(timeout_ms != 0);
         if timeout_ms != 0 {
             self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms));
         }
+        // One insertion, as before: the entry routes the call's host calls to
+        // this thread and lets a refused host reply end the call.
+        self.running.lock().unwrap().insert(
+            call,
+            CallEntry {
+                ctl: Arc::clone(&ctl),
+                sync: Some(Arc::clone(&slot)),
+            },
+        );
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
@@ -720,112 +837,146 @@ impl Library {
         (call, self.wait_sync(call, &slot))
     }
 
-    /// Waits until the sync call finishes or needs a host function, whichever
-    /// comes first (host calls first: they hold a task).
+    /// Waits on the calling thread until the sync call finishes or needs a
+    /// host function, whichever comes first (host calls first: they hold a
+    /// task).
     fn wait_sync(&self, call: u64, slot: &Arc<SyncSlot>) -> SyncOutcome {
+        let mut st = slot.lock();
         loop {
-            {
+            if st.shut_down {
+                let (status, bytes) = st.result.take().unwrap_or((Status::Cancelled, Vec::new()));
+                return SyncOutcome::Finished(status, bytes);
+            }
+            if let Some(msg) = st.host_calls.pop_front() {
+                return SyncOutcome::HostCall(msg);
+            }
+            if let Some((status, bytes)) = st.result.take() {
+                drop(st);
+                // Stop routing host calls here, then serve any that slipped in
+                // (they are pushed under the `running` lock).
+                let entry = self.running.lock().unwrap().remove(&call);
                 let mut st = slot.lock();
-                if st.shut_down {
-                    let (status, bytes) =
-                        st.result.take().unwrap_or((Status::Cancelled, Vec::new()));
-                    return SyncOutcome::Finished(status, bytes);
-                }
                 if let Some(msg) = st.host_calls.pop_front() {
+                    st.result = Some((status, bytes));
+                    drop(st);
+                    if let Some(entry) = entry {
+                        self.running.lock().unwrap().insert(call, entry);
+                    }
                     return SyncOutcome::HostCall(msg);
                 }
-                if let Some((status, bytes)) = st.result.take() {
-                    drop(st);
-                    // Stop routing host calls here, then serve any that slipped in.
-                    self.sync_calls.lock().unwrap().remove(&call);
-                    let mut st = slot.lock();
-                    if let Some(msg) = st.host_calls.pop_front() {
-                        st.result = Some((status, bytes));
-                        self.sync_calls
-                            .lock()
-                            .unwrap()
-                            .insert(call, Arc::clone(slot));
-                        return SyncOutcome::HostCall(msg);
-                    }
-                    return SyncOutcome::Finished(status, bytes);
-                }
+                st.done = true;
+                drop(st);
+                slot.cv.notify_all();
+                return SyncOutcome::Finished(status, bytes);
             }
-            thread::park();
+            if st.done {
+                return SyncOutcome::Finished(
+                    Status::Refused,
+                    b"another thread waiting for this call took its result".to_vec(),
+                );
+            }
+            st = slot
+                .cv
+                .wait(st)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 
-    /// Answers a host call (any thread). Returns `false` for an unknown or
-    /// already answered reply id (for example, the call was cancelled).
-    pub fn host_reply(&self, reply: u64, status: u32, bytes: &[u8]) -> bool {
-        let Some(slot) = self.replies.lock().unwrap().remove(&reply) else {
-            return false;
+    /// Answers a host call that came as an event (any thread).
+    pub fn host_reply(&self, reply: u64, status: u32, bytes: &[u8]) -> Result<(), ReplyError> {
+        // Counted: the wake below uses the scheduler, which `stop` frees.
+        let Some(_active) = self.enter() else {
+            return Err(ReplyError::Unknown);
         };
-        *slot
-            .result
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((status, bytes.to_vec()));
-        // SAFETY: the runtime is alive (the library is); the wake is generation-checked
-        // and safe from any thread; it touches no BAML heap memory.
-        unsafe {
-            bex2_scheduler::wake_task_from_io(
-                Arc::as_ptr(&self.runtime),
-                slot.task,
-                slot.generation,
-            );
-        }
-        true
+        let slot = self.take_reply(reply, false)?;
+        debug_delay(DebugPoint::Race);
+        slot.answer(&self.runtime, status, bytes);
+        Ok(())
     }
 
-    /// Answers a host call made during a `call_sync`, then keeps waiting for
-    /// that call. `None`: the reply id is unknown, or its call is not a waiting
-    /// sync call (the answer was still delivered when the id was known).
-    pub fn reply_sync(&self, reply: u64, status: u32, bytes: &[u8]) -> Option<(u64, SyncOutcome)> {
-        let call = self.replies.lock().unwrap().get(&reply).map(|s| s.call)?;
-        if !self.host_reply(reply, status, bytes) {
-            return None;
-        }
-        let slot = self.sync_calls.lock().unwrap().get(&call).cloned()?;
-        Some((call, self.wait_sync(call, &slot)))
+    /// Answers a host call that `call_sync` or `reply_sync` returned, then
+    /// waits on the calling thread for that call again.
+    pub fn reply_sync(
+        &self,
+        reply: u64,
+        status: u32,
+        bytes: &[u8],
+    ) -> Result<(u64, SyncOutcome), ReplyError> {
+        let slot = {
+            let Some(_active) = self.enter() else {
+                return Err(ReplyError::Unknown);
+            };
+            let slot = self.take_reply(reply, true)?;
+            // Arguments `call_sync` kept for `take` (too big for the buffer)
+            // are not needed once the host call is answered.
+            self.kept.lock().unwrap().remove(&reply);
+            // After a cancel or a passed deadline nobody waits for the answer;
+            // the call's end is still collected below.
+            slot.answer(&self.runtime, status, bytes);
+            slot
+        };
+        // Not counted while waiting (as in `call_sync`): `stop` ends the wait.
+        let sync = {
+            let running = self.running.lock().unwrap();
+            running.get(&slot.call).and_then(|e| e.sync.clone())
+        };
+        let Some(sync) = sync else {
+            return Err(ReplyError::Unknown);
+        };
+        Ok((slot.call, self.wait_sync(slot.call, &sync)))
     }
 
-    /// Registers a task waiting for a host function (on the task's worker).
+    /// Removes reply `reply` if it belongs to the reply function asking
+    /// (`sync`: `reply_sync`).
+    fn take_reply(&self, reply: u64, sync: bool) -> Result<Arc<ReplySlot>, ReplyError> {
+        let mut replies = self.replies.lock().unwrap();
+        match replies.get(&reply) {
+            None => Err(ReplyError::Unknown),
+            Some(s) if s.sync != sync => Err(ReplyError::WrongFunction),
+            Some(_) => Ok(replies.remove(&reply).expect("present")),
+        }
+    }
+
+    /// Registers a task waiting for a host function (on the task's worker)
+    /// and posts the host call for `call`, the call the task is running: to
+    /// that call's thread when it is a `call_sync` whose result the thread
+    /// has not taken yet, else as an event carrying `call` (which may be a
+    /// call that already returned: tasks outlive the call that started them).
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-    pub fn register_reply(
+    pub fn post_host_call(
         &self,
         task: *mut BexTask,
         generation: u32,
         call: u64,
-    ) -> (u64, Arc<ReplySlot>) {
+        host_fn: u64,
+        args: Vec<u8>,
+    ) -> Arc<ReplySlot> {
         let reply = self.new_call_id();
+        let running = self.running.lock().unwrap();
+        let sync = running.get(&call).and_then(|e| e.sync.clone());
         let slot = Arc::new(ReplySlot {
             task,
             generation,
             call,
-            result: Mutex::new(None),
+            sync: sync.is_some(),
+            state: Mutex::new(ReplyState::default()),
         });
         self.replies
             .lock()
             .unwrap()
             .insert(reply, Arc::clone(&slot));
-        (reply, slot)
-    }
-
-    /// Forgets a reply nobody will wait for (the task was cancelled).
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-    pub fn forget_reply(&self, reply: u64) {
-        self.replies.lock().unwrap().remove(&reply);
-    }
-
-    /// Hands a host call to the thread blocked in `call_sync` for `call`, or
-    /// to the event queue.
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-    pub fn deliver_host_call(&self, call: u64, msg: HostCallMsg) {
-        let map = self.sync_calls.lock().unwrap();
-        if let Some(slot) = map.get(&call) {
-            slot.push_host_call(msg);
-            return;
+        let msg = HostCallMsg {
+            reply,
+            host_fn,
+            args,
+        };
+        if let Some(sync) = sync {
+            // Under the `running` lock: `wait_sync` removes the entry under it
+            // before its last look at the slot.
+            sync.push_host_call(msg);
+            return slot;
         }
-        drop(map);
+        drop(running);
         self.events.push(Event {
             call,
             kind: EVENT_HOST_CALL,
@@ -834,6 +985,52 @@ impl Library {
             reply: msg.reply,
             host_fn: msg.host_fn,
         });
+        slot
+    }
+
+    /// The task stopped waiting for `slot` (cancelled, or the deadline
+    /// passed). An event's reply is forgotten: a late `host_reply` gets
+    /// `UNKNOWN_REPLY`. A sync call's reply stays, marked, so the host's
+    /// `reply_sync` for it still returns the call's end (`TimedOut`, ...)
+    /// and frees it.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub fn abandon_reply(&self, slot: &Arc<ReplySlot>) {
+        slot.lock().abandoned = true;
+        if !slot.sync {
+            self.replies
+                .lock()
+                .unwrap()
+                .retain(|_, s| !Arc::ptr_eq(s, slot));
+        }
+    }
+
+    /// Ends the call that `task` runs as Refused with `why` (a host reply the
+    /// library cannot accept), on the path a cancel takes. When that call has
+    /// already finished, only `task` is cancelled. On the task's worker.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub fn refuse_running_call(&self, task: *mut BexTask, why: &str) {
+        // SAFETY: the running task's slot (we are on its worker).
+        let (call, own) = unsafe { ((*task).call_tag, (*task).cancel_token.clone()) };
+        let ctl = self
+            .running
+            .lock()
+            .unwrap()
+            .get(&call)
+            .map(|e| Arc::clone(&e.ctl));
+        match ctl {
+            Some(ctl) => ctl.refuse(self.sched(), why),
+            None => {
+                if let Some(tok) = own {
+                    self.sched().fire_cancel_token(&tok);
+                }
+            }
+        }
+    }
+
+    /// A `baml.panics.Cancelled` value, as a cancelled wait raises it.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub fn alloc_cancelled(&self, worker: &mut OSWorker) -> Value {
+        self.sched().alloc_cancelled_exception(worker)
     }
 
     /// Runs the first step of a sync call through a guest worker on the
@@ -906,13 +1103,18 @@ impl Library {
     /// first and the call reports `Cancelled`, or the call has already
     /// finished and the cancel returns `false`. Never `true` with `Returned`.
     pub fn cancel(&self, call: u64) -> bool {
-        let calls = self.calls.lock().unwrap();
-        match calls.get(&call) {
-            Some(c) => {
-                c.cancel(self.sched());
+        // Counted: the token wakes tasks through the scheduler, which `stop` frees.
+        let Some(_active) = self.enter() else {
+            return false;
+        };
+        debug_delay(DebugPoint::Race);
+        let running = self.running.lock().unwrap();
+        match running.get(&call) {
+            Some(CallEntry { ctl, sync: None }) => {
+                ctl.cancel(self.sched());
                 true
             }
-            None => false,
+            _ => false,
         }
     }
 
@@ -957,7 +1159,7 @@ impl Library {
         match delivery {
             Delivery::Waiter(slot) => slot.fill(status, bytes),
             Delivery::Queue => {
-                self.calls.lock().unwrap().remove(&call);
+                self.running.lock().unwrap().remove(&call);
                 self.events.push(Event::finished(call, status, bytes));
             }
         }
@@ -975,14 +1177,13 @@ impl Library {
         return_ty: *const TypeObject,
         origin: Origin,
         cause: u8,
+        ctl: &CallControl,
     ) -> (Status, Vec<u8>) {
         // A cancelled or timed-out call reports so even if BAML code caught the
         // cancellation and returned normally: the host asked for it to stop.
         // When both fired, the first one decides.
-        match cause {
-            CAUSE_CANCELLED => return (Status::Cancelled, Vec::new()),
-            CAUSE_TIMED_OUT => return (Status::TimedOut, Vec::new()),
-            _ => {}
+        if let Some(end) = ended_by(cause, ctl) {
+            return end;
         }
         // SAFETY: live task slot.
         let t = unsafe { &*task };
@@ -1028,6 +1229,17 @@ impl Library {
                 )
             }
         }
+    }
+}
+
+/// The status of a call that a cause ended (cancel, deadline, refused host
+/// reply), whatever its task did afterwards.
+fn ended_by(cause: u8, ctl: &CallControl) -> Option<(Status, Vec<u8>)> {
+    match cause {
+        CAUSE_CANCELLED => Some((Status::Cancelled, Vec::new())),
+        CAUSE_TIMED_OUT => Some((Status::TimedOut, Vec::new())),
+        CAUSE_REFUSED => Some((Status::Refused, ctl.refusal().into_bytes())),
+        _ => None,
     }
 }
 
@@ -1465,17 +1677,13 @@ impl ServiceCall for Request {
         // Completion against `cancel`: see `Library::cancel`. A cancel that
         // returned OK always ends as Cancelled, even after refused arguments.
         if matches!(self.delivery, Some(Delivery::Queue)) {
-            self.lib.calls.lock().unwrap().remove(&self.call);
+            self.lib.running.lock().unwrap().remove(&self.call);
         }
         let cause = self.ctl.cause();
         let (status, bytes) = match outcome {
-            ServiceOutcome::Refused(_) if cause == CAUSE_CANCELLED => {
-                (Status::Cancelled, Vec::new())
+            ServiceOutcome::Refused(why) => {
+                ended_by(cause, &self.ctl).unwrap_or((Status::Refused, why.into_bytes()))
             }
-            ServiceOutcome::Refused(_) if cause == CAUSE_TIMED_OUT => {
-                (Status::TimedOut, Vec::new())
-            }
-            ServiceOutcome::Refused(why) => (Status::Refused, why.into_bytes()),
             ServiceOutcome::Completed => {
                 let return_ty = match self.target {
                     Target::Export(f, _) => f.return_ty,
@@ -1494,7 +1702,10 @@ impl ServiceCall for Request {
                     Target::Callable(_) => Origin::UNKNOWN,
                 };
                 // SAFETY: forwarded scheduler contract (live slot, no parking).
-                unsafe { self.lib.outcome(worker, task, return_ty, origin, cause) }
+                unsafe {
+                    self.lib
+                        .outcome(worker, task, return_ty, origin, cause, &self.ctl)
+                }
             }
         };
         if let Some(delivery) = self.delivery.take() {

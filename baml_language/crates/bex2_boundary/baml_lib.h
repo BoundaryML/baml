@@ -51,6 +51,10 @@ extern "C" {
 #define BAML_LIB_UNKNOWN_HANDLE 5        /* no such handle (released, or never given out) */
 #define BAML_LIB_HOST_CALL 6             /* call_sync / reply_sync: BAML called a host function */
 #define BAML_LIB_UNKNOWN_REPLY 7         /* no such host call waiting (answered, or cancelled) */
+#define BAML_LIB_WRONG_REPLY 8           /* the host call belongs to the other reply function:
+                                            one call_sync / reply_sync returned is answered with
+                                            baml_lib_reply_sync, an event with
+                                            baml_lib_host_reply; nothing was delivered */
 #define BAML_LIB_ERR_NOT_INITIALIZED (-1)
 #define BAML_LIB_ERR_INVALID_ARGUMENT (-2) /* null pointer with a non-zero length */
 #define BAML_LIB_ERR_INIT_FAILED (-3)      /* init failed: program init threw, or a worker
@@ -77,9 +81,14 @@ extern "C" {
 #define BAML_LIB_EVENT_FINISHED 1       /* a call finished: status and bytes as in README.md */
 #define BAML_LIB_EVENT_HOST_CALL 2      /* BAML called host function `host_fn`; bytes = u32
                                            count, then the arguments self-describing; answer
-                                           with baml_lib_host_reply(reply, ...) */
+                                           with baml_lib_host_reply(reply, ...). `call` is the
+                                           call whose code made the host call (see
+                                           baml_lib_event.call) */
 #define BAML_LIB_EVENT_HOST_FN_DROPPED 3 /* the closure for host function `host_fn` was
-                                           collected: the host may forget that function */
+                                           collected: the host may forget that function once
+                                           it has answered every host call to it it holds (a
+                                           host call can still be waiting: answer it). `call`
+                                           is the call that created the closure */
 #define BAML_LIB_EVENT_UNHANDLED 4      /* a task call `call` started failed and nobody
                                            awaited it; status THREW or PANICKED, bytes = the
                                            error self-describing (REFUSED: a message) */
@@ -105,8 +114,10 @@ typedef struct {
 } baml_lib_result;
 
 typedef struct {
-    uint64_t call;     /* call id returned by baml_lib_call (or of the call_sync, for a host
-                          call made while it runs) */
+    uint64_t call;     /* call id returned by baml_lib_call (or by baml_lib_call_sync). For a
+                          host call: the call whose code (or a task it spawned) runs the host
+                          function, whichever call created it. Tasks outlive the call that
+                          started them, so this can name a call that has already returned */
     uint32_t kind;     /* BAML_LIB_EVENT_* */
     uint32_t status;   /* FINISHED, UNHANDLED: BAML_LIB_RETURNED, ... */
     uint64_t len;      /* length of the event bytes */
@@ -179,7 +190,7 @@ size_t baml_lib_describe(uint8_t *out, size_t cap);
 /*
  * Counters as JSON ("calls_in_flight", "max_calls", "sync_inline",
  * "sync_submitted", "refused_full", "guests", "events_queued",
- * "results_kept", "handles", "generation"), copied like baml_lib_describe. For
+ * "results_kept", "host_calls_waiting", "handles", "generation"), copied like baml_lib_describe. For
  * monitoring and tests. "generation" is the number of this library's
  * successful baml_lib_init in the process: it goes up at every successful
  * init and never repeats within a process, so a thread that waited across a
@@ -233,8 +244,12 @@ uint64_t baml_lib_call(uint32_t target_kind, uint64_t target, const uint8_t *arg
  * passed: `result->kind` is BAML_LIB_EVENT_HOST_CALL, `host_fn` and `reply`
  * say which, and `out` holds the arguments. When they do not fit, the return
  * is BAML_LIB_TOO_SMALL with that same `result`, and the arguments are kept
- * for baml_lib_take(result->reply, ...). Answer with baml_lib_reply_sync,
- * which then keeps waiting for the call.
+ * for baml_lib_take(result->reply, ...); answering the host call forgets
+ * them. Answer with baml_lib_reply_sync, which then keeps waiting for the
+ * call. Every host call that the call's code makes (in its own task or one
+ * it spawned, through a host function passed to it or to an earlier call)
+ * comes back here, until the call's result has been returned; later ones are
+ * events.
  */
 int32_t baml_lib_call_sync(uint32_t target_kind, uint64_t target, const uint8_t *args,
                            size_t args_len, uint64_t timeout_ms, uint8_t *out, size_t out_cap,
@@ -261,19 +276,31 @@ int32_t baml_lib_cancel(uint64_t call);
 /*
  * Answers a host call (a BAML_LIB_EVENT_HOST_CALL event), from any thread:
  * `status` BAML_LIB_REPLY_RETURNED or BAML_LIB_REPLY_THREW, `bytes` one
- * self-describing value. A returned value is checked against the function
- * type the BAML code declared; one that does not fit is thrown in BAML as an
- * error. Returns BAML_LIB_UNKNOWN_REPLY when the id is unknown or already
+ * self-describing value. A returned value is checked against the result type
+ * of the function type the BAML code declared, a thrown one against its
+ * throws type (a function type that declares no throws, `throws never`,
+ * accepts no throw). An answer that does not fit, or bytes that do not parse,
+ * are never given to BAML code: the call running the host function ends
+ * with BAML_LIB_REFUSED and a message naming the host function and what was
+ * wrong. Returns BAML_LIB_UNKNOWN_REPLY when the id is unknown or already
  * answered (the call was cancelled meanwhile, for example): the answer is
- * dropped. A host that never answers can cancel the call.
+ * dropped. Returns BAML_LIB_WRONG_REPLY, delivering nothing, for a host call
+ * that baml_lib_call_sync or baml_lib_reply_sync returned. A host that never
+ * answers can cancel the call.
  */
 int32_t baml_lib_host_reply(uint64_t reply, uint32_t status, const uint8_t *bytes, size_t len);
 
 /*
  * Answers a host call that baml_lib_call_sync (or this function) returned
- * with BAML_LIB_HOST_CALL, then keeps waiting for that call: returns and
- * fills `*result` / `out` like baml_lib_call_sync. BAML_LIB_UNKNOWN_REPLY
- * when the id is unknown or its call no longer waits.
+ * with BAML_LIB_HOST_CALL, as baml_lib_host_reply does, then waits for that
+ * call on the calling thread, which may be any thread (not only the one
+ * that called baml_lib_call_sync): returns and fills `*result` / `out` like
+ * baml_lib_call_sync. When the call ended while the host call was
+ * unanswered (its deadline passed, or another host reply was refused), the
+ * answer is dropped and this returns how the call ended (BAML_LIB_TIMED_OUT,
+ * ...). BAML_LIB_UNKNOWN_REPLY when the id is unknown or already answered;
+ * BAML_LIB_WRONG_REPLY, delivering nothing, for a host call that came as an
+ * event (answer it with baml_lib_host_reply).
  */
 int32_t baml_lib_reply_sync(uint64_t reply, uint32_t status, const uint8_t *bytes, size_t len,
                             uint8_t *out, size_t out_cap, baml_lib_result *result);

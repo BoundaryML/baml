@@ -153,9 +153,15 @@ checks them against the type it issued them under: a handle for one is
 accepted only as a whole parameter (not inside a list, a class or an
 optional, and not where the value is self-describing) whose declared type is
 the same type as the one it was issued under, which is the declared return
-type when an exported function returned it as its whole result (parameter
-names and throws types do not count). A function value or future returned
-inside another value can be released, not called or passed back.
+type when an exported function returned it as its whole result. Parameter
+names do not count; the throws type does, because compiled code reads a
+caught value as the declared throws type (a catch-all arm does not check
+it). A parameter whose function type declares no throws (written without a
+`throws` clause, so `unknown` at run time: `describe` says `"throws":
+{"kind": "unknown"}`) takes a function value of any throws type, since
+compiled code checks such a caught value before using it. A function value
+or future returned inside another value can be released, not called or
+passed back.
 
 `baml_lib_release(handle)` forgets a handle. A released or unknown handle is
 refused wherever it is used (status Refused, or `BAML_LIB_UNKNOWN_HANDLE` from
@@ -182,19 +188,40 @@ id the host chose. The library makes it a BAML closure. It is accepted only
 where the parameter's function type is exact (no type parameter, function
 value or future in it), because every answer is checked against it.
 
-When BAML code calls it, the host gets a host call: an event of kind
-`HOST_CALL` (or, while the call runs inside `baml_lib_call_sync`, that
-function returns `BAML_LIB_HOST_CALL`). Its bytes are a `u32` count, then
-the arguments, self-describing; it carries the host function id and a reply
-id. The host answers with `baml_lib_host_reply` (or `baml_lib_reply_sync`):
-status `0` with the result, or `1` with a value BAML code receives as thrown,
-one self-describing value either way. A result that does not fit the declared
-return type is thrown in BAML as an error. The BAML task waits for the
-answer; cancelling the call (or its deadline) ends the wait with Cancelled
-(or TimedOut), and a late answer is refused with `BAML_LIB_UNKNOWN_REPLY`.
-When the collector frees the closure, the host gets `HOST_FN_DROPPED` with
-the id, and may forget the function. Host functions need task switching
-(aarch64 only for now).
+When BAML code calls it, the host gets a host call for the call that is
+running the code (the call whose task, or a task it spawned, calls the host
+function, whichever call created it). While that call is a
+`baml_lib_call_sync` whose result has not been returned yet,
+`baml_lib_call_sync` (or `baml_lib_reply_sync`) returns
+`BAML_LIB_HOST_CALL`; otherwise it is an event of kind `HOST_CALL` carrying
+that call's id, which can name a call that has already returned (tasks
+outlive the call that started them). Its bytes are a `u32` count, then the
+arguments, self-describing; it carries the host function id and a reply id.
+
+The host answers an event with `baml_lib_host_reply` and a host call that
+`baml_lib_call_sync` or `baml_lib_reply_sync` returned with
+`baml_lib_reply_sync`, from any thread (the thread that calls
+`baml_lib_reply_sync` then waits for the call); the other function refuses
+it with `BAML_LIB_WRONG_REPLY` and delivers nothing. The answer is status
+`0` with the result, or `1` with a value BAML code receives as thrown, one
+self-describing value either way. The result is checked against the
+function type's result type and a thrown value against its throws type; a
+function type that declares `throws never` takes no throw, and one that
+declares no throws takes any thrown value as `unknown`. An answer that does
+not fit, or bytes that do not parse, are never given to BAML code: the call
+running the host function ends with status Refused and a message naming the
+host function and what was wrong (as a cancel ends it: a task waiting
+elsewhere in it gets Cancelled).
+
+The BAML task waits for the answer; cancelling the call (or its deadline)
+ends the wait with Cancelled (or TimedOut), and a late `baml_lib_host_reply`
+is refused with `BAML_LIB_UNKNOWN_REPLY`. For a `baml_lib_call_sync`, the
+late `baml_lib_reply_sync` returns how the call ended (TimedOut, ...), and
+nothing of the call is left after it. When the collector frees the closure,
+the host gets `HOST_FN_DROPPED` with the id and the id of the call that
+created it, and may forget the function once it has answered the host calls
+to it that it holds (one can still be waiting). Host functions need task
+switching (aarch64 only for now).
 
 ## Failures nobody awaited
 

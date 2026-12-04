@@ -29,12 +29,16 @@ pub const CAUSE_NONE: u8 = 0;
 pub const CAUSE_CANCELLED: u8 = 1;
 /// The deadline passed.
 pub const CAUSE_TIMED_OUT: u8 = 2;
+/// The library refused a host function's reply (see `hostfn`).
+pub const CAUSE_REFUSED: u8 = 3;
 
 /// Cancellation state of one call.
 pub struct CallControl {
     host: Arc<CancelTokenInner>,
     deadline: Option<Arc<CancelTokenInner>>,
     cause: AtomicU8,
+    /// Why the call was refused (`CAUSE_REFUSED`).
+    refusal: Mutex<String>,
 }
 
 impl CallControl {
@@ -50,6 +54,7 @@ impl CallControl {
             host,
             deadline,
             cause: AtomicU8::new(CAUSE_NONE),
+            refusal: Mutex::new(String::new()),
         });
         (ctl, task_token)
     }
@@ -72,6 +77,28 @@ impl CallControl {
     /// Host cancel (`baml_lib_cancel`).
     pub fn cancel(&self, sched: &Scheduler) {
         self.fire(sched, CAUSE_CANCELLED);
+    }
+
+    /// Ends the call as Refused with `why` (through the host token, as a
+    /// cancel does), unless another cause came first.
+    pub fn refuse(&self, sched: &Scheduler, why: &str) {
+        let mut msg = self
+            .refusal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.cause.load(Ordering::Acquire) == CAUSE_NONE && msg.is_empty() {
+            why.clone_into(&mut msg);
+        }
+        drop(msg);
+        self.fire(sched, CAUSE_REFUSED);
+    }
+
+    /// The message of a refused call.
+    pub fn refusal(&self) -> String {
+        self.refusal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The first cause that fired.

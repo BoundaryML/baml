@@ -2,9 +2,9 @@
 //!
 //! A host function passed as an argument becomes an ordinary BAML closure:
 //! its trampoline is [`host_fn_entry`] (here, in the library) and its captures
-//! are the host function id, the id of the call that created it, and an owned
-//! object whose drop notice tells the host the closure was freed
-//! (`HostFnDropped`). Compiled code calls it like any closure (indirect call,
+//! are the host function id, an owned object whose drop notice tells the host
+//! the closure was freed (`HostFnDropped`, with the id of the call that
+//! created it), and the declared signature. Compiled code calls it like any closure (indirect call,
 //! `args[0]` = the closure), so neither the compiler nor the collector needs
 //! to know about host functions. (`HOST_CLOSURE` objects stay unused.)
 //!
@@ -14,25 +14,33 @@
 //!    task waits still walks the caller's frames, and pushes a sentinel
 //!    segment so it never walks the Rust frames below;
 //! 2. [`host_fn_body`] encodes the arguments (self-describing, no heap
-//!    allocation), registers a reply slot, posts a `HostCall` (to a thread
-//!    blocked in `call_sync`, or the event queue), and parks the task with the
-//!    I/O wait (`task_io_wait`) until `host_reply` sets the result and wakes
-//!    it from any thread; a cancellation ends the wait with `Cancelled`;
-//! 3. the result is built on the (possibly different) live worker and
-//!    returned, or thrown; the entry sets `x21` to the live worker, which is
-//!    the indirect-call convention when a task moves between workers.
+//!    allocation), registers a reply slot, posts a `HostCall` for the call
+//!    the task is running (to its thread in `call_sync`, or the event queue),
+//!    and parks the task with the I/O wait (`task_io_wait`) until the reply
+//!    sets the result and wakes it from any thread; a cancellation ends the
+//!    wait with `Cancelled`;
+//! 3. the result is built on the (possibly different) live worker against
+//!    the declared result type, or thrown after a check against the declared
+//!    throws type; the entry sets `x21` to the live worker, which is the
+//!    indirect-call convention when a task moves between workers.
+//!
+//! A reply the library cannot accept (a result or thrown value of the wrong
+//! type, a throw where the type declares none, bytes that do not parse) is
+//! never thrown into compiled code: a catch-all arm would read it as the
+//! declared throws type. The running call ends instead, on the path a cancel
+//! takes, with status Refused and a message naming the host function.
 //!
 //! No host thread touches a BAML value: the host only ever sees bytes.
 
 use std::{
     ffi::c_void,
-    sync::{Arc, Weak},
+    sync::{Arc, Weak, atomic::Ordering},
 };
 
 use bex2_heap::OSWorker;
 use bex2_heap_types::{
     exports::FnSig,
-    object::ClosureObject,
+    object::{ClosureObject, TypeKind},
     value::{Value, atomic_load_value_relaxed},
 };
 use bex2_scheduler::{BexTask, task_io_wait};
@@ -41,9 +49,7 @@ use crate::{
     decode::decode_result_value,
     encode::Encoder,
     format::Writer,
-    library::{
-        EVENT_HOST_FN_DROPPED, Event, EventSink, HostCallMsg, Library, Status, active_library,
-    },
+    library::{EVENT_HOST_FN_DROPPED, Event, EventSink, Library, Status, active_library},
 };
 
 /// Status of a host reply: the function returned (bytes = one self-describing value).
@@ -51,7 +57,7 @@ pub const REPLY_RETURNED: u32 = 0;
 /// Status of a host reply: the function threw (bytes = one self-describing value, thrown in BAML).
 pub const REPLY_THREW: u32 = 1;
 
-/// Creates the closure for host function `host_fn`, owned by call `call`.
+/// Creates the closure for host function `host_fn`, made by call `call`.
 pub fn new_host_closure(
     worker: &mut OSWorker,
     sink: &Arc<EventSink>,
@@ -62,6 +68,7 @@ pub fn new_host_closure(
     let notice = Box::into_raw(Box::new(DropNotice {
         sink: Arc::downgrade(sink),
         host_fn,
+        call,
     }));
     let owned = worker.alloc_owned(notice.cast::<c_void>(), Some(drop_notice));
     // `alloc_closure` roots its captures across its own allocation.
@@ -71,7 +78,6 @@ pub fn new_host_closure(
         0,
         &[
             Value::int(host_fn.cast_signed()),
-            Value::int(call.cast_signed()),
             owned,
             // The exact signature, checked when the closure was made: static
             // `.rodata`, so its address never moves (stored as an int).
@@ -88,6 +94,8 @@ pub fn is_host_closure_entry(fn_ptr: *const u8) -> bool {
 struct DropNotice {
     sink: Weak<EventSink>,
     host_fn: u64,
+    /// The call that created the closure (the event's call id).
+    call: u64,
 }
 
 /// Runs after the collection that found the closure's owned capture
@@ -100,7 +108,7 @@ unsafe extern "C" fn drop_notice(data: *mut c_void) {
     let notice = unsafe { Box::from_raw(data.cast::<DropNotice>()) };
     if let Some(sink) = notice.sink.upgrade() {
         sink.push(Event {
-            call: 0,
+            call: notice.call,
             kind: EVENT_HOST_FN_DROPPED,
             status: Status::Returned,
             bytes: Vec::new(),
@@ -181,19 +189,55 @@ unsafe extern "C" fn host_fn_entry(
     _argc: usize,
     _out: *mut Value,
 ) {
+    // Unreachable: the decoder refuses host functions on such targets. Never
+    // a plain message, which a catch-all arm would misread.
     // SAFETY: `worker` is the calling task's worker.
-    let w = unsafe { &mut *worker.cast::<OSWorker>() };
-    w.throw_message("host functions need task switching, which this platform lacks");
+    unsafe { raise_cancelled(None, worker.cast::<OSWorker>()) };
 }
 
-/// Throws `msg` as a BAML exception on `worker` and returns it.
+/// Ends the host-function call with a `Cancelled` panic on `worker` (what a
+/// cancelled wait raises) and returns the worker. A catch-all arm skips
+/// panics, so compiled code never reads it as its declared throws type.
 ///
 /// # Safety
 /// `worker` is the live, running worker.
-unsafe fn throw(worker: *mut OSWorker, msg: &str) -> *mut OSWorker {
+unsafe fn raise_cancelled(lib: Option<&Library>, worker: *mut OSWorker) -> *mut OSWorker {
     // SAFETY: caller contract.
-    unsafe { (*worker).throw_message(msg) };
+    let w = unsafe { &mut *worker };
+    let exc = match lib {
+        Some(lib) => lib.alloc_cancelled(w),
+        None => {
+            // The scheduler's fallback form: a panic-marked "Cancelled" string.
+            let v = w.alloc_string("Cancelled");
+            if let Some(p) = v.as_ptr() {
+                let hdr = p.cast::<bex2_heap_types::value::ObjectHeader>();
+                // SAFETY: a freshly allocated string object starting with its header.
+                unsafe { *hdr = (*hdr).with_panic() };
+            }
+            v
+        }
+    };
+    w.set_exception(exc);
     worker
+}
+
+/// Refuses what the host gave for a host-function call: ends the running
+/// call as Refused with `why` (see the module doc) and raises `Cancelled` in
+/// this task. Returns the worker.
+///
+/// # Safety
+/// `worker` is the live worker running `task`.
+#[cfg(target_arch = "aarch64")]
+unsafe fn refuse(
+    lib: &Library,
+    worker: *mut OSWorker,
+    task: *mut BexTask,
+    host_fn: u64,
+    why: &str,
+) -> *mut OSWorker {
+    lib.refuse_running_call(task, &format!("host function {host_fn}: {why}"));
+    // SAFETY: forwarded contract.
+    unsafe { raise_cancelled(Some(lib), worker) }
 }
 
 /// The body of a host-function call. Returns the live worker.
@@ -205,8 +249,9 @@ unsafe extern "C" fn host_fn_body(
     out: *mut Value,
 ) -> *mut OSWorker {
     let Some(lib) = active_library() else {
+        // Shutting down: nobody hears about this call any more.
         // SAFETY: the calling worker.
-        return unsafe { throw(worker, "the library is shut down") };
+        return unsafe { raise_cancelled(None, worker) };
     };
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: called by compiled code with its live worker and argument array.
@@ -216,7 +261,16 @@ unsafe extern "C" fn host_fn_body(
         Ok(w) => w,
         // SAFETY: the worker the call started on is still registered; after a
         // panic before any park it is still the live one.
-        Err(_) => unsafe { throw(worker, "the library failed while calling a host function") },
+        Err(_) => unsafe {
+            let task = (*worker).header.current_task.cast::<BexTask>();
+            refuse(
+                lib,
+                worker,
+                task,
+                0,
+                "the library failed while calling a host function",
+            )
+        },
     }
 }
 
@@ -228,21 +282,21 @@ unsafe fn call_host(
     argc: usize,
     out: *mut Value,
 ) -> *mut OSWorker {
+    // SAFETY: a task is running on this worker.
+    let task = unsafe { (*worker).header.current_task.cast::<BexTask>() };
     if argc == 0 || args.is_null() {
         // SAFETY: the calling worker.
-        return unsafe { throw(worker, "host function called without its closure") };
+        return unsafe { refuse(lib, worker, task, 0, "called without its closure") };
     }
     // SAFETY: `args[0]` is the closure (indirect-call convention); its captures
     // are the ones `new_host_closure` wrote.
-    let (host_fn, call, sig) = unsafe {
+    let (host_fn, sig) = unsafe {
         let clo = (*args).as_ptr_unchecked().cast::<ClosureObject>();
         let caps = ClosureObject::captures_ptr(clo);
         let id = atomic_load_value_relaxed(caps).as_int().unwrap_or(0);
-        let call = atomic_load_value_relaxed(caps.add(1)).as_int().unwrap_or(0);
-        let sig = atomic_load_value_relaxed(caps.add(3)).as_int().unwrap_or(0);
+        let sig = atomic_load_value_relaxed(caps.add(2)).as_int().unwrap_or(0);
         (
             id.cast_unsigned(),
-            call.cast_unsigned(),
             sig.cast_unsigned() as usize as *const FnSig,
         )
     };
@@ -251,9 +305,12 @@ unsafe fn call_host(
     if argc - 1 != sig.param_count {
         // SAFETY: the calling worker.
         return unsafe {
-            throw(
+            refuse(
+                lib,
                 worker,
-                "host function called with the wrong number of arguments",
+                task,
+                host_fn,
+                "called with the wrong number of arguments",
             )
         };
     }
@@ -275,33 +332,32 @@ unsafe fn call_host(
         if let Some(why) = failed {
             enc.roll_back();
             // SAFETY: the calling worker.
-            return unsafe { throw(worker, &format!("cannot pass to the host function: {why}")) };
+            return unsafe {
+                refuse(
+                    lib,
+                    worker,
+                    task,
+                    host_fn,
+                    &format!("cannot pass its arguments: {why}"),
+                )
+            };
         }
         enc.out
     };
-    // 2. Register, clear the I/O flag, post the call.
-    // SAFETY: a task is running on this worker.
-    let task = unsafe { (*worker).header.current_task.cast::<BexTask>() };
+    // 2. Register and post the call for the call this task is running (its
+    //    call tag), not the one that made the closure.
     // SAFETY: the running task's slot.
-    let generation = unsafe { (*task).generation(std::sync::atomic::Ordering::Acquire) };
-    let (reply, slot) = lib.register_reply(task, generation, call);
-    // SAFETY: as above; only this task and `host_reply` touch the flag.
-    unsafe {
-        (*task)
-            .io_notified
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-    }
-    lib.deliver_host_call(
-        call,
-        HostCallMsg {
-            reply,
-            host_fn,
-            args: bytes,
-        },
-    );
-    // 3. Wait. `host_reply` stores the result, then sets the flag and wakes us.
+    let (generation, call) = unsafe { ((*task).generation(Ordering::Acquire), (*task).call_tag) };
+    let slot = lib.post_host_call(task, generation, call, host_fn, bytes);
+    crate::library::debug_delay(crate::library::DebugPoint::Post);
+    // 3. Wait. The reply stores the result and wakes us under the slot's lock,
+    //    so a wake never outlives the wait it is for. The flag is cleared
+    //    before every check: a wake that is not for this wait (none should
+    //    come) only makes the task check and park again.
     let mut w = worker;
     let (status, data) = loop {
+        // SAFETY: only this task and its waker touch the flag.
+        unsafe { (*task).io_notified.store(false, Ordering::SeqCst) };
         if let Some(r) = slot.take_result() {
             break r;
         }
@@ -309,31 +365,75 @@ unsafe fn call_host(
         w = unsafe { task_io_wait(w, false) };
         // SAFETY: the live worker.
         if unsafe { (*w).header.has_exception } != 0 {
-            // Cancelled while waiting: forget the reply; the exception propagates.
-            lib.forget_reply(reply);
+            // Cancelled while waiting (or the deadline passed): the exception
+            // propagates. The reply stays known to a sync call's thread, so
+            // its `reply_sync` still collects the call's end.
+            lib.abandon_reply(&slot);
             return w;
         }
     };
-    // 4. Build the answer on the live worker; store or throw it before anything else allocates.
-    // SAFETY: the live worker of the running task.
-    let lw = unsafe { &mut *w };
-    // A returned value is checked against the declared return type; a thrown
-    // one has no declared type the caller assumes (it is caught dynamically).
+    // 4. Check and build the answer on the live worker; store or throw it
+    //    before anything else allocates.
     let ty = match status {
         REPLY_RETURNED => sig.ret,
-        REPLY_THREW => std::ptr::null(),
+        // A thrown value is checked against the declared throws type: compiled
+        // code reads a caught value as that type without a check.
+        // SAFETY: a non-null throws type is a static type object.
+        REPLY_THREW
+            if !sig.throws.is_null() && unsafe { (*sig.throws).kind } != TypeKind::Never =>
+        {
+            sig.throws
+        }
+        REPLY_THREW => {
+            // SAFETY: the live worker of the running task.
+            return unsafe {
+                refuse(
+                    lib,
+                    w,
+                    task,
+                    host_fn,
+                    "the host threw, and the function type declares no throws",
+                )
+            };
+        }
         _ => {
-            lw.throw_message(&format!("the host replied with unknown status {status}"));
-            return w;
+            // SAFETY: as above.
+            return unsafe {
+                refuse(
+                    lib,
+                    w,
+                    task,
+                    host_fn,
+                    &format!("the host replied with unknown status {status}"),
+                )
+            };
         }
     };
+    // SAFETY: the live worker of the running task.
+    let lw = unsafe { &mut *w };
     match decode_result_value(&lib.program, lib.handles(), lw, &data, ty) {
         Ok(v) if status == REPLY_RETURNED => {
             // SAFETY: `out` is the caller's result slot; nothing allocated since `v` was built.
             unsafe { *out = v };
         }
         Ok(v) => lw.set_exception(v),
-        Err(e) => lw.throw_message(&format!("the host's reply cannot be read: {e}")),
+        Err(e) => {
+            let what = if status == REPLY_RETURNED {
+                "result"
+            } else {
+                "thrown value"
+            };
+            // SAFETY: as above.
+            return unsafe {
+                refuse(
+                    lib,
+                    w,
+                    task,
+                    host_fn,
+                    &format!("the host's {what} does not fit the declared type: {e}"),
+                )
+            };
+        }
     }
     w
 }
