@@ -741,3 +741,42 @@ fn package_reached_only_through_an_empty_package() {
     );
     fail_on(&pool_differences("reached through empty", &db, root));
 }
+
+/// A projection through a pinned bound in a `throws` clause, spelled
+/// `F.Error` and `(F as Fallible).Error`.
+#[test]
+fn projection_through_a_pinned_bound_in_throws() {
+    shape(
+        "pinned_projection_throws",
+        r#"
+class Oops {
+  message string
+}
+
+interface Fallible {
+  type Error
+  function run(self) -> int throws Self.Error
+}
+
+class Job {
+  id int
+
+  implements Fallible {
+    type Error = Oops
+
+    function run(self) -> int throws Self.Error {
+      throw Oops { message: "no" }
+    }
+  }
+}
+
+function run_short<F extends Fallible<Error = Oops>>(job: F) -> int throws F.Error {
+  job.run()
+}
+
+function run_long<F extends Fallible<Error = Oops>>(job: F) -> int throws (F as Fallible).Error {
+  job.run()
+}
+"#,
+    );
+}

@@ -1172,7 +1172,7 @@ fn exported_function<'db>(
         name: name.clone(),
         params,
         return_type: crate::impls::reduce_ground_projections_plain(db, &sig.ret, 8),
-        callable_throws,
+        callable_throws: crate::impls::reduce_ground_projections_plain(db, &callable_throws, 8),
         generic_param_bounds: plain_bounds(&own_generic_params, &all_bounds),
         generic_params: own_generic_params,
         builtin_kind,

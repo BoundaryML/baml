@@ -648,9 +648,12 @@ fn resolve_throws<'db>(
     func_loc: FunctionLoc<'db>,
     alias_map: &HashMap<DeclName, TirTy>,
 ) -> Option<cg::Ty> {
-    match &baml_compiler2_hir_ty::callable::callable_throws(db, func_loc).0 {
+    match exported(
+        db,
+        &baml_compiler2_hir_ty::callable::callable_throws(db, func_loc).0,
+    ) {
         TirTy::Never => None,
-        ty => Some(convert_tir_to_codegen_ty(db, viewer, ty, alias_map)),
+        ty => Some(convert_tir_to_codegen_ty(db, viewer, &ty, alias_map)),
     }
 }
 
