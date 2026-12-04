@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"math/big"
+	"slices"
 	"testing"
 )
 
@@ -19,53 +20,49 @@ func node(t *testing.T, text string) *TypeNode {
 
 func u32(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
 
-// Review N2: the library keeps `(int | string)?` as one member of
-// `(int | string)? | bool`. The site's arms flatten it the way the load
-// check's canonical key does, and reading follows the nested bytes.
-func TestNestedOptionalUnionArms(t *testing.T) {
-	n := node(t, `{"kind":"union","members":[{"kind":"optional","of":{"kind":"union","members":[{"kind":"int"},{"kind":"string"}]}},{"kind":"bool"}]}`)
-	if got := n.canonicalKey(nil); got != "opt(union(bool,int,string))" {
+// Format 3: the library describes `(int | string)? | bool` flat, as one
+// optional around union[int,string,bool], and writes one presence byte
+// and one index into that list. The site maps each library index to the
+// generated arm with the same key, whatever order either side uses.
+func TestFlatUnionArms(t *testing.T) {
+	ret := node(t, `{"kind":"optional","of":{"kind":"union","members":[{"kind":"int"},{"kind":"string"},{"kind":"bool"}]}}`)
+	if got := ret.canonicalKey(nil); got != "opt(union(bool,int,string))" {
 		t.Fatalf("canonical key = %s", got)
 	}
-	members := []string{"bool", "int", "string"}
-	leaves := make([]*TypeNode, len(members))
-	tree, err := (&Program{}).armTree(n, members, leaves)
-	if err != nil {
-		t.Fatal(err)
+	p := &Program{lib: &Library{desc: Description{Functions: []FuncDesc{{QualifiedName: "f", Returns: ret}}}}}
+	p.funcs = []funcSlot{{id: 0}}
+	p.m.Sites = []SiteSpec{{Func: 0, Type: -1, Parent: -1, Members: []string{"bool", "int", "string"}}}
+	p.sites = make([]site, 1)
+	p.resolveSite(0, nil)
+	s := p.sites[0]
+	if s.err != nil {
+		t.Fatal(s.err)
 	}
-	for _, leaf := range leaves {
-		if leaf == nil {
-			t.Fatal("an arm has no library type")
+	if !s.optional {
+		t.Fatal("the site is not optional")
+	}
+	if want := []int{1, 2, 0}; !slices.Equal(s.arms, want) {
+		t.Fatalf("arms = %v, want %v", s.arms, want)
+	}
+	for libIndex, arm := range []int{1, 2, 0} {
+		r := NewReader(u32(uint32(libIndex)), p)
+		if got := r.Arm(0); got != arm || r.Done() != nil {
+			t.Fatalf("index %d: arm %d (%v), want %d", libIndex, got, r.Err(), arm)
 		}
 	}
-	cases := []struct {
-		bytes []byte
-		arm   int
-	}{
-		{append(append(u32(0), 1), u32(1)...), 2}, // the optional, present, its string member
-		{append(append(u32(0), 1), u32(0)...), 1}, // ..., its int member
-		{append(u32(0), 0), -1},                   // the optional, absent: null
-		{u32(1), 0},                               // bool
-	}
-	for _, c := range cases {
-		r := NewReader(c.bytes, nil)
-		if got := tree.read(r, 0); got != c.arm || r.Done() != nil {
-			t.Fatalf("% x: arm %d (%v), want %d", c.bytes, got, r.Err(), c.arm)
-		}
-	}
-	r := NewReader(u32(7), nil)
-	tree.read(r, 0)
+	r := NewReader(u32(3), p)
+	r.Arm(0)
 	if r.Err() == nil {
 		t.Fatal("an out-of-range member index was accepted")
 	}
-	// A union nested directly (no optional) flattens the same way.
-	direct := node(t, `{"kind":"union","members":[{"kind":"union","members":[{"kind":"string"},{"kind":"int"}]},{"kind":"bool"}]}`)
-	tree, err = (&Program{}).armTree(direct, members, make([]*TypeNode, 3))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := tree.read(NewReader(append(u32(0), u32(0)...), nil), 0); got != 2 {
-		t.Fatalf("nested string member = arm %d", got)
+	// A library union with a member the generated code lacks, or without
+	// one it has, is refused at load.
+	for _, members := range [][]string{{"bool", "int"}, {"bool", "int", "string", "float"}} {
+		p.m.Sites[0].Members = members
+		p.sites[0] = site{}
+		if p.resolveSite(0, nil); p.sites[0].err == nil {
+			t.Fatalf("members %v accepted against union[int,string,bool]", members)
+		}
 	}
 }
 

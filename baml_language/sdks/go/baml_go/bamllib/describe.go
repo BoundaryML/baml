@@ -149,10 +149,9 @@ func literalKey(raw json.RawMessage) string {
 
 // canonicalKey is the key of a whole parameter, result or field type,
 // compared at load with the key the generator computed for the same
-// position (sdkgen_go native.rs, `type_key`). Unions are flattened, their
-// members sorted and deduplicated; a union with a null member, or an
-// optional around a union, is opt(union(...)); a union of one member is
-// that member.
+// position (sdkgen_go native.rs, `type_key`). The library describes unions
+// flat (format 3: a nullable union is optional(union(...)), a union of one
+// member is that member); the members are sorted here.
 func (n *TypeNode) canonicalKey(p *Program) string {
 	if n == nil {
 		return "unknown"
@@ -175,52 +174,14 @@ func (n *TypeNode) canonicalKey(p *Program) string {
 		}
 		return "tuple(" + strings.Join(parts, ",") + ")"
 	case "union":
-		nullable := false
-		var keys []string
-		var add func(m *TypeNode)
-		add = func(m *TypeNode) {
-			if m != nil && m.Kind == "union" {
-				for _, inner := range m.Members {
-					add(inner)
-				}
-				return
-			}
-			// An optional member is the null member plus its inside, which is
-			// flattened too (`(int | string)? | bool`).
-			if m != nil && m.Kind == "optional" {
-				nullable = true
-				add(m.Of)
-				return
-			}
-			k := m.canonicalKey(p)
-			switch {
-			case k == "null":
-				nullable = true
-			case strings.HasPrefix(k, "opt(") && strings.HasSuffix(k, ")"):
-				nullable = true
-				keys = append(keys, k[4:len(k)-1])
-			default:
-				keys = append(keys, k)
-			}
-		}
-		for _, m := range n.Members {
-			add(m)
+		// Flat already (format 3): members are never unions, optionals or
+		// null. Sorted, because the library's order is its own.
+		keys := make([]string, len(n.Members))
+		for i, m := range n.Members {
+			keys[i] = m.canonicalKey(p)
 		}
 		sort.Strings(keys)
-		keys = slices.Compact(keys)
-		var base string
-		switch len(keys) {
-		case 0:
-			return "null"
-		case 1:
-			base = keys[0]
-		default:
-			base = "union(" + strings.Join(keys, ",") + ")"
-		}
-		if nullable {
-			return "opt(" + base + ")"
-		}
-		return base
+		return "union(" + strings.Join(slices.Compact(keys), ",") + ")"
 	default:
 		return n.key(p)
 	}

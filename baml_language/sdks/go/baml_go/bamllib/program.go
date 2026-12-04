@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,7 +59,7 @@ type TypeSpec struct {
 
 // DescribeFormat is the version of `describe` (and of the byte format) this
 // runtime reads. A library that reports another one is refused.
-const DescribeFormat = 2
+const DescribeFormat = 3
 
 // SiteSpec is one place where the library writes a union (or a value the
 // generated code decodes from the description, Members == nil). The site is
@@ -71,17 +72,9 @@ type SiteSpec struct {
 	Type   int // type index whose field holds the site, when Func is -1
 	Field  int
 	Parent int // site the path starts from, or -1
-	// Param: the site is in parameter Param of function Func (an encode
-	// site), or -1.
-	Param int
-	// Encode: a place where a nullable union is written. The runtime learns
-	// whether the library expects a presence byte there (an optional around
-	// the union) or the self-describing value alone (a union that holds the
-	// null member or an optional member).
-	Encode bool
 	Path   []string
 	// Members are the keys of the union's members in the order the
-	// generated code numbers its arms (see TypeNode.key). nil: the site is
+	// generated code numbers its arms (see TypeNode.canonicalKey). nil: the site is
 	// decoded from the description (Reader.Dynamic).
 	Members []string
 }
@@ -115,7 +108,7 @@ type funcSlot struct {
 
 type site struct {
 	node      *TypeNode
-	tree      *armNode    // how the library's member indices lead to an arm
+	arms      []int       // library member index → generated arm
 	leaves    []*TypeNode // generated arm → the library's type of that member
 	optional  bool        // the library writes the union inside an optional
 	collapsed bool        // the library writes one member type, not a union
@@ -365,17 +358,8 @@ func (p *Program) resolveSite(i int, typeErr []error) {
 			return
 		}
 		f := &d.Functions[slot.id]
-		if spec.Param >= 0 {
-			if spec.Param >= len(f.Params) {
-				s.err = mismatch("%s has no parameter %d", f.QualifiedName, spec.Param+1)
-				return
-			}
-			node = f.Params[spec.Param].Type
-			where = "parameter " + f.Params[spec.Param].Name + " of " + f.QualifiedName
-		} else {
-			node = f.Returns
-			where = "the result of " + f.QualifiedName
-		}
+		node = f.Returns
+		where = "the result of " + f.QualifiedName
 	default:
 		if spec.Type < 0 || spec.Type >= len(typeErr) {
 			s.err = mismatch("site %d has no root", i)
@@ -415,7 +399,7 @@ func (p *Program) resolveSite(i int, typeErr []error) {
 				node = nil
 			}
 		case strings.HasPrefix(step, "m") && spec.Parent >= 0:
-			// Member k of the parent union, wherever the library nests it.
+			// Member k of the parent union.
 			k, _ := strconv.Atoi(step[1:])
 			parent := &p.sites[spec.Parent]
 			if k < len(parent.leaves) {
@@ -432,21 +416,12 @@ func (p *Program) resolveSite(i int, typeErr []error) {
 		return
 	}
 	s.node = node
-	if spec.Encode {
-		switch node.Kind {
-		case "optional":
-			s.optional = true
-		case "union":
-		default:
-			s.err = mismatch("%s is %s in the library, a nullable union here", where, node.String())
-		}
-		return
-	}
 	if spec.Members == nil {
 		return
 	}
-	// A nullable union is written as an optional around the union, or as a
-	// union with a null member; the generated decoder asks which.
+	// Unions cross flat (format 3): a nullable union is one optional around
+	// one union of the remaining members, which are never unions or
+	// optionals themselves.
 	if node.Kind == "optional" {
 		s.optional = true
 		node = node.Of
@@ -468,115 +443,30 @@ func (p *Program) resolveSite(i int, typeErr []error) {
 		s.err = mismatch("%s is %s in the library, a union here", where, node.String())
 		return
 	}
+	s.arms = make([]int, len(node.Members))
 	s.leaves = make([]*TypeNode, len(spec.Members))
-	tree, err := p.armTree(node, spec.Members, s.leaves)
-	if err != nil {
-		s.err = mismatch("%s: %v", where, err)
-		return
-	}
-	s.tree = tree
-}
-
-// armNode is one step from the bytes the library writes for a union to the
-// generated arm: a member index into union, then (for an optional member) a
-// presence byte, until a leaf names the arm (-1: null).
-type armNode struct {
-	arm      int
-	optional bool       // a presence byte comes first; absent is null
-	union    []*armNode // a member index comes next
-	inner    *armNode   // the optional's value (when it is not a union)
-}
-
-func (n *armNode) read(r *Reader, depth int) int {
-	if depth > MaxDepth {
-		r.Failf("union nested deeper than %d levels", MaxDepth)
-		return 0
-	}
-	if n.optional && !r.Present() {
-		return -1
-	}
-	switch {
-	case n.union != nil:
-		i := r.U32()
-		if r.err != nil {
-			return 0
+	for libIndex, member := range node.Members {
+		// Generated arms the library carries alike (two variants of one
+		// enum) share a key and the library's one member.
+		key := member.canonicalKey(p)
+		arm := slices.Index(spec.Members, key)
+		if arm < 0 {
+			s.err = mismatch("%s: union member %s of the library is not one of %v here", where, key, spec.Members)
+			return
 		}
-		if uint64(i) >= uint64(len(n.union)) {
-			r.Failf("union member %d out of range", i)
-			return 0
-		}
-		return n.union[i].read(r, depth+1)
-	case n.inner != nil:
-		return n.inner.read(r, depth+1)
-	default:
-		return n.arm
-	}
-}
-
-// armTree maps the members of the library's union node to the generated
-// arms (by canonical key), flattening nested unions and optionals the way
-// canonicalKey does. leaves receives each arm's library type, where child
-// sites start.
-func (p *Program) armTree(node *TypeNode, members []string, leaves []*TypeNode) (*armNode, error) {
-	var build func(n *TypeNode, depth int) (*armNode, error)
-	build = func(n *TypeNode, depth int) (*armNode, error) {
-		if depth > MaxDepth || n == nil {
-			return nil, fmt.Errorf("union too deep")
-		}
-		switch n.Kind {
-		case "null":
-			return &armNode{arm: -1}, nil
-		case "union":
-			out := &armNode{union: make([]*armNode, len(n.Members))}
-			for j, m := range n.Members {
-				child, err := build(m, depth+1)
-				if err != nil {
-					return nil, err
-				}
-				out.union[j] = child
-			}
-			return out, nil
-		case "optional":
-			inner, err := build(n.Of, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			if inner.union != nil && !inner.optional {
-				inner.optional = true
-				return inner, nil
-			}
-			return &armNode{optional: true, inner: inner}, nil
-		}
-		key := n.canonicalKey(p)
-		for k, want := range members {
-			if want == key && leaves[k] == nil {
-				leaves[k] = n
-				return &armNode{arm: k}, nil
-			}
-		}
-		// A second library member with the key of an arm already taken
-		// (two bigint literals are both `bigint`): the same arm.
-		for k, want := range members {
+		s.arms[libIndex] = arm
+		for k, want := range spec.Members {
 			if want == key {
-				return &armNode{arm: k}, nil
+				s.leaves[k] = member
 			}
 		}
-		return nil, fmt.Errorf("union member %s is not one of %v", key, members)
 	}
-	tree, err := build(node, 0)
-	if err != nil {
-		return nil, err
-	}
-	return tree, nil
-}
-
-func hasNull(n *TypeNode) bool {
-	for _, m := range n.Members {
-		if m.Kind == "null" {
-			return true
+	for k, leaf := range s.leaves {
+		if leaf == nil {
+			s.err = mismatch("%s: union member %s is not in the library's union", where, spec.Members[k])
+			return
 		}
 	}
-	return false
 }
 
 // TypeID is the library's id of type index t, for self-describing values.
