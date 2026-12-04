@@ -1585,14 +1585,12 @@ fn pick_member(
         if fit.is_empty() {
             continue;
         }
-        // A list under a tuple member and a list member: the tuple wins (as in the SDK).
-        if matches!(d, Dyn::List(_)) {
-            let is_tuple =
-                |m: *const TypeObject| ty_ref(m).is_some_and(|t| t.kind == TypeKind::Tuple);
-            if fit.iter().any(|(m, _)| is_tuple(*m)) {
-                fit.retain(|(m, _)| is_tuple(*m));
-            }
-        }
+        // A list (tag 7) is a list and a tuple (tag 9) a tuple: under `int[] |
+        // (int, int)` each takes its own member through `natural` below, as
+        // today's Python SDK does (`bridge_encode`'s `lists_are_not_tuples`).
+        // Today's JavaScript SDK lets a tuple member take an array first,
+        // because JavaScript has no tuples; the format can say which is
+        // meant (tag 9, or tag 16), so the library does not guess.
         let mut distinct: Vec<(usize, *const TypeObject, usize)> = Vec::new();
         for &(m, omitted) in &fit {
             let key = planned(d, m, depth + 1);

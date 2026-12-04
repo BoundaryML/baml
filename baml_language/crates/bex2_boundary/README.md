@@ -324,7 +324,12 @@ with the rule of today's SDK:
    fields and nested unions included).
 3. Within that rank, members that build the same value count as one (`null`
    under `int? | string?`). Among different types, the value's natural type
-   wins (`[1, 2]` under `int[] | float[]` is an `int[]`). Then the member that
+   wins (`[1, 2]` under `int[] | float[]` is an `int[]`). A list (tag 7) is
+   naturally a list and a tuple (tag 9) a tuple: under `int[] | (int, int)`,
+   in either order, `[7, 2]` is the `int[]` and `(7, 2)` the tuple, as in
+   today's Python SDK. (Today's JavaScript SDK lets a tuple member take an
+   array first, since JavaScript has no tuples; a host that means the tuple
+   sends tag 9 or names the member with tag 16.) Then the member that
    reads the fewest missing fields as `null` in a map-to-class conversion
    (`{"text": ...}` under `Note { text, meta: string? } | Tag { text }` is a
    `Tag`). Otherwise the value is ambiguous and refused (`[]` under
