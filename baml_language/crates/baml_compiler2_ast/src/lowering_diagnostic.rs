@@ -96,6 +96,13 @@ pub enum LoweringDiagnostic {
     /// or a declaration on a native that cannot call back (BEP-91).
     MayYieldWithoutDispatches { span: TextRange, may_yield: bool },
 
+    /// A declaration with more than one `//baml:<directive>` of a kind that
+    /// takes a payload (`effects`, `dispatches`): only one is read.
+    DuplicateDirective {
+        directive: &'static str,
+        span: TextRange,
+    },
+
     /// A `let type` binding at file scope. It binds a runtime type for the
     /// rest of a block, and a file has no block for it to bind in.
     TopLevelLetType { span: TextRange },
@@ -367,6 +374,13 @@ impl LoweringDiagnostic {
                         "testset blocks are only allowed at the top level or inside a testset"
                     }
                 },
+            ),
+            LoweringDiagnostic::DuplicateDirective { directive, span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                format!("`//baml:{directive}` is declared more than once"),
+                *span,
+                "list everything in one directive",
             ),
             LoweringDiagnostic::IoBuiltinWithoutEffects { span } => (
                 DiagnosticId::InvalidSyntax,

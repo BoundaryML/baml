@@ -66,15 +66,15 @@
 //! against its candidates.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
 use baml_base::Name;
 use baml_compiler2_ast::{
-    ArrayExprElement, BodyNode, BuiltinKind, CallArg, EffectTag, EffectTags, Expr, ExprBody, ExprId,
-    MapExprMember, PatId, Stmt, StmtId,
+    ArrayExprElement, BodyNode, BuiltinKind, CallArg, EffectTag, EffectTags, Expr, ExprBody,
+    ExprId, MapExprMember, PatId, Stmt, StmtId,
 };
 use baml_compiler2_hir::{
     body::{BodyOwnerId, FunctionBody, OwnerBody},
@@ -212,6 +212,13 @@ pub struct BodyAnalysis<'db> {
     /// The same for the calls in the function's parameter defaults, which
     /// live in their own expression arena.
     pub default_call_effects: HashMap<ExprId, Effects<'db>>,
+    /// The parameters running the body certainly calls (or hands to a callee
+    /// that certainly calls them): an under-approximation of the
+    /// [`Hole::Param`]s of `effects`, which also count a callable merely
+    /// handed to code the analysis cannot see (an interface method, a served
+    /// package, a `may_yield` native). For consumers where a false positive
+    /// rejects a valid program ([`callback_arguments`]).
+    pub called_params: HashSet<Name>,
 }
 
 // SAFETY: as for `Effects`.
@@ -249,12 +256,31 @@ pub fn builtin_effect_tags<'db>(
 }
 
 fn is_sync_wait<'db>(db: &'db dyn baml_compiler2_hir::Db, func: FunctionLoc<'db>) -> bool {
+    is_baml_function(db, func, "sync", "_wait")
+}
+
+/// `baml.sys.collect_garbage`, which runs queued `cleanup()` finalizers:
+/// arbitrary code no declaration names.
+fn is_collect_garbage<'db>(db: &'db dyn baml_compiler2_hir::Db, func: FunctionLoc<'db>) -> bool {
+    is_baml_function(db, func, "sys", "collect_garbage")
+}
+
+/// Whether `func` is `baml.<namespace>.<name>`.
+fn is_baml_function<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    func: FunctionLoc<'db>,
+    namespace: &str,
+    name: &str,
+) -> bool {
     let file = func.file(db);
     let pkg = baml_compiler2_hir::file_package::file_package(db, file);
     baml_compiler2_hir::package::lang_roots(db)
         .is(baml_base::LangPackage::Baml, file.source_root(db))
-        && matches!(pkg.namespace_path.as_slice(), [ns] if ns.as_str() == "sync")
-        && baml_compiler2_hir::item_data::function_data(db, func).name.as_str() == "_wait"
+        && matches!(pkg.namespace_path.as_slice(), [ns] if ns.as_str() == namespace)
+        && baml_compiler2_hir::item_data::function_data(db, func)
+            .name
+            .as_str()
+            == name
 }
 
 /// What calling `function` can do, with its parameter variables left as
@@ -267,7 +293,10 @@ pub fn function_effects<'db>(
 }
 
 /// What evaluating a top-level `let`'s initializer can do.
-pub fn let_effects<'db>(db: &'db dyn baml_compiler2_hir::Db, binding: LetLoc<'db>) -> &'db Effects<'db> {
+pub fn let_effects<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    binding: LetLoc<'db>,
+) -> &'db Effects<'db> {
     &let_analysis(db, binding).effects
 }
 
@@ -329,7 +358,10 @@ fn let_analysis_cycle_initial<'db>(
 }
 
 #[salsa::tracked(returns(ref), cycle_initial = let_analysis_cycle_initial)]
-pub fn let_analysis<'db>(db: &'db dyn baml_compiler2_hir::Db, binding: LetLoc<'db>) -> Arc<BodyAnalysis<'db>> {
+pub fn let_analysis<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    binding: LetLoc<'db>,
+) -> Arc<BodyAnalysis<'db>> {
     node_analysis(db, root_of(db, binding.file(db)), Node::Let(binding))
 }
 
@@ -417,7 +449,10 @@ unsafe impl salsa::SalsaValue for EffectGraph<'_> {}
 /// it, which follows hash order, and sometimes passed salsa's limit of 200.
 /// [`cycle_analysis`] solves each cycle in a fixed order instead.
 #[salsa::tracked(returns(ref))]
-fn effect_graph<'db>(db: &'db dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> EffectGraph<'db> {
+fn effect_graph<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+) -> EffectGraph<'db> {
     let mut nodes = Vec::new();
     for &file in root.files(db) {
         let functions = baml_compiler2_hir::item_data::file_functions(db, file);
@@ -426,7 +461,11 @@ fn effect_graph<'db>(db: &'db dyn baml_compiler2_hir::Db, root: baml_base::Sourc
         nodes.extend(lets.iter().map(|&binding| Node::Let(binding)));
     }
     nodes.push(Node::Package);
-    let index: HashMap<Node<'db>, usize> = nodes.iter().enumerate().map(|(i, &node)| (node, i)).collect();
+    let index: HashMap<Node<'db>, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, &node)| (node, i))
+        .collect();
     let edges: Vec<Vec<usize>> = nodes
         .iter()
         .enumerate()
@@ -436,10 +475,17 @@ fn effect_graph<'db>(db: &'db dyn baml_compiler2_hir::Db, root: baml_base::Sourc
                 Node::Function(function) => {
                     if builtin_effect_tags(db, function).is_none() {
                         named_nodes(db, BodyOwnerId::Function(function), &index, &mut reads);
-                        named_nodes(db, BodyOwnerId::ParameterDefaults(function), &index, &mut reads);
+                        named_nodes(
+                            db,
+                            BodyOwnerId::ParameterDefaults(function),
+                            &index,
+                            &mut reads,
+                        );
                     }
                 }
-                Node::Let(binding) => named_nodes(db, BodyOwnerId::Let(binding), &index, &mut reads),
+                Node::Let(binding) => {
+                    named_nodes(db, BodyOwnerId::Let(binding), &index, &mut reads)
+                }
                 Node::Package => reads.extend((0..nodes.len()).filter(|&j| j != i)),
             }
             reads.sort_unstable();
@@ -474,14 +520,18 @@ fn named_nodes<'db>(
     index: &HashMap<Node<'db>, usize>,
     out: &mut Vec<usize>,
 ) {
-    if baml_compiler2_hir::body::body(db, owner).expr_body().is_none() {
+    if baml_compiler2_hir::body::body(db, owner)
+        .expr_body()
+        .is_none()
+    {
         return;
     }
     let inference = crate::infer::infer_body(db, owner);
-    let paths = inference
-        .path_resolutions
-        .values()
-        .flat_map(|path| path.segments.iter().filter_map(|segment| segment.resolution.as_ref()));
+    let paths = inference.path_resolutions.values().flat_map(|path| {
+        path.segments
+            .iter()
+            .filter_map(|segment| segment.resolution.as_ref())
+    });
     for resolution in inference.member_resolutions.values().chain(paths) {
         let (MemberResolution::Free { func }
         | MemberResolution::Method {
@@ -491,7 +541,9 @@ fn named_nodes<'db>(
         else {
             continue;
         };
-        let DeclRef::Source(func) = func else { continue };
+        let DeclRef::Source(func) = func else {
+            continue;
+        };
         if is_current_package(db, DeclRef::Source(*func))
             && let Some(&i) = index.get(&Node::Package)
         {
@@ -532,7 +584,11 @@ fn cycle_analysis(
     root: baml_base::SourceRoot,
     head: u32,
 ) -> CycleAnalysis<'_> {
-    let members = effect_graph(db, root).cycles.get(&head).cloned().unwrap_or_default();
+    let members = effect_graph(db, root)
+        .cycles
+        .get(&head)
+        .cloned()
+        .unwrap_or_default();
     let mut table = Table::new(root, members.clone());
     // `dependents[j]`: each member whose evaluation read member `j`.
     let mut dependents: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); members.len()];
@@ -571,7 +627,11 @@ impl<'db> Table<'db> {
         Self {
             root,
             values: vec![Arc::default(); members.len()],
-            index: members.into_iter().enumerate().map(|(i, node)| (node, i)).collect(),
+            index: members
+                .into_iter()
+                .enumerate()
+                .map(|(i, node)| (node, i))
+                .collect(),
             reads: RefCell::new(Vec::new()),
         }
     }
@@ -591,12 +651,20 @@ impl<'db> Table<'db> {
         }
     }
 
-    fn function(&self, db: &'db dyn baml_compiler2_hir::Db, function: FunctionLoc<'db>) -> &BodyAnalysis<'db> {
+    fn function(
+        &self,
+        db: &'db dyn baml_compiler2_hir::Db,
+        function: FunctionLoc<'db>,
+    ) -> &BodyAnalysis<'db> {
         self.read(db, Node::Function(function))
     }
 
     /// [`package_effects`] of `root`.
-    fn package(&self, db: &'db dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> Effects<'db> {
+    fn package(
+        &self,
+        db: &'db dyn baml_compiler2_hir::Db,
+        root: baml_base::SourceRoot,
+    ) -> Effects<'db> {
         match self.index.get(&Node::Package) {
             Some(&i) if root == self.root => {
                 self.reads.borrow_mut().push(i);
@@ -613,9 +681,15 @@ impl<'db> Table<'db> {
                 if let Some(tags) = builtin_effect_tags(db, function) {
                     return builtin_analysis(db, function, tags);
                 }
-                let mut analysis = analyze(db, self, BodyOwnerId::Function(function), Some(function));
+                let mut analysis =
+                    analyze(db, self, BodyOwnerId::Function(function), Some(function));
                 // A default runs at each call that omits it; counted for every call.
-                let defaults = analyze(db, self, BodyOwnerId::ParameterDefaults(function), Some(function));
+                let defaults = analyze(
+                    db,
+                    self,
+                    BodyOwnerId::ParameterDefaults(function),
+                    Some(function),
+                );
                 analysis.effects.join(&defaults.all_code);
                 analysis.all_code.join(&defaults.all_code);
                 analysis.defaults = defaults.defaults;
@@ -670,10 +744,17 @@ fn builtin_analysis<'db>(
     let mut stored = Effects::default();
     for (index, param) in params.iter().enumerate() {
         if may_yield && may_call(&param.ty, lang) {
-            analysis.effects.holes.insert(Hole::Param(param.name.clone()));
+            analysis
+                .effects
+                .holes
+                .insert(Hole::Param(param.name.clone()));
+            analysis.called_params.insert(param.name.clone());
         }
         if may_hold_callable(&param.ty) {
-            analysis.returns.holes.insert(Hole::Param(param.name.clone()));
+            analysis
+                .returns
+                .holes
+                .insert(Hole::Param(param.name.clone()));
             if index > 0 {
                 stored.holes.insert(Hole::Param(param.name.clone()));
             }
@@ -689,8 +770,14 @@ fn builtin_analysis<'db>(
     }
     if may_yield && let Some(dispatches) = data.dispatches {
         for method in dispatches.iter() {
-            analysis.effects.holes.insert(Hole::Dispatch(Name::new(method)));
+            analysis
+                .effects
+                .holes
+                .insert(Hole::Dispatch(Name::new(method)));
         }
+    }
+    if is_collect_garbage(db, function) {
+        analysis.effects.holes.insert(Hole::Top);
     }
     analysis.all_code = analysis.effects.clone();
     analysis
@@ -802,6 +889,7 @@ fn analyze<'db>(
         written: RefCell::new(Vec::new()),
         class_reads: RefCell::new(None),
         calls: RefCell::new(None),
+        definite: Cell::new(false),
     };
     let mut analysis = BodyAnalysis::default();
     match &owner_body {
@@ -829,7 +917,9 @@ fn analyze<'db>(
             }
             walker.solve();
             for (name, root) in roots {
-                analysis.defaults.insert(name, walker.value(root, owner_scope).without_params());
+                analysis
+                    .defaults
+                    .insert(name, walker.value(root, owner_scope).without_params());
             }
         }
         OwnerBody::Function(_) | OwnerBody::Let(_) => {
@@ -839,6 +929,18 @@ fn analyze<'db>(
             walker.visit(root, owner_scope);
             walker.solve();
             walker.region(root, owner_scope, &mut analysis.effects);
+            walker.definite.set(true);
+            let mut definite = Effects::default();
+            walker.region(root, owner_scope, &mut definite);
+            walker.definite.set(false);
+            analysis.called_params = definite
+                .holes
+                .into_iter()
+                .filter_map(|hole| match hole {
+                    Hole::Param(name) => Some(name),
+                    _ => None,
+                })
+                .collect();
             analysis.returns = walker.value(root, owner_scope);
             for (&expr, &scope) in &walker.scope_of {
                 if scope == owner_scope
@@ -888,7 +990,11 @@ fn analyze<'db>(
                 let mut effects = Effects::default();
                 walker.call(expr, scope, &mut effects);
                 analysis.all_code.join(&effects);
-                analysis.call_effects.entry(expr).or_default().join(&effects);
+                analysis
+                    .call_effects
+                    .entry(expr)
+                    .or_default()
+                    .join(&effects);
             }
             Expr::Await { .. } => {
                 analysis.all_code.tags = analysis.all_code.tags.with(EffectTag::Suspend);
@@ -933,6 +1039,10 @@ struct Walker<'a, 'db> {
     /// Each call's effects ([`Self::call`]), once `solve` has fixed every
     /// class's value: `region` and the per-call loop of `analyze` both ask.
     calls: RefCell<Option<HashMap<(ExprId, FileScopeId), Effects<'db>>>>,
+    /// Computing [`BodyAnalysis::called_params`]: a callable handed to code
+    /// the analysis cannot see is not counted as called, and a callee's
+    /// parameters count only when it certainly calls them.
+    definite: Cell<bool>,
 }
 
 /// Each flow into an alias class, by class.
@@ -942,9 +1052,18 @@ type FlowList<'db> = Vec<(usize, FlowAt<'db>)>;
 /// class's value in place (visible to whoever else holds it).
 enum FlowAt<'db> {
     /// A value: an initializer, a scrutinee, an assigned value.
-    Value { expr: ExprId, scope: FileScopeId, write: bool },
+    Value {
+        expr: ExprId,
+        scope: FileScopeId,
+        write: bool,
+    },
     /// What the call's callee `func` stores into the argument for `param`.
-    CallStore { call: ExprId, scope: FileScopeId, func: FunctionLoc<'db>, param: Name },
+    CallStore {
+        call: ExprId,
+        scope: FileScopeId,
+        func: FunctionLoc<'db>,
+        param: Name,
+    },
     /// Something the analysis cannot see: code of this program it does not
     /// trace ([`Hole::Indirect`]), or a served package's (`top`, [`Hole::Top`]).
     Untraced { write: bool, top: bool },
@@ -1006,11 +1125,9 @@ impl<'db> Walker<'_, 'db> {
         let mut by_pattern: HashMap<PatId, Vec<BindingId>> = HashMap::new();
         // The owner, then its descendants: a contiguous range in pre-order.
         let owner = self.owner_scope.index() as usize;
-        let descendants = self
-            .index
-            .scopes
-            .get(owner)
-            .map_or(0..0, |scope| scope.descendants.start.index() as usize..scope.descendants.end.index() as usize);
+        let descendants = self.index.scopes.get(owner).map_or(0..0, |scope| {
+            scope.descendants.start.index() as usize..scope.descendants.end.index() as usize
+        });
         for raw in std::iter::once(owner).chain(descendants) {
             #[allow(clippy::cast_possible_truncation)]
             let scope = FileScopeId::new(raw as u32);
@@ -1146,27 +1263,45 @@ impl<'db> Walker<'_, 'db> {
                     pattern,
                     initializer: Some(init),
                     ..
-                } => bind(&mut flows, &mut unions, self, *pattern, FlowAt::Value {
-                    expr: *init,
-                    scope,
-                    write: false,
-                }),
+                } => bind(
+                    &mut flows,
+                    &mut unions,
+                    self,
+                    *pattern,
+                    FlowAt::Value {
+                        expr: *init,
+                        scope,
+                        write: false,
+                    },
+                ),
                 Stmt::For {
                     binding,
                     collection,
                     ..
-                } => bind(&mut flows, &mut unions, self, *binding, FlowAt::Value {
-                    expr: *collection,
-                    scope,
-                    write: false,
-                }),
+                } => bind(
+                    &mut flows,
+                    &mut unions,
+                    self,
+                    *binding,
+                    FlowAt::Value {
+                        expr: *collection,
+                        scope,
+                        write: false,
+                    },
+                ),
                 Stmt::WhileLet {
                     pattern, scrutinee, ..
-                } => bind(&mut flows, &mut unions, self, *pattern, FlowAt::Value {
-                    expr: *scrutinee,
-                    scope,
-                    write: false,
-                }),
+                } => bind(
+                    &mut flows,
+                    &mut unions,
+                    self,
+                    *pattern,
+                    FlowAt::Value {
+                        expr: *scrutinee,
+                        scope,
+                        write: false,
+                    },
+                ),
                 Stmt::Assign { target, value } => {
                     let target = self.peel(*target);
                     let rebinding = matches!(&self.body.exprs[target], Expr::Path(segments) if segments.len() == 1);
@@ -1174,11 +1309,14 @@ impl<'db> Walker<'_, 'db> {
                         for other in self.mentions(*value, scope) {
                             unions.push((class, other));
                         }
-                        flows.push((class, FlowAt::Value {
-                            expr: *value,
-                            scope,
-                            write: !rebinding,
-                        }));
+                        flows.push((
+                            class,
+                            FlowAt::Value {
+                                expr: *value,
+                                scope,
+                                write: !rebinding,
+                            },
+                        ));
                     }
                 }
                 _ => {}
@@ -1192,22 +1330,34 @@ impl<'db> Walker<'_, 'db> {
                     pattern, scrutinee, ..
                 }
                 | Expr::Is { scrutinee, pattern } => {
-                    bind(&mut flows, &mut unions, self, *pattern, FlowAt::Value {
-                        expr: *scrutinee,
-                        scope,
-                        write: false,
-                    });
+                    bind(
+                        &mut flows,
+                        &mut unions,
+                        self,
+                        *pattern,
+                        FlowAt::Value {
+                            expr: *scrutinee,
+                            scope,
+                            write: false,
+                        },
+                    );
                 }
                 Expr::Match {
                     scrutinee, arms, ..
                 } => {
                     for arm in arms {
                         let pattern = self.body.match_arms[*arm].pattern;
-                        bind(&mut flows, &mut unions, self, pattern, FlowAt::Value {
-                            expr: *scrutinee,
-                            scope,
-                            write: false,
-                        });
+                        bind(
+                            &mut flows,
+                            &mut unions,
+                            self,
+                            pattern,
+                            FlowAt::Value {
+                                expr: *scrutinee,
+                                scope,
+                                write: false,
+                            },
+                        );
                     }
                 }
                 // A thrown value can be anything.
@@ -1221,14 +1371,27 @@ impl<'db> Walker<'_, 'db> {
                             .map(|arm| self.body.catch_arms[*arm].pattern),
                     );
                     for pattern in patterns {
-                        bind(&mut flows, &mut unions, self, pattern, FlowAt::Untraced {
-                            write: false,
-                            top: false,
-                        });
+                        bind(
+                            &mut flows,
+                            &mut unions,
+                            self,
+                            pattern,
+                            FlowAt::Untraced {
+                                write: false,
+                                top: false,
+                            },
+                        );
                     }
                 }
                 Expr::Call { callee, args, .. } | Expr::OptionalCall { callee, args, .. } => {
-                    self.call_flows(expr, self.peel(*callee), args, scope, &mut flows, &mut unions);
+                    self.call_flows(
+                        expr,
+                        self.peel(*callee),
+                        args,
+                        scope,
+                        &mut flows,
+                        &mut unions,
+                    );
                 }
                 _ => {}
             }
@@ -1245,7 +1408,9 @@ impl<'db> Walker<'_, 'db> {
                 && let Some(name) = self.param_name(binding)
             {
                 let class = self.find(class);
-                self.bags.borrow_mut()[class].holes.insert(Hole::Param(name));
+                self.bags.borrow_mut()[class]
+                    .holes
+                    .insert(Hole::Param(name));
             } else if let BindingKind::Parameter(_) = binding.kind {
                 // A lambda's parameter: whatever its callers pass, untraced.
                 let class = self.find(class);
@@ -1348,8 +1513,13 @@ impl<'db> Walker<'_, 'db> {
                     return;
                 };
                 let receiver_kind = self.receiver_kind(callee);
-                let mutated: Vec<Name> =
-                    self.table.function(self.db, *func).mutates.keys().cloned().collect();
+                let mutated: Vec<Name> = self
+                    .table
+                    .function(self.db, *func)
+                    .mutates
+                    .keys()
+                    .cloned()
+                    .collect();
                 for param in mutated {
                     let Some(arg) = self.argument_for(call, *func, receiver_kind, callee, &param)
                     else {
@@ -1364,12 +1534,15 @@ impl<'db> Walker<'_, 'db> {
                             unions.push((class, mention));
                         }
                     }
-                    flows.push((class, FlowAt::CallStore {
-                        call,
-                        scope,
-                        func: *func,
-                        param,
-                    }));
+                    flows.push((
+                        class,
+                        FlowAt::CallStore {
+                            call,
+                            scope,
+                            func: *func,
+                            param,
+                        },
+                    ));
                 }
             }
             Some(MemberResolution::Variant { .. }) => {}
@@ -1381,7 +1554,9 @@ impl<'db> Walker<'_, 'db> {
 
     fn receiver_expr(&self, callee: ExprId) -> Option<ExprId> {
         match &self.body.exprs[callee] {
-            Expr::MemberAccess { base, .. } | Expr::OptionalMemberAccess { base, .. } => Some(*base),
+            Expr::MemberAccess { base, .. } | Expr::OptionalMemberAccess { base, .. } => {
+                Some(*base)
+            }
             // `a.b.method`: the value is rooted at the path itself.
             Expr::Path(segments) if segments.len() > 1 => Some(callee),
             _ => None,
@@ -1571,11 +1746,17 @@ impl<'db> Walker<'_, 'db> {
     }
 
     fn call(&self, call: ExprId, scope: FileScopeId, out: &mut Effects<'db>) {
-        if self.calls.borrow().is_none() {
+        // The cache holds the full effects; the definite pass computes its own.
+        if self.definite.get() || self.calls.borrow().is_none() {
             self.call_uncached(call, scope, out);
             return;
         }
-        if let Some(effects) = self.calls.borrow().as_ref().and_then(|calls| calls.get(&(call, scope))) {
+        if let Some(effects) = self
+            .calls
+            .borrow()
+            .as_ref()
+            .and_then(|calls| calls.get(&(call, scope)))
+        {
             out.join(effects);
             return;
         }
@@ -1611,8 +1792,21 @@ impl<'db> Walker<'_, 'db> {
                     if is_runtime_compile(self.db, DeclRef::Source(*func)) {
                         out.holes.insert(Hole::Top);
                     }
-                    let effects = &self.table.function(self.db, *func).effects;
-                    out.join(&self.instantiate_at(effects, call, *func, scope));
+                    let analysis = self.table.function(self.db, *func);
+                    if self.definite.get() {
+                        let called = Effects {
+                            tags: EffectTags::NONE,
+                            holes: analysis
+                                .called_params
+                                .iter()
+                                .cloned()
+                                .map(Hole::Param)
+                                .collect(),
+                        };
+                        out.join(&self.instantiate_at(&called, call, *func, scope));
+                    } else {
+                        out.join(&self.instantiate_at(&analysis.effects, call, *func, scope));
+                    }
                 }
                 // A served package: its interface carries no effects.
                 // TODO(BEP-91): carry effects in the interface wire format, so
@@ -1623,9 +1817,10 @@ impl<'db> Walker<'_, 'db> {
                 }
             },
             Some(MemberResolution::Method {
-                callee: MethodCallee::Virtual {
-                    interface, method, ..
-                },
+                callee:
+                    MethodCallee::Virtual {
+                        interface, method, ..
+                    },
                 ..
             }) => {
                 out.holes.insert(Hole::InterfaceMethod {
@@ -1638,13 +1833,25 @@ impl<'db> Walker<'_, 'db> {
             }
             Some(MemberResolution::Variant { .. }) => {}
             // A field, or no declaration at all: a function value.
-            Some(MemberResolution::Field { .. } | MemberResolution::InterfaceVirtualField { .. })
+            Some(
+                MemberResolution::Field { .. } | MemberResolution::InterfaceVirtualField { .. },
+            )
             | None => out.join(&self.value(callee, scope)),
         }
     }
 
-    /// Every argument and the receiver, as if the callee called them.
-    fn handed_as_called(&self, callee: ExprId, args: &[CallArg], scope: FileScopeId, out: &mut Effects<'db>) {
+    /// Every argument and the receiver, as if the callee called them; in the
+    /// definite pass, nothing, since the callee may only store them.
+    fn handed_as_called(
+        &self,
+        callee: ExprId,
+        args: &[CallArg],
+        scope: FileScopeId,
+        out: &mut Effects<'db>,
+    ) {
+        if self.definite.get() {
+            return;
+        }
         for arg in args {
             out.join(&self.value(arg.expr, scope));
         }
@@ -1755,7 +1962,9 @@ impl<'db> Walker<'_, 'db> {
                     }
                 }
             }
-            Expr::Object { fields, spreads, .. } => {
+            Expr::Object {
+                fields, spreads, ..
+            } => {
                 for field in fields {
                     out.join(&self.value(field.value, scope));
                 }
@@ -1804,7 +2013,12 @@ impl<'db> Walker<'_, 'db> {
     /// spells its arguments.
     fn function_value(&self, func: FunctionRef<'db>) -> Effects<'db> {
         match func {
-            DeclRef::Source(func) => self.table.function(self.db, func).effects.clone().without_params(),
+            DeclRef::Source(func) => self
+                .table
+                .function(self.db, func)
+                .effects
+                .clone()
+                .without_params(),
             // A served package: see `call`. TODO(BEP-91): effects on the wire.
             DeclRef::External(_) => Effects::hole(Hole::Top),
         }
@@ -1875,8 +2089,8 @@ pub enum Callback {
     Untraced,
 }
 
-/// For each callback variable ([`Hole::Param`]) of `func`'s effects, what the
-/// call `call` binds to it. A parameter the plan leaves unbound is an
+/// For each parameter `func` certainly calls
+/// ([`BodyAnalysis::called_params`]), what the call `call` binds to it. A parameter the plan leaves unbound is an
 /// optional callback left out (`null`), which runs nothing; a call without a
 /// plan (ill-formed) hands over every argument.
 pub fn callback_arguments<'db>(
@@ -1887,15 +2101,7 @@ pub fn callback_arguments<'db>(
     func: FunctionLoc<'db>,
     receiver: Receiver,
 ) -> Vec<Callback> {
-    let effects = function_effects(db, func);
-    let callbacks: Vec<&Name> = effects
-        .holes
-        .iter()
-        .filter_map(|hole| match hole {
-            Hole::Param(name) => Some(name),
-            _ => None,
-        })
-        .collect();
+    let callbacks: Vec<&Name> = function_analysis(db, func).called_params.iter().collect();
     if callbacks.is_empty() {
         return Vec::new();
     }
@@ -1909,7 +2115,8 @@ pub fn callback_arguments<'db>(
         .collect();
     // The plan's indices skip a bound receiver.
     let offset = usize::from(
-        receiver == Receiver::Bound && crate::callable::callable_takes_self(db, DeclRef::Source(func)),
+        receiver == Receiver::Bound
+            && crate::callable::callable_takes_self(db, DeclRef::Source(func)),
     );
     let mut out = Vec::new();
     for name in callbacks {

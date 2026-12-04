@@ -39,8 +39,9 @@ const ITERATIONS: usize = 50;
 /// One `test` block, found in its file's `$init_test` registrar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestBlock {
-    /// Enclosing testset names, then the test's own name. A name that is not
-    /// a string literal reads `#<position among its siblings>`.
+    /// Enclosing testset names, then the test's own name, numbered as the
+    /// runtime numbers repeated names (`name`, `name#2`, …). A name that is
+    /// not a string literal reads [`COMPUTED_NAME`].
     pub path: Vec<String>,
     /// The test's owner, which prefixes its runtime id: `root`, or
     /// `root.<namespace>` for a file under `ns_<namespace>/`. Empty when the
@@ -52,14 +53,47 @@ pub struct TestBlock {
     pub body: ExprId,
 }
 
+/// How many registered ids count as duplicates of each id: tests, then
+/// testsets, as a `testing.TestCollector` keeps them.
+pub type NameCounts = [HashMap<String, usize>; 2];
+
+/// The path segment of a test or testset whose name is computed at run
+/// time. The runtime reads `parent::*` for a leaf it finds no entry for.
+pub const COMPUTED_NAME: &str = "*";
+
 /// The `test` blocks registered in `body`, the body of a file's synthesized
 /// `$init_test` function, in source order. Testsets are walked, not listed.
-pub fn test_blocks(body: &ExprBody) -> Vec<TestBlock> {
+/// `counts` numbers repeated ids across the files of a run, in registration
+/// order, as `testing._claim_test_name` does: tests in `counts[0]`, testsets
+/// in `counts[1]` (a test and a testset may share a name).
+pub fn test_blocks(body: &ExprBody, counts: &mut NameCounts) -> Vec<TestBlock> {
     let mut out = Vec::new();
     if let Some(root) = body.root_expr {
-        registrations(body, root, "", &mut Vec::new(), &mut out);
+        registrations(body, root, "", &mut Vec::new(), counts, &mut out);
     }
     out
+}
+
+/// The id a registration of `full_name` takes, counting it: `name`, then
+/// `name#2`, `name#3`, …. An id counts toward itself and toward its prefix
+/// before every `#`, so an explicit `name#x` is a duplicate of `name`. Mirrors
+/// `testing._claim_test_name`.
+fn claim_test_name(counts: &mut HashMap<String, usize>, full_name: &str) -> String {
+    let count = counts.get(full_name).copied().unwrap_or(0);
+    let final_name = if count > 0 {
+        format!("{full_name}#{}", count + 1)
+    } else {
+        full_name.to_owned()
+    };
+    let mut parts = final_name.split('#');
+    let mut counted = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        *counts.entry(counted.clone()).or_default() += 1;
+        counted.push('#');
+        counted.push_str(part);
+    }
+    *counts.entry(counted).or_default() += 1;
+    final_name
 }
 
 /// Walk the registration calls reachable from `root`, descending into each
@@ -69,9 +103,9 @@ fn registrations(
     root: ExprId,
     owner: &str,
     prefix: &mut Vec<String>,
+    counts: &mut NameCounts,
     out: &mut Vec<TestBlock>,
 ) {
-    let mut position = 0;
     for node in body.reachable_excluding_lambdas(root) {
         let BodyNode::Expr(id) = node else { continue };
         let Expr::Call { callee, args, .. } = &body.exprs[id] else {
@@ -111,17 +145,32 @@ fn registrations(
             },
             _ => owner,
         };
-        let name = at
+        let literal = at
             .checked_sub(1)
             .and_then(|i| match &body.exprs[args[i].expr] {
                 Expr::Literal(Literal::String(name)) => Some(name.clone()),
                 _ => None,
-            })
-            .unwrap_or_else(|| format!("#{position}"));
-        position += 1;
+            });
+        let name = match literal {
+            Some(name) => {
+                let mut full = if owner.is_empty() {
+                    String::new()
+                } else {
+                    format!("{owner}::")
+                };
+                for segment in prefix.iter() {
+                    full.push_str(segment);
+                    full.push_str("::");
+                }
+                let parent_len = full.len();
+                full.push_str(&name);
+                claim_test_name(&mut counts[usize::from(is_set)], &full)[parent_len..].to_owned()
+            }
+            None => COMPUTED_NAME.to_owned(),
+        };
         prefix.push(name);
         if is_set {
-            registrations(body, lambda_body, owner, prefix, out);
+            registrations(body, lambda_body, owner, prefix, counts, out);
         } else {
             out.push(TestBlock {
                 path: prefix.clone(),
@@ -180,7 +229,12 @@ pub fn test_priorities(
     let edited: Vec<bool> = graph
         .nodes
         .iter()
-        .map(|n| touched(n.file, TextRange::new(n.span.start.into(), n.span.end.into())))
+        .map(|n| {
+            touched(
+                n.file,
+                TextRange::new(n.span.start.into(), n.span.end.into()),
+            )
+        })
         .collect();
     // A group's priority is its reach at an edited function, and reach only
     // spreads along calls: a group none of whose targets leads to an edit
@@ -190,29 +244,39 @@ pub fn test_priorities(
         targets.iter().any(|&target| leads_to_edit[target])
     });
 
-    tests
-        .iter()
-        .zip(&group_of_test)
-        .map(|(test, &g)| {
-            let priority = if touched(test.file, test.span) {
-                1.0
-            } else {
-                groups[g]
-                    .reach
-                    .iter()
-                    .filter(|&&(f, _)| edited[f])
-                    .map(|&(_, r)| r)
-                    .fold(0.0, f64::max)
-            };
-            let id = test.path.join("::");
-            let id = if test.owner.is_empty() {
-                id
-            } else {
-                format!("{}::{id}", test.owner)
-            };
-            (id, priority)
-        })
-        .collect()
+    let mut out: Vec<(String, f64)> = Vec::new();
+    // Tests with computed names share their `parent::*` entry: keep the
+    // strongest, at its first position.
+    let mut at: HashMap<String, usize> = HashMap::new();
+    let each = tests.iter().zip(&group_of_test).map(|(test, &g)| {
+        let priority = if touched(test.file, test.span) {
+            1.0
+        } else {
+            groups[g]
+                .reach
+                .iter()
+                .filter(|&&(f, _)| edited[f])
+                .map(|&(_, r)| r)
+                .fold(0.0, f64::max)
+        };
+        let id = test.path.join("::");
+        let id = if test.owner.is_empty() {
+            id
+        } else {
+            format!("{}::{id}", test.owner)
+        };
+        (id, priority)
+    });
+    for (id, priority) in each {
+        match at.get(&id) {
+            Some(&i) => out[i].1 = out[i].1.max(priority),
+            None => {
+                at.insert(id.clone(), out.len());
+                out.push((id, priority));
+            }
+        }
+    }
+    out
 }
 
 /// The zero-based lines of `new` that differ from `old`: each changed or
@@ -262,7 +326,13 @@ fn group(
     // with the same results.
     let reaches: Vec<Vec<(usize, f64)>> = targets
         .par_iter()
-        .map(|targets| if needs_reach(targets) { graph.reach(targets) } else { Vec::new() })
+        .map(|targets| {
+            if needs_reach(targets) {
+                graph.reach(targets)
+            } else {
+                Vec::new()
+            }
+        })
         .collect();
     for (group, reach) in groups.iter_mut().zip(reaches) {
         group.reach = reach;
@@ -290,6 +360,7 @@ fn collect_tests(
     graph: &Graph,
 ) -> Vec<Test> {
     let mut tests = Vec::new();
+    let mut counts = NameCounts::default();
     for &file in files {
         for &function in file_functions(db, file) {
             if !baml_compiler2_ast::is_init_test_function(&function_data(db, function).name) {
@@ -299,7 +370,7 @@ fn collect_tests(
                 continue;
             };
             let spans = function_body_source_map(db, function);
-            for block in test_blocks(body) {
+            for block in test_blocks(body, &mut counts) {
                 let span = spans
                     .as_ref()
                     .map(|map| map.expr_span(block.lambda))
@@ -619,6 +690,15 @@ testset \"cases\" {{
         );
         let mut ids: Vec<String> = priorities("", &source).into_keys().collect();
         ids.sort();
-        assert_eq!(ids, ["root::cases::#1", "root::cases::case"]);
+        assert_eq!(ids, ["root::cases::*", "root::cases::case"]);
+    }
+
+    #[test]
+    fn repeated_names_are_numbered_as_the_runtime_numbers_them() {
+        let old = format!("{LEAF}\ntest \"same\" {{ 1; }}\ntest \"same\" {{ 2; }}\n");
+        let new = old.replace("{ 2; }", "{ leaf(2); }");
+        let p = priorities(&old, &new);
+        assert!(p["root::same"] < 0.5, "{p:?}");
+        assert!((p["root::same#2"] - 1.0).abs() < 1e-12, "{p:?}");
     }
 }

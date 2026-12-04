@@ -311,11 +311,13 @@ pub(crate) fn reject_unquoted_client_shorthand(
 /// Strips the extension and replaces every character that isn't a letter,
 /// digit, or `_` (notably the path separators and `.`, which would otherwise
 /// break the `.`-delimited namespace routing of function names). The result is
-/// stable across compilations, unique per file within its package, and free of
-/// the checkout's location, e.g. `ns_arrays/arrays.baml` -> `ns_arrays_arrays`.
+/// stable across compilations and free of the checkout's location. A path that
+/// loses information this way (`a/b.baml`, `a-b.baml`, `a.b.baml` all read
+/// `a_b`) also gets a hash of the original, so keys stay unique per file:
+/// `main.baml` -> `main`, `ns_arrays/arrays.baml` -> `ns_arrays_arrays_<hash>`.
 pub fn init_test_key_from_path(path: &std::path::Path) -> String {
-    path.with_extension("")
-        .to_string_lossy()
+    let stem = path.with_extension("").to_string_lossy().replace('\\', "/");
+    let mut key: String = stem
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' {
@@ -324,7 +326,16 @@ pub fn init_test_key_from_path(path: &std::path::Path) -> String {
                 '_'
             }
         })
-        .collect()
+        .collect();
+    if key != stem || path.extension().is_some_and(|ext| ext != "baml") {
+        // FNV-1a: stable across builds and platforms, unlike `DefaultHasher`.
+        let full = path.to_string_lossy().replace('\\', "/");
+        let hash = full.bytes().fold(0x811c_9dc5_u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        });
+        key = format!("{key}_{hash:08x}");
+    }
+    key
 }
 
 /// Public owner of tests declared in `path`. User package names are deliberately
@@ -679,7 +690,22 @@ fn synthesize_register_call<R: TestRegistration>(
 mod test_owner_tests {
     use std::path::Path;
 
-    use super::test_owner_from_path;
+    use super::{init_test_key_from_path, test_owner_from_path};
+
+    #[test]
+    fn init_test_keys_differ_for_paths_that_sanitize_alike() {
+        let keys: Vec<String> = ["a_b.baml", "a/b.baml", "a-b.baml", "a.b.baml"]
+            .into_iter()
+            .map(|p| init_test_key_from_path(Path::new(p)))
+            .collect();
+        assert_eq!(keys[0], "a_b");
+        for (i, a) in keys.iter().enumerate() {
+            assert!(a.starts_with("a_b"), "{a}");
+            for b in &keys[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
 
     #[test]
     fn path_owner_uses_the_same_namespace_identifier_rules_as_hir() {

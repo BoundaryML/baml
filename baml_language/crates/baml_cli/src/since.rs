@@ -280,7 +280,8 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
         .collect();
     let mut base: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut changed = false;
-    let mut wanted: Vec<(PathBuf, String, bool)> = Vec::new();
+    // (absolute, repo-relative, the loaded text if the compiler loaded it)
+    let mut wanted: Vec<(PathBuf, String, Option<&str>)> = Vec::new();
     for (absolute, text) in &head {
         let Ok(rel) = absolute.strip_prefix(&top) else {
             return Ok(all(format!(
@@ -291,7 +292,7 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
         let rel = rel.to_string_lossy().replace('\\', "/");
         match tree.get(&rel) {
             Some(entry) if entry.kind == "blob" && entry.mode != "120000" => {
-                wanted.push((absolute.clone(), rel, true));
+                wanted.push((absolute.clone(), rel, Some(*text)));
             }
             Some(_) => {
                 return Ok(all(format!(
@@ -318,21 +319,26 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
         if rel.ends_with(".baml") && rel.starts_with(&source_prefix) && entry.kind == "blob" {
             let absolute = top.join(rel);
             if std::fs::symlink_metadata(&absolute).is_err() {
-                wanted.push((absolute, rel.clone(), false));
+                wanted.push((absolute, rel.clone(), None));
             }
         }
+    }
+    // `cat-file --batch` frames requests by newline.
+    if let Some((_, rel, _)) = wanted.iter().find(|(_, rel, _)| rel.contains('\n')) {
+        return Ok(all(format!(
+            "`{}` has a newline in its name",
+            rel.escape_debug()
+        )));
     }
     let blobs = git_blobs(&top, &commit, wanted.iter().map(|(_, rel, _)| rel.as_str()))?;
     for ((absolute, rel, loaded), blob) in wanted.into_iter().zip(blobs) {
         let Some(blob) = blob else {
             return Ok(all(format!("`{rel}` is missing from `{rev}`")));
         };
-        if loaded {
-            let bytes = std::fs::read(&absolute)
-                .with_context(|| format!("could not read {}", absolute.display()))?;
-            if bytes == blob {
-                continue;
-            }
+        // Compare with the text the engine compiled, not a fresh disk read:
+        // the file may have changed on disk since it was loaded.
+        if loaded.is_some_and(|text| text.as_bytes() == blob.as_slice()) {
+            continue;
         }
         let Ok(text) = String::from_utf8(blob) else {
             return Ok(all(format!("`{rel}` is not UTF-8 at `{rev}`")));
@@ -361,7 +367,11 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
     if !changed {
         // Nothing changed in the source, but tests that read environment
         // variables still run: the head compared with itself selects them.
-        return Ok(baml_test_impact::select(&head_snapshot, &head_snapshot, assumptions));
+        return Ok(baml_test_impact::select(
+            &head_snapshot,
+            &head_snapshot,
+            assumptions,
+        ));
     }
     db.set_root_files(
         package,
@@ -372,7 +382,11 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
         return Ok(all(format!("the project does not compile at `{rev}`")));
     }
     let base_snapshot = ImpactGraph::build(&db, package).snapshot();
-    Ok(baml_test_impact::select(&base_snapshot, &head_snapshot, assumptions))
+    Ok(baml_test_impact::select(
+        &base_snapshot,
+        &head_snapshot,
+        assumptions,
+    ))
 }
 
 /// Why git may not report an edit to a file the compiler does not load:
@@ -417,9 +431,7 @@ fn hidden_edits(
     if paths.is_empty() {
         return Ok(None);
     }
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(top)
+    let mut child = git_command(top)
         .args(["check-attr", "-z", "--stdin", "filter", "ident"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -516,10 +528,40 @@ fn dunce_canonical(path: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
+/// Variables that point git at a repository other than the one `-C` names
+/// (`git rev-parse --local-env-vars`). A hook for repository A that runs
+/// `baml test --project-dir B` inherits them and would make git read A.
+const GIT_LOCAL_ENV_VARS: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_INTERNAL_SUPER_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
+/// `git -C dir`, isolated from the caller's repository environment.
+fn git_command(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir);
+    for var in GIT_LOCAL_ENV_VARS {
+        command.env_remove(var);
+    }
+    command
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
+    let output = git_command(dir)
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -549,9 +591,7 @@ fn git_blobs<'a>(
     if requests.is_empty() {
         return Ok(Vec::new());
     }
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(top)
+    let mut child = git_command(top)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

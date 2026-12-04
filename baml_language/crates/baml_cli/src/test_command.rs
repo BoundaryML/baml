@@ -224,8 +224,9 @@ pub struct TestArgs {
     /// `tiered`: after a failure at priority p, keep starting tests above
     /// this fraction of p.
     // ponytail: uncalibrated; tune with replays of real CI failures.
-    #[arg(long, hide = true, default_value_t = 0.5)]
-    fail_fast_ratio: f64,
+    // Unset: the profile's, else 0.5.
+    #[arg(long, hide = true)]
+    fail_fast_ratio: Option<f64>,
 
     #[command(flatten)]
     shutdown: crate::shutdown::ShutdownArgs,
@@ -261,6 +262,10 @@ struct TestInvocation {
     /// Whether to run only the tests the changes since `since` can affect.
     narrow: bool,
     fail_fast: FailFast,
+    /// Whether `--fail-fast` was chosen (on the command line or in the
+    /// profile), not defaulted from `--since`.
+    fail_fast_explicit: bool,
+    fail_fast_ratio: f64,
     /// What `[test.incremental]` vouches for.
     assumptions: baml_test_impact::Assumptions,
     no_prioritization: bool,
@@ -546,13 +551,11 @@ impl TestArgs {
         // Narrowing analyzes the change on its own thread while the
         // priorities are ranked and the engine compiles and starts.
         let impact = match &invocation.since {
-            Some(rev) if invocation.narrow => {
-                Some(crate::since::spawn(
-                    &session.resolved,
-                    rev,
-                    invocation.assumptions.clone(),
-                ))
-            }
+            Some(rev) if invocation.narrow => Some(crate::since::spawn(
+                &session.resolved,
+                rev,
+                invocation.assumptions.clone(),
+            )),
             _ => None,
         };
         // The priorities are ranked on a thread of their own too, over a
@@ -685,7 +688,7 @@ impl TestArgs {
         })));
         let rt = tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
         let cancel = CancellationToken::new();
-        let run_ctx = RunCtx {
+        let mut run_ctx = RunCtx {
             engine: &engine,
             rt: &rt,
             cancel: &cancel,
@@ -696,7 +699,7 @@ impl TestArgs {
             max_concurrency: self.max_concurrency,
             priorities: &priorities,
             fail_fast: invocation.fail_fast,
-            fail_fast_ratio: self.fail_fast_ratio,
+            fail_fast_ratio: invocation.fail_fast_ratio,
         };
 
         // ── 5. Resolve the testset registry handle ─────────────────────────
@@ -738,18 +741,33 @@ impl TestArgs {
             Ok(result) => Some(result),
             Err(_) => {
                 warn_analysis_panicked(&reporter, "test impact analysis", "running every test");
+                // The fallback promises every test, so the default cutoff
+                // must not skip any.
+                if !invocation.fail_fast_explicit {
+                    run_ctx.fail_fast = FailFast::Off;
+                }
                 None
             }
         });
         if let Some(impact) = impact {
             match impact {
                 Ok(impact) => {
-                    if let Some(reg) = &registry
-                        && let Err(e) = apply_impact(&run_ctx, &reporter, reg, &impact)
-                    {
-                        crate::reporter::print_error(format_args!("{e}"));
-                        finish_engine(&run_ctx, &reporter, bex_engine::ProcessStatus::Error);
-                        return Ok(crate::ExitCode::Failure);
+                    if let Some(reg) = &registry {
+                        match apply_impact(&run_ctx, &reporter, reg, &impact) {
+                            Ok(false) if !invocation.fail_fast_explicit => {
+                                run_ctx.fail_fast = FailFast::Off;
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                crate::reporter::print_error(format_args!("{e}"));
+                                finish_engine(
+                                    &run_ctx,
+                                    &reporter,
+                                    bex_engine::ProcessStatus::Error,
+                                );
+                                return Ok(crate::ExitCode::Failure);
+                            }
+                        }
                     }
                 }
                 Err(e) => {
@@ -842,7 +860,8 @@ impl TestArgs {
         report.summary = Some(summary);
         attach_priorities(report, &priorities);
 
-        if total == 0 {
+        // Tests that were selected but all skipped still report as skipped.
+        if total == 0 && skipped == 0 {
             reporter.finish("Finished", "no tests selected");
             return Ok(crate::ExitCode::Success);
         }
@@ -971,14 +990,14 @@ impl TestArgs {
                 (!all && crate::since::head_exists(project_root)).then(|| "HEAD".to_string())
             });
         let narrow = !all && since.is_some() && self.include.is_empty();
-        let fail_fast = self
+        let explicit_fail_fast = self
             .fail_fast
-            .or_else(|| profile_args.as_ref().and_then(|p| p.test.fail_fast))
-            .unwrap_or(if !all && since.is_some() {
-                FailFast::Tiered
-            } else {
-                FailFast::Off
-            });
+            .or_else(|| profile_args.as_ref().and_then(|p| p.test.fail_fast));
+        let fail_fast = explicit_fail_fast.unwrap_or(if !all && since.is_some() {
+            FailFast::Tiered
+        } else {
+            FailFast::Off
+        });
 
         let invocation = TestInvocation {
             // Boolean flags compose naturally. Future value-taking scalar test
@@ -988,8 +1007,16 @@ impl TestArgs {
             since,
             narrow,
             fail_fast,
+            fail_fast_explicit: explicit_fail_fast.is_some(),
+            fail_fast_ratio: self
+                .fail_fast_ratio
+                .or_else(|| profile_args.as_ref().and_then(|p| p.test.fail_fast_ratio))
+                .unwrap_or(0.5),
             assumptions,
-            no_prioritization: self.no_prioritization,
+            no_prioritization: self.no_prioritization
+                || profile_args
+                    .as_ref()
+                    .is_some_and(|p| p.test.no_prioritization),
             profile_include: profile_args
                 .as_ref()
                 .map(|p| p.test.include.clone())
@@ -1081,8 +1108,21 @@ fn attach_priorities(report: &mut TestReport, priorities: &[(String, f64)]) {
         .iter()
         .map(|(id, priority)| (id.as_str(), *priority))
         .collect();
+    // As the runtime's `_Schedule.priority_of` reads them: exactly, then a
+    // repeat's `name#<n>` as `name`, then a computed name as `parent::*`.
+    let lookup = |id: &str| -> f64 {
+        by_id
+            .get(id)
+            .or_else(|| id.rsplit_once('#').and_then(|(base, _)| by_id.get(base)))
+            .or_else(|| {
+                id.rsplit_once("::")
+                    .and_then(|(parent, _)| by_id.get(format!("{parent}::*").as_str()))
+            })
+            .copied()
+            .unwrap_or(0.0)
+    };
     for test in &mut report.tests {
-        test.priority = Some(by_id.get(test.id.as_str()).copied().unwrap_or(0.0));
+        test.priority = Some(lookup(test.id.as_str()));
     }
 }
 
@@ -1227,7 +1267,7 @@ fn apply_impact(
     reporter: &Reporter,
     registry: &BexExternalValue,
     impact: &crate::since::Impact,
-) -> Result<()> {
+) -> Result<bool> {
     let rev = &impact.rev;
     let selected = match &impact.selection {
         baml_test_impact::Selection::All { reasons } => {
@@ -1236,7 +1276,7 @@ fn apply_impact(
                     "running every test, since changes since `{rev}` cannot be narrowed: {reason}"
                 ));
             }
-            return Ok(());
+            return Ok(false);
         }
         baml_test_impact::Selection::Some(selected) => selected,
     };
@@ -1271,7 +1311,7 @@ fn apply_impact(
             true,
         ))
         .map_err(|e| anyhow!("retain_sites failed: {e}"))?;
-    Ok(())
+    Ok(true)
 }
 
 /// How many selected tests each kind of reason accounts for, as
@@ -1324,20 +1364,27 @@ fn avoidable_selection(
     let mut avoidable = 0usize;
     let mut globals = 0usize;
     let mut effects: BTreeMap<&str, usize> = BTreeMap::new();
+    // Effects whose ignoring would deselect a test: not those of a test that
+    // a shared global keeps selected anyway.
+    let mut ignorable = std::collections::BTreeSet::new();
     for reason in selected.reasons.values() {
-        let named = match reason {
+        let (named, through_global) = match reason {
             Reason::Added | Reason::Changed => continue,
-            Reason::HasEffects { effects } => effects,
+            Reason::HasEffects { effects } => (effects, false),
             Reason::SharedState { state, effects, .. } => {
-                if state != baml_test_impact::EXTERNAL_STATE {
+                let global = state != baml_test_impact::EXTERNAL_STATE;
+                if global {
                     globals += 1;
                 }
-                effects
+                (effects, global)
             }
         };
         avoidable += 1;
         for effect in named {
             *effects.entry(effect.as_str()).or_default() += 1;
+            if !through_global && effect.as_str() != baml_test_impact::UNKNOWN_EFFECTS {
+                ignorable.insert(effect.as_str());
+            }
         }
     }
     #[allow(clippy::cast_precision_loss)]
@@ -1355,11 +1402,7 @@ fn avoidable_selection(
             counts.join(", ")
         ));
     }
-    let ignorable: Vec<&str> = effects
-        .keys()
-        .copied()
-        .filter(|e| *e != baml_test_impact::UNKNOWN_EFFECTS)
-        .collect();
+    let ignorable: Vec<&str> = ignorable.into_iter().collect();
     let mut advice = Vec::new();
     if globals > 0 && !assumptions.isolated_globals {
         advice.push(
@@ -1804,6 +1847,40 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(consume(parsed), (1, 1, 1, 3, true));
+    }
+
+    #[test]
+    fn profile_supplies_fail_fast_ratio_and_no_prioritization() {
+        let manifest = r#"[package]
+name = "p"
+
+[test]
+default = "ci"
+
+[test.profiles.ci]
+args = ["--since", "HEAD", "--fail-fast-ratio", "0.8", "--no-prioritization"]
+"#;
+        let root = tempfile::tempdir().unwrap();
+        let cli = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+            TestArgs::parse_profile_args("cli", &args)
+                .unwrap()
+                .unwrap()
+                .test
+        };
+        // (Empty profile args parse to nothing, so pass a neutral flag.)
+        let from_profile = cli(&["--log", "info"])
+            .resolve_invocation(Some(manifest), root.path())
+            .unwrap();
+        assert!((from_profile.fail_fast_ratio - 0.8).abs() < 1e-12);
+        assert!(from_profile.no_prioritization);
+        assert!(!from_profile.fail_fast_explicit);
+
+        let overridden = cli(&["--fail-fast-ratio", "0.3", "--fail-fast=immediate"])
+            .resolve_invocation(Some(manifest), root.path())
+            .unwrap();
+        assert!((overridden.fail_fast_ratio - 0.3).abs() < 1e-12);
+        assert!(overridden.fail_fast_explicit);
     }
 
     #[test]

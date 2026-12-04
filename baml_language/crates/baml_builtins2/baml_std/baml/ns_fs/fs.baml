@@ -104,7 +104,7 @@ class File {
 ///
 /// Mode values: `"r"` (read), `"r+"` (read/write), `"w"` (write/truncate),
 /// `"w+"` (read/write/truncate), `"a"` (append), `"a+"` (read/append).
-//baml:effects FsWrite
+//baml:effects FsRead FsWrite
 function open(path: string, mode: "r" | "r+" | "w" | "w+" | "a" | "a+") -> File
     throws root.errors.Io | root.errors.InvalidArgument
 {

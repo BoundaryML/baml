@@ -799,7 +799,10 @@ fn describe_shows_what_calling_a_function_can_do() {
         "function load(p: string) -> string {\n    baml.fs.read(p)\n}\n\nfunction apply(cb: () -> int) -> int {\n    cb()\n}\n",
     )]);
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    for (name, effects) in [("load", "effects: FsRead"), ("apply", "effects: whatever `cb` does")] {
+    for (name, effects) in [
+        ("load", "effects: FsRead"),
+        ("apply", "effects: whatever `cb` does"),
+    ] {
         let descs = baml_ide::describe(&db, package(&db), &files, name);
         let output = capture_description(&db, &descs[0], 30);
         assert_eq!(output.lines().nth(1), Some(effects), "{output}");

@@ -206,7 +206,11 @@ impl Assumptions {
 
 /// Select the head tests a change from `base` to `head` can affect, under
 /// what the project vouches for.
-pub fn select(base: &ImpactSnapshot, head: &ImpactSnapshot, assumptions: &Assumptions) -> Selection {
+pub fn select(
+    base: &ImpactSnapshot,
+    head: &ImpactSnapshot,
+    assumptions: &Assumptions,
+) -> Selection {
     let mut reasons = Vec::new();
     if base.toolchain != head.toolchain {
         reasons.push(format!(
@@ -389,15 +393,16 @@ pub fn select(base: &ImpactSnapshot, head: &ImpactSnapshot, assumptions: &Assump
                 effects: assumptions.effects_where(root, external),
             })
         } else {
-            via.get(root.key.as_str()).map(|&(origin, state)| Reason::SharedState {
-                via: origin.to_string(),
-                state: state.to_string(),
-                effects: if state == crate::analyze::EXTERNAL_STATE {
-                    assumptions.effects_where(root, external)
-                } else {
-                    Vec::new()
-                },
-            })
+            via.get(root.key.as_str())
+                .map(|&(origin, state)| Reason::SharedState {
+                    via: origin.to_string(),
+                    state: state.to_string(),
+                    effects: if state == crate::analyze::EXTERNAL_STATE {
+                        assumptions.effects_where(root, external)
+                    } else {
+                        Vec::new()
+                    },
+                })
         };
         if let Some(reason) = reason {
             selected.sites.push(site.clone());
@@ -546,7 +551,10 @@ mod tests {
             test("c", 3, &["H"]),
             test("d", 4, &["K"]),
         ]);
-        assert_eq!(sites(&select(&base, &head, &none())), ["site:a", "site:b", "site:c"]);
+        assert_eq!(
+            sites(&select(&base, &head, &none())),
+            ["site:a", "site:b", "site:c"]
+        );
     }
 
     #[test]
@@ -582,10 +590,16 @@ mod tests {
         let base = snap(vec![test("a", 1, &[])]);
         let mut head = base.clone();
         head.incomplete.push("parse error".into());
-        assert!(matches!(select(&base, &head, &none()), Selection::All { .. }));
+        assert!(matches!(
+            select(&base, &head, &none()),
+            Selection::All { .. }
+        ));
         let mut head = base.clone();
         head.toolchain = "other".into();
-        assert!(matches!(select(&base, &head, &none()), Selection::All { .. }));
+        assert!(matches!(
+            select(&base, &head, &none()),
+            Selection::All { .. }
+        ));
     }
 
     #[test]
@@ -594,14 +608,19 @@ mod tests {
         x.effects = vec!["FsWrite".into()];
         let mut y = x.clone();
         y.key = "y".into();
-        y.kind = RootKind::Test { site: "site:y".into() };
+        y.kind = RootKind::Test {
+            site: "site:y".into(),
+        };
         y.fingerprint = Fingerprint(4);
         let base = snap(vec![test("w", 1, &["G"]), test("r", 2, &["G"]), x, y]);
         let mut head = base.clone();
         head.roots[0].fingerprint = Fingerprint(10);
         head.roots[2].fingerprint = Fingerprint(30);
         let isolated = Assumptions::new(true, &[]).unwrap();
-        assert_eq!(sites(&select(&base, &head, &isolated)), ["site:w", "site:x", "site:y"]);
+        assert_eq!(
+            sites(&select(&base, &head, &isolated)),
+            ["site:w", "site:x", "site:y"]
+        );
         assert_eq!(
             sites(&select(&base, &head, &none())),
             ["site:r", "site:w", "site:x", "site:y"]
@@ -624,9 +643,18 @@ mod tests {
         assert_eq!(reason("w"), Reason::Changed);
         assert_eq!(
             reason("r"),
-            Reason::SharedState { via: "w".into(), state: "G".into(), effects: vec![] }
+            Reason::SharedState {
+                via: "w".into(),
+                state: "G".into(),
+                effects: vec![]
+            }
         );
-        assert_eq!(reason("x"), Reason::HasEffects { effects: vec!["Clock".into()] });
+        assert_eq!(
+            reason("x"),
+            Reason::HasEffects {
+                effects: vec!["Clock".into()]
+            }
+        );
         assert_eq!(
             reason("y"),
             Reason::SharedState {
@@ -648,7 +676,10 @@ mod tests {
         let a = snap(vec![process, both, unknown, test("plain", 4, &[])]);
         let ignoring = Assumptions::new(false, &["Process".into()]).unwrap();
         assert_eq!(sites(&select(&a, &a, &ignoring)), ["site:q", "site:u"]);
-        assert_eq!(sites(&select(&a, &a, &none())), ["site:p", "site:q", "site:u"]);
+        assert_eq!(
+            sites(&select(&a, &a, &none())),
+            ["site:p", "site:q", "site:u"]
+        );
     }
 
     #[test]
@@ -663,10 +694,17 @@ mod tests {
         let base = snap(vec![reader, writer]);
         let mut head = base.clone();
         head.roots[1].fingerprint = Fingerprint(20);
-        assert_eq!(sites(&select(&base, &head, &none())), ["site:reader", "site:writer"]);
+        assert_eq!(
+            sites(&select(&base, &head, &none())),
+            ["site:reader", "site:writer"]
+        );
         for ignored in ["FsRead", "FsWrite"] {
             let ignoring = Assumptions::new(false, &[ignored.into()]).unwrap();
-            assert_eq!(sites(&select(&base, &head, &ignoring)), ["site:writer"], "{ignored}");
+            assert_eq!(
+                sites(&select(&base, &head, &ignoring)),
+                ["site:writer"],
+                "{ignored}"
+            );
         }
     }
 

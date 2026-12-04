@@ -335,6 +335,22 @@ impl<'t> Items<'t> {
         })
     }
 
+    /// How many `//baml:effects` and `//baml:dispatches` directives the
+    /// declaration has; the readers above take only the first of each.
+    fn payload_directive_counts(&self, docs: List<AnyDoc>) -> [(&'static str, usize); 2] {
+        let mut counts = [("effects", 0), ("dispatches", 0)];
+        for doc in self.v.tree.list(docs) {
+            if let AnyDoc::Directive(id) = doc {
+                match self.v.node(*id).kind {
+                    DirectiveKind::Effects(_) => counts[0].1 += 1,
+                    DirectiveKind::Dispatches(_) => counts[1].1 += 1,
+                    _ => {}
+                }
+            }
+        }
+        counts
+    }
+
     /// Whether a `//baml:<kind>` directive is among the declaration's docs.
     fn has_directive(&self, docs: List<AnyDoc>, kind: DirectiveKind) -> bool {
         self.v
@@ -567,16 +583,24 @@ impl<'t> Items<'t> {
         let directives = self.native_directives(func.docs);
         let effects = self.effect_tags(func.docs);
         let dispatches = self.dispatch_methods(func.docs);
+        for (directive, count) in self.payload_directive_counts(func.docs) {
+            if count > 1 {
+                self.diags.push(LoweringDiagnostic::DuplicateDirective {
+                    directive,
+                    span: name_span,
+                });
+            }
+        }
         // A native that can call back into BAML code says what it calls back
         // for; one that cannot has nothing to say.
         if directives.has(ast::NativeDirective::MayYield) != dispatches.is_some() {
-            self.diags.push(LoweringDiagnostic::MayYieldWithoutDispatches {
-                span: name_span,
-                may_yield: directives.has(ast::NativeDirective::MayYield),
-            });
+            self.diags
+                .push(LoweringDiagnostic::MayYieldWithoutDispatches {
+                    span: name_span,
+                    may_yield: directives.has(ast::NativeDirective::MayYield),
+                });
         }
-        if effects.is_none()
-            && matches!(body, Some(FunctionBodyDef::Builtin(ast::BuiltinKind::Io)))
+        if effects.is_none() && matches!(body, Some(FunctionBodyDef::Builtin(ast::BuiltinKind::Io)))
         {
             self.diags
                 .push(LoweringDiagnostic::IoBuiltinWithoutEffects { span: name_span });

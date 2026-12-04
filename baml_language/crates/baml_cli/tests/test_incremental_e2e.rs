@@ -2,6 +2,7 @@
 //! (default `HEAD`) can affect, against a real git repository.
 
 mod common;
+use common::git;
 
 use std::{path::Path, process::Command};
 
@@ -48,21 +49,6 @@ test "alone" {
 }
 "#;
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.com")
-        .env("GIT_COMMITTER_NAME", "test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
-        .status()
-        .unwrap();
-    assert!(status.success(), "git {args:?} failed");
-}
-
 /// A project with two source files, outside git.
 fn write_project(dir: &Path) {
     std::fs::write(
@@ -86,16 +72,22 @@ fn create_project(dir: &Path) {
 }
 
 fn run(dir: &Path, args: &[&str]) -> std::process::Output {
+    run_env(dir, args, &[])
+}
+
+/// [`run`], with `env` set on top of the isolated environment.
+fn run_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> std::process::Output {
     let home = dir.join(".baml-home");
     std::fs::create_dir_all(&home).unwrap();
     common::share_build_cache(&home);
     std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
-    Command::new(common::baml_cli())
+    common::isolate_git(&mut Command::new(common::baml_cli()))
         .args(args)
         .current_dir(dir)
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("BAML_HOME", home)
+        .envs(env.iter().copied())
         .output()
         .unwrap()
 }
@@ -142,6 +134,37 @@ fn no_change_selects_no_tests() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     assert_eq!(listed(tmp.path()), Vec::<String>::new());
+}
+
+/// A git hook for another repository exports `GIT_DIR` and `GIT_INDEX_FILE`;
+/// the comparison still reads the project's own repository.
+#[test]
+fn another_repositorys_git_environment_is_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path());
+    edit(tmp.path(), "math.baml", "a + b", "b + a");
+    let other = tempfile::tempdir().unwrap();
+    git(other.path(), &["init", "--quiet"]);
+    let git_dir = other.path().join(".git");
+    let index = git_dir.join("index");
+    let output = run_env(
+        tmp.path(),
+        &["test", "--list", "--since", "HEAD", "--incremental"],
+        &[("GIT_DIR", &git_dir), ("GIT_INDEX_FILE", &index)],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let ids: Vec<String> = stdout
+        .lines()
+        .filter(|line| line.contains("::"))
+        .map(|line| line.trim().to_string())
+        .collect();
+    assert_eq!(names(&ids), ["adds"]);
+    assert!(!index.exists(), "the other repository's index was written");
 }
 
 #[test]
@@ -383,7 +406,10 @@ fn list_with(dir: &Path, args: &[&str]) -> (Vec<String>, String) {
     let output = run(dir, &[&["test", "--list"], args].concat());
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(output.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(
+        output.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     let ids: Vec<String> = stdout
         .lines()
         .filter(|line| line.contains("::"))
@@ -400,7 +426,10 @@ fn a_bare_run_narrows_to_the_changes_since_head() {
     let output = run(tmp.path(), &["test"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(
+        output.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     assert!(stdout.contains("multiplies"), "stdout:\n{stdout}");
     assert!(!stdout.contains("adds"), "stdout:\n{stdout}");
     assert!(
@@ -442,7 +471,10 @@ fn all_fails_fast_only_when_asked() {
     // `adds` registers first; one at a time, a fail-fast run skips the rest.
     edit(tmp.path(), "math.baml", "add(1, 2), 3", "add(1, 2), 4");
     let output = |args: &[&str]| {
-        let output = run(tmp.path(), &[&["test", "--max-concurrency", "1"], args].concat());
+        let output = run(
+            tmp.path(),
+            &[&["test", "--max-concurrency", "1"], args].concat(),
+        );
         assert!(!output.status.success());
         format!(
             "{}{}",
@@ -451,7 +483,10 @@ fn all_fails_fast_only_when_asked() {
         )
     };
     let full = output(&["--all"]);
-    assert!(full.contains("5 total") && !full.contains("skipped"), "{full}");
+    assert!(
+        full.contains("5 total") && !full.contains("skipped"),
+        "{full}"
+    );
     let fast = output(&["--all", "--fail-fast=immediate"]);
     assert!(fast.contains("skipped"), "{fast}");
 }
@@ -609,21 +644,23 @@ fn a_deleted_source_that_others_used_selects_them() {
     )
     .unwrap();
     std::fs::write(
-        tmp.path().join("baml_src/uses.baml"),
-        "function helper2() -> int {\n    2\n}\n\ntest \"uses\" {\n    assert.equal(helper2(), 2)\n}\n",
-    )
-    .unwrap();
-    git(tmp.path(), &["add", "."]);
-    git(tmp.path(), &["commit", "--quiet", "-m", "helper"]);
-    // Move `helper2` into `helper.baml` and delete `uses.baml`'s copy.
-    std::fs::write(
-        tmp.path().join("baml_src/helper.baml"),
-        "function helper() -> int {\n    1\n}\n\nfunction helper2() -> int {\n    3\n}\n",
+        tmp.path().join("baml_src/helper2.baml"),
+        "function helper2() -> int {\n    2\n}\n",
     )
     .unwrap();
     std::fs::write(
         tmp.path().join("baml_src/uses.baml"),
         "test \"uses\" {\n    assert.equal(helper2(), 2)\n}\n",
+    )
+    .unwrap();
+    git(tmp.path(), &["add", "."]);
+    git(tmp.path(), &["commit", "--quiet", "-m", "helper"]);
+    // Delete `helper2.baml` and move a changed `helper2` into `helper.baml`;
+    // `uses.baml` is untouched, so only the deleted source explains it.
+    std::fs::remove_file(tmp.path().join("baml_src/helper2.baml")).unwrap();
+    std::fs::write(
+        tmp.path().join("baml_src/helper.baml"),
+        "function helper() -> int {\n    1\n}\n\nfunction helper2() -> int {\n    3\n}\n",
     )
     .unwrap();
     assert_eq!(listed_with_reason(tmp.path()).0, ["uses"]);

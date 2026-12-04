@@ -1,7 +1,9 @@
 // Report types for test execution results.
 
-/// The outcome of a test or test-set run: `"pass"`, `"fail"`, or `"error"`.
-type Outcome = "pass" | "fail" | "error";
+/// The outcome of a test or test-set run: `"pass"`, `"fail"`, or `"error"`;
+/// `"skip"` for a test `--fail-fast` cut off before it started, which counts
+/// neither as a pass nor as a failure.
+type Outcome = "pass" | "fail" | "error" | "skip";
 
 /// The result of a single test-function execution.
 class RunReport {
@@ -74,7 +76,8 @@ class TestSetChild {
     priority: float,
     // (internal) Whether the child may still start: false once `--fail-fast`
     // has cut the run off below its priority. Built-in schedulers leave a
-    // refused child out of the report, and the CLI lists it as skipped.
+    // refused child out of the report, and the CLI lists it as skipped. A
+    // custom runner that calls `run` anyway gets a `"skip"` report back.
     admit: () -> bool throws never,
 }
 

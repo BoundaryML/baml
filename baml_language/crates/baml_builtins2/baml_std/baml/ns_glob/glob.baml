@@ -27,7 +27,7 @@ class Glob {
     ///
     /// Pure pattern matching against the already-compiled pattern — it touches
     /// no filesystem, so there is nothing for it to throw.
-    //baml:effects FsRead
+    //baml:effects none
     function matches(self, path: string) -> bool throws never {
         $rust_io_function
     }
@@ -40,7 +40,7 @@ class Glob {
 /// # Throws
 ///
 /// - `ParseError` if `pattern` is not a well-formed glob.
-//baml:effects FsRead
+//baml:effects none
 function new(pattern: string) -> Glob throws root.errors.ParseError {
     $rust_io_function
 }

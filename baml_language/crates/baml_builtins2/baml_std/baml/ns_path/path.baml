@@ -25,7 +25,7 @@ function absolute(path: string, base: string? = null) -> string throws root.erro
 }
 
 /// (internal) Native path resolution.
-//baml:effects none
+//baml:effects Env
 function _absolute(path: string, base: string?) -> string throws root.errors.Io {
     $rust_io_function
 }

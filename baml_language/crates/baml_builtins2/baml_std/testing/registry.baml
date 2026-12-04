@@ -358,7 +358,6 @@ class TestRegistry {
             )
         };
         let flat = root._flatten_with_tolerated(report, selected_names);
-        flat.skipped_names = root._skipped_names(flat, selected_names);
         flat
     }
 
@@ -531,6 +530,14 @@ function _test_child(
     TestSetChild {
         name: name,
         run: () -> ChildReport {
+            // A custom runner can call `run` without asking `admit`: a test
+            // the cutoff has passed still does not start.
+            if (!schedule.admits(priority)) {
+                return TestReport {
+                    outcome: "skip",
+                    runs: [],
+                };
+            }
             let report = root._run_test(body, runner, run.timeout_ms);
             if (!under_runner && report.outcome != "pass") {
                 schedule.signal(priority)
@@ -556,13 +563,16 @@ function _testset_child(
     under_runner: bool,
 ) -> TestSetChild {
     let schedule = run.schedule;
-    let priority = schedule.priority_of(ts.name);
+    let priority = schedule.testset_priority_of(ts.name);
     let inner_under_runner = under_runner || ts.runner != null;
     TestSetChild {
         name: ts.name,
         test_run: run,
         is_container: true,
         run: () -> ChildReport {
+            // A collector that throws has no children to signal, so the
+            // testset signals for it, as a runner signals its verdict.
+            let expansion_failed = false;
             let report = root._run_testset(
                 root._testset_children(
                     registry._expand_testset_registry(ts),
@@ -571,16 +581,25 @@ function _testset_child(
                 ),
                 ts.runner,
             ) catch_all (e) {
-                baml.panics.Panic => root._expansion_error_report(ts.name),
-                _ => root._expansion_error_report(ts.name),
+                baml.panics.Panic => {
+                    expansion_failed = true;
+                    root._expansion_error_report(ts.name)
+                },
+                _ => {
+                    expansion_failed = true;
+                    root._expansion_error_report(ts.name)
+                },
             };
-            run.unreserve(ts.name);
-            root._signal_testset(
+            // Signal before releasing the reservation, so a waiting
+            // lower-priority child sees the raised cutoff.
+            let signaled = root._signal_testset(
                 schedule,
                 priority,
-                ts.runner != null && !under_runner,
+                (ts.runner != null || expansion_failed) && !under_runner,
                 report,
-            )
+            );
+            run.unreserve(ts.name);
+            signaled
         },
         priority: priority,
         admit: () -> bool {
@@ -598,13 +617,16 @@ function _testset_child_selected(
     under_runner: bool,
 ) -> TestSetChild {
     let schedule = run.schedule;
-    let priority = schedule.priority_of(ts.name);
+    let priority = schedule.testset_priority_of(ts.name);
     let inner_under_runner = under_runner || ts.runner != null;
     TestSetChild {
         name: ts.name,
         test_run: run,
         is_container: true,
         run: () -> ChildReport {
+            // A collector that throws has no children to signal, so the
+            // testset signals for it, as a runner signals its verdict.
+            let expansion_failed = false;
             let report = root._run_testset(
                 root._testset_children_selected(
                     registry._expand_testset_registry(ts),
@@ -614,16 +636,25 @@ function _testset_child_selected(
                 ),
                 ts.runner,
             ) catch_all (e) {
-                baml.panics.Panic => root._expansion_error_report(ts.name),
-                _ => root._expansion_error_report(ts.name),
+                baml.panics.Panic => {
+                    expansion_failed = true;
+                    root._expansion_error_report(ts.name)
+                },
+                _ => {
+                    expansion_failed = true;
+                    root._expansion_error_report(ts.name)
+                },
             };
-            run.unreserve(ts.name);
-            root._signal_testset(
+            // Signal before releasing the reservation, so a waiting
+            // lower-priority child sees the raised cutoff.
+            let signaled = root._signal_testset(
                 schedule,
                 priority,
-                ts.runner != null && !under_runner,
+                (ts.runner != null || expansion_failed) && !under_runner,
                 report,
-            )
+            );
+            run.unreserve(ts.name);
+            signaled
         },
         priority: priority,
         admit: () -> bool {
@@ -658,12 +689,16 @@ function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport
     let results: ChildReport[] = [];
     let result_names: string[] = [];
     for (let (let child_name, let result) in named_results) {
-        results.push(result);
-        result_names.push(child_name);
         let outcome = match (result) {
             let report: TestReport => report.outcome,
             let report: TestSetReport => report.outcome,
         };
+        // Cut off before it started: in no report, like a refused child.
+        if (outcome == "skip") {
+            continue;
+        }
+        results.push(result);
+        result_names.push(child_name);
         if (outcome == "pass") {
             passed += 1;
         } else {
@@ -718,7 +753,7 @@ function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport
 /// every testset, not only among siblings.
 class _TestRun {
     // Free slots.
-    tokens: int[],
+    free: int,
     // Per-test deadline in milliseconds. Zero or negative means no deadline.
     timeout_ms: int,
     waiters: _Waiter[],
@@ -752,7 +787,7 @@ class _TestRun {
 
     function release(self) -> null throws never {
         baml.sync.atomic(self, () -> null {
-            self.tokens.push(1);
+            self.free = self.free + 1;
             self._grant()
         })
     }
@@ -814,7 +849,7 @@ class _TestRun {
                 null
             }
         }
-        while (self.tokens.length() > 0 && self.waiters.length() > 0) {
+        while (self.free > 0 && self.waiters.length() > 0) {
             let best = 0;
             let i = 0;
             for (let waiter in self.waiters) {
@@ -828,7 +863,7 @@ class _TestRun {
             if (self.waiters[best].priority < floor) {
                 return null;
             }
-            let _slot = self.tokens.pop();
+            self.free = self.free - 1;
             if let waiter: _Waiter = self.waiters.remove_at(best) {
                 waiter.granted = true;
             } else {
@@ -857,9 +892,9 @@ class _Schedule {
     ratio: float,
     cutoff: float,
 
-    /// A leaf's priority by its full name; a testset's is its strongest
-    /// leaf's. 0 for a name the change analysis never saw (one only known at
-    /// run time), so it starts last and is cut first.
+    /// A leaf's priority by its full name. 0 for a name the change analysis
+    /// never saw (one only known at run time), so it starts last and is cut
+    /// first.
     function priority_of(self, name: string) -> float {
         if (self.priorities.length() == 0) {
             return 0.0;
@@ -873,6 +908,19 @@ class _Schedule {
                 return p;
             }
         }
+        // A name computed at run time: the change analysis files it under
+        // `parent::*`.
+        if let at: int = name.last_index_of("::") {
+            if let p: float = self.priorities.get(name.slice(0, at) + "::*") {
+                return p;
+            }
+        }
+        self.testset_priority_of(name)
+    }
+
+    /// A testset's priority: its strongest leaf's. Never the exact entry for
+    /// `name`, which is a test's when a test shares the testset's name.
+    function testset_priority_of(self, name: string) -> float {
         let prefix = name + "::";
         let best = 0.0;
         for (let key in self.priorities.keys()) {
@@ -953,12 +1001,8 @@ function _test_run(max_concurrency: int, timeout_ms: int) -> _TestRun {
     } else {
         64
     };
-    let tokens: int[] = [];
-    for (let i = 0; i < capacity; i += 1) {
-        tokens.push(1);
-    }
     _TestRun {
-        tokens: tokens,
+        free: capacity,
         timeout_ms: timeout_ms,
         waiters: [],
         reserved: {},
@@ -1440,7 +1484,14 @@ function _count_leaves(results: ChildReport[], tolerated_by_parent: bool) -> _Le
     for (let r in results) {
         let delta = match (r) {
             let tr: TestReport => {
-                if (tr.outcome == "pass") {
+                if (tr.outcome == "skip") {
+                    _LeafCounts {
+                        passed: 0,
+                        failed: 0,
+                        tolerated: 0,
+                        total: 0,
+                    }
+                } else if (tr.outcome == "pass") {
                     _LeafCounts {
                         passed: 1,
                         failed: 0,
@@ -1569,12 +1620,12 @@ function _flatten_with_tolerated(
     } else {
         0
     };
-    FlatTestReport {
+    let flat = FlatTestReport {
         outcome: report.outcome,
         passed: counts.passed,
-        failed: counts.failed + verdict_failures,
+        failed: counts.failed,
         tolerated: counts.tolerated,
-        total: counts.total + verdict_failures,
+        total: counts.total,
         passed_names: identities.passed,
         failed_names: identities.failed,
         tolerated_names: identities.tolerated,
@@ -1583,7 +1634,12 @@ function _flatten_with_tolerated(
         tolerated_ms: identities.tolerated_ms,
         messages: messages,
         skipped_names: [],
-    }
+    };
+    // Before the verdict failure, which has no leaf name of its own.
+    flat.skipped_names = root._skipped_names(flat, selected_names);
+    flat.failed = flat.failed + verdict_failures;
+    flat.total = flat.total + verdict_failures;
+    flat
 }
 
 /// (internal) The selected leaves that appear nowhere in `flat`: never run.
@@ -1679,7 +1735,9 @@ function _collect_leaf_identities(
                         } else {
                             -1
                         };
-                        if (leaf.outcome == "pass") {
+                        if (leaf.outcome == "skip") {
+                            null
+                        } else if (leaf.outcome == "pass") {
                             out.passed.push(name);
                             out.passed_ms.push(leaf_ms)
                         } else if (tolerated_by_parent) {

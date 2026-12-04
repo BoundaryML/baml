@@ -1,5 +1,6 @@
 ---
 source: crates/baml_cli/src/commands.rs
+assertion_line: 581
 expression: surface
 ---
 baml
@@ -28,7 +29,7 @@ baml fmt
 baml test
   --all [default: false]
   --fail-fast <MODE>
-  --fail-fast-ratio <FAIL_FAST_RATIO> [default: 0.5] (hidden)
+  --fail-fast-ratio <FAIL_FAST_RATIO> (hidden)
   --incremental [default: false] (hidden)
   --list [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]

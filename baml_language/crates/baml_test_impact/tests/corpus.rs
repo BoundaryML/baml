@@ -566,10 +566,12 @@ fn blast_radius() {
         db.add_or_update_files_in(package, [(path.as_path(), edited.as_str())]);
         let head = ImpactGraph::build(&db, package).snapshot();
         db.add_or_update_files_in(package, [(path.as_path(), text.as_str())]);
-        let (count, all) = match baml_test_impact::select(&base, &head, &baml_test_impact::Assumptions::default()) {
-            Selection::Some(s) => (s.sites.len(), None),
-            Selection::All { reasons } => (total, Some(reasons.join("; "))),
-        };
+        let (count, all) =
+            match baml_test_impact::select(&base, &head, &baml_test_impact::Assumptions::default())
+            {
+                Selection::Some(s) => (s.sites.len(), None),
+                Selection::All { reasons } => (total, Some(reasons.join("; "))),
+            };
         measured.push(serde_json::json!({
             "key": key,
             "predicted": predicted(key),
@@ -632,7 +634,10 @@ fn root_flags_baseline() {
                 "{}{}{} g{globals} {}",
                 flag(reads, 'r'),
                 flag(writes, 'w'),
-                flag(r.io(&std::collections::BTreeSet::new()).reads_environment, 'e'),
+                flag(
+                    r.io(&std::collections::BTreeSet::new()).reads_environment,
+                    'e'
+                ),
                 r.key
             )
         })

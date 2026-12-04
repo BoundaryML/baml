@@ -1,5 +1,6 @@
 ---
 source: crates/baml_cli/src/describe_command_tests.rs
+assertion_line: 953
 expression: output
 ---
 class            testing.TestRegistration         <builtin>/testing/registry.baml:5
@@ -17,17 +18,17 @@ function         testing.Retry                    <builtin>/testing/runners.baml
 function         testing.PassRate                 <builtin>/testing/runners.baml:83
 function         testing.Sequential               <builtin>/testing/runners.baml:113
 function         testing.FailFast                 <builtin>/testing/runners.baml:121
-type             testing.Outcome                  <builtin>/testing/types.baml:4
-class            testing.RunReport                <builtin>/testing/types.baml:7
-class            testing.TestReport               <builtin>/testing/types.baml:19
-class            testing.TestSetReport            <builtin>/testing/types.baml:26
-type             testing.ChildReport              <builtin>/testing/types.baml:40
-type             testing.TestBody                 <builtin>/testing/types.baml:47
-type             testing.TestSetBody              <builtin>/testing/types.baml:49
-type             testing.TestReportThunk          <builtin>/testing/types.baml:51
-type             testing.TestSetReportThunk       <builtin>/testing/types.baml:53
-type             testing.ChildReportThunk         <builtin>/testing/types.baml:55
-type             testing.TestRunner               <builtin>/testing/types.baml:57
-class            testing.TestSetChild             <builtin>/testing/types.baml:60
-type             testing.TestSetRunner            <builtin>/testing/types.baml:82
-class            testing.FlatTestReport           <builtin>/testing/types.baml:98
+type             testing.Outcome                  <builtin>/testing/types.baml:6
+class            testing.RunReport                <builtin>/testing/types.baml:9
+class            testing.TestReport               <builtin>/testing/types.baml:21
+class            testing.TestSetReport            <builtin>/testing/types.baml:28
+type             testing.ChildReport              <builtin>/testing/types.baml:42
+type             testing.TestBody                 <builtin>/testing/types.baml:49
+type             testing.TestSetBody              <builtin>/testing/types.baml:51
+type             testing.TestReportThunk          <builtin>/testing/types.baml:53
+type             testing.TestSetReportThunk       <builtin>/testing/types.baml:55
+type             testing.ChildReportThunk         <builtin>/testing/types.baml:57
+type             testing.TestRunner               <builtin>/testing/types.baml:59
+class            testing.TestSetChild             <builtin>/testing/types.baml:62
+type             testing.TestSetRunner            <builtin>/testing/types.baml:85
+class            testing.FlatTestReport           <builtin>/testing/types.baml:101

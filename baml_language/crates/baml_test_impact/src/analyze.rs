@@ -74,8 +74,8 @@ use baml_compiler2_hir::{
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
 };
 use baml_compiler2_hir_ty::{
-    effects::{Effects, Hole},
     callable::{callable_display_name, callable_owner_type},
+    effects::{Effects, Hole},
     extern_loc::FunctionRef,
     infer::{InferenceResult, MemberResolution, MethodCallee},
 };
@@ -1022,7 +1022,9 @@ impl<'db> Builder<'db> {
                     self.nodes[node].mutable_global = global_is_mutable(db, binding);
                 }
                 Target::Impl(block) => {
-                    for &method in &baml_compiler2_hir::item_data::impl_block_data(db, block).methods {
+                    for &method in
+                        &baml_compiler2_hir::item_data::impl_block_data(db, block).methods
+                    {
                         self.nodes[node]
                             .implements
                             .insert(function_data(db, method).name.to_string());
@@ -1221,7 +1223,11 @@ impl<'db> Builder<'db> {
         for (&expr, resolution) in &inference.member_resolutions {
             if let Some(node) = sink(route.expr(expr)) {
                 let kind = use_kind(&expr);
-                self.add_resolution(resolution, &mut edges[node][kind], flags.entry(node).or_default());
+                self.add_resolution(
+                    resolution,
+                    &mut edges[node][kind],
+                    flags.entry(node).or_default(),
+                );
             }
         }
         for (&expr, path) in &inference.path_resolutions {
@@ -1662,7 +1668,11 @@ fn effect_names(effects: &NodeEffects) -> Vec<String> {
     if effects.top {
         return vec![UNKNOWN_EFFECTS.to_string()];
     }
-    let mut names: Vec<String> = effects.tags.iter().map(|tag| tag.name().to_string()).collect();
+    let mut names: Vec<String> = effects
+        .tags
+        .iter()
+        .map(|tag| tag.name().to_string())
+        .collect();
     names.sort();
     names.dedup();
     names
@@ -1717,9 +1727,10 @@ fn target_file(db: &dyn baml_compiler2_hir::Db, target: Target<'_>) -> SourceFil
     }
 }
 
-/// Whether `func` is `reflect.Package.current`.
+/// Whether `func` is `reflect.Package.current` or `reflect.Package.root`.
+/// The analyzed package is the program's root, so both name it.
 fn is_current_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bool {
-    callable_display_name(db, func).as_str() == "current"
+    matches!(callable_display_name(db, func).as_str(), "current" | "root")
         && callable_owner_type(db, func).is_some_and(|owner| {
             owner.is_lang_root_type(
                 baml_compiler2_hir::package::lang_roots(db),
@@ -1779,8 +1790,18 @@ fn token_fingerprint(
     // one on its line. The parser reads `a\n- 1` and `a\n-1` differently, so
     // whether tokens touch counts; how much space is between them does not.
     let mut gap = false;
-    for idx in tokens.iter() {
+    // Start at the token containing `range.start()` and stop past
+    // `range.end()`, so a file's declarations do not each scan every token.
+    let first = match tokens.token_at_offset(range.start()) {
+        baml_syntax::token::TokenAtOffset::Single(idx)
+        | baml_syntax::token::TokenAtOffset::Between { left: idx, .. } => idx.index(),
+        baml_syntax::token::TokenAtOffset::None => tokens.len(),
+    };
+    for idx in tokens.iter().skip(first) {
         let r = tokens.range(idx);
+        if r.start() >= range.end() {
+            break;
+        }
         if r.start() < range.start() || r.end() > range.end() || r.is_empty() {
             continue;
         }

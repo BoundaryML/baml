@@ -119,7 +119,7 @@ class Response {
     ///
     /// `body` is sent verbatim as the response body. `headers` should include a
     /// `Content-Type` if the client needs one; `Content-Length` is set for you.
-    //baml:effects Net
+    //baml:effects none
     function new(status_code: int, headers: map<string, string>, body: uint8array) -> Response
         throws never
     {

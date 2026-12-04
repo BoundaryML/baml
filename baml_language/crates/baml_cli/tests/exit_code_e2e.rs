@@ -6,6 +6,7 @@
 // failure.
 
 mod common;
+use common::git;
 
 use std::{
     io::{BufRead as _, BufReader, Read as _},
@@ -2972,23 +2973,6 @@ test \"other\" {
     assert.equal(other(1), 1);
 }
 ";
-
-/// `git` in `dir` with no user or system config, so a developer's signing or
-/// hooks cannot affect the test.
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_AUTHOR_NAME", "test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.com")
-        .env("GIT_COMMITTER_NAME", "test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
-        .status()
-        .expect("git runs");
-    assert!(status.success(), "git {args:?}");
-}
 
 /// Break `leaf` after committing: its tests fail, `other` still passes.
 fn changed_project() -> tempfile::TempDir {

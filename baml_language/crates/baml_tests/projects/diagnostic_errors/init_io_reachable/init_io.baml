@@ -127,3 +127,24 @@ const FromHelperCallback = apply_now(() -> { baml.env.get_or_panic("HOME") });
 function keep(f: () -> string throws never) -> () -> string throws never { f }
 
 const KeptCallback = keep(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
+
+// A callback handed to an interface method, which may only store it: the
+// implementation is not known here, so it does not count as called now.
+interface CallbackRegistry {
+    function add(self, f: () -> string throws never) -> int throws never
+}
+
+class StoringRegistry {
+    implements CallbackRegistry {
+        function add(self, f: () -> string throws never) -> int throws never { 0 }
+    }
+}
+
+function register(r: CallbackRegistry, f: () -> string throws never) -> int throws never {
+    r.add(f)
+}
+
+const RegisteredCallback = register(
+    StoringRegistry {},
+    () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } },
+);

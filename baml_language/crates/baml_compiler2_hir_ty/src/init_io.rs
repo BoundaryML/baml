@@ -219,7 +219,10 @@ fn evaluated_calls_impl<'db>(
                 Some(crate::infer::MemberResolution::Method { receiver, .. }) => *receiver,
                 _ => crate::infer::Receiver::Unbound,
             };
-            let Some(func) = inference.callee_resolution(callee).and_then(resolved_function) else {
+            let Some(func) = inference
+                .callee_resolution(callee)
+                .and_then(resolved_function)
+            else {
                 continue;
             };
             for callback in

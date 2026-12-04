@@ -1506,3 +1506,157 @@ async fn run_filtered_loses_no_slot_to_a_throwing_test() {
     assert_eq!(int_field(&report, "total"), 5, "{report:?}");
     assert_eq!(int_field(&report, "passed"), 2, "{report:?}");
 }
+
+/// A testset that shares its name with a test is scheduled by its leaves'
+/// priorities, not the test's.
+#[tokio::test]
+async fn run_filtered_ranks_a_testset_by_its_leaves() {
+    let source = r#"
+        test "first" { assert.is_true(false) }
+        test "same" { assert.is_true(true) }
+        testset "same" {
+            test "leaf" { assert.is_true(false) }
+        }
+    "#;
+    let report = scheduled(
+        source,
+        &[
+            ("root::first", 1.0),
+            ("root::same", 0.1),
+            ("root::same::leaf", 0.9),
+        ],
+        "tiered",
+        1,
+    )
+    .await;
+    let mut failed = names_field(&report, "failed_names");
+    failed.sort();
+    assert_eq!(failed, ["root::first", "root::same::leaf"], "{report:?}");
+    assert_eq!(
+        names_field(&report, "skipped_names"),
+        ["root::same"],
+        "{report:?}"
+    );
+}
+
+/// A testset whose collector throws fails fast like a failing test.
+#[tokio::test]
+async fn run_filtered_fails_fast_on_a_testset_that_cannot_expand() {
+    let source = r#"
+        testset "broken" {
+            test "never" { assert.is_true(true) }
+            baml.sys.panic("boom")
+        }
+        test "later" { assert.is_true(true) }
+    "#;
+    let report = scheduled(
+        source,
+        &[("root::broken::never", 0.9), ("root::later", 0.1)],
+        "immediate",
+        1,
+    )
+    .await;
+    assert_eq!(
+        names_field(&report, "skipped_names"),
+        ["root::later"],
+        "{report:?}"
+    );
+}
+
+/// A runner that calls each child itself, then reports `verdict`.
+fn manual_runner(verdict: &str, delay_ms: u32) -> String {
+    format!(
+        r#"
+        function Manual() -> testing.TestSetRunner {{
+            (children) -> testing.TestSetReport {{
+                baml.sys.sleep(baml.time.Duration.from_milliseconds({delay_ms}));
+                let results: testing.ChildReport[] = [];
+                let names: string[] = [];
+                for (let child in children) {{
+                    results.push((child.run)());
+                    names.push(child.name);
+                }}
+                testing.TestSetReport {{
+                    outcome: "{verdict}",
+                    passed: 0,
+                    failed: 0,
+                    total: 0,
+                    failed_names: [],
+                    results: results,
+                    result_names: names,
+                }}
+            }}
+        }}
+        "#
+    )
+}
+
+/// A custom runner that calls a child after `--fail-fast` cut the run off
+/// gets a skip: the child does not start, and is reported skipped.
+#[tokio::test]
+async fn run_filtered_skips_a_custom_runner_child_after_the_cutoff() {
+    let source = format!(
+        r#"{}
+        testset "manual" with Manual() {{
+            test "a" {{ assert.is_true(true) }}
+        }}
+        test "first" {{
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+            assert.is_true(false)
+        }}
+        "#,
+        manual_runner("pass", 400)
+    );
+    // `first` starts first and fails while `manual`'s runner waits; the child
+    // the runner then calls must not start.
+    let report = scheduled(
+        &source,
+        &[("root::manual::a", 0.5), ("root::first", 1.0)],
+        "immediate",
+        2,
+    )
+    .await;
+    assert_eq!(
+        names_field(&report, "failed_names"),
+        ["root::first"],
+        "{report:?}"
+    );
+    assert_eq!(
+        names_field(&report, "passed_names"),
+        Vec::<String>::new(),
+        "{report:?}"
+    );
+    assert_eq!(
+        names_field(&report, "skipped_names"),
+        ["root::manual::a"],
+        "{report:?}"
+    );
+}
+
+/// A runner's failing verdict with no failed child still lets the report
+/// name the tests the cutoff skipped.
+#[tokio::test]
+async fn run_filtered_names_skips_after_a_verdict_only_failure() {
+    let source = format!(
+        r#"{}
+        testset "manual" with Manual() {{
+            test "a" {{ assert.is_true(true) }}
+        }}
+        test "later" {{ assert.is_true(true) }}
+        "#,
+        manual_runner("fail", 0)
+    );
+    let report = scheduled(
+        &source,
+        &[("root::manual::a", 0.9), ("root::later", 0.1)],
+        "immediate",
+        1,
+    )
+    .await;
+    assert_eq!(int_field(&report, "failed"), 1, "{report:?}");
+    assert_eq!(
+        names_field(&report, "skipped_names"),
+        ["root::later"],
+        "{report:?}"
+    );
+}

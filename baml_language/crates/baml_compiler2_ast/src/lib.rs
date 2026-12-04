@@ -1481,6 +1481,27 @@ function untagged() -> string { $rust_io_function }
     }
 
     #[test]
+    fn a_repeated_payload_directive_is_an_error() {
+        let (_, diags) = parse_and_lower_with_diagnostics(
+            r#"
+//baml:effects FsRead
+//baml:effects Net
+function twice(path: string) -> string { $rust_io_function }
+"#,
+        );
+        assert!(
+            diags.iter().any(|d| matches!(
+                d,
+                crate::LoweringDiagnostic::DuplicateDirective {
+                    directive: "effects",
+                    ..
+                }
+            )),
+            "{diags:#?}"
+        );
+    }
+
+    #[test]
     fn a_native_that_can_call_back_declares_what_it_dispatches() {
         let (items, diags) = parse_and_lower_with_diagnostics(
             r#"
@@ -1528,7 +1549,11 @@ function cannot_call_back(x: int) -> string { $rust_function }
         assert_eq!(EffectTags::parse("none"), Some(EffectTags::NONE));
         assert_eq!(
             EffectTags::parse(" Clock  Random "),
-            Some(EffectTags::NONE.with(EffectTag::Clock).with(EffectTag::Random))
+            Some(
+                EffectTags::NONE
+                    .with(EffectTag::Clock)
+                    .with(EffectTag::Random)
+            )
         );
         assert_eq!(EffectTags::parse(""), None);
         assert_eq!(EffectTags::parse("Clock Clock"), None);

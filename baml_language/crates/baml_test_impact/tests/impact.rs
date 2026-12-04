@@ -713,13 +713,20 @@ fn tests_that_read_the_environment_run_with_no_change() {
     let names: Vec<&str> = reasons.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
-        ["counts what was seen", "reads a variable", "records the url"]
+        [
+            "counts what was seen",
+            "reads a variable",
+            "records the url"
+        ]
     );
     for (name, reason) in &reasons {
         if name == "counts what was seen" {
             assert!(matches!(reason, Reason::SharedState { .. }), "{reason:?}");
         } else {
-            assert!(matches!(reason, Reason::HasEffects { .. }), "{name}: {reason:?}");
+            assert!(
+                matches!(reason, Reason::HasEffects { .. }),
+                "{name}: {reason:?}"
+            );
         }
     }
 }
@@ -1150,14 +1157,20 @@ fn a_syntax_error_selects_everything() {
     let before = world.snapshot();
     world.load(&[("main.baml", &edit(BASIC, "a + b", "a + "))]);
     let after = world.snapshot();
-    assert!(matches!(select(&before, &after, &Assumptions::default()), Selection::All { .. }));
+    assert!(matches!(
+        select(&before, &after, &Assumptions::default()),
+        Selection::All { .. }
+    ));
 }
 
 #[test]
 fn a_different_toolchain_selects_everything() {
     let (before, mut after) = snapshots(&[("main.baml", BASIC)], &[("main.baml", BASIC)]);
     after.toolchain.push_str("-other");
-    assert!(matches!(select(&before, &after, &Assumptions::default()), Selection::All { .. }));
+    assert!(matches!(
+        select(&before, &after, &Assumptions::default()),
+        Selection::All { .. }
+    ));
 }
 
 // ─── Snapshots ───────────────────────────────────────────────────────────────

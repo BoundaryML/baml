@@ -736,9 +736,21 @@ impl EffectTags {
 pub struct DispatchMethods(u16);
 
 impl DispatchMethods {
-    pub const NAMES: [&'static str; 13] = [
-        "to_string", "to_json", "from_json", "eq", "neq", "hash", "cmp", "add", "sub", "mul",
-        "div", "rem", "neg",
+    pub const NAMES: [&'static str; 14] = [
+        "to_string",
+        "to_json",
+        "from_json",
+        "from_llm_output",
+        "eq",
+        "neq",
+        "hash",
+        "cmp",
+        "add",
+        "sub",
+        "mul",
+        "div",
+        "rem",
+        "neg",
     ];
 
     pub const NONE: Self = Self(0);
