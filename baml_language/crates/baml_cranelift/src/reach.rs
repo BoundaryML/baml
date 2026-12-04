@@ -409,8 +409,8 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
     set
 }
 
-/// `baml.errors.HostCallable`, `baml.host.Value` and
-/// `baml.panics.HostContractViolation`, when the program has them (by name).
+/// `baml.errors.HostCallable`, `baml.host.Value` and every `baml.panics`
+/// class, when the program has them (by name).
 fn discover_host_boundary_types(program: &LinkedMirProgram) -> Vec<(&'static str, TypeDefId)> {
     let mut found = Vec::new();
     for pkg in &program.packages {
@@ -427,8 +427,11 @@ fn discover_host_boundary_types(program: &LinkedMirProgram) -> Vec<(&'static str
             match (ns.as_slice(), td.name.as_str()) {
                 (["errors"], "HostCallable") => found.push(("HostCallable", tid)),
                 (["host"], "Value") => found.push(("Value", tid)),
-                (["panics"], "HostContractViolation") => {
-                    found.push(("HostContractViolation", tid));
+                // Every panic class: a host function can answer with any of
+                // them (a panic reply), and the library reports
+                // `HostContractViolation` itself.
+                (["panics"], _) if matches!(td.decl, LocalTypeDecl::Class(_)) => {
+                    found.push(("panic", tid));
                 }
                 _ => {}
             }
@@ -2269,6 +2272,29 @@ pub(crate) fn format_func_display_name(
         FuncKey::PackageInit => format!("{pkg_name}.$init"),
         FuncKey::TestInit => format!("{pkg_name}.$test_init"),
     }
+}
+
+/// The name an exported function has in a shared library's `describe`: as
+/// [`format_func_display_name`], except that a method is named by its
+/// class's qualified name (`namespace.Class.method`, with the package for a
+/// class outside the root package), the name the class has in `describe`, so
+/// two classes of one name in two namespaces give their methods distinct names.
+pub(crate) fn export_func_name(
+    program: &LinkedMirProgram,
+    pkg_idx: baml_mir_linker::PackageIdx,
+    key: &FuncKey,
+) -> String {
+    let FuncKey::Method { class, name } = key else {
+        return format_func_display_name(program, pkg_idx, key);
+    };
+    let (class_pkg, td) = program.type_def(*class);
+    let mut parts: Vec<&str> = Vec::new();
+    if class_pkg != &program.root_package {
+        parts.push(program.package(*class_pkg).display_name.as_str());
+    }
+    parts.extend(td.namespace.iter().map(baml_base::Name::as_str));
+    parts.push(td.name.as_str());
+    format!("{}.{name}", parts.join("."))
 }
 
 /// Strictly matches a scalar `(TyTemplate, RuntimeTy)` pair to an unboxed

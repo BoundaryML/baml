@@ -234,7 +234,23 @@ pub struct ReplySlot {
     /// The host call went to that call's thread in `call_sync`: it is
     /// answered with `reply_sync`, not `host_reply`.
     sync: bool,
+    /// The declared result and throws types the reply is read against
+    /// (static type objects), for the scan of a reply nobody reads.
+    ret: *const TypeObject,
+    throws: *const TypeObject,
     state: Mutex<ReplyState>,
+}
+
+impl ReplySlot {
+    /// The tokens in an answer this slot accepted but nobody will read.
+    fn unread_tokens(&self, program: &Program, status: u32, bytes: &[u8]) -> Vec<u64> {
+        let ty = match status {
+            0 => self.ret,
+            1 => self.throws,
+            _ => std::ptr::null(),
+        };
+        scan::reply_tokens(program, status, ty, bytes)
+    }
 }
 
 #[derive(Default)]
@@ -1005,7 +1021,7 @@ impl Library {
         debug_delay(DebugPoint::Race);
         if !slot.answer(&self.runtime, status, bytes) {
             // Accepted, but the task stopped waiting: nothing will read it.
-            self.report_tokens(scan::reply_tokens(&self.program, status, bytes), slot.call);
+            self.report_tokens(slot.unread_tokens(&self.program, status, bytes), slot.call);
         }
         Ok(())
     }
@@ -1027,7 +1043,16 @@ impl Library {
             TARGET_EXPORT => u32::try_from(target)
                 .map(|id| scan::export_arg_tokens(&self.program, id, args))
                 .unwrap_or_default(),
-            TARGET_CALLABLE => scan::callable_arg_tokens(&self.program, args),
+            TARGET_CALLABLE => {
+                // The declared parameter types of the function value, when the
+                // handle still names one with a known signature.
+                // SAFETY: a non-null signature is static `.rodata`.
+                let sig = self
+                    .handles
+                    .origin(target)
+                    .and_then(|o| unsafe { o.sig.as_ref() });
+                scan::callable_arg_tokens(&self.program, sig.map(crate::program::sig_params), args)
+            }
             _ => Vec::new(),
         };
         self.report_tokens(tokens, call);
@@ -1066,7 +1091,7 @@ impl Library {
             return Err(ReplyError::Unknown);
         };
         if !delivered {
-            self.report_tokens(scan::reply_tokens(&self.program, status, bytes), slot.call);
+            self.report_tokens(slot.unread_tokens(&self.program, status, bytes), slot.call);
         }
         Ok((slot.call, self.wait_sync(slot.call, &sync)))
     }
@@ -1088,6 +1113,10 @@ impl Library {
     /// has not taken yet, else as an event carrying `call` (which may be a
     /// call that already returned: tasks outlive the call that started them).
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the waiting task, the host call, and what its reply is read against"
+    )]
     pub fn post_host_call(
         &self,
         task: *mut BexTask,
@@ -1096,6 +1125,7 @@ impl Library {
         host_fn: u64,
         args: Vec<u8>,
         pins: Pins,
+        (ret, throws): (*const TypeObject, *const TypeObject),
     ) -> Arc<ReplySlot> {
         let reply = self.new_call_id();
         let running = self.running.lock().unwrap();
@@ -1105,6 +1135,8 @@ impl Library {
             generation,
             call,
             sync: sync.is_some(),
+            ret,
+            throws,
             state: Mutex::new(ReplyState::default()),
         });
         self.replies
@@ -1151,7 +1183,7 @@ impl Library {
         };
         // An answer stored as the cancel landed: accepted, never read.
         if let Some((status, bytes)) = unread {
-            self.report_tokens(scan::reply_tokens(&self.program, status, &bytes), slot.call);
+            self.report_tokens(slot.unread_tokens(&self.program, status, &bytes), slot.call);
         }
         if !slot.sync {
             self.replies

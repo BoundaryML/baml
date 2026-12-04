@@ -24,13 +24,22 @@ use crate::{
 const REPLY_RETURNED: u32 = 0;
 const REPLY_THREW: u32 = 1;
 const REPLY_HOST_ERROR: u32 = 2;
+const REPLY_PANIC: u32 = 3;
 
-/// The tokens in a host reply with status `status`, in byte order. An
-/// unknown status has no known layout: none.
-pub fn reply_tokens(program: &Program, status: u32, bytes: &[u8]) -> Vec<u64> {
+/// The tokens in a host reply with status `status`, in byte order. `ty` is
+/// the declared type the value is read against (the result type for status
+/// 0, the throws type for 1; null when not known). An unknown status has no
+/// known layout: none.
+pub fn reply_tokens(
+    program: &Program,
+    status: u32,
+    ty: *const TypeObject,
+    bytes: &[u8],
+) -> Vec<u64> {
     let mut s = Scan::new(program, bytes);
     let _ = match status {
-        REPLY_RETURNED | REPLY_THREW => s.dynamic(0),
+        REPLY_RETURNED | REPLY_THREW => s.dynamic_as(ty, 0),
+        REPLY_PANIC => s.dynamic(0),
         REPLY_HOST_ERROR if !program.host_callable.is_null() => {
             s.charge(0).and_then(|()| s.class(program.host_callable, 0))
         }
@@ -60,12 +69,19 @@ pub fn export_arg_tokens(program: &Program, func_id: u32, bytes: &[u8]) -> Vec<u
 }
 
 /// The tokens in the arguments of a call through a function value (`u32`
-/// count, then self-describing values).
-pub fn callable_arg_tokens(program: &Program, bytes: &[u8]) -> Vec<u64> {
+/// count, then self-describing values, read against `params` when known).
+pub fn callable_arg_tokens(
+    program: &Program,
+    params: Option<&[*const TypeObject]>,
+    bytes: &[u8],
+) -> Vec<u64> {
     let mut s = Scan::new(program, bytes);
     if let Ok(n) = s.r.u32() {
-        for _ in 0..n {
-            if s.dynamic(0).is_err() {
+        for i in 0..n as usize {
+            let ty = params
+                .and_then(|p| p.get(i).copied())
+                .unwrap_or(std::ptr::null());
+            if s.dynamic_as(ty, 0).is_err() {
                 break;
             }
         }
@@ -122,6 +138,65 @@ impl<'p, 'a> Scan<'p, 'a> {
         let t = self.r.u64().map_err(|_| ())?;
         self.tokens.push(t);
         Ok(())
+    }
+
+    /// A self-describing value of declared type `ty`: the member form (tag
+    /// 16) is taken wherever `ty` is a union of two or more flat members, at
+    /// any depth the self-describing form reaches (the decoder's
+    /// `read_dyn_as`).
+    fn dynamic_as(&mut self, ty: *const TypeObject, depth: usize) -> Step {
+        // SAFETY: a non-null type pointer is a static type object.
+        let Some(t) = (unsafe { ty.as_ref() }) else {
+            return self.dynamic(depth);
+        };
+        let next = self.r.peek_u8();
+        match t.kind {
+            TypeKind::Optional | TypeKind::Union => {
+                let flat = flatten(t);
+                match flat.members.as_slice() {
+                    ms @ [_, _, ..] if next == Some(dyn_tag::MEMBER) => {
+                        self.charge(depth)?;
+                        let _ = self.u8()?;
+                        let idx = self.u32()? as usize;
+                        let member = ms.get(idx).copied().ok_or(())?;
+                        self.typed(member, depth + 1)
+                    }
+                    [only] if next != Some(dyn_tag::NULL) => self.dynamic_as(*only, depth),
+                    _ => self.dynamic(depth),
+                }
+            }
+            TypeKind::Array | TypeKind::Tuple
+                if matches!(next, Some(dyn_tag::LIST | dyn_tag::TUPLE)) =>
+            {
+                self.charge(depth)?;
+                let _ = self.u8()?;
+                let types = type_args(t);
+                let n = self.count()?;
+                for i in 0..n {
+                    let ty = if t.kind == TypeKind::Array {
+                        types.first().copied()
+                    } else {
+                        types.get(i).copied()
+                    };
+                    self.dynamic_as(ty.unwrap_or(std::ptr::null()), depth + 1)?;
+                }
+                Ok(())
+            }
+            TypeKind::Map if next == Some(dyn_tag::MAP) => {
+                self.charge(depth)?;
+                let _ = self.u8()?;
+                let types = type_args(t);
+                let k = types.first().copied().unwrap_or(std::ptr::null());
+                let v = types.get(1).copied().unwrap_or(std::ptr::null());
+                let n = self.count()?;
+                for _ in 0..n {
+                    self.dynamic_as(k, depth + 1)?;
+                    self.dynamic_as(v, depth + 1)?;
+                }
+                Ok(())
+            }
+            _ => self.dynamic(depth),
+        }
     }
 
     /// A self-describing value.

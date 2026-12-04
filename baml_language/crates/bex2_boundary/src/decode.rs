@@ -142,7 +142,7 @@ pub unsafe fn decode_callable_arguments(
     let mut d = Decoder::new(program, handles, host, false, worker, bytes);
     // SAFETY: forwarded contract.
     let r = unsafe { d.callable_arguments(sig, args, skip) };
-    d.report_unkept_tokens(r.is_err(), Shape::Callable);
+    d.report_unkept_tokens(r.is_err(), Shape::Callable(sig));
     r
 }
 
@@ -167,7 +167,9 @@ impl Decoder<'_, '_, '_> {
             if ty.is_null() {
                 return Err(format!("argument {i}: the parameter type is not known"));
             }
-            let dv = d.read_dyn(0).map_err(|e| format!("argument {i}: {e}"))?;
+            let dv = d
+                .read_dyn_as(ty, 0)
+                .map_err(|e| format!("argument {i}: {e}"))?;
             // SAFETY: forwarded contract.
             let v = unsafe { d.build(&dv, ty, 0) }.map_err(|e| format!("argument {i}: {e}"))?;
             // SAFETY: `skip + i < skip + expected`; nothing allocated since `v` was built.
@@ -185,10 +187,11 @@ impl Decoder<'_, '_, '_> {
 
 /// The layout of the bytes a decoder reads, for the scan of refused bytes.
 #[derive(Clone, Copy)]
-enum Shape {
+enum Shape<'s> {
     Export(u32),
-    Callable,
-    Reply(u32),
+    Callable(&'s FnSig),
+    /// A reply's status and the declared type its value is read against.
+    Reply(u32, *const TypeObject),
 }
 
 /// Where values made from host bytes report: the event sink (for the drop
@@ -214,14 +217,14 @@ pub fn decode_result_value(
 ) -> Result<Value, String> {
     let mut d = Decoder::new(program, handles, host, false, worker, bytes);
     let r = (|| {
-        let dv = d.read_dyn(0)?;
+        let dv = d.read_dyn_as(ty, 0)?;
         if d.r.remaining() != 0 {
             return Err(format!("{} trailing bytes", d.r.remaining()));
         }
         // SAFETY: a running worker; the caller stores the value before allocating again.
         unsafe { d.build(&dv, ty, 0) }
     })();
-    d.report_unkept_tokens(r.is_err(), Shape::Reply(0));
+    d.report_unkept_tokens(r.is_err(), Shape::Reply(0, ty));
     r
 }
 
@@ -303,7 +306,52 @@ pub fn decode_host_error(
             language: field("language"),
         })
     })();
-    d.report_unkept_tokens(r.is_err(), Shape::Reply(2));
+    d.report_unkept_tokens(r.is_err(), Shape::Reply(2, std::ptr::null()));
+    r
+}
+
+/// Decodes a host function's panic reply (one self-describing value) on
+/// `worker`, which must be running a task: a string, marked as a panic, or
+/// an instance of a listed `baml.panics` class (instances of those classes
+/// carry the panic mark from their class). Anything else is refused.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub fn decode_panic_reply(
+    program: &Program,
+    handles: &HandleTable,
+    host: &HostCtx,
+    worker: &mut OSWorker,
+    bytes: &[u8],
+) -> Result<Value, String> {
+    let mut d = Decoder::new(program, handles, host, false, worker, bytes);
+    let r = (|| {
+        let dv = d.read_dyn(0)?;
+        if d.r.remaining() != 0 {
+            return Err(format!("{} trailing bytes", d.r.remaining()));
+        }
+        match &dv {
+            Dyn::Str(s) => {
+                let v = d.worker.alloc_string(s);
+                if let Some(p) = v.as_ptr() {
+                    let hdr = p.cast::<bex2_heap_types::value::ObjectHeader>();
+                    // SAFETY: a fresh string object starting with its header;
+                    // nothing allocated since.
+                    unsafe { *hdr = (*hdr).with_panic() };
+                }
+                Ok(v)
+            }
+            // SAFETY: a listed class object (checked when read).
+            Dyn::Instance(c, _) if unsafe { (**c).is_panic } != 0 => {
+                // SAFETY: a running worker; the caller stores the value
+                // before allocating again.
+                unsafe { d.build_dynamic(&dv, 0) }
+            }
+            other => Err(format!(
+                "a panic must be a string or an instance of a `baml.panics` class, found {}",
+                value_text(other)
+            )),
+        }
+    })();
+    d.report_unkept_tokens(r.is_err(), Shape::Reply(3, std::ptr::null()));
     r
 }
 
@@ -444,8 +492,12 @@ impl<'p, 'w, 'a> Decoder<'p, 'w, 'a> {
         let found = if failed {
             match shape {
                 Shape::Export(id) => scan::export_arg_tokens(self.program, id, self.bytes),
-                Shape::Callable => scan::callable_arg_tokens(self.program, self.bytes),
-                Shape::Reply(status) => scan::reply_tokens(self.program, status, self.bytes),
+                Shape::Callable(sig) => {
+                    scan::callable_arg_tokens(self.program, Some(sig_params(sig)), self.bytes)
+                }
+                Shape::Reply(status, ty) => {
+                    scan::reply_tokens(self.program, status, ty, self.bytes)
+                }
             }
         } else {
             Vec::new()
@@ -872,6 +924,90 @@ impl<'a> Decoder<'_, '_, 'a> {
         let out = self.worker.get_root(r_inst);
         self.worker.pop_roots_to(mark);
         Ok(out)
+    }
+
+    /// Reads one self-describing value whose declared type is `ty` (a host
+    /// function's result or thrown value, an argument of a call through a
+    /// function value). Like [`Self::read_dyn`], but at every position whose
+    /// declared type is a union with two or more flat members, at any depth
+    /// the self-describing form reaches (list and tuple items, map keys and
+    /// values; class fields are typed already), it also takes the member
+    /// form (tag 16, then the member's typed form). Where the type is
+    /// `unknown` or not a union, tag 16 stays refused.
+    fn read_dyn_as(&mut self, ty: *const TypeObject, depth: usize) -> Result<Dyn<'a>, String> {
+        let Some(t) = ty_ref(ty) else {
+            return self.read_dyn(depth);
+        };
+        if is_erased(t) {
+            return self.read_dyn(depth);
+        }
+        let next = self.r.peek_u8();
+        match t.kind {
+            TypeKind::Optional | TypeKind::Union => {
+                let flat = flatten(t);
+                match flat.members.as_slice() {
+                    ms @ [_, _, ..] if next == Some(dyn_tag::MEMBER) => {
+                        if depth >= MAX_DEPTH {
+                            return Err(format!("value is nested deeper than {MAX_DEPTH} levels"));
+                        }
+                        let ms = ms.to_vec();
+                        self.enter(depth)?;
+                        let (idx, member) = self.read_member_type(&ms)?;
+                        let inner = self.read_typed_dyn(member, depth + 1)?;
+                        Ok(Dyn::Member(idx, Box::new(inner)))
+                    }
+                    // `T?`: null, or a value of `T` (guided by `T`).
+                    [only] if next != Some(dyn_tag::NULL) => self.read_dyn_as(*only, depth),
+                    _ => self.read_dyn(depth),
+                }
+            }
+            TypeKind::Array if matches!(next, Some(dyn_tag::LIST | dyn_tag::TUPLE)) => {
+                self.enter(depth)?;
+                let tag = self.r.u8()?;
+                let elem = arg(t, 0);
+                let (n, cap) = self.r.count()?;
+                let mut items = Vec::with_capacity(cap);
+                for _ in 0..n {
+                    items.push(self.read_dyn_as(elem, depth + 1)?);
+                }
+                Ok(if tag == dyn_tag::LIST {
+                    Dyn::List(items)
+                } else {
+                    Dyn::Tuple(items)
+                })
+            }
+            TypeKind::Tuple if matches!(next, Some(dyn_tag::LIST | dyn_tag::TUPLE)) => {
+                self.enter(depth)?;
+                let tag = self.r.u8()?;
+                let types = type_args(t);
+                let (n, cap) = self.r.count()?;
+                let mut items = Vec::with_capacity(cap);
+                for i in 0..n {
+                    // Past the declared items the value does not fit; `build` says so.
+                    let ty = types.get(i).copied().unwrap_or(ptr::null());
+                    items.push(self.read_dyn_as(ty, depth + 1)?);
+                }
+                Ok(if tag == dyn_tag::LIST {
+                    Dyn::List(items)
+                } else {
+                    Dyn::Tuple(items)
+                })
+            }
+            TypeKind::Map if next == Some(dyn_tag::MAP) => {
+                self.enter(depth)?;
+                let _ = self.r.u8()?;
+                let (kt, vt) = (arg(t, 0), arg(t, 1));
+                let (n, cap) = self.r.count()?;
+                let mut entries = Vec::with_capacity(cap / 2);
+                for _ in 0..n {
+                    let k = self.read_dyn_as(kt, depth + 1)?;
+                    let v = self.read_dyn_as(vt, depth + 1)?;
+                    entries.push((k, v));
+                }
+                Ok(Dyn::Map(entries))
+            }
+            _ => self.read_dyn(depth),
+        }
     }
 
     /// Reads one self-describing value (no heap allocation).

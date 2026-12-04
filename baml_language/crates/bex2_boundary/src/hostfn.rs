@@ -54,7 +54,7 @@ use bex2_scheduler::{BexTask, task_io_wait};
 
 use crate::{
     deadline::Refusal,
-    decode::{HostCtx, decode_host_error, decode_result_value},
+    decode::{HostCtx, decode_host_error, decode_panic_reply, decode_result_value},
     encode::Encoder,
     format::Writer,
     library::{EVENT_HOST_FN_DROPPED, Event, EventSink, Library, Status, active_library},
@@ -67,6 +67,10 @@ pub const REPLY_THREW: u32 = 1;
 /// Status of a host reply: the host raised an exception of its own (bytes = a
 /// `baml.errors.HostCallable` in the typed form, thrown in BAML).
 pub const REPLY_HOST_ERROR: u32 = 2;
+/// Status of a host reply: the host function panicked (bytes = one
+/// self-describing value: a string or a `baml.panics` instance, raised in
+/// BAML as a panic whatever the throws type).
+pub const REPLY_PANIC: u32 = 3;
 
 /// Creates the closure for host function `host_fn`, made by call `call`.
 pub fn new_host_closure(
@@ -406,7 +410,15 @@ unsafe fn call_host(
         // SAFETY: the calling worker.
         return unsafe { raise_cancelled(Some(lib), worker) };
     }
-    let slot = lib.post_host_call(task, generation, call, host_fn, bytes, pins);
+    let slot = lib.post_host_call(
+        task,
+        generation,
+        call,
+        host_fn,
+        bytes,
+        pins,
+        (sig.ret, sig.throws),
+    );
     crate::library::debug_delay(crate::library::DebugPoint::Post);
     // 3. Wait. The reply stores the result and wakes us under the slot's lock,
     //    so a wake never outlives the wait it is for. The flag is cleared
@@ -449,7 +461,7 @@ unsafe fn call_host(
         }
         REPLY_THREW => {
             // Accepted bytes never decoded: their tokens are reported.
-            for t in crate::scan::reply_tokens(&lib.program, status, &data) {
+            for t in crate::scan::reply_tokens(&lib.program, status, sig.throws, &data) {
                 crate::hostvalue::report_unkept(&ctx.sink, t, call);
             }
             // SAFETY: the live worker of the running task.
@@ -463,6 +475,30 @@ unsafe fn call_host(
                     None,
                     None,
                 )
+            };
+        }
+        REPLY_PANIC => {
+            // SAFETY: the live worker of the running task.
+            let lw = unsafe { &mut *w };
+            return match decode_panic_reply(&lib.program, lib.handles(), &ctx, lw, &data) {
+                // Marked as a panic: catch-all arms skip it, as compiled code
+                // expects of any panic; it never stands for the throws type.
+                Ok(v) => {
+                    lw.set_exception(v);
+                    w
+                }
+                // SAFETY: as above.
+                Err(e) => unsafe {
+                    violation(
+                        lib,
+                        w,
+                        task,
+                        host_fn,
+                        &format!("the host's panic: {e}"),
+                        None,
+                        None,
+                    )
+                },
             };
         }
         REPLY_HOST_ERROR => {

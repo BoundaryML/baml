@@ -326,7 +326,17 @@ impl<'a> Encoder<'a> {
                     return unsafe { self.encode(v, *only, depth + 1) };
                 }
                 let mut why = None;
-                for (i, &m) in flat.members.iter().enumerate() {
+                // The member that is exactly the value's run-time type goes
+                // first (a list or map built under a member's element types,
+                // an instance's own class): the value comes back as the arm
+                // it was built under. Then the first member that accepts it.
+                // SAFETY: `v` is live; static types; nothing allocates.
+                let exact = unsafe { exact_member(v, flat.members.as_slice()) };
+                let order = exact
+                    .into_iter()
+                    .chain((0..flat.members.len()).filter(move |&j| Some(j) != exact));
+                for i in order {
+                    let m = flat.members.as_slice()[i];
                     // SAFETY: `is_type` reads the value and static types; it does not allocate.
                     if !unsafe { is_type(self.worker, v, m) } {
                         continue;
@@ -781,6 +791,58 @@ impl<'a> Encoder<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// The index of the union member that is exactly `v`'s run-time type: for a
+/// list, the member `T[]` whose element type object is the list's own; for a
+/// map, the member `map<K, V>` with the map's key and value type objects; for
+/// an instance or enum value, the member naming its class or enum. Type
+/// objects are interned per type, so pointer equality is type equality.
+/// `None` for any other value (scalars carry no type beyond their kind: a
+/// string under `string | "a"` still takes the first member that accepts it).
+///
+/// # Safety
+/// `v` is a live value; its header and type fields are read without allocating.
+unsafe fn exact_member(v: Value, members: &[*const TypeObject]) -> Option<usize> {
+    let p = v.as_ptr()?;
+    let want = |pred: &dyn Fn(&TypeObject) -> bool| {
+        members.iter().position(|&m| {
+            // SAFETY: union members are static type objects.
+            !m.is_null() && pred(unsafe { &*m })
+        })
+    };
+    match v.type_id() {
+        tag::ARRAY => {
+            // SAFETY: a live array; its element type never changes.
+            let elem = unsafe { (*p.cast::<ArrayObject>()).elem_ty };
+            if elem.is_null() {
+                return None;
+            }
+            want(&|t| t.kind == TypeKind::Array && type_args(t).first() == Some(&elem))
+        }
+        tag::MAP => {
+            // SAFETY: a live map; its key and value types never change.
+            let (k, val) = unsafe {
+                let m = p.cast::<MapObject>();
+                ((*m).key_ty, (*m).val_ty)
+            };
+            if k.is_null() || val.is_null() {
+                return None;
+            }
+            want(&|t| t.kind == TypeKind::Map && type_args(t) == [k, val])
+        }
+        tag::INSTANCE => {
+            // SAFETY: a live instance with a static class.
+            let class = unsafe { (*p.cast::<InstanceObject>()).class };
+            want(&|t| t.kind == TypeKind::Class && std::ptr::eq(t.class, class))
+        }
+        tag::ENUM_VARIANT => {
+            // SAFETY: enum variants are static objects.
+            let class = unsafe { (*p.cast::<EnumVariantObject>()).enum_class };
+            want(&|t| t.kind == TypeKind::Enum && std::ptr::eq(t.class, class))
+        }
+        _ => None,
     }
 }
 

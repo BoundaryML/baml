@@ -225,7 +225,8 @@ void baml_lib_shutdown(void);
  * no value is accepted there), ...
  * Functions also carry "qualified_name", "throws" (a type), "type_params" (a
  * count), "method_of" (a type id or null: methods of the project's classes are
- * exported as "Class.method"; an instance method's first parameter is `self`),
+ * exported as "Class.method", Class being the class's "qualified_name"
+ * ("namespace.Class.method"); an instance method's first parameter is `self`),
  * "returns_type_param" / "returns_generic" and, per parameter, "type_param" (the
  * parameter's type is that type parameter) / "generic" (it mentions one; such
  * types are `unknown` and cross self-describing), and "may_wait" (true when the

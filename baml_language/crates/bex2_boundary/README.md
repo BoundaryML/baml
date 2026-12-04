@@ -67,7 +67,7 @@ A value is written in one of two forms.
 | `T[]` | `len` elements, then each element as `T` |
 | `map<K, V>` | `len` entries, then for each entry `K` then `V` (insertion order). Host to library: a repeated key keeps its first position and takes the last value. Keys must be hashable (strings, ints, bools, floats, enums); anything else is refused |
 | `(A, B, ...)` | each item in order (no count) |
-| union `A \| B \| ...`, library → host | in its flat form (see Unions and optionals): `u32` member index into the flat member list `describe` gives, then the value as that member. The index is the first member, in that order, that accepts the value (so `string \| "a"` reports `"a"` as the `string` member). A union left with one member has no index |
+| union `A \| B \| ...`, library → host | in its flat form (see Unions and optionals): `u32` member index into the flat member list `describe` gives, then the value as that member. The index is the member that is exactly the value's run-time type when there is one, else the first member, in that order, that accepts the value. A list and a map keep, at run time, the element (key and value) types they were built under (a host's tag 16 member, the declared type of a BAML literal), so `[1, 2]` sent as `(int?)[]` under `int[] \| (int?)[]` comes back as that member; an instance names its class and an enum value its enum. A scalar keeps no type beyond its kind, so `string \| "a"` reports `"a"` as the `string` member, and `int \| 5` reports 5 as `int`. A union left with one member has no index |
 | union, host → library | either the self-describing form (the library picks the member from the flat member list, see Union arguments), or tag `16`, one `u32` index into the flat member list `describe` gives, then the value in that member's typed form. A host that knows the member uses the second: it is never ambiguous, and the library still checks the value against the member. A union left with one member takes that member's own forms (no tag `16`) |
 | `unknown`, interface | the self-describing form |
 | erased (`"kind": "erased"`: a type parameter, the self-reference of a recursive alias, a resource or prompt type) | host → library: refused, whatever the value. Compiled code still assumes the declared type there, which the library cannot know (a `Box<T>`'s field `value`, read as a `Person` by `Box<Person>` code). Library → host: the value's own type decides (the self-describing form), which is always safe to read; such values reach a host only through `unknown` |
@@ -139,9 +139,12 @@ so their type parameters are erased types (see the typed form). `baml pack
 for them (`type_params`, `type_param`, `generic`, `returns_type_param`,
 `returns_generic`).
 
-Methods of the project's classes are exported as `Class.method`; an instance
-method's first parameter is `self`, sent in its typed form (a handle for an
-opaque class).
+Methods of the project's classes are exported as `Class.method`, where
+`Class` is the class's qualified name in `describe` (`namespace.Class.method`
+for a class in a namespace), so two classes of one name in two namespaces
+give their methods distinct names; `method_of` holds the class's type id.
+An instance method's first parameter is `self`, sent in its typed form (a
+handle for an opaque class).
 
 ## Handles
 
@@ -224,6 +227,16 @@ it ends the call Panicked with that value, whatever the throws type. A host
 uses it to pass on a panic from a nested call into BAML (a `DivisionByZero`
 it got back), or to report a result it cannot encode (an instance of
 `baml.panics.HostContractViolation` it builds itself).
+A result or thrown value is read against the declared type, as an argument
+of a call through a function value is: wherever that type is a union with
+two or more flat members, at any depth the self-describing form reaches
+(the value itself, list and tuple items, map keys and values; class fields
+are typed already), the host may name the member with tag 16, as in a typed
+argument. Under `unknown`, or where the type is not a union, tag 16 is
+refused. Example: for `f: (int) -> string | int` (flat members `string`,
+`int`), the reply status `0` with bytes `10 01000000 0700000000000000` is
+tag 16, member 1 (`int`), `i64(7)`; `07 00000000` (an empty list) under
+`string[] | int[]` is ambiguous, `10 01000000 00000000` names `int[]`.
 The result is checked against the function type's result type and a thrown
 value against its throws type; a function type that declares `throws never`
 takes no throw, and one that declares no throws takes any thrown value as
@@ -396,7 +409,7 @@ Worked examples. `i64(7)` is the 8 bytes of 7, `u32(n)` the 4 bytes of n,
 | `((bool \| null) \| int) \| bool` (`optional(union[bool, int])`) | `true` | `01 01 01` | `01 u32(0) 01` |
 | | `7` | `01 02 i64(7)` | `01 u32(1) i64(7)` |
 | | `null` | `00` | `00` |
-| `string[] \| int[]` | `[]` | self-describing `07 u32(0)` is ambiguous and refused; `10 u32(1) u32(0)` names `int[]` | `u32(0) u32(0)` (the first member that accepts it) |
+| `string[] \| int[]` | `[]` | self-describing `07 u32(0)` is ambiguous and refused; `10 u32(1) u32(0)` names `int[]` | `u32(0) u32(0)` for a list BAML built as a `string[]` or with no element type; `u32(1) u32(0)` for one built as an `int[]` (the member that is its run-time type) |
 
 A thrown value is always self-describing, whatever its declared type: `7`
 thrown from a function that `throws (int | string)? | bool` is `02 i64(7)`.

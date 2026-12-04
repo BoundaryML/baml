@@ -179,13 +179,40 @@ fn pack_shared(name: &str, source: &str) -> PathBuf {
 /// Runs `baml pack --native --shared` with `extra` arguments; returns the
 /// library path and the command's output (success or not).
 fn pack_shared_with(name: &str, source: &str, extra: &[&str]) -> (PathBuf, std::process::Output) {
+    pack_shared_dir(name, extra, &|dir| common::write_project(dir, source))
+}
+
+/// Packs a project of several files (`baml_src`-relative path, source).
+fn pack_shared_files(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let (out, res) = pack_shared_dir(name, &[], &|dir| {
+        fs::write(dir.join("baml.toml"), "[package]\nname = \"pack_e2e\"\n").unwrap();
+        for (path, src) in files {
+            let p = dir.join("baml_src").join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, src).unwrap();
+        }
+    });
+    assert!(
+        res.status.success(),
+        "pack --shared failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&res.stdout),
+        String::from_utf8_lossy(&res.stderr)
+    );
+    out
+}
+
+fn pack_shared_dir(
+    name: &str,
+    extra: &[&str],
+    write: &dyn Fn(&Path),
+) -> (PathBuf, std::process::Output) {
     let built = ensure_built();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("pack_shared_e2e")
         .join(format!("{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    common::write_project(&dir, source);
+    write(&dir);
     let ext = if cfg!(target_os = "macos") {
         "dylib"
     } else {
@@ -4969,6 +4996,55 @@ function h_spawned(f: () -> int throws baml.errors.HostCallable) -> int {
     let b = spawn { f() };
     (await a) + (await b)
 }
+class Pick {
+    u: string | int,
+    n: int,
+}
+function ap_u(f: (int) -> string | int, x: int) -> string | int { f(x) }
+function ap_lists(f: () -> string[] | int[]) -> string[] | int[] { f() }
+function ap_nested(f: () -> (string | int)[]) -> (string | int)[] { f() }
+function ap_class(f: () -> Pick) -> Pick { f() }
+function ap_map(f: () -> map<string, string | int>) -> map<string, string | int> { f() }
+function ap_unknown(f: () -> unknown) -> unknown { f() }
+function ap_int(f: () -> int) -> int { f() }
+function ap_throw(f: () -> int throws string | int) -> string {
+    let r = {
+        let x = f();
+        `returned ${x}`
+    } catch (e) {
+        _ => {
+            let bound = e;
+            match (bound) {
+                let s: string => `s ${s}`,
+                let i: int => `i ${i}`,
+            }
+        },
+    };
+    r
+}
+function make_u() -> ((string | int) -> string throws never) throws never {
+    (u: string | int) -> string throws never {
+        match (u) {
+            let s: string => `s ${s}`,
+            let i: int => `i ${i}`,
+        }
+    }
+}
+function pn_all(f: () -> int) -> string {
+    let r = {
+        let x = f();
+        `returned ${x}`
+    } catch_all_panics (e) {
+        _ => "caught",
+    };
+    r
+}
+function rt_lists(x: int[] | (int?)[]) -> int[] | (int?)[] throws never { x }
+function rt_maps(x: map<string, int> | map<string, int?>) -> map<string, int> | map<string, int?> throws never { x }
+function rt_built() -> int[] | (int?)[] throws never {
+    let xs: (int?)[] = [1, 2];
+    xs
+}
 function hv_nap(v: baml.host.Value, ms: int) -> int {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
     ms
@@ -5048,7 +5124,17 @@ impl Host {
             let _ = h.sync("collect", &[]);
             want.iter().all(|&(t, n)| h.hv_drops(t) >= n)
         });
-        assert!(ok, "missing HOST_VALUE_DROPPED events: {want:?}");
+        if !ok {
+            let missing: Vec<_> = want
+                .iter()
+                .filter(|&&(t, n)| self.hv_drops(t) < n)
+                .collect();
+            panic!(
+                "missing HOST_VALUE_DROPPED events for {} of {} tokens: {missing:?}",
+                missing.len(),
+                want.len()
+            );
+        }
         for _ in 0..3 {
             let _ = self.sync("collect", &[]);
             thread::sleep(Duration::from_millis(20));
@@ -5583,10 +5669,10 @@ fn shared_host_error_payloads() {
         2 * (1 << 20) + "BigError|".len() + "|python|".len()
     );
     // Unknown reply status: a violation too.
-    h.add_host_fn(751, |_| Some((3, dyn_int(1))));
+    h.add_host_fn(751, |_| Some((4, dyn_int(1))));
     let v = h.violation(&h.run("he_fields", &host_fn_arg(W::new(), 751).bytes()));
     assert!(
-        v["message"].as_str().unwrap().contains("unknown status 3"),
+        v["message"].as_str().unwrap().contains("unknown status 4"),
         "{v}"
     );
     h.collect_until_dropped(&[(7050, 1)]);
@@ -5691,7 +5777,8 @@ fn shared_unhandled_comes_before_its_tokens_drop() {
                 .any(|(k, _, b)| *k == 4 && carries_token(b, unawaited))
         });
         assert!(ok, "no UNHANDLED event for token {unawaited}");
-        let order = h.order.lock().unwrap();
+        // A copy: asserting under the lock would poison it for the dispatcher.
+        let order = h.order.lock().unwrap().clone();
         let report = order
             .iter()
             .position(|(k, _, b)| *k == 4 && carries_token(b, unawaited))
@@ -5976,10 +6063,389 @@ fn shared_host_value_counting_soak() {
     }
     let want: Vec<(u64, usize)> = sent.iter().map(|&t| (t, 1)).collect();
     h.collect_until_dropped(&want);
-    let dropped = h.hv_dropped.lock().unwrap();
+    let dropped = h.hv_dropped.lock().unwrap().clone();
     let ours = dropped
         .iter()
         .filter(|(_, t)| (90_000..=next).contains(t))
         .count();
     assert_eq!(ours, sent.len(), "events in the soak's range against sends");
+}
+
+// ============================================================================
+// The member form (tag 16) wherever a host value is read against a union
+// ============================================================================
+
+/// Tag 16, `member`, then `typed` (the member's typed form).
+fn member(member: u32, typed: W) -> Vec<u8> {
+    let mut w = W::new().u8(16).u32(member);
+    w.0.extend(typed.bytes());
+    w.bytes()
+}
+
+/// A host function's result, thrown value and a function value's argument
+/// can name their union member (tag 16) at any depth the self-describing
+/// form reaches, checked against the declared type; under `unknown` or a
+/// type that is not a union, tag 16 stays refused.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_member_form_in_replies_and_function_value_arguments() {
+    let h = hv_host();
+    // The Go worker's case: `(int) -> string | int`, member 1 (int) 7.
+    h.add_host_fn(1101, |_| Some((0, member(1, W::new().i64(7)))));
+    let v = h.returned(
+        "ap_u",
+        h.run("ap_u", &host_fn_arg(W::new(), 1101).arg().i64(1).bytes()),
+    );
+    assert_eq!(v, json!({ "member": 1, "value": 7 }));
+    // An empty list named as either member of `string[] | int[]`.
+    for m in [0u32, 1] {
+        let id = 1102 + u64::from(m);
+        h.add_host_fn(id, move |_| Some((0, member(m, W::new().u32(0)))));
+        let v = h.returned(
+            "ap_lists",
+            h.run("ap_lists", &host_fn_arg(W::new(), id).bytes()),
+        );
+        assert_eq!(v, json!({ "member": m, "value": [] }), "member {m}");
+    }
+    // Without the member form the empty list is ambiguous (a violation).
+    h.add_host_fn(1104, |_| Some((0, W::new().u8(7).u32(0).bytes())));
+    let v = h.violation(&h.run("ap_lists", &host_fn_arg(W::new(), 1104).bytes()));
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("fits more than one of"),
+        "{v}"
+    );
+    // Nested: list elements of a self-describing list, a map value, a class field.
+    h.add_host_fn(1105, |_| {
+        let mut w = W::new().u8(7).u32(2);
+        w.0.extend(member(1, W::new().i64(5)));
+        w.0.extend(member(0, W::new().str("a")));
+        Some((0, w.bytes()))
+    });
+    let v = h.returned(
+        "ap_nested",
+        h.run("ap_nested", &host_fn_arg(W::new(), 1105).bytes()),
+    );
+    assert_eq!(
+        v,
+        json!([{ "member": 1, "value": 5 }, { "member": 0, "value": "a" }])
+    );
+    h.add_host_fn(1106, |_| {
+        let mut w = W::new().u8(8).u32(1).u8(4).str("k");
+        w.0.extend(member(1, W::new().i64(9)));
+        Some((0, w.bytes()))
+    });
+    let v = h.returned(
+        "ap_map",
+        h.run("ap_map", &host_fn_arg(W::new(), 1106).bytes()),
+    );
+    assert_eq!(v, json!([["k", { "member": 1, "value": 9 }]]));
+    let pick = h.type_id("Pick");
+    h.add_host_fn(1107, move |_| {
+        let mut w = W::new().u8(10).u32(pick);
+        w.0.extend(member(0, W::new().str("f")));
+        w.0.extend(W::new().i64(3).bytes());
+        Some((0, w.bytes()))
+    });
+    let v = h.returned(
+        "ap_class",
+        h.run("ap_class", &host_fn_arg(W::new(), 1107).bytes()),
+    );
+    assert_eq!(v, json!({ "u": { "member": 0, "value": "f" }, "n": 3 }));
+    // A thrown value under `throws string | int`.
+    h.add_host_fn(1108, |_| Some((1, member(1, W::new().i64(4)))));
+    let v = h.returned(
+        "ap_throw",
+        h.run("ap_throw", &host_fn_arg(W::new(), 1108).bytes()),
+    );
+    assert_eq!(v, json!("i 4"));
+    // A function value called with a member-form argument.
+    let f = handle_of(&h.returned("make_u", h.sync("make_u", &[])));
+    let mut args = W::new().u32(1);
+    args.0.extend(member(1, W::new().i64(7)));
+    let v = h.call_value_sync(f, &args.bytes());
+    assert_eq!(v.0, RETURNED, "{}", text(&v));
+    assert_eq!(h.dyn_dec(&mut Rd::new(&v.1)), json!("i 7"));
+    let mut args = W::new().u32(1);
+    args.0.extend(member(0, W::new().str("z")));
+    let v = h.call_value_sync(f, &args.bytes());
+    assert_eq!(h.dyn_dec(&mut Rd::new(&v.1)), json!("s z"));
+    // Refusals: index out of range, under `unknown`, where the type is not a union.
+    let mut args = W::new().u32(1);
+    args.0.extend(member(5, W::new().i64(7)));
+    let v = h.call_value_sync(f, &args.bytes());
+    assert_eq!(v.0, REFUSED, "{}", text(&v));
+    assert!(text(&v).contains("does not exist"), "{}", text(&v));
+    assert_eq!(h.release(f), OK);
+    h.add_host_fn(1109, |_| Some((0, member(2, W::new().i64(7)))));
+    let v = h.violation(&h.run("ap_u", &host_fn_arg(W::new(), 1109).arg().i64(1).bytes()));
+    assert!(
+        v["message"].as_str().unwrap().contains("does not exist"),
+        "{v}"
+    );
+    h.add_host_fn(1110, |_| Some((0, member(0, W::new().i64(7)))));
+    let v = h.violation(&h.run("ap_unknown", &host_fn_arg(W::new(), 1110).bytes()));
+    assert!(v["message"].as_str().unwrap().contains("tag 16"), "{v}");
+    let v = h.violation(&h.run("ap_int", &host_fn_arg(W::new(), 1110).bytes()));
+    assert!(v["message"].as_str().unwrap().contains("tag 16"), "{v}");
+    // The member's value must fit the member.
+    h.add_host_fn(1111, |_| Some((0, member(1, W::new().str("x")))));
+    let v = h.violation(&h.run("ap_u", &host_fn_arg(W::new(), 1111).arg().i64(1).bytes()));
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("host function 1111"),
+        "{v}"
+    );
+}
+
+// ============================================================================
+// A host function's panic reply (status 3)
+// ============================================================================
+
+/// A panic reply is raised as a panic: ordinary catch arms skip it,
+/// `catch_all_panics` catches it, and uncaught it ends the call Panicked
+/// with the value, whatever the throws type. Only a string or a listed
+/// `baml.panics` instance is a panic; anything else is a contract violation.
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names for the many replies"
+)]
+fn shared_host_function_panics() {
+    let h = hv_host();
+    // A string panic: skipped by `catch (e) { _ => ... }`, caught by catch_all_panics.
+    h.add_host_fn(1201, |_| Some((3, W::new().u8(4).str("boom").bytes())));
+    let r = h.run("he_any", &host_fn_arg(W::new(), 1201).bytes());
+    assert_eq!(r.0, PANICKED, "{}", text(&r));
+    assert_eq!(h.dyn_dec(&mut Rd::new(&r.1)), json!("boom"));
+    let v = h.returned(
+        "pn_all",
+        h.run("pn_all", &host_fn_arg(W::new(), 1201).bytes()),
+    );
+    assert_eq!(v, json!("caught"));
+    // A DivisionByZero passed on from a nested call (its dividend `int |
+    // bigint` named with the member form), under `throws never`.
+    let dbz = h.type_id("DivisionByZero");
+    h.add_host_fn(1202, move |_| {
+        let mut w = W::new().u8(10).u32(dbz);
+        w.0.extend(member(0, W::new().i64(5)));
+        Some((3, w.bytes()))
+    });
+    let r = h.run("he_never", &host_fn_arg(W::new(), 1202).bytes());
+    assert_eq!(r.0, PANICKED, "{}", text(&r));
+    assert_eq!(
+        h.dyn_dec(&mut Rd::new(&r.1)),
+        json!({ "class": "DivisionByZero", "fields": { "dividend": { "member": 0, "value": 5 } } })
+    );
+    // A HostContractViolation the host built itself (a result it cannot encode).
+    let hcv = h.type_id("HostContractViolation");
+    h.add_host_fn(1203, move |_| {
+        Some((
+            3,
+            W::new()
+                .u8(10)
+                .u32(hcv)
+                .str("cannot encode the result")
+                .u8(1)
+                .str("TypeError")
+                .u8(1)
+                .str("python")
+                .bytes(),
+        ))
+    });
+    let v = h.violation(&h.run("he_fields", &host_fn_arg(W::new(), 1203).bytes()));
+    assert_eq!(
+        v,
+        json!({ "message": "cannot encode the result", "class_name": "TypeError", "language": "python" })
+    );
+    // Through `reply_sync`.
+    let (rc, res, _) = h.sync_rc("he_any", &host_fn_arg(W::new(), 1204).bytes(), 0);
+    assert_eq!(rc, HOST_CALL);
+    let (rc, res, out) = h.reply_sync_rc(res.reply, 3, &W::new().u8(4).str("sync").bytes());
+    assert_eq!((rc, res.status), (OK, PANICKED));
+    assert_eq!(h.dyn_dec(&mut Rd::new(&out)), json!("sync"));
+    // Not a panic: an int, a class outside baml.panics, garbage.
+    let boom = h.type_id("Boom");
+    let bad: Vec<Vec<u8>> = vec![
+        dyn_int(3),
+        W::new().u8(10).u32(boom).i64(1).bytes(),
+        vec![0xff],
+        Vec::new(),
+    ];
+    for (i, bytes) in bad.into_iter().enumerate() {
+        let id = 1210 + i as u64;
+        h.add_host_fn(id, move |_| Some((3, bytes.clone())));
+        let v = h.violation(&h.run("he_any", &host_fn_arg(W::new(), id).bytes()));
+        assert!(
+            v["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("host function {id}")),
+            "{v}"
+        );
+    }
+    // Every baml.panics class is listed with its fields.
+    for name in [
+        "DivisionByZero",
+        "IndexOutOfBounds",
+        "MapKeyNotFound",
+        "StackOverflow",
+        "Cancelled",
+        "UserPanic",
+        "HostContractViolation",
+    ] {
+        let q = format!("baml.panics.{name}");
+        let t = h.describe["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["qualified_name"] == q.as_str())
+            .unwrap_or_else(|| panic!("{q} is not listed"));
+        assert_eq!(t["kind"], "class", "{t}");
+        assert!(!t["fields"].as_array().unwrap().is_empty(), "{t}");
+    }
+}
+
+// ============================================================================
+// Methods are named by their class's qualified name
+// ============================================================================
+
+const GREETER_SRC: &str = r#"
+class Greeter {
+    name: string,
+
+    function who(self) -> string throws never {
+        `NS ${self.name}`
+    }
+
+    function create(name: string) -> Greeter throws never {
+        Greeter { name: name }
+    }
+}
+"#;
+
+/// A method is named `namespace.Class.method`, the class's qualified name in
+/// `describe`: two classes named `Greeter` in two namespaces, each with
+/// `who` and `create`, give four distinct names, and each reaches its own
+/// class.
+#[test]
+fn shared_methods_are_named_by_their_qualified_class() {
+    let alpha = GREETER_SRC.replace("NS", "alpha");
+    let beta = GREETER_SRC.replace("NS", "beta");
+    let path = pack_shared_files(
+        "boundary_two_greeters",
+        &[
+            (
+                "main.baml",
+                "function hello() -> string throws never { \"hi\" }\n",
+            ),
+            ("ns_alpha/types.baml", alpha.as_str()),
+            ("ns_beta/types.baml", beta.as_str()),
+        ],
+    );
+    let h = Host::load(&path, true);
+    let funcs = h.describe["functions"].as_array().unwrap();
+    let names: Vec<&str> = funcs.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    for want in [
+        "alpha.Greeter.who",
+        "alpha.Greeter.create",
+        "beta.Greeter.who",
+        "beta.Greeter.create",
+    ] {
+        assert_eq!(
+            names.iter().filter(|n| **n == want).count(),
+            1,
+            "{want} in {names:?}"
+        );
+    }
+    for ns in ["alpha", "beta"] {
+        let create = h.func(&format!("{ns}.Greeter.create")).clone();
+        assert_eq!(create["qualified_name"], format!("{ns}.Greeter.create"));
+        let class = h.type_def(create["method_of"].as_u64().unwrap());
+        assert_eq!(class["qualified_name"], format!("{ns}.Greeter"));
+        let g = h.returned(
+            &format!("{ns}.Greeter.create"),
+            h.sync(
+                &format!("{ns}.Greeter.create"),
+                &W::new().arg().str("Ada").bytes(),
+            ),
+        );
+        assert_eq!(g, json!({ "name": "Ada" }));
+        let v = h.returned(
+            &format!("{ns}.Greeter.who"),
+            h.sync(
+                &format!("{ns}.Greeter.who"),
+                &W::new().arg().str("Ada").bytes(),
+            ),
+        );
+        assert_eq!(v, json!(format!("{ns} Ada")));
+    }
+}
+
+/// A union result names the member that is exactly the value's run-time
+/// type (a list or map keeps the element types it was built under), then
+/// falls back to the first member that accepts it: `[1, 2]` sent as
+/// `(int?)[]` comes back as that member, not as `int[]`.
+#[test]
+fn shared_union_results_name_the_run_time_member() {
+    let h = hv_host();
+    let ints = |w: W| w.u32(2).i64(1).i64(2);
+    let opt_ints = |w: W| w.u32(2).u8(1).i64(1).u8(1).i64(2);
+    // Sent as `int[]` (member 0), and as `(int?)[]` (member 1).
+    let v = h.returned(
+        "rt_lists",
+        h.sync("rt_lists", &member_arg(0, ints(W::new()))),
+    );
+    assert_eq!(v["member"], 0, "{v}");
+    let v = h.returned(
+        "rt_lists",
+        h.sync("rt_lists", &member_arg(1, opt_ints(W::new()))),
+    );
+    assert_eq!(v, json!({ "member": 1, "value": [1, 2] }));
+    // Self-describing: `[1, 2]`'s natural type is `int[]`.
+    let v = h.returned(
+        "rt_lists",
+        h.sync(
+            "rt_lists",
+            &W::new()
+                .arg()
+                .u8(7)
+                .u32(2)
+                .u8(2)
+                .i64(1)
+                .u8(2)
+                .i64(2)
+                .bytes(),
+        ),
+    );
+    assert_eq!(v["member"], 0, "{v}");
+    // Maps.
+    let entry = |w: W| w.u32(1).str("k").i64(3);
+    let opt_entry = |w: W| w.u32(1).str("k").u8(1).i64(3);
+    let v = h.returned(
+        "rt_maps",
+        h.sync("rt_maps", &member_arg(0, entry(W::new()))),
+    );
+    assert_eq!(v["member"], 0, "{v}");
+    let v = h.returned(
+        "rt_maps",
+        h.sync("rt_maps", &member_arg(1, opt_entry(W::new()))),
+    );
+    assert_eq!(v, json!({ "member": 1, "value": [["k", 3]] }));
+    // Built by BAML under its declared type.
+    let v = h.returned("rt_built", h.sync("rt_built", &[]));
+    assert_eq!(v, json!({ "member": 1, "value": [1, 2] }));
+}
+
+/// A whole argument in the member form: presence byte, tag 16, the index,
+/// then the member's typed form.
+fn member_arg(m: u32, typed: W) -> Vec<u8> {
+    let mut w = W::new().arg();
+    w.0.extend(member(m, typed));
+    w.bytes()
 }
