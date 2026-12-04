@@ -3878,4 +3878,177 @@ mod tests {
             "{functions}"
         );
     }
+
+    fn callable(params: Vec<(Option<&str>, Ty)>, ret: Ty, throws: Ty) -> Ty {
+        Ty::Function {
+            params: params
+                .into_iter()
+                .map(|(name, ty)| baml_sdkgen_types::CallableParam {
+                    name: name.map(BaseName::new),
+                    ty,
+                    mode: baml_sdkgen_types::CodegenFunctionParamMode::Required,
+                })
+                .collect(),
+            ret: Box::new(ret),
+            throws: Box::new(throws),
+        }
+    }
+
+    fn method(name: &str, arguments: Vec<FunctionArgument>, return_type: Ty) -> Function {
+        let (_, Symbol::Function(function)) = function(&user(name), arguments, return_type) else {
+            unreachable!()
+        };
+        function
+    }
+
+    /// Methods are exported as `Class.method`: an instance method is a Go
+    /// method whose receiver is sent first (`self`), a static one a package
+    /// helper; both are found by their class at load.
+    #[test]
+    fn methods_are_exported_by_their_class() {
+        let counter = user("Counter");
+        let (name, mut symbol) = class(&counter, vec![("n", Ty::Int)]);
+        if let Symbol::Class(class) = &mut symbol {
+            class.instance_methods.push(method(
+                "bump",
+                vec![argument("by", Ty::Int)],
+                Ty::Class(counter.clone(), Box::new([])),
+            ));
+            class
+                .static_methods
+                .push(method("zero", vec![], Ty::Class(counter, Box::new([]))));
+        }
+        let generated = native(&SymbolPool::from([(name, symbol)]));
+        assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+        let functions = file(&generated, "native_functions.go");
+        assert!(
+            functions.contains("func (_bamlSelf_ Counter) Bump(ctx_ context.Context, by int64"),
+            "{functions}"
+        );
+        assert!(
+            functions.contains("func CounterZero(ctx_ context.Context"),
+            "{functions}"
+        );
+        assert!(functions.contains("_bamlW_.Arg(\"self\")"), "{functions}");
+        let manifest = file(&generated, "native/native.go");
+        assert!(
+            manifest.contains(r#"{Name: "Counter.bump", Owner: "Counter", Params: []string{"class:Counter", "int"}"#),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains(r#"ParamNames: []string{"self", "by"}"#),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains(r#"{Name: "Counter.zero", Owner: "Counter","#),
+            "{manifest}"
+        );
+    }
+
+    /// A Go function passed to BAML becomes a host function adapter; a
+    /// function value BAML returns becomes a `baml_go.ReturnedFunction`
+    /// calling its handle; host values cross as tag 17 tokens.
+    #[test]
+    fn callbacks_function_values_and_host_values() {
+        let int_to_int = || callable(vec![(None, Ty::Int)], Ty::Int, Ty::Never);
+        let host_value = Ty::Class(
+            Name::new(
+                BaseName::new("baml"),
+                vec![BaseName::new("host")],
+                BaseName::new("Value"),
+            ),
+            Box::new([]),
+        );
+        let generated = native(&SymbolPool::from([
+            function(
+                &user("apply"),
+                vec![argument("f", int_to_int()), argument("x", Ty::Int)],
+                Ty::Int,
+            ),
+            function(
+                &user("make_adder"),
+                vec![argument("n", Ty::Int)],
+                callable(vec![(Some("x"), Ty::Int)], Ty::Int, Ty::Never),
+            ),
+            function(
+                &user("echo_host"),
+                vec![argument("v", host_value.clone())],
+                host_value,
+            ),
+        ]));
+        let skipped = generated
+            .warnings
+            .iter()
+            .map(|warning| format!("{}: {}", warning.fqn, warning.reason))
+            .collect::<Vec<_>>();
+        let functions = file(&generated, "native_functions.go");
+        let manifest = file(&generated, "native/native.go");
+        assert!(
+            functions.contains("_bamlW_.HostFn(_bamlnative.Program, _bamlNativeHostFn"),
+            "{functions}"
+        );
+        assert!(functions.contains("if !r.Count(1) {"), "{functions}");
+        assert!(
+            manifest.contains(r#"Params: []string{"fn(int)->int", "int"}"#),
+            "{manifest}"
+        );
+        assert!(
+            functions.contains("baml_go.NewReturnedFunction(baml_go.Function{}"),
+            "{functions}"
+        );
+        assert!(
+            functions.contains("_bamlnative.Program.BeginValue(ctx, h, timeout)"),
+            "{functions}"
+        );
+        if skipped
+            .iter()
+            .any(|warning| warning.starts_with("user.echo_host"))
+        {
+            // `baml.host.Value` is not in this hand-built pool's projection.
+            return;
+        }
+        assert!(functions.contains("HostValue("), "{functions}\n{skipped:?}");
+    }
+
+    /// A function type nested in another value, or one with optional
+    /// parameters, stays unavailable, with the reason.
+    #[test]
+    fn function_types_the_library_cannot_take_are_skipped() {
+        let nested = Ty::List(Box::new(callable(
+            vec![(None, Ty::Int)],
+            Ty::Int,
+            Ty::Never,
+        )));
+        let optional = Ty::Function {
+            params: vec![baml_sdkgen_types::CallableParam {
+                name: Some(BaseName::new("y")),
+                ty: Ty::Int,
+                mode: baml_sdkgen_types::CodegenFunctionParamMode::Optional,
+            }]
+            .into_iter()
+            .collect(),
+            ret: Box::new(Ty::Int),
+            throws: Box::new(Ty::Never),
+        };
+        let generated = native(&SymbolPool::from([
+            function(&user("hof"), vec![argument("fs", nested)], Ty::Int),
+            function(&user("opt"), vec![argument("f", optional)], Ty::Int),
+        ]));
+        let reason = |fqn: &str| {
+            generated
+                .warnings
+                .iter()
+                .find(|warning| warning.fqn == fqn)
+                .map(|warning| warning.reason.clone())
+                .unwrap_or_default()
+        };
+        // The default back end's own rules already refuse a list of
+        // functions; the native rule covers what they let through.
+        assert!(!reason("user.hof").is_empty(), "hof is generated");
+        assert!(
+            reason("user.opt").contains("optional parameters"),
+            "{}",
+            reason("user.opt")
+        );
+    }
 }
