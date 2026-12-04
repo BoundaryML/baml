@@ -8,10 +8,10 @@
  * memory: results are copied into buffers the host passes.
  *
  * Threads: every function may be called from any thread, at the same time,
- * except `baml_lib_init` and `baml_lib_shutdown`, which must not race with any
- * other call; the one exception is `baml_lib_call_sync`, which may be running
- * on other threads when `baml_lib_shutdown` starts (see there). Function ids
- * and type ids come from `baml_lib_describe`.
+ * including while `baml_lib_shutdown` runs (once it has started, they
+ * report BAML_LIB_ERR_NOT_INITIALIZED or refuse the call). `baml_lib_init`
+ * and `baml_lib_shutdown` are serialized with each other. Function ids and
+ * type ids come from `baml_lib_describe`.
  *
  * Host stack: a calling thread needs at least 64 KiB of free stack. BAML code,
  * argument decoding and result encoding never run on the host thread's stack:
@@ -50,7 +50,8 @@ extern "C" {
 #define BAML_LIB_UNKNOWN_CALL 4          /* no such call (finished, or never started) */
 #define BAML_LIB_ERR_NOT_INITIALIZED (-1)
 #define BAML_LIB_ERR_INVALID_ARGUMENT (-2) /* null pointer with a non-zero length */
-#define BAML_LIB_ERR_INIT_FAILED (-3)      /* program init threw; message returned */
+#define BAML_LIB_ERR_INIT_FAILED (-3)      /* init failed: program init threw, or a worker
+                                              thread could not start; message returned */
 #define BAML_LIB_ERR_INTERNAL (-4)         /* a bug in the library; it did not crash */
 
 /* Call status (see the crate README, "Results"). */
@@ -103,13 +104,14 @@ int32_t baml_lib_init(const baml_lib_config *config, uint8_t *err, size_t err_ca
 
 /*
  * Stops the workers and frees the runtime. New calls are refused at once.
- * Threads inside baml_lib_call_sync may keep running: shutdown first waits
- * until each of them is blocked waiting or done (so a call that computes
- * without waiting finishes, and its thread gets its result; cancellation
- * cannot stop it yet), then stops the workers. A thread blocked waiting
- * returns BAML_LIB_CANCELLED. Async calls still in flight end without an
- * event. Remove the wake fd from your poll set first: it is closed, and its
- * number may be reused. baml_lib_init may be called again after.
+ * Shutdown then blocks until every running call is blocked waiting or done:
+ * a call that computes without waiting runs to its end first (cancellation
+ * cannot stop it yet), so one that computes forever blocks shutdown, and any
+ * baml_lib_init behind it, forever. Then it stops the workers. A thread
+ * blocked in baml_lib_call_sync returns BAML_LIB_CANCELLED; async calls still
+ * in flight end without an event. Remove the wake fd from your poll set
+ * first: it is closed, and its number may be reused. baml_lib_init may be
+ * called again after.
  */
 void baml_lib_shutdown(void);
 
@@ -130,10 +132,15 @@ void baml_lib_shutdown(void);
  * count), "method_of" (a type id or null) and "may_wait" (true when the
  * function can sleep, await, spawn, do I/O or call a function value: such a
  * function is refused on targets that cannot switch tasks, today every target
- * but aarch64). Types also carry "qualified_name"; the list holds every class
- * and enum an exported signature can carry. "opaque" types cross as handles.
- * A function whose signature reaches an erased type (a generic function, a
- * generic class, a recursive alias) is left out of the library at pack time.
+ * but aarch64; when a class hook can wait, every function is marked, and the
+ * refusal names the hook). Types also carry "qualified_name" and, for a
+ * class, "type_params"; the list holds every class and enum the program
+ * emits. "opaque" types cross as handles. A host cannot send an instance of a
+ * generic class ("type_params" > 0). `baml pack --shared` leaves out (with a
+ * warning) every generic function, and every function whose parameters or
+ * result reach, through type arguments, class fields, lists, maps, optionals,
+ * tuples, unions or interface type arguments, a generic class or an erased
+ * type (a recursive alias such as `json`, a resource or prompt type).
  * Copies the JSON into `out` when `out` is non-NULL and it fits, and returns
  * its length (0 when not initialized). Call with out = NULL to ask the length.
  */

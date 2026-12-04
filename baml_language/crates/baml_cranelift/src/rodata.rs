@@ -942,7 +942,8 @@ fn emit_export_ext<M: Module>(
     use bex2_heap_types::exports::{
         EXPORT_EXT_CLASS_COUNT_OFFSET, EXPORT_EXT_CLASSES_PTR_OFFSET, EXPORT_EXT_FUNC_COUNT_OFFSET,
         EXPORT_EXT_FUNCS_PTR_OFFSET, EXPORT_EXT_SIZE, EXPORT_EXT_SYMBOL, EXPORT_EXT_VERSION,
-        EXPORT_EXT_VERSION_OFFSET, EXPORT_FLAG_MAY_WAIT, EXPORT_FLAG_METHOD,
+        EXPORT_EXT_VERSION_OFFSET, EXPORT_EXT_WAIT_HOOK_LEN_OFFSET,
+        EXPORT_EXT_WAIT_HOOK_PTR_OFFSET, EXPORT_FLAG_MAY_WAIT, EXPORT_FLAG_METHOD,
         EXPORTED_CLASS_NAME_CLASS_OFFSET, EXPORTED_CLASS_NAME_LEN_OFFSET,
         EXPORTED_CLASS_NAME_PTR_OFFSET, EXPORTED_CLASS_NAME_SIZE, EXPORTED_FUNC_EXT_FLAGS_OFFSET,
         EXPORTED_FUNC_EXT_NAME_LEN_OFFSET, EXPORTED_FUNC_EXT_NAME_PTR_OFFSET,
@@ -962,7 +963,7 @@ fn emit_export_ext<M: Module>(
         .filter(|fid| reach.compiled_func_id(*fid).is_some())
         .collect();
     if !exported.is_empty() {
-        let may_park = compute_may_park(
+        let (may_park, wait_hook) = compute_may_park(
             program,
             &reach.top_level_funcs,
             &reach.funcs,
@@ -1007,6 +1008,17 @@ fn emit_export_ext<M: Module>(
         w.define(module, did, 8)?;
         ext.write_data_ptr(EXPORT_EXT_FUNCS_PTR_OFFSET, did);
         ext.write_usize(EXPORT_EXT_FUNC_COUNT_OFFSET, exported.len());
+        if let Some(hook) = wait_hook {
+            let (pkg_idx, lf) = program.func(hook);
+            let name = format_func_display_name(program, *pkg_idx, &lf.key);
+            raw_bytes.write_str_slice(
+                module,
+                &mut ext,
+                EXPORT_EXT_WAIT_HOOK_PTR_OFFSET,
+                EXPORT_EXT_WAIT_HOOK_LEN_OFFSET,
+                &name,
+            )?;
+        }
     }
 
     // Qualified names of every emitted class and enum.

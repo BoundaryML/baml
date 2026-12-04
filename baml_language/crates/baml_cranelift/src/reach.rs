@@ -2002,13 +2002,20 @@ impl<'a> ReachState<'a> {
 }
 
 /// Why exported function `func` cannot be called through a shared library,
-/// or `None` when it can: its signature reaches a type the compiled code
-/// erases ([`TypeKey::Erased`]), so the library could not check a value the
-/// host passes for it (or `Box<T>`'s field `value: T`).
+/// or `None` when it can. A host cannot pass type arguments yet, so the
+/// library refuses a generic function, and any signature that reaches a
+/// type the compiled code erases ([`TypeKey::Erased`]: the library could not
+/// check a value for it) or a generic class (an instance needs its type
+/// arguments, which compiled code reads from the instance).
 pub fn shared_library_refusal(program: &LinkedMirProgram, func: FuncId) -> Option<String> {
     let (pkg_idx, lf) = program.func(func);
     let name = format_func_display_name(program, *pkg_idx, &lf.key);
     let sig = lf.body.signature.as_ref()?;
+    if !sig.type_param_names.is_empty() {
+        return Some(format!(
+            "function `{name}` is generic (a host cannot pass type arguments yet)"
+        ));
+    }
     let mut seen = FxHashSet::default();
     for (i, t) in sig.param_types.iter().enumerate() {
         let key = template_to_type_key(program, t);
@@ -2021,8 +2028,9 @@ pub fn shared_library_refusal(program: &LinkedMirProgram, func: FuncId) -> Optio
     erased_in(program, &key, &mut seen).map(|why| format!("function `{name}`, result: {why}"))
 }
 
-/// Where `key` reaches an erased type, through type arguments and the fields
-/// of the classes it names (as the boundary library decodes them).
+/// Where `key` reaches an erased type or a generic class, through type
+/// arguments and the fields of the classes it names (as the boundary library
+/// decodes them).
 fn erased_in(
     program: &LinkedMirProgram,
     key: &TypeKey,
@@ -2048,6 +2056,13 @@ fn erased_in(
             let LocalTypeDecl::Class(class) = &def.decl else {
                 return None;
             };
+            if class.generic_param_count > 0 {
+                return Some(format!(
+                    "class `{}` is generic (a host cannot give an instance its type arguments \
+                     yet)",
+                    def.name.as_str()
+                ));
+            }
             // An opaque class crosses as a handle: its fields never do.
             if class.rust_type.is_some()
                 || class
@@ -2059,9 +2074,8 @@ fn erased_in(
             }
             class.fields.iter().find_map(|f| {
                 let fk = runtime_ty_to_type_key(program, &f.ty);
-                erased_in(program, &fk, seen).map(|why| {
-                    format!("field `{}.{}` is {why}", def.name.as_str(), f.name.as_str())
-                })
+                erased_in(program, &fk, seen)
+                    .map(|why| format!("field `{}.{}`: {why}", def.name.as_str(), f.name.as_str()))
             })
         }
         TypeKey::Interface(_, items) | TypeKey::Tuple(items) | TypeKey::Union(items) => {
@@ -2629,13 +2643,14 @@ fn analyze_func_local_may_park(
 /// Class hooks (`cleanup`, `Equals`, `ToString`, `FromJson`, `ToJson`) run
 /// from the runtime (a collection, `==`, interpolation, JSON), not from a
 /// call the MIR shows, so they have no edge. When any hook can park, every
-/// function is marked: nearly any function may allocate or compare.
+/// function is marked: nearly any function may allocate or compare. That
+/// hook is returned too, so a refusal can name it.
 pub(crate) fn compute_may_park(
     program: &LinkedMirProgram,
     top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
     funcs: &[CompiledFuncSpec],
     class_hooks: &FxHashMap<TypeDefId, ClassHooks>,
-) -> Vec<bool> {
+) -> (Vec<bool>, Option<FuncId>) {
     let mut may_park = vec![false; funcs.len()];
     let mut edges: Vec<Vec<CompiledFuncId>> = vec![Vec::new(); funcs.len()];
     for (idx, spec) in funcs.iter().enumerate() {
@@ -2654,20 +2669,21 @@ pub(crate) fn compute_may_park(
             break;
         }
     }
-    let hook_parks = class_hooks.values().any(|h| {
-        [h.from_json, h.to_json, h.eq, h.to_string, h.cleanup]
-            .into_iter()
-            .flatten()
-            .any(|fid| {
-                top_level_funcs
-                    .get(&fid)
-                    .is_some_and(|c| may_park[c.as_usize()])
-            })
-    });
-    if hook_parks {
+    // Deterministic: the first such hook in function-id order.
+    let wait_hook = class_hooks
+        .values()
+        .flat_map(|h| [h.from_json, h.to_json, h.eq, h.to_string, h.cleanup])
+        .flatten()
+        .filter(|fid| {
+            top_level_funcs
+                .get(fid)
+                .is_some_and(|c| may_park[c.as_usize()])
+        })
+        .min_by_key(|fid| fid.raw());
+    if wait_hook.is_some() {
         may_park.fill(true);
     }
-    may_park
+    (may_park, wait_hook)
 }
 
 /// Conservative monotone fixed-point pass computing `spec.can_throw` across all

@@ -168,6 +168,10 @@ pub struct ExportExt {
     /// Every emitted class and enum with its qualified name.
     pub classes_ptr: *const ExportedClassName,
     pub class_count: usize,
+    /// The class hook that can wait, when one does (UTF-8, not terminated;
+    /// null when none): it marks every function as able to wait.
+    pub wait_hook_ptr: *const u8,
+    pub wait_hook_len: usize,
 }
 
 unsafe impl Sync for ExportExt {}
@@ -191,11 +195,13 @@ pub const EXPORT_EXT_FUNCS_PTR_OFFSET: usize = offset_of!(ExportExt, funcs_ptr);
 pub const EXPORT_EXT_FUNC_COUNT_OFFSET: usize = offset_of!(ExportExt, func_count);
 pub const EXPORT_EXT_CLASSES_PTR_OFFSET: usize = offset_of!(ExportExt, classes_ptr);
 pub const EXPORT_EXT_CLASS_COUNT_OFFSET: usize = offset_of!(ExportExt, class_count);
+pub const EXPORT_EXT_WAIT_HOOK_PTR_OFFSET: usize = offset_of!(ExportExt, wait_hook_ptr);
+pub const EXPORT_EXT_WAIT_HOOK_LEN_OFFSET: usize = offset_of!(ExportExt, wait_hook_len);
 pub const EXPORT_EXT_SIZE: usize = size_of::<ExportExt>();
 
 const _: () = assert!(EXPORTED_FUNC_EXT_SIZE == 40);
 const _: () = assert!(EXPORTED_CLASS_NAME_SIZE == 24);
-const _: () = assert!(EXPORT_EXT_SIZE == 40);
+const _: () = assert!(EXPORT_EXT_SIZE == 56);
 
 /// Mapping from a CLI subcommand name to an index in [`ExportTable::funcs_ptr`].
 #[repr(C)]

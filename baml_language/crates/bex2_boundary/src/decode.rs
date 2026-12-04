@@ -316,6 +316,19 @@ impl<'a> Decoder<'_, '_, 'a> {
     }
 
     /// Typed fields of an instance of `class`, in declaration order.
+    /// Refuses an instance of a generic class: compiled code reads its type
+    /// arguments from the instance (a generic interface impl, `x is T`), and
+    /// a host cannot give it any yet.
+    fn refuse_generic(&self, cls: &ClassObject, class: *const ClassObject) -> Result<(), String> {
+        if cls.generic_count == 0 {
+            return Ok(());
+        }
+        Err(format!(
+            "`{}` is a generic class: a host cannot give an instance its type arguments yet",
+            self.program.qualified_name(class)
+        ))
+    }
+
     unsafe fn decode_instance(
         &mut self,
         class: *const ClassObject,
@@ -329,6 +342,7 @@ impl<'a> Decoder<'_, '_, 'a> {
         if is_opaque_class(cls) {
             return Err(handle_needed(&format!("`{}`", class_name(class))));
         }
+        self.refuse_generic(cls, class)?;
         let mark = self.worker.root_mark();
         // SAFETY: `class` is a valid class object.
         let inst = unsafe { self.worker.alloc_instance(class) };
@@ -410,10 +424,16 @@ impl<'a> Decoder<'_, '_, 'a> {
                 if is_opaque_class(cls) {
                     return Err(handle_needed(&format!("`{}`", class_name(class))));
                 }
+                self.refuse_generic(cls, class)?;
                 let fields = class_fields(cls);
                 let mut values = Vec::with_capacity(fields.len().min(self.r.remaining()));
                 for fd in fields {
-                    values.push(self.read_typed_dyn(fd.ty, depth + 1)?);
+                    let v = self.read_typed_dyn(fd.ty, depth + 1).map_err(|e| {
+                        // SAFETY: static field name.
+                        let name = unsafe { static_str(fd.name_ptr, fd.name_len) };
+                        format!("field `{name}`: {e}")
+                    })?;
+                    values.push(v);
                 }
                 Dyn::Instance(class, values)
             }
@@ -484,10 +504,16 @@ impl<'a> Decoder<'_, '_, 'a> {
                 if is_opaque_class(cls) {
                     return Err(handle_needed(&format!("`{}`", class_name(t.class))));
                 }
+                self.refuse_generic(cls, t.class)?;
                 let fields = class_fields(cls);
                 let mut values = Vec::with_capacity(fields.len().min(self.r.remaining()));
                 for fd in fields {
-                    values.push(self.read_typed_dyn(fd.ty, depth + 1)?);
+                    let v = self.read_typed_dyn(fd.ty, depth + 1).map_err(|e| {
+                        // SAFETY: static field name.
+                        let name = unsafe { static_str(fd.name_ptr, fd.name_len) };
+                        format!("field `{name}`: {e}")
+                    })?;
+                    values.push(v);
                 }
                 Dyn::Instance(t.class, values)
             }
@@ -497,7 +523,7 @@ impl<'a> Decoder<'_, '_, 'a> {
                 Dyn::Enum(t.class, idx)
             }
             TypeKind::Optional => {
-                if self.r.bool()? {
+                if self.r.present()? {
                     self.read_typed_dyn(arg(t, 0), depth + 1)?
                 } else {
                     Dyn::Null
@@ -651,6 +677,7 @@ impl<'a> Decoder<'_, '_, 'a> {
     ) -> Result<Value, String> {
         // SAFETY: static class object (checked when read).
         let cls = unsafe { &*class };
+        self.refuse_generic(cls, class)?;
         let descs = class_fields(cls);
         if descs.len() != fields.len() {
             return Err(format!("`{}` field count mismatch", class_name(class)));
