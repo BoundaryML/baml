@@ -31,7 +31,10 @@ fn shared_stdin() -> &'static tokio::sync::Mutex<tokio::io::BufReader<tokio::io:
         .get_or_init(|| tokio::sync::Mutex::new(tokio::io::BufReader::new(tokio::io::stdin())))
 }
 
-use crate::{NativeSysOps, WorkingDir};
+use crate::{
+    NativeSysOps, WorkingDir,
+    process_signals::{self, ForwardSignals},
+};
 
 // Runtime compilation is intercepted by BexEngine and delegated to the
 // compiler trait injected by bex_project. This provider implementation is the
@@ -1648,6 +1651,7 @@ async fn run_process(
 ) -> Result<owned::sys::ProcessOutput, VmRustFnError> {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let timeout = process_timeout(options.timeout.as_ref())?;
+    let mut forwarding = ForwardSignals::new(options.forward_signals, options.detached)?;
     configure_process(cmd, &options, working_dir)?;
     let input = process_input(&options)?;
     let mut child = cmd.spawn().map_err(|error| VmBamlError::Io {
@@ -1662,17 +1666,18 @@ async fn run_process(
         let status = loop {
             tokio::select! {
                 status = child.wait() => break status,
-                request = kill_rx.recv() => {
-                    match request {
-                        Some(ack) => {
-                            let result = child.start_kill().map_err(|error| VmBamlError::Io { message: format!("Failed to terminate process: {error}") });
-                            let _ = ack.send(result);
-                        }
-                        None => break child.wait().await,
-                    }
+                signal = ForwardSignals::recv(&mut forwarding) => {
+                    process_signals::forward(&child, signal);
+                },
+                // Closing the control channel disables this branch; keep
+                // waiting for the child and forwarding host signals.
+                Some(ack) = kill_rx.recv() => {
+                    let result = child.start_kill().map_err(|error| VmBamlError::Io { message: format!("Failed to terminate process: {error}") });
+                    let _ = ack.send(result);
                 }
             }
         };
+        drop(forwarding);
         let _ = status_tx.send(status);
     });
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
@@ -1866,6 +1871,7 @@ impl io::IoNamespaceSys for NativeSysOps {
                 })?;
             let mut cmd = tokio::process::Command::new(executable);
             cmd.args(&args);
+            let mut forwarding = ForwardSignals::new(options.forward_signals, options.detached)?;
             configure_process(&mut cmd, &options, &working_dir)?;
             let input = process_input(&options)?;
             let mut child = cmd.spawn().map_err(|error| VmBamlError::Io {
@@ -1919,17 +1925,13 @@ impl io::IoNamespaceSys for NativeSysOps {
                     let status = loop {
                         tokio::select! {
                             status = child.wait() => break status,
-                            request = kill_rx.recv() => {
-                                match request {
-                                    Some(ack) => {
-                                        let result = child.start_kill().map_err(|error| VmBamlError::Io { message: format!("Failed to terminate process: {error}") });
-                                        let _ = ack.send(result);
-                                    }
-                                    None => {
-                                        // Handle release only: keep reaping independently.
-                                        break child.wait().await;
-                                    }
-                                }
+                            signal = ForwardSignals::recv(&mut forwarding) => {
+                                process_signals::forward(&child, signal);
+                            },
+                            // Handle release doesn't stop signal forwarding.
+                            Some(ack) = kill_rx.recv() => {
+                                let result = child.start_kill().map_err(|error| VmBamlError::Io { message: format!("Failed to terminate process: {error}") });
+                                let _ = ack.send(result);
                             },
                         }
                     };
@@ -1939,6 +1941,7 @@ impl io::IoNamespaceSys for NativeSysOps {
                             message: format!("Failed to wait on process: {error}"),
                         })
                 };
+                drop(forwarding);
                 let _ = exit_tx.send(Some(result));
             });
 

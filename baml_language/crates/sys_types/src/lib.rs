@@ -28,6 +28,7 @@ pub use tokio_util::sync::CancellationToken;
 
 pub mod http_readers;
 pub mod network;
+pub mod process_signals;
 pub mod sse;
 
 /// Outcome of [`resolve_name`].
