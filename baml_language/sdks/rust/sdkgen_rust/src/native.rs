@@ -285,25 +285,39 @@ fn literal_shape(lit: &baml_base::Literal) -> String {
     }
 }
 
-/// The members of a union, flat: `null` stripped, and a member that is
-/// itself a union (through an alias, nullable or not) replaced by its own
-/// members, recursively. `type AB = A | B; AB | C` is `A | B | C`, and
-/// `type OIS = (int | string)?; OIS | bool` is `int | string | bool`.
-///
-/// The library sometimes keeps such a member nested (`<<int|string>|bool>?`);
-/// the generated code always uses the flat list, and the runtime rewrites
-/// the library's bytes when they are nested (`baml_native::check`).
+/// The members of a union, flat, as the library lists them: `null`
+/// stripped, a member that is itself a union (through an alias, nullable or
+/// not) replaced by its own members, recursively, and a member that repeats
+/// an earlier one dropped. `type AB = A | B; AB | C` is `A | B | C`,
+/// `type OIS = (int | string)?; OIS | bool` is `int | string | bool`, and
+/// `type A1 = int | bool; A1 | bool` is `int | bool`.
 pub(crate) fn flat_arms<'a>(items: &'a [Ty], analysis: &'a Analysis) -> Vec<&'a Ty> {
-    let mut out = Vec::new();
-    for item in items {
-        if matches!(item, Ty::Null) {
-            continue;
-        }
-        match resolve(item, analysis) {
-            Ty::Union(inner) => out.extend(flat_arms(inner, analysis)),
-            _ => out.push(item),
+    fn walk<'a>(items: &'a [Ty], analysis: &'a Analysis, out: &mut Vec<(&'a Ty, String)>) {
+        for item in items {
+            if matches!(item, Ty::Null) {
+                continue;
+            }
+            match resolve(item, analysis) {
+                Ty::Union(inner) => walk(inner, analysis, out),
+                _ => {
+                    let key = member_key(item, analysis);
+                    if !out.iter().any(|(_, k)| *k == key) {
+                        out.push((item, key));
+                    }
+                }
+            }
         }
     }
+    let mut out = Vec::new();
+    walk(items, analysis, &mut out);
+    out.into_iter().map(|(ty, _)| ty).collect()
+}
+
+/// What makes two union members the same type for the library: the type
+/// with aliases looked through, enum variants spelled in full.
+fn member_key(ty: &Ty, analysis: &Analysis) -> String {
+    let mut out = String::new();
+    write_shape_as(&mut out, ty, analysis, true);
     out
 }
 
@@ -325,15 +339,21 @@ fn nullable_member(ty: &Ty, analysis: &Analysis) -> bool {
         && matches!(resolve(ty, analysis), Ty::Union(inner) if union_has_null(inner, analysis))
 }
 
-/// How many flat members a union member stands for.
-fn flat_count(ty: &Ty, analysis: &Analysis) -> usize {
-    flat_arms(std::slice::from_ref(ty), analysis).len()
-}
-
 /// Classes and enums are spelled by name (`@Name`): their bodies have their
 /// own shapes ([`type_shape`]), checked per type.
 fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
+    write_shape_as(out, ty, analysis, false);
+}
+
+/// [`write_shape`]; `exact` also spells an enum variant's name.
+fn write_shape_as(out: &mut String, ty: &Ty, analysis: &Analysis, exact: bool) {
+    let write_shape = |out: &mut String, ty: &Ty, analysis: &Analysis| {
+        write_shape_as(out, ty, analysis, exact);
+    };
     match resolve(ty, analysis) {
+        Ty::EnumVariant(name, variant) if exact => {
+            let _ = write!(out, "@{}.{variant}", library_name(name));
+        }
         Ty::Int => out.push_str("int"),
         Ty::Float => out.push_str("float"),
         Ty::Bool => out.push_str("bool"),
@@ -629,9 +649,11 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
             let (arms, had_null) = unions::strip_null(items);
             match (arms.as_slice(), had_null) {
                 ([], _) => quote! { () },
+                // `T?` where `T` is itself a nullable union: one presence
+                // byte for the whole value, and its null is the outer `None`.
                 ([only], true) if nullable_member(only, analysis) => {
-                    let inner = decode(only, ctx);
-                    quote! { ::std::option::Option::Some(#inner) }
+                    let inner = decode_present(only, ctx);
+                    quote! { if r.bool()? { ::std::option::Option::Some(#inner) } else { ::std::option::Option::None } }
                 }
                 ([only], true) => {
                     let inner = decode(only, ctx);
@@ -653,6 +675,25 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
     // A class, enum or union reached through an alias that is boxed at
     // its use site still decodes: `Box<T>` implements `Decode`.
     expr
+}
+
+/// The value of `ty`, a nullable union, once its one presence byte said
+/// present: every `Option` layer it has is `Some`.
+fn decode_present(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
+    let Ty::Union(items) = resolve(ty, ctx.analysis) else {
+        return decode(ty, ctx);
+    };
+    let (arms, had_null) = unions::strip_null(items);
+    let core = match arms.as_slice() {
+        [] => quote! { () },
+        [only] => decode_present(only, ctx),
+        _ => quote! { ::baml_bridge::codec::Union::decode_present(r)? },
+    };
+    if had_null {
+        quote! { ::std::option::Option::Some(#core) }
+    } else {
+        core
+    }
 }
 
 fn literal(lit: &baml_base::Literal) -> TokenStream {
@@ -1127,11 +1168,41 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
     let mut typed_arms = Vec::new();
     let mut decode_arms = Vec::new();
     let mut null_value = None;
-    // Member indexes are over the flat member list (`flat_arms`): a member
-    // that is a union behind an alias takes a run of indexes.
-    let mut offset = 0u32;
-    for arm in &union_enum.arms {
+    // Member indexes are over the union's flat member list (`flat_arms`):
+    // an arm that is a union behind an alias stands for several members,
+    // and a member repeated by a later arm belongs to the first arm that
+    // has it (the library dropped the repeat), so that later arm never
+    // decodes it.
+    let own_members: Vec<Vec<String>> = union_enum
+        .arms
+        .iter()
+        .map(|arm| match &arm.kind {
+            UnionArmKind::Payload(ty) => flat_arms(std::slice::from_ref(ty), analysis)
+                .into_iter()
+                .map(|member| member_key(member, analysis))
+                .collect(),
+            UnionArmKind::StringLiteral(value) => vec![format!(
+                "lit:{}",
+                literal_shape(&baml_base::Literal::String(value.clone()))
+            )],
+        })
+        .collect();
+    let mut flat: Vec<&str> = Vec::new();
+    // Per arm: (index in the union's list, index in the arm's own list).
+    let mut owned: Vec<Vec<(u32, u32)>> = vec![Vec::new(); union_enum.arms.len()];
+    for (k, members) in own_members.iter().enumerate() {
+        for (j, key) in members.iter().enumerate() {
+            if !flat.contains(&key.as_str()) {
+                let i = u32::try_from(flat.len()).expect("union arity fits u32");
+                let j = u32::try_from(j).expect("union arity fits u32");
+                owned[k].push((i, j));
+                flat.push(key);
+            }
+        }
+    }
+    for (k, arm) in union_enum.arms.iter().enumerate() {
         let variant = idents::ident(&arm.variant);
+        let own_count = own_members[k].len();
         match &arm.kind {
             UnionArmKind::Payload(ty) if nullable_member(ty, analysis) => {
                 let inner_arms: Vec<Ty> = flat_arms(std::slice::from_ref(ty), analysis)
@@ -1153,53 +1224,40 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                 });
                 null_value
                     .get_or_insert_with(|| quote! { Self::#variant(::std::option::Option::None) });
-                let count = u32::try_from(inner_arms.len()).expect("union arity fits u32");
-                let last = offset + count - 1;
-                let member = if offset == 0 {
-                    quote! { __index }
-                } else {
-                    quote! { __index - #offset }
-                };
-                if count > 1 {
+                if own_count > 1 {
                     let payload = translate_ty::translate(ty, ctx)
                         .unwrap_or_else(|u| panic!("native back end: union member: {}", u.reason));
-                    decode_arms.push(quote! {
-                        __index @ #offset..=#last => Self::#variant(::std::option::Option::Some(
-                            <<#payload as ::baml_bridge::codec::NullableUnion>::Inner as ::baml_bridge::codec::DecodeMember>::decode_member(#member, r)?,
-                        ))
-                    });
-                } else {
+                    for (i, j) in &owned[k] {
+                        decode_arms.push(quote! {
+                            #i => Self::#variant(::std::option::Option::Some(
+                                <<#payload as ::baml_bridge::codec::NullableUnion>::Inner as ::baml_bridge::codec::DecodeMember>::decode_member(#j, r)?,
+                            ))
+                        });
+                    }
+                } else if let [(i, _)] = owned[k].as_slice() {
                     let value = decode(&inner_ty, ctx);
-                    decode_arms.push(
-                        quote! { #offset => Self::#variant(::std::option::Option::Some(#value)) },
-                    );
+                    decode_arms
+                        .push(quote! { #i => Self::#variant(::std::option::Option::Some(#value)) });
                 }
-                offset += count;
             }
             UnionArmKind::Payload(ty) => {
                 let dynamic = encode_dynamic(ty, &quote! { __value }, ctx);
                 dyn_arms.push(quote! { Self::#variant(__value) => { #dynamic } });
                 typed_arms.push(quote! { Self::#variant(__value) => { w.bool(true); #dynamic } });
-                let count = u32::try_from(flat_count(ty, analysis)).expect("union arity fits u32");
-                if count > 1 {
+                if own_count > 1 {
                     let payload = translate_ty::translate(ty, ctx)
                         .unwrap_or_else(|u| panic!("native back end: union member: {}", u.reason));
-                    let last = offset + count - 1;
-                    let member = if offset == 0 {
-                        quote! { __index }
-                    } else {
-                        quote! { __index - #offset }
-                    };
-                    decode_arms.push(quote! {
-                        __index @ #offset..=#last => Self::#variant(
-                            <#payload as ::baml_bridge::codec::DecodeMember>::decode_member(#member, r)?,
-                        )
-                    });
-                } else {
+                    for (i, j) in &owned[k] {
+                        decode_arms.push(quote! {
+                            #i => Self::#variant(
+                                <#payload as ::baml_bridge::codec::DecodeMember>::decode_member(#j, r)?,
+                            )
+                        });
+                    }
+                } else if let [(i, _)] = owned[k].as_slice() {
                     let value = decode(ty, ctx);
-                    decode_arms.push(quote! { #offset => Self::#variant(#value) });
+                    decode_arms.push(quote! { #i => Self::#variant(#value) });
                 }
-                offset += count;
             }
             UnionArmKind::StringLiteral(value) => {
                 let value = value.as_str();
@@ -1209,19 +1267,27 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                 typed_arms.push(quote! {
                     Self::#variant => { w.bool(true); w.u8(::baml_bridge::tag::STRING); w.str(#value); }
                 });
-                decode_arms.push(quote! { #offset => Self::#variant });
-                offset += 1;
+                if let [(i, _)] = owned[k].as_slice() {
+                    decode_arms.push(quote! { #i => Self::#variant });
+                }
             }
         }
     }
-    let arity = offset as usize;
+    let arity = flat.len();
+    // A union whose members are all one type for the library is that type:
+    // no member index.
+    let read_index = if arity == 1 {
+        quote! { 0 }
+    } else {
+        quote! { r.u32()? }
+    };
     let (encode_body, decode_body, union_impl) = if wire_optional {
         let null_value = null_value.expect("a wire-optional union has a nullable member");
         (
             quote! { match self { #(#typed_arms)* } },
             quote! {
                 if r.bool()? {
-                    let __index = r.u32()?;
+                    let __index = #read_index;
                     <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r)
                 } else {
                     ::std::result::Result::Ok(#null_value)
@@ -1232,6 +1298,10 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                     fn encode_present(&self, w: &mut ::baml_bridge::Writer<'_>) {
                         ::baml_bridge::codec::Encode::encode(self, w);
                     }
+                    fn decode_present(r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
+                        let __index = #read_index;
+                        <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r)
+                    }
                 }
             },
         )
@@ -1239,10 +1309,17 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
         (
             quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(self, w); },
             quote! {
-                let __index = r.u32()?;
+                let __index = #read_index;
                 <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r)
             },
-            quote! { impl ::baml_bridge::codec::Union for #ident {} },
+            quote! {
+                impl ::baml_bridge::codec::Union for #ident {
+                    fn decode_present(r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
+                        let __index = #read_index;
+                        <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r)
+                    }
+                }
+            },
         )
     };
     quote! {

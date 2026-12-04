@@ -428,3 +428,59 @@ fn thrown_values_that_reach_a_changed_type_are_refused() {
     assert_eq!(line(&out, "th_tuple"), "Thrown((5, \"t\"))", "{out}");
     assert_eq!(line(&out, "plain"), "Ok(6)", "{out}");
 }
+
+/// Unions the library lists flat: a member repeated through an alias is
+/// listed once, and a null anywhere is one presence byte, whose null is the
+/// outermost `None` (as on the bridge back end).
+const UNIONS: &str = r#"
+type A1 = int | bool
+type AN = int | null
+function rep_alias(k: int) -> A1 | bool { if (k == 0) { return true } k }
+function rep_alias_list(k: int) -> (A1 | bool)[] { [k, true] }
+function null_twice(k: int) -> AN | null { if (k == 0) { return null } k }
+function null_twice_list(k: int) -> (AN | null)[] { [null, k] }
+"#;
+
+const UNIONS_HOST: &str = r#"
+use baml_sdk::*;
+fn show<T: std::fmt::Debug, E: std::fmt::Debug>(label: &str, r: Result<T, baml_bridge::Error<E>>) {
+    match r {
+        Ok(v) => println!("{label}: Ok({v:?})"),
+        Err(e) => println!("{label}: Err({e:?})"),
+    }
+}
+fn main() {
+    init_with_path(std::env::args().nth(1).unwrap()).unwrap();
+    show("rep_alias true", rep_alias_sync(0));
+    show("rep_alias 5", rep_alias_sync(5));
+    show("rep_alias_list", rep_alias_list_sync(5));
+    show("null_twice null", null_twice_sync(0));
+    show("null_twice 5", null_twice_sync(5));
+    show("null_twice_list", null_twice_list_sync(5));
+}
+"#;
+
+#[test]
+fn unions_with_repeated_members_and_nested_nulls_decode() {
+    let dir = scratch("unions");
+    let log = generate(&dir, UNIONS);
+    assert!(!log.contains("skipped `"), "nothing may be skipped:\n{log}");
+    let library = pack(&scratch("unions-lib"), UNIONS);
+    let host = build_host("unions_host", &dir, UNIONS_HOST);
+    let out = run_host(&host, &library);
+    // `A1 | bool`: the library lists `int | bool`, so `true` is `A1`'s.
+    assert_eq!(line(&out, "rep_alias true"), "Ok(A1(Bool(true)))", "{out}");
+    assert_eq!(line(&out, "rep_alias 5"), "Ok(A1(Int(5)))", "{out}");
+    assert_eq!(
+        line(&out, "rep_alias_list"),
+        "Ok([A1(Int(5)), A1(Bool(true))])",
+        "{out}"
+    );
+    assert_eq!(line(&out, "null_twice null"), "Ok(None)", "{out}");
+    assert_eq!(line(&out, "null_twice 5"), "Ok(Some(Some(5)))", "{out}");
+    assert_eq!(
+        line(&out, "null_twice_list"),
+        "Ok([None, Some(Some(5))])",
+        "{out}"
+    );
+}

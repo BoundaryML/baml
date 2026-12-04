@@ -580,9 +580,11 @@ fn a_union_behind_an_alias_is_flattened_like_the_library() {
     );
     // The two-member Rust enum reads the library's three indexes.
     let lib = flat(text(&generated, "src/lib.rs"));
-    assert!(lib.contains(&flat(
-        "__index @ 0u32..=1u32 => { Self::AB(<crate::AB as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r,)?,) }"
-    )), "{lib}");
+    for i in 0..2 {
+        assert!(lib.contains(&flat(&format!(
+            "{i}u32 => {{ Self::AB(<crate::AB as ::baml_bridge::codec::DecodeMember>::decode_member({i}u32, r,)?,) }}"
+        ))), "{lib}");
+    }
     assert!(
         lib.contains(&flat(
             "2u32 => Self::C(::baml_bridge::codec::Decode::decode(r)?)"
@@ -661,9 +663,11 @@ fn a_union_with_a_nullable_member_carries_its_own_presence_byte() {
     assert!(lib.contains(&flat(
         "if r.bool()? { let __index = r.u32()?; <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r) } else { ::std::result::Result::Ok(Self::OIS(::std::option::Option::None)) }"
     )), "{lib}");
-    assert!(lib.contains(&flat(
-        "<<crate::OIS as ::baml_bridge::codec::NullableUnion>::Inner as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r,)?"
-    )), "{lib}");
+    for i in 0..2 {
+        assert!(lib.contains(&flat(&format!(
+            "<<crate::OIS as ::baml_bridge::codec::NullableUnion>::Inner as ::baml_bridge::codec::DecodeMember>::decode_member({i}u32, r,)?"
+        ))), "{lib}");
+    }
     // Encode: `OIS(None)` is an absent value.
     assert!(
         lib.contains(&flat(
@@ -783,4 +787,39 @@ fn native_root_renames_are_reported() {
     assert_ne!(generated.renames[0].generated, "library_path");
     let bridge = to_source_code_for_backend(&pool, b"", None, &options(), Backend::Bridge);
     assert!(bridge.renames.is_empty());
+}
+
+#[test]
+fn a_member_repeated_through_an_alias_is_listed_once() {
+    // `type A1 = int | bool; f(x: A1 | bool) -> A1 | bool`: the library
+    // lists `int | bool`, and `bool` belongs to `A1`.
+    let a1 = name("user", &[], "A1");
+    let f = name("user", &[], "f");
+    let mut pool = SymbolPool::new();
+    pool.insert(
+        a1.clone(),
+        Symbol::TypeAlias(baml_sdkgen_types::TypeAlias {
+            name: a1.clone(),
+            resolves_to: Ty::Union(vec![Ty::Int, Ty::Bool].into()),
+            recursive: false,
+            origin: origin(),
+        }),
+    );
+    let arg = Ty::Union(vec![Ty::TypeAlias(a1), Ty::Bool].into());
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(&f, vec![("x", arg.clone())], arg)),
+    );
+    let generated = generate(&pool);
+    let native = flat(text(&generated, "src/_native.rs"));
+    assert!(
+        native.contains(&flat(r#"shape: "(x:<int|bool>)-><int|bool>","#)),
+        "{native}"
+    );
+    let lib = flat(text(&generated, "src/lib.rs"));
+    // Both indexes go to `A1`; the later `bool` arm decodes none.
+    assert!(lib.contains(&flat(
+        "1u32 => { Self::A1(<crate::A1 as ::baml_bridge::codec::DecodeMember>::decode_member(1u32, r,)?,) } \
+         index => { return ::std::result::Result::Err(::baml_bridge::DecodeError::InvalidUnionOptionIndex { union: \"A1OrBool\""
+    )), "{lib}");
 }
