@@ -44,7 +44,7 @@ pub(crate) struct LeafBody {
 
 impl LeafBody {
     /// Every name this leaf declares at module scope.
-    fn local_names(&self) -> BTreeSet<String> {
+    pub(crate) fn local_names(&self) -> BTreeSet<String> {
         self.symbols
             .iter()
             .map(|(sym, _)| match sym {
@@ -668,7 +668,9 @@ fn write_preamble_ts(
     if is_root && native {
         // No engine to start: the library loads on the first call.
         out.push_str(&runtime_import_line(state, &[], runtime_package));
-        out.push_str(&crate::native::root_preamble(&body.local_names()));
+        out.push_str(&crate::native::root_preamble(&crate::native::bound_names(
+            body, kids,
+        )));
         out.push_str(&cross_leaf_imports(state, &body.leaf));
         if !kids.is_empty() {
             out.push('\n');

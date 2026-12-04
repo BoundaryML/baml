@@ -165,13 +165,22 @@ pub(crate) const BANNER: &str = "\
 /// declare the name itself; `initNative` is reserved (a root function of that
 /// name is renamed, see [`reserve_root_names`]).
 pub(crate) fn root_preamble(taken: &std::collections::BTreeSet<String>) -> String {
+    // A class, enum or alias the program names `initNative` keeps its name
+    // (renaming a type would break every reference to it); the loader takes
+    // the first free name instead.
+    let loader = free_name("initNative", taken);
+    let export = if loader == "initNative" {
+        "export { initNative } from \"./_baml_native.js\";\n".to_string()
+    } else {
+        format!("export {{ initNative as {loader} }} from \"./_baml_native.js\";\n")
+    };
     let mut out = String::from(
         "import \"./_baml_codecs.js\";\n\
          // The library loads on the first call: from `initNative({ path })` when\n\
          // called first, else from $BAML_NATIVE_LIBRARY, else from\n\
-         // `baml_program.<so|dylib|dll>` next to this file.\n\
-         export { initNative } from \"./_baml_native.js\";\n",
+         // `baml_program.<so|dylib|dll>` next to this file.\n",
     );
+    out.push_str(&export);
     let errors: Vec<&str> = ROOT_ERRORS
         .iter()
         .copied()
@@ -203,17 +212,50 @@ const ROOT_ERRORS: &[&str] = &[
 
 /// Renames a root function whose name the native root exports itself
 /// (`initNative`), so the export stays the documented loader.
-pub(crate) fn reserve_root_names(body: &mut LeafBody) {
+pub(crate) fn reserve_root_names(body: &mut LeafBody, kids: &std::collections::BTreeSet<String>) {
     if !body.leaf.segments.is_empty() {
         return;
     }
+    let mut taken = bound_names(body, kids);
     for (sym, _) in &mut body.symbols {
         if let EmittedSymbol::Function(f) = sym
             && f.name == "initNative"
         {
-            f.name = "initNative_".to_string();
+            // Free means neither the name nor its `_sync` twin is bound.
+            let mut name = "initNative_".to_string();
+            while taken.contains(&name) || taken.contains(&format!("{name}_sync")) {
+                name.push('_');
+            }
+            taken.insert(format!("{name}_sync"));
+            taken.insert(name.clone());
+            f.name = name;
         }
     }
+}
+
+/// Every name a leaf binds at module scope: its symbols, each function's
+/// `_sync` twin, and its child namespaces.
+pub(crate) fn bound_names(
+    body: &LeafBody,
+    kids: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let mut out = body.local_names();
+    for (sym, _) in &body.symbols {
+        if let EmittedSymbol::Function(f) = sym {
+            out.insert(format!("{}_sync", f.name));
+        }
+    }
+    out.extend(kids.iter().cloned());
+    out
+}
+
+/// `base`, or `base` with `_` appended until no bound name takes it.
+fn free_name(base: &str, taken: &std::collections::BTreeSet<String>) -> String {
+    let mut name = base.to_string();
+    while taken.contains(&name) {
+        name.push('_');
+    }
+    name
 }
 
 /// Imports a leaf with native function bodies needs.
@@ -251,16 +293,19 @@ pub(crate) fn render_function(
         .iter()
         .map(|n| ts_string(n))
         .collect();
-    let check = format!(
-        "$opts && $rt.checkOptions($opts, [{}], {fqn});",
+    // The options and their `$baml` controls are read and checked before the
+    // arguments are encoded: once the bytes are written, no user code (a
+    // getter that calls BAML) may run before they reach the library.
+    let ctl = format!(
+        "const $b = $rt.controls($opts, [{}], {fqn});",
         keys.join(", ")
     );
     Some(match f.mode {
         SyncAsync::Sync => format!(
-            "(({params}) => {{ {check} return $c.r{fi}($rt.callSync({fi}, $c.a{fi}({args}), $opts?.$baml, {fqn})); }}) as {sig}"
+            "(({params}) => {{ {ctl} return $c.r{fi}($rt.callSync({fi}, $c.a{fi}({args}), $b, {fqn})); }}) as {sig}"
         ),
         SyncAsync::Async => format!(
-            "(async ({params}) => {{ {check} return $c.r{fi}(await $rt.callAsync({fi}, $c.a{fi}({args}), $opts?.$baml, {fqn})); }}) as {sig}"
+            "(async ({params}) => {{ {ctl} return $c.r{fi}(await $rt.callAsync({fi}, $c.a{fi}({args}), $b, {fqn})); }}) as {sig}"
         ),
     })
 }
@@ -307,7 +352,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
          // function ids and union member orders belong to one build of the library,\n\
          // so they are looked up when it loads (`bindClasses`, `bindUnions`), never\n\
          // written here.\n\n\
-         import { Reader, Writer, badArgument, decAny, encAny, own, registry } from \"./_baml_rt.js\";\n\
+         import { Reader, Writer, badArgument, decAny, describeValue, encAny, own, registry } from \"./_baml_rt.js\";\n\
          import { prepare, registerCodecs, type State } from \"./_baml_native.js\";\n",
     );
     for (leaf, alias) in &modules {
@@ -327,10 +372,10 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
           * a nested one gets a writer of its own. */\n\
          let writing = 0;\n\
          function prefix(tag: number, id: number): Uint8Array {\n  const b = new Uint8Array(5);\n  b[0] = tag;\n  new DataView(b.buffer).setUint32(1, id, true);\n  return b;\n}\n\
-         function index(m: Map<unknown, number>, v: unknown, what: string): number {\n  const i = m.get(v);\n  if (i === undefined) throw new TypeError(`${String(v)} is not a variant of ${what}`);\n  return i;\n}\n\
+         function index(m: Map<unknown, number>, v: unknown, what: string): number {\n  const i = m.get(v);\n  if (i === undefined) throw new TypeError(`${describeValue(v)} is not a variant of ${what}`);\n  return i;\n}\n\
          function listed(p: Uint8Array | null, what: string): Uint8Array {\n  if (p === null) throw new TypeError(`${what} cannot cross self-described: the library does not list it`);\n  return p;\n}\n\
          function tupleOf(t: unknown, n: number): any[] {\n  if (!Array.isArray(t) || t.length !== n) throw new TypeError(`expected a tuple of ${n}`);\n  return t;\n}\n\
-         function hasKeys(v: any, keys: string[]): boolean {\n  if (v === null || typeof v !== \"object\" || Object.getPrototypeOf(v) !== Object.prototype) return false;\n  for (const k of keys) if (own(v, k) === undefined) return false;\n  return true;\n}\n\
+         function hasKeys(v: any, keys: string[]): boolean {\n  if (v === null || typeof v !== \"object\") return false;\n  const proto = Object.getPrototypeOf(v);\n  if (proto !== Object.prototype && proto !== null) return false;\n  for (const k of keys) if (own(v, k) === undefined) return false;\n  return true;\n}\n\
          function objectOf(v: unknown, what: string): any {\n  if (v === null || typeof v !== \"object\") throw new TypeError(`expected ${what}, got ${v === null ? \"null\" : typeof v}`);\n  return v;\n}\n\
          function missing(field: string): never {\n  throw new TypeError(`requires field \\`${field}\\``);\n}\n\
          function plainObject(m: unknown): Record<string, unknown> {\n  const proto = m !== null && typeof m === \"object\" ? Object.getPrototypeOf(m) : undefined;\n  if (proto !== Object.prototype && proto !== null) throw new TypeError(\"expected a map (a plain object; a Map is not accepted)\");\n  return m as Record<string, unknown>;\n}\n\
@@ -662,10 +707,15 @@ impl Gen<'_> {
                 &format!("if ({expr} !== null && {expr} !== undefined) throw new TypeError(\"expected null\");"),
             ),
             NTy::Literal(lit) => {
+                // An int literal takes the bigint of its value too, as `int`.
+                let test = match lit {
+                    Literal::Int(n) => format!("{expr} !== {n} && {expr} !== {n}n"),
+                    _ => format!("{expr} !== {}", ts_literal(lit)),
+                };
                 let lit = ts_literal(lit);
                 self.line(
                     ind,
-                    &format!("if ({expr} !== {lit}) throw new TypeError({});", ts_string(&format!("expected {lit}"))),
+                    &format!("if ({test}) throw new TypeError({});", ts_string(&format!("expected {lit}"))),
                 );
             }
             NTy::Class(n) => {
@@ -699,8 +749,14 @@ impl Gen<'_> {
                         "if (!Array.isArray({l})) throw new TypeError(\"expected an array\");"
                     ),
                 );
-                self.line(ind, &format!("w.u32({l}.length);"));
-                self.line(ind, &format!("for (const {e} of {l}) {{"));
+                // By index: an iterator could yield another count than
+                // `length` says (and would run user code).
+                let count = self.var("n");
+                let idx = self.var("j");
+                self.line(ind, &format!("const {count} = {l}.length;"));
+                self.line(ind, &format!("w.u32({count});"));
+                self.line(ind, &format!("for (let {idx} = 0; {idx} < {count}; {idx}++) {{"));
+                self.line(ind + 1, &format!("const {e} = {l}[{idx}];"));
                 self.enc(inner, &e, ind + 1);
                 self.line(ind, "}");
             }
@@ -738,17 +794,53 @@ impl Gen<'_> {
 
     fn sd(&mut self, t: &NTy, expr: &str, ind: usize) {
         match t {
-            NTy::Null => self.line(ind, "w.u8(0);"),
+            // The library takes no value here: anything but null must be
+            // refused, or it would be replaced by null.
+            NTy::Null => {
+                self.line(
+                    ind,
+                    &format!("if ({expr} !== null && {expr} !== undefined) throw new TypeError(\"expected null\");"),
+                );
+                self.line(ind, "w.u8(0);");
+            }
             NTy::Bool => self.line(ind, &format!("w.u8(1); w.bool({expr});")),
             NTy::Int => self.line(ind, &format!("w.u8(2); w.i64({expr});")),
             NTy::Float => self.line(ind, &format!("w.u8(3); w.f64({expr});")),
             NTy::String => self.line(ind, &format!("w.u8(4); w.str({expr});")),
             NTy::Bytes => self.line(ind, &format!("w.u8(5); w.bytesValue({expr});")),
-            // A union member chosen by `test`, which checked the value.
-            NTy::Bigint | NTy::BigintLit(_) => {
-                self.line(ind, &format!("w.u8(6); w.bigint({expr});"));
+            NTy::Bigint => self.line(ind, &format!("w.u8(6); w.bigint({expr});")),
+            // Elements inside a union member are reached without a member
+            // test, and the library does not check bool or bigint literals:
+            // the value is checked here, as the typed encoder does.
+            NTy::BigintLit(vals) => {
+                let x = self.var("b");
+                self.line(ind, &format!("const {x} = {expr};"));
+                let lits: Vec<String> = vals.iter().map(|v| format!("{v}n")).collect();
+                self.line(
+                    ind,
+                    &format!(
+                        "if (!({})) throw new TypeError({});",
+                        bigint_lit_test(&x, vals),
+                        ts_string(&format!("expected {}", lits.join(" or ")))
+                    ),
+                );
+                self.line(ind, &format!("w.u8(6); w.bigint({x});"));
             }
             NTy::Literal(lit) => {
+                let x = self.var("q");
+                self.line(ind, &format!("const {x} = {expr};"));
+                let test = match lit {
+                    Literal::Int(n) => format!("{x} === {n} || {x} === {n}n"),
+                    _ => format!("{x} === {}", ts_literal(lit)),
+                };
+                self.line(
+                    ind,
+                    &format!(
+                        "if (!({test})) throw new TypeError({});",
+                        ts_string(&format!("expected {}", ts_literal(lit)))
+                    ),
+                );
+                let expr = x.as_str();
                 let base = match lit {
                     Literal::Int(_) => NTy::Int,
                     Literal::Bigint(_) => NTy::Bigint,
@@ -790,9 +882,22 @@ impl Gen<'_> {
             NTy::List(inner) => {
                 let l = self.var("l");
                 let e = self.var("e");
-                self.line(ind, &format!("const {l} = {expr} as any[];"));
-                self.line(ind, &format!("w.u8(7); w.u32({l}.length);"));
-                self.line(ind, &format!("for (const {e} of {l}) {{"));
+                self.line(ind, &format!("const {l} = {expr};"));
+                self.line(
+                    ind,
+                    &format!(
+                        "if (!Array.isArray({l})) throw new TypeError(\"expected an array\");"
+                    ),
+                );
+                let count = self.var("n");
+                let idx = self.var("j");
+                self.line(ind, &format!("const {count} = {l}.length;"));
+                self.line(ind, &format!("w.u8(7); w.u32({count});"));
+                self.line(
+                    ind,
+                    &format!("for (let {idx} = 0; {idx} < {count}; {idx}++) {{"),
+                );
+                self.line(ind + 1, &format!("const {e} = {l}[{idx}];"));
                 self.sd(inner, &e, ind + 1);
                 self.line(ind, "}");
             }
@@ -834,7 +939,17 @@ impl Gen<'_> {
         Some(match t {
             NTy::Null => format!("({v} === null || {v} === undefined)"),
             NTy::Bool => format!("typeof {v} === \"boolean\""),
-            NTy::Int => format!("(typeof {v} === \"number\" && Number.isInteger({v}))"),
+            // A bigint in the i64 range is an int too (the widening pass), as
+            // today's SDK takes it for `int` in any position.
+            NTy::Int => {
+                if exact {
+                    format!("(typeof {v} === \"number\" && Number.isInteger({v}))")
+                } else {
+                    format!(
+                        "((typeof {v} === \"number\" && Number.isInteger({v})) || (typeof {v} === \"bigint\" && {v} >= -(2n ** 63n) && {v} < 2n ** 63n))"
+                    )
+                }
+            }
             NTy::Float => {
                 if exact {
                     format!("(typeof {v} === \"number\" && !Number.isInteger({v}))")
@@ -852,13 +967,15 @@ impl Gen<'_> {
                 }
             }
             NTy::String => format!("typeof {v} === \"string\""),
+            NTy::Literal(Literal::Int(n)) if !exact => format!("({v} === {n} || {v} === {n}n)"),
             NTy::Literal(lit) => format!("{v} === {}", ts_literal(lit)),
             NTy::BigintLit(vals) => format!("({})", bigint_lit_test(v, vals)),
             NTy::Bytes => format!("{v} instanceof Uint8Array"),
             NTy::Class(n) => {
                 let i = self.class_idx(n);
                 if exact {
-                    format!("({v} !== null && {v} !== undefined && {v}.constructor === C{i})")
+                    // The prototype decides, never an own `constructor`.
+                    format!("{v} instanceof C{i}")
                 } else {
                     // A plain object literal stands for a class (as on the
                     // default back end) when it has every required field.
@@ -919,6 +1036,8 @@ impl Gen<'_> {
             keys.join(" | ")
         )
         .unwrap();
+        self.line(1, "const p0 = w.p;");
+        self.line(1, "let first: Error | null = null;");
         let lists = members.iter().filter(|m| matches!(m, NTy::List(_))).count();
         let maps = members.iter().filter(|m| matches!(m, NTy::Map(..))).count();
         for exact in [true, false] {
@@ -934,16 +1053,30 @@ impl Gen<'_> {
                 let Some(test) = self.test(m, exact, "v", deep) else {
                     continue;
                 };
+                // The test looks at the outer shape; a member whose contents
+                // do not fit throws while it is written, and the next member
+                // is tried from the same position (a list against a tuple, a
+                // map against a class), as today's SDK picks the first member
+                // the value fits.
                 self.line(1, &format!("if ({test}) {{"));
-                self.sd(m, "v", 2);
-                self.line(2, "return;");
+                self.line(2, "try {");
+                self.sd(m, "v", 3);
+                self.line(3, "return;");
+                self.line(2, "} catch (e) {");
+                self.line(
+                    3,
+                    "if (!(e instanceof TypeError || e instanceof RangeError)) throw e;",
+                );
+                self.line(3, "w.p = p0;");
+                self.line(3, "if (first === null) first = e;");
+                self.line(2, "}");
                 self.line(1, "}");
             }
         }
         self.line(
             1,
             &format!(
-                "throw new TypeError(`${{String(v)}} is not a member of {}`);",
+                "throw new TypeError(`${{describeValue(v)}} is not a member of {}${{first === null ? \"\" : `: ${{first.message}}`}}`);",
                 members
                     .iter()
                     .map(|m| m.label(&self.ctx.plan))
@@ -1011,7 +1144,11 @@ impl Gen<'_> {
                 let c = self.var("n");
                 let j = self.var("i");
                 self.line(ind, &format!("const {c} = r.u32();"));
-                self.line(ind, &format!("const {v}: Record<string, any> = {{}};"));
+                // No prototype, as today's SDK: `m["constructor"]` is undefined.
+                self.line(
+                    ind,
+                    &format!("const {v}: Record<string, any> = Object.create(null);"),
+                );
                 self.line(ind, &format!("for (let {j} = 0; {j} < {c}; {j}++) {{"));
                 let kx = self.dec(k, ind + 1);
                 let kv = self.var("k");
@@ -1061,8 +1198,9 @@ impl Gen<'_> {
             if *defaulted {
                 // `undefined` omits a defaulted argument: its default applies.
                 self.line(2, &format!("if (a{i} === undefined) w.u8(0);"));
-            } else if matches!(t, NTy::Optional(_)) {
-                // `undefined` for an optional parameter is `null`, as today.
+            } else if matches!(t, NTy::Optional(_) | NTy::Any) {
+                // `undefined` for an optional or `unknown` parameter is
+                // `null`, as today (both write a present null as `1, 0`).
                 self.line(
                     2,
                     &format!("if (a{i} === undefined) {{ w.u8(1); w.u8(0); }}"),
@@ -1231,7 +1369,7 @@ mod tests {
         let sdk = generate(&pool());
         let root = file(&sdk, "index.ts");
         assert!(root.contains(
-            "export const birthday_sync = ((a0: any, $opts?: any) => { $opts && $rt.checkOptions($opts, [], \"user.birthday\"); return $c.r0($rt.callSync(0, $c.a0(a0), $opts?.$baml, \"user.birthday\")); }) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Person;"
+            "export const birthday_sync = ((a0: any, $opts?: any) => { const $b = $rt.controls($opts, [], \"user.birthday\"); return $c.r0($rt.callSync(0, $c.a0(a0), $b, \"user.birthday\")); }) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Person;"
         ), "{root}");
         // Optional arguments come from the options object; undefined omits.
         assert!(root.contains("$c.a1(a0, $rt.own($opts, \"opt\"))"));

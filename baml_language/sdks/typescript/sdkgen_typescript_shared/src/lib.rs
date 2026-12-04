@@ -200,8 +200,9 @@ pub fn generate(
     let mut bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort(triples);
     let native = (config.backend == Backend::Native).then(|| native::NativeCtx::build(pool));
     if native.is_some() {
+        let root_kids = children.get(&Vec::new()).cloned().unwrap_or_default();
         for body in bodies.values_mut() {
-            native::reserve_root_names(body);
+            native::reserve_root_names(body, &root_kids);
         }
     }
 

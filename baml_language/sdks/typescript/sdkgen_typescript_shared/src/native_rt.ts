@@ -114,6 +114,7 @@ export function badArgument(fqn: string, err: unknown): TypeError {
 // ---------------------------------------------------------------------------
 
 const TWO32 = 4294967296;
+const TWO63 = 9223372036854775808; // 2^63, exact as a double
 // BigInt() rather than literals: targets below ES2020 have no `1n`.
 const B0 = BigInt(0);
 const B8 = BigInt(8);
@@ -184,9 +185,13 @@ export class Writer {
     this.p += 4;
   }
 
-  /** An int: a number within ±(2^53 - 1) (beyond, a number is not exact),
-   * or a bigint within the i64 range, as today's SDK accepts them. */
+  /** An int, as today's SDK accepts it: a whole number in [-2^63, 2^63)
+   * (a double above 2^53 is still an exact integer, just a sparse one), or a
+   * bigint in the i64 range. */
   i64(x: unknown): void {
+    if (typeof x === "number" && Number.isInteger(x) && !Number.isSafeInteger(x) && x >= -TWO63 && x < TWO63) {
+      x = BigInt(x);
+    }
     if (typeof x === "bigint") {
       if (x < I64_MIN || x > I64_MAX) throw new TypeError(`expected int, got ${x} (outside the 64-bit range)`);
       this.ensure(8);
@@ -303,19 +308,6 @@ export class Reader {
     return dv.getInt32(p + 4, true) * TWO32 + dv.getUint32(p, true);
   }
 
-  /** An i64 as a number when it is exact, else as a bigint (self-described
-   * ints, as today's SDK gives them). */
-  i64Exact(): number | bigint {
-    const dv = this.dv;
-    const p = this.p;
-    const hi = dv.getInt32(p + 4, true);
-    const lo = dv.getUint32(p, true);
-    this.p = p + 8;
-    const n = hi * TWO32 + lo;
-    if (Number.isSafeInteger(n)) return n;
-    return (BigInt(hi) << B32) | BigInt(lo);
-  }
-
   f64(): number {
     const v = this.dv.getFloat64(this.p, true);
     this.p += 8;
@@ -356,7 +348,7 @@ export function setKey(m: Record<string, unknown>, k: string, v: unknown): void 
 export function describeValue(x: unknown): string {
   if (x === null) return "null";
   if (Array.isArray(x)) return "an array";
-  if (typeof x === "object") return (x as object).constructor?.name ?? "an object";
+  if (typeof x === "object") return Object.getPrototypeOf(x)?.constructor?.name ?? "an object";
   return `${typeof x} ${String(x).slice(0, 40)}`;
 }
 
@@ -389,7 +381,119 @@ export const registry = {
   types: [] as any[],
   /** describe name -> [host class or enum getter, BAML name]. */
   names: {} as Record<string, [() => any, string]>,
+  /** describe names of the classes and enums that differ in the library (or
+   * reach one that does): their values are built by name, never with the
+   * SDK's layout or class. */
+  bad: new Set<string>(),
 };
+
+let hostToName: Map<unknown, string> | null = null;
+let typeByName: Map<string, any> | null = null;
+
+/** Resets what is derived from one build of the library (at load). */
+export function resetDerived(): void {
+  hostToName = null;
+  typeByName = null;
+}
+
+/** The describe name of a generated class, from its host class. */
+function nameOfHost(cls: unknown): string | undefined {
+  if (hostToName === null) {
+    hostToName = new Map();
+    for (const qn of Object.keys(registry.names)) {
+      const h = hostType(qn);
+      if (typeof h === "function") hostToName.set(h, qn);
+    }
+  }
+  return hostToName.get(cls);
+}
+
+function describedType(qn: string): any {
+  if (typeByName === null) {
+    typeByName = new Map();
+    for (const t of registry.types) typeByName.set(t.qualified_name, t);
+  }
+  return typeByName.get(qn);
+}
+
+/** Writes `v` in the typed form of a describe type: for a class the SDK has
+ * no codec for (one reached only through `unknown`, or one that differs in
+ * the library), read by field names. */
+function encodeTyped(t: any, v: any, w: Writer): void {
+  switch (t.kind) {
+    case "int":
+      return w.i64(v);
+    case "float":
+      return w.f64(v);
+    case "bool":
+      return w.bool(v);
+    case "string":
+      return w.str(v);
+    case "bytes":
+      return w.bytesValue(v);
+    case "bigint":
+      return w.bigint(v);
+    case "null":
+      if (v !== null && v !== undefined) throw new TypeError(`expected null, got ${describeValue(v)}`);
+      return;
+    case "literal":
+      if (!(v === t.value || (typeof t.value === "number" && typeof v === "bigint" && v === BigInt(t.value)))) {
+        throw new TypeError(`expected ${JSON.stringify(t.value)}, got ${describeValue(v)}`);
+      }
+      return;
+    case "optional":
+      if (v === null || v === undefined) return w.u8(0);
+      w.u8(1);
+      return encodeTyped(t.of, v, w);
+    case "list": {
+      if (!Array.isArray(v)) throw new TypeError(`expected an array, got ${describeValue(v)}`);
+      const n = v.length;
+      w.u32(n);
+      for (let i = 0; i < n; i++) encodeTyped(t.of, v[i], w);
+      return;
+    }
+    case "map": {
+      const proto = v !== null && typeof v === "object" ? Object.getPrototypeOf(v) : undefined;
+      if (proto !== Object.prototype && proto !== null) throw new TypeError(`expected a map, got ${describeValue(v)}`);
+      const keys = Object.keys(v);
+      w.u32(keys.length);
+      for (const k of keys) {
+        encodeTyped(t.key, t.key.kind === "int" || t.key.kind === "float" ? Number(k) : k, w);
+        encodeTyped(t.value, v[k], w);
+      }
+      return;
+    }
+    case "tuple": {
+      if (!Array.isArray(v) || v.length !== t.items.length) throw new TypeError(`expected a tuple of ${t.items.length}`);
+      for (let i = 0; i < t.items.length; i++) encodeTyped(t.items[i], v[i], w);
+      return;
+    }
+    case "class":
+      return encodeInstance(registry.types[t.id], v, w);
+    case "enum": {
+      const vt = registry.types[t.id];
+      const i = (vt.variants ?? []).indexOf(v);
+      if (i < 0) throw new TypeError(`${describeValue(v)} is not a variant of ${vt.qualified_name}`);
+      return w.u32(i);
+    }
+    case "union":
+    case "unknown":
+    case "interface":
+      return encAny(v, w);
+  }
+  throw new TypeError(`${describeValue(v)} cannot cross as ${t.kind}`);
+}
+
+function encodeInstance(t: any, v: any, w: Writer): void {
+  if (v === null || typeof v !== "object") throw new TypeError(`expected a ${t.qualified_name}, got ${describeValue(v)}`);
+  for (const f of t.fields ?? []) {
+    const x = own(v, f.name);
+    if (x === undefined && f.type.kind !== "optional" && f.type.kind !== "null") {
+      throw new TypeError(`${t.qualified_name} requires field \`${f.name}\``);
+    }
+    encodeTyped(f.type, x, w);
+  }
+}
 
 export function encAny(v: unknown, w: Writer): void {
   if (v === null || v === undefined) {
@@ -402,10 +506,9 @@ export function encAny(v: unknown, w: Writer): void {
       w.u8(v ? 1 : 0);
       return;
     case "number":
-      if (Number.isInteger(v)) {
-        if (!Number.isSafeInteger(v)) {
-          throw new TypeError(`${v} is beyond 2^53 and not exact as an int: pass a bigint`);
-        }
+      // As today's SDK: a whole number in the i64 range is a BAML int (a
+      // double above 2^53 is still an exact integer); anything else a float.
+      if (Number.isInteger(v) && v >= -TWO63 && v < TWO63) {
         w.u8(2);
         w.i64(v);
       } else {
@@ -418,13 +521,10 @@ export function encAny(v: unknown, w: Writer): void {
       w.str(v);
       return;
     case "bigint":
-      if (v >= I64_MIN && v <= I64_MAX) {
-        w.u8(2);
-        w.i64(v);
-      } else {
-        w.u8(6);
-        w.bigint(v);
-      }
+      // As today's SDK: a JS bigint is a BAML bigint, whatever its size, so
+      // BAML code that matches on the type sees `bigint`.
+      w.u8(6);
+      w.bigint(v);
       return;
   }
   if (v instanceof Uint8Array) {
@@ -438,12 +538,32 @@ export function encAny(v: unknown, w: Writer): void {
     for (const x of v) encAny(x, w);
     return;
   }
-  const ctor = (v as object).constructor;
-  const cls = registry.sdClass.get(ctor);
-  if (cls !== undefined) {
-    w.raw(cls[0]);
-    cls[1](v, w);
-    return;
+  // The class comes from the prototype chain, never from an own property
+  // (user data routinely has a `constructor` key). A subclass of a generated
+  // class crosses as that class, as today.
+  const own0 = Object.getPrototypeOf(v);
+  for (let proto = own0; proto !== null && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+    const ctor = Object.getOwnPropertyDescriptor(proto, "constructor")?.value;
+    const cls = registry.sdClass.get(ctor);
+    if (cls !== undefined) {
+      w.raw(cls[0]);
+      cls[1](v, w);
+      return;
+    }
+    // A generated class the SDK has no codec for (reached only through
+    // `unknown`, or different in the library): written from describe, by
+    // field names, when the library lists it.
+    const qn = nameOfHost(ctor);
+    if (qn !== undefined) {
+      const t = describedType(qn);
+      if (t === undefined || t.kind !== "class") {
+        throw new TypeError(`${qn} cannot cross as a self-described value: the library does not list it`);
+      }
+      w.u8(10);
+      w.u32(t.id);
+      encodeInstance(t, v, w);
+      return;
+    }
   }
   if (v instanceof Map) {
     w.u8(8);
@@ -454,7 +574,7 @@ export function encAny(v: unknown, w: Writer): void {
     }
     return;
   }
-  if (ctor === Object || ctor === undefined) {
+  if (own0 === Object.prototype || own0 === null) {
     const keys = Object.keys(v as object);
     w.u8(8);
     w.u32(keys.length);
@@ -477,13 +597,16 @@ export function decAny(r: Reader): unknown {
     case 1:
       return r.bool();
     case 2:
-      return r.i64Exact();
+      // As today's SDK: a BAML int is a number (it rounds above 2^53, as a
+      // typed int does), so a result's type does not depend on its size.
+      return r.i64();
     case 3:
       return r.f64();
     case 4:
       return r.str();
     case 5:
-      return r.bytesValue();
+      // A Buffer, as today's SDK gives bytes through `unknown`.
+      return Buffer.from(r.bytesValue().buffer);
     case 6:
       return r.bigint();
     case 7: {
@@ -494,7 +617,9 @@ export function decAny(r: Reader): unknown {
     }
     case 8: {
       const n = r.u32();
-      const out: Record<string, unknown> = {};
+      // No prototype, as today: a lookup keyed by user data never finds an
+      // inherited `constructor` or `toString`.
+      const out: Record<string, unknown> = Object.create(null);
       for (let i = 0; i < n; i++) {
         const k = decAny(r);
         setKey(out, String(k), decAny(r));
@@ -575,7 +700,7 @@ export function decodeTyped(t: any, r: Reader): unknown {
     }
     case "map": {
       const n = r.u32();
-      const out: Record<string, unknown> = {};
+      const out: Record<string, unknown> = Object.create(null);
       for (let i = 0; i < n; i++) {
         const k = decodeTyped(t.key, r);
         setKey(out, String(k), decodeTyped(t.value, r));
@@ -605,7 +730,9 @@ export function fqnOf(qn: string): string {
 }
 
 export function instanceByName(qn: string, fields: Record<string, unknown>): unknown {
-  const cls = hostType(qn);
+  const cls = registry.bad.has(qn) ? undefined : hostType(qn);
+  // The SDK's class only when the library's fields are the SDK's: a value
+  // of a class that differs is a NativeObject with the library's fields.
   if (typeof cls === "function") {
     // So a thrown or panicked instance of it names its class.
     if (!registry.classQn.has(cls)) registry.classQn.set(cls, qn);
@@ -633,7 +760,7 @@ export function enumByName(qn: string, variant: string): unknown {
 export function classNameOf(value: unknown): string | undefined {
   if (value instanceof NativeObject) return value.className;
   if (value !== null && typeof value === "object") {
-    const qn = registry.classQn.get((value as object).constructor);
+    const qn = registry.classQn.get(Object.getPrototypeOf(value)?.constructor);
     if (qn !== undefined) return fqnOf(qn);
   }
   return undefined;

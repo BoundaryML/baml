@@ -23,6 +23,7 @@
 
 import * as net from "node:net";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { isMainThread } from "node:worker_threads";
 
 import { loadLibrary, OpenFailed, type NativeLib } from "./_baml_ffi.js";
@@ -38,7 +39,9 @@ import {
   classNameOf,
   decAny,
   instanceByName,
+  own,
   registry,
+  resetDerived,
   unavailable,
 } from "./_baml_rt.js";
 
@@ -194,6 +197,47 @@ export function checkOptions(opts: object, keys: readonly string[], fqn: string)
   }
 }
 
+/** The `$baml` controls of one call, read once, before its arguments are
+ * encoded: after the encode, no user code (a getter, a proxy trap) may run
+ * before the bytes reach the library, since a nested call reuses the
+ * writer. */
+export interface Controls {
+  readonly timeoutMs: number | null;
+  readonly signal: AbortSignal | null;
+}
+
+/** `AbortSignal`'s own `aborted` getter: a subclass cannot run code here. */
+const ABORTED = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!;
+
+/** Checks a call's options object and reads its `$baml` controls once. Runs
+ * before the arguments are encoded. */
+export function controls(opts: unknown, keys: readonly string[], fqn: string): Controls | null {
+  if (opts === null || opts === undefined) return null;
+  checkOptions(opts as object, keys, fqn);
+  const b = own(opts, "$baml");
+  if (b === null || b === undefined) return null;
+  if (typeof b !== "object" || Array.isArray(b)) throw new TypeError("$baml must be an object");
+  for (const k of Object.keys(b)) {
+    if (!CONTROLS.has(k)) throw new TypeError(`unknown $baml control \`${k}\``);
+  }
+  // Each control is read exactly once.
+  const cancel = own(b, "cancel");
+  const trace = own(b, "trace");
+  const signal = own(b, "signal");
+  const timeout = own(b, "timeoutMs");
+  if (cancel !== null && cancel !== undefined) unavailable("`$baml.cancel` (cancel tokens are handles)");
+  if (trace !== null && trace !== undefined) {
+    throw new TypeError("$baml.trace must be a trace context (the native back end has none yet: trace.current_context is not available)");
+  }
+  if (signal !== null && signal !== undefined && !(signal instanceof AbortSignal)) {
+    throw new TypeError("$baml.signal must be an AbortSignal");
+  }
+  const timeoutMs = timeout === null || timeout === undefined ? null : checkTimeout(timeout);
+  if ((signal ?? null) === null && timeoutMs === null) return null;
+  if (signal && ABORTED.call(signal)) throw abortError(fqn, "aborted before the call started");
+  return { timeoutMs, signal: signal ?? null };
+}
+
 /** Options a call reads from `$baml`. */
 export interface CallOptions {
   readonly timeoutMs?: number | null;
@@ -260,6 +304,70 @@ export class State {
   /** A class, enum or function whose shape differs from the SDK's (a library
    * packed from another version of the program) is not used: the functions
    * that reach it throw, with what differs; the rest of the library works. */
+  /** A class is bad when anything its fields reach is bad: an unchanged
+   * class around a changed one would otherwise be read with the SDK's layout
+   * of the inner one (thrown values, values through `unknown`). Then every
+   * typed codec of a bad type is unregistered, so its values go by name. */
+  private closeBad(): void {
+    const types: any[] = this.describe.types;
+    const reach = (t: any, out: Set<string>): void => {
+      if (t === null || t === undefined) return;
+      switch (t.kind) {
+        case "class":
+        case "enum": {
+          const qn = types[t.id]?.qualified_name;
+          if (qn !== undefined) out.add(qn);
+          return;
+        }
+        case "optional":
+        case "list":
+          return reach(t.of, out);
+        case "map":
+          reach(t.key, out);
+          return reach(t.value, out);
+        case "tuple":
+          for (const x of t.items ?? []) reach(x, out);
+          return;
+        case "union":
+          for (const x of t.members ?? []) reach(x, out);
+          return;
+      }
+    };
+    const direct = new Map<string, Set<string>>();
+    for (const t of types) {
+      if (t.kind !== "class") continue;
+      const out = new Set<string>();
+      for (const f of t.fields ?? []) reach(f.type, out);
+      direct.set(t.qualified_name, out);
+    }
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const [qn, refs] of direct) {
+        if (this.bad.has(qn)) continue;
+        for (const r of refs) {
+          if (this.bad.has(r)) {
+            this.bad.set(qn, `class ${qn} reaches ${r}, which differs: ${this.bad.get(r)}`);
+            changed = true;
+            break;
+          }
+        }
+      }
+    }
+    registry.bad = new Set(this.bad.keys());
+    for (const [cls, qn] of [...registry.classQn]) {
+      if (this.bad.has(qn)) {
+        registry.classQn.delete(cls);
+        registry.sdClass.delete(cls);
+      }
+    }
+    for (const t of types) {
+      if (this.bad.has(t.qualified_name)) {
+        registry.classDec.delete(t.id);
+        registry.enumVals.delete(t.id);
+      }
+    }
+  }
+
   private bind(): void {
     const c = codecs;
     if (c === null) throw new Error("the SDK's codecs did not load (_baml_codecs.js)");
@@ -288,6 +396,7 @@ export class State {
       }
     });
     registry.types = this.describe.types;
+    resetDerived();
     const byName = new Map<string, any>();
     for (const t of this.describe.types) byName.set(t.qualified_name, t);
     const shapes = JSON.parse(c.SHAPES);
@@ -314,6 +423,7 @@ export class State {
         else if (!this.bad.has(owner[1])) this.bad.set(owner[1], `class ${owner[1]} field ${owner[2]}: ${e.message}`);
       }
     }
+    this.closeBad();
     c.UD.forEach((ud, uid) => {
       if (ud === null) {
         c.UD[uid] = () => {
@@ -489,15 +599,9 @@ export class State {
   /** Runs a call on this thread. The result is read straight from the shared
    * output buffer: the generated code decodes it before any other call (no
    * user code runs in between). */
-  callSync(fi: number, args: Uint8Array, opts: CallOptions | null | undefined, fqn: string): Reader {
+  callSync(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string): Reader {
     const fid = this.fid(fi, fqn);
-    if (opts !== null && opts !== undefined) {
-      checkControls(opts);
-      if (opts.signal?.aborted) throw abortError(fqn, "aborted before the call started");
-      if (opts.timeoutMs !== null && opts.timeoutMs !== undefined) {
-        return this.callSyncTimeout(fid, args, checkTimeout(opts.timeoutMs), fqn);
-      }
-    }
+    if (ctl !== null && ctl.timeoutMs !== null) return this.callSyncTimeout(fid, args, ctl.timeoutMs, fqn);
     const res = this.res;
     const rc = this.lib.callSync(0, fid, args, args.length, 0, this.out, OUT_CAP, res);
     const status = res.readUInt32LE(8);
@@ -553,21 +657,15 @@ export class State {
 
   /** Every async call runs on a library worker and its result comes through
    * the event pump, so the event loop never runs BAML code. */
-  async callAsync(fi: number, args: Uint8Array, opts: CallOptions | null | undefined, fqn: string): Promise<Reader> {
+  async callAsync(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string): Promise<Reader> {
     const fid = this.fid(fi, fqn);
     if (process.versions.bun !== undefined) {
       throw new NativeUnavailableError(
         `\`${fqn}\`: async calls under Bun are not available on the native back end yet (the event pump watches the library's pipe with node:net, which Bun does not deliver); use the _sync function`,
       );
     }
-    let signal: AbortSignal | null = null;
-    let timeoutMs: number | null = null;
-    if (opts !== null && opts !== undefined) {
-      checkControls(opts);
-      signal = opts.signal ?? null;
-      if (opts.timeoutMs !== null && opts.timeoutMs !== undefined) timeoutMs = checkTimeout(opts.timeoutMs);
-    }
-    if (signal?.aborted) throw abortError(fqn, "aborted before the call started");
+    const signal = ctl?.signal ?? null;
+    const timeoutMs = ctl?.timeoutMs ?? null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let onAbort: (() => void) | null = null;
     let cid = 0;
@@ -594,6 +692,9 @@ export class State {
           }
         };
         signal.addEventListener("abort", onAbort, { once: true });
+        // Aborted while the arguments were encoded (a getter can abort):
+        // the event has fired already.
+        if (ABORTED.call(signal)) onAbort();
       }
     });
     try {
@@ -698,28 +799,6 @@ function timeoutError(fqn: string, timeoutMs: number): BamlAbortError {
 
 const CONTROLS = new Set(["trace", "cancel", "timeoutMs", "signal"]);
 
-/** `$baml` controls, checked as today's SDK checks them: `timeoutMs` and
- * `signal` are honoured; a `cancel` token needs handles, which the library
- * does not have yet. `trace` must be null: a trace context comes from
- * `trace.current_context`, which the native back end does not have yet, so
- * any other value is refused as today's SDK refuses a value that is not a
- * trace context. */
-function checkControls(opts: CallOptions): void {
-  if (typeof opts !== "object" || Array.isArray(opts)) throw new TypeError("$baml must be an object");
-  for (const k of Object.keys(opts)) {
-    if (!CONTROLS.has(k)) throw new TypeError(`unknown $baml control \`${k}\``);
-  }
-  if (opts.cancel !== null && opts.cancel !== undefined) {
-    unavailable("`$baml.cancel` (cancel tokens are handles)");
-  }
-  if (opts.trace !== null && opts.trace !== undefined) {
-    throw new TypeError("$baml.trace must be a trace context (the native back end has none yet: trace.current_context is not available)");
-  }
-  if (opts.signal !== null && opts.signal !== undefined && !(opts.signal instanceof AbortSignal)) {
-    throw new TypeError("$baml.signal must be an AbortSignal");
-  }
-}
-
 function checkTimeout(timeoutMs: unknown): number {
   if (typeof timeoutMs !== "number" || !Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647) {
     throw new RangeError("timeoutMs must be an integer in 0…2147483647");
@@ -772,13 +851,20 @@ let state: State | null = null;
 let loadError: unknown = null;
 let options = { path: null as string | null, workers: 0, maxCalls: 0 };
 
-/** The directory of this file, in an ES module or a CommonJS one (without
- * `import.meta`, which a CommonJS build cannot contain). */
+/** The directory of the file this code is in (the package's runtime, or a
+ * bundle that contains it), in an ES module or a CommonJS one, without
+ * `import.meta` (a CommonJS build cannot contain it). Read from this
+ * function's own stack frame, parsed from the end so a `)` or `:` in the
+ * path does not cut it; a global `__dirname` (set by `node -e` and ESM
+ * shims) is only a fallback. */
 function hereDir(): string {
+  const lines = (new Error().stack ?? "").split("\n");
+  // This function's frame (the first one, if a minifier renamed it).
+  const frame = lines.find((l) => l.includes("hereDir")) ?? lines[1];
+  const m = frame?.match(/((?:file:\/\/)?\/.*):\d+:\d+\)?\s*$/);
+  if (m) return path.dirname(m[1].startsWith("file://") ? fileURLToPath(m[1]) : m[1]);
   if (typeof __dirname === "string") return __dirname;
-  const frame = (new Error().stack ?? "").split("\n").find((l) => l.includes("_baml_native"));
-  const m = frame?.match(/(?:file:\/\/)?(\/[^:)]*_baml_native\.[cm]?[jt]s)/);
-  return m ? path.dirname(decodeURIComponent(m[1])) : process.cwd();
+  return process.cwd();
 }
 
 function defaultLibraryPath(): string {
@@ -825,10 +911,10 @@ export function prepare(fi: number, fqn: string): void {
   if (st.fids[fi] < 0) st.unavailable(fi, fqn);
 }
 
-export function callSync(fi: number, args: Uint8Array, opts: CallOptions | null | undefined, fqn: string): Reader {
-  return (state ?? ensure()).callSync(fi, args, opts, fqn);
+export function callSync(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string): Reader {
+  return (state ?? ensure()).callSync(fi, args, ctl, fqn);
 }
 
-export function callAsync(fi: number, args: Uint8Array, opts: CallOptions | null | undefined, fqn: string): Promise<Reader> {
-  return (state ?? ensure()).callAsync(fi, args, opts, fqn);
+export function callAsync(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string): Promise<Reader> {
+  return (state ?? ensure()).callAsync(fi, args, ctl, fqn);
 }

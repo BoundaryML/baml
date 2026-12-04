@@ -42,7 +42,11 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
   // a CommonJS build cannot contain), resolve from the package's directory,
   // then from the working directory.
   const from = (dir: string) => createRequire(path.join(dir, "__baml_native_resolve__.js"));
-  const loaders = typeof require === "function" ? [require] : [from(packageDir), from(process.cwd())];
+  // Every loader in turn: an ES module bundle (esbuild) defines a `require`
+  // that throws, so a defined `require` is no reason to stop.
+  const loaders: ((id: string) => any)[] = [];
+  if (typeof require === "function") loaders.push(require);
+  loaders.push(from(packageDir), from(process.cwd()));
   let koffi: any;
   let failure: unknown = null;
   for (const load of loaders) {
