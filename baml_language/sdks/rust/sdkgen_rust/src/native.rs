@@ -313,11 +313,11 @@ pub(crate) fn flat_arms<'a>(items: &'a [Ty], analysis: &'a Analysis) -> Vec<&'a 
     out.into_iter().map(|(ty, _)| ty).collect()
 }
 
-/// What makes two union members the same type for the library: the type
-/// with aliases looked through, enum variants spelled in full.
+/// What makes two union members the same type for the library: its shape,
+/// with aliases looked through (an enum variant is its enum's type there).
 fn member_key(ty: &Ty, analysis: &Analysis) -> String {
     let mut out = String::new();
-    write_shape_as(&mut out, ty, analysis, true);
+    write_shape(&mut out, ty, analysis);
     out
 }
 
@@ -342,18 +342,7 @@ fn nullable_member(ty: &Ty, analysis: &Analysis) -> bool {
 /// Classes and enums are spelled by name (`@Name`): their bodies have their
 /// own shapes ([`type_shape`]), checked per type.
 fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
-    write_shape_as(out, ty, analysis, false);
-}
-
-/// [`write_shape`]; `exact` also spells an enum variant's name.
-fn write_shape_as(out: &mut String, ty: &Ty, analysis: &Analysis, exact: bool) {
-    let write_shape = |out: &mut String, ty: &Ty, analysis: &Analysis| {
-        write_shape_as(out, ty, analysis, exact);
-    };
     match resolve(ty, analysis) {
-        Ty::EnumVariant(name, variant) if exact => {
-            let _ = write!(out, "@{}.{variant}", library_name(name));
-        }
         Ty::Int => out.push_str("int"),
         Ty::Float => out.push_str("float"),
         Ty::Bool => out.push_str("bool"),
@@ -894,6 +883,30 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
             quote! { r.bigint()? },
         ),
         Ty::Null => read(quote! { ::baml_bridge::tag::NULL }, quote! { () }),
+        // A literal: its tag, then the value must be the literal's.
+        Ty::Literal(lit, ..) => {
+            let (tag, matches) = match lit {
+                baml_base::Literal::String(s) => {
+                    let s = s.as_str();
+                    (quote! { STRING }, quote! { r.string()? == #s })
+                }
+                baml_base::Literal::Int(i) => (quote! { INT }, quote! { r.i64()? == #i }),
+                baml_base::Literal::Bool(b) => (quote! { BOOL }, quote! { r.bool()? == #b }),
+                baml_base::Literal::Bigint(_) => {
+                    let value = literal(lit);
+                    (quote! { BIGINT }, quote! { r.bigint()? == #value })
+                }
+                baml_base::Literal::Float(_) => return None,
+            };
+            let value = literal(lit);
+            quote! {
+                if r.u8()? == ::baml_bridge::tag::#tag && #matches {
+                    ::std::option::Option::Some(#value)
+                } else {
+                    ::std::option::Option::None
+                }
+            }
+        }
         Ty::Unknown => quote! { ::std::option::Option::Some(::baml_bridge::decode_dynamic(r)?) },
         Ty::List(inner) => {
             let item = thrown(inner, ctx)?;
@@ -1194,6 +1207,15 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
     });
     let mut dyn_arms = Vec::new();
     let mut typed_arms = Vec::new();
+    // When every member is one type for the library (`A9 | bool` with
+    // `type A9 = bool | null`), `describe` lists that type and the typed
+    // form is that type's, not self-describing.
+    let mut single_arms = Vec::new();
+    let presence = if wire_optional {
+        quote! { w.bool(true); }
+    } else {
+        quote! {}
+    };
     let mut decode_arms = Vec::new();
     let mut null_value = None;
     // Member indexes are over the union's flat member list (`flat_arms`):
@@ -1249,6 +1271,15 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                     Self::#variant(::std::option::Option::None) => w.bool(false),
                     Self::#variant(::std::option::Option::Some(__value)) => { w.bool(true); #dynamic }
                 });
+                let present = match resolve(ty, analysis) {
+                    Ty::Union(items) => Ty::Union(unions::strip_null(items).0.into()),
+                    other => other.clone(),
+                };
+                let typed = encode(&present, &quote! { __value }, ctx);
+                single_arms.push(quote! {
+                    Self::#variant(::std::option::Option::None) => w.bool(false),
+                    Self::#variant(::std::option::Option::Some(__value)) => { w.bool(true); #typed }
+                });
                 null_value
                     .get_or_insert_with(|| quote! { Self::#variant(::std::option::Option::None) });
                 for (i, j) in &owned[k] {
@@ -1260,6 +1291,8 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                 let dynamic = encode_dynamic(ty, &quote! { __value }, ctx);
                 dyn_arms.push(quote! { Self::#variant(__value) => { #dynamic } });
                 typed_arms.push(quote! { Self::#variant(__value) => { w.bool(true); #dynamic } });
+                let typed = encode(ty, &quote! { __value }, ctx);
+                single_arms.push(quote! { Self::#variant(__value) => { #presence #typed } });
                 for (i, j) in &owned[k] {
                     let value = member_value(ty, *j, ctx);
                     decode_arms.push(quote! { #i => Self::#variant(#value) });
@@ -1273,6 +1306,7 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                 typed_arms.push(quote! {
                     Self::#variant => { w.bool(true); w.u8(::baml_bridge::tag::STRING); w.str(#value); }
                 });
+                single_arms.push(quote! { Self::#variant => { #presence w.str(#value); } });
                 if let [(i, _)] = owned[k].as_slice() {
                     decode_arms.push(quote! { #i => Self::#variant });
                 }
@@ -1287,10 +1321,11 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
     } else {
         quote! { r.u32()? }
     };
+    let single_encode = (arity == 1).then(|| quote! { match self { #(#single_arms)* } });
     let (encode_body, decode_body, union_impl) = if wire_optional {
         let null_value = null_value.expect("a wire-optional union has a nullable member");
         (
-            quote! { match self { #(#typed_arms)* } },
+            single_encode.unwrap_or_else(|| quote! { match self { #(#typed_arms)* } }),
             quote! {
                 if r.bool()? {
                     let __index = #read_index;
@@ -1312,14 +1347,25 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
             },
         )
     } else {
+        let encode_present = single_encode.is_some().then(|| {
+            quote! {
+                fn encode_present(&self, w: &mut ::baml_bridge::Writer<'_>) {
+                    w.bool(true);
+                    ::baml_bridge::codec::Encode::encode(self, w);
+                }
+            }
+        });
         (
-            quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(self, w); },
+            single_encode.unwrap_or_else(
+                || quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(self, w); },
+            ),
             quote! {
                 let __index = #read_index;
                 <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r)
             },
             quote! {
                 impl ::baml_bridge::codec::Union for #ident {
+                    #encode_present
                     fn decode_present(r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
                         let __index = #read_index;
                         <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r)

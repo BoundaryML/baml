@@ -339,6 +339,10 @@ function th_unrel(k: int) -> int throws Unrel { throw Unrel { z: k } }
 function th_tuple(k: int) -> int throws (int, string) { throw (k, "t") }
 function th_tuples(k: int) -> int throws (Unrel, int[])[] { throw [(Unrel { z: k }, [k, k])] }
 function plain(k: int) -> int { k + 1 }
+type LitA = "a"
+function th_lit(k: int) -> int throws LitA { throw "a" }
+function th_lit_int(k: int) -> int throws 3 { throw 3 }
+function th_lit_bool(k: int) -> int throws true { throw true }
 "#;
 
 const THROWN_HOST: &str = r#"
@@ -366,6 +370,9 @@ fn main() {
     show("th_tuple", th_tuple_sync(5));
     show("th_tuples", th_tuples_sync(5));
     show("plain", plain_sync(5));
+    show("th_lit", th_lit_sync(5));
+    show("th_lit_int", th_lit_int_sync(5));
+    show("th_lit_bool", th_lit_bool_sync(5));
 }
 "#;
 
@@ -404,6 +411,9 @@ fn thrown_values_that_reach_a_changed_type_are_refused() {
         ("th_tuple", "Thrown((5, \"t\"))"),
         ("th_tuples", "Thrown([(Unrel { z: 5 }, [5, 5])])"),
         ("plain", "Ok(6)"),
+        ("th_lit", "Thrown(\"a\")"),
+        ("th_lit_int", "Thrown(3)"),
+        ("th_lit_bool", "Thrown(true)"),
     ] {
         assert_eq!(line(&out, label), value, "{label}, same library:\n{out}");
     }
@@ -449,6 +459,20 @@ function rep_alias(k: int) -> A1 | bool { if (k == 0) { return true } k }
 function rep_alias_list(k: int) -> (A1 | bool)[] { [k, true] }
 function null_twice(k: int) -> AN | null { if (k == 0) { return null } k }
 function null_twice_list(k: int) -> (AN | null)[] { [null, k] }
+
+type A9 = bool | null
+class C0 { a int }
+type A12 = null | C0
+class HoldOne {
+  v A9 | bool
+  l (A12 | C0)[]
+  m map<string, A9 | bool>
+}
+function one_mk(k: int) -> A9 | bool { if (k == 0) { return null } true }
+function one_id(x: A9 | bool) -> A9 | bool { x }
+function one_cls(x: A12 | C0) -> A12 | C0 { x }
+function one_hold(h: HoldOne) -> HoldOne { h }
+function one_th(k: int) -> int throws A9 | bool { throw true }
 "#;
 
 const UNIONS_HOST: &str = r#"
@@ -456,6 +480,7 @@ use baml_sdk::*;
 fn show<T: std::fmt::Debug, E: std::fmt::Debug>(label: &str, r: Result<T, baml_bridge::Error<E>>) {
     match r {
         Ok(v) => println!("{label}: Ok({v:?})"),
+        Err(baml_bridge::Error::Thrown { value, .. }) => println!("{label}: Thrown({value:?})"),
         Err(e) => println!("{label}: Err({e:?})"),
     }
 }
@@ -467,6 +492,21 @@ fn main() {
     show("null_twice null", null_twice_sync(0));
     show("null_twice 5", null_twice_sync(5));
     show("null_twice_list", null_twice_list_sync(5));
+    show("one_mk null", one_mk_sync(0));
+    show("one_mk true", one_mk_sync(1));
+    show("one_id bool", one_id_sync(A9OrBool::Bool(false)));
+    show("one_id null", one_id_sync(A9OrBool::A9(None)));
+    show("one_cls class", one_cls_sync(A12OrC0::C0(C0 { a: 1 })));
+    show("one_cls null", one_cls_sync(A12OrC0::A12(None)));
+    let mut m = baml_bridge::Map::new();
+    m.insert("k".to_string(), A9OrBool::Bool(false));
+    let h = HoldOne {
+        v: A9OrBool::Bool(true),
+        l: vec![A12OrC0::C0(C0 { a: 1 }), A12OrC0::A12(None)],
+        m,
+    };
+    show("one_hold", one_hold_sync(&h));
+    show("one_th", one_th_sync(0));
 }
 "#;
 
@@ -491,6 +531,28 @@ fn unions_with_repeated_members_and_nested_nulls_decode() {
     assert_eq!(
         line(&out, "null_twice_list"),
         "Ok([None, Some(Some(5))])",
+        "{out}"
+    );
+    // `A9 | bool` and `A12 | C0` are one type each for the library
+    // (`bool?`, `C0?`): no member index either way, and the first member
+    // that has the value (`A9`, `A12`) gets it, as on the bridge.
+    assert_eq!(line(&out, "one_mk null"), "Ok(A9(None))", "{out}");
+    assert_eq!(line(&out, "one_mk true"), "Ok(A9(Some(true)))", "{out}");
+    assert_eq!(line(&out, "one_id bool"), "Ok(A9(Some(false)))", "{out}");
+    assert_eq!(line(&out, "one_id null"), "Ok(A9(None))", "{out}");
+    assert_eq!(
+        line(&out, "one_cls class"),
+        "Ok(A12(Some(C0 { a: 1 })))",
+        "{out}"
+    );
+    assert_eq!(line(&out, "one_cls null"), "Ok(A12(None))", "{out}");
+    assert_eq!(
+        line(&out, "one_hold"),
+        r#"Ok(HoldOne { v: A9(Some(true)), l: [A12(Some(C0 { a: 1 })), A12(None)], m: {"k": A9(Some(false))} })"#,
+        "{out}"
+    );
+    assert!(
+        line(&out, "one_th").starts_with("Thrown(A9(Some(true)))"),
         "{out}"
     );
 }
