@@ -343,3 +343,89 @@ fn nested_union_bytes_are_rewritten_to_the_flat_layout() {
     want.push(1);
     assert_eq!(out, want);
 }
+
+/// The reviewer's NC1 programs: the library's `Inner` has its fields
+/// reordered and `Col` its variants; classes that only reach them, through a
+/// field, a list, a map, an optional or another class, are unusable too.
+#[test]
+fn a_class_that_reaches_a_changed_class_or_enum_is_unusable() {
+    let inner = |id: u32| json!({"kind": "class", "id": id, "name": "Inner"});
+    let describe = json!({
+        "format": 2,
+        "functions": [],
+        "types": [
+            {"id": 0, "kind": "class", "name": "Inner", "qualified_name": "Inner", "fields": [
+                {"name": "b", "type": {"kind": "int"}}, {"name": "a", "type": {"kind": "int"}}]},
+            {"id": 1, "kind": "class", "name": "TE", "qualified_name": "TE", "fields": [
+                {"name": "i", "type": inner(0)}]},
+            {"id": 2, "kind": "class", "name": "TL", "qualified_name": "TL", "fields": [
+                {"name": "l", "type": {"kind": "list", "of": inner(0)}},
+                {"name": "m", "type": {"kind": "map", "key": {"kind": "string"}, "value": inner(0)}},
+                {"name": "o", "type": {"kind": "optional", "of": inner(0)}}]},
+            {"id": 3, "kind": "class", "name": "Wrap", "qualified_name": "Wrap", "fields": [
+                {"name": "w", "type": {"kind": "class", "id": 1, "name": "TE"}}]},
+            {"id": 4, "kind": "enum", "name": "Col", "qualified_name": "Col", "variants": ["Y", "X"]},
+            {"id": 5, "kind": "class", "name": "TE2", "qualified_name": "TE2", "fields": [
+                {"name": "c", "type": {"kind": "enum", "id": 4, "name": "Col"}}]},
+            {"id": 6, "kind": "class", "name": "Fine", "qualified_name": "Fine", "fields": [
+                {"name": "x", "type": {"kind": "int"}}]}
+        ]
+    });
+    let types: &'static [TypeDecl] = Box::leak(Box::new([
+        TypeDecl {
+            name: "Inner",
+            shape: "{a:int,b:int}",
+        },
+        TypeDecl {
+            name: "TE",
+            shape: "{i:@Inner}",
+        },
+        TypeDecl {
+            name: "TL",
+            shape: "{l:@Inner[],m:map<string,@Inner>,o:@Inner?}",
+        },
+        TypeDecl {
+            name: "Wrap",
+            shape: "{w:@TE}",
+        },
+        TypeDecl {
+            name: "Col",
+            shape: "#(X,Y)",
+        },
+        TypeDecl {
+            name: "TE2",
+            shape: "{c:@Col}",
+        },
+        TypeDecl {
+            name: "Fine",
+            shape: "{x:int}",
+        },
+    ]));
+    let program: &'static Program = Box::leak(Box::new(Program {
+        functions: &[],
+        types,
+    }));
+    let l = Linked::new(program, &describe);
+    for index in 0..6 {
+        let id = u32::try_from(index).unwrap();
+        assert!(
+            matches!(l.is_type(id, index), Err(DecodeError::TypeMismatch { .. })),
+            "type {index} must be refused"
+        );
+        let (_, error) = write(&l, |w| {
+            w.type_id(index);
+        });
+        assert!(
+            matches!(error, Some(EncodeError::TypeMismatch { .. })),
+            "{error:?}"
+        );
+    }
+    assert_eq!(l.is_type(6, 6), Ok(true));
+    let te = l.type_error(1).unwrap();
+    assert!(
+        te.contains("`TE` holds a type") && te.contains("`Inner` differs"),
+        "{te}"
+    );
+    let te2 = l.type_error(5).unwrap();
+    assert!(te2.contains("`Col` differs"), "{te2}");
+}

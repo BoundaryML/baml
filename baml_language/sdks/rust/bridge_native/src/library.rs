@@ -286,6 +286,30 @@ impl Linked {
                 })
             })
             .collect();
+        // A class is unusable when anything its fields reach is: a value of
+        // it (thrown, sent, or read back) would hold the changed type. The
+        // walk is transitive, so one pass over the own errors is the fixed
+        // point.
+        linked.type_errors = (0..linked.type_errors.len())
+            .map(|index| {
+                if let Some(own) = &linked.type_errors[index] {
+                    return Some(own.clone());
+                }
+                let id = linked.type_ids[index]?;
+                let mut reached = Vec::new();
+                if let Some(TypeKind::Class(fields)) = linked.described(id).map(|d| &d.kind) {
+                    for (_, t) in fields {
+                        check::mentions(t, &mut reached);
+                    }
+                }
+                linked.reached_type_error(reached).map(|reason| {
+                    format!(
+                        "`{}` holds a type this SDK reads differently: {reason}",
+                        program.types[index].name
+                    )
+                })
+            })
+            .collect();
         // Classes whose values hold a union the library nests (and the SDK
         // reads flat), directly or through another class.
         let mut nested: std::collections::HashSet<u32> = std::collections::HashSet::new();
@@ -645,8 +669,12 @@ enum Slot {
 #[derive(Default)]
 struct Calls {
     slots: HashMap<u64, Slot>,
-    /// Why the event thread stopped; once set, no async call starts.
-    stopped: Option<String>,
+    /// Whether an event thread runs now.
+    reader_running: bool,
+    /// Why the last event thread stopped, and the library generation it
+    /// served. No async call starts until the library reports another
+    /// generation (it was started again).
+    stopped: Option<(Option<u64>, String)>,
 }
 
 /// The process-wide state of one loaded library image, shared by every
@@ -657,7 +685,6 @@ struct Calls {
 struct Shared {
     api: Api,
     calls: Mutex<Calls>,
-    reader: OnceLock<Result<(), SdkError>>,
     lib: libloading::Library,
 }
 
@@ -742,7 +769,6 @@ impl Shared {
         let shared: &'static Shared = Box::leak(Box::new(Shared {
             api,
             calls: Mutex::new(Calls::default()),
-            reader: OnceLock::new(),
             lib,
         }));
         loaded.push(shared);
@@ -774,52 +800,93 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The library's counters as JSON (`calls_in_flight`, `generation`, ...).
+    fn stats(&self) -> String {
+        // SAFETY: a null buffer asks for the length.
+        let mut n = unsafe { (self.api.stats)(std::ptr::null_mut(), 0) };
+        loop {
+            let mut out = vec![0u8; n];
+            // SAFETY: `out` holds `n` writable bytes.
+            let written = unsafe { (self.api.stats)(out.as_mut_ptr(), n) };
+            // The counters can grow between the two calls: copy again.
+            if written <= n {
+                out.truncate(written);
+                return String::from_utf8_lossy(&out).into_owned();
+            }
+            n = written;
+        }
+    }
+
+    /// The library's generation: a counter that goes up at every successful
+    /// `baml_lib_init` in the process and never repeats. `None` from a
+    /// library that does not report it.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn generation(&self) -> Option<u64> {
+        serde_json::from_str::<Json>(&self.stats()).ok()?["generation"].as_u64()
+    }
+
+    /// Makes sure an event thread serves the library's current generation.
+    /// After a thread stopped, a new one starts only once the library was
+    /// started again (another generation).
     fn start_reader(&'static self) -> Result<(), SdkError> {
-        self.reader
-            .get_or_init(|| {
-                #[cfg(unix)]
-                {
-                    // SAFETY: plain query.
-                    let fd = unsafe { (self.api.wake_fd)() };
-                    if fd < 0 {
-                        return Err(SdkError::new("the BAML library has no wake descriptor"));
-                    }
-                    std::thread::Builder::new()
-                        .name("baml-native-events".to_string())
-                        .spawn(move || self.run_reader(fd))
-                        .map(|_| ())
-                        .map_err(|e| SdkError::new(format!("cannot start the event thread: {e}")))
-                }
-                #[cfg(not(unix))]
-                {
-                    Err(SdkError::new(
-                        "async calls on the native back end need a Unix platform for now; \
-                         call the `_sync` functions",
-                    ))
-                }
-            })
-            .clone()
+        #[cfg(unix)]
+        {
+            let mut calls = self.calls();
+            if calls.reader_running {
+                return Ok(());
+            }
+            let generation = self.generation();
+            if let Some((stopped, reason)) = &calls.stopped
+                && (generation.is_none() || generation == *stopped)
+            {
+                return Err(SdkError::new(format!(
+                    "the BAML library's event thread stopped: {reason}"
+                )));
+            }
+            // SAFETY: plain query.
+            let fd = unsafe { (self.api.wake_fd)() };
+            if fd < 0 {
+                return Err(SdkError::new("the BAML library is not running"));
+            }
+            std::thread::Builder::new()
+                .name("baml-native-events".to_string())
+                .spawn(move || self.run_reader(fd, generation))
+                .map_err(|e| SdkError::new(format!("cannot start the event thread: {e}")))?;
+            calls.reader_running = true;
+            calls.stopped = None;
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            Err(SdkError::new(
+                "async calls on the native back end need a Unix platform for now; \
+                 call the `_sync` functions",
+            ))
+        }
     }
 
     /// The event thread. When it has to stop (the library shut down, an
     /// unknown return code, a poll error, a panic), every call still in
     /// flight fails with the reason and no async call starts after that.
     #[cfg(unix)]
-    fn run_reader(&self, fd: c_int) {
-        let reason =
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.read_events(fd))) {
-                Ok(reason) => reason,
-                Err(_) => "the event thread panicked".to_string(),
-            };
-        self.stop(&reason);
+    fn run_reader(&self, fd: c_int, generation: Option<u64>) {
+        let reason = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.read_events(fd, generation)
+        })) {
+            Ok(reason) => reason,
+            Err(_) => "the event thread panicked".to_string(),
+        };
+        self.stop(generation, &reason);
     }
 
     /// Takes every queued event and wakes the future of its call; waits on
     /// the wake descriptor when the queue is empty. Returns why it stopped.
     #[cfg(unix)]
-    fn read_events(&self, fd: c_int) -> String {
+    fn read_events(&self, fd: c_int, generation: Option<u64>) -> String {
         const SMALL: usize = 64 * 1024;
+        const CHECK: std::time::Duration = std::time::Duration::from_secs(1);
         let mut buf = vec![0u8; SMALL];
+        let mut checked = std::time::Instant::now();
         loop {
             loop {
                 let mut ev = Event::default();
@@ -850,11 +917,21 @@ impl Shared {
             // SAFETY: one valid pollfd. A timeout, because on macOS closing
             // the descriptor (`baml_lib_shutdown`) does not wake `poll`.
             let rc = unsafe { libc::poll(&raw mut pfd, 1, 1000) };
-            if rc == 0 {
+            // At least once a second, even while events keep coming: has the
+            // library shut down, or shut down and started again? The wake
+            // descriptor's number can be reused by the new start, so the
+            // generation is what tells.
+            if rc == 0 || checked.elapsed() >= CHECK {
+                checked = std::time::Instant::now();
                 // SAFETY: plain query; -1 once the library shut down.
                 if unsafe { (self.api.wake_fd)() } != fd {
                     return "the library shut down".to_string();
                 }
+                if generation.is_some() && self.generation() != generation {
+                    return "the library was shut down and started again".to_string();
+                }
+            }
+            if rc == 0 {
                 continue;
             }
             if rc < 0 {
@@ -890,12 +967,14 @@ impl Shared {
         }
     }
 
-    /// Fails every call in flight with `reason` and refuses new ones.
+    /// Fails every call in flight with `reason`, and refuses new async
+    /// calls until the library reports another generation than `generation`.
     #[cfg_attr(not(unix), allow(dead_code))]
-    fn stop(&self, reason: &str) {
+    fn stop(&self, generation: Option<u64>, reason: &str) {
         let wakers: Vec<Waker> = {
             let mut calls = self.calls();
-            calls.stopped = Some(reason.to_string());
+            calls.reader_running = false;
+            calls.stopped = Some((generation, reason.to_string()));
             calls
                 .slots
                 .values_mut()
@@ -936,20 +1015,7 @@ impl Library {
 
     /// The library's counters as JSON (`calls_in_flight`, ...).
     pub fn stats(&self) -> String {
-        let api = &self.shared.api;
-        // SAFETY: a null buffer asks for the length.
-        let mut n = unsafe { (api.stats)(std::ptr::null_mut(), 0) };
-        loop {
-            let mut out = vec![0u8; n];
-            // SAFETY: `out` holds `n` writable bytes.
-            let written = unsafe { (api.stats)(out.as_mut_ptr(), n) };
-            // The counters can grow between the two calls: copy again.
-            if written <= n {
-                out.truncate(written);
-                return String::from_utf8_lossy(&out).into_owned();
-            }
-            n = written;
-        }
+        self.shared.stats()
     }
 
     /// Why the SDK's function number `index` cannot be called, if it cannot.
@@ -1211,7 +1277,11 @@ impl Future for CallFuture {
         let shared = self.shared;
         let mut calls = shared.calls();
         let Some(call) = self.call else {
-            if let Some(reason) = &calls.stopped {
+            if !calls.reader_running {
+                let reason = calls
+                    .stopped
+                    .as_ref()
+                    .map_or("it is not running", |(_, reason)| reason.as_str());
                 return Poll::Ready(Err(SdkError::new(format!(
                     "the BAML library's event thread stopped: {reason}"
                 ))));

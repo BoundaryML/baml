@@ -846,6 +846,41 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
                 }
             }
         }
+        Ty::Tuple(items) => {
+            let count = items.len();
+            let reads = items
+                .iter()
+                .map(|item| thrown(item, ctx))
+                .collect::<Option<Vec<_>>>()?;
+            let parts: Vec<_> = (0..count).map(|i| quote::format_ident!("__t{i}")).collect();
+            let values: Vec<_> = (0..count).map(|i| quote::format_ident!("__v{i}")).collect();
+            quote! {
+                if r.u8()? == ::baml_bridge::tag::TUPLE && r.count()? == #count {
+                    let mut __all = true;
+                    #(
+                        let #parts = if __all {
+                            let __read = #reads;
+                            __all = __read.is_some();
+                            __read
+                        } else {
+                            ::std::option::Option::None
+                        };
+                    )*
+                    if __all {
+                        match (#(#parts,)*) {
+                            (#(::std::option::Option::Some(#values),)*) => {
+                                ::std::option::Option::Some((#(#values,)*))
+                            }
+                            _ => ::std::option::Option::None,
+                        }
+                    } else {
+                        ::std::option::Option::None
+                    }
+                }  else {
+                    ::std::option::Option::None
+                }
+            }
+        }
         Ty::Map { value, .. } => {
             let item = thrown(value, ctx)?;
             quote! {
