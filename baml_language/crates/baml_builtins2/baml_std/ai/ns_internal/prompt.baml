@@ -40,6 +40,7 @@ function validate_output_type(return_type: reflect.Type) -> void
 }
 
 /// Render a return type's schema with the default output-format options.
+//baml:effects none
 function render_output_format(return_type: reflect.Type) -> string throws never {
     $rust_io_function
 }
@@ -51,6 +52,7 @@ function render_output_format(return_type: reflect.Type) -> string throws never 
 /// no JSON form, which `baml.json.schema` drops. A model returns the media it
 /// generates as content of its own, never inside its text, so a client that
 /// holds the answer to a JSON Schema rejects an output type that can.
+//baml:effects none
 function reaches_media(t: reflect.Type) -> bool throws baml.errors.Unsupported {
     $rust_io_function
 }
@@ -60,6 +62,7 @@ function reaches_media(t: reflect.Type) -> bool throws baml.errors.Unsupported {
 type OutputFormat = root.OutputFormat;
 
 /// Build the output-format handle used by render contexts.
+//baml:effects none
 function build_output_format(return_type: reflect.Type) -> OutputFormat throws never {
     $rust_io_function
 }
@@ -92,6 +95,7 @@ function make_cache(args: baml.json.json = null) -> root.CacheDelimiter throws n
 
 /// Look up an LLM function's declared return type. Retained for type-reflection
 /// compatibility; the `ai.Agent` path uses lexical type arguments instead.
+//baml:effects none
 function get_return_type(function_name: string) -> reflect.Type throws baml.errors.InvalidArgument {
     $rust_io_function
 }

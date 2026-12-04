@@ -25,7 +25,8 @@ pub use ast::*;
 pub use baml_base::escape::unescape_string_literal;
 pub use companions::is_injected_llm_param;
 pub use lower_cst::{
-    SHORTHAND_PROVIDERS, is_init_test_function, synthesize_test_list_let, test_file_global_name,
+    SHORTHAND_PROVIDERS, init_test_key_from_path, is_init_test_function, synthesize_test_list_let,
+    test_file_global_name, test_site_key,
 };
 pub use lower_expr_body::EnvVarRef;
 pub use lowering_diagnostic::LoweringDiagnostic;
@@ -1189,6 +1190,7 @@ function Broken(: int, b: string = "x") -> string {
         let source = r#"
 class Response {
   @@internal.uses(engine_ctx)
+  //baml:effects Net
   function text(self) -> string throws baml.errors.Io {
     $rust_io_function
   }
@@ -1438,8 +1440,107 @@ class Array<T> {
     }
 
     #[test]
+    fn rust_io_function_effects_are_declared_or_rejected() {
+        use crate::ast::{EffectTag, EffectTags};
+        let (items, diags) = parse_and_lower_with_diagnostics(
+            r#"
+//baml:effects FsRead Net
+function tagged() -> string { $rust_io_function }
+
+//baml:effects none
+function pure() -> string { $rust_io_function }
+
+function untagged() -> string { $rust_io_function }
+"#,
+        );
+        let effects: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Function(f) => Some((f.name.as_str().to_string(), f.effects)),
+                _ => None,
+            })
+            .collect();
+        let read_net = EffectTags::NONE
+            .with(EffectTag::FsRead)
+            .with(EffectTag::Net);
+        assert_eq!(
+            effects,
+            [
+                ("tagged".to_string(), Some(read_net)),
+                ("pure".to_string(), Some(EffectTags::NONE)),
+                ("untagged".to_string(), None),
+            ]
+        );
+        assert!(
+            matches!(
+                diags.as_slice(),
+                [crate::LoweringDiagnostic::IoBuiltinWithoutEffects { .. }]
+            ),
+            "{diags:#?}"
+        );
+    }
+
+    #[test]
+    fn a_native_that_can_call_back_declares_what_it_dispatches() {
+        let (items, diags) = parse_and_lower_with_diagnostics(
+            r#"
+//baml:may_yield
+//baml:dispatches hash eq
+function declared(x: int) -> int { $rust_function }
+
+//baml:may_yield
+function undeclared(x: int) -> int { $rust_function }
+
+//baml:dispatches to_string
+function cannot_call_back(x: int) -> string { $rust_function }
+"#,
+        );
+        let declared = items
+            .iter()
+            .find_map(|item| match item {
+                Item::Function(f) if f.name.as_str() == "declared" => Some(f),
+                _ => None,
+            })
+            .expect("declared");
+        let methods: Vec<&str> = declared.dispatches.expect("declared").iter().collect();
+        assert_eq!(methods, ["eq", "hash"]);
+        let flagged: Vec<bool> = diags
+            .iter()
+            .filter_map(|d| match d {
+                crate::LoweringDiagnostic::MayYieldWithoutDispatches { may_yield, .. } => {
+                    Some(*may_yield)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(flagged, [true, false], "{diags:#?}");
+        assert_eq!(crate::ast::DispatchMethods::parse("hash hash"), None);
+        assert_eq!(crate::ast::DispatchMethods::parse("frobnicate"), None);
+        assert_eq!(
+            crate::ast::DispatchMethods::parse("none"),
+            Some(crate::ast::DispatchMethods::NONE)
+        );
+    }
+
+    #[test]
+    fn effect_directives_parse_known_tags_once() {
+        use crate::ast::{EffectTag, EffectTags};
+        assert_eq!(EffectTags::parse("none"), Some(EffectTags::NONE));
+        assert_eq!(
+            EffectTags::parse(" Clock  Random "),
+            Some(EffectTags::NONE.with(EffectTag::Clock).with(EffectTag::Random))
+        );
+        assert_eq!(EffectTags::parse(""), None);
+        assert_eq!(EffectTags::parse("Clock Clock"), None);
+        assert_eq!(EffectTags::parse("Disk"), None);
+        assert!(!EffectTags::IO.has(EffectTag::Suspend));
+        assert!(EffectTags::IO.has(EffectTag::Console));
+    }
+
+    #[test]
     fn function_body_rust_io_function_produces_builtin_io() {
         let source = r#"
+//baml:effects Env
 function get(key: string) -> string? {
   $rust_io_function
 }

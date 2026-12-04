@@ -46,6 +46,13 @@ Selection options:
   -x, --exclude <EXCLUDE>
           Exclude tests matching a selector. Exclusions take precedence
 
+      --all
+          Run every selected test, not only those the changes since `--since` can affect, and
+          without `--fail-fast` unless it is given.
+
+          `--include` and `--exclude` still apply: `--all -x slow` runs every test but the slow
+          ones. Outside a git repository, `baml test` always runs this way.
+
 Test output options:
       --log <LEVEL>
           Set the BAML log level; overrides BAML_LOG [default: info] [possible values: off, error,
@@ -63,6 +70,32 @@ Execution options:
           Run at most this many test bodies at once.
 
           Defaults to twice the available CPU parallelism.
+
+      --since <REV>
+          Compare with this git revision [default: HEAD].
+
+          Compares the commit REV names with the working tree, including staged, unstaged and
+          untracked files, and runs only the tests the changes can affect: every test whose code, or
+          code it reaches, changed. A test that shares mutable global state, files or other outside
+          state with a changed test also runs. A test that reads input from outside the source
+          (environment variables, the clock, randomness, processes, the network) always runs. Runs
+          every test when a non-`.baml` file under the project root changed, or with `--all`. Tests
+          named with `--include` run whether or not they are affected; `--exclude` composes as
+          usual.
+
+          Tests run most likely affected first: tests that are new or edited, then tests by how
+          directly they call the edited functions.
+
+      --fail-fast[=<MODE>]
+          Stop starting tests after a failure; tests already running finish.
+
+          On by default (`tiered`), except with `--all` or outside a git repository. `tiered` keeps
+          starting tests at least half as likely to be affected by the change as the failing one, so
+          related tests still report; with nothing to compare with it acts as `immediate`.
+          `immediate` starts nothing new. `off` runs every test. A failure inside a testset with a
+          runner (such as `PassRate`) counts only once that testset's own verdict fails.
+
+          [possible values: tiered, immediate, off]
 
 Shutdown options:
       --shutdown-timeout <DURATION>
@@ -119,3 +152,20 @@ PROFILES:
   profile scalar options. Profile args cannot contain --profile, --no-profile,
   --project-dir, --agent-skill-check, --features, --output-format, or --help.
   With no default profile, all tests are selected.
+
+INCREMENTAL TESTING:
+  In a git repository, `baml test` runs only the tests the changes since
+  `--since` (default `HEAD`) can affect, most likely affected first, and stops
+  soon after a failure. `--all` runs every test. In CI, pass the revision the
+  change is based on, such as a pull request's base: `--since "$BASE_SHA"`.
+
+  Selection is conservative. A project can vouch for facts the analysis
+  cannot prove in baml.toml, whatever profile is active:
+
+    [test.incremental]
+    # Tests never affect each other through globals.
+    assume_isolated_globals = true
+    # Effects selection ignores (FsRead, FsWrite, Lock, Net, Process, Env,
+    # Clock, Random, ...): no test runs on every run, shares external state,
+    # or reads the sources because of them.
+    ignore_effects = ["Clock", "FsRead", "Process", "Random"]

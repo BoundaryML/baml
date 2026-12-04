@@ -2946,3 +2946,117 @@ fn generate_without_baml_toml_reports_no_generators() {
         "Expected a missing-generator hint, got: {stderr}",
     );
 }
+
+// ============================================================================
+// `baml test --since` / `--fail-fast`
+// ============================================================================
+
+const CHANGE_AWARE: &str = "\
+function leaf(n: int) -> int {
+    n + 1
+}
+
+function other(n: int) -> int {
+    n
+}
+
+test \"leaf one\" {
+    assert.equal(leaf(1), 2);
+}
+
+test \"leaf two\" {
+    assert.equal(leaf(2), 3);
+}
+
+test \"other\" {
+    assert.equal(other(1), 1);
+}
+";
+
+/// `git` in `dir` with no user or system config, so a developer's signing or
+/// hooks cannot affect the test.
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .status()
+        .expect("git runs");
+    assert!(status.success(), "git {args:?}");
+}
+
+/// Break `leaf` after committing: its tests fail, `other` still passes.
+fn changed_project() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path(), CHANGE_AWARE);
+    git(tmp.path(), &["init", "-q"]);
+    git(tmp.path(), &["add", "."]);
+    git(tmp.path(), &["commit", "-qm", "base"]);
+    create_project(tmp.path(), &CHANGE_AWARE.replace("n + 1", "n + 10"));
+    tmp
+}
+
+#[test]
+fn test_since_with_fail_fast_skips_tests_unrelated_to_the_failure() {
+    let built = &common::baml_cli();
+    let tmp = changed_project();
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &[
+            "test",
+            "--all",
+            "--since",
+            "HEAD",
+            "--fail-fast",
+            "--max-concurrency",
+            "1",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    // Both tests of the edited function run; the unrelated one never starts.
+    assert!(stdout.contains("FAIL root::leaf one"), "{stdout}");
+    assert!(stdout.contains("FAIL root::leaf two"), "{stdout}");
+    assert!(stdout.contains("SKIP root::other"), "{stdout}");
+    assert!(stderr.contains("2 failed, 2 total, 1 skipped"), "{stderr}");
+}
+
+#[test]
+fn test_all_with_since_runs_everything() {
+    let built = &common::baml_cli();
+    let tmp = changed_project();
+    let output = run_baml_cli(built, tmp.path(), &["test", "--all", "--since", "HEAD"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("PASS root::other"), "{stdout}");
+    assert!(!stdout.contains("SKIP"), "{stdout}");
+}
+
+#[test]
+fn test_since_names_an_unknown_revision() {
+    let built = &common::baml_cli();
+    let tmp = changed_project();
+    let output = run_baml_cli(built, tmp.path(), &["test", "--since", "no-such-rev"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("unknown revision `no-such-rev`"),
+        "{stderr}"
+    );
+}

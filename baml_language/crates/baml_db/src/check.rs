@@ -150,6 +150,49 @@ pub fn prime_file_indexes_parallel(db: &ProjectDatabase) {
     });
 }
 
+/// Infer every body of every file (functions, their parameter defaults, and
+/// top-level `let`s) across worker threads, as [`check_files_parallel`] does
+/// in passing. For a caller about to walk every body on one thread (the test
+/// impact and priority analyses of `baml test --since`), which then finds
+/// each inference memoized.
+pub fn prime_inference_parallel(db: &ProjectDatabase) {
+    use baml_compiler2_hir::body::BodyOwnerId;
+
+    const CHUNK: usize = 4;
+
+    prime_file_indexes_parallel(db);
+    let all_files = baml_compiler2_hir::compiler2_all_files(db);
+    let chunks: Vec<&[SourceFile]> = all_files.chunks(CHUNK).collect();
+    let handles: Vec<ProjectDatabase> = chunks.iter().map(|_| db.clone()).collect();
+    rayon::scope(move |s| {
+        for (chunk, db) in chunks.into_iter().zip(handles) {
+            s.spawn(move |_| {
+                for &file in chunk {
+                    let functions = baml_compiler2_hir::item_data::file_functions(&db, file);
+                    let owners = functions
+                        .iter()
+                        .flat_map(|&function| {
+                            [
+                                BodyOwnerId::Function(function),
+                                BodyOwnerId::ParameterDefaults(function),
+                            ]
+                        })
+                        .chain(
+                            baml_compiler2_hir::item_data::file_lets(&db, file)
+                                .iter()
+                                .map(|&binding| BodyOwnerId::Let(binding)),
+                        );
+                    for owner in owners {
+                        if baml_compiler2_hir::body::body(&db, owner).expr_body().is_some() {
+                            let _ = baml_compiler2_hir_ty::infer::infer_body(&db, owner);
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// Check `files` across worker threads, returning each file's diagnostics in
 /// input order (so callers that group per file — the LSP's diagnostics
 /// candidate — can zip results back to their inputs).

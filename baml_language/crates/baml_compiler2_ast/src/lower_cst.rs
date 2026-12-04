@@ -313,7 +313,7 @@ pub(crate) fn reject_unquoted_client_shorthand(
 /// break the `.`-delimited namespace routing of function names). The result is
 /// stable across compilations, unique per file within its package, and free of
 /// the checkout's location, e.g. `ns_arrays/arrays.baml` -> `ns_arrays_arrays`.
-pub(crate) fn init_test_key_from_path(path: &std::path::Path) -> String {
+pub fn init_test_key_from_path(path: &std::path::Path) -> String {
     path.with_extension("")
         .to_string_lossy()
         .chars()
@@ -365,6 +365,14 @@ pub(crate) fn test_owner_from_path(path: Option<&std::path::Path>) -> String {
     }
 }
 
+/// The static site key of the `index`-th top-level `test`/`testset` of the
+/// file whose `$init_test_<key>` registrar is keyed `file_key`: the value the
+/// registrar passes as `register_test_at`'s `site` argument. Stable for a given
+/// source text; incremental test selection names declarations by it.
+pub fn test_site_key(file_key: Option<&str>, index: usize) -> String {
+    format!("{}#{index}", file_key.unwrap_or(""))
+}
+
 /// Whether `name` is a compiler-synthesized `$init_test` registration
 /// function (see `synthesize_init_test_function`).
 pub fn is_init_test_function(name: &str) -> bool {
@@ -384,8 +392,9 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
     diags: &mut Vec<LoweringDiagnostic>,
     env_var_refs: &mut Vec<crate::EnvVarRef>,
 ) -> FunctionDef {
-    let fn_name = match file_path {
-        Some(path) => format!("$init_test_{}", init_test_key_from_path(path)),
+    let file_key = file_path.map(init_test_key_from_path);
+    let fn_name = match &file_key {
+        Some(key) => format!("$init_test_{key}"),
         None => "$init_test".to_string(),
     };
     let span = text_size::TextRange::default();
@@ -397,8 +406,9 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
 
     // Build statements: one per registration
     let mut stmt_ids: Vec<crate::ast::StmtId> = Vec::with_capacity(registrations.len());
-    for reg in registrations {
-        let stmt_expr = synthesize_register_call(reg, &test_owner, &mut ctx);
+    for (index, reg) in registrations.iter().enumerate() {
+        let site = test_site_key(file_key.as_deref(), index);
+        let stmt_expr = synthesize_register_call(reg, &test_owner, &site, &mut ctx);
         stmt_ids.push(ctx.alloc_stmt(crate::ast::Stmt::Expr(stmt_expr), span));
     }
 
@@ -452,6 +462,8 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         header_title: None,
         is_tagged_template_tag: false,
         directives: crate::ast::NativeDirectives::default(),
+        effects: None,
+        dispatches: None,
         trace_hook: None,
         span,
         name_span: span,
@@ -576,6 +588,7 @@ pub(crate) trait TestRegistration {
 fn synthesize_register_call<R: TestRegistration>(
     reg: &R,
     test_owner: &str,
+    site: &str,
     ctx: &mut lower_expr_body::InitTestContext,
 ) -> ExprId {
     let span = text_size::TextRange::default();
@@ -619,7 +632,7 @@ fn synthesize_register_call<R: TestRegistration>(
         span,
     );
 
-    // Args: (owner, name_expr, lambda, runner_or_null)
+    // Args: (owner, name_expr, lambda, runner_or_null, site)
     let name_arg = reg.lower_name(ctx);
     let owner_arg = ctx.alloc_expr(
         Expr::Literal(crate::ast::Literal::String(test_owner.to_string())),
@@ -634,6 +647,10 @@ fn synthesize_register_call<R: TestRegistration>(
     // distinct lambda scopes stay distinguishable.
     let lambda_arg = ctx.alloc_expr(Expr::Lambda(Box::new(lambda_def)), reg.body_span());
     let runner_arg = reg.lower_runner(ctx, span);
+    let site_arg = ctx.alloc_expr(
+        Expr::Literal(crate::ast::Literal::String(site.to_string())),
+        span,
+    );
 
     ctx.alloc_expr(
         Expr::Call {
@@ -644,6 +661,7 @@ fn synthesize_register_call<R: TestRegistration>(
                 CallArg::positional(name_arg),
                 CallArg::positional(lambda_arg),
                 CallArg::positional(runner_arg),
+                CallArg::positional(site_arg),
             ],
         },
         span,

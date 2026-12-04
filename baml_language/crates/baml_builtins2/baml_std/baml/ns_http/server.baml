@@ -24,6 +24,7 @@ class Server {
     ///
     /// # Parameters
     /// - `addr`: The address to bind. E.g. `"127.0.0.1:8080"` or `"127.0.0.1:0"`.
+    //baml:effects Net
     function bind(addr: string) -> Server throws root.errors.Io {
         $rust_io_function
     }
@@ -110,6 +111,7 @@ class Server {
     /// (internal) `tls_keys` is null for a plaintext server; `allow_tls1_2`
     /// and `tls_handshake_timeout_nanos` apply only with it.
     //baml:runtime_only
+    //baml:effects Net
     function _serve(
         state: _ServerState,
         handler: (req: ServerRequest) -> Response throws never,
@@ -214,6 +216,7 @@ class TlsConfig {
         )
     }
 
+    //baml:effects Net
     function _new(
         cert_pem: uint8array,
         key_pem: uint8array,

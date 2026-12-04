@@ -1,0 +1,12 @@
+# Prints every token of each .baml file given, as JSONL, for the test-eval
+# mutation tool (mutate.py). Standalone, so the workspace is untouched.
+[package]
+name = "lex_dump"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+baml_syntax = { path = "../../../crates/baml_syntax" }

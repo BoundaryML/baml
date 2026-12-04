@@ -5,6 +5,7 @@
 /// Opaque handle to a prebuilt output-format schema. This supports the
 /// standalone `prompt` tag's parameterized output-format rendering.
 class OutputFormat {
+    //baml:effects none
     function _render(
         self,
         prefix: string | null | root.internal.OutputFormatDefault =

@@ -476,6 +476,7 @@ implement Remainder<bigint> for int {
 ///   `baml.panics.AllocFailure`.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches add
 function __union_add(a: unknown, b: unknown) -> unknown throws never {
     $rust_function
 }
@@ -485,6 +486,7 @@ function __union_add(a: unknown, b: unknown) -> unknown throws never {
 /// `unknown` parameters and result mean.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches sub
 function __union_sub(a: unknown, b: unknown) -> unknown throws never {
     $rust_function
 }
@@ -493,6 +495,7 @@ function __union_sub(a: unknown, b: unknown) -> unknown throws never {
 /// See `baml.ops.__union_add`.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches mul
 function __union_mul(a: unknown, b: unknown) -> unknown throws never {
     $rust_function
 }
@@ -501,6 +504,7 @@ function __union_mul(a: unknown, b: unknown) -> unknown throws never {
 /// See `baml.ops.__union_add`.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches div
 function __union_div(a: unknown, b: unknown) -> unknown throws never {
     $rust_function
 }
@@ -509,6 +513,7 @@ function __union_div(a: unknown, b: unknown) -> unknown throws never {
 /// See `baml.ops.__union_add`.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches rem
 function __union_rem(a: unknown, b: unknown) -> unknown throws never {
     $rust_function
 }
@@ -520,6 +525,7 @@ function __union_rem(a: unknown, b: unknown) -> unknown throws never {
 /// operand only. See `baml.ops.__union_add` for the rest of the contract.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches neg
 function __union_neg(a: unknown) -> unknown throws never {
     $rust_function
 }

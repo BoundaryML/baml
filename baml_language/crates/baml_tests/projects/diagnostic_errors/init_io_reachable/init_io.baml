@@ -113,3 +113,17 @@ client LockedKey = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = InitKeyStore { key: "literal-key" }.read(),
 );
+
+// ── Tainted: a callback the callee calls runs during `$init` (BEP-91) ────────
+// `map` calls the lambda it is handed, so the read inside runs now.
+const FromMapCallback = ["HOME"].map((name) -> { baml.env.get_or_panic(name) });
+
+// A user function that calls its callback is the same.
+function apply_now(f: () -> string) -> string { f() }
+
+const FromHelperCallback = apply_now(() -> { baml.env.get_or_panic("HOME") });
+
+// ── Clean: a callback the callee only stores ─────────────────────────────────
+function keep(f: () -> string throws never) -> () -> string throws never { f }
+
+const KeptCallback = keep(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });

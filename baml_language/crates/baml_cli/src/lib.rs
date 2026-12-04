@@ -47,6 +47,7 @@ pub mod reporter;
 pub(crate) mod run_command;
 pub(crate) mod runtime_telemetry;
 pub(crate) mod shutdown;
+pub(crate) mod since;
 pub(crate) mod skill_check;
 pub(crate) mod telemetry;
 pub(crate) mod telemetry_command;

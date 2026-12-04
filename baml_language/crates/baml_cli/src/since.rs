@@ -1,0 +1,600 @@
+//! Everything `--since <REV>` needs from git: project files as they were at
+//! `REV` ([`files_at`], for `baml test` priorities),
+//! and `baml test` (since `HEAD` unless `--since` or `--all`): run only the tests a change
+//! can affect.
+//!
+//! The change is everything between the commit `REV` names and the working
+//! tree: committed, staged, unstaged and untracked (but not ignored) files
+//! under the project root. Both revisions of the package are analyzed with
+//! `baml_test_impact` in one database of their own, on a thread of their own,
+//! while the command compiles and starts the engine; the selection then narrows
+//! the registry with `testing.TestRegistry.retain_sites`.
+//!
+//! Whatever the analysis cannot see runs everything: a changed file under the
+//! project root that is not a `.baml` source (`baml.toml`, a prompt asset, …)
+//! and not in the CLI's own state directory `.baml/`,
+//! a base revision that does not compile, a merge conflict, or a `.baml` file
+//! the project does not load.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use baml_test_impact::{Assumptions, ImpactGraph, Selection};
+
+use crate::project_load::{ResolvedProject, build_db_from_sources};
+
+/// The selection for one `--incremental` run.
+pub(crate) struct Impact {
+    /// The revision as the user wrote it.
+    pub(crate) rev: String,
+    pub(crate) selection: Selection,
+    /// What the project vouched for, which the selection relied on.
+    pub(crate) assumptions: Assumptions,
+}
+
+/// Start the analysis of the change from `rev` to the working tree.
+pub(crate) fn spawn(
+    resolved: &ResolvedProject,
+    rev: &str,
+    assumptions: Assumptions,
+) -> std::thread::JoinHandle<Result<Impact>> {
+    let resolved = ResolvedProject {
+        root: resolved.root.clone(),
+        manifest: resolved.manifest.clone(),
+        files: resolved.files.clone(),
+    };
+    let rev = rev.to_string();
+    std::thread::Builder::new()
+        .name("baml-test-impact".into())
+        // Analysis recurses over syntax trees as deep as the compiler does.
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            let selection = analyze(&resolved, &rev, &assumptions)
+                .with_context(|| format!("could not select the tests changed since `{rev}`"))?;
+            Ok(Impact {
+                rev,
+                selection,
+                assumptions,
+            })
+        })
+        .expect("spawning a thread")
+}
+
+/// How a path differs between the base and the working tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Added,
+    Modified,
+    Deleted,
+}
+
+/// The text of each of `paths` as of `rev`, from the git repository that holds
+/// `root`: `None` for a file that did not exist there, or that lies outside
+/// the repository's working tree.
+pub(crate) fn files_at(
+    root: &Path,
+    rev: &str,
+    paths: impl Iterator<Item = PathBuf>,
+) -> Result<HashMap<PathBuf, Option<String>>> {
+    let root = dunce_canonical(root)?;
+    let (top, commit) = resolve(&root, rev)?;
+    let paths: Vec<(PathBuf, Option<String>)> = paths
+        .map(|path| {
+            let rel = dunce_canonical(&path).ok().and_then(|abs| {
+                Some(
+                    abs.strip_prefix(&top)
+                        .ok()?
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                )
+            });
+            (path, rel)
+        })
+        .collect();
+    let blobs = git_blobs(
+        &top,
+        &commit,
+        paths.iter().filter_map(|(_, rel)| rel.as_deref()),
+    )?;
+    let mut blobs = blobs.into_iter();
+    Ok(paths
+        .into_iter()
+        .map(|(path, rel)| {
+            let text = rel
+                .and_then(|_| blobs.next().flatten())
+                .map(|blob| String::from_utf8_lossy(&blob).into_owned());
+            (path, text)
+        })
+        .collect())
+}
+
+/// Whether `root` is in a git repository with a `HEAD` commit, so `baml test`
+/// can narrow to the changes since it by default. False without git too.
+pub fn head_exists(root: &Path) -> bool {
+    resolve(root, "HEAD").is_ok()
+}
+
+/// The repository's top level (canonical) and the commit `rev` names.
+fn resolve(root: &Path, rev: &str) -> Result<(PathBuf, String)> {
+    let top = PathBuf::from(
+        String::from_utf8(git(root, &["rev-parse", "--show-toplevel"])?)
+            .context("git printed a non-UTF-8 path")?
+            .trim_end_matches(['\n', '\r']),
+    );
+    let top = dunce_canonical(&top)?;
+    let commit = String::from_utf8(git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &format!("{rev}^{{commit}}"),
+        ],
+    )?)
+    .context("git printed a non-UTF-8 revision")?
+    .trim()
+    .to_string();
+    if commit.is_empty() {
+        bail!("unknown revision `{rev}`");
+    }
+    Ok((top, commit))
+}
+
+fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> Result<Selection> {
+    let root = dunce_canonical(&resolved.root)?;
+    let (top, commit) = resolve(&root, rev)?;
+
+    let pathspec = root.to_string_lossy().into_owned();
+    let state_dir = root.join(".baml");
+    let head: BTreeMap<PathBuf, &str> = resolved
+        .files
+        .iter()
+        .map(|(path, text)| Ok((dunce_canonical(path)?, text.as_str())))
+        .collect::<Result<_>>()?;
+
+    // What git reports as changed. It decides only about files the compiler
+    // does not load: the loaded `.baml` files are compared byte for byte
+    // below, since git's view of them can differ from what the compiler reads
+    // (ignored files, index flags, clean filters, submodules).
+    let mut changes: BTreeMap<String, Change> = BTreeMap::new();
+    let diff = git(
+        &top,
+        &[
+            "--literal-pathspecs",
+            "diff",
+            "--name-status",
+            "--no-renames",
+            "-z",
+            &commit,
+            "--",
+            &pathspec,
+        ],
+    )?;
+    let mut fields = diff.split(|&b| b == 0).filter(|f| !f.is_empty());
+    while let Some(status) = fields.next() {
+        let path = fields
+            .next()
+            .ok_or_else(|| anyhow!("git diff printed a status without a path"))?;
+        let path = String::from_utf8(path.to_vec()).context("git printed a non-UTF-8 path")?;
+        let change = match status.first() {
+            Some(b'A') => Change::Added,
+            Some(b'M' | b'T') => Change::Modified,
+            Some(b'D') => Change::Deleted,
+            _ => {
+                return Ok(all(format!(
+                    "`{path}` has status `{}` in `git diff`",
+                    String::from_utf8_lossy(status)
+                )));
+            }
+        };
+        changes.insert(path, change);
+    }
+    let untracked = git(
+        &top,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            &pathspec,
+        ],
+    )?;
+    for path in untracked.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+        let path = String::from_utf8(path.to_vec()).context("git printed a non-UTF-8 path")?;
+        changes.insert(path, Change::Added);
+    }
+    // The directory the compiler loads `.baml` files from. A deleted `.baml`
+    // file under it is a deleted source, compared below; anywhere else it is
+    // a file a test could read.
+    let source_dir = if root.join("baml_src").is_dir() {
+        root.join("baml_src")
+    } else {
+        root.clone()
+    };
+    for (path, change) in &changes {
+        let absolute = top.join(path);
+        if head.contains_key(&absolute)
+            || *change == Change::Deleted
+                && path.ends_with(".baml")
+                && absolute.starts_with(&source_dir)
+        {
+            continue;
+        }
+        // `<project>/.baml/` holds what the CLI itself writes (telemetry,
+        // caches). It is output, not input, and is often not git-ignored.
+        if absolute.starts_with(&state_dir) {
+            continue;
+        }
+        if path.ends_with(".baml") {
+            return Ok(all(format!(
+                "`{path}` changed, but the project does not load it"
+            )));
+        }
+        return Ok(all(format!("`{path}` changed and is not a `.baml` source")));
+    }
+    if let Some(reason) = hidden_edits(&top, &pathspec, &state_dir, &head)? {
+        return Ok(all(reason));
+    }
+
+    // The project's files at `commit`.
+    let project = root
+        .strip_prefix(&top)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let tree = git_tree(&top, &commit, &project)?;
+    if let Some((path, _)) = tree.iter().find(|(_, entry)| entry.mode == "160000") {
+        return Ok(all(format!(
+            "`{path}` is a submodule, whose changes git does not fully report"
+        )));
+    }
+    let prefix = if project.is_empty() {
+        String::new()
+    } else {
+        format!("{project}/")
+    };
+    let src_then = tree
+        .keys()
+        .any(|path| path.starts_with(&format!("{prefix}baml_src/")));
+    if src_then != root.join("baml_src").is_dir() {
+        return Ok(all(format!(
+            "`baml_src/` exists at only one of `{rev}` and the working tree, so the two load different files"
+        )));
+    }
+
+    // The base: each loaded file as it was at `commit`. A loaded file must be
+    // a tracked file at `commit` or a new file git reports; anything else
+    // (ignored, inside a submodule, reached through a symlink, renamed by case
+    // only) has no base git can vouch for.
+    let added: std::collections::BTreeSet<&str> = changes
+        .iter()
+        .filter(|(_, change)| **change == Change::Added)
+        .map(|(path, _)| path.as_str())
+        .collect();
+    let mut base: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut changed = false;
+    let mut wanted: Vec<(PathBuf, String, bool)> = Vec::new();
+    for (absolute, text) in &head {
+        let Ok(rel) = absolute.strip_prefix(&top) else {
+            return Ok(all(format!(
+                "`{}` is loaded from outside the repository",
+                absolute.display()
+            )));
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        match tree.get(&rel) {
+            Some(entry) if entry.kind == "blob" && entry.mode != "120000" => {
+                wanted.push((absolute.clone(), rel, true));
+            }
+            Some(_) => {
+                return Ok(all(format!(
+                    "`{rel}` is loaded but is not a file at `{rev}`"
+                )));
+            }
+            None if added.contains(rel.as_str()) => changed = true,
+            None => {
+                return Ok(all(format!(
+                    "`{rel}` is loaded, but git does not track it or report it as new"
+                )));
+            }
+        }
+        base.insert(absolute.clone(), (*text).to_string());
+    }
+    // Deleted sources: `.baml` files at `commit`, under the source directory,
+    // that are gone from the working tree.
+    let source_prefix = if src_then {
+        format!("{prefix}baml_src/")
+    } else {
+        prefix.clone()
+    };
+    for (rel, entry) in &tree {
+        if rel.ends_with(".baml") && rel.starts_with(&source_prefix) && entry.kind == "blob" {
+            let absolute = top.join(rel);
+            if std::fs::symlink_metadata(&absolute).is_err() {
+                wanted.push((absolute, rel.clone(), false));
+            }
+        }
+    }
+    let blobs = git_blobs(&top, &commit, wanted.iter().map(|(_, rel, _)| rel.as_str()))?;
+    for ((absolute, rel, loaded), blob) in wanted.into_iter().zip(blobs) {
+        let Some(blob) = blob else {
+            return Ok(all(format!("`{rel}` is missing from `{rev}`")));
+        };
+        if loaded {
+            let bytes = std::fs::read(&absolute)
+                .with_context(|| format!("could not read {}", absolute.display()))?;
+            if bytes == blob {
+                continue;
+            }
+        }
+        let Ok(text) = String::from_utf8(blob) else {
+            return Ok(all(format!("`{rel}` is not UTF-8 at `{rev}`")));
+        };
+        changed = true;
+        base.insert(absolute, text);
+    }
+    for absolute in head.keys() {
+        if !base.contains_key(absolute) {
+            changed = true;
+        }
+    }
+    // New files are not in the base.
+    base.retain(|absolute, _| {
+        absolute
+            .strip_prefix(&top)
+            .map(|rel| !added.contains(rel.to_string_lossy().replace('\\', "/").as_str()))
+            .unwrap_or(true)
+    });
+
+    let (mut db, package) = build_db_from_sources(resolved, |_| {});
+    // The graph walks every body on this thread; infer them in parallel first.
+    // (The base revision's are inferred by the compile check below.)
+    baml_db::prime_inference_parallel(&db);
+    let head_snapshot = ImpactGraph::build(&db, package).snapshot();
+    if !changed {
+        // Nothing changed in the source, but tests that read environment
+        // variables still run: the head compared with itself selects them.
+        return Ok(baml_test_impact::select(&head_snapshot, &head_snapshot, assumptions));
+    }
+    db.set_root_files(
+        package,
+        base.iter()
+            .map(|(path, text)| (path.as_path(), text.as_str())),
+    );
+    if baml_db::CheckedWorld::collect(&db, package).is_err() {
+        return Ok(all(format!("the project does not compile at `{rev}`")));
+    }
+    let base_snapshot = ImpactGraph::build(&db, package).snapshot();
+    Ok(baml_test_impact::select(&base_snapshot, &head_snapshot, assumptions))
+}
+
+/// Why git may not report an edit to a file the compiler does not load:
+/// `assume-unchanged` and `skip-worktree` index flags (sparse checkouts set
+/// the latter), and `filter` or `ident` attributes, which make git compare
+/// clean-converted content. Loaded files are skipped: they are compared
+/// byte for byte. `None` when no such file exists.
+fn hidden_edits(
+    top: &Path,
+    pathspec: &str,
+    state_dir: &Path,
+    loaded: &BTreeMap<PathBuf, &str>,
+) -> Result<Option<String>> {
+    let listing = git(
+        top,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "-v",
+            "-z",
+            "--",
+            pathspec,
+        ],
+    )?;
+    let mut paths = Vec::new();
+    for entry in listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        let Some((&tag, rest)) = entry.split_first() else {
+            continue;
+        };
+        let path = String::from_utf8_lossy(rest.strip_prefix(b" ").unwrap_or(rest)).into_owned();
+        let absolute = top.join(&path);
+        if loaded.contains_key(&absolute) || absolute.starts_with(state_dir) {
+            continue;
+        }
+        if tag.is_ascii_lowercase() || tag == b'S' {
+            return Ok(Some(format!(
+                "`{path}` is marked assume-unchanged or skip-worktree, so git does not report its edits"
+            )));
+        }
+        paths.push(path);
+    }
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(top)
+        .args(["check-attr", "-z", "--stdin", "filter", "ident"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("could not run git")?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let writer = std::thread::spawn(move || -> std::io::Result<()> {
+        for path in paths {
+            stdin.write_all(path.as_bytes())?;
+            stdin.write_all(&[0])?;
+        }
+        Ok(())
+    });
+    let mut output = Vec::new();
+    child
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .read_to_end(&mut output)?;
+    writer
+        .join()
+        .map_err(|_| anyhow!("the git writer thread panicked"))??;
+    if !child.wait()?.success() {
+        bail!("`git check-attr` failed");
+    }
+    let fields: Vec<&[u8]> = output.split(|&b| b == 0).collect();
+    for triple in fields.chunks(3) {
+        if let [path, attribute, value] = triple
+            && !matches!(*value, b"unspecified" | b"unset")
+        {
+            return Ok(Some(format!(
+                "`{}` has the git attribute `{}`, so git compares converted content",
+                String::from_utf8_lossy(path),
+                String::from_utf8_lossy(attribute)
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// One entry of a tree at a commit.
+struct TreeEntry {
+    mode: String,
+    kind: String,
+}
+
+/// Every file of `commit` under `project` (relative to the top level; empty
+/// for the whole repository), by path relative to the top level.
+fn git_tree(top: &Path, commit: &str, project: &str) -> Result<BTreeMap<String, TreeEntry>> {
+    let mut args = vec!["ls-tree", "-r", "-z", "--full-tree", commit];
+    if !project.is_empty() {
+        args.extend(["--", project]);
+    }
+    let listing = git(top, &args)?;
+    let mut tree = BTreeMap::new();
+    for entry in listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        let entry = String::from_utf8(entry.to_vec()).context("git printed a non-UTF-8 path")?;
+        let (meta, path) = entry
+            .split_once('\t')
+            .ok_or_else(|| anyhow!("unexpected `git ls-tree` output: {entry}"))?;
+        let mut parts = meta.split(' ');
+        let (Some(mode), Some(kind)) = (parts.next(), parts.next()) else {
+            bail!("unexpected `git ls-tree` output: {entry}");
+        };
+        tree.insert(
+            path.to_string(),
+            TreeEntry {
+                mode: mode.to_string(),
+                kind: kind.to_string(),
+            },
+        );
+    }
+    Ok(tree)
+}
+
+fn all(reason: String) -> Selection {
+    Selection::All {
+        reasons: vec![reason],
+    }
+}
+
+/// `path`, canonical, without the `\\?\` prefix Windows adds.
+fn dunce_canonical(path: &Path) -> Result<PathBuf> {
+    let canonical = std::fs::canonicalize(path)
+        .with_context(|| format!("could not resolve {}", path.display()))?;
+    #[cfg(windows)]
+    {
+        let text = canonical.to_string_lossy();
+        if let Some(stripped) = text.strip_prefix(r"\\?\") {
+            return Ok(PathBuf::from(stripped));
+        }
+    }
+    Ok(canonical)
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .context("could not run git")?;
+    // `rev-parse --verify --quiet` reports a bad revision by exiting 1 with
+    // no output; the caller reads the empty output.
+    if !output.status.success() && !(args.contains(&"--quiet") && output.stderr.is_empty()) {
+        bail!(
+            "`git {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(output.stdout)
+}
+
+/// The contents of `paths` (relative to the repository's top level) at
+/// `commit`, in order, through one `git cat-file --batch`; `None` for a path
+/// the commit does not have.
+fn git_blobs<'a>(
+    top: &Path,
+    commit: &str,
+    paths: impl Iterator<Item = &'a str>,
+) -> Result<Vec<Option<Vec<u8>>>> {
+    let requests: Vec<String> = paths.map(|path| format!("{commit}:{path}\n")).collect();
+    let expected = requests.len();
+    if requests.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(top)
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("could not run git")?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let writer = std::thread::spawn(move || -> std::io::Result<()> {
+        for request in requests {
+            stdin.write_all(request.as_bytes())?;
+        }
+        Ok(())
+    });
+    let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let mut blobs = Vec::new();
+    let mut header = String::new();
+    loop {
+        header.clear();
+        if stdout.read_line(&mut header)? == 0 {
+            break;
+        }
+        let header = header.trim_end();
+        if header.ends_with(" missing") || header.ends_with(" ambiguous") {
+            blobs.push(None);
+            continue;
+        }
+        let mut parts = header.split(' ');
+        let (_oid, kind, size) = (parts.next(), parts.next(), parts.next());
+        let size: usize = size
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| anyhow!("unexpected `git cat-file` output: {header}"))?;
+        let mut blob = vec![0; size];
+        stdout.read_exact(&mut blob)?;
+        let mut newline = [0; 1];
+        stdout.read_exact(&mut newline)?;
+        blobs.push((kind == Some("blob")).then_some(blob));
+    }
+    writer
+        .join()
+        .map_err(|_| anyhow!("the git writer thread panicked"))??;
+    let status = child.wait()?;
+    if !status.success() || blobs.len() != expected {
+        bail!("`git cat-file --batch` failed");
+    }
+    Ok(blobs)
+}

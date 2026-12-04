@@ -28,9 +28,9 @@ class            reflect.Signature                <builtin>/reflect/reflect.baml
 class            reflect.InvalidArgumentError     <builtin>/reflect/reflect.baml:416
 class            reflect.CompileArtifact          <builtin>/reflect/reflect.baml:423
 class            reflect.Package                  <builtin>/reflect/reflect.baml:436
-class            reflect.Session                  <builtin>/reflect/reflect.baml:698
-function         reflect.signature                <builtin>/reflect/reflect.baml:778
-function         reflect.call_any                 <builtin>/reflect/reflect.baml:795
+class            reflect.Session                  <builtin>/reflect/reflect.baml:700
+function         reflect.signature                <builtin>/reflect/reflect.baml:783
+function         reflect.call_any                 <builtin>/reflect/reflect.baml:801
 class            reflect.Type                     <builtin>/reflect/type.baml:8
 class            reflect.class.Field              <builtin>/reflect/ns_class/class.baml:8
 class            reflect.class.Builder            <builtin>/reflect/ns_class/class.baml:51

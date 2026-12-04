@@ -106,6 +106,7 @@ function _enter(key: reflect.AnyClass | reflect.AnyClass[]) -> Ticket? throws ne
 
 /// (internal) Waits until the keys queued for by `_enter` are this task's.
 //baml:runtime_only
+//baml:effects Lock
 function _wait(ticket: Ticket) -> null throws never {
     $rust_io_function
 }
@@ -263,6 +264,7 @@ function _admitted(permit: Permit) -> bool throws never {
 
 /// (internal) Waits until the permit from `Semaphore._admit` has its slot.
 //baml:runtime_only
+//baml:effects Lock
 function _wait_permit(permit: Permit) -> null throws never {
     $rust_io_function
 }

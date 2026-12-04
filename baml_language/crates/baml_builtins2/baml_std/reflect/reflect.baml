@@ -469,6 +469,7 @@ class Package {
         Package._finish(artifact, packages)
     }
 
+    //baml:effects none
     function _compile(files: map<string, string>, packages: map<string, Package>) -> CompileArtifact
         throws root.errors.CompilationError
     {
@@ -477,6 +478,7 @@ class Package {
 
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function _finish(artifact: CompileArtifact, packages: map<string, Package>) -> Package
         throws unknown
     {
@@ -740,6 +742,7 @@ class Session {
         }
     }
 
+    //baml:effects none
     function _compile<T>(self, source: string) -> CompileArtifact
         throws root.errors.CompilationError | root.errors.SessionBusy
     {
@@ -748,6 +751,7 @@ class Session {
 
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function _finish<T>(self, artifact: CompileArtifact) -> T throws unknown {
         $rust_function
     }
@@ -764,6 +768,7 @@ class Session {
 /// implementation shares the same renderer without importing `baml`.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches to_string
 function _render_cause(value: unknown) -> string throws never {
     $rust_function
 }
@@ -792,6 +797,7 @@ function signature(f: AnyFunction) -> Signature throws never {
 /// `reflect.errors.CompilationError`).
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches none
 function call_any<R, E>(f: AnyFunction<Returns = R, Throws = E>, args: map<string, unknown>) -> R
     throws E | InvalidArgumentError | root.errors.CompilationError
 {

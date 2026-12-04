@@ -166,7 +166,11 @@ jobs:
       # as it does when the action runs it.
       - name: Test comment rendering
         working-directory: packaging/github-actions/baml-action/codequality
-        run: env -u BAML_TOOLCHAIN baml --agent-skill-check off --color never test
+        # Toolchains with `--all` otherwise run only what changed since HEAD.
+        run: |
+          all=()
+          if env -u BAML_TOOLCHAIN baml test --help | grep -q -- --all; then all=(--all); fi
+          env -u BAML_TOOLCHAIN baml --agent-skill-check off --color never test "${all[@]}"
 
       - name: Lint Bash
         working-directory: packaging/github-actions/baml-action
@@ -202,6 +206,8 @@ jobs:
         uses: ./packaging/github-actions/baml-action
         with:
           toolchain: nightly
+          # Fixtures don't change between commits: run all their tests.
+          incremental: false
           project: packaging/github-actions/baml-action/test/fixtures/passing
           # Only one matrix leg posts, so the comment isn't rewritten three times.
           comment: ${{ matrix.os == 'ubuntu-latest' }}
@@ -228,6 +234,8 @@ jobs:
         uses: ./packaging/github-actions/baml-action
         with:
           toolchain: nightly
+          # Fixtures don't change between commits: run all their tests.
+          incremental: false
           project: packaging/github-actions/baml-action/test/fixtures/failing
           comment: false
 
@@ -237,6 +245,8 @@ jobs:
         uses: ./packaging/github-actions/baml-action
         with:
           toolchain: nightly
+          # Fixtures don't change between commits: run all their tests.
+          incremental: false
           project: packaging/github-actions/baml-action/test/fixtures/invalid
           test: false
           fmt: false
@@ -248,6 +258,8 @@ jobs:
         uses: ./packaging/github-actions/baml-action
         with:
           toolchain: nightly
+          # Fixtures don't change between commits: run all their tests.
+          incremental: false
           project: packaging/github-actions/baml-action/test/fixtures/empty
           comment: false
 

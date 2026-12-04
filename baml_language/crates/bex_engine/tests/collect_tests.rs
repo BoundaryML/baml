@@ -1243,3 +1243,266 @@ async fn testset_let_capture_and_shadowing_resolve_correctly() {
         assert_outcome(&report, "pass");
     }
 }
+
+// ── `run_filtered` scheduling: `baml test --since` / `--fail-fast` ──────────
+
+/// Run every test through the CLI's entry point with a change-aware schedule:
+/// each `(leaf id, priority)`, a `--fail-fast` mode, and a slot budget.
+async fn run_scheduled(
+    engine: &Arc<BexEngine>,
+    registry: BexExternalValue,
+    priorities: &[(&str, f64)],
+    fail_fast: &str,
+    max_concurrency: i64,
+) -> BexExternalValue {
+    let strings = |items: Vec<BexExternalValue>| BexExternalValue::Array {
+        element_type: bex_engine::WireTy::string(),
+        items,
+    };
+    engine
+        .call_function(
+            "testing.TestRegistry.run_filtered",
+            vec![
+                registry,
+                strings(Vec::new()),
+                strings(Vec::new()),
+                strings(Vec::new()),
+                strings(Vec::new()),
+                BexExternalValue::Int(max_concurrency),
+                BexExternalValue::Int(0),
+                strings(
+                    priorities
+                        .iter()
+                        .map(|(name, _)| BexExternalValue::String((*name).into()))
+                        .collect(),
+                ),
+                BexExternalValue::Array {
+                    element_type: bex_engine::WireTy::Float,
+                    items: priorities
+                        .iter()
+                        .map(|&(_, p)| BexExternalValue::Float(p))
+                        .collect(),
+                },
+                BexExternalValue::String(fail_fast.into()),
+                BexExternalValue::Float(0.5),
+            ],
+            bex_engine::FunctionCallContextBuilder::new(CallId::next()).build(),
+            true,
+        )
+        .await
+        .expect("run_filtered should return a report")
+}
+
+fn names_field(value: &BexExternalValue, name: &str) -> Vec<String> {
+    match unwrap_union(field(value, name)) {
+        BexExternalValue::Array { items, .. } => items
+            .iter()
+            .map(|item| match unwrap_union(item) {
+                BexExternalValue::String(s) => s.as_str().to_owned(),
+                other => panic!("expected string in {name}, got: {other:?}"),
+            })
+            .collect(),
+        other => panic!("expected array field {name}, got: {other:?}"),
+    }
+}
+
+async fn scheduled(
+    source: &str,
+    priorities: &[(&str, f64)],
+    fail_fast: &str,
+    max_concurrency: i64,
+) -> BexExternalValue {
+    let engine = make_engine(source);
+    let registry = collect_tests(&engine)
+        .await
+        .expect("collect_tests should succeed");
+    run_scheduled(&engine, registry, priorities, fail_fast, max_concurrency).await
+}
+
+const ALL_FAIL: &str = r#"
+    test "low" { assert.is_true(false) }
+    test "mid" { assert.is_true(false) }
+    testset "outer" {
+        test "high" { assert.is_true(false) }
+        testset "inner" {
+            test "deep" { assert.is_true(false) }
+        }
+    }
+"#;
+
+/// With one slot and `immediate`, only the first test to start runs, so the
+/// one failure names the highest-priority test, even nested two testsets deep
+/// under lower-priority top-level tests.
+#[tokio::test]
+async fn run_filtered_starts_the_highest_priority_test_first() {
+    for (top, priorities) in [
+        (
+            "root::outer::inner::deep",
+            [
+                ("root::low", 0.1),
+                ("root::mid", 0.5),
+                ("root::outer::high", 0.3),
+                ("root::outer::inner::deep", 0.9),
+            ],
+        ),
+        (
+            "root::mid",
+            [
+                ("root::low", 0.1),
+                ("root::mid", 0.8),
+                ("root::outer::high", 0.3),
+                ("root::outer::inner::deep", 0.2),
+            ],
+        ),
+    ] {
+        let report = scheduled(ALL_FAIL, &priorities, "immediate", 1).await;
+        assert_eq!(names_field(&report, "failed_names"), [top], "{report:?}");
+        let mut skipped = names_field(&report, "skipped_names");
+        skipped.sort();
+        let mut rest: Vec<String> = priorities
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .filter(|name| name != top)
+            .collect();
+        rest.sort();
+        assert_eq!(skipped, rest, "{report:?}");
+    }
+}
+
+/// `tiered` keeps starting tests above half the failing test's priority.
+#[tokio::test]
+async fn run_filtered_tiered_cuts_below_the_ratio() {
+    let report = scheduled(
+        ALL_FAIL,
+        &[
+            ("root::low", 0.1),
+            ("root::mid", 0.6),
+            ("root::outer::high", 0.3),
+            ("root::outer::inner::deep", 1.0),
+        ],
+        "tiered",
+        1,
+    )
+    .await;
+    // `deep` fails at 1.0: `mid` (0.6) still runs; `high` (0.3) and `low` do not.
+    let mut failed = names_field(&report, "failed_names");
+    failed.sort();
+    assert_eq!(
+        failed,
+        ["root::mid", "root::outer::inner::deep"],
+        "{report:?}"
+    );
+    let mut skipped = names_field(&report, "skipped_names");
+    skipped.sort();
+    assert_eq!(skipped, ["root::low", "root::outer::high"], "{report:?}");
+}
+
+/// Without `--fail-fast` a schedule only reorders: everything runs.
+#[tokio::test]
+async fn run_filtered_without_fail_fast_runs_everything() {
+    let report = scheduled(ALL_FAIL, &[("root::outer::inner::deep", 1.0)], "off", 1).await;
+    assert_eq!(int_field(&report, "failed"), 4, "{report:?}");
+    assert!(
+        names_field(&report, "skipped_names").is_empty(),
+        "{report:?}"
+    );
+}
+
+/// A failure a `PassRate` runner tolerates stops nothing; its testset's own
+/// failing verdict does.
+///
+/// `PassRate` runs its tests outside the shared slot budget, so the first
+/// `after` test starts alongside them; the slow `after` tests make the rest
+/// start well after the testset's verdict.
+#[tokio::test]
+async fn run_filtered_judges_a_runner_testset_by_its_verdict() {
+    let source = |threshold: &str| {
+        format!(
+            r#"
+            function slow() -> null {{
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(500));
+                null
+            }}
+            testset "rated" with testing.PassRate({threshold}) {{
+                test "a" {{ assert.is_true(false) }}
+                test "b" {{ assert.is_true(true) }}
+            }}
+            test "after 1" {{ slow() }}
+            test "after 2" {{ slow() }}
+            test "after 3" {{ slow() }}
+            "#
+        )
+    };
+    let priorities = [
+        ("root::rated::a", 0.9),
+        ("root::rated::b", 0.9),
+        ("root::after 1", 0.1),
+        ("root::after 2", 0.1),
+        ("root::after 3", 0.1),
+    ];
+    let tolerated = scheduled(&source("0.5"), &priorities, "immediate", 1).await;
+    assert!(
+        names_field(&tolerated, "skipped_names").is_empty(),
+        "{tolerated:?}"
+    );
+
+    let failing = scheduled(&source("1.0"), &priorities, "immediate", 1).await;
+    assert!(
+        names_field(&failing, "skipped_names").len() >= 2,
+        "{failing:?}"
+    );
+}
+
+/// A `Sequential` testset keeps registration order whatever the priorities;
+/// the cutoff only drops its tail.
+#[tokio::test]
+async fn run_filtered_keeps_sequential_order() {
+    let source = r#"
+        testset "seq" with testing.Sequential() {
+            test "first" { assert.is_true(true) }
+            test "second" { assert.is_true(false) }
+            test "third" { assert.is_true(true) }
+        }
+    "#;
+    let report = scheduled(
+        source,
+        &[
+            ("root::seq::first", 0.1),
+            ("root::seq::second", 0.2),
+            ("root::seq::third", 0.9),
+        ],
+        "immediate",
+        1,
+    )
+    .await;
+    // Not `third` first, despite its priority; and `second` failing inside a
+    // runner does not stop the testset, whose verdict comes after `third`.
+    assert_eq!(
+        names_field(&report, "passed_names"),
+        ["root::seq::first", "root::seq::third"],
+        "{report:?}"
+    );
+    assert!(
+        names_field(&report, "skipped_names").is_empty(),
+        "{report:?}"
+    );
+}
+
+/// Throwing and failing bodies all hand their slot back: with one slot, a
+/// suite of them still finishes.
+#[tokio::test]
+async fn run_filtered_loses_no_slot_to_a_throwing_test() {
+    let source = r#"
+        function boom() -> int throws string { throw "boom" }
+        test "throws" { boom(); }
+        test "fails" { assert.is_true(false) }
+        testset "nested" {
+            test "throws too" { boom(); }
+            test "passes" { assert.is_true(true) }
+        }
+        test "passes" { assert.is_true(true) }
+    "#;
+    let report = scheduled(source, &[("root::fails", 0.5)], "off", 1).await;
+    assert_eq!(int_field(&report, "total"), 5, "{report:?}");
+    assert_eq!(int_field(&report, "passed"), 2, "{report:?}");
+}

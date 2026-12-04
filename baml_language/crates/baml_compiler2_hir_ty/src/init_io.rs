@@ -55,10 +55,14 @@
 //! turn to launch onto, so io inside one is just as fatal as io written
 //! inline.
 //!
-//! The analysis is therefore a deliberate UNDER-approximation. It never
-//! guesses: an indirect call through a local (`let f = …; f()`), a virtual
-//! interface method, or a lambda handed to a higher-order function resolves
-//! to no `FunctionLoc` and is skipped. False positives here would block valid
+//! A callback handed to a function that calls it (BEP-91's callback effect
+//! variable, [`crate::effects::callback_arguments`]) runs at that call, so
+//! its body joins the evaluated path too: `each(xs, (x) -> env.HOME)` and
+//! `xs.map(read_config)` in an initializer are reported.
+//!
+//! The analysis is otherwise a deliberate UNDER-approximation. It never
+//! guesses: an indirect call through a local (`let f = …; f()`) or a virtual
+//! interface method resolves to no `FunctionLoc` and is skipped. False positives here would block valid
 //! programs; a false negative merely leaves today's runtime failure in place.
 
 use std::collections::HashSet;
@@ -190,8 +194,10 @@ fn evaluated_calls_impl<'db>(
             {
                 roots.push(lambda_body);
             }
-            let callee = match &body.exprs[id] {
-                Expr::Call { callee, .. } | Expr::OptionalCall { callee, .. } => *callee,
+            let (callee, args) = match &body.exprs[id] {
+                Expr::Call { callee, args, .. } | Expr::OptionalCall { callee, args, .. } => {
+                    (crate::effects::peel(body, *callee), args)
+                }
                 Expr::Await { .. } => {
                     awaits.push(id);
                     continue;
@@ -205,6 +211,34 @@ fn evaluated_calls_impl<'db>(
                 && seen_lambda_bodies.insert(lambda_body)
             {
                 roots.push(lambda_body);
+            }
+            // So does a callback the callee calls (BEP-91: its effect variable
+            // is instantiated at this call): a lambda's body, or a function
+            // named as the argument, walked like a callee.
+            let receiver = match inference.callee_resolution(callee) {
+                Some(crate::infer::MemberResolution::Method { receiver, .. }) => *receiver,
+                _ => crate::infer::Receiver::Unbound,
+            };
+            let Some(func) = inference.callee_resolution(callee).and_then(resolved_function) else {
+                continue;
+            };
+            for callback in
+                crate::effects::callback_arguments(db, inference, id, args, func, receiver)
+            {
+                let crate::effects::Callback::Arg(arg) = callback else {
+                    continue;
+                };
+                let arg = crate::effects::peel(body, arg);
+                match &body.exprs[arg] {
+                    Expr::Lambda(lambda) => {
+                        if let Some(lambda_body) = lambda.body
+                            && seen_lambda_bodies.insert(lambda_body)
+                        {
+                            roots.push(lambda_body);
+                        }
+                    }
+                    _ => callee_exprs.push(arg),
+                }
             }
         }
     }
@@ -259,20 +293,18 @@ pub(crate) fn resolved_function<'db>(
     }
 }
 
-/// The fully-qualified name of `func` when it is an io sysop
-/// (`$rust_io_function`), else `None`. `baml.sync._wait` never runs in `$init`
-/// (see [`baml_base::qualified_name::BAML_SYNC_WAIT`]), so it is not one here.
+/// The fully-qualified name of `func` when calling it yields a sysop (its
+/// effects carry [`EffectTag::RustIo`](baml_compiler2_ast::EffectTag::RustIo)),
+/// else `None`. `baml.sync._wait` never runs in `$init`, so it carries none
+/// ([`crate::effects::builtin_effect_tags`]).
 fn io_sysop_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     func: FunctionLoc<'db>,
 ) -> Option<Name> {
-    let body = baml_compiler2_hir::body::function_body(db, func);
-    match body.as_ref() {
-        FunctionBody::Builtin(BuiltinKind::Io) => Some(qualified_name(db, viewer, func))
-            .filter(|name| name.as_str() != baml_base::qualified_name::BAML_SYNC_WAIT),
-        _ => None,
-    }
+    crate::effects::builtin_effect_tags(db, func)
+        .is_some_and(|tags| tags.has(baml_compiler2_ast::EffectTag::RustIo))
+        .then(|| qualified_name(db, viewer, func))
 }
 
 /// `func`'s dotted name as source at `viewer`'s root namespace writes it

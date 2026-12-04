@@ -6,12 +6,18 @@ class TestRegistration {
     name: string,
     body: TestBody,
     runner: TestRunner?,
+    /// The static declaration this entry was registered from (see
+    /// `TestCollector.register_test_at`); null for nested registrations.
+    site: string?,
 }
 
 class TestSetRegistration {
     name: string,
     collector: TestSetBody,
     runner: TestSetRunner?,
+    /// The static declaration this entry was registered from (see
+    /// `TestCollector.register_test_set_at`); null for nested registrations.
+    site: string?,
 }
 
 /// Registration failures are structural discovery errors, not failed tests.
@@ -47,6 +53,7 @@ class TestCollector {
             name: root._claim_test_name(self.test_counts, full_name),
             body: body,
             runner: runner,
+            site: null,
         });
     }
 
@@ -61,24 +68,30 @@ class TestCollector {
             name: root._claim_test_name(self.testset_counts, full_name),
             collector: collector,
             runner: runner,
+            site: null,
         });
     }
 
     /// Compiler-only top-level registration entry points. The owner is derived
     /// from the declaring file (`root` plus its BAML namespaces); nested items use
-    /// the ordinary methods above and inherit this canonical prefix.
+    /// the ordinary methods above and inherit this canonical prefix. `site`
+    /// names the declaration statically (`<file key>#<index>`), so a caller can
+    /// keep a subset of declarations without knowing their runtime names (see
+    /// `TestRegistry.retain_sites`).
     function register_test_at(
         self,
         owner: string,
         name: string,
         body: TestBody,
         runner: TestRunner?,
+        site: string,
     ) -> void {
         let full_name = root._qualified_test_name("test", owner, name);
         let _ = self.tests.push(TestRegistration {
             name: root._claim_test_name(self.test_counts, full_name),
             body: body,
             runner: runner,
+            site: site,
         });
     }
 
@@ -88,12 +101,14 @@ class TestCollector {
         name: string,
         collector: TestSetBody,
         runner: TestSetRunner?,
+        site: string,
     ) -> void {
         let full_name = root._qualified_test_name("testset", owner, name);
         let _ = self.testsets.push(TestSetRegistration {
             name: root._claim_test_name(self.testset_counts, full_name),
             collector: collector,
             runner: runner,
+            site: site,
         });
     }
 }
@@ -274,6 +289,7 @@ class TestRegistry {
                     root._testset_children(
                         self._expand_testset_registry(ts),
                         root._test_run(0, root._default_test_timeout_ms()),
+                        ts.runner != null,
                     ),
                     ts.runner,
                 );
@@ -289,7 +305,11 @@ class TestRegistry {
 
     function run_all(self) -> TestSetReport {
         root._run_testset(
-            root._testset_children(self, root._test_run(0, root._default_test_timeout_ms())),
+            root._testset_children(
+                self,
+                root._test_run(0, root._default_test_timeout_ms()),
+                false,
+            ),
             null,
         )
     }
@@ -307,6 +327,10 @@ class TestRegistry {
         cli_exclude: string[],
         max_concurrency: int,
         timeout_ms: int,
+        priority_names: string[],
+        priority_values: float[],
+        fail_fast: string,
+        cutoff_ratio: float,
     ) -> FlatTestReport {
         // Always discover the selected leaf IDs first. Besides supplying canonical
         // console identities, this makes structural registration errors actionable
@@ -319,20 +343,66 @@ class TestRegistry {
             cli_exclude,
         );
         let run = root._test_run(max_concurrency, timeout_ms);
+        run.schedule = root._schedule(priority_names, priority_values, fail_fast, cutoff_ratio);
         let report = if (
             profile_include.length() == 0
                 && profile_exclude.length() == 0
                 && cli_include.length() == 0
                 && cli_exclude.length() == 0
         ) {
-            root._run_testset(root._testset_children(self, run), null)
+            root._run_testset(root._testset_children(self, run, false), null)
         } else {
             root._run_testset(
-                root._testset_children_selected(self, selected_names, run),
+                root._testset_children_selected(self, selected_names, run, false),
                 null,
             )
         };
-        root._flatten_with_tolerated(report, selected_names)
+        let flat = root._flatten_with_tolerated(report, selected_names);
+        flat.skipped_names = root._skipped_names(flat, selected_names);
+        flat
+    }
+
+    /// Keep only the top-level registrations declared at one of `sites`, before
+    /// any testset is expanded. Incremental test selection (`baml test
+    /// --since REV --incremental`) uses this: it knows which declarations a change can
+    /// affect, but not the names they register at run time. Registration has
+    /// already run for every declaration, so names (including `#N` duplicate
+    /// suffixes) are the same as in an unpruned run.
+    ///
+    /// `known` is every site the selection analyzed. A registration without a
+    /// site, or with a site not in `known`, is one the selection could not see,
+    /// so it is kept. `known` is null only when nothing changed, and then only
+    /// `sites` (empty) is kept.
+    function retain_sites(self, sites: string[], known: string[]?) -> null {
+        let wanted: map<string, bool> = {};
+        for (let s in sites) {
+            let _ = wanted.set(s, true);
+        }
+        let analyzed: map<string, bool> = {};
+        let everything_analyzed = match (known) {
+            let k: string[] => {
+                for (let s in k) {
+                    let _ = analyzed.set(s, true);
+                }
+                false
+            },
+            null => true,
+        };
+        let tests: TestRegistration[] = [];
+        for (let t in self.collector.tests) {
+            if (root._site_retained(t.site, wanted, analyzed, everything_analyzed)) {
+                tests.push(t);
+            }
+        }
+        let testsets: TestSetRegistration[] = [];
+        for (let ts in self.collector.testsets) {
+            if (root._site_retained(ts.site, wanted, analyzed, everything_analyzed)) {
+                testsets.push(ts);
+            }
+        }
+        self.collector.tests = tests;
+        self.collector.testsets = testsets;
+        null
     }
 
     /// CLI `--list` support: the selected leaf names, without running anything.
@@ -399,13 +469,17 @@ class TestRegistry {
     }
 }
 
-function _testset_children(registry: TestRegistry, run: _TestRun) -> TestSetChild[] {
+function _testset_children(
+    registry: TestRegistry,
+    run: _TestRun,
+    under_runner: bool,
+) -> TestSetChild[] {
     let children: TestSetChild[] = [];
     for (let t in registry.collector.tests) {
-        children.push(root._test_child(t.name, t.body, t.runner, run))
+        children.push(root._test_child(t.name, t.body, t.runner, run, under_runner))
     }
     for (let ts in registry.collector.testsets) {
-        children.push(root._testset_child(registry, ts, run))
+        children.push(root._testset_child(registry, ts, run, under_runner))
     }
     children
 }
@@ -414,11 +488,12 @@ function _testset_children_selected(
     registry: TestRegistry,
     names: string[],
     run: _TestRun,
+    under_runner: bool,
 ) -> TestSetChild[] {
     let children: TestSetChild[] = [];
     for (let t in registry.collector.tests) {
         if (names.includes(t.name)) {
-            children.push(root._test_child(t.name, t.body, t.runner, run))
+            children.push(root._test_child(t.name, t.body, t.runner, run, under_runner))
         } else {
             null
         }
@@ -431,7 +506,9 @@ function _testset_children_selected(
         // was selected (tests and testsets dedupe in separate collections, so the
         // names can collide). Honoring that would wrongly run the whole testset.
         if (names.some((n) -> { n.starts_with(prefix) })) {
-            children.push(root._testset_child_selected(registry, ts, names, run))
+            children.push(
+                root._testset_child_selected(registry, ts, names, run, under_runner),
+            )
         } else {
             null
         }
@@ -439,16 +516,36 @@ function _testset_children_selected(
     children
 }
 
+/// (internal) A test as a schedulable child. `under_runner`: some enclosing
+/// testset has a runner, which judges this test's failure as part of its own
+/// verdict, so the failure alone does not trigger `--fail-fast`.
 function _test_child(
     name: string,
     body: TestBody,
     runner: TestRunner?,
     run: _TestRun,
+    under_runner: bool,
 ) -> TestSetChild {
+    let schedule = run.schedule;
+    let priority = schedule.priority_of(name);
     TestSetChild {
         name: name,
-        run: () -> ChildReport { root._run_test(body, runner, run.timeout_ms) },
-        slots: run.slots,
+        run: () -> ChildReport {
+            let report = root._run_test(body, runner, run.timeout_ms);
+            if (!under_runner && report.outcome != "pass") {
+                schedule.signal(priority)
+            } else {
+                null
+            }
+            report
+        },
+        test_run: run,
+        is_container: false,
+        priority: priority,
+        admit: () -> bool {
+            run.clear(name);
+            schedule.admits(priority)
+        },
     }
 }
 
@@ -456,18 +553,39 @@ function _testset_child(
     registry: TestRegistry,
     ts: TestSetRegistration,
     run: _TestRun,
+    under_runner: bool,
 ) -> TestSetChild {
+    let schedule = run.schedule;
+    let priority = schedule.priority_of(ts.name);
+    let inner_under_runner = under_runner || ts.runner != null;
     TestSetChild {
         name: ts.name,
-        slots: null,
+        test_run: run,
+        is_container: true,
         run: () -> ChildReport {
-            root._run_testset(
-                root._testset_children(registry._expand_testset_registry(ts), run),
+            let report = root._run_testset(
+                root._testset_children(
+                    registry._expand_testset_registry(ts),
+                    run,
+                    inner_under_runner,
+                ),
                 ts.runner,
             ) catch_all (e) {
                 baml.panics.Panic => root._expansion_error_report(ts.name),
                 _ => root._expansion_error_report(ts.name),
-            }
+            };
+            run.unreserve(ts.name);
+            root._signal_testset(
+                schedule,
+                priority,
+                ts.runner != null && !under_runner,
+                report,
+            )
+        },
+        priority: priority,
+        admit: () -> bool {
+            run.clear(ts.name);
+            schedule.admits(priority)
         },
     }
 }
@@ -477,20 +595,59 @@ function _testset_child_selected(
     ts: TestSetRegistration,
     names: string[],
     run: _TestRun,
+    under_runner: bool,
 ) -> TestSetChild {
+    let schedule = run.schedule;
+    let priority = schedule.priority_of(ts.name);
+    let inner_under_runner = under_runner || ts.runner != null;
     TestSetChild {
         name: ts.name,
-        slots: null,
+        test_run: run,
+        is_container: true,
         run: () -> ChildReport {
-            root._run_testset(
-                root._testset_children_selected(registry._expand_testset_registry(ts), names, run),
+            let report = root._run_testset(
+                root._testset_children_selected(
+                    registry._expand_testset_registry(ts),
+                    names,
+                    run,
+                    inner_under_runner,
+                ),
                 ts.runner,
             ) catch_all (e) {
                 baml.panics.Panic => root._expansion_error_report(ts.name),
                 _ => root._expansion_error_report(ts.name),
-            }
+            };
+            run.unreserve(ts.name);
+            root._signal_testset(
+                schedule,
+                priority,
+                ts.runner != null && !under_runner,
+                report,
+            )
+        },
+        priority: priority,
+        admit: () -> bool {
+            run.clear(ts.name);
+            schedule.admits(priority)
         },
     }
+}
+
+/// (internal) A testset with a runner is judged by its aggregate verdict: when
+/// that fails, and no enclosing runner judges it in turn (`signals`), the
+/// failure triggers `--fail-fast` at the testset's priority.
+function _signal_testset(
+    schedule: _Schedule,
+    priority: float,
+    signals: bool,
+    report: TestSetReport,
+) -> ChildReport {
+    if (signals && report.outcome != "pass") {
+        schedule.signal(priority)
+    } else {
+        null
+    }
+    report
 }
 
 function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport {
@@ -551,12 +708,233 @@ function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport
 
 /// (internal) One run's state, created by the run's entry point and passed
 /// down to every child it builds: the gate on concurrently RUNNING leaf test
-/// bodies, and the per-test deadline. A test body that starts a run of its
-/// own gets a state, and so a budget, of its own.
+/// bodies, the per-test deadline, and the change-aware schedule. A test body
+/// that starts a run of its own gets a state, and so a budget, of its own.
+///
+/// A leaf acquires a slot BEFORE its body is spawned, so a gated test costs
+/// nothing (no VM thread, no watchdog timer) until a slot frees. A freed slot
+/// goes to the highest-priority waiting leaf, earliest first among equals, so
+/// `baml test --since` starts the most likely affected tests first across
+/// every testset, not only among siblings.
 class _TestRun {
-    slots: baml.sync.Semaphore,
+    // Free slots.
+    tokens: int[],
     // Per-test deadline in milliseconds. Zero or negative means no deadline.
     timeout_ms: int,
+    waiters: _Waiter[],
+    // Testsets spawned but not yet dispatching, by name, at their priority.
+    // A free slot does not go to a lower-priority leaf while one is pending:
+    // otherwise a top-level leaf takes it before a higher-priority testset
+    // has expanded far enough to ask. Cleared when anything beneath the
+    // testset is dispatched, and when it finishes.
+    reserved: map<string, float>,
+    schedule: _Schedule,
+
+    /// Wait for a slot for the leaf `name` at `priority`.
+    function acquire(self, name: string, priority: float) -> null throws never {
+        let me = _Waiter {
+            priority: priority,
+            granted: false,
+        };
+        baml.sync.atomic(self, () -> null {
+            self._clear_ancestors(name);
+            self.waiters.push(me);
+            self._grant()
+        });
+        // Park briefly rather than spin. Only a waiting dispatcher polls, and
+        // there is at most one per currently-expanding testset, so the wakeup
+        // load is bounded by testset nesting, not by test count.
+        while (!me.granted) {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+        }
+        null
+    }
+
+    function release(self) -> null throws never {
+        baml.sync.atomic(self, () -> null {
+            self.tokens.push(1);
+            self._grant()
+        })
+    }
+
+    /// Hold free slots for the testset `name`, just spawned at `priority`.
+    function reserve(self, name: string, priority: float) -> null throws never {
+        baml.sync.atomic(self, () -> null {
+            self._clear_ancestors(name);
+            self.reserved.set(name, priority);
+            self._grant()
+        })
+    }
+
+    /// Something beneath `name`'s ancestors is dispatching (`name` itself):
+    /// drop their reservations, which it satisfies.
+    function clear(self, name: string) -> null throws never {
+        if (self.reserved.length() == 0) {
+            return null;
+        }
+        baml.sync.atomic(self, () -> null {
+            self._clear_ancestors(name);
+            self._grant()
+        })
+    }
+
+    /// The testset `name` finished, or never started: drop its own
+    /// reservation.
+    function unreserve(self, name: string) -> null throws never {
+        if (self.reserved.length() == 0) {
+            return null;
+        }
+        baml.sync.atomic(self, () -> null {
+            self.reserved.delete(name);
+            self._grant()
+        })
+    }
+
+    // Callers hold `atomic(self)`.
+    function _clear_ancestors(self, name: string) -> null throws never {
+        for (let key in self.reserved.keys()) {
+            if (name.starts_with(key + "::")) {
+                self.reserved.delete(key);
+            } else {
+                null
+            }
+        }
+        null
+    }
+
+    // Hand free slots to the highest-priority waiters, earliest first among
+    // equals, while none is outranked by a pending reservation. Callers hold
+    // `atomic(self)`.
+    function _grant(self) -> null throws never {
+        let floor = -1.0;
+        for (let p in self.reserved.values()) {
+            if (p > floor) {
+                floor = p;
+            } else {
+                null
+            }
+        }
+        while (self.tokens.length() > 0 && self.waiters.length() > 0) {
+            let best = 0;
+            let i = 0;
+            for (let waiter in self.waiters) {
+                if (waiter.priority > self.waiters[best].priority) {
+                    best = i;
+                } else {
+                    null
+                }
+                i = i + 1;
+            }
+            if (self.waiters[best].priority < floor) {
+                return null;
+            }
+            let _slot = self.tokens.pop();
+            if let waiter: _Waiter = self.waiters.remove_at(best) {
+                waiter.granted = true;
+            } else {
+                null
+            }
+        }
+        null
+    }
+}
+
+/// (internal) A leaf waiting for a slot.
+class _Waiter {
+    priority: float,
+    granted: bool,
+}
+
+/// (internal) The run's change-aware schedule: each leaf's priority from
+/// `baml test --since`, and the `--fail-fast` cutoff. Priorities lie in
+/// [0, 1], so a cutoff of -1 admits everything and 2 admits nothing.
+class _Schedule {
+    priorities: map<string, float>,
+    // "off" | "tiered" | "immediate"
+    fail_fast: string,
+    // `tiered`: after a failure at priority p, only children above
+    // `ratio * p` still start.
+    ratio: float,
+    cutoff: float,
+
+    /// A leaf's priority by its full name; a testset's is its strongest
+    /// leaf's. 0 for a name the change analysis never saw (one only known at
+    /// run time), so it starts last and is cut first.
+    function priority_of(self, name: string) -> float {
+        if (self.priorities.length() == 0) {
+            return 0.0;
+        }
+        if let p: float = self.priorities.get(name) {
+            return p;
+        }
+        // A repeated name registers as `name#<n>`.
+        if let at: int = name.last_index_of("#") {
+            if let p: float = self.priorities.get(name.slice(0, at)) {
+                return p;
+            }
+        }
+        let prefix = name + "::";
+        let best = 0.0;
+        for (let key in self.priorities.keys()) {
+            if (key.starts_with(prefix)) {
+                let p = self.priorities.get(key) ?? 0.0;
+                if (p > best) {
+                    best = p;
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        }
+        best
+    }
+
+    /// Whether a child at `priority` may still start.
+    function admits(self, priority: float) -> bool {
+        priority > self.cutoff
+    }
+
+    /// A failure at `priority`: raise the cutoff. With no priorities, `tiered`
+    /// has nothing to rank by and stops like `immediate`.
+    function signal(self, priority: float) -> null throws never {
+        if (self.fail_fast == "off") {
+            return null;
+        }
+        let next = if (self.fail_fast == "immediate" || self.priorities.length() == 0) {
+            2.0
+        } else {
+            self.ratio * priority
+        };
+        baml.sync.atomic(self, () -> null {
+            if (next > self.cutoff) {
+                self.cutoff = next;
+            } else {
+                null
+            }
+            null
+        })
+    }
+}
+
+/// (internal) A schedule from the CLI's parallel priority arrays.
+function _schedule(names: string[], values: float[], fail_fast: string, ratio: float) -> _Schedule {
+    let priorities: map<string, float> = {};
+    let i = 0;
+    for (let name in names) {
+        if let value: float = values.at(i) {
+            priorities.set(name, value);
+        } else {
+            null
+        }
+        i = i + 1;
+    }
+    _Schedule {
+        priorities: priorities,
+        fail_fast: fail_fast,
+        ratio: ratio,
+        cutoff: -1.0,
+    }
 }
 
 /// (internal) The per-test deadline when the caller does not choose one: 5 minutes.
@@ -575,32 +953,69 @@ function _test_run(max_concurrency: int, timeout_ms: int) -> _TestRun {
     } else {
         64
     };
-    let slots = baml.sync.Semaphore.new(capacity) catch (_) {
-        baml.errors.InvalidArgument { message } => {
-            baml.sys.panic("testing: test semaphore: " + message)
-        },
-    };
+    let tokens: int[] = [];
+    for (let i = 0; i < capacity; i += 1) {
+        tokens.push(1);
+    }
     _TestRun {
-        slots: slots,
+        tokens: tokens,
         timeout_ms: timeout_ms,
+        waiters: [],
+        reserved: {},
+        schedule: root._schedule([], [], "off", 0.0),
     }
 }
 
 function _run_children_parallel(children: TestSetChild[]) -> TestSetReport throws never {
     let futures: baml.future.Future<_NamedChildReport, never>[] = [];
-    for (let child in children) {
-        if let slots: baml.sync.Semaphore = child.slots {
-            // A leaf is spawned `with` its run's semaphore, so a gated test
-            // costs nothing (no VM thread, no watchdog timer) until a slot
-            // frees. The slot is held for the whole task and released however
-            // it ends. `run` is total: a leaf is `run_test`, whose runner arm
-            // catches middleware panics.
-            futures.push(spawn with slots { (child.name, (child.run)()) })
-        } else {
+    // Highest priority first; stable, so without `--since` (every priority 0)
+    // children start in registration order.
+    let ordered = children
+        .slice(0, children.length())
+        .sort_by_key((child: TestSetChild) -> float { 0.0 - child.priority });
+    for (let child in ordered) {
+        let run = child.test_run;
+        // A child `--fail-fast` has cut off is left out of the report. Each
+        // check runs only once the child holds its place in the shared order
+        // (a reservation, or a slot): `admit` releases the parent testset's
+        // reservation, and doing that first would let a lower-priority leaf
+        // already waiting elsewhere take the slot this child is owed.
+        if (child.is_container) {
+            // Without priorities there is no order to hold a place in.
+            if (run.schedule.priorities.length() > 0) {
+                run.reserve(child.name, child.priority)
+            } else {
+                null
+            }
+            if (!(child.admit)()) {
+                run.unreserve(child.name);
+                continue;
+            }
             // Containers only spawn and await; admitting them freely cannot
             // oversubscribe the machine, and gating them could deadlock the
             // slots their own leaves need.
             futures.push(spawn { (child.name, (child.run)()) })
+        } else {
+            // Already cut off: skip without waiting for a slot.
+            if (!run.schedule.admits(child.priority)) {
+                continue;
+            }
+            // Acquire on the dispatcher, before the spawn exists: the whole
+            // point is that an inadmissible leaf has no thread yet.
+            run.acquire(child.name, child.priority);
+            // The cutoff may have risen while this leaf waited for a slot.
+            if (!(child.admit)()) {
+                run.release();
+                continue;
+            }
+            futures.push(spawn {
+                let named = (child.name, (child.run)());
+                // `run` is total: a leaf is `run_test`, whose runner arm
+                // catches middleware panics precisely so this release is
+                // reached on every outcome.
+                run.release();
+                named
+            })
         }
     }
     // No catch: the children's bodies cannot throw, so the futures are
@@ -1167,7 +1582,26 @@ function _flatten_with_tolerated(
         failed_ms: identities.failed_ms,
         tolerated_ms: identities.tolerated_ms,
         messages: messages,
+        skipped_names: [],
     }
+}
+
+/// (internal) The selected leaves that appear nowhere in `flat`: never run.
+/// Empty when `flat`'s identities do not account for every counted leaf (an
+/// older custom runner), since then a missing name proves nothing.
+function _skipped_names(flat: FlatTestReport, selected_names: string[]) -> string[] {
+    let reported =
+        flat.passed_names.length() + flat.failed_names.length() + flat.tolerated_names.length();
+    if (reported != flat.passed + flat.failed + flat.tolerated) {
+        return [];
+    }
+    let ran: map<string, bool> = {};
+    for (let names in [flat.passed_names, flat.failed_names, flat.tolerated_names]) {
+        for (let name in names) {
+            ran.set(name, true);
+        }
+    }
+    selected_names.filter((name: string) -> bool { !ran.has(name) })
 }
 
 function _classify_selected_names(
@@ -1325,5 +1759,19 @@ function _collect_leaf_messages(results: ChildReport[], out: string[]) -> void {
                 root._collect_leaf_messages(tsr.results, out);
             },
         }
+    }
+}
+
+/// (internal) Whether `retain_sites` keeps a registration declared at `site`:
+/// it was selected, or the selection did not analyze it.
+function _site_retained(
+    site: string?,
+    wanted: map<string, bool>,
+    analyzed: map<string, bool>,
+    everything_analyzed: bool,
+) -> bool {
+    match (site) {
+        let s: string => wanted.has(s) || (!everything_analyzed && !analyzed.has(s)),
+        null => !everything_analyzed,
     }
 }

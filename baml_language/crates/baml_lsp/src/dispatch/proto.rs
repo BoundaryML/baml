@@ -67,6 +67,9 @@ pub(super) fn hover_markdown(info: &TypeInfo) -> String {
         }
         TypeInfo::Function {
             note: Some(note), ..
+        }
+        | TypeInfo::LocalVar {
+            note: Some(note), ..
         } => {
             out.push_str("\n\n");
             out.push_str(note);

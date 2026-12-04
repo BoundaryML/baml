@@ -26,12 +26,18 @@ baml fmt
   -n, --dry-run [default: false]
   <paths>
 baml test
+  --all [default: false]
+  --fail-fast <MODE>
+  --fail-fast-ratio <FAIL_FAST_RATIO> [default: 0.5] (hidden)
+  --incremental [default: false] (hidden)
   --list [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --max-concurrency <N>
+  --no-prioritization [default: false] (hidden)
   --no-profile [default: false]
   --profile <NAME>
   --shutdown-timeout <DURATION> [default: 15s]
+  --since <REV>
   --test-timeout <DURATION> [default: 5m]
   -F, --features <FEATURES>
   -i, --include <INCLUDE>

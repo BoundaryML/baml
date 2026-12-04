@@ -1,0 +1,624 @@
+//! Test priorities: how likely each test is to be affected by a change, read
+//! from the call graph, so `baml test --since` starts the most likely affected
+//! tests first and `--fail-fast` knows which failures are related.
+//!
+//! - Reach: personalized `PageRank` over the package's dependency graph, the
+//!   one test selection uses (`baml_test_impact`), so prioritization and
+//!   selection agree on what a test reaches, through values as well as calls
+//!   (`c` reaches `b` when `c` calls `a()[0]()` and `a` returns `[b]`). A
+//!   walker starts on what a test links to, follows a link with probability
+//!   [`ALPHA`], chosen among the current declaration's links in proportion to
+//!   their [`weight`] (a call outweighs a mentioned type), and otherwise (or
+//!   at a declaration that links to nothing) jumps back to the test's
+//!   targets. `r_t(f)` is its stationary distribution, so reach decays with
+//!   distance and is diluted by dispatchers. Only the package's own
+//!   declarations are nodes; the standard library and dependencies are left
+//!   out.
+//! - Groups: tests that link to exactly the same declarations share one reach
+//!   computation.
+//! - Priority: 1 for a new or edited test, otherwise its strongest reach to an
+//!   edited declaration (see [`test_priorities`]).
+
+use std::collections::{HashMap, HashSet};
+
+use baml_base::{Name, SourceFile, line_index::LineIndex};
+use baml_compiler2_ast::{BodyNode, Expr, ExprBody, ExprId, Literal};
+use baml_compiler2_hir::{
+    body::{FunctionBody, function_body, function_body_source_map},
+    item_data::{file_functions, function_data},
+};
+use text_size::TextRange;
+
+use baml_test_impact::{EdgeKind, ImpactGraph};
+
+/// Probability the walker follows a call rather than jumping back.
+const ALPHA: f64 = 0.85;
+/// Power-iteration rounds. `ALPHA^50` is under 0.0003.
+const ITERATIONS: usize = 50;
+
+/// One `test` block, found in its file's `$init_test` registrar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestBlock {
+    /// Enclosing testset names, then the test's own name. A name that is not
+    /// a string literal reads `#<position among its siblings>`.
+    pub path: Vec<String>,
+    /// The test's owner, which prefixes its runtime id: `root`, or
+    /// `root.<namespace>` for a file under `ns_<namespace>/`. Empty when the
+    /// registrar does not name one.
+    pub owner: String,
+    /// The registered `Expr::Lambda`.
+    pub lambda: ExprId,
+    /// That lambda's body.
+    pub body: ExprId,
+}
+
+/// The `test` blocks registered in `body`, the body of a file's synthesized
+/// `$init_test` function, in source order. Testsets are walked, not listed.
+pub fn test_blocks(body: &ExprBody) -> Vec<TestBlock> {
+    let mut out = Vec::new();
+    if let Some(root) = body.root_expr {
+        registrations(body, root, "", &mut Vec::new(), &mut out);
+    }
+    out
+}
+
+/// Walk the registration calls reachable from `root`, descending into each
+/// testset's collector lambda.
+fn registrations(
+    body: &ExprBody,
+    root: ExprId,
+    owner: &str,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<TestBlock>,
+) {
+    let mut position = 0;
+    for node in body.reachable_excluding_lambdas(root) {
+        let BodyNode::Expr(id) = node else { continue };
+        let Expr::Call { callee, args, .. } = &body.exprs[id] else {
+            continue;
+        };
+        let method = match &body.exprs[*callee] {
+            Expr::Path(path) => path.segments().last(),
+            Expr::MemberAccess { member, .. } => Some(member),
+            _ => None,
+        };
+        let Some(method) = method.map(Name::as_str) else {
+            continue;
+        };
+        let is_set = matches!(method, "register_test_set" | "register_test_set_at");
+        if !is_set && !matches!(method, "register_test" | "register_test_at") {
+            continue;
+        }
+        // `(owner?, name, lambda, runner)`: the name is the argument before
+        // the lambda.
+        let Some(at) = args
+            .iter()
+            .position(|arg| matches!(body.exprs[arg.expr], Expr::Lambda(_)))
+        else {
+            continue;
+        };
+        let Expr::Lambda(lambda) = &body.exprs[args[at].expr] else {
+            continue;
+        };
+        let Some(lambda_body) = lambda.body else {
+            continue;
+        };
+        // A top-level registration names its owner first: `(owner, name, …)`.
+        let owner = match (at, args.first()) {
+            (2, Some(arg)) => match &body.exprs[arg.expr] {
+                Expr::Literal(Literal::String(owner)) => owner.as_str(),
+                _ => owner,
+            },
+            _ => owner,
+        };
+        let name = at
+            .checked_sub(1)
+            .and_then(|i| match &body.exprs[args[i].expr] {
+                Expr::Literal(Literal::String(name)) => Some(name.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| format!("#{position}"));
+        position += 1;
+        prefix.push(name);
+        if is_set {
+            registrations(body, lambda_body, owner, prefix, out);
+        } else {
+            out.push(TestBlock {
+                path: prefix.clone(),
+                owner: owner.to_owned(),
+                lambda: args[at].expr,
+                body: lambda_body,
+            });
+        }
+        prefix.pop();
+    }
+}
+
+/// Each test's priority for a change, by leaf id (its owner, then its path,
+/// joined with `::`, as the runtime names it), in registration order.
+///
+/// A test whose own lines changed, or that is new, gets 1. Otherwise its
+/// priority is its strongest reach to an edited function: a function with a
+/// changed line. 0 when it reaches none. `old_text` gives a file's text at the
+/// base revision, `None` when the file did not exist there.
+pub fn test_priorities(
+    db: &dyn baml_compiler2_hir::Db,
+    files: &[SourceFile],
+    old_text: &dyn Fn(SourceFile) -> Option<String>,
+) -> Vec<(String, f64)> {
+    let graph = Graph::new(db, files);
+    let tests = collect_tests(db, files, &graph);
+
+    // `None`: the whole file is new.
+    let changed: HashMap<SourceFile, Option<HashSet<u32>>> = files
+        .iter()
+        .map(|&file| {
+            let lines = old_text(file).map(|old| changed_lines(&old, file.text(db)));
+            (file, lines)
+        })
+        .collect();
+    // One line index per file with changed lines.
+    let indexes: HashMap<SourceFile, LineIndex> = changed
+        .iter()
+        .filter(|(_, lines)| lines.as_ref().is_some_and(|lines| !lines.is_empty()))
+        .map(|(&file, _)| (file, LineIndex::new(file.text(db))))
+        .collect();
+    let touched = |file: SourceFile, span: TextRange| -> bool {
+        match changed.get(&file) {
+            Some(Some(lines)) => {
+                let Some(index) = indexes.get(&file) else {
+                    return false;
+                };
+                let first = index.line(span.start().into());
+                let last = index.line(u32::from(span.end()).saturating_sub(1));
+                (first..=last).any(|line| lines.contains(&line))
+            }
+            Some(None) => true,
+            None => false,
+        }
+    };
+    let edited: Vec<bool> = graph
+        .nodes
+        .iter()
+        .map(|n| touched(n.file, TextRange::new(n.span.start.into(), n.span.end.into())))
+        .collect();
+    // A group's priority is its reach at an edited function, and reach only
+    // spreads along calls: a group none of whose targets leads to an edit
+    // has priority 0 without iterating.
+    let leads_to_edit = graph.reaching(&edited);
+    let (groups, group_of_test) = group(&tests, &graph, &|targets: &[usize]| {
+        targets.iter().any(|&target| leads_to_edit[target])
+    });
+
+    tests
+        .iter()
+        .zip(&group_of_test)
+        .map(|(test, &g)| {
+            let priority = if touched(test.file, test.span) {
+                1.0
+            } else {
+                groups[g]
+                    .reach
+                    .iter()
+                    .filter(|&&(f, _)| edited[f])
+                    .map(|&(_, r)| r)
+                    .fold(0.0, f64::max)
+            };
+            let id = test.path.join("::");
+            let id = if test.owner.is_empty() {
+                id
+            } else {
+                format!("{}::{id}", test.owner)
+            };
+            (id, priority)
+        })
+        .collect()
+}
+
+/// The zero-based lines of `new` that differ from `old`: each changed or
+/// inserted line, and the lines on either side of a deletion.
+fn changed_lines(old: &str, new: &str) -> HashSet<u32> {
+    let mut lines = HashSet::new();
+    for op in similar::TextDiff::from_lines(old, new).ops() {
+        let (tag, _, range) = op.as_tag_tuple();
+        match tag {
+            similar::DiffTag::Equal => {}
+            similar::DiffTag::Delete => {
+                lines.insert(crate::count(range.start));
+                lines.insert(crate::count(range.start.saturating_sub(1)));
+            }
+            similar::DiffTag::Insert | similar::DiffTag::Replace => {
+                lines.extend(range.map(crate::count));
+            }
+        }
+    }
+    lines
+}
+
+/// Tests grouped by target set, each group's reach computed once, and the
+/// group of each test.
+fn group(
+    tests: &[Test],
+    graph: &Graph,
+    needs_reach: &(dyn Fn(&[usize]) -> bool + Sync),
+) -> (Vec<Group>, Vec<usize>) {
+    use rayon::prelude::*;
+
+    let mut group_of_targets: HashMap<&[usize], usize> = HashMap::new();
+    let mut groups: Vec<Group> = Vec::new();
+    let mut targets: Vec<&[usize]> = Vec::new();
+    let mut group_of_test = Vec::with_capacity(tests.len());
+    for test in tests {
+        let g = *group_of_targets
+            .entry(test.targets.as_slice())
+            .or_insert_with(|| {
+                targets.push(test.targets.as_slice());
+                groups.push(Group { reach: Vec::new() });
+                groups.len() - 1
+            });
+        group_of_test.push(g);
+    }
+    // Each group's reach is its own computation, so they run in parallel
+    // with the same results.
+    let reaches: Vec<Vec<(usize, f64)>> = targets
+        .par_iter()
+        .map(|targets| if needs_reach(targets) { graph.reach(targets) } else { Vec::new() })
+        .collect();
+    for (group, reach) in groups.iter_mut().zip(reaches) {
+        group.reach = reach;
+    }
+    (groups, group_of_test)
+}
+
+struct Group {
+    /// Sparse `r(f)`, nonzero entries only.
+    reach: Vec<(usize, f64)>,
+}
+
+struct Test {
+    file: SourceFile,
+    path: Vec<String>,
+    owner: String,
+    span: TextRange,
+    /// Sorted graph indices of the declarations the test links to.
+    targets: Vec<usize>,
+}
+
+fn collect_tests(
+    db: &dyn baml_compiler2_hir::Db,
+    files: &[SourceFile],
+    graph: &Graph,
+) -> Vec<Test> {
+    let mut tests = Vec::new();
+    for &file in files {
+        for &function in file_functions(db, file) {
+            if !baml_compiler2_ast::is_init_test_function(&function_data(db, function).name) {
+                continue;
+            }
+            let FunctionBody::Expr(body) = &*function_body(db, function) else {
+                continue;
+            };
+            let spans = function_body_source_map(db, function);
+            for block in test_blocks(body) {
+                let span = spans
+                    .as_ref()
+                    .map(|map| map.expr_span(block.lambda))
+                    .unwrap_or_default();
+                // What the test links to, as the graph sees its declaration.
+                let mut targets: Vec<usize> = graph
+                    .node_at(file, span)
+                    .filter(|&node| graph.nodes[node].kind == "test")
+                    .map(|node| graph.callees[node].iter().map(|&(t, _)| t).collect())
+                    .unwrap_or_default();
+                targets.sort_unstable();
+                targets.dedup();
+                tests.push(Test {
+                    file,
+                    path: block.path,
+                    owner: block.owner,
+                    span,
+                    targets,
+                });
+            }
+        }
+    }
+    tests
+}
+
+/// How strongly a link carries reach: a call or a function value fully, a
+/// dispatch or a global read partly, a mentioned type or a name matched by
+/// text barely. A link of several kinds counts as its strongest.
+// ponytail: starting weights; tune with `tools/test_order_sim.py`.
+fn weight(kinds: &[EdgeKind]) -> f64 {
+    kinds
+        .iter()
+        .map(|kind| match kind {
+            EdgeKind::Call | EdgeKind::Value => 1.0,
+            EdgeKind::Dispatch | EdgeKind::Global => 0.5,
+            EdgeKind::Type | EdgeKind::Name => 0.1,
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The package's dependency graph, by node index.
+struct Graph {
+    nodes: Vec<baml_test_impact::PackageNode>,
+    /// Each node's out-links, with their weights.
+    callees: Vec<Vec<(usize, f64)>>,
+}
+
+impl Graph {
+    /// The graph of the package `files` belong to, restricted to `files`.
+    fn new(db: &dyn baml_compiler2_hir::Db, files: &[SourceFile]) -> Self {
+        let Some(&first) = files.first() else {
+            return Self {
+                nodes: Vec::new(),
+                callees: Vec::new(),
+            };
+        };
+        let in_files: HashSet<SourceFile> = files.iter().copied().collect();
+        let (nodes, edges) = ImpactGraph::build(db, first.source_root(db)).package_graph();
+        let keep: Vec<bool> = nodes.iter().map(|n| in_files.contains(&n.file)).collect();
+        let mut index = vec![usize::MAX; nodes.len()];
+        let mut kept = Vec::new();
+        for (i, node) in nodes.into_iter().enumerate() {
+            if keep[i] {
+                index[i] = kept.len();
+                kept.push(node);
+            }
+        }
+        let mut callees = vec![Vec::new(); kept.len()];
+        for (from, out) in edges.into_iter().enumerate() {
+            let from = index[from];
+            if from == usize::MAX {
+                continue;
+            }
+            for (to, kinds) in out {
+                let to = index[to];
+                if to == usize::MAX || to == from {
+                    continue;
+                }
+                callees[from].push((to, weight(&kinds)));
+            }
+        }
+        Self {
+            nodes: kept,
+            callees,
+        }
+    }
+
+    /// The node declaring `span` of `file`: the innermost that contains it.
+    fn node_at(&self, file: SourceFile, span: TextRange) -> Option<usize> {
+        let (start, end) = (u32::from(span.start()), u32::from(span.end()));
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.file == file && n.span.start <= start && end <= n.span.end)
+            .min_by_key(|(_, n)| n.span.end - n.span.start)
+            .map(|(i, _)| i)
+    }
+
+    fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Each function from which calls lead to a `marked` one, itself included.
+    fn reaching(&self, marked: &[bool]) -> Vec<bool> {
+        let mut callers: Vec<Vec<usize>> = vec![Vec::new(); self.len()];
+        for (from, out) in self.callees.iter().enumerate() {
+            for &(to, _) in out {
+                callers[to].push(from);
+            }
+        }
+        let mut seen = marked.to_vec();
+        let mut stack: Vec<usize> = (0..self.len()).filter(|&f| marked[f]).collect();
+        while let Some(to) = stack.pop() {
+            for &from in &callers[to] {
+                if !seen[from] {
+                    seen[from] = true;
+                    stack.push(from);
+                }
+            }
+        }
+        seen
+    }
+
+    /// Personalized `PageRank` from `targets`, by power iteration over only
+    /// the functions holding mass, which stay near the targets.
+    // ponytail: exact iteration; switch to a local push approximation
+    // (Andersen-Chung-Lang) if projects reach tens of thousands of functions.
+    fn reach(&self, targets: &[usize]) -> Vec<(usize, f64)> {
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let start = 1.0 / f64::from(crate::count(targets.len()));
+        let mut r = vec![0.0; self.len()];
+        let mut next = vec![0.0; self.len()];
+        let mut active: Vec<usize> = targets.to_vec();
+        let mut touched: Vec<usize> = Vec::new();
+        for &t in targets {
+            r[t] = start;
+        }
+        for _ in 0..ITERATIONS {
+            // Mass that jumps back: the `1 − ALPHA` share everywhere, and all
+            // of it at a function that calls nothing.
+            let mut back = 0.0;
+            for &f in &active {
+                let mass = r[f];
+                let out = &self.callees[f];
+                let total: f64 = out.iter().map(|&(_, w)| w).sum();
+                if out.is_empty() || total <= 0.0 {
+                    back += mass;
+                    continue;
+                }
+                back += (1.0 - ALPHA) * mass;
+                for &(g, w) in out {
+                    if next[g] == 0.0 {
+                        touched.push(g);
+                    }
+                    next[g] += ALPHA * mass * w / total;
+                }
+            }
+            for &t in targets {
+                if next[t] == 0.0 {
+                    touched.push(t);
+                }
+                next[t] += back * start;
+            }
+            for &f in &active {
+                r[f] = 0.0;
+            }
+            std::mem::swap(&mut r, &mut next);
+            std::mem::swap(&mut active, &mut touched);
+            touched.clear();
+        }
+        let mut out: Vec<(usize, f64)> = active
+            .into_iter()
+            .map(|f| (f, r[f]))
+            .filter(|&(_, mass)| mass > 1e-9)
+            .collect();
+        out.sort_unstable_by_key(|&(f, _)| f);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use baml_base::SourceRootKind;
+    use baml_db::{ProjectDatabase, SourceRootSpec};
+
+    use super::*;
+
+    fn priorities(old: &str, new: &str) -> HashMap<String, f64> {
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        let root = db
+            .add_source_root(SourceRootSpec::new(
+                PathBuf::from("/shadow-test"),
+                SourceRootKind::Workspace,
+            ))
+            .unwrap_or_else(|e| unreachable!("fresh database accepts one workspace root: {e}"));
+        db.add_or_update_file_in(root, Path::new("/shadow-test/main.baml"), new);
+        let files = root.files(&db).clone();
+        let old = old.to_owned();
+        test_priorities(&db, &files, &|_| Some(old.clone()))
+            .into_iter()
+            .collect()
+    }
+
+    const CHANGE: &str = "\
+function leaf(n: int) -> int {
+    n + 1
+}
+
+function api(n: int) -> int {
+    leaf(n)
+}
+
+function other() -> int {
+    1
+}
+
+test \"leaf\" { leaf(1); }
+
+test \"api\" { api(1); }
+
+test \"other\" { other(); }
+";
+
+    #[test]
+    fn priority_falls_with_distance_from_the_edit() {
+        let edited = CHANGE.replace("n + 1", "n + 2");
+        let p = priorities(CHANGE, &edited);
+        assert!(p["root::leaf"] > p["root::api"], "{p:?}");
+        assert!(p["root::api"] > 0.0, "{p:?}");
+        assert!(p["root::other"] < 1e-12, "{p:?}");
+    }
+
+    #[test]
+    fn a_function_reached_through_a_returned_value_is_reached() {
+        // `c` never calls `b`, but calls what `a` returns, which holds `b`.
+        let base = "function b() -> int {
+    1
+}
+
+function a() -> (() -> int throws never)[] {
+    [b]
+}
+
+function c() -> int {
+    a()[0]()
+}
+
+function other() -> int {
+    3
+}
+
+test \"c\" { c(); }
+
+test \"other\" { other(); }
+";
+        let edited = base.replace("    1\n", "    2\n");
+        let p = priorities(base, &edited);
+        assert!(p["root::c"] > 0.0, "{p:?}");
+        assert!(p["root::other"] < 1e-12, "{p:?}");
+    }
+
+    #[test]
+    fn an_unedited_function_in_a_changed_file_stays_cold() {
+        let edited = CHANGE.replace("    1\n}", "    2\n}");
+        let p = priorities(CHANGE, &edited);
+        assert!(p["root::leaf"] < 1e-12 && p["root::api"] < 1e-12, "{p:?}");
+        assert!(p["root::other"] > 0.5, "{p:?}");
+    }
+
+    #[test]
+    fn a_new_or_edited_test_comes_first() {
+        let edited = format!("{CHANGE}\ntest \"fresh\" {{ other(); }}\n")
+            .replace("test \"api\" { api(1); }", "test \"api\" { api(2); }");
+        let p = priorities(CHANGE, &edited);
+        assert!((p["root::fresh"] - 1.0).abs() < 1e-12, "{p:?}");
+        assert!((p["root::api"] - 1.0).abs() < 1e-12, "{p:?}");
+        assert!(p["root::leaf"] < 1e-12, "{p:?}");
+    }
+
+    #[test]
+    fn deletions_mark_the_surrounding_function() {
+        let old = CHANGE.replace("    n + 1\n", "    let m = n;\n    m + 1\n");
+        let edited = old
+            .replace("    let m = n;\n", "")
+            .replace("m + 1", "n + 1");
+        let p = priorities(&old, &edited);
+        assert!(p["root::leaf"] > 0.5, "{p:?}");
+    }
+
+    #[test]
+    fn leaf_ids_join_testset_names() {
+        let source = format!("{LEAF}\ntestset \"set\" {{\n    test \"inner\" {{ leaf(1); }}\n}}\n");
+        let p = priorities("", &source);
+        assert!((p["root::set::inner"] - 1.0).abs() < 1e-12, "{p:?}");
+    }
+
+    const LEAF: &str = "function leaf(n: int) -> int {\n    n + 1\n}\n";
+
+    #[test]
+    fn a_test_registered_in_a_loop_is_one_block() {
+        let source = format!(
+            "{LEAF}
+testset \"cases\" {{
+    for (let n in [1, 2, 3]) {{
+        test \"case\" {{
+            leaf(n);
+        }}
+    }}
+    test `named ${{1}}` {{ leaf(1); }}
+}}
+"
+        );
+        let mut ids: Vec<String> = priorities("", &source).into_keys().collect();
+        ids.sort();
+        assert_eq!(ids, ["root::cases::#1", "root::cases::case"]);
+    }
+}
