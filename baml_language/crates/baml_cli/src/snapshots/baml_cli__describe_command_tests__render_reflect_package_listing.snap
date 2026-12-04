@@ -3,15 +3,15 @@ source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
 class            reflect.Class                    <builtin>/reflect/kinds.baml:2
-class            reflect.Enum                     <builtin>/reflect/kinds.baml:161
-class            reflect.Union                    <builtin>/reflect/kinds.baml:262
-class            reflect.Literal                  <builtin>/reflect/kinds.baml:300
-class            reflect.Array                    <builtin>/reflect/kinds.baml:331
-class            reflect.Map                      <builtin>/reflect/kinds.baml:353
-class            reflect.Interface                <builtin>/reflect/kinds.baml:392
-class            reflect.Primitive                <builtin>/reflect/kinds.baml:416
-class            reflect.Function                 <builtin>/reflect/kinds.baml:433
-class            reflect.Tuple                    <builtin>/reflect/kinds.baml:460
+class            reflect.Enum                     <builtin>/reflect/kinds.baml:149
+class            reflect.Union                    <builtin>/reflect/kinds.baml:238
+class            reflect.Literal                  <builtin>/reflect/kinds.baml:273
+class            reflect.Array                    <builtin>/reflect/kinds.baml:301
+class            reflect.Map                      <builtin>/reflect/kinds.baml:322
+class            reflect.Interface                <builtin>/reflect/kinds.baml:355
+class            reflect.Primitive                <builtin>/reflect/kinds.baml:378
+class            reflect.Function                 <builtin>/reflect/kinds.baml:397
+class            reflect.Tuple                    <builtin>/reflect/kinds.baml:420
 class            reflect.Arg                      <builtin>/reflect/reflect.baml:2
 class            reflect.Meta                     <builtin>/reflect/reflect.baml:14
 class            reflect.WithMeta                 <builtin>/reflect/reflect.baml:27
@@ -27,13 +27,13 @@ interface        reflect.AnyClass                 <builtin>/reflect/reflect.baml
 class            reflect.Signature                <builtin>/reflect/reflect.baml:408
 class            reflect.InvalidArgumentError     <builtin>/reflect/reflect.baml:431
 class            reflect.CompileArtifact          <builtin>/reflect/reflect.baml:438
-class            reflect.Package                  <builtin>/reflect/reflect.baml:451
-function         reflect.signature                <builtin>/reflect/reflect.baml:747
-function         reflect.call_any                 <builtin>/reflect/reflect.baml:764
+class            reflect.Package                  <builtin>/reflect/reflect.baml:449
+function         reflect.signature                <builtin>/reflect/reflect.baml:704
+function         reflect.call_any                 <builtin>/reflect/reflect.baml:719
 class            reflect.Type                     <builtin>/reflect/type.baml:8
 class            reflect.class.Field              <builtin>/reflect/ns_class/class.baml:8
-class            reflect.class.Builder            <builtin>/reflect/ns_class/class.baml:51
-class            reflect.class.PendingType        <builtin>/reflect/ns_class/class.baml:121
+class            reflect.class.Builder            <builtin>/reflect/ns_class/class.baml:49
+class            reflect.class.PendingType        <builtin>/reflect/ns_class/class.baml:109
 class            reflect.enum.Value               <builtin>/reflect/ns_enum/enum.baml:2
 class            reflect.errors.CompilationError  <builtin>/reflect/ns_errors/errors.baml:2
 class            reflect.errors.NotFound          <builtin>/reflect/ns_errors/errors.baml:13
