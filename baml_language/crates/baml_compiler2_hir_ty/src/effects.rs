@@ -847,9 +847,7 @@ fn builtin_analysis<'db>(
     // Only a native that can call back into BAML code (`//rust:gc` + `//rust:async`)
     // runs any of it: the callables it is handed, and the interface methods it
     // declares (`//baml:dispatches`).
-    let may_yield = data
-        .directives
-        .has(baml_compiler2_ast::RustDirective::Gc)
+    let may_yield = data.directives.has(baml_compiler2_ast::RustDirective::Gc)
         && data
             .directives
             .has(baml_compiler2_ast::RustDirective::Async);

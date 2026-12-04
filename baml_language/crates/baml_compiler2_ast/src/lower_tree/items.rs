@@ -637,8 +637,8 @@ impl<'t> Items<'t> {
         }
         // A native that can call back into BAML code (`//rust:gc` + `//rust:async`)
         // says what it calls back for; one that cannot has nothing to say.
-        let may_yield = directives.has(ast::RustDirective::Gc)
-            && directives.has(ast::RustDirective::Async);
+        let may_yield =
+            directives.has(ast::RustDirective::Gc) && directives.has(ast::RustDirective::Async);
         if may_yield != dispatches.is_some() {
             self.diags
                 .push(LoweringDiagnostic::MayYieldWithoutDispatches {
