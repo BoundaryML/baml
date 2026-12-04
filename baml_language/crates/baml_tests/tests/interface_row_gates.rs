@@ -15,7 +15,7 @@ const GATED: [&str; 4] = [
 ];
 
 /// Paths under `crates/` allowed to name a gated symbol, and why.
-const ALLOWED: [(&str, &str); 9] = [
+const ALLOWED: [(&str, &str); 10] = [
     (
         "baml_bcu/src/meta.rs",
         "the wire schema: defines ExportedType and PackageInterface",
@@ -31,6 +31,10 @@ const ALLOWED: [(&str, &str); 9] = [
     (
         "baml_compiler2_mir/src/bcu/resolve.rs",
         "resolves BcuModule imported types against mounted package interfaces",
+    ),
+    (
+        "baml_rust_workspace/src/plan.rs",
+        "plans native BEP-092 Rust bindings from BcuModule exported type rows",
     ),
     ("baml_ide/src/describe.rs", "renders rows on purpose"),
     ("baml_ide/src/info.rs", "renders rows on purpose"),
