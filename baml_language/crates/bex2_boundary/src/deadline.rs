@@ -180,6 +180,9 @@ impl DeadlineTimer {
 
     /// Removes `ctl`'s entry (its call finished).
     pub fn disarm(&self, ctl: &CallControl) {
+        if ctl.deadline.is_none() {
+            return;
+        }
         let key = ctl
             .armed
             .lock()

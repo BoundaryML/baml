@@ -380,11 +380,18 @@ impl Host {
 
     fn stats(&self) -> Json {
         // SAFETY: plain C calls with a valid buffer.
+        // The length can change between two calls (the header): copy again
+        // while it grew.
         unsafe {
-            let n = (self.stats_fn)(std::ptr::null_mut(), 0);
-            let mut buf = vec![0u8; n];
-            (self.stats_fn)(buf.as_mut_ptr(), n);
-            serde_json::from_slice(&buf).unwrap()
+            let mut buf = vec![0u8; 256];
+            loop {
+                let n = (self.stats_fn)(buf.as_mut_ptr(), buf.len());
+                if n <= buf.len() {
+                    buf.truncate(n);
+                    return serde_json::from_slice(&buf).unwrap();
+                }
+                buf.resize(n + 64, 0);
+            }
         }
     }
 

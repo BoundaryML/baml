@@ -578,7 +578,53 @@ pub fn sig_params(sig: &FnSig) -> &'static [*const TypeObject] {
 /// then the value has one presence byte, and the members follow it.
 pub struct Flat {
     pub nullable: bool,
-    pub members: Vec<*const TypeObject>,
+    pub members: Members,
+}
+
+/// The members of a [`Flat`] view: up to four inline (every call decodes and
+/// encodes optionals and small unions through this, so it must not
+/// allocate), more on the heap.
+pub struct Members {
+    len: usize,
+    inline: [*const TypeObject; 4],
+    more: Vec<*const TypeObject>,
+}
+
+impl Members {
+    const fn new() -> Self {
+        Self {
+            len: 0,
+            inline: [std::ptr::null(); 4],
+            more: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, t: *const TypeObject) {
+        if self.len < self.inline.len() {
+            self.inline[self.len] = t;
+        } else {
+            if self.more.is_empty() {
+                self.more.extend_from_slice(&self.inline);
+            }
+            self.more.push(t);
+        }
+        self.len += 1;
+    }
+
+    pub fn as_slice(&self) -> &[*const TypeObject] {
+        if self.len <= self.inline.len() {
+            &self.inline[..self.len]
+        } else {
+            &self.more
+        }
+    }
+}
+
+impl std::ops::Deref for Members {
+    type Target = [*const TypeObject];
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
 }
 
 /// See [`Flat`]. Type objects are interned per type, so a type repeated
@@ -609,8 +655,22 @@ pub fn flatten(t: &TypeObject) -> Flat {
     }
     let mut flat = Flat {
         nullable: false,
-        members: Vec::new(),
+        members: Members::new(),
     };
+    // The common case, `T?` of a plain type, without the walk.
+    if t.kind == TypeKind::Optional
+        && let [inner] = type_args(t)
+        && !inner.is_null()
+        // SAFETY: a non-null type pointer is a static type object.
+        && !matches!(
+            unsafe { (**inner).kind },
+            TypeKind::Null | TypeKind::Optional | TypeKind::Union
+        )
+    {
+        flat.nullable = true;
+        flat.members.push(*inner);
+        return flat;
+    }
     walk(t, &mut flat, 0);
     flat
 }

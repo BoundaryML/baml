@@ -334,6 +334,9 @@ struct SyncState {
     /// A waiting thread took the result: a second thread waiting for the
     /// same call (two `reply_sync` at once) must not wait for ever.
     done: bool,
+    /// Threads blocked on the condition variable: a call that finishes before
+    /// its thread waits (most sync calls) skips the notification.
+    waiters: usize,
 }
 
 /// Result slot of one `call_sync`, and the host calls it must serve. Any
@@ -352,13 +355,23 @@ impl SyncSlot {
     }
 
     fn fill(&self, status: Status, bytes: Vec<u8>) {
-        self.lock().result = Some((status, bytes));
-        self.cv.notify_all();
+        let mut st = self.lock();
+        st.result = Some((status, bytes));
+        let wake = st.waiters != 0;
+        drop(st);
+        if wake {
+            self.cv.notify_all();
+        }
     }
 
     fn push_host_call(&self, msg: HostCallMsg) {
-        self.lock().host_calls.push_back(msg);
-        self.cv.notify_all();
+        let mut st = self.lock();
+        st.host_calls.push_back(msg);
+        let wake = st.waiters != 0;
+        drop(st);
+        if wake {
+            self.cv.notify_all();
+        }
     }
 }
 
@@ -879,8 +892,11 @@ impl Library {
                     return SyncOutcome::HostCall(msg);
                 }
                 st.done = true;
+                let wake = st.waiters != 0;
                 drop(st);
-                slot.cv.notify_all();
+                if wake {
+                    slot.cv.notify_all();
+                }
                 return SyncOutcome::Finished(status, bytes);
             }
             if st.done {
@@ -889,10 +905,12 @@ impl Library {
                     b"another thread waiting for this call took its result".to_vec(),
                 );
             }
+            st.waiters += 1;
             st = slot
                 .cv
                 .wait(st)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.waiters -= 1;
         }
     }
 
