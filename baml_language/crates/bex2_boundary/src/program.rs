@@ -283,7 +283,7 @@ impl Program {
             .map(|(id, t)| self.describe_type_def(id, t))
             .collect();
         json!({
-            "format": 2,
+            "format": 3,
             "functions": funcs,
             "types": types,
         })
@@ -387,15 +387,28 @@ impl Program {
             }
             TypeKind::Array => json!({ "kind": "list", "of": arg(0) }),
             TypeKind::Map => json!({ "kind": "map", "key": arg(0), "value": arg(1) }),
-            TypeKind::Optional => json!({ "kind": "optional", "of": arg(0) }),
+            TypeKind::Optional | TypeKind::Union => {
+                // The flat view (see `flatten`): what the bytes follow.
+                let flat = flatten(t);
+                let one = |m: *const TypeObject| self.describe_type(m, depth + 1);
+                let core = match flat.members.as_slice() {
+                    [] => return json!({ "kind": "null" }),
+                    [m] => one(*m),
+                    ms => {
+                        json!({ "kind": "union", "members": ms.iter().map(|&m| one(m)).collect::<Vec<_>>() })
+                    }
+                };
+                if flat.nullable {
+                    json!({ "kind": "optional", "of": core })
+                } else {
+                    core
+                }
+            }
             TypeKind::Tuple => {
                 let items: Vec<Json> = (0..args.len()).map(arg).collect();
                 json!({ "kind": "tuple", "items": items })
             }
-            TypeKind::Union => {
-                let members: Vec<Json> = (0..args.len()).map(arg).collect();
-                json!({ "kind": "union", "members": members })
-            }
+
             TypeKind::LiteralInt => {
                 json!({ "kind": "literal", "value": (t.literal_payload as u64).cast_signed() })
             }
@@ -416,6 +429,51 @@ impl Program {
             TypeKind::Type => json!({ "kind": "type" }),
         }
     }
+}
+
+/// The flat view of an optional or union type, the one `describe`, the
+/// encoder and the decoder all follow: members collected depth first in
+/// declaration order (a union member contributes its members; an optional
+/// member contributes null and then its inner type), null taken out, and
+/// duplicates dropped keeping the first. `nullable` when null was anywhere:
+/// then the value has one presence byte, and the members follow it.
+pub struct Flat {
+    pub nullable: bool,
+    pub members: Vec<*const TypeObject>,
+}
+
+/// See [`Flat`]. Type objects are interned per type, so a type repeated
+/// through nesting or an alias is the same pointer. Any other type is its
+/// own one-member view.
+pub fn flatten(t: &TypeObject) -> Flat {
+    fn walk(ty: *const TypeObject, flat: &mut Flat, depth: usize) {
+        // SAFETY: a non-null type pointer is a static type object.
+        let kind = (!ty.is_null()).then(|| unsafe { (*ty).kind });
+        match kind {
+            Some(TypeKind::Null) => flat.nullable = true,
+            Some(TypeKind::Optional | TypeKind::Union) if depth < 64 => {
+                // SAFETY: as above.
+                let t = unsafe { &*ty };
+                if t.kind == TypeKind::Optional {
+                    flat.nullable = true;
+                }
+                for &m in type_args(t) {
+                    walk(m, flat, depth + 1);
+                }
+            }
+            _ => {
+                if !flat.members.iter().any(|&m| std::ptr::eq(m, ty)) {
+                    flat.members.push(ty);
+                }
+            }
+        }
+    }
+    let mut flat = Flat {
+        nullable: false,
+        members: Vec::new(),
+    };
+    walk(t, &mut flat, 0);
+    flat
 }
 
 /// Type arguments of a type object (`list` element, `map` key and value, tuple

@@ -13,7 +13,7 @@ This is the contract between a compiled BAML library and its hosts. Host code
 library never trusts the bytes it receives: anything malformed ends the call
 with status `Refused` and a message.
 
-Format version: **2** (reported as `"format": 2` by `baml_lib_describe`).
+Format version: **3** (reported as `"format": 3` by `baml_lib_describe`). Version 3 lays every union out flat (see Unions and optionals).
 
 ## Conventions
 
@@ -59,11 +59,11 @@ A value is written in one of two forms.
 | class `C` | each declared field, in declaration order, in its typed form (no names, no count). Host → library, a generic class (`"type_params"` > 0 in `describe`) is refused, here and in tag 10: compiled code reads an instance's type arguments from the instance (a generic interface impl, `x is T`), and a host cannot give it any yet. An instance BAML built reaches a host through `unknown` (tag 10) but cannot be sent back |
 | opaque class (`"kind": "opaque"` in `describe`: files, sockets, tokens, and classes with a private field, whose name starts with `_`) | not supported yet; refused (it will cross as a handle) |
 | enum `E` | `u32` variant index (declaration order, as listed by `describe`) |
-| `T?` | `u8` present (`0` or `1`), then `T` when present |
+| `T?` | `u8` present (`0` or `1`), then `T` when present. An optional of a union, or a union with null anywhere in it, is laid out as in Unions and optionals: one presence byte for the whole value |
 | `T[]` | `len` elements, then each element as `T` |
 | `map<K, V>` | `len` entries, then for each entry `K` then `V` (insertion order). Host to library: a repeated key keeps its first position and takes the last value. Keys must be hashable (strings, ints, bools, floats, enums); anything else is refused |
 | `(A, B, ...)` | each item in order (no count) |
-| union `A \| B \| ...`, library → host | `u32` member index (order as listed by `describe`), then the value as that member. The index is the first member, in that order, that accepts the value (so `string \| "a"` reports `"a"` as the `string` member) |
+| union `A \| B \| ...`, library → host | in its flat form (see Unions and optionals): `u32` member index into the flat member list `describe` gives, then the value as that member. The index is the first member, in that order, that accepts the value (so `string \| "a"` reports `"a"` as the `string` member). A union left with one member has no index |
 | union, host → library | the self-describing form (the library picks the member, see below) |
 | `unknown`, interface | the self-describing form |
 | erased (`"kind": "erased"`: a type parameter, the self-reference of a recursive alias, a resource or prompt type) | host → library: refused, whatever the value. Compiled code still assumes the declared type there, which the library cannot know (a `Box<T>`'s field `value`, read as a `Person` by `Box<Person>` code). Library → host: the value's own type decides (the self-describing form), which is always safe to read; such values reach a host only through `unknown` |
@@ -119,6 +119,55 @@ A tag byte, then:
 Class names of tags 13 and 14 are qualified: `package.namespace.Name` for
 library types (`baml.panics.UserPanic`) and `namespace.Name` for the program's
 own types.
+
+## Unions and optionals
+
+Every union crosses flat, the same way in `describe`, results and
+arguments, whatever nesting and aliases the source used:
+
+1. Collect the members depth first, in declaration order. A member that is
+   a union contributes its members; a member that is optional contributes
+   `null` and then its inner type (its members, when that is a union).
+   Aliases are looked through.
+2. Take `null` out, and remove duplicates, keeping the first occurrence.
+3. If `null` was anywhere, the type is `optional` of what is left: one
+   presence byte for the whole value (`00` absent, `01` present), then the
+   rest. There is never a second presence byte or a second member index
+   inside.
+4. What is left is a union of two or more members (`describe`:
+   `{"kind": "union", "members": [...]}`; library → host writes one `u32`
+   index into that list, then the member's typed form; host → library sends
+   the self-describing form and the library picks the member from that list),
+   or one member, which is just that type (no index, no union in
+   `describe`). A type left with no member at all is `null`.
+
+So `(int | string)? | bool`, `(int | string | bool)?` and
+`int | string | bool | null` are one type, `optional(union[int, string, bool])`.
+
+Worked examples. `i64(7)` is the 8 bytes of 7, `u32(n)` the 4 bytes of n,
+`str("a")` is `u32(1) 61`. An argument starts with its presence byte `01`
+(Arguments), not shown here.
+
+| Type (`describe`) | Value | Host → library | Library → host |
+|---|---|---|---|
+| `(int \| string)?` (`optional(union[int, string])`) | `7` | `01 02 i64(7)` | `01 u32(0) i64(7)` |
+| | `"a"` | `01 04 str("a")` | `01 u32(1) str("a")` |
+| | `null` | `00` | `00` |
+| `(int \| string)? \| bool`, or an alias of it (`optional(union[int, string, bool])`) | `7` | `01 02 i64(7)` | `01 u32(0) i64(7)` |
+| | `"a"` | `01 04 str("a")` | `01 u32(1) str("a")` |
+| | `true` | `01 01 01` | `01 u32(2) 01` |
+| | `null` | `00` | `00` |
+| class field `v: (int \| string)? \| bool` | `v = 7` | the field's bytes: `01 02 i64(7)` | `01 u32(0) i64(7)` |
+| list `((int \| string)? \| bool)[]` | `[7, "a", true, null]` | `u32(4) 01 02 i64(7) 01 04 str("a") 01 01 01 00` | `u32(4) 01 u32(0) i64(7) 01 u32(1) str("a") 01 u32(2) 01 00` |
+| `(int \| bool)? \| bool` (`optional(union[int, bool])`: `bool` once) | `true` | `01 01 01` | `01 u32(1) 01` |
+| `type A1 = int \| bool`, then `A1 \| bool` (`union[int, bool]`: no null) | `7` | `02 i64(7)` | `u32(0) i64(7)` |
+| | `true` | `01 01` | `u32(1) 01` |
+| `((bool \| null) \| int) \| bool` (`optional(union[bool, int])`) | `true` | `01 01 01` | `01 u32(0) 01` |
+| | `7` | `01 02 i64(7)` | `01 u32(1) i64(7)` |
+| | `null` | `00` | `00` |
+
+A thrown value is always self-describing, whatever its declared type: `7`
+thrown from a function that `throws (int | string)? | bool` is `02 i64(7)`.
 
 ## Arguments
 
