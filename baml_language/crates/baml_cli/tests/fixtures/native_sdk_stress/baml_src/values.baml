@@ -56,3 +56,25 @@ function make_lonely() -> unknown { Lonely { q: 3 } }
 
 // A thrown enum names its enum.
 function throw_color(x: int) -> int throws Color { throw Color.Red }
+
+// Unions cross flat (format 3): members depth first through aliases and
+// optionals, null hoisted to one presence byte, duplicates dropped; a union
+// left with one member is that type, with no member index.
+type A1 = int | bool
+type AN = int?
+function fu1(x: (int | bool)? | bool) -> (int | bool)? | bool { x }
+function fu2(x: A1 | bool) -> A1 | bool { x }
+function fu3(x: ((bool | null) | int) | bool) -> ((bool | null) | int) | bool { x }
+function fu4(x: AN | null) -> AN | null { x }
+function fu5(x: Color | Color.Red) -> Color | Color.Red { x }
+function fu6(x: (Color.Red | null) | Color) -> (Color.Red | null) | Color { x }
+class FlatHolder {
+  a (int | bool)? | bool
+  b A1 | bool
+  c Color | Color.Red
+  d ((Color.Red | null) | Color)[]
+  e map<string, AN | null>
+}
+function fu_holder(x: FlatHolder) -> FlatHolder { x }
+function fu_throw(x: int) -> int throws (int | bool)? | bool { throw true }
+function fu_throw_enum(x: int) -> int throws Color | Color.Red { throw Color.Green }

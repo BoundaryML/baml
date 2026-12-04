@@ -174,7 +174,7 @@ const EMPTY = 2;
 const ALREADY = 3;
 const EVENT_FINISHED = 1;
 /** The byte format this runtime reads (`"format"` in describe). */
-const FORMAT = 2;
+const FORMAT = 3;
 const OUT_CAP = 4096;
 const STALE =
   "the library was built from another version of the program (regenerate the SDK or repack the library): ";
@@ -489,8 +489,8 @@ export class State {
     if (!shape) return;
     const k = shape[0];
     if (k === "u") {
-      const [, uid, , keys, members] = shape;
-      c.UD[uid] = this.unionDecoder(t, keys, members, c.MEMBERS[uid], c);
+      const [, uid, nullable, keys, members] = shape;
+      c.UD[uid] = this.unionDecoder(t, nullable, keys, members, c.MEMBERS[uid], c);
       return;
     }
     const expect = ({ o: "optional", l: "list", m: "map", t: "tuple" } as Record<string, string>)[k];
@@ -505,47 +505,42 @@ export class State {
     }
   }
 
-  /** A decoder that reads the library's layout of a union (member indexes
-   * and optionals, nested as the program wrote them) and hands each leaf to
-   * the generated decoder of the matching member. */
-  private unionDecoder(t: any, keys: string[], members: any[], decs: ((r: Reader) => any)[], c: Codecs): (r: Reader) => any {
-    if (t.kind === "optional") {
-      const inner = this.unionDecoder(t.of, keys, members, decs, c);
-      return (r) => (r.u8() !== 0 ? inner(r) : null);
+  /** A decoder for a union occurrence, from the library's layout: unions
+   * cross flat (format 3), so it is one presence byte when the union admits
+   * null, then one member index into the flat member list `describe` gives.
+   * Each member's bytes go to the generated decoder of the SDK member with
+   * the same key, whatever the order. */
+  private unionDecoder(
+    t: any,
+    nullable: boolean,
+    keys: string[],
+    members: any[],
+    decs: ((r: Reader) => any)[],
+    c: Codecs,
+  ): (r: Reader) => any {
+    const opt = t.kind === "optional";
+    if (opt !== nullable) {
+      throw new Mismatch(`the library's union ${opt ? "admits" : "does not admit"} null and the SDK's ${nullable ? "does" : "does not"}`);
     }
-    if (t.kind === "union") {
-      const subs = t.members.map((m: any) => this.unionDecoder(m, keys, members, decs, c));
-      return (r) => subs[r.u32()](r);
-    }
-    if (t.kind === "null") return () => null;
-    const key = this.ckey(t);
-    const g = keys.indexOf(key);
-    if (g < 0) throw new Mismatch(`the library's union member ${key} is not one of the SDK's [${keys}]`);
-    this.walk(members[g], t, c);
-    return decs[g];
+    const u = opt ? t.of : t;
+    if (u.kind !== "union") throw new Mismatch(`the library has ${u.kind} where the SDK has a union`);
+    const subs = u.members.map((m: any) => {
+      const key = this.ckey(m);
+      const g = keys.indexOf(key);
+      if (g < 0) throw new Mismatch(`the library's union member ${key} is not one of the SDK's [${keys}]`);
+      this.walk(members[g], m, c);
+      return decs[g];
+    });
+    const read = (r: Reader) => subs[r.u32()](r);
+    return opt ? (r) => (r.u8() !== 0 ? read(r) : null) : read;
   }
 
-  /** `NTy::key` from a describe type: full depth, literal values, a union as
-   * the sorted set of its leaves (through nested unions and optionals),
-   * `opt(...)` when it admits null. */
+  /** `NTy::key` from a describe type: full depth, literal values, a union
+   * as the sorted set of its (flat) member keys, `opt(...)` when it admits
+   * null. */
   ckey(t: any): string {
     const k = t.kind;
-    if (k === "union" || (k === "optional" && (t.of.kind === "union" || t.of.kind === "optional"))) {
-      const leaves = new Set<string>();
-      const nullable = { v: false };
-      this.leaves(t, leaves, nullable);
-      if (leaves.size === 0) return "null";
-      const sorted = [...leaves].sort();
-      // One leaf through a union: the library writes a member index, which a
-      // plain `T?` does not have.
-      const base = sorted.length === 1 ? `u1(${sorted[0]})` : `union(${sorted.join("|")})`;
-      // Null only inside the members: the library reads no presence byte
-      // here, where the SDK writes one (it expects the nullability lifted to
-      // the top, as today's compiler does). A key of its own makes this a
-      // mismatch, not wrong bytes.
-      if (nullable.v && k === "union") return `union_with_null(${base})`;
-      return nullable.v ? `opt(${base})` : base;
-    }
+    if (k === "union") return `union(${t.members.map((m: any) => this.ckey(m)).sort().join("|")})`;
     switch (k) {
       case "optional":
         return `opt(${this.ckey(t.of)})`;
@@ -568,19 +563,6 @@ export class State {
         return "null";
     }
     return k;
-  }
-
-  private leaves(t: any, out: Set<string>, nullable: { v: boolean }): void {
-    if (t.kind === "optional") {
-      nullable.v = true;
-      this.leaves(t.of, out, nullable);
-    } else if (t.kind === "union") {
-      for (const m of t.members) this.leaves(m, out, nullable);
-    } else if (t.kind === "null") {
-      nullable.v = true;
-    } else {
-      out.add(this.ckey(t));
-    }
   }
 
   // -- calls -------------------------------------------------------------------

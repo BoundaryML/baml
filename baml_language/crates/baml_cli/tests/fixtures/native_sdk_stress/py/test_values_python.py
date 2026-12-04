@@ -135,3 +135,27 @@ def test_a_thrown_enum_names_its_enum():
         s.throw_color_sync(1)
     assert e.value.value == Color.Red
     assert e.value.class_name == "user.Color"
+
+
+def test_unions_cross_flat():
+    from baml_sdk import FlatHolder
+
+    for fn, values in [
+        (s.fu1_sync, [1, True, None]),
+        (s.fu2_sync, [1, True]),
+        (s.fu3_sync, [True, 1, None]),
+        (s.fu4_sync, [1, None]),
+        (s.fu5_sync, [Color.Red, Color.Green]),
+        (s.fu6_sync, [Color.Red, Color.Green, None]),
+    ]:
+        for v in values:
+            assert fn(v) == v, (fn, v)
+            assert asyncio.run(getattr(s, fn.__name__.removesuffix("_sync"))(v)) == v
+    h = FlatHolder(a=None, b=True, c=Color.Green, d=[Color.Red, None], e={"k": None, "l": 2})
+    assert s.fu_holder_sync(h) == h
+    with pytest.raises(BamlError) as e:
+        s.fu_throw_sync(1)
+    assert e.value.value is True
+    with pytest.raises(BamlError) as e:
+        s.fu_throw_enum_sync(1)
+    assert e.value.value == Color.Green

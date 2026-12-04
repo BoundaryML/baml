@@ -2,7 +2,7 @@
 // accepts it, and gives the same value back (values.baml).
 import { describe, expect, it } from "vitest";
 import * as s from "./baml_sdk/index.js";
-import { BamlError, C0, Color, Lonely } from "./baml_sdk/index.js";
+import { BamlError, C0, Color, FlatHolder, Lonely } from "./baml_sdk/index.js";
 
 const refused = (f: (x: any) => unknown, v: unknown) => expect(() => f(v)).toThrow(TypeError);
 
@@ -117,6 +117,38 @@ describe("native values", () => {
       },
     };
     expect(await s.p_string("home", asyncOpts as any)).toBe("home");
+  });
+
+  it("unions cross flat", async () => {
+    const cases: [string, unknown[]][] = [
+      ["fu1", [1, true, null]],
+      ["fu2", [1, true]],
+      ["fu3", [true, 1, null]],
+      ["fu4", [1, null]],
+      ["fu5", [Color.Red, Color.Green]],
+      ["fu6", [Color.Red, Color.Green, null]],
+    ];
+    for (const [name, values] of cases) {
+      for (const v of values) {
+        expect((s as any)[`${name}_sync`](v)).toEqual(v);
+        expect(await (s as any)[name](v)).toEqual(v);
+      }
+    }
+    const h = new FlatHolder({ a: null, b: true, c: Color.Green, d: [Color.Red, null], e: { k: null, l: 2 } });
+    expect(s.fu_holder_sync(h)).toEqual(h);
+    let err: any;
+    try {
+      s.fu_throw_sync(1);
+    } catch (e) {
+      err = e;
+    }
+    expect(err.value).toBe(true);
+    try {
+      s.fu_throw_enum_sync(1);
+    } catch (e) {
+      err = e;
+    }
+    expect(err.value).toBe(Color.Green);
   });
 
   it("a thrown enum names its enum", () => {

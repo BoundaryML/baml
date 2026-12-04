@@ -1400,9 +1400,11 @@ mod tests {
     fn union_is_written_self_described_and_read_per_occurrence() {
         let sdk = generate(&pool());
         let codecs = file(&sdk, "_baml_codecs.ts");
+        // Members in order; one whose contents do not fit is rolled back.
         assert!(codecs.contains(
-            "function s_u0(v: any, w: Writer): void { // int | string\n  if ((typeof v === \"number\" && Number.isInteger(v))) {\n    w.u8(2); w.i64(v);\n"
+            "function s_u0(v: any, w: Writer): void { // int | string\n  const p0 = w.p;\n  let first: Error | null = null;\n  if ((typeof v === \"number\" && Number.isInteger(v))) {\n    try {\n      w.u8(2); w.i64(v);\n"
         ), "{codecs}");
+        assert!(codecs.contains("      w.p = p0;\n"), "{codecs}");
         assert!(codecs.contains("const u1 = UD[0]!(r);"));
     }
 

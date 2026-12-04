@@ -307,7 +307,7 @@ RETURNED, THREW, PANICKED, EXITED, CANCELLED, TIMED_OUT, REFUSED = range(7)
 _OK, _TOO_SMALL, _EMPTY, _ALREADY = 0, 1, 2, 3
 _EVENT_FINISHED = 1
 # The byte format this runtime reads (`"format"` in describe).
-_FORMAT = 2
+_FORMAT = 3
 
 
 def e_bigint(v, w):
@@ -884,8 +884,8 @@ class _State:
         k = shape[0]
         kind = t.get("kind")
         if k == "u":
-            uid, _nullable, keys, members = shape[1], shape[2], shape[3], shape[4]
-            c.UD[uid] = self._union_decoder(t, keys, members, c.MEMBERS[uid], c)
+            uid, nullable, keys, members = shape[1], shape[2], shape[3], shape[4]
+            c.UD[uid] = self._union_decoder(t, nullable, keys, members, c.MEMBERS[uid], c)
             return
         expect = {"o": "optional", "l": "list", "m": "map", "t": "tuple"}[k]
         if kind != expect:
@@ -901,60 +901,51 @@ class _State:
             for s, item in zip(shape[1], t["items"]):
                 self._walk(s, item, c)
 
-    def _union_decoder(self, t, keys, members, decs, c):
-        """A decoder that reads the library's layout of a union (its member
-        indexes and optionals, nested as the program wrote them) and hands
-        each leaf to the generated decoder of the matching member."""
-        k = t.get("kind")
-        if k == "optional":
-            inner = self._union_decoder(t["of"], keys, members, decs, c)
+    def _union_decoder(self, t, nullable, keys, members, decs, c):
+        """A decoder for a union occurrence, from the library's layout: unions
+        cross flat (format 3), so it is one presence byte when the union
+        admits null, then one member index into the flat member list
+        `describe` gives. Each member's bytes go to the generated decoder of
+        the SDK member with the same key, whatever the order."""
+        opt = t.get("kind") == "optional"
+        if opt != bool(nullable):
+            raise _Mismatch(
+                f"the library's union {'admits' if opt else 'does not admit'} null "
+                f"and the SDK's {'does' if nullable else 'does not'}"
+            )
+        u = t["of"] if opt else t
+        if u.get("kind") != "union":
+            raise _Mismatch(f"the library has {u.get('kind')} where the SDK has a union")
+        subs = []
+        for m in u["members"]:
+            key = self.ckey(m)
+            try:
+                g = keys.index(key)
+            except ValueError:
+                raise _Mismatch(f"the library's union member {key} is not one of the SDK's {keys}") from None
+            self._walk(members[g], m, c)
+            subs.append(decs[g])
 
-            def opt(b, p):
-                if b[p]:
-                    return inner(b, p + 1)
-                return None, p + 1
+        def union(b, p):
+            return subs[_U32u(b, p)[0]](b, p + 4)
 
-            return opt
-        if k == "union":
-            subs = [self._union_decoder(m, keys, members, decs, c) for m in t["members"]]
-
-            def union(b, p):
-                return subs[_U32u(b, p)[0]](b, p + 4)
-
+        if not opt:
             return union
-        if k == "null":
-            return d_null
-        key = self.ckey(t)
-        try:
-            g = keys.index(key)
-        except ValueError:
-            raise _Mismatch(f"the library's union member {key} is not one of the SDK's {keys}") from None
-        self._walk(members[g], t, c)
-        return decs[g]
+
+        def optional(b, p):
+            if b[p]:
+                return union(b, p + 1)
+            return None, p + 1
+
+        return optional
 
     def ckey(self, t):
-        """`NTy::key` from a describe type: full depth, literal values, a
-        union as the sorted set of its leaves (through nested unions and
-        optionals), `opt(...)` when it admits null."""
+        """`NTy::key` from a describe type: full depth, literal values, a union
+        as the sorted set of its (flat) member keys, `opt(...)` when it admits
+        null."""
         k = t.get("kind")
-        if k == "union" or (k == "optional" and t["of"].get("kind") in ("union", "optional")):
-            leaves, nullable = set(), [False]
-            self._leaves(t, leaves, nullable)
-            if not leaves:
-                return "null"
-            if len(leaves) == 1:
-                # One leaf through a union: the library writes a member
-                # index, which a plain `T?` does not have.
-                base = "u1(" + next(iter(leaves)) + ")"
-            else:
-                base = "union(" + "|".join(sorted(leaves)) + ")"
-            if nullable[0] and k == "union":
-                # Null only inside the members: the library reads no presence
-                # byte here, where the SDK writes one (it expects the
-                # nullability lifted to the top, as today's compiler does).
-                # A key of its own makes this a mismatch, not wrong bytes.
-                return f"union_with_null({base})"
-            return f"opt({base})" if nullable[0] else base
+        if k == "union":
+            return "union(" + "|".join(sorted(self.ckey(m) for m in t["members"])) + ")"
         if k == "optional":
             return f"opt({self.ckey(t['of'])})"
         if k == "list":
@@ -979,19 +970,6 @@ class _State:
         if k == "never":
             return "null"
         return k
-
-    def _leaves(self, t, out, nullable):
-        k = t.get("kind")
-        if k == "optional":
-            nullable[0] = True
-            self._leaves(t["of"], out, nullable)
-        elif k == "union":
-            for m in t["members"]:
-                self._leaves(m, out, nullable)
-        elif k == "null":
-            nullable[0] = True
-        else:
-            out.add(self.ckey(t))
 
     # -- host classes for self-described values --------------------------------
 

@@ -65,9 +65,10 @@ pub enum NTy {
     List(Box<NTy>),
     Map(Box<NTy>, Box<NTy>),
     Tuple(Vec<NTy>),
-    /// A union, by its index in [`NativePlan::unions`]. Library to host: the
-    /// layout `describe` gives (member indexes, nested as the program wrote
-    /// them). Host to library: the self-describing form.
+    /// A union, by its index in [`NativePlan::unions`]: flat (format 3), as
+    /// the library lays every union out. Library to host: one member index
+    /// into the member list `describe` gives. Host to library: the
+    /// self-describing form.
     Union(usize),
     /// The self-describing form: `unknown` and interfaces.
     Any,
@@ -81,9 +82,9 @@ pub struct NUnion {
 }
 
 /// A shape on the decoding side (library to host), where each union
-/// occurrence has its own id: the library lays out the same union
-/// differently at two places (member order, nesting), so the generated
-/// runtime builds one decoder per occurrence from `describe`, through
+/// occurrence has its own id: the generated runtime builds one decoder per
+/// occurrence from the flat member list `describe` gives there (matched by
+/// key, so the member order is the library's), through
 /// [`NativePlan::sites_json`].
 #[derive(Clone, Debug)]
 pub enum DTy {
