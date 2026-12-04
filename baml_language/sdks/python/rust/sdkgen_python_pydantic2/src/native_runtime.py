@@ -416,8 +416,11 @@ def e_any(v, w):
         w += _F64p(v)
     elif t in _state_sd_enum:
         prefix, index = _state_sd_enum[t]
+        ix = index.get(v)
+        if ix is None:
+            raise TypeError(f"{v!r}: the library's enum {t.__name__} has no such variant")
         w += prefix
-        w += index[v]
+        w += ix
     elif t is str or isinstance(v, str):
         s = v.encode()
         w.append(4)
@@ -781,6 +784,18 @@ class _State:
             self.bad[qn] = f"enum {qn} has variants {got} in the library and {variants} in the SDK"
             return None
         return t["id"]
+
+    def enum_by_variant_name(self, by_name, qn, members, variants):
+        """For an enum whose variants differ in the library: what a value
+        through `unknown` sends, by its variant name (tag 11 with the
+        library's type id and index). A member the library lacks is left
+        out, and refused when sent."""
+        t = by_name.get(qn)
+        if t is None or t.get("kind") != "enum":
+            return None
+        pos = {v: i for i, v in enumerate(t.get("variants", ()))}
+        index = {m: _U32p(pos[v]) for m, v in zip(members, variants) if v in pos}
+        return (b"\x0b" + _U32p(t["id"]), index)
 
     def _walk(self, shape, t, c):
         """Follows a decoding shape next to its describe type, and builds the

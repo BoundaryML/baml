@@ -251,15 +251,24 @@ def test_a_library_from_another_version_of_the_program_disables_what_changed():
     if not v2:
         pytest.skip("BAML_NATIVE_LIBRARY_V2 (the library packed from the changed program) not set")
     # In v2, Address.zip is a float, with_default's parameters are swapped,
-    # and echo_lit's members are reordered. Functions that reach Address, or
-    # whose parameters differ, raise with what differs; the others work (the
-    # reordered union decodes by value).
+    # echo_lit's members, MyError's fields and Mood's variants are reordered.
+    # Functions that reach Address or Mood in a typed position, or whose
+    # parameters differ, raise with what differs; the others work. A thrown
+    # MyError and a Mood inside `unknown` are read by name, so their values
+    # stay right (the reordered union decodes by value).
     code = (
         "import baml_sdk as s\n"
-        "from baml_sdk.baml import NativeUnavailableError as N\n"
+        "from baml_sdk.baml import BamlError, NativeUnavailableError as N\n"
         "assert s.echo_int_sync(1) == 1\n"
         "assert s.echo_lit_sync('green') == 'green' and s.echo_lit_sync('red') == 'red'\n"
-        "for f, a in [(s.birthday_sync, None), (s.with_default_sync, 1)]:\n"
+        "try:\n"
+        "    s.throw_my_error_sync(7)\n"
+        "    raise SystemExit('no error')\n"
+        "except BamlError as e:\n"
+        "    assert e.value.code == 7 and e.value.message == 'boom', e.value\n"
+        "assert s.echo_unknown_sync(s.Mood.Sad) is s.Mood.Sad\n"
+        "assert s.echo_unknown_sync(s.Mood.Happy) is s.Mood.Happy\n"
+        "for f, a in [(s.birthday_sync, None), (s.with_default_sync, 1), (s.maybe_mood_sync, None)]:\n"
         "    try:\n"
         "        f(a)\n"
         "        raise SystemExit('no error')\n"

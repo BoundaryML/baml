@@ -475,6 +475,15 @@ pub(crate) fn render_codecs(
             "    if t is not None:\n        P_e{i} = b\"\\x0b\" + _U32p(t)\n        SD_ENUM[E{i}] = (P_e{i}, E{i}_B)\n        st.enum_vals[t] = E{i}_V"
         )
         .unwrap();
+        // Variants that differ: typed positions are disabled, but a value
+        // through `unknown` still crosses, by its variant name.
+        writeln!(
+            out,
+            "    else:\n        sd = st.enum_by_variant_name(by_name, {}, E{i}_V, ({}))\n        if sd is not None:\n            SD_ENUM[E{i}] = sd",
+            py_string(&describe_name(&e.name)),
+            py_tuple_items(variants.iter().cloned())
+        )
+        .unwrap();
     }
     out.push_str("    return None\n\n");
 
@@ -684,9 +693,29 @@ impl Gen<'_> {
     /// Statements writing `expr` (of shape `t`) in the typed form to `w`.
     fn enc(&mut self, t: &NTy, expr: &str, ind: usize) {
         match t {
-            NTy::Int => self.line(ind, &format!("w += _I64p({expr})")),
-            NTy::Float => self.line(ind, &format!("w += _F64p({expr})")),
-            NTy::Bool => self.line(ind, &format!("w += _BOOL[{expr}]")),
+            // `bool` is an `int` subclass in Python; today's back end refuses
+            // it for `int` and `float`, and refuses `1` for `bool`.
+            NTy::Int | NTy::Float | NTy::Bool => {
+                let x = self.var("x");
+                self.line(ind, &format!("{x} = {expr}"));
+                let (check, write) = match t {
+                    NTy::Int => (format!("type({x}) is bool"), format!("w += _I64p({x})")),
+                    NTy::Float => (format!("type({x}) is bool"), format!("w += _F64p({x})")),
+                    _ => (format!("type({x}) is not bool"), format!("w += _BOOL[{x}]")),
+                };
+                let want = match t {
+                    NTy::Int => "int",
+                    NTy::Float => "float",
+                    _ => "bool",
+                };
+                self.line(
+                    ind,
+                    &format!(
+                        "if {check}: raise TypeError(f\"expected {want}, found {{type({x}).__name__}} {{{x}!r}}\")"
+                    ),
+                );
+                self.line(ind, &write);
+            }
             NTy::String => {
                 let s = self.var("s");
                 self.line(
@@ -1341,7 +1370,7 @@ mod tests {
         let sdk = generate(&pool());
         let codecs = file(&sdk, "_baml_codecs.py");
         assert!(codecs.contains(
-            "def e_c0(v, w):  # user.Person\n    s1 = v.name.encode(); w += _U32p(len(s1)); w += s1\n    w += _I64p(v.age)\n    o2 = v.nick\n    if o2 is None:\n        w.append(0)\n    else:\n        w.append(1)\n        s3 = o2.encode(); w += _U32p(len(s3)); w += s3\n"
+            "def e_c0(v, w):  # user.Person\n    s1 = v.name.encode(); w += _U32p(len(s1)); w += s1\n    x2 = v.age\n    if type(x2) is bool: raise TypeError(f\"expected int, found {type(x2).__name__} {x2!r}\")\n    w += _I64p(x2)\n    o3 = v.nick\n    if o3 is None:\n        w.append(0)\n    else:\n        w.append(1)\n        s4 = o3.encode(); w += _U32p(len(s4)); w += s4\n"
         ), "{codecs}");
         // Decoding builds the model without validation.
         assert!(codecs.contains("    o = _new(C0)\n    _osa(o, \"__dict__\", {\"name\": s1, \"age\": i2, \"nick\": o3})\n"));

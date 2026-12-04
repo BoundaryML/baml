@@ -146,3 +146,12 @@ def test_runtime_panics_are_panics():
         s.panic_map_key_sync("zz")
     with pytest.raises(BamlPanic, match="UserPanic"):
         asyncio.run(s.panic_explicit("boom"))
+
+
+def test_bool_is_not_an_int_and_an_int_is_not_a_bool():
+    # As today's back end: `bool` is an `int` subclass in Python, but a BAML
+    # `int` or `float` refuses it, and a BAML `bool` refuses `1`.
+    for fn, v in [(s.p_int_sync, True), (s.p_float_sync, False), (s.p_bool_sync, 1)]:
+        with pytest.raises(TypeError, match="expected"):
+            fn(v)
+    assert s.p_float_sync(1) == 1.0

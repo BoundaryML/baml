@@ -158,12 +158,15 @@ describe("native back end", () => {
     const v2 = process.env.BAML_NATIVE_LIBRARY_V2;
     if (!v2) return;
     // In v2, Address.zip is a float, with_default's parameters are swapped,
-    // and echo_lit's members are reordered.
+    // echo_lit's members, MyError's fields and Mood's variants are reordered.
+    // A thrown MyError and a Mood inside `unknown` are read by name.
     const code = [
       "const s = await import('./ts_js/baml_sdk/index.js');",
       "if (s.echo_int_sync(1) !== 1) throw new Error('echo');",
       "if (s.echo_lit_sync('green') !== 'green' || s.echo_lit_sync('red') !== 'red') throw new Error('lit');",
-      "for (const [f, a] of [[s.birthday_sync, null], [s.with_default_sync, 1]]) {",
+      "try { s.throw_my_error_sync(7); throw new Error('no error'); } catch (e) { if (e.value?.code !== 7 || e.value?.message !== 'boom') throw new Error('thrown: ' + JSON.stringify(e.value)); }",
+      "if (s.echo_unknown_sync(s.Mood.Sad) !== s.Mood.Sad || s.echo_unknown_sync(s.Mood.Happy) !== s.Mood.Happy) throw new Error('mood');",
+      "for (const [f, a] of [[s.birthday_sync, null], [s.with_default_sync, 1], [s.maybe_mood_sync, null]]) {",
       "  try { f(a); throw new Error('no error'); } catch (e) { if (!/another version of the program/.test(String(e))) throw e; }",
       "}",
       "console.log('ok');",

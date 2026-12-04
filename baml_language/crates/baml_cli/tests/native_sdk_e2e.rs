@@ -138,6 +138,8 @@ fn project() -> &'static Project {
         let changed = main
             .replace("  zip int", "  zip float")
             .replace("\"red\" | \"green\"", "\"green\" | \"red\"")
+            .replace("  code int\n  message string", "  message string\n  code int")
+            .replace("  Happy\n  Sad", "  Sad\n  Happy")
             .replace(
                 "function with_default(a: int, b: int = 10)",
                 "function with_default(b: int, a: int = 10)",
