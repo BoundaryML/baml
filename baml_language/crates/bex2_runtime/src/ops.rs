@@ -3339,6 +3339,23 @@ pub fn bigint_to_i128(val: Value) -> i128 {
     }
 }
 
+/// Allocates a `BigintObject` from a signed 128-bit integer given as its low
+/// and high 64-bit halves (bigint literals outside the `i64` range).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_bigint_from_i128_parts(
+    worker: *mut OSWorker,
+    lo: u64,
+    hi: i64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let n = (i128::from(hi) << 64) | i128::from(lo);
+    let val = w.alloc_bigint_i128(n);
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
 /// Allocates a `BigintObject` from a signed 64-bit integer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bigint_from_i64(worker: *mut OSWorker, n: i64, out: *mut Value) {

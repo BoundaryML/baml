@@ -58,6 +58,8 @@ type TypeNode struct {
 	Members []*TypeNode     `json:"members"`
 	ID      *uint32         `json:"id"`
 	Name    string          `json:"name"`
+	// Bigint marks a bigint literal (format 4): Value is its decimal text.
+	Bigint bool `json:"bigint"`
 
 	mapValue *TypeNode // parsed Value of a map
 }
@@ -117,6 +119,11 @@ func (n *TypeNode) key(p *Program) string {
 		sort.Strings(parts)
 		return "union(" + strings.Join(parts, ",") + ")"
 	case "literal":
+		if n.Bigint {
+			var s string
+			_ = json.Unmarshal(n.Value, &s)
+			return "lit:n:" + s
+		}
 		return literalKey(n.Value)
 	default:
 		return n.Kind
@@ -124,7 +131,8 @@ func (n *TypeNode) key(p *Program) string {
 }
 
 // literalKey renders a literal's JSON value: `lit:s:<string>`, `lit:i:<int>`,
-// `lit:b:<bool>`, `lit:f:<IEEE bits in hex>`.
+// `lit:b:<bool>`, `lit:f:<IEEE bits in hex>` (a bigint literal is
+// `lit:n:<decimal>`, see key).
 func literalKey(raw json.RawMessage) string {
 	text := strings.TrimSpace(string(raw))
 	switch {

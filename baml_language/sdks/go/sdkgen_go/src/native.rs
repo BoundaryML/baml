@@ -288,7 +288,7 @@ fn supported(
         }
         GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
             // Members the library carries alike (an enum and its variants,
-            // bigint and bigint literals, and containers of them) are one
+            // and containers of them) are one
             // member there, or the whole union when nothing else is left:
             // the generated code tells them apart by value, which it can do
             // through lists, maps and optionals but not through tuples or
@@ -340,7 +340,10 @@ fn member_key(ty: &GoTy) -> String {
         GoTy::Bool => "bool".to_string(),
         GoTy::Null => "null".to_string(),
         GoTy::Uint8Array => "bytes".to_string(),
-        GoTy::Bigint | GoTy::Literal(GoLiteral::Bigint(_)) => "bigint".to_string(),
+        GoTy::Bigint => "bigint".to_string(),
+        // A bigint literal is a type of its own since format 4 (a union
+        // member of its own, `describe`: `{"kind": "literal", "bigint": true}`).
+        GoTy::Literal(GoLiteral::Bigint(value)) => format!("lit:n:{value}"),
         GoTy::Literal(GoLiteral::String(value)) => format!("lit:s:{value}"),
         GoTy::Literal(GoLiteral::Int(value)) => format!("lit:i:{value}"),
         GoTy::Literal(GoLiteral::Bool(value)) => format!("lit:b:{value}"),
@@ -386,7 +389,7 @@ const JSON_KEY: &str = "opt(union(bigint,bool,float,int,list(unknown),map(string
 /// (`canonicalKey` in bamllib/describe.go). Unions are flattened the way the
 /// library flattens them ([`flat_member_keys`]), sorted and deduplicated, and
 /// a nullable one is `opt(union(...))`; members the library carries alike
-/// (bigint literals are bigints, enum variants are their enum) meet.
+/// (enum variants are their enum) meet.
 fn type_key(ty: &GoTy) -> String {
     match ty {
         GoTy::Optional(inner) => {
@@ -484,8 +487,7 @@ fn split_top_level(keys: &str) -> Vec<String> {
 
 /// The indices of `members` grouped by [`type_key`], in order of first
 /// appearance: each group is one member of the library's union (the library
-/// carries enum variants as their enum and bigint literals as bigints, and
-/// removes duplicates).
+/// carries enum variants as their enum, and removes duplicates).
 fn alike_groups(members: &[GoTy]) -> Vec<Vec<usize>> {
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     for (index, member) in members.iter().enumerate() {
@@ -512,13 +514,11 @@ fn collapses(members: &[GoTy]) -> bool {
     members.len() > 1 && alike_groups(members).len() == 1
 }
 
-/// The type the library carries for `ty`: enum variants are their enum and
-/// bigint literals are bigints, also inside lists, maps and optionals. Its
-/// Go type is the same as `ty`'s.
+/// The type the library carries for `ty`: enum variants are their enum,
+/// also inside lists, maps and optionals. Its Go type is the same as `ty`'s.
 fn erased(ty: &GoTy) -> GoTy {
     match ty {
         GoTy::EnumVariant(name, _) => GoTy::Enum(name.clone()),
-        GoTy::Literal(GoLiteral::Bigint(_)) => GoTy::Bigint,
         GoTy::List(inner) => GoTy::List(Box::new(erased(inner))),
         GoTy::Optional(inner) => GoTy::Optional(Box::new(erased(inner))),
         GoTy::Map { key, value } => GoTy::Map {
@@ -533,11 +533,6 @@ fn erased(ty: &GoTy) -> GoTy {
 /// group by looking at it (see [`erased`]).
 fn pickable(ty: &GoTy) -> bool {
     match ty {
-        // `bigint` and an optional bigint have one Go type, so an optional
-        // bigint literal (`**big.Int`) has another than its erased type.
-        GoTy::Optional(inner) if matches!(inner.as_ref(), GoTy::Literal(GoLiteral::Bigint(_))) => {
-            false
-        }
         GoTy::List(inner) | GoTy::Optional(inner) => pickable(inner),
         GoTy::Map { key, value } => pickable(key) && pickable(value),
         GoTy::Tuple(_) | GoTy::TypedUnion(_) | GoTy::DynamicUnion { .. } | GoTy::Json => false,
@@ -545,11 +540,10 @@ fn pickable(ty: &GoTy) -> bool {
     }
 }
 
-/// Whether `ty` holds an enum variant or a bigint literal, whose values a
-/// check must look at.
+/// Whether `ty` holds an enum variant, whose values a check must look at.
 fn narrower_than_erased(ty: &GoTy) -> bool {
     match ty {
-        GoTy::EnumVariant(..) | GoTy::Literal(GoLiteral::Bigint(_)) => true,
+        GoTy::EnumVariant(..) => true,
         GoTy::List(inner) | GoTy::Optional(inner) => narrower_than_erased(inner),
         GoTy::Map { key, value } => narrower_than_erased(key) || narrower_than_erased(value),
         _ => false,
@@ -910,10 +904,6 @@ impl<'a> NativeRenderer<'a> {
             GoTy::EnumVariant(name, variant) => {
                 format!("\treturn v == {}\n", self.variant_ident(name, variant))
             }
-            GoTy::Literal(GoLiteral::Bigint(_)) => {
-                let literal = self.literal_value(ty);
-                format!("\treturn v != nil && v.Cmp({literal}) == 0\n")
-            }
             GoTy::Optional(inner) => {
                 let inner_fn = self.fits_fn(inner, owner);
                 format!("\treturn v == nil || {inner_fn}(*v)\n")
@@ -1195,8 +1185,8 @@ impl<'a> NativeRenderer<'a> {
             }
             GoTy::TypedUnion(union) if collapses(union.members()) => {
                 // The library writes the union as the one type its members
-                // carry as (an enum and its variants, bigint and bigint
-                // literals): the typed form of the arm's value.
+                // carry as (an enum and its variants): the typed form of the
+                // arm's value.
                 let encoder = self.collapsed_union_encoder(ty, owner);
                 line(format!("{encoder}(\u{1}w, {value}, {depth})"))
             }
@@ -1350,7 +1340,8 @@ impl<'a> NativeRenderer<'a> {
         function
     }
 
-    /// Writes a union of bigints and bigint literals as the bigint it holds.
+    /// Writes a union the library carries as one type (an enum and its
+    /// variants) in that type's typed form.
     fn collapsed_union_encoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
         let key = (ty.clone(), owner.clone());
         if let Some(encoder) = self.encoders.get(&key) {
@@ -1779,6 +1770,11 @@ impl<'a> NativeRenderer<'a> {
             {
                 let member = &members[*index];
                 let expr = self.decode_expr(member, owner, &child.step(format!("m{index}")), "d+1");
+                if matches!(member, GoTy::Literal(GoLiteral::Bigint(_))) {
+                    // A bigint literal takes the bytes of a bigint (format
+                    // 4); its arm has no Go value, so read and check them.
+                    let _ = writeln!(out, "\t\t_ = {expr}");
+                }
                 out.push_str(&ret(*index, &expr, "\t\t"));
             } else {
                 let block = pick(self, group, "\t\t");
@@ -2879,6 +2875,36 @@ mod tests {
             functions.contains("BigintLiteral(baml_go.MustBigIntLiteral(\"5\"))"),
             "{functions}"
         );
+    }
+
+    /// Format 4: each bigint literal is a union member of its own (keyed by
+    /// its value), so `1n | 2n` is an ordinary union site, not one type.
+    #[test]
+    fn bigint_literal_unions_have_a_member_index() {
+        let big = |n: i64| {
+            Ty::Literal(
+                baml_base::Literal::Bigint(num_bigint::BigInt::from(n)),
+                Freshness::Regular,
+            )
+        };
+        let union = Ty::Union(vec![big(1), big(2)].into());
+        let generated = native(&SymbolPool::from([function(
+            &user("lit_bigs"),
+            vec![argument("x", union.clone())],
+            union,
+        )]));
+        assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+        let manifest = file(&generated, "native/native.go");
+        assert!(
+            manifest.contains(r#"Members: []string{"lit:n:1", "lit:n:2"}"#),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains(r#"Returns: "union(lit:n:1,lit:n:2)""#),
+            "{manifest}"
+        );
+        let functions = file(&generated, "native_functions.go");
+        assert!(!functions.contains("SiteCollapsed"), "{functions}");
     }
 
     /// Review N1: parameter names and defaults are in the manifest, so a

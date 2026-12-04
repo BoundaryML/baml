@@ -35,8 +35,10 @@ mod imp {
     struct Res {
         call: u64,
         status: u32,
-        reserved: u32,
+        kind: u32,
         len: u64,
+        reply: u64,
+        host_fn: u64,
     }
 
     #[repr(C)]
@@ -46,6 +48,8 @@ mod imp {
         kind: u32,
         status: u32,
         len: u64,
+        reply: u64,
+        host_fn: u64,
     }
 
     type InitFn = unsafe extern "C" fn(*const u8, *mut u8, usize, *mut usize) -> i32;

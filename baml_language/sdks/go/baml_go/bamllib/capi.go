@@ -62,20 +62,24 @@ type cConfig struct {
 	maxCalls uint32
 }
 
-// cResult is baml_lib_result.
+// cResult is baml_lib_result (40 bytes since format 4).
 type cResult struct {
-	call     uint64
-	status   uint32
-	reserved uint32
-	len      uint64
+	call   uint64
+	status uint32
+	kind   uint32
+	len    uint64
+	reply  uint64
+	hostFn uint64
 }
 
-// cEvent is baml_lib_event.
+// cEvent is baml_lib_event (40 bytes since format 4).
 type cEvent struct {
 	call   uint64
 	kind   uint32
 	status uint32
 	len    uint64
+	reply  uint64
+	hostFn uint64
 }
 
 // callBuf is everything one call hands to C: the argument bytes, room for the

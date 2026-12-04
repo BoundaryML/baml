@@ -287,6 +287,10 @@ func (r *Reader) Node(n *TypeNode, depth int) any {
 	case "null":
 		return nil
 	case "literal":
+		if n.Bigint {
+			// Typed bytes of a bigint (format 4).
+			return r.Bigint()
+		}
 		var v any
 		dec := json.NewDecoder(bytesReader(n.Value))
 		dec.UseNumber()

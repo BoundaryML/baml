@@ -59,7 +59,7 @@ type TypeSpec struct {
 
 // DescribeFormat is the version of `describe` (and of the byte format) this
 // runtime reads. A library that reports another one is refused.
-const DescribeFormat = 3
+const DescribeFormat = 5
 
 // SiteSpec is one place where the library writes a union (or a value the
 // generated code decodes from the description, Members == nil). The site is

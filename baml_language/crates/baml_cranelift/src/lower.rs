@@ -1086,16 +1086,30 @@ impl<'a> FuncLowerer<'a, '_> {
                 "not usable as a runtime value",
             )),
             Constant::Bigint(bi) => {
-                // Convert `num_bigint::BigInt` via `i64` (fast path) or `i128` via runtime.
-                let n_i64: i64 = bi.try_into().unwrap_or_else(|_| {
-                    let s = bi.to_string();
-                    s.parse::<i64>().unwrap_or(0)
-                });
-                let imm = self.builder.ins().iconst(types::I64, n_i64);
+                // `i64` on the fast path; up to `i128` (what the runtime's bigint
+                // arithmetic covers) as two halves. A wider literal used to become 0.
+                if let Ok(n_i64) = i64::try_from(bi) {
+                    let imm = self.builder.ins().iconst(types::I64, n_i64);
+                    let m = self.mutator();
+                    return Ok(self.call_rt_out(
+                        self.symbols.runtime.bigint_from_i64.call_target(),
+                        &[m, imm],
+                    ));
+                }
+                let Ok(n) = i128::try_from(bi) else {
+                    return Err(self
+                        .unsupported("Constant::Bigint", "a bigint literal wider than 128 bits"));
+                };
+                // The low half's bits, read back as a signed immediate.
+                #[allow(clippy::cast_possible_truncation)]
+                let lo_bits = n.cast_unsigned() as u64;
+                let lo = self.builder.ins().iconst(types::I64, lo_bits.cast_signed());
+                #[allow(clippy::cast_possible_truncation)]
+                let hi = self.builder.ins().iconst(types::I64, (n >> 64) as i64);
                 let m = self.mutator();
                 Ok(self.call_rt_out(
-                    self.symbols.runtime.bigint_from_i64.call_target(),
-                    &[m, imm],
+                    self.symbols.runtime.bigint_from_i128_parts.call_target(),
+                    &[m, lo, hi],
                 ))
             }
         }

@@ -66,9 +66,9 @@ func TestFlatUnionArms(t *testing.T) {
 	}
 }
 
-// A union whose members the library carries alike (E0 | E0.A, 1n | bigint)
-// is written as that one type, with no member index: the site is collapsed
-// only when every generated member has that key.
+// A union whose members the library carries alike (E0 | E0.A) is written as
+// that one type, with no member index: the site is collapsed only when every
+// generated member has that key. (The keys below stand for any such type.)
 func TestCollapsedSite(t *testing.T) {
 	p := &Program{lib: &Library{desc: Description{Functions: []FuncDesc{{QualifiedName: "f", Returns: node(t, `{"kind":"bigint"}`)}}}}}
 	p.funcs = []funcSlot{{id: 0}}
@@ -103,6 +103,26 @@ func TestBigintLiteral(t *testing.T) {
 	w.Bigint(big.NewInt(5))
 	r = NewReader(w.B, nil)
 	if got := r.BigintLiteral(big.NewInt(5)); got.Int64() != 5 || r.Done() != nil {
+		t.Fatal(got, r.Err())
+	}
+}
+
+// Format 4: a bigint literal is a type of its own, keyed by its value, so
+// `1n | 2n` is a union of two members with an index, and a bigint literal
+// result reads the bytes of a bigint.
+func TestBigintLiteralType(t *testing.T) {
+	five := node(t, `{"kind":"literal","value":"5","bigint":true}`)
+	if got := five.canonicalKey(nil); got != "lit:n:5" {
+		t.Fatalf("key = %s", got)
+	}
+	u := node(t, `{"kind":"union","members":[{"kind":"literal","value":"1","bigint":true},{"kind":"literal","value":"-2","bigint":true}]}`)
+	if got := u.canonicalKey(nil); got != "union(lit:n:-2,lit:n:1)" {
+		t.Fatalf("key = %s", got)
+	}
+	var w Writer
+	w.Bigint(big.NewInt(5))
+	r := NewReader(w.B, nil)
+	if got, ok := r.Node(five, 0).(*big.Int); !ok || got.Int64() != 5 || r.Done() != nil {
 		t.Fatal(got, r.Err())
 	}
 }
