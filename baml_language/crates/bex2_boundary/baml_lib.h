@@ -140,13 +140,15 @@ void baml_lib_shutdown(void);
 
 /*
  * The program's functions and types as JSON:
- *   {"format": 2,
+ *   {"format": 4,
  *    "functions": [{"id", "name", "doc", "params": [{"name", "type", "has_default"}], "returns"}],
  *    "types": [{"id", "name", "kind": "class"|"enum"|"interface"|"opaque",
  *               "fields": [{"name", "type"}] | "variants": ["Name", ...]}]}
  * A type is a JSON tree: {"kind": "int"}, {"kind": "list", "of": T},
  * {"kind": "map", "key": K, "value": V}, {"kind": "optional", "of": T},
- * {"kind": "tuple", "items": [...]}, {"kind": "union", "members": [...]},
+ * {"kind": "tuple", "items": [...]}, {"kind": "union", "members": [...]}
+ * (unions are always flat: no member is a union or optional, and null shows
+ * as one optional around the union; README.md, "Unions and optionals"),
  * {"kind": "class"|"enum", "id": N, "name": "..."}, {"kind": "literal", "value": v}
  * (a bigint literal: {"kind": "literal", "value": "5", "bigint": true}, decimal),
  * {"kind": "unknown"} (any value, self-describing), {"kind": "erased"} (a type
@@ -177,9 +179,13 @@ size_t baml_lib_describe(uint8_t *out, size_t cap);
 /*
  * Counters as JSON ("calls_in_flight", "max_calls", "sync_inline",
  * "sync_submitted", "refused_full", "guests", "events_queued",
- * "results_kept", "handles"), copied like baml_lib_describe. For monitoring
- * and tests. The length can change between two calls: copy again while the
- * returned length is larger than `cap`.
+ * "results_kept", "handles", "generation"), copied like baml_lib_describe. For
+ * monitoring and tests. "generation" is the number of this library's
+ * successful baml_lib_init in the process: it goes up at every successful
+ * init and never repeats within a process, so a thread that waited across a
+ * shutdown and a new init can tell (the wake fd's number may be reused).
+ * The length can change between two calls: copy again while the returned
+ * length is larger than `cap`.
  */
 size_t baml_lib_stats(uint8_t *out, size_t cap);
 

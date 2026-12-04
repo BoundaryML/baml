@@ -29,7 +29,7 @@ use crate::{
     handles::{HandleTable, Origin},
     library::EventSink,
     program::{
-        Program, bigint_decimal, bigint_literal, class_fields, class_name, enum_variants,
+        Program, bigint_decimal, bigint_literal, class_fields, class_name, enum_variants, flatten,
         is_erased, is_opaque_class, sig_params, static_str, type_args,
     },
 };
@@ -286,24 +286,40 @@ impl<'a> Decoder<'_, '_, 'a> {
         if ty.is_null()
             || matches!(
                 unsafe { (*ty).kind },
-                TypeKind::Union | TypeKind::Unknown | TypeKind::Interface
+                TypeKind::Unknown | TypeKind::Interface
             )
         {
             refuse_erased(ty)?;
-            // SAFETY: a non-null type pointer is a static type object.
-            if !ty.is_null()
-                && unsafe { (*ty).kind } == TypeKind::Union
-                && self.r.peek_u8() == Some(dyn_tag::MEMBER)
-            {
+            let d = self.read_dyn(depth)?;
+            // SAFETY: forwarded contract.
+            return unsafe { self.build(&d, ty, depth) };
+        }
+        // SAFETY: as above.
+        if matches!(unsafe { (*ty).kind }, TypeKind::Optional | TypeKind::Union) {
+            if depth >= MAX_DEPTH {
+                return Err(format!("value is nested deeper than {MAX_DEPTH} levels"));
+            }
+            // The flat view: a presence byte when null is in the type, then
+            // the one member's typed form, or the member form (tag 16: one
+            // index into the flat members), or the self-describing value.
+            // SAFETY: as above.
+            let flat = flatten(unsafe { &*ty });
+            if flat.members.is_empty() || (flat.nullable && !self.r.present()?) {
+                return Ok(Value::NULL);
+            }
+            if let [only] = flat.members.as_slice() {
+                // SAFETY: forwarded contract.
+                return unsafe { self.decode(*only, depth + 1) };
+            }
+            if self.r.peek_u8() == Some(dyn_tag::MEMBER) {
                 self.enter(depth)?;
-                // SAFETY: as above.
-                let (_, member) = self.read_member_type(unsafe { &*ty })?;
+                let (_, member) = self.read_member_type(&flat.members)?;
                 // SAFETY: forwarded contract.
                 return unsafe { self.decode(member, depth + 1) };
             }
             let d = self.read_dyn(depth)?;
             // SAFETY: forwarded contract.
-            return unsafe { self.build(&d, ty, depth) };
+            return unsafe { self.build_member(&d, &flat.members, depth) };
         }
         self.enter(depth)?;
         // SAFETY: static type object.
@@ -341,14 +357,6 @@ impl<'a> Decoder<'_, '_, 'a> {
             TypeKind::Enum => {
                 let idx = self.r.u32()?;
                 enum_value(t.class, idx)
-            }
-            TypeKind::Optional => {
-                if self.r.present()? {
-                    // SAFETY: forwarded contract.
-                    unsafe { self.decode(arg(t, 0), depth + 1) }
-                } else {
-                    Ok(Value::NULL)
-                }
             }
             TypeKind::Array => {
                 let elem = arg(t, 0);
@@ -438,10 +446,8 @@ impl<'a> Decoder<'_, '_, 'a> {
                 self.worker.pop_roots_to(mark);
                 Ok(tup)
             }
-            TypeKind::Union | TypeKind::Unknown | TypeKind::Interface => {
-                let d = self.read_dyn(depth)?;
-                // SAFETY: forwarded contract.
-                unsafe { self.build(&d, ty, depth) }
+            TypeKind::Unknown | TypeKind::Interface | TypeKind::Optional | TypeKind::Union => {
+                unreachable!("handled before the typed form")
             }
             TypeKind::Function | TypeKind::Future => {
                 let d = self.read_typed_dyn(ty, depth)?;
@@ -455,10 +461,13 @@ impl<'a> Decoder<'_, '_, 'a> {
 
     /// Reads tag 16 and a member index of union `t`; returns the index and
     /// that member's type.
-    fn read_member_type(&mut self, t: &TypeObject) -> Result<(u32, *const TypeObject), String> {
+    /// Reads tag 16 and its index into a union's flat `members` (two or more).
+    fn read_member_type(
+        &mut self,
+        members: &[*const TypeObject],
+    ) -> Result<(u32, *const TypeObject), String> {
         let _ = self.r.u8()?;
         let idx = self.r.u32()?;
-        let members = type_args(t);
         let m = members.get(idx as usize).copied().ok_or_else(|| {
             format!(
                 "union member {idx} does not exist (the union has {})",
@@ -735,13 +744,28 @@ impl<'a> Decoder<'_, '_, 'a> {
         // SAFETY: static type object.
         let t = unsafe { &*ty };
         match t.kind {
-            TypeKind::Union if self.r.peek_u8() == Some(dyn_tag::MEMBER) => {
-                self.enter(depth)?;
-                let (idx, member) = self.read_member_type(t)?;
-                let inner = self.read_typed_dyn(member, depth + 1)?;
-                return Ok(Dyn::Member(idx, Box::new(inner)));
+            TypeKind::Unknown | TypeKind::Interface => {
+                return self.read_dyn(depth);
             }
-            TypeKind::Union | TypeKind::Unknown | TypeKind::Interface => {
+            TypeKind::Optional | TypeKind::Union => {
+                // The flat view, as in `decode`; `build` picks the member, or
+                // takes the one the member form named.
+                if depth >= MAX_DEPTH {
+                    return Err(format!("value is nested deeper than {MAX_DEPTH} levels"));
+                }
+                let flat = flatten(t);
+                if flat.members.is_empty() || (flat.nullable && !self.r.present()?) {
+                    return Ok(Dyn::Null);
+                }
+                if let [only] = flat.members.as_slice() {
+                    return self.read_typed_dyn(*only, depth + 1);
+                }
+                if self.r.peek_u8() == Some(dyn_tag::MEMBER) {
+                    self.enter(depth)?;
+                    let (idx, member) = self.read_member_type(&flat.members)?;
+                    let inner = self.read_typed_dyn(member, depth + 1)?;
+                    return Ok(Dyn::Member(idx, Box::new(inner)));
+                }
                 return self.read_dyn(depth);
             }
             _ => {}
@@ -801,13 +825,6 @@ impl<'a> Decoder<'_, '_, 'a> {
                 enum_value(t.class, idx)?;
                 Dyn::Enum(t.class, idx)
             }
-            TypeKind::Optional => {
-                if self.r.present()? {
-                    self.read_typed_dyn(arg(t, 0), depth + 1)?
-                } else {
-                    Dyn::Null
-                }
-            }
             TypeKind::Array => {
                 let elem = arg(t, 0);
                 let (n, cap) = self.r.count()?;
@@ -856,7 +873,9 @@ impl<'a> Decoder<'_, '_, 'a> {
             }
             TypeKind::Type => return Err("a type cannot cross the boundary".to_string()),
             TypeKind::Never => return Err("no value has type `never`".to_string()),
-            TypeKind::Union | TypeKind::Unknown | TypeKind::Interface => unreachable!(),
+            TypeKind::Union | TypeKind::Optional | TypeKind::Unknown | TypeKind::Interface => {
+                unreachable!()
+            }
         })
     }
 
@@ -877,19 +896,19 @@ impl<'a> Decoder<'_, '_, 'a> {
             // SAFETY: static type object.
             unsafe { (*ty).kind }
         };
-        // A union value given with its member index: build it as that member
-        // (read only where the declared type is a union, possibly optional).
+        // A union value given with its member index into the flat members:
+        // build it as that member (read only where the declared type is a
+        // union, possibly optional, with two or more flat members).
         if let Dyn::Member(idx, inner) = d {
             return match kind {
-                TypeKind::Union => {
-                    // SAFETY: static type object; the index was checked when read.
-                    let member = type_args(unsafe { &*ty })[*idx as usize];
-                    // SAFETY: forwarded contract.
-                    unsafe { self.build(inner, member, depth + 1) }
-                }
-                TypeKind::Optional => {
-                    // SAFETY: static type object; forwarded contract.
-                    unsafe { self.build(d, arg(&*ty, 0), depth + 1) }
+                TypeKind::Optional | TypeKind::Union => {
+                    // SAFETY: static type object.
+                    let flat = flatten(unsafe { &*ty });
+                    match flat.members.get(*idx as usize) {
+                        // SAFETY: forwarded contract.
+                        Some(&member) => unsafe { self.build(inner, member, depth + 1) },
+                        None => Err(format!("union member {idx} does not exist")),
+                    }
                 }
                 _ => Err("a union member index where the type is not a union".to_string()),
             };
@@ -900,11 +919,14 @@ impl<'a> Decoder<'_, '_, 'a> {
                 // SAFETY: forwarded contract.
                 unsafe { self.build_dynamic(d, depth) }
             }
-            TypeKind::Union => {
+            TypeKind::Optional | TypeKind::Union => {
                 // SAFETY: static type object.
-                let (member, _) = pick_member(d, type_args(unsafe { &*ty }), depth)?;
+                let flat = flatten(unsafe { &*ty });
+                if matches!(d, Dyn::Null) && (flat.nullable || flat.members.is_empty()) {
+                    return Ok(Value::NULL);
+                }
                 // SAFETY: forwarded contract.
-                unsafe { self.build(d, member, depth + 1) }
+                unsafe { self.build_member(d, &flat.members, depth) }
             }
             TypeKind::Interface => {
                 // SAFETY: forwarded contract.
@@ -915,14 +937,6 @@ impl<'a> Decoder<'_, '_, 'a> {
                     Ok(v)
                 } else {
                     Err(format!("a {} does not implement this interface", d.kind()))
-                }
-            }
-            TypeKind::Optional => {
-                if matches!(d, Dyn::Null) {
-                    Ok(Value::NULL)
-                } else {
-                    // SAFETY: static type object; forwarded contract.
-                    unsafe { self.build(d, arg(&*ty, 0), depth + 1) }
                 }
             }
             _ => {
@@ -1204,6 +1218,24 @@ impl<'a> Decoder<'_, '_, 'a> {
     }
 }
 
+impl<'a> Decoder<'_, '_, 'a> {
+    /// Builds `d` as one of a flat union's members (see `program::flatten`).
+    unsafe fn build_member(
+        &mut self,
+        d: &Dyn<'a>,
+        members: &[*const TypeObject],
+        depth: usize,
+    ) -> Result<Value, String> {
+        let member = match members {
+            [] => return Err(format!("expected null, found {}", d.kind())),
+            [only] => *only,
+            _ => pick_member(d, members, depth)?.0,
+        };
+        // SAFETY: forwarded contract.
+        unsafe { self.build(d, member, depth + 1) }
+    }
+}
+
 /// How a value's shape stands to a union member, best first. The same ranks
 /// as today's SDK (`bridge_encode`, `plan.rs`).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -1236,12 +1268,16 @@ fn rank(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> Option<Rank> {
     }
     match (d, t.kind) {
         (_, TypeKind::Unknown | TypeKind::Interface) => Some(Rank::Open),
-        (Dyn::Null, TypeKind::Optional) => Some(Rank::Identity),
-        (_, TypeKind::Optional) => rank(d, arg(t, 0), depth + 1),
-        (_, TypeKind::Union) => type_args(t)
-            .iter()
-            .filter_map(|&x| rank(d, x, depth + 1))
-            .min(),
+        (_, TypeKind::Optional | TypeKind::Union) => {
+            let flat = flatten(t);
+            if matches!(d, Dyn::Null) && (flat.nullable || flat.members.is_empty()) {
+                return Some(Rank::Identity);
+            }
+            flat.members
+                .iter()
+                .filter_map(|&x| rank(d, x, depth + 1))
+                .min()
+        }
         (Dyn::Null, TypeKind::Null)
         | (Dyn::Bool(_), TypeKind::Bool | TypeKind::LiteralBool)
         | (Dyn::Int(_), TypeKind::Int | TypeKind::LiteralInt)
@@ -1293,9 +1329,17 @@ fn fits(d: &Dyn<'_>, ty: *const TypeObject, depth: usize) -> Option<usize> {
     };
     match (d, t.kind) {
         (_, TypeKind::Unknown | TypeKind::Interface) => Some(0),
-        (Dyn::Null, TypeKind::Optional) => Some(0),
-        (_, TypeKind::Optional) => fits(d, arg(t, 0), depth + 1),
-        (_, TypeKind::Union) => pick_member(d, type_args(t), depth + 1).ok().map(|(_, o)| o),
+        (_, TypeKind::Optional | TypeKind::Union) => {
+            let flat = flatten(t);
+            if matches!(d, Dyn::Null) && (flat.nullable || flat.members.is_empty()) {
+                return Some(0);
+            }
+            match flat.members.as_slice() {
+                [] => None,
+                [only] => fits(d, *only, depth + 1),
+                members => pick_member(d, members, depth + 1).ok().map(|(_, o)| o),
+            }
+        }
         (Dyn::Instance(c, fields), TypeKind::Class) if ptr::eq(*c, t.class) => {
             // SAFETY: static class object.
             let descs = class_fields(unsafe { &**c });
@@ -1362,17 +1406,17 @@ fn fits(d: &Dyn<'_>, ty: *const TypeObject, depth: usize) -> Option<usize> {
 /// build the same value count as one (`null` under `int? | string?`).
 fn planned(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> usize {
     match ty_ref(m) {
-        Some(t) if t.kind == TypeKind::Optional => {
-            if matches!(d, Dyn::Null) {
-                1
-            } else {
-                planned(d, arg(t, 0), depth + 1)
+        Some(t) if matches!(t.kind, TypeKind::Optional | TypeKind::Union) && depth < MAX_DEPTH => {
+            let flat = flatten(t);
+            if matches!(d, Dyn::Null) && (flat.nullable || flat.members.is_empty()) {
+                return 1;
             }
-        }
-        Some(t) if t.kind == TypeKind::Union && depth < MAX_DEPTH => {
-            match pick_member(d, type_args(t), depth + 1) {
-                Ok((inner, _)) => planned(d, inner, depth + 1),
-                Err(_) => m as usize,
+            match flat.members.as_slice() {
+                [only] => planned(d, *only, depth + 1),
+                members => match pick_member(d, members, depth + 1) {
+                    Ok((inner, _)) => planned(d, inner, depth + 1),
+                    Err(_) => m as usize,
+                },
             }
         }
         Some(t) if t.kind == TypeKind::Null => 1,
@@ -1387,7 +1431,12 @@ fn natural(d: &Dyn<'_>, m: *const TypeObject, depth: usize) -> bool {
         return false;
     }
     match (d, t.kind) {
-        (_, TypeKind::Optional) => matches!(d, Dyn::Null) || natural(d, arg(t, 0), depth + 1),
+        // A union is natural when null is (for `null`) or some member is.
+        (_, TypeKind::Optional | TypeKind::Union) => {
+            let flat = flatten(t);
+            (matches!(d, Dyn::Null) && flat.nullable)
+                || flat.members.iter().any(|&x| natural(d, x, depth + 1))
+        }
         (Dyn::List(items), TypeKind::Array) => {
             !items.is_empty() && items.iter().all(|x| natural(x, arg(t, 0), depth + 1))
         }
@@ -1504,7 +1553,10 @@ fn accepts_null(ty: *const TypeObject) -> bool {
         None => true,
         Some(t) => match t.kind {
             TypeKind::Null | TypeKind::Optional | TypeKind::Unknown => true,
-            TypeKind::Union => type_args(t).iter().any(|&m| accepts_null(m)),
+            TypeKind::Union => {
+                let flat = flatten(t);
+                flat.nullable || flat.members.iter().any(|&m| accepts_null(m))
+            }
             _ => false,
         },
     }

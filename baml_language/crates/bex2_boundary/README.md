@@ -13,7 +13,7 @@ This is the contract between a compiled BAML library and its hosts. Host code
 library never trusts the bytes it receives: anything malformed ends the call
 with status `Refused` and a message.
 
-Format version: **2** (reported as `"format": 2` by `baml_lib_describe`).
+Format version: **4** (reported as `"format": 4` by `baml_lib_describe`). Version 3 laid every union out flat (see Unions and optionals); version 4 adds handles, host functions, the member form (tag `16`), bigint literal types and the runtime panic form.
 
 ## Conventions
 
@@ -60,12 +60,12 @@ A value is written in one of two forms.
 | class `C` | each declared field, in declaration order, in its typed form (no names, no count). Host → library, a generic class (`"type_params"` > 0 in `describe`) is refused, here and in tag 10: compiled code reads an instance's type arguments from the instance (a generic interface impl, `x is T`), and a host cannot give it any yet. An instance BAML built reaches a host through `unknown` (tag 10) but cannot be sent back |
 | opaque class (`"kind": "opaque"` in `describe`: files, sockets, cancel tokens, and classes with a private field, whose name starts with `_`) | `u64` handle (see Handles). Host to library: the handle must name an instance of that class |
 | enum `E` | `u32` variant index (declaration order, as listed by `describe`) |
-| `T?` | `u8` present (`0` or `1`), then `T` when present |
+| `T?` | `u8` present (`0` or `1`), then `T` when present. An optional of a union, or a union with null anywhere in it, is laid out as in Unions and optionals: one presence byte for the whole value |
 | `T[]` | `len` elements, then each element as `T` |
 | `map<K, V>` | `len` entries, then for each entry `K` then `V` (insertion order). Host to library: a repeated key keeps its first position and takes the last value. Keys must be hashable (strings, ints, bools, floats, enums); anything else is refused |
 | `(A, B, ...)` | each item in order (no count) |
-| union `A \| B \| ...`, library → host | `u32` member index (order as listed by `describe`), then the value as that member. The index is the first member, in that order, that accepts the value (so `string \| "a"` reports `"a"` as the `string` member) |
-| union, host → library | either the self-describing form (the library picks the member, see Union arguments), or tag `16`, the `u32` member index (order as listed by `describe`), then the value in that member's typed form. A host that knows the member uses the second: it is never ambiguous, and the library still checks the value against the member |
+| union `A \| B \| ...`, library → host | in its flat form (see Unions and optionals): `u32` member index into the flat member list `describe` gives, then the value as that member. The index is the first member, in that order, that accepts the value (so `string \| "a"` reports `"a"` as the `string` member). A union left with one member has no index |
+| union, host → library | either the self-describing form (the library picks the member from the flat member list, see Union arguments), or tag `16`, one `u32` index into the flat member list `describe` gives, then the value in that member's typed form. A host that knows the member uses the second: it is never ambiguous, and the library still checks the value against the member. A union left with one member takes that member's own forms (no tag `16`) |
 | `unknown`, interface | the self-describing form |
 | erased (`"kind": "erased"`: a type parameter, the self-reference of a recursive alias, a resource or prompt type) | host → library: refused, whatever the value. Compiled code still assumes the declared type there, which the library cannot know (a `Box<T>`'s field `value`, read as a `Person` by `Box<Person>` code). Library → host: the value's own type decides (the self-describing form), which is always safe to read; such values reach a host only through `unknown` |
 | function, library → host | `u64` handle |
@@ -118,7 +118,7 @@ A tag byte, then:
 | 11 | value of a listed enum | `u32` type id, `u32` variant index |
 | 12 | handle | `u64` handle, then `u8` kind: `0` function, `1` future, `2` object. Same layout both ways; the library ignores the kind it receives. Host → library, a function or future handle is refused here (it carries no type to check, see Handles). Instances of listed opaque classes use tag 10 instead (type id, then the handle) |
 | 15 | host function | `u64` host function id. Host → library only, and refused wherever the value is self-describing (it has no declared function type there) |
-| 16 | union member | `u32` member index, then the value in that member's typed form. Host → library only, and only where the declared type is a union (see the typed form) |
+| 16 | union member | `u32` index into the flat member list (see Unions and optionals), then the value in that member's typed form. Host → library only, and only where the declared type has two or more flat members (see the typed form) |
 | 13 | instance of a class that is not listed | class name (`len`, UTF-8), `len` field count, then per field: name (`len`, UTF-8) and the value self-describing. Library → host only (thrown runtime errors, for example) |
 | 14 | value of an enum that is not listed | enum name, variant name (each `len`, UTF-8). Library → host only |
 
@@ -206,35 +206,56 @@ when the collector finds the task's future unreachable, so the event comes
 after a collection, possibly long after the call returned. An awaited failure
 never produces one. Tasks still referenced at shutdown are not reported.
 
-## Nested unions and optionals
+## Unions and optionals
 
-`describe` lists every union already flattened, with the rule the compiler
-uses: members that are unions are inlined, `null` is taken out of the union
-(from a `null` member, an optional member, or a nested union), duplicates
-are dropped, and if `null` was there the whole union becomes optional: one
-presence byte for the whole value, then the union of the rest. An optional
-member's own union is not inlined: it stays one member. So:
+Every union crosses flat, the same way in `describe`, results and
+arguments, whatever nesting and aliases the source used:
 
-| Declared | `describe` |
-|---|---|
-| `(int \| string)?` | `optional(union[int, string])` |
-| `(int \| string) \| bool` | `union[int, string, bool]` |
-| `(int \| string)? \| bool`, or an alias of it | `optional(union[union[int, string], bool])` |
-| `int \| null \| string` | `optional(union[int, string])` |
+1. Collect the members depth first, in declaration order. A member that is
+   a union contributes its members; a member that is optional contributes
+   `null` and then its inner type (its members, when that is a union).
+   Aliases are looked through.
+2. Take `null` out, and remove duplicates, keeping the first occurrence.
+3. If `null` was anywhere, the type is `optional` of what is left: one
+   presence byte for the whole value (`00` absent, `01` present), then the
+   rest. There is never a second presence byte or a second member index
+   inside.
+4. What is left is a union of two or more members (`describe`:
+   `{"kind": "union", "members": [...]}`; library → host writes one `u32`
+   index into that list, then the member's typed form; host → library sends
+   the self-describing form and the library picks the member from that list,
+   or tag `16`, one `u32` index into that list and the member's typed form),
+   or one member, which is just that type (no index, no union in
+   `describe`). A type left with no member at all is `null`.
 
-Write what `describe` says; never a second presence byte inside a union.
-Worked examples (`|` separates the parts; `i64(7)` is the 8 bytes of 7):
+So `(int | string)? | bool`, `(int | string | bool)?` and
+`int | string | bool | null` are one type, `optional(union[int, string, bool])`.
 
-| Type and value | Host → library (an argument: presence byte `01` first) | Library → host |
-|---|---|---|
-| `(int \| string)?`, `7` | `01` `01` (present) `02 i64(7)` (self-describing), or `01` `01` `10 u32(0) i64(7)` (member form) | `01` `u32(0)` `i64(7)` |
-| `(int \| string)?`, `null` | `01` `00` | `00` |
-| `(int \| string)? \| bool`, `7` | `01` `01` `02 i64(7)`, or `01` `01` `10 u32(0)` `10 u32(0) i64(7)` (outer member 0, then inner member 0) | `01` `u32(0)` `u32(0)` `i64(7)` |
-| same, `true` | `01` `01` `01 01`, or `01` `01` `10 u32(1) 01` | `01` `u32(1)` `01` |
-| same, `null` | `01` `00` | `00` |
-| class field `v: (int \| string)? \| bool`, `v = 7` | the field's bytes: `01` `02 i64(7)` (as above, without an argument's presence byte) | `01` `u32(0)` `u32(0)` `i64(7)` |
-| list `((int \| string)? \| bool)[]`, `[7, true, null]` | `u32(3)` `01 02 i64(7)` `01 01 01` `00` | `u32(3)` `01 u32(0) u32(0) i64(7)` `01 u32(1) 01` `00` |
-| `string[] \| int[]`, `[]` | self-describing `07 u32(0)` is ambiguous and refused; `10 u32(1) u32(0)` names `int[]` | `u32(0)` `u32(0)` (the first member that accepts it) |
+Worked examples. `i64(7)` is the 8 bytes of 7, `u32(n)` the 4 bytes of n,
+`str("a")` is `u32(1) 61`. An argument starts with its presence byte `01`
+(Arguments), not shown here.
+
+| Type (`describe`) | Value | Host → library | Library → host |
+|---|---|---|---|
+| `(int \| string)?` (`optional(union[int, string])`) | `7` | `01 02 i64(7)`, or `01 10 u32(0) i64(7)` (member form) | `01 u32(0) i64(7)` |
+| | `"a"` | `01 04 str("a")` | `01 u32(1) str("a")` |
+| | `null` | `00` | `00` |
+| `(int \| string)? \| bool`, or an alias of it (`optional(union[int, string, bool])`) | `7` | `01 02 i64(7)` | `01 u32(0) i64(7)` |
+| | `"a"` | `01 04 str("a")` | `01 u32(1) str("a")` |
+| | `true` | `01 01 01`, or `01 10 u32(2) 01` (member form: one index into the flat list) | `01 u32(2) 01` |
+| | `null` | `00` | `00` |
+| class field `v: (int \| string)? \| bool` | `v = 7` | the field's bytes: `01 02 i64(7)` | `01 u32(0) i64(7)` |
+| list `((int \| string)? \| bool)[]` | `[7, "a", true, null]` | `u32(4) 01 02 i64(7) 01 04 str("a") 01 01 01 00` | `u32(4) 01 u32(0) i64(7) 01 u32(1) str("a") 01 u32(2) 01 00` |
+| `(int \| bool)? \| bool` (`optional(union[int, bool])`: `bool` once) | `true` | `01 01 01` | `01 u32(1) 01` |
+| `type A1 = int \| bool`, then `A1 \| bool` (`union[int, bool]`: no null) | `7` | `02 i64(7)` | `u32(0) i64(7)` |
+| | `true` | `01 01` | `u32(1) 01` |
+| `((bool \| null) \| int) \| bool` (`optional(union[bool, int])`) | `true` | `01 01 01` | `01 u32(0) 01` |
+| | `7` | `01 02 i64(7)` | `01 u32(1) i64(7)` |
+| | `null` | `00` | `00` |
+| `string[] \| int[]` | `[]` | self-describing `07 u32(0)` is ambiguous and refused; `10 u32(1) u32(0)` names `int[]` | `u32(0) u32(0)` (the first member that accepts it) |
+
+A thrown value is always self-describing, whatever its declared type: `7`
+thrown from a function that `throws (int | string)? | bool` is `02 i64(7)`.
 
 ## Arguments
 
@@ -251,7 +272,8 @@ after the last argument are refused.
 ### Union arguments
 
 A union-typed argument (or field, or element) is sent self-describing, and the
-library picks the member with the rule of today's SDK:
+library picks the member of the flat member list (see Unions and optionals)
+with the rule of today's SDK:
 
 1. Rank each member by how the value's shape stands to it: *identity* (the
    value's own type: an `int` under `int` or a matching literal, a tag 10

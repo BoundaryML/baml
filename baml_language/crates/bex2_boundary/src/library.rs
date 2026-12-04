@@ -309,6 +309,11 @@ pub fn active_library() -> Option<&'static Library> {
     // SAFETY: see above; the reference never outlives the task step using it.
     (!p.is_null()).then(|| unsafe { &*p })
 }
+/// Successful starts of a library in this process. Each library reports its
+/// own number in `stats`, so a host thread that waited across a shutdown and
+/// a new init can tell (the wake descriptor's number may be reused). Taken
+/// only once nothing else can fail, so it counts successful inits only.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Library-wide state. One per loaded library, shared through an `Arc` by
 /// the C functions and by every request in flight, so a thread still
@@ -347,6 +352,8 @@ pub struct Library {
     stat_refused_full: AtomicU64,
     /// Boxed so its address (the GC visitor's context) never changes.
     handles: Box<HandleTable>,
+    /// Which successful `init` of this process made this library (see `GENERATION`).
+    generation: u64,
 }
 
 /// The program's static entry points, as linked into the library.
@@ -455,6 +462,7 @@ impl Library {
             stat_sync_submitted: AtomicU64::new(0),
             stat_refused_full: AtomicU64::new(0),
             handles,
+            generation: GENERATION.fetch_add(1, Ordering::Relaxed) + 1,
         })
     }
 
@@ -538,6 +546,7 @@ impl Library {
             "sync_inline": self.stat_sync_inline.load(Ordering::Relaxed),
             "sync_submitted": self.stat_sync_submitted.load(Ordering::Relaxed),
             "refused_full": self.stat_refused_full.load(Ordering::Relaxed),
+            "generation": self.generation,
             "guests": self.guest_count.load(Ordering::Relaxed),
             "events_queued": self.events.len(),
             "host_calls_waiting": self.replies.lock().unwrap().len(),
