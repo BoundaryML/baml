@@ -13,7 +13,7 @@ This is the contract between a compiled BAML library and its hosts. Host code
 library never trusts the bytes it receives: anything malformed ends the call
 with status `Refused` and a message.
 
-Format version: **5** (reported as `"format": 5` by `baml_lib_describe`). Version 3 laid every union out flat (see Unions and optionals); version 4 adds handles, host functions, the member form (tag `16`), bigint literal types and the runtime panic form; version 5 adds host values (tag `17`, `describe` kind `"host_value"`, the event `HOST_VALUE_DROPPED`), host errors (reply status `2`, `baml.errors.HostCallable` crossing as a class) and reports a host reply the library cannot accept as a `baml.panics.HostContractViolation` panic. A host checks the number and refuses a library whose format it was not built for: records, tags and event kinds it does not know can arrive.
+Format version: **5** (reported as `"format": 5` by `baml_lib_describe`). Version 3 laid every union out flat (see Unions and optionals); version 4 adds handles, host functions, the member form (tag `16`), bigint literal types and the runtime panic form; version 5 adds host values (tag `17`, `describe` kind `"host_value"`, the event `HOST_VALUE_DROPPED`), host errors (reply status `2`, `baml.errors.HostCallable` crossing as a class), panics from a host function (reply status `3`, added while format 5 was unreleased: no library that refuses it was ever shipped) and reports a host reply the library cannot accept as a `baml.panics.HostContractViolation` panic. A host checks the number and refuses a library whose format it was not built for: records, tags and event kinds it does not know can arrive.
 
 ## Conventions
 
@@ -31,7 +31,9 @@ Format version: **5** (reported as `"format": 5` by `baml_lib_describe`). Versio
   counts one level per tag.
 - Every type a signature can carry is listed by `describe`: the program's own
   classes and enums, and those of other packages (`baml.time.Duration`) that an
-  exported signature names, with their qualified names.
+  exported signature names, with their qualified names. Two types can share
+  a `name` (a program's own `HostCallable` next to `baml.errors.HostCallable`):
+  hosts name classes and enums by `qualified_name`, which is unique.
 
 ## Two forms
 
@@ -65,7 +67,7 @@ A value is written in one of two forms.
 | `T[]` | `len` elements, then each element as `T` |
 | `map<K, V>` | `len` entries, then for each entry `K` then `V` (insertion order). Host to library: a repeated key keeps its first position and takes the last value. Keys must be hashable (strings, ints, bools, floats, enums); anything else is refused |
 | `(A, B, ...)` | each item in order (no count) |
-| union `A \| B \| ...`, library → host | in its flat form (see Unions and optionals): `u32` member index into the flat member list `describe` gives, then the value as that member. The index is the first member, in that order, that accepts the value (so `string \| "a"` reports `"a"` as the `string` member). A union left with one member has no index |
+| union `A \| B \| ...`, library → host | in its flat form (see Unions and optionals): `u32` member index into the flat member list `describe` gives, then the value as that member. The index is the member that is exactly the value's run-time type when there is one, else the first member, in that order, that accepts the value. A list and a map keep, at run time, the element (key and value) types they were built under (a host's tag 16 member, the declared type of a BAML literal), so `[1, 2]` sent as `(int?)[]` under `int[] \| (int?)[]` comes back as that member; an instance names its class and an enum value its enum. A scalar keeps no type beyond its kind, so `string \| "a"` reports `"a"` as the `string` member, and `int \| 5` reports 5 as `int`. A union left with one member has no index |
 | union, host → library | either the self-describing form (the library picks the member from the flat member list, see Union arguments), or tag `16`, one `u32` index into the flat member list `describe` gives, then the value in that member's typed form. A host that knows the member uses the second: it is never ambiguous, and the library still checks the value against the member. A union left with one member takes that member's own forms (no tag `16`) |
 | `unknown`, interface | the self-describing form |
 | erased (`"kind": "erased"`: a type parameter, the self-reference of a recursive alias, a resource or prompt type) | host → library: refused, whatever the value. Compiled code still assumes the declared type there, which the library cannot know (a `Box<T>`'s field `value`, read as a `Person` by `Box<Person>` code). Library → host: the value's own type decides (the self-describing form), which is always safe to read; such values reach a host only through `unknown` |
@@ -137,9 +139,12 @@ so their type parameters are erased types (see the typed form). `baml pack
 for them (`type_params`, `type_param`, `generic`, `returns_type_param`,
 `returns_generic`).
 
-Methods of the project's classes are exported as `Class.method`; an instance
-method's first parameter is `self`, sent in its typed form (a handle for an
-opaque class).
+Methods of the project's classes are exported as `Class.method`, where
+`Class` is the class's qualified name in `describe` (`namespace.Class.method`
+for a class in a namespace), so two classes of one name in two namespaces
+give their methods distinct names; `method_of` holds the class's type id.
+An instance method's first parameter is `self`, sent in its typed form (a
+handle for an opaque class).
 
 ## Handles
 
@@ -213,14 +218,33 @@ The host answers an event with `baml_lib_host_reply` and a host call that
 `baml_lib_reply_sync` then waits for the call); the other function refuses
 it with `BAML_LIB_WRONG_REPLY` and delivers nothing. The answer is status
 `0` with the result, or `1` with a value BAML code receives as thrown, one
-self-describing value either way, or `2`, a host error (see Host errors).
+self-describing value either way, or `2`, a host error (see Host errors),
+or `3`, a **panic**: one self-describing value, a string or an instance
+(tag 10) of a `baml.panics` class that `describe` lists. The library
+raises a panic in the waiting task marked as one, so ordinary catch arms
+skip it and `catch_all_panics` catches it, like any runtime panic; uncaught,
+it ends the call Panicked with that value, whatever the throws type. A host
+uses it to pass on a panic from a nested call into BAML (a `DivisionByZero`
+it got back), or to report a result it cannot encode (an instance of
+`baml.panics.HostContractViolation` it builds itself).
+A result or thrown value is read against the declared type, as an argument
+of a call through a function value is: wherever that type is a union with
+two or more flat members, at any depth the self-describing form reaches
+(the value itself, list and tuple items, map keys and values; class fields
+are typed already), the host may name the member with tag 16, as in a typed
+argument. Under `unknown`, or where the type is not a union, tag 16 is
+refused. Example: for `f: (int) -> string | int` (flat members `string`,
+`int`), the reply status `0` with bytes `10 01000000 0700000000000000` is
+tag 16, member 1 (`int`), `i64(7)`; `07 00000000` (an empty list) under
+`string[] | int[]` is ambiguous, `10 01000000 00000000` names `int[]`.
 The result is checked against the function type's result type and a thrown
 value against its throws type; a function type that declares `throws never`
 takes no throw, and one that declares no throws takes any thrown value as
 `unknown`. A host error is allowed where the throws type accepts
 `baml.errors.HostCallable`.
 
-An answer that does not fit, a status other than `0`, `1` and `2`, or bytes
+An answer that does not fit, a panic that is neither a string nor a listed
+`baml.panics` instance, a status other than `0` to `3`, or bytes
 that do not parse, are a **contract violation**. They are never given to BAML
 code: the call running the host function ends, as a cancel ends it (a task
 waiting elsewhere in it gets Cancelled), with status **Panicked** and an
@@ -243,7 +267,13 @@ late `baml_lib_reply_sync` returns how the call ended (TimedOut, ...), and
 nothing of the call is left after it. When the collector frees the closure,
 the host gets `HOST_FN_DROPPED` with the id and the id of the call that
 created it, and may forget the function once it has answered the host calls
-to it that it holds (one can still be waiting). Host functions need task
+to it that it holds (one handed over earlier can still be waiting). Host
+function ids follow the counting rule of host value tokens (see Host
+values): every id in bytes the library accepted gets exactly one
+`HOST_FN_DROPPED`, also when the library made no closure for it (the call
+was cancelled, timed out or refused before its arguments were decoded, or
+refused them, or a reply carried one), and it comes after every host call
+that names the id. Host functions need task
 switching (aarch64 only for now).
 
 ## Host values
@@ -263,17 +293,38 @@ it is a `u64` token the host chooses; the library never interprets it.
   `HOST_VALUE_DROPPED`: `host_fn` holds the token, `call` the call whose
   arguments or host reply brought it in.
 
-Counting rule: every time the host sends a token, the library makes one
-object and later sends exactly one `HOST_VALUE_DROPPED` for it. A token
-crossing back out changes nothing. So a host keeps a count per token: one up
-per send, one down per event, and forgets the token at zero. The same token
-sent twice is two objects and two events. Bytes the library refuses (a call
-refused at its arguments, a host reply it cannot accept) may stop before
-some token: every token it read still gets its one event, a token it did not
-read gets none, and a call refused before its arguments were read (too many
-calls in flight, an unknown function, shutting down) reads none. A host
-forgets every token at `baml_lib_shutdown`: objects still alive then send
-no event.
+Counting rule (the same for host function ids and `HOST_FN_DROPPED`, see
+Host functions): every token in bytes the library accepted (a call that got
+a call id, a reply that got OK) gets exactly one dropped event, whatever
+then happened to those bytes; the dropped event for a token is the last
+event that names it. The only exception is malformed bytes: tokens after
+the point where parsing failed are not reported. Bytes whose layout the
+library cannot know count as malformed from their first byte: the
+arguments of a call to an unknown function id or target kind, and a reply
+with an unknown status.
+
+So a host keeps a count per token: one up per send, one down per event, and
+forgets the token (frees its object) at zero. A token crossing back out
+changes nothing. The same token sent twice is two sends and two events.
+"Whatever then happened" covers everything after acceptance: arguments the
+call decoded and kept, arguments it refused for their type (every token in
+them, also after the refused value), arguments never decoded because the
+call was refused (too many calls in flight, shutting down), cancelled or
+timed out before it started, and a reply dropped because its task stopped
+waiting (a cancel or deadline racing the reply, a `baml_lib_reply_sync`
+after the deadline) or refused as a contract violation. The library makes
+the token's object, or, when it does not, finds the token in the bytes
+without building anything and reports it.
+
+"The last event that names it": an event, a `call_sync` / `reply_sync`
+result or a result kept for `baml_lib_take` that carries a token holds back
+that token's dropped event until the host has it (the event is popped, the
+result is returned or taken). A failure nobody awaited (`UNHANDLED`) holds
+back the dropped events of the tokens in it until it is posted. So a host
+never sees a token after it freed the token's object.
+
+`baml_lib_shutdown` is outside the rule: a host forgets every token at
+shutdown, and objects still alive then send no event.
 
 ## Host errors
 
@@ -304,9 +355,10 @@ call, returned, a field, inside `unknown`) is written as an ordinary instance
 (tag 10 when listed), `_handle` as tag `17` with the token, so the host can
 give its caller the original exception back. A host can also send one with
 tag 10. `baml pack --shared` keeps `baml.errors.HostCallable`,
-`baml.host.Value` and `baml.panics.HostContractViolation` in the library, and
-lists them in `describe`, whenever an exported signature has a function
-type, `unknown` or `baml.host.Value` in it.
+`baml.host.Value` and every `baml.panics` class (`HostContractViolation`
+among them) in the library, and lists them in `describe` with their fields,
+whenever an exported signature has a function type, `unknown` or
+`baml.host.Value` in it.
 
 ## Failures nobody awaited
 
@@ -364,7 +416,7 @@ Worked examples. `i64(7)` is the 8 bytes of 7, `u32(n)` the 4 bytes of n,
 | `((bool \| null) \| int) \| bool` (`optional(union[bool, int])`) | `true` | `01 01 01` | `01 u32(0) 01` |
 | | `7` | `01 02 i64(7)` | `01 u32(1) i64(7)` |
 | | `null` | `00` | `00` |
-| `string[] \| int[]` | `[]` | self-describing `07 u32(0)` is ambiguous and refused; `10 u32(1) u32(0)` names `int[]` | `u32(0) u32(0)` (the first member that accepts it) |
+| `string[] \| int[]` | `[]` | self-describing `07 u32(0)` is ambiguous and refused; `10 u32(1) u32(0)` names `int[]` | `u32(0) u32(0)` for a list BAML built as a `string[]` or with no element type; `u32(1) u32(0)` for one built as an `int[]` (the member that is its run-time type) |
 
 A thrown value is always self-describing, whatever its declared type: `7`
 thrown from a function that `throws (int | string)? | bool` is `02 i64(7)`.
@@ -426,6 +478,7 @@ Each finished call has a status and bytes:
 | Exited | 3 | the code passed to `baml.sys.exit`, as `i64` |
 | Cancelled | 4 | nothing. The host's cancel ended the call: before it started, or where its code waited (sleep, I/O, an await, a host call) |
 | TimedOut | 5 | nothing. The call's deadline (`timeout_ms`) passed and ended the call where its code waited. Like cancellation, it acts where the code waits (sleep, I/O, await); code that only computes runs on. If the host also cancelled the call, the first of the two decides the status |
+| Refused | 6 | a UTF-8 message, not length-prefixed. The library did not run the call (bad arguments, an unknown function id, handle or target kind, too many calls in flight, a function that can wait on a platform that cannot switch tasks, an internal failure), or could not copy its result or thrown value (a cycle, more than 256 levels, a type object). In the last case the function did run |
 
 The status says what ended the call. A call whose code ran to its end
 reports Returned or Threw (or Panicked, Exited) with its value, whatever
@@ -437,7 +490,6 @@ cancellation that the cancel or the deadline raised where the code waited
 ended the call. A host reply the library could not accept is the exception:
 the call ends with the contract violation (see Host functions) however its
 code went on.
-| Refused | 6 | a UTF-8 message, not length-prefixed. The library did not run the call (bad arguments, an unknown function id, handle or target kind, too many calls in flight, a function that can wait on a platform that cannot switch tasks, an internal failure), or could not copy its result or thrown value (a cycle, more than 256 levels, a type object). In the last case the function did run |
 
 ## Limits and checks
 
