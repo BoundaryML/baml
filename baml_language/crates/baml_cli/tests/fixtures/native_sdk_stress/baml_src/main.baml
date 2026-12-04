@@ -59,6 +59,26 @@ function u_enum_or_null(x: Color?) -> Color? { x }
 function refused_lists(x: string[] | int[]) -> int { 1 }
 function refused_maps(x: map<string, int> | map<string, string>) -> int { 1 }
 function refused_tuples(x: (int, string) | (string, int)) -> int { 1 }
+// The same unions reached from an argument through a class field, an
+// optional, a wider union, a list and a map.
+class HoldsLists {
+  v string[] | int[]
+}
+function refused_field(x: HoldsLists) -> int { 1 }
+function refused_optional(x: (map<string, int> | map<string, string>)?) -> int { 1 }
+function refused_wider(x: (int, int) | (string, string) | bool) -> int { 1 }
+function refused_in_list(x: (string[] | int[])[]) -> int { 1 }
+function refused_in_map(x: map<string, string[] | int[]>) -> int { 1 }
+// Only returned: kept, since a result carries its member index.
+function returns_lists(b: bool) -> string[] | int[] {
+  if (b) { ["a"] } else { [1] }
+}
+function returns_maps(b: bool) -> map<string, int> | map<string, string> {
+  if (b) { {"k": 1} } else { {"k": "v"} }
+}
+function returns_tuples(b: bool) -> (int, int) | (string, string) {
+  if (b) { (1, 2) } else { ("a", "b") }
+}
 
 // Left out by the library.
 function generic_ident<T>(x: T) -> T { x }

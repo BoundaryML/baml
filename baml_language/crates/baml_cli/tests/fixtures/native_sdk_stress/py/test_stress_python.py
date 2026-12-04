@@ -95,6 +95,11 @@ def test_names_that_collide():
         (s.refused_lists_sync, "two list members"),
         (s.refused_maps_sync, "two map members"),
         (s.refused_tuples_sync, "two tuple members"),
+        (s.refused_field_sync, "two list members"),
+        (s.refused_optional_sync, "two map members"),
+        (s.refused_wider_sync, "two tuple members"),
+        (s.refused_in_list_sync, "two list members"),
+        (s.refused_in_map_sync, "two list members"),
         (s.generic_ident_sync, "type parameter"),
         (s.recursive_sync, "recursive alias"),
         (s.with_duration_sync, "private field"),
@@ -155,3 +160,24 @@ def test_bool_is_not_an_int_and_an_int_is_not_a_bool():
         with pytest.raises(TypeError, match="expected"):
             fn(v)
     assert s.p_float_sync(1) == 1.0
+
+
+def test_a_union_the_library_cannot_receive_is_kept_as_a_result():
+    assert s.returns_lists_sync(True) == ["a"]
+    assert s.returns_lists_sync(False) == [1]
+    assert s.returns_maps_sync(True) == {"k": 1}
+    assert s.returns_maps_sync(False) == {"k": "v"}
+    assert s.returns_tuples_sync(True) == (1, 2)
+    assert s.returns_tuples_sync(False) == ("a", "b")
+
+
+def test_names_that_shadow_python_typescript_or_the_generated_code():
+    # names.baml: every Python and TypeScript keyword, builtin and prelude
+    # name, and every helper the generated bodies use, that BAML accepts.
+    n = s.names_params_sync.__code__.co_argcount
+    assert n > 150
+    assert s.names_params_sync(*range(1, n + 1)) == n * (n + 1) // 2
+    assert s.names_defaults_sync(5) == 5 + n
+    f = s.names_make_fields_sync()
+    assert s.names_echo_fields_sync(f) == f
+    assert asyncio.run(s.names_echo_fields(f)) == f

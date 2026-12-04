@@ -94,6 +94,11 @@ describe("native stress", () => {
     ["refused_lists", "two list members"],
     ["refused_maps", "two map members"],
     ["refused_tuples", "two tuple members"],
+    ["refused_field", "two list members"],
+    ["refused_optional", "two map members"],
+    ["refused_wider", "two tuple members"],
+    ["refused_in_list", "two list members"],
+    ["refused_in_map", "two list members"],
     ["generic_ident", "type parameter"],
     ["recursive", "recursive alias"],
     ["with_duration", "private field"],
@@ -136,6 +141,28 @@ describe("native stress", () => {
     expect(() => s.panic_index_sync(7)).toThrow(/IndexOutOfBounds/);
     expect(() => s.panic_map_key_sync("zz")).toThrow(/MapKeyNotFound/);
     await expect(s.panic_explicit("boom")).rejects.toBeInstanceOf(BamlPanic);
+  });
+
+  it("a union the library cannot receive is kept as a result", () => {
+    expect(s.returns_lists_sync(true)).toEqual(["a"]);
+    expect(s.returns_lists_sync(false)).toEqual([1]);
+    expect(s.returns_maps_sync(true)).toEqual({ k: 1 });
+    expect(s.returns_maps_sync(false)).toEqual({ k: "v" });
+    expect(s.returns_tuples_sync(true)).toEqual([1, 2]);
+    expect(s.returns_tuples_sync(false)).toEqual(["a", "b"]);
+  });
+
+  it("names that shadow Python, TypeScript or the generated code work", async () => {
+    // names.baml: every Python and TypeScript keyword, builtin and prelude
+    // name, and every helper the generated bodies use, that BAML accepts.
+    const n = s.names_params_sync.length - 1; // the last parameter is $opts
+    expect(n).toBeGreaterThan(150);
+    const args = Array.from({ length: n }, (_, i) => i + 1);
+    expect((s.names_params_sync as any)(...args)).toBe((n * (n + 1)) / 2);
+    expect(s.names_defaults_sync(5)).toBe(5 + n);
+    const f = s.names_make_fields_sync();
+    expect(s.names_echo_fields_sync(f)).toEqual(f);
+    expect(await s.names_echo_fields(f)).toEqual(f);
   });
 
   it("errors are exported from the root", () => {
