@@ -282,8 +282,7 @@ func (l *Library) drain(eb *eventBuf) {
 				read := l.hv.beginRead()
 				go l.answerEvent(ctx, ev.call, ev.reply, ev.hostFn, fn, data, read)
 			case eventHostFnDropped:
-				// Forgets the function and lets go of the handles its
-				// replies kept.
+				// Forgets the function.
 				l.unregisterHostFns([]uint64{ev.hostFn})
 			case eventHostValueDropped:
 				l.hv.drop(ev.hostFn)
@@ -421,7 +420,6 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 		return 0, nil, dead
 	}
 	b.wt.ctx = ctx
-	b.wt.pins = b.args.pins
 	// One lock across baml_lib_call and the registration of the id: the
 	// pump reads events (and host calls naming this id) on another thread.
 	l.mu.Lock()
@@ -448,6 +446,10 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 		l.waiters[callID] = &b.wt
 	}
 	l.mu.Unlock()
+	// The library accepted the arguments (the call got an id): a handle
+	// they name stays valid until it has read them, whatever Go does with
+	// it (README "Handles in accepted bytes"), so Go's pins can go now.
+	b.args.unpinAll()
 	if arrived {
 		b.wt.ctx, b.wt.pins = nil, nil
 		b.read, b.reading = ev.read, ev.reading
@@ -559,29 +561,10 @@ func (l *Library) callSync(ctx context.Context, kind uint32, target uint64, time
 		status := <-done
 		w.commit()
 		rc = l.api.replySync(reply, status, b)
-		// The library reads the reply when the task resumes, which can be
-		// after reply_sync returns (with another task's host call).
-		l.keepPins(fnID, w.takePins())
+		// A handle in an accepted reply stays valid until the library has
+		// read it (README "Handles in accepted bytes"); one it refused it
+		// never reads: either way Go's pins can go.
+		w.unpinAll()
 	}
 }
 
-// keepPins keeps the handles a host reply carried until the library says
-// the host function's closure is gone (HOST_FN_DROPPED): the library reads
-// a reply only when the waiting task resumes, possibly much later, and the
-// closure lives at least that long. No timer stands in for it (review C2).
-func (l *Library) keepPins(fnID uint64, pins []*Handle) {
-	if len(pins) == 0 {
-		return
-	}
-	l.fnMu.Lock()
-	fn := l.hostFns[fnID]
-	if fn != nil {
-		fn.pins = append(fn.pins, pins...)
-	}
-	l.fnMu.Unlock()
-	if fn == nil {
-		for _, h := range pins {
-			h.unpin()
-		}
-	}
-}

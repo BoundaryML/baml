@@ -350,3 +350,39 @@ func TestLongCallDoesNotHoldBackReleases(t *testing.T) {
 	cancel()
 	<-long
 }
+
+// Handles a callback returns are let go as soon as the library accepted the
+// reply (it keeps them valid until it has read it), so a long-lived
+// callback returning 100,000 handles holds none of them: the counts return
+// to zero while the callback is still registered.
+func TestHandlesReturnedByALongLivedCallbackAreReleased(t *testing.T) {
+	l := lib(t)
+	const n = 100_000
+	ctx := context.Background()
+	tokens, err := baml_sdk.Tokens(ctx, n)
+	if err != nil || len(tokens) != n {
+		t.Fatalf("Tokens(%d) = %d, %v", n, len(tokens), err)
+	}
+	libraryHandles := func() float64 {
+		var m map[string]any
+		_ = json.Unmarshal(l.Stats(), &m)
+		h, _ := m["handles"].(float64)
+		return h
+	}
+	got, err := baml_sdk.TokensFromCallback(ctx, func(_ context.Context, i int64) baml.SpawnCancelToken {
+		tok := tokens[i]
+		tokens[i] = baml.SpawnCancelToken{} // Go keeps no reference of its own
+		return tok
+	}, func(_ context.Context, fired int64) int64 {
+		// Still inside the call: the callback above is registered.
+		deadline := time.Now().Add(20 * time.Second)
+		for (l.HandleCount() != 0 || libraryHandles() != 0) && time.Now().Before(deadline) {
+			runtime.GC()
+			time.Sleep(10 * time.Millisecond)
+		}
+		return int64(l.HandleCount()) + int64(libraryHandles())
+	}, n)
+	if err != nil || got != 0 {
+		t.Fatalf("handles left while the callback is registered = %d, %v (Go %d, library %v)", got, err, l.HandleCount(), libraryHandles())
+	}
+}

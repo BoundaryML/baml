@@ -413,3 +413,15 @@ function spin_adder(n: int, a: int) -> (x: int) -> int throws never {
   }
   (x: int) -> int { x + a }
 }
+
+// A callback that returns a handle n times, then a check made while that
+// callback is still registered (the closure is alive until this call ends).
+function tokens_from_callback(f: (i: int) -> baml.spawn.CancelToken, check: (n: int) -> int, n: int) -> int {
+  let c = 0;
+  for (let i = 0; i < n; i += 1) {
+    if (f(i).is_cancelled()) {
+      c += 1;
+    }
+  }
+  check(c)
+}

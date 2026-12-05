@@ -155,15 +155,6 @@ func (w *Writer) rollback() {
 	w.unpinAll()
 }
 
-// takePins hands over the handles this write pinned (they stay pinned).
-func (w *Writer) takePins() []*Handle {
-	pins := append([]*Handle(nil), w.pins...)
-	for i := range w.pins {
-		w.pins[i] = nil
-	}
-	w.pins = w.pins[:0]
-	return pins
-}
 
 func (w *Writer) unpinAll() {
 	for i, h := range w.pins {

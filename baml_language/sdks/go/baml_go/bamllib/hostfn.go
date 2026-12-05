@@ -41,8 +41,6 @@ type HostFn func(ctx context.Context, args *Reader, w *Writer) uint32
 type hostFn struct {
 	fn   HostFn
 	prog *Program
-	// pins: handles its replies sent, kept until the closure is dropped.
-	pins []*Handle
 }
 
 func (l *Library) hostFn(id uint64) *hostFn {
@@ -64,19 +62,11 @@ func (l *Library) unregisterHostFns(ids []uint64) {
 	if len(ids) == 0 {
 		return
 	}
-	var pins []*Handle
 	l.fnMu.Lock()
 	for _, id := range ids {
-		if fn := l.hostFns[id]; fn != nil {
-			pins = append(pins, fn.pins...)
-			fn.pins = nil
-		}
 		delete(l.hostFns, id)
 	}
 	l.fnMu.Unlock()
-	for _, h := range pins {
-		h.unpin()
-	}
 }
 
 // HostFnCount is the number of host functions the library still holds (for
@@ -99,7 +89,9 @@ func (l *Library) answerEvent(ctx context.Context, call, reply, fnID uint64, fn 
 		rc := l.api.hostReply(reply, status, rb)
 		if rc == rcOK {
 			rb.w.commit()
-			l.keepPins(fnID, rb.w.takePins())
+			// A handle in an accepted reply stays valid until the library
+			// has read it (README "Handles in accepted bytes").
+			rb.w.unpinAll()
 		} else {
 			// Nothing was delivered: the host values it carried count no
 			// send, and its handles are not held.
