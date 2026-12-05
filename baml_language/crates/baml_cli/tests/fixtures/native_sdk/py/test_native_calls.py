@@ -387,8 +387,9 @@ def test_a_panic_passes_through_a_callback():
         assert p.value.class_name == "baml.panics.UserPanic", f
 
 
-@pytest.mark.xfail(reason="waits for the library to accept a received panic's tag 13 form in a PANIC reply", strict=False)
 def test_a_runtime_panic_passes_through_a_callback():
+    # A runtime panic arrives in the tag 13 form; sent back unchanged, the
+    # outer call ends with the same panic.
     for f in (s.apply_sync, s.apply_never_sync, s.call_catch_host_sync):
         with pytest.raises(BamlPanic) as p:
             f(lambda x: s.divide_sync(1, 0), 1)
@@ -532,3 +533,15 @@ def test_tag_16_reads_the_member_typed_form():
     # Not a union position: tag 16 is refused.
     with pytest.raises(ValueError):
         st.decode_at({"kind": "int"}, b"\x10" + u32(0) + i64(1), 0)
+
+
+def test_function_value_thrown_union_names_its_member():
+    # The thrown value of a call through a function value whose throws type
+    # is a union comes in the member form; read against the declared type.
+    f = s.mk_throw_union_fn_sync()
+    with pytest.raises(BamlError) as e:
+        f.call_sync(0)
+    assert isinstance(e.value.value, MyError) and e.value.value.code == 4
+    with pytest.raises(BamlError) as e:
+        asyncio.run(f(1))
+    assert getattr(e.value.value, "why") == "fv"

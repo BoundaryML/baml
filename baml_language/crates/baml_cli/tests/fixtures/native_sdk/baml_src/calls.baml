@@ -237,3 +237,14 @@ function mk_union_map_fn() -> (bool) -> MapsU throws never {
     m
   }
 }
+
+// A call through a function value whose throws type is a union: the thrown
+// value names its member (tag 16).
+function mk_throw_union_fn() -> (int) -> int throws MyError | ErrB {
+  (k: int) -> int throws MyError | ErrB {
+    if (k == 0) {
+      throw MyError { code: 4, message: "f" }
+    }
+    throw ErrB { why: "fv" }
+  }
+}

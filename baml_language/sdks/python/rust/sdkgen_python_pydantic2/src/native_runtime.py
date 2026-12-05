@@ -1499,6 +1499,16 @@ class _State:
             if why is not None:
                 self.fids[i] = -1
                 self.why[i] = _STALE + why
+        # An exported function's result decoder carries its declared throws
+        # type, which `raise_call` and `_discard` read a thrown value against
+        # (under a union the library names the member, tag 16).
+        for i, fid in enumerate(self.fids):
+            r = getattr(c, f"r{i}", None)
+            if r is not None and fid >= 0:
+                try:
+                    r.throws = self.throws_by_fid.get(fid)
+                except AttributeError:
+                    pass
         # Published last: a function is usable once every table is bound.
         for i, fid in enumerate(self.fids):
             c._OK[i] = fid >= 0
