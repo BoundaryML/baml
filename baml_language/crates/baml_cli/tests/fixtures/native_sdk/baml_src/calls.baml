@@ -248,3 +248,55 @@ function mk_throw_union_fn() -> (int) -> int throws MyError | ErrB {
     throw ErrB { why: "fv" }
   }
 }
+
+// A callback lets through what a nested call threw: under a throws union the
+// value must name its member at the callback's own site, not the nested one.
+class ErrA {
+  a int
+}
+
+function fwd_inner(k: int) -> int throws ErrB | ErrA {
+  if (k == 0) {
+    throw ErrA { a: 7 }
+  }
+  throw ErrB { why: "b" }
+}
+
+function fwd_outer(f: (int) -> int throws ErrA | ErrB, k: int) -> string {
+  let r = {
+    let v = f(k);
+    `ok ${v}`
+  } catch (e) {
+    ErrA => `ErrA ${e.a}`,
+    ErrB => `ErrB ${e.why}`,
+  };
+  r
+}
+
+function fwd_num_inner(k: int) -> int throws int | float {
+  if (k == 0) {
+    throw 3
+  }
+  throw 2.5
+}
+
+function fwd_num_outer(f: (int) -> int throws float | int, k: int) -> string {
+  let r = {
+    let v = f(k);
+    `ok ${v}`
+  } catch (e) {
+    let n: int => `int ${n}`,
+    let x: float => `float ${x}`,
+  };
+  r
+}
+
+function fwd_narrow_outer(f: (int) -> int throws ErrA, k: int) -> string {
+  let r = {
+    let v = f(k);
+    `ok ${v}`
+  } catch (e) {
+    ErrA => `ErrA ${e.a}`,
+  };
+  r
+}
