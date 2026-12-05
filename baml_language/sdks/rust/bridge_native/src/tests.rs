@@ -3,6 +3,8 @@
 //! check. Calls through a real library are covered end to end by
 //! `baml_cli/tests/native_sdk_codegen.rs` and the `sdk_tests` fixtures.
 
+use std::sync::Arc;
+
 use num_bigint::BigInt;
 use serde_json::json;
 
@@ -15,7 +17,7 @@ use crate::{
 
 fn describe() -> serde_json::Value {
     json!({
-        "format": 3,
+        "format": 5,
         "functions": [
             {"id": 0, "name": "walk", "qualified_name": "walk",
              "params": [
@@ -44,7 +46,10 @@ const NODE: &str = r#"{kind:lit:"leaf",next:@Node?}"#;
 const ADDRESS: &str = "{street:string,zip:int}";
 const COLOR: &str = "#(Red,Green)";
 
-fn linked_with(functions: Vec<(&'static str, &'static str)>, types: [&'static str; 3]) -> Linked {
+fn linked_with(
+    functions: Vec<(&'static str, &'static str)>,
+    types: [&'static str; 3],
+) -> Arc<Linked> {
     let functions: &'static [FunctionDecl] = Box::leak(
         functions
             .into_iter()
@@ -67,20 +72,20 @@ fn linked_with(functions: Vec<(&'static str, &'static str)>, types: [&'static st
         },
     ]));
     let program: &'static Program = Box::leak(Box::new(Program { functions, types }));
-    Linked::new(program, &describe())
+    Arc::new(Linked::new(program, &describe(), None))
 }
 
-fn linked(shape: &'static str) -> Linked {
+fn linked(shape: &'static str) -> Arc<Linked> {
     linked_with(vec![("walk", shape)], [NODE, ADDRESS, COLOR])
 }
 
 const WALK: &str = r#"(a:@Node,?pick:<lit:"red"|lit:7>)->@Node"#;
 
-fn write(linked: &Linked, f: impl FnOnce(&mut Writer<'_>)) -> (Vec<u8>, Option<EncodeError>) {
+fn write(linked: &Arc<Linked>, f: impl FnOnce(&mut Writer<'_>)) -> (Vec<u8>, Option<EncodeError>) {
     let mut buf = Vec::new();
     let mut w = Writer::new(&mut buf, linked);
     f(&mut w);
-    let error = w.finish().err();
+    let error = w.finish_sent().err().map(|(e, _)| e);
     (buf, error)
 }
 
@@ -318,7 +323,7 @@ fn shapes_parse_and_compare_exactly() {
 fn a_class_that_reaches_a_changed_class_or_enum_is_unusable() {
     let inner = |id: u32| json!({"kind": "class", "id": id, "name": "Inner"});
     let describe = json!({
-        "format": 3,
+        "format": 5,
         "functions": [],
         "types": [
             {"id": 0, "kind": "class", "name": "Inner", "qualified_name": "Inner", "fields": [
@@ -372,7 +377,7 @@ fn a_class_that_reaches_a_changed_class_or_enum_is_unusable() {
         functions: &[],
         types,
     }));
-    let l = Linked::new(program, &describe);
+    let l = Arc::new(Linked::new(program, &describe, None));
     for index in 0..6 {
         let id = u32::try_from(index).unwrap();
         assert!(

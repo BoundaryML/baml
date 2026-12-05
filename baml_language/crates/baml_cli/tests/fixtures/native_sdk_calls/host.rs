@@ -1,0 +1,1168 @@
+//! Every call feature of the native back end against a real library:
+//! callbacks (sync and async, in tasks, after the call returned, re-entrant,
+//! failing, cancelled), function values, handles, methods, host values,
+//! unions that name their member, deadlines, panics, and the counts at the
+//! end. One `label: ok` line per check; `label: FAIL ...` otherwise.
+#![allow(clippy::print_stdout, clippy::unwrap_used)]
+
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{
+        Arc, Barrier, Mutex,
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
+    },
+    task::{Context, Poll, Waker},
+    time::{Duration, Instant},
+};
+
+use baml_sdk::{baml::time::Duration as BamlDuration, baml_bridge as rt, *};
+
+static FAILED: AtomicUsize = AtomicUsize::new(0);
+
+fn check(label: &str, ok: bool, detail: impl std::fmt::Debug) {
+    if ok {
+        println!("{label}: ok");
+    } else {
+        FAILED.fetch_add(1, Ordering::Relaxed);
+        println!("{label}: FAIL {detail:?}");
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ValueError(String);
+impl std::fmt::Display for ValueError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+impl std::error::Error for ValueError {}
+
+fn stats() -> rt::serde_json::Value {
+    rt::serde_json::from_str(&library_handle().unwrap().stats()).unwrap()
+}
+
+/// A deadline's error: today's Cancelled panic and message.
+fn is_deadline<E: std::fmt::Debug, T: std::fmt::Debug>(r: &Result<T, rt::Error<E>>) -> bool {
+    matches!(r, Err(rt::Error::Panic { class_name, message, .. })
+        if class_name.as_deref() == Some("baml.panics.Cancelled") && message == "operation cancelled")
+}
+
+fn panic_class<E: std::fmt::Debug, T: std::fmt::Debug>(r: &Result<T, rt::Error<E>>) -> Option<String> {
+    match r {
+        Err(rt::Error::Panic { class_name, .. }) => class_name.clone(),
+        _ => None,
+    }
+}
+
+/// Waits (up to `secs`) until `done` holds.
+fn wait_until(secs: u64, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        if done() {
+            return true;
+        }
+        let _ = collect_sync();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    done()
+}
+
+fn sync_cases() {
+    check("sync callback", apply_sync(|x: i64| x * 2, 21).ok() == Some(42), ());
+    check(
+        "sync string callback",
+        apply_str_sync(|x: i64| format!("got {x}"), 5).ok().as_deref() == Some("got 5"),
+        (),
+    );
+    check(
+        "two-argument callback",
+        apply_two_sync(|x: i64, s: String| format!("{s}:{x}"), 7, "n".into()).ok().as_deref()
+            == Some("n:7"),
+        (),
+    );
+    let older = apply_person_sync(
+        |p: Person| Person {
+            age: p.age + 1,
+            ..p
+        },
+        Person::new("Ada".into(), 36),
+    );
+    check("class callback", older.as_ref().is_ok_and(|p| p.age == 37 && p.name == "Ada"), &older);
+    check(
+        "enum callback",
+        apply_mood_sync(|m: Mood| if m == Mood::Happy { Mood::Sad } else { Mood::Happy }, Mood::Happy).ok()
+            == Some(Mood::Sad),
+        (),
+    );
+    let flip = |v: IntOrString| match v {
+        IntOrString::Int(i) => IntOrString::String(i.to_string()),
+        IntOrString::String(s) => IntOrString::Int(s.len() as i64),
+    };
+    check(
+        "union callback",
+        apply_union_sync(flip, 12).ok() == Some(IntOrString::String("12".into()))
+            && apply_union_sync(flip, "abc".to_string()).ok() == Some(IntOrString::Int(3)),
+        (),
+    );
+    let counts = apply_lists_sync(
+        |xs: Vec<i64>| {
+            let mut m = rt::Map::new();
+            m.insert("n".to_string(), xs.len() as i64);
+            m.insert("sum".to_string(), xs.iter().sum());
+            m
+        },
+        vec![1, 2, 3],
+    );
+    check(
+        "list and map callback",
+        counts.as_ref().is_ok_and(|m| m["n"] == 3 && m["sum"] == 6),
+        &counts,
+    );
+    check(
+        "optional callback",
+        apply_opt_sync(|x: Option<i64>| x.map(|v| v.to_string()), None).ok() == Some(None)
+            && apply_opt_sync(|x: Option<i64>| x.map(|v| v.to_string()), Some(4)).ok()
+                == Some(Some("4".into())),
+        (),
+    );
+    let seen = Arc::new(AtomicUsize::new(0));
+    let s2 = Arc::clone(&seen);
+    check(
+        "void callback",
+        apply_void_sync(move |x: i64| { s2.fetch_add(x as usize, Ordering::SeqCst); }, 9).ok() == Some(9)
+            && seen.load(Ordering::SeqCst) == 9,
+        (),
+    );
+    check("throws-never callback", apply_never_sync(|x: i64| x + 1, 1).ok() == Some(2), ());
+    check(
+        "1000 callbacks in one call",
+        call_many_sync(|i: i64| i, 1000).ok() == Some(499_500),
+        (),
+    );
+    check("callback from a spawned task", call_in_task_sync(|x: i64| x * 3, 5).ok() == Some(15), ());
+    // A coroutine closure on the sync path runs on the calling thread.
+    check(
+        "async closure on the sync path",
+        apply_sync(|x: i64| async move { x + 100 }, 1).ok() == Some(101),
+        (),
+    );
+    // Re-entry: the callback calls BAML again, 40 deep.
+    fn deep(n: i64) -> i64 {
+        if n == 0 {
+            return 0;
+        }
+        apply_sync(move |x: i64| deep(x - 1) + 1, n).unwrap()
+    }
+    check("re-entrant sync 40 deep", deep(40) == 40, ());
+
+    // The call returned; the task it left runs the callback later.
+    let fired = Arc::new(AtomicBool::new(false));
+    let f2 = Arc::clone(&fired);
+    let r = call_later_sync(move |ms: i64| { f2.store(true, Ordering::SeqCst); ms }, 30);
+    check(
+        "callback after the call returned",
+        r.ok() == Some(0) && wait_until(10, || fired.load(Ordering::SeqCst)),
+        (),
+    );
+}
+
+fn error_cases() {
+    // A typed throw: the declared error class, as BAML sees it.
+    let r = call_typed_sync(
+        |_x: i64| -> Result<i64, MyError> { Err(MyError::new(7, "bad".into())) },
+        1,
+    );
+    check(
+        "typed throw",
+        matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.code == 7),
+        &r,
+    );
+    check(
+        "BAML catches the typed throw",
+        call_catch_sync(|x: i64| -> Result<i64, MyError> { Err(MyError::new(x, "m".into())) }, 9)
+            .ok()
+            .as_deref()
+            == Some("caught 9"),
+        (),
+    );
+    // A host error: BAML catches it as HostCallable.
+    let r = call_catch_host_sync(
+        |_x: i64| -> Result<i64, ValueError> { Err(ValueError("boom".into())) },
+        1,
+    );
+    let want = format!("caught {}: boom", std::any::type_name::<ValueError>());
+    check("BAML catches a host error as HostCallable", r.as_deref().ok() == Some(want.as_str()), &r);
+    // Uncaught, the caller gets its own error back.
+    let raised = ValueError("mine".into());
+    let raised2 = raised.clone();
+    let r = pass_host_error_sync(move |_x: i64| -> Result<i64, ValueError> { Err(raised2.clone()) }, 1);
+    check(
+        "host error comes back as the same error",
+        matches!(&r, Err(rt::Error::Thrown { value, .. })
+            if value.downcast_ref::<ValueError>() == Some(&raised) && value.message == "mine"),
+        &r,
+    );
+    // A callback written without `throws`: the closure decides the error.
+    let r = rethrow_sync(|_x: i64| -> Result<i64, MyError> { Err(MyError::new(3, "x".into())) }, 1);
+    check(
+        "effect throws a class",
+        matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.code == 3),
+        &r,
+    );
+    let r = rethrow_sync(|_x: i64| -> Result<i64, ValueError> { Err(ValueError("v".into())) }, 1);
+    check(
+        "effect throws a host error",
+        matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.downcast_ref::<ValueError>().is_some()),
+        &r,
+    );
+    let r = rethrow_sync(|x: i64| x + 1, 1);
+    check("effect infallible", r.ok() == Some(2), ());
+    // A thrown value holding a handle: the typed error keeps it when the
+    // dynamic copy is dropped, and the other way round.
+    let kept = match throw_duration_sync(250) {
+        Err(rt::Error::Thrown { value, thrown, .. }) => {
+            drop(thrown);
+            Some(value)
+        }
+        _ => None,
+    };
+    check(
+        "thrown handle kept by the typed error",
+        kept.as_ref().is_some_and(|v| duration_ms_sync(&v.d).ok() == Some(250.into())),
+        kept.is_some(),
+    );
+    let before = stats()["handles"].as_i64();
+    let kept = match throw_duration_sync(125) {
+        Err(rt::Error::Thrown { value, thrown, .. }) => {
+            drop(value);
+            Some(thrown)
+        }
+        _ => None,
+    };
+    let held = stats()["handles"].as_i64();
+    drop(kept);
+    let after = stats()["handles"].as_i64();
+    check(
+        "thrown handle kept by the dynamic copy",
+        held.zip(before).is_some_and(|(h, b)| h == b + 1) && after == before,
+        (before, held, after),
+    );
+    // A callback that panics: `SdkPanic`, as today's back end.
+    let r = apply_sync(|_x: i64| -> i64 { panic!("callback panicked") }, 1);
+    check(
+        "panicking callback",
+        panic_class(&r).as_deref() == Some("baml.panics.SdkPanic")
+            && matches!(&r, Err(rt::Error::Panic { message, .. })
+                if message.ends_with("host callable panicked during invocation: panicked with message \"callback panicked\"")),
+        &r,
+    );
+    let r = apply_sync(
+        |x: i64| async move {
+            if x > 0 {
+                panic!("future panicked");
+            }
+            x
+        },
+        1,
+    );
+    check(
+        "panicking callback future",
+        panic_class(&r).as_deref() == Some("baml.panics.SdkPanic"),
+        &r,
+    );
+    // A runtime panic keeps its class, and its message is today's.
+    let r = divide_sync(1, 0);
+    check(
+        "panic with a class",
+        panic_class(&r).as_deref() == Some("baml.panics.DivisionByZero")
+            && matches!(&r, Err(rt::Error::Panic { message, .. }) if message == "<baml.panics.DivisionByZero>"),
+        &r,
+    );
+    // A class of the program's own thrown through a callback where it is
+    // not declared: named as today, under `user.`.
+    let r = nested_divide_sync(
+        |x: i64| -> Result<i64, rt::Error<MyError>> {
+            call_typed_sync(|y: i64| -> Result<i64, MyError> { Err(MyError::new(y, "inner".into())) }, x)
+        },
+        4,
+    );
+    check(
+        "undeclared class keeps its qualified name",
+        matches!(&r, Err(rt::Error::Runtime { class_name, message, .. })
+            if class_name.as_deref() == Some("user.MyError") && message == "inner"),
+        &r,
+    );
+    // A nested call's deadline passed through: the Cancelled panic, as today.
+    let r = nested_divide_sync(
+        |x: i64| -> Result<i64, rt::Error<std::convert::Infallible>> {
+            nap_sync_with_options(x, BamlOptions::new().timeout_ms(10))
+        },
+        2000,
+    );
+    check("nested deadline leaves the call as Cancelled", is_deadline(&r), &r);
+    // A BAML panic in a nested call, forwarded by the callback, stays a
+    // panic (reply status 3).
+    let r = nested_divide_sync(
+        |x: i64| -> Result<i64, rt::Error<std::convert::Infallible>> { divide_sync(x, 0) },
+        1,
+    );
+    check(
+        "nested panic leaves the call as that panic",
+        panic_class(&r).as_deref() == Some("baml.panics.DivisionByZero"),
+        &r,
+    );
+}
+
+fn ab(e: ErrBOrErrA) -> ErrAOrErrB {
+    match e {
+        ErrBOrErrA::ErrA(a) => ErrAOrErrB::ErrA(a),
+        ErrBOrErrA::ErrB(b) => ErrAOrErrB::ErrB(b),
+    }
+}
+
+fn num(e: IntOrFloat) -> FloatOrInt {
+    match e {
+        IntOrFloat::Int(i) => FloatOrInt::Int(i),
+        IntOrFloat::Float(f) => FloatOrInt::Float(f),
+    }
+}
+
+fn thrown<E: std::fmt::Debug>(r: Result<i64, rt::Error<E>>) -> Result<i64, E> {
+    match r {
+        Ok(v) => Ok(v),
+        Err(rt::Error::Thrown { value, .. }) => Err(*value),
+        Err(e) => panic!("not a throw: {e:?}"),
+    }
+}
+
+/// An error from a nested call (`inner_*` throws `ErrB | ErrA`, `int |
+/// float`) let through a callback whose declared throws lists the members
+/// in the other order, has one member, is another union, is the caller's
+/// effect, or is `HostCallable`: BAML catches the member it was.
+fn forward_cases() {
+    for (w, want_ab, want_num) in [(0, "ErrA 11", "int 7"), (1, "ErrB bee", "float 2.5")] {
+        let r = outer_ab_sync(|x: i64| thrown(inner_ab_sync(x)).map_err(ab), w);
+        check(&format!("forwarded union, other order, sync, {want_ab}"), r.as_deref().ok() == Some(want_ab), &r);
+        let r = outer_num_sync(|x: i64| thrown(inner_num_sync(x)).map_err(num), w);
+        check(&format!("forwarded int | float as float | int, sync, {want_num}"), r.as_deref().ok() == Some(want_num), &r);
+        let r = outer_any_sync(|x: i64| inner_ab_sync(x), w);
+        check(&format!("forwarded Error at an effect site, {want_ab}"), r.as_deref().ok() == Some(want_ab), &r);
+        let r = outer_any_sync(|x: i64| inner_num_sync(x), w);
+        check(&format!("forwarded Error at an effect site, {want_num}"), r.as_deref().ok() == Some(want_num), &r);
+        let r = outer_host_sync(|x: i64| inner_ab_sync(x), w);
+        check(
+            &format!("forwarded throw outside a HostCallable site is a contract violation (w={w})"),
+            panic_class(&r).as_deref() == Some("baml.panics.HostContractViolation"),
+            &r,
+        );
+        let r = futures::executor::block_on(outer_ab(
+            |x: i64| async move { thrown(inner_ab(x).await).map_err(ab) },
+            w,
+        ));
+        check(&format!("forwarded union, other order, async, {want_ab}"), r.as_deref().ok() == Some(want_ab), &r);
+        let r = futures::executor::block_on(outer_num(
+            |x: i64| async move { thrown(inner_num(x).await).map_err(num) },
+            w,
+        ));
+        check(&format!("forwarded int | float as float | int, async, {want_num}"), r.as_deref().ok() == Some(want_num), &r);
+        let r = futures::executor::block_on(outer_any(|x: i64| async move { inner_ab(x).await }, w));
+        check(&format!("forwarded Error at an effect site, async, {want_ab}"), r.as_deref().ok() == Some(want_ab), &r);
+    }
+    let r = outer_a_sync(
+        |x: i64| -> Result<i64, ErrA> {
+            match thrown(inner_ab_sync(x)) {
+                Ok(v) => Ok(v),
+                Err(ErrBOrErrA::ErrA(a)) => Err(a),
+                Err(other) => panic!("{other:?}"),
+            }
+        },
+        0,
+    );
+    check("forwarded member at a one-member site", r.as_deref().ok() == Some("ErrA 11"), &r);
+    let r = outer_ac_sync(
+        |x: i64| -> Result<i64, ErrAOrErrC> {
+            match thrown(inner_ab_sync(x)) {
+                Ok(v) => Ok(v),
+                Err(ErrBOrErrA::ErrA(a)) => Err(ErrAOrErrC::ErrA(a)),
+                Err(other) => panic!("{other:?}"),
+            }
+        },
+        0,
+    );
+    check("forwarded member at another union's site", r.as_deref().ok() == Some("ErrA 11"), &r);
+}
+
+fn function_value_cases() {
+    let add = make_adder_sync(10).unwrap();
+    check("function value sync", add.call_sync((5,)).ok() == Some(15), ());
+    check("function value reused", add.call_sync((7,)).ok() == Some(17), ());
+    let greet = make_greeter_sync("hi".into()).unwrap();
+    check(
+        "function value two args",
+        greet.call_sync(("Ada".into(), 2)).ok().as_deref() == Some("hi Ada;hi Ada;"),
+        (),
+    );
+    check("function value sent back", use_adder_sync(add.clone(), 1).ok() == Some(11), ());
+    let napper = make_napper_sync().unwrap();
+    let r = napper.call_sync_with_options((2000,), BamlOptions::new().timeout_ms(50));
+    check(
+        "function value with a deadline",
+        is_deadline(&r),
+        &r,
+    );
+}
+
+fn handle_cases() {
+    let d = make_duration_sync(5).unwrap();
+    check("handle sent back", nap_for_sync(&d).ok().as_deref() == Some("slept"), ());
+    check("handle read", duration_ms_sync(&d).ok() == Some(5.into()), ());
+    // Handles inside function types: a callback gets one, and returns one.
+    let r = apply_duration_sync(
+        |d: BamlDuration, k: i64| -> i64 {
+            let ms: i64 = duration_ms_sync(&d).unwrap().try_into().unwrap();
+            ms * 1000 + k
+        },
+        8,
+    );
+    check("callback gets a handle then an int", r.ok() == Some(8009), ());
+    let r = make_duration_cb_sync(|ms: i64| make_duration_sync(ms * 2).unwrap(), 21);
+    check("callback returns a handle", r.ok() == Some(42.into()), ());
+    let stretch = make_stretcher_sync().unwrap();
+    let r = stretch.call_sync((d.clone(), 3));
+    check(
+        "function value takes and returns a handle",
+        r.as_ref().is_ok_and(|d| duration_ms_sync(d).ok() == Some(8.into())),
+        &r,
+    );
+    // A class with a private field holding a host function.
+    let h = make_holder_sync(|x: i64| x * 100).unwrap();
+    check("handle class holding a callback", holder_run_sync(&h, 3).ok() == Some(300), ());
+}
+
+fn method_cases() {
+    let c = Counter::zero_sync().unwrap();
+    check("static method", c.n == 0, &c);
+    let c = c.bump_sync(5).unwrap();
+    check("instance method", c.n == 5, &c);
+    check("instance method with a callback", c.visit_sync(|n: i64| n * 2).ok() == Some(10), ());
+}
+
+fn host_value_cases() {
+    let v = rt::HostValue::new(String::from("mine"));
+    let back = echo_host_value_sync(v.clone()).unwrap();
+    check(
+        "host value round trip",
+        back == v && back.downcast_ref::<String>().map(String::as_str) == Some("mine"),
+        (),
+    );
+    let both = twice_host_value_sync(v.clone()).unwrap();
+    check("host values in a list", both.len() == 2 && both.iter().all(|x| *x == v), ());
+    let r = host_value_through_callback_sync(|x: rt::HostValue| x, v.clone());
+    check("host value through a callback", r.ok() == Some(v.clone()), ());
+    collect_sync().unwrap();
+    check("host value after a collection", echo_host_value_sync(back.clone()).ok() == Some(v), ());
+}
+
+fn union_cases() {
+    // Host to library the member is named; library to host the member
+    // must be the one the value was built as (today's back end). The
+    // library keeps it from its next tip on.
+    let mut empty_ints = rt::Map::new();
+    empty_ints.insert("a".to_string(), 1i64);
+    let mut strs = rt::Map::new();
+    strs.insert("a".to_string(), "x".to_string());
+    for (label, value) in [
+        ("empty int list", StringListOrIntList::IntList(vec![])),
+        ("empty string list", StringListOrIntList::StringList(vec![])),
+        ("int list", StringListOrIntList::IntList(vec![1, 2])),
+        ("string list", StringListOrIntList::StringList(vec!["a".into()])),
+    ] {
+        let r = pick_lists_sync(value.clone());
+        check(&format!("{label} keeps its member"), r.as_ref().ok() == Some(&value), &r);
+        let items = pick_list_items_sync(vec![value.clone(), value.clone()]);
+        check(
+            &format!("{label} keeps its member as a list element"),
+            items.as_ref().is_ok_and(|v| v.len() == 2 && v.iter().all(|x| *x == value)),
+            &items,
+        );
+    }
+    for (label, value) in [
+        ("empty string map", IntMapOrStringMap::StringMap(rt::Map::new())),
+        ("empty int map", IntMapOrStringMap::IntMap(rt::Map::new())),
+        ("int map", IntMapOrStringMap::IntMap(empty_ints.clone())),
+        ("string map", IntMapOrStringMap::StringMap(strs.clone())),
+    ] {
+        let r = pick_maps_sync(value.clone());
+        check(&format!("{label} keeps its member"), r.as_ref().ok() == Some(&value), &r);
+    }
+    let boxed = ListsBox::new(
+        StringListOrIntList::IntList(vec![]),
+        IntMapOrStringMap::StringMap(rt::Map::new()),
+    );
+    let r = pick_box_sync(&boxed);
+    check("empty containers keep their members in a class field", r.as_ref().ok() == Some(&boxed), &r);
+    check(
+        "same-length tuples",
+        pick_tuples_sync(IntStringTupleOrStringIntTuple::StringIntTuple(("a".into(), 1))).ok()
+            == Some(IntStringTupleOrStringIntTuple::StringIntTuple(("a".into(), 1))),
+        (),
+    );
+    // A callback's result names its member too.
+    let r = lists_cb_sync(|| StringListOrIntList::IntList(vec![]));
+    check(
+        "empty list from a callback keeps its member",
+        r.as_ref().ok() == Some(&StringListOrIntList::IntList(vec![])),
+        &r,
+    );
+    // A function value's argument names its member too.
+    let echo = make_list_echo_sync().unwrap();
+    let r = echo.call_sync((StringListOrIntList::IntList(vec![]),));
+    check(
+        "empty list through a function value keeps its member",
+        r.as_ref().ok() == Some(&StringListOrIntList::IntList(vec![])),
+        &r,
+    );
+    // A callback's argument names its member (the library to host).
+    let r = pass_empty_ints_sync(|x: StringListOrIntList| match x {
+        StringListOrIntList::IntList(v) => format!("ints {}", v.len()),
+        StringListOrIntList::StringList(v) => format!("strings {}", v.len()),
+    });
+    check("empty list as a callback argument keeps its member", r.as_deref().ok() == Some("ints 0"), &r);
+    let r = pass_empty_int_map_sync(|x: IntMapOrStringMap| match x {
+        IntMapOrStringMap::IntMap(m) => format!("ints {}", m.len()),
+        IntMapOrStringMap::StringMap(m) => format!("strings {}", m.len()),
+    });
+    check("empty map as a callback argument keeps its member", r.as_deref().ok() == Some("ints 0"), &r);
+    // The other member of the same union.
+    let r = pick_lists_sync(StringListOrIntList::StringList(vec![]));
+    check(
+        "empty string list keeps its member",
+        r.as_ref().ok() == Some(&StringListOrIntList::StringList(vec![])),
+        &r,
+    );
+}
+
+fn deadline_cases() {
+    let start = Instant::now();
+    let r = nap_sync_with_options(5000, BamlOptions::new().timeout_ms(50));
+    check(
+        "deadline ends a waiting call",
+        is_deadline(&r) && start.elapsed() < Duration::from_secs(3),
+        (&r, start.elapsed()),
+    );
+    let r = apply_sync_with_options(|_x: i64| -> i64 { panic!("must not run") }, 1, BamlOptions::new().timeout_ms(0));
+    check("zero deadline does not run", is_deadline(&r), &r);
+    let r = echo_int_sync_with_options(1, BamlOptions::new().timeout_ms(2_147_483_648));
+    check("deadline over the limit refused", matches!(r, Err(rt::Error::Sdk(_))), &r);
+    check(
+        "computing call with a deadline keeps its value",
+        echo_int_sync_with_options(3, BamlOptions::new().timeout_ms(1)).ok() == Some(3),
+        (),
+    );
+    // A deadline while a callback runs: the call ends, the reply is dropped.
+    let start = Instant::now();
+    let r = apply_sync_with_options(
+        |x: i64| {
+            std::thread::sleep(Duration::from_millis(300));
+            x
+        },
+        1,
+        BamlOptions::new().timeout_ms(50),
+    );
+    check(
+        "deadline during a sync callback",
+        is_deadline(&r),
+        (&r, start.elapsed()),
+    );
+}
+
+/// Runs `f` on its own thread; `None` when it has not finished after
+/// `secs` (the thread is left behind: a hang fails the check, not the run).
+fn within<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(Duration::from_secs(secs)).ok()
+}
+
+/// A future ready after `ms`, timed by a plain thread (no runtime).
+struct ThreadSleep {
+    done: Arc<AtomicBool>,
+    waker: Arc<Mutex<Option<Waker>>>,
+    started: bool,
+    ms: u64,
+}
+
+fn thread_sleep(ms: u64) -> ThreadSleep {
+    ThreadSleep {
+        done: Arc::new(AtomicBool::new(false)),
+        waker: Arc::new(Mutex::new(None)),
+        started: false,
+        ms,
+    }
+}
+
+impl Future for ThreadSleep {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        *self.waker.lock().unwrap() = Some(cx.waker().clone());
+        if !self.started {
+            self.started = true;
+            let (done, waker, ms) = (Arc::clone(&self.done), Arc::clone(&self.waker), self.ms);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(ms));
+                done.store(true, Ordering::SeqCst);
+                if let Some(w) = waker.lock().unwrap().take() {
+                    w.wake();
+                }
+            });
+        }
+        if self.done.load(Ordering::SeqCst) { Poll::Ready(()) } else { Poll::Pending }
+    }
+}
+
+/// A future that wakes itself and returns `Pending`: `left` more times
+/// (for ever when `None`), then `value`.
+struct SelfWaking {
+    left: Option<u64>,
+    value: i64,
+}
+
+impl Future for SelfWaking {
+    type Output = i64;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i64> {
+        match self.left {
+            Some(0) => return Poll::Ready(self.value),
+            Some(n) => self.left = Some(n - 1),
+            None => {}
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+}
+
+/// Counts its drops.
+struct CountDrop(Arc<AtomicUsize>);
+impl Drop for CountDrop {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn sync_host_values_released() {
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let mut sent = true;
+    for _ in 0..20 {
+        let v = rt::HostValue::new(CountDrop(Arc::clone(&dropped)));
+        sent &= echo_host_value_sync(v.clone()).map(|x| x == v).ok() == Some(true);
+    }
+    check(
+        "host values of sync calls only are let go",
+        sent && wait_until(10, || dropped.load(Ordering::SeqCst) == 20),
+        (dropped.load(Ordering::SeqCst), rt::held()),
+    );
+}
+
+/// A value whose `Drop` panics.
+struct PanicOnDrop;
+impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            panic!("a Drop that panics");
+        }
+    }
+}
+
+/// Concurrency and lifetime cases: host calls of tasks a call left
+/// running, late callbacks off the event thread, host values resent while
+/// a result waits, deadlines on the sync path, user `Drop`s that panic,
+/// nested sync calls, concurrent handle drops.
+fn lifetime_cases() {
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+
+    // A result holding a host value, received before the value's drop
+    // notice, decoded after the same value was sent again.
+    let v = rt::HostValue::new(String::from("payload"));
+    let mut first = Box::pin(echo_host_value(v.clone()));
+    let waker = futures::task::noop_waker();
+    let mut cx = Context::from_waker(&waker);
+    let started = first.as_mut().poll(&mut cx).is_pending();
+    std::thread::sleep(Duration::from_millis(200));
+    for _ in 0..5 {
+        let _ = collect_sync();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let again = echo_host_value_sync(v.clone());
+    let decoded = match first.as_mut().poll(&mut cx) {
+        Poll::Ready(r) => Some(r.map(|x| x == v).map_err(|e| e.to_string())),
+        Poll::Pending => None,
+    };
+    check(
+        "host value result decoded after the value was sent again",
+        started && again.map(|x| x == v).ok() == Some(true) && decoded == Some(Ok(true)),
+        decoded,
+    );
+    drop(first);
+
+    // One host value sent by many concurrent calls while BAML collects:
+    // every result decodes to it (a drop notice racing a decode).
+    let v = rt::HostValue::new(42u64);
+    let stop = Arc::new(AtomicBool::new(false));
+    let s2 = Arc::clone(&stop);
+    let collector = std::thread::spawn(move || {
+        while !s2.load(Ordering::SeqCst) {
+            let _ = collect_sync();
+        }
+    });
+    let (mut total, mut bad) = (0usize, Vec::new());
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(3) {
+        let results = rt.block_on(futures::future::join_all((0..200).map(|i| {
+            let v = v.clone();
+            async move {
+                if i % 2 == 0 {
+                    echo_host_value(v.clone()).await.map(|x| x == v)
+                } else {
+                    host_value_through_callback(|x: rt::HostValue| async move { x }, v.clone())
+                        .await
+                        .map(|x| x == v)
+                }
+            }
+        })));
+        for r in results {
+            total += 1;
+            if !matches!(r, Ok(true)) && bad.len() < 3 {
+                bad.push(r.map_err(|e| e.to_string()));
+            }
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    collector.join().unwrap();
+    check("one host value in concurrent calls while BAML collects", bad.is_empty(), (total, bad));
+
+    // Clones of one handle dropped on many threads at once: counted once.
+    let before = rt::held().handles;
+    let rounds = 5000;
+    let start = Arc::new(Barrier::new(9));
+    let end = Arc::new(Barrier::new(9));
+    let senders: Vec<_> = (0..8)
+        .map(|_| {
+            let (tx, rx) = std::sync::mpsc::channel::<BamlDuration>();
+            let (start, end) = (Arc::clone(&start), Arc::clone(&end));
+            std::thread::spawn(move || {
+                for clone in rx {
+                    start.wait();
+                    drop(clone);
+                    end.wait();
+                }
+            });
+            tx
+        })
+        .collect();
+    for _ in 0..rounds {
+        let d = make_duration_sync(1).unwrap();
+        for tx in &senders {
+            tx.send(d.clone()).unwrap();
+        }
+        start.wait();
+        drop(d);
+        end.wait();
+    }
+    drop(senders);
+    check(
+        "concurrent drops of one handle's clones counted once",
+        rt::held().handles == before,
+        (before, rt::held().handles),
+    );
+    // A sync call's async callback joins a channel with a nested sync call
+    // whose own async callback waits: the outer wake comes while the
+    // nested call waits on the same thread.
+    let r = within(10, || {
+        apply_sync(
+            |x: i64| async move {
+                let (tx, rx) = futures::channel::oneshot::channel::<i64>();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(50));
+                    let _ = tx.send(5);
+                });
+                let nested = async {
+                    apply_sync(
+                        |y: i64| async move {
+                            thread_sleep(200).await;
+                            y
+                        },
+                        1,
+                    )
+                };
+                let (a, b) = futures::join!(rx, nested);
+                x + a.unwrap() + b.unwrap()
+            },
+            100,
+        )
+        .ok()
+    });
+    check("nested sync calls with async callbacks", r == Some(Some(106)), r);
+
+    // A sync call whose async callback never finishes ends at its deadline.
+    let r = within(10, || {
+        let start = Instant::now();
+        let r = apply_sync_with_options(
+            |_x: i64| async move { std::future::pending::<i64>().await },
+            1,
+            BamlOptions::new().timeout_ms(300),
+        );
+        (is_deadline(&r), start.elapsed())
+    });
+    check(
+        "deadline of a sync call whose async callback never finishes",
+        matches!(r, Some((true, t)) if t < Duration::from_secs(2)),
+        r,
+    );
+
+    // A callback future that wakes itself for ever: the sync call still
+    // ends at its deadline.
+    let r = within(10, || {
+        let start = Instant::now();
+        let r = apply_sync_with_options(
+            |_x: i64| SelfWaking { left: None, value: 0 },
+            1,
+            BamlOptions::new().timeout_ms(300),
+        );
+        (is_deadline(&r), start.elapsed())
+    });
+    check(
+        "deadline of a sync call whose async callback wakes itself for ever",
+        matches!(r, Some((true, t)) if t < Duration::from_secs(2)),
+        r,
+    );
+    // One that wakes itself a few thousand times, then finishes before the
+    // deadline: its value, not Cancelled.
+    let r = within(10, || {
+        apply_sync_with_options(
+            |x: i64| SelfWaking { left: Some(5000), value: x + 1 },
+            41,
+            BamlOptions::new().timeout_ms(5000),
+        )
+        .map_err(|e| e.to_string())
+    });
+    check("self-waking callback that finishes keeps its value", r == Some(Ok(42)), r);
+
+    // A spawned task's async callback still running when the call returns
+    // is answered; the task goes on and calls `g`.
+    let got = Arc::new(AtomicI64::new(-1));
+    let g_got = Arc::clone(&got);
+    let r = rt.block_on(spawn_then_return(
+        |x: i64| async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            x + 1
+        },
+        move |v: i64| {
+            g_got.store(v, Ordering::SeqCst);
+            v
+        },
+        7,
+        20,
+    ));
+    check(
+        "callback of a spawned task running when the call returns",
+        r.ok() == Some(0) && wait_until(10, || got.load(Ordering::SeqCst) == 8),
+        got.load(Ordering::SeqCst),
+    );
+
+    // A late sync callback that blocks runs off the event thread: async
+    // calls meanwhile are not held up.
+    let started = Arc::new(AtomicBool::new(false));
+    let s2 = Arc::clone(&started);
+    let thread_name = Arc::new(Mutex::new(String::new()));
+    let n2 = Arc::clone(&thread_name);
+    let worst = rt.block_on(async {
+        let _ = call_later(
+            move |ms: i64| {
+                *n2.lock().unwrap() = std::thread::current().name().unwrap_or("").to_string();
+                s2.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(1500));
+                ms
+            },
+            10,
+        )
+        .await;
+        while !started.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let mut worst = Duration::ZERO;
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(1000) {
+            let c = Instant::now();
+            let _ = tokio::time::timeout(Duration::from_secs(3), echo_int(1)).await;
+            worst = worst.max(c.elapsed());
+        }
+        worst
+    });
+    check(
+        "a blocking late callback holds up no async call",
+        worst < Duration::from_millis(500) && *thread_name.lock().unwrap() != "baml-native-events",
+        (worst, thread_name.lock().unwrap().clone()),
+    );
+
+    // Two blocking late callbacks run side by side.
+    let done = Arc::new(AtomicUsize::new(0));
+    let start = Instant::now();
+    for _ in 0..2 {
+        let d = Arc::clone(&done);
+        let _ = call_later_sync(
+            move |ms: i64| {
+                std::thread::sleep(Duration::from_millis(800));
+                d.fetch_add(1, Ordering::SeqCst);
+                ms
+            },
+            10,
+        );
+    }
+    let both = wait_until(10, || done.load(Ordering::SeqCst) == 2);
+    check(
+        "blocking late callbacks do not wait for each other",
+        both && start.elapsed() < Duration::from_millis(1500),
+        start.elapsed(),
+    );
+
+    // A late sync callback that waits for an async BAML call.
+    let nested = Arc::new(AtomicI64::new(-1));
+    let n2 = Arc::clone(&nested);
+    let _ = rt.block_on(call_later(
+        move |ms: i64| {
+            let v = futures::executor::block_on(echo_int(ms * 2)).unwrap();
+            n2.store(v, Ordering::SeqCst);
+            v
+        },
+        10,
+    ));
+    let later = rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), echo_int(5)).await });
+    check(
+        "a late callback awaits BAML",
+        wait_until(10, || nested.load(Ordering::SeqCst) == 20) && matches!(later, Ok(Ok(5))),
+        (nested.load(Ordering::SeqCst), later),
+    );
+
+    // A capture and a host value whose `Drop` panics, let go by BAML: later
+    // async calls still work.
+    let guard = PanicOnDrop;
+    let r = apply_sync(
+        move |x: i64| {
+            let _ = &guard;
+            x + 1
+        },
+        1,
+    );
+    let hv = rt::HostValue::new(PanicOnDrop);
+    let echoed = echo_host_value_sync(hv.clone()).map(|x| x == hv);
+    drop(hv);
+    for _ in 0..10 {
+        let _ = collect_sync();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let later = rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), echo_int(5)).await });
+    check(
+        "a Drop that panics stops nothing",
+        r.ok() == Some(2) && echoed.ok() == Some(true) && matches!(later, Ok(Ok(5))),
+        later,
+    );
+
+}
+
+async fn async_cases(flavour: &str) {
+    let label = |s: &str| format!("{flavour}: {s}");
+    check(&label("async call, sync callback"), apply(|x: i64| x + 1, 1).await.ok() == Some(2), ());
+    check(
+        &label("async call, async callback"),
+        apply(|x: i64| async move { x + 2 }, 1).await.ok() == Some(3),
+        (),
+    );
+    // The async callback awaits another BAML call (re-entry).
+    check(
+        &label("async callback awaits BAML"),
+        apply(|x: i64| async move { echo_int(x).await.unwrap() * 10 }, 4).await.ok() == Some(40),
+        (),
+    );
+    check(&label("callback after a nap"), nap_then_apply(|x: i64| x, 20).await.ok() == Some(20), ());
+    check(
+        &label("callback in a spawned task"),
+        call_in_task(|x: i64| async move { x * 4 }, 5).await.ok() == Some(20),
+        (),
+    );
+    let r = pass_host_error(|_x: i64| async move { Err::<i64, _>(ValueError("async".into())) }, 1).await;
+    check(
+        &label("async host error"),
+        matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.downcast_ref::<ValueError>().is_some()),
+        &r,
+    );
+    let add = make_adder(1).await.unwrap();
+    check(&label("function value async"), add.call((41,)).await.ok() == Some(42), ());
+    let c = Counter::zero().await.unwrap().bump(3).await.unwrap();
+    check(&label("method async"), c.wait_and_read(10).await.ok() == Some(3), ());
+    // The caller's only handle moves into the call, which keeps it until
+    // the call ends.
+    let d = make_duration(30).await.unwrap();
+    let call = nap_for(d);
+    check(&label("handle moved into a call"), call.await.ok().as_deref() == Some("slept"), ());
+    // A deadline while an async callback waits: the call ends, the
+    // callback is dropped.
+    let r = apply_with_options(
+        |x: i64| async move {
+            futures::future::pending::<()>().await;
+            x
+        },
+        1,
+        BamlOptions::new().timeout_ms(50),
+    )
+    .await;
+    check(&label("deadline during an async callback"), is_deadline(&r), &r);
+}
+
+fn main() {
+    let lib = std::env::args().nth(1).unwrap();
+    init_with_path(std::path::Path::new(&lib)).unwrap();
+    let errors = library_handle().unwrap().link_errors();
+    check("links", errors.is_empty(), &errors);
+    // First, before anything starts the event thread: host values sent by
+    // sync calls only (no host functions) are let go once BAML drops them.
+    sync_host_values_released();
+
+    sync_cases();
+    error_cases();
+    forward_cases();
+    function_value_cases();
+    handle_cases();
+    method_cases();
+    host_value_cases();
+    union_cases();
+    deadline_cases();
+    lifetime_cases();
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async_cases("tokio current-thread"));
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async_cases("tokio multi-thread"));
+    futures::executor::block_on(async_cases("block_on"));
+
+    // Cancellation during a callback: the future is dropped while the
+    // callback waits.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let entered = Arc::new(AtomicBool::new(false));
+            let e2 = Arc::clone(&entered);
+            let r = tokio::time::timeout(
+                Duration::from_millis(100),
+                apply(
+                    move |x: i64| {
+                        let e2 = Arc::clone(&e2);
+                        async move {
+                            e2.store(true, Ordering::SeqCst);
+                            tokio::time::sleep(Duration::from_secs(30)).await;
+                            x
+                        }
+                    },
+                    1,
+                ),
+            )
+            .await;
+            check(
+                "cancelled during a callback",
+                r.is_err() && entered.load(Ordering::SeqCst),
+                (),
+            );
+        });
+
+    // Many threads, each making sync calls whose callbacks call back in.
+    let total = Arc::new(AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for t in 0..32 {
+            let total = Arc::clone(&total);
+            scope.spawn(move || {
+                for i in 0..50 {
+                    let v = apply_sync(move |x: i64| x + t, i).unwrap();
+                    total.fetch_add(usize::try_from(v).unwrap(), Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    let want: usize = (0..32).map(|t| (0..50).map(|i| i + t).sum::<usize>()).sum();
+    check("32 threads of sync callbacks", total.load(Ordering::Relaxed) == want, ());
+
+    // 10,000 coroutine callbacks from 200 concurrent async calls.
+    let start = Instant::now();
+    let sums: Vec<_> = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let calls = (0..200).map(|_| call_many(|i: i64| async move { i }, 50));
+            futures::future::join_all(calls).await
+        });
+    check(
+        "10,000 callbacks from 200 async calls",
+        sums.iter().all(|s| s.as_ref().ok() == Some(&1225)),
+        start.elapsed(),
+    );
+    // A third of 300 async calls cancelled mid-callback.
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let calls = (0..300).map(|i| async move {
+                let call = apply(
+                    move |x: i64| async move {
+                        tokio::time::sleep(Duration::from_millis(if i % 3 == 0 { 5000 } else { 5 })).await;
+                        x
+                    },
+                    i,
+                );
+                tokio::time::timeout(Duration::from_millis(500), call).await
+            });
+            let results = futures::future::join_all(calls).await;
+            let cancelled = results.iter().filter(|r| r.is_err()).count();
+            let ok = results.iter().filter(|r| matches!(r, Ok(Ok(_)))).count();
+            check("a third of 300 calls cancelled mid-callback", cancelled == 100 && ok == 200, (cancelled, ok));
+        });
+
+    // A long-lived callback (kept by BAML) returning 100,000 handles: the
+    // library's handle count comes back down while it is still registered.
+    let maker = make_duration_maker_sync(|_i: i64| make_duration_sync(1).unwrap()).unwrap();
+    let r = run_duration_maker_sync(&maker, 100_000);
+    let held_handles = stats()["handles"].as_i64();
+    check(
+        "100,000 handles from a long-lived callback released",
+        r.ok() == Some(100_000) && held_handles == Some(1) && rt::held().host_fns >= 1,
+        (held_handles, rt::held()),
+    );
+    drop(maker);
+
+    // Failures nobody awaited: today's Rust back end reports nothing.
+    check("failure nobody awaited", fail_unawaited_sync(3).ok() == Some(0), ());
+
+    // Everything let go: host functions, host values, handles, calls.
+    let settled = wait_until(20, || {
+        let held = rt::held();
+        let s = stats();
+        held.host_fns == 0
+            && held.host_values == 0
+            && held.handles == 0
+            && s["calls_in_flight"].as_i64() == Some(0)
+            && s["handles"].as_i64() == Some(0)
+    });
+    check("everything released", settled, (rt::held(), stats()));
+    let failed = FAILED.load(Ordering::Relaxed);
+    println!("failed: {failed}");
+    std::process::exit(i32::from(failed != 0));
+}

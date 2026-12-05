@@ -299,7 +299,7 @@ fn unknown_crosses_as_a_dynamic_value() {
 }
 
 #[test]
-fn union_parameters_are_sent_self_describing_and_read_by_index() {
+fn union_parameters_name_their_member_and_are_read_by_index() {
     let f = name("user", &[], "pick");
     let mut pool = SymbolPool::new();
     let union = Ty::Union(vec![Ty::Int, Ty::String].into());
@@ -308,16 +308,25 @@ fn union_parameters_are_sent_self_describing_and_read_by_index() {
         Symbol::Function(function(&f, vec![("x", union.clone())], union)),
     );
     let lib = flat(text(&generate(&pool), "src/lib.rs"));
+    // Host to library, typed or self-describing, the member is named:
+    // tag 16, its index, its typed value.
     assert!(
         lib.contains(&flat(
-            "impl ::baml_bridge::codec::EncodeDynamic for IntOrString {
-            fn encode_dynamic(&self, w: &mut ::baml_bridge::Writer<'_>) {
-                match self {
-                    Self::Int(__value) => { w.u8(::baml_bridge::tag::INT); w.i64(*__value); }
-                    Self::String(__value) => { w.u8(::baml_bridge::tag::STRING); w.str(__value); }
-                }
-            }
-        }"
+            "w.u8(::baml_bridge::tag::MEMBER);
+            w.u32(::baml_bridge::codec::EncodeMember::member(self));
+            ::baml_bridge::codec::EncodeMember::encode_member_value(self, w);"
+        )),
+        "{lib}"
+    );
+    assert!(
+        lib.contains(&flat(
+            "match self { Self::Int(__value) => 0u32, Self::String(__value) => 1u32, }"
+        )),
+        "{lib}"
+    );
+    assert!(
+        lib.contains(&flat(
+            "match self { Self::Int(__value) => { w.i64(*__value); } Self::String(__value) => { w.str(__value); } }"
         )),
         "{lib}"
     );
@@ -385,14 +394,17 @@ fn what_the_library_cannot_run_is_skipped_with_a_reason() {
 }
 
 #[test]
-fn handle_classes_and_methods_are_skipped() {
+fn handle_classes_and_methods_are_generated() {
     let mut pool = SymbolPool::new();
     let opaque = name("user", &[], "Socket");
     let Symbol::Class(mut opaque_class) = class(&opaque, vec![("_fd", Ty::Int)]) else {
         unreachable!()
     };
     opaque_class.crossing = ClassCrossing::Opaque;
-    pool.insert(opaque, Symbol::Class(opaque_class));
+    opaque_class
+        .instance_methods
+        .push(function(&name("user", &[], "fd"), vec![], Ty::Int));
+    pool.insert(opaque.clone(), Symbol::Class(opaque_class));
     let counter = name("user", &[], "Counter");
     let Symbol::Class(mut counter_class) = class(&counter, vec![("n", Ty::Int)]) else {
         unreachable!()
@@ -403,26 +415,37 @@ fn handle_classes_and_methods_are_skipped() {
         Ty::Class(counter.clone(), Box::new([])),
     ));
     pool.insert(counter, Symbol::Class(counter_class));
+    let open = name("user", &[], "open");
+    pool.insert(
+        open.clone(),
+        Symbol::Function(function(&open, vec![], Ty::Class(opaque, Box::new([])))),
+    );
     let generated = generate(&pool);
     assert!(
-        generated
-            .warnings
-            .iter()
-            .any(|w| w.fqn.ends_with("Socket") && w.reason.contains("handle")),
+        !generated.warnings.iter().any(|w| w.fqn.contains("Socket")
+            || w.fqn.contains("Counter")
+            || w.fqn.ends_with("open")),
         "{:?}",
         generated.warnings
+    );
+    let lib = flat(text(&generated, "src/lib.rs"));
+    // The opaque class owns a handle; its method sends it as `self`.
+    assert!(
+        lib.contains(&flat("pub struct Socket(::baml_bridge::Handle);")),
+        "{lib}"
+    );
+    assert!(lib.contains(&flat("w.handle(&self.0);")), "{lib}");
+    assert!(lib.contains(&flat("pub fn fd_sync(&self")), "{lib}");
+    assert!(lib.contains(&flat("pub fn zero_sync(")), "{lib}");
+    let native = flat(text(&generated, "src/_native.rs"));
+    assert!(
+        native.contains(&flat(r#"name: "Socket.fd", shape: "(self:@Socket)->int""#)),
+        "{native}"
     );
     assert!(
-        generated
-            .warnings
-            .iter()
-            .any(|w| w.reason.contains("does not export class methods")),
-        "{:?}",
-        generated.warnings
+        native.contains(&flat(r#"name: "Socket", shape: "!opaque""#)),
+        "{native}"
     );
-    let lib = text(&generated, "src/lib.rs");
-    assert!(lib.contains("pub struct Counter"));
-    assert!(!lib.contains("Socket"));
 }
 
 #[test]
@@ -539,6 +562,80 @@ fn shapes_carry_literals_parameter_names_and_each_class_once() {
 }
 
 #[test]
+fn a_class_holding_a_handle_class_has_no_serde() {
+    // `Secret { _id int }` is a handle natively (no serde impls), so
+    // `Envelope { secret Secret }` cannot derive serde; `Plain { n int }`
+    // still does.
+    let secret = name("user", &[], "Secret");
+    let envelope = name("user", &[], "Envelope");
+    let plain = name("user", &[], "Plain");
+    let f = name("user", &[], "open");
+    let mut pool = SymbolPool::new();
+    pool.insert(secret.clone(), class(&secret, vec![("_id", Ty::Int)]));
+    pool.insert(
+        envelope.clone(),
+        class(
+            &envelope,
+            vec![
+                ("secret", Ty::Class(secret, Box::new([]))),
+                ("plain", Ty::Class(plain.clone(), Box::new([]))),
+            ],
+        ),
+    );
+    pool.insert(plain.clone(), class(&plain, vec![("n", Ty::Int)]));
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(
+            &f,
+            vec![("e", Ty::Class(envelope.clone(), Box::new([])))],
+            Ty::Class(envelope, Box::new([])),
+        )),
+    );
+    let generated = generate(&pool);
+    let lib = text(&generated, "src/lib.rs");
+    let derives_before = |item: &str| {
+        let at = lib
+            .find(item)
+            .unwrap_or_else(|| panic!("no `{item}` in {lib}"));
+        let start = lib[..at].rfind("\n\n").unwrap_or(0);
+        lib[start..at].contains("::serde::Serialize")
+    };
+    assert!(!derives_before("pub struct Envelope"), "{lib}");
+    assert!(derives_before("pub struct Plain"), "{lib}");
+}
+
+#[test]
+fn a_skipped_alias_is_named_as_skipped_not_recursive() {
+    // `type G = Missing`: the alias is skipped (it references a type the
+    // pool lacks); a function taking it says that, not "recursive alias".
+    let g = name("user", &[], "G");
+    let f = name("user", &[], "takes_g");
+    let mut pool = SymbolPool::new();
+    pool.insert(
+        g.clone(),
+        Symbol::TypeAlias(baml_sdkgen_types::TypeAlias {
+            name: g.clone(),
+            resolves_to: Ty::Class(name("user", &[], "Missing"), Box::new([])),
+            recursive: false,
+            origin: origin(),
+        }),
+    );
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(&f, vec![("x", Ty::TypeAlias(g))], Ty::Int)),
+    );
+    let generated = generate(&pool);
+    let reason = generated
+        .warnings
+        .iter()
+        .find(|w| w.fqn.ends_with("takes_g"))
+        .map(|w| w.reason.clone())
+        .unwrap_or_else(|| panic!("no skip for takes_g: {:?}", generated.warnings));
+    assert!(reason.contains("references skipped type `"), "{reason}");
+    assert!(!reason.contains("recursive"), "{reason}");
+}
+
+#[test]
 fn a_union_behind_an_alias_is_flattened_like_the_library() {
     // `type AB = A | B; f(x: AB | C)`: the library lists the members A, B, C.
     let (a, b, c) = (
@@ -594,7 +691,7 @@ fn a_union_behind_an_alias_is_flattened_like_the_library() {
 }
 
 #[test]
-fn a_union_the_library_cannot_receive_is_skipped() {
+fn a_union_of_two_lists_names_its_member() {
     let f = name("user", &[], "lists");
     let mut pool = SymbolPool::new();
     let union = Ty::Union(vec![Ty::List(Box::new(Ty::String)), Ty::List(Box::new(Ty::Int))].into());
@@ -602,22 +699,26 @@ fn a_union_the_library_cannot_receive_is_skipped() {
         f.clone(),
         Symbol::Function(function(&f, vec![("x", union.clone())], Ty::Int)),
     );
-    // As a result it is fine: the library sends the member index.
     let g = name("user", &[], "make_lists");
     pool.insert(g.clone(), Symbol::Function(function(&g, vec![], union)));
     let generated = generate(&pool);
-    let skip = generated
-        .warnings
-        .iter()
-        .find(|w| w.fqn.ends_with("lists") && !w.fqn.ends_with("make_lists"));
     assert!(
-        skip.is_some_and(|w| w.reason.contains("refuses every such value")),
+        !generated.warnings.iter().any(|w| w.fqn.ends_with("lists")),
         "{:?}",
         generated.warnings
     );
-    let lib = text(&generated, "src/lib.rs");
-    assert!(!lib.contains("pub fn lists_sync"));
-    assert!(lib.contains("pub fn make_lists_sync"));
+    let lib = flat(text(&generated, "src/lib.rs"));
+    assert!(lib.contains("pubfnlists_sync"), "{lib}");
+    assert!(lib.contains("pubfnmake_lists_sync"), "{lib}");
+    // Host to library the member is named: tag 16 and its index.
+    assert!(
+        lib.contains(&flat("w.u8(::baml_bridge::tag::MEMBER);")),
+        "{lib}"
+    );
+    assert!(
+        lib.contains(&flat("Self::IntList(__value) => 1u32,")),
+        "{lib}"
+    );
 }
 
 fn alias(n: &Name, ty: Ty) -> Symbol {
@@ -668,11 +769,16 @@ fn a_union_with_a_nullable_member_carries_its_own_presence_byte() {
             "<<crate::OIS as ::baml_bridge::codec::NullableUnion>::Inner as ::baml_bridge::codec::DecodeMember>::decode_member({i}u32, r,)?"
         ))), "{lib}");
     }
-    // Encode: `OIS(None)` is an absent value.
+    // Encode: `OIS(None)` is the absent value; a present one names its
+    // member after the presence byte.
     assert!(
         lib.contains(&flat(
-            "Self::OIS(::std::option::Option::None) => w.bool(false),"
+            "if ::baml_bridge::codec::Nullable::is_null(self) { w.bool(false); } else { w.bool(true); w.u8(::baml_bridge::tag::MEMBER);"
         )),
+        "{lib}"
+    );
+    assert!(
+        lib.contains(&flat("Self::OIS(::std::option::Option::None) => true,")),
         "{lib}"
     );
     // The shape is the flat optional union (the runtime accepts the
@@ -742,8 +848,9 @@ fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
 }
 
 #[test]
-fn a_class_with_a_private_field_is_skipped_like_the_library_treats_it() {
-    // `baml.time.Duration { _nanoseconds bigint }` is opaque to the library.
+fn a_class_with_a_private_field_is_a_handle_like_the_library_treats_it() {
+    // `baml.time.Duration { _nanoseconds bigint }` is opaque to the library:
+    // the SDK holds its handle.
     let duration = name("baml", &["time"], "Duration");
     let f = name("user", &[], "wait");
     let mut pool = SymbolPool::new();
@@ -761,19 +868,24 @@ fn a_class_with_a_private_field_is_skipped_like_the_library_treats_it() {
     );
     let generated = generate(&pool);
     assert!(
-        generated
-            .warnings
-            .iter()
-            .any(|w| w.fqn.ends_with("Duration") && w.reason.contains("private field")),
+        !generated.warnings.iter().any(|w| w.fqn.ends_with("wait")),
         "{:?}",
         generated.warnings
     );
+    let lib = flat(text(&generated, "src/lib.rs"));
+    assert!(lib.contains("pubfnwait_sync"), "{lib}");
+    let all: String = generated
+        .files
+        .values()
+        .filter_map(|content| match content {
+            FileContent::Text(text) => Some(flat(text)),
+            FileContent::Binary(_) => None,
+        })
+        .collect();
     assert!(
-        generated.warnings.iter().any(|w| w.fqn.ends_with("wait")),
-        "{:?}",
-        generated.warnings
+        all.contains(&flat("pub struct Duration(::baml_bridge::Handle);")),
+        "{all}"
     );
-    assert!(!text(&generated, "src/lib.rs").contains("pub fn wait_sync"));
 }
 
 #[test]

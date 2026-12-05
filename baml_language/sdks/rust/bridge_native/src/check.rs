@@ -30,13 +30,22 @@ pub(crate) enum ShapeTy {
     Map(Box<ShapeTy>, Box<ShapeTy>),
     Tuple(Vec<ShapeTy>),
     Union(Vec<ShapeTy>),
+    /// `baml.host.Value`.
+    HostValue,
+    /// A function type: parameter types, result, throws (`never`,
+    /// `unknown` for one written without a `throws` clause, or a type).
+    Function(Vec<ShapeTy>, Box<ShapeTy>, Box<ShapeTy>),
+    /// `never` (a function type's throws).
+    Never,
 }
 
-/// A parsed type shape: a class's fields or an enum's variants.
+/// A parsed type shape: a class's fields, an enum's variants, or an opaque
+/// class (it crosses as a handle; nothing of it is read).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum TypeShape {
     Class(Vec<(String, ShapeTy)>),
     Enum(Vec<String>),
+    Opaque,
 }
 
 /// A parsed function shape.
@@ -105,7 +114,7 @@ impl<'a> Parser<'a> {
             }
         } else {
             while let Some(c) = self.peek() {
-                if b",|>)?[]}".contains(&c) {
+                if b",|>)?[]}^".contains(&c) {
                     break;
                 }
                 self.i += 1;
@@ -160,6 +169,18 @@ impl<'a> Parser<'a> {
         if self.eat("lit:") {
             return self.literal().map(ShapeTy::Literal);
         }
+        if self.eat("fn(") {
+            let params = self.list(",", ")")?;
+            self.expect("->")?;
+            let returns = self.ty()?;
+            self.expect("^")?;
+            let throws = self.ty()?;
+            return Some(ShapeTy::Function(
+                params,
+                Box::new(returns),
+                Box::new(throws),
+            ));
+        }
         if self.eat("@") {
             return Some(ShapeTy::Named(self.word().to_string()));
         }
@@ -172,6 +193,8 @@ impl<'a> Parser<'a> {
             "bytes" => ShapeTy::Bytes,
             "bigint" => ShapeTy::BigInt,
             "unknown" => ShapeTy::Unknown,
+            "hostvalue" => ShapeTy::HostValue,
+            "never" => ShapeTy::Never,
             _ => return None,
         })
     }
@@ -210,6 +233,9 @@ pub(crate) fn parse_function(shape: &str) -> Option<FunctionShape> {
 }
 
 pub(crate) fn parse_type(shape: &str) -> Option<TypeShape> {
+    if shape == "!opaque" {
+        return Some(TypeShape::Opaque);
+    }
     let mut p = Parser::new(shape);
     if p.eat("#(") {
         let mut variants = Vec::new();
@@ -253,7 +279,25 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
         | (L::String, S::String)
         | (L::Bytes, S::Bytes)
         | (L::BigInt, S::BigInt)
+        | (L::HostValue, S::HostValue)
         | (L::Dynamic, S::Unknown) => true,
+        (L::Other(kind), S::Never) => kind == "never",
+        (
+            L::Function {
+                params: Some(params),
+                returns,
+                throws,
+            },
+            S::Function(sdk_params, sdk_returns, sdk_throws),
+        ) => {
+            params.len() == sdk_params.len()
+                && params
+                    .iter()
+                    .zip(sdk_params)
+                    .all(|(a, b)| same(a, b, linked))
+                && same(returns, sdk_returns, linked)
+                && same(throws, sdk_throws, linked)
+        }
         (L::Literal(v), S::Literal(s)) => crate::library::literal_spelling(v) == *s,
         (L::BigIntLiteral(v), S::Literal(s)) => format!("{v}n") == *s,
         (L::Class(id) | L::Enum(id), S::Named(name)) => linked
@@ -281,6 +325,17 @@ pub(crate) fn mentions(ty: &DescribedTy, out: &mut Vec<u32>) {
             for t in items {
                 mentions(t, out);
             }
+        }
+        DescribedTy::Function {
+            params,
+            returns,
+            throws,
+        } => {
+            for t in params.iter().flatten() {
+                mentions(t, out);
+            }
+            mentions(returns, out);
+            mentions(throws, out);
         }
         _ => {}
     }

@@ -6,10 +6,14 @@
 //! list, a length over `u32::MAX`) is kept as the first error and reported
 //! once encoding ends, so generated encoders stay straight-line code.
 
+use std::sync::Arc;
+
 use num_bigint::{BigInt, Sign};
 
 use crate::{
     error::{DecodeError, EncodeError},
+    function::Handle,
+    host::Sent,
     library::Linked,
 };
 
@@ -38,8 +42,11 @@ pub mod tag {
 /// Writes argument bytes (host → library).
 pub struct Writer<'a> {
     buf: &'a mut Vec<u8>,
-    linked: &'a Linked,
+    linked: &'a Arc<Linked>,
     error: Option<EncodeError>,
+    /// What the bytes hand over to the library (host values, host
+    /// functions, pinned handles).
+    pub(crate) sent: Sent,
     /// Nesting depth of the value being written (classes and dynamic
     /// values count; see [`Writer::enter`]).
     depth: usize,
@@ -49,12 +56,13 @@ pub struct Writer<'a> {
 pub(crate) const MAX_DEPTH: usize = 256;
 
 impl<'a> Writer<'a> {
-    pub(crate) fn new(buf: &'a mut Vec<u8>, linked: &'a Linked) -> Self {
+    pub(crate) fn new(buf: &'a mut Vec<u8>, linked: &'a Arc<Linked>) -> Self {
         buf.clear();
         Self {
             buf,
             linked,
             error: None,
+            sent: Sent::default(),
             depth: 0,
         }
     }
@@ -89,10 +97,13 @@ impl<'a> Writer<'a> {
         });
     }
 
-    pub(crate) fn finish(self) -> Result<(), EncodeError> {
+    /// The first error, and what the bytes sent: on an error the caller
+    /// gives that back (`Sent::undo`), since the bytes never reach the
+    /// library.
+    pub(crate) fn finish_sent(self) -> Result<Sent, (EncodeError, Sent)> {
         match self.error {
-            None => Ok(()),
-            Some(e) => Err(e),
+            None => Ok(self.sent),
+            Some(e) => Err((e, self.sent)),
         }
     }
 
@@ -126,6 +137,36 @@ impl<'a> Writer<'a> {
     #[inline]
     pub fn i64(&mut self, v: i64) {
         self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    pub fn u64(&mut self, v: u64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    /// A handle the library issued, pinned until the call ends.
+    pub fn handle(&mut self, handle: &Handle) {
+        self.u64(handle.id());
+        self.sent.pins.push(handle.clone());
+    }
+
+    /// A host function: kind 1 and the id of the closure, registered for
+    /// these bytes.
+    pub fn host_fn<Args, Ret, Marker, C: crate::host::HostCallback<Args, Ret, Marker>>(
+        &mut self,
+        callback: C,
+    ) {
+        callback.send(self);
+    }
+
+    /// A function value sent back (kind 0 and its handle).
+    pub fn function<A, R, E>(&mut self, function: &crate::BamlFunction<A, R, E>) {
+        function.encode(self);
+    }
+
+    /// A `baml.host.Value` (tag 17 and its token).
+    pub fn host_value(&mut self, value: &crate::HostValue) {
+        value.send(self);
     }
 
     #[inline]
@@ -202,6 +243,10 @@ impl<'a> Writer<'a> {
         self.linked
     }
 
+    pub(crate) fn linked_arc(&self) -> &'a Arc<Linked> {
+        self.linked
+    }
+
     pub(crate) fn record(&mut self, error: EncodeError) {
         self.fail(error);
     }
@@ -211,20 +256,33 @@ impl<'a> Writer<'a> {
 pub struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
-    linked: &'a Linked,
+    linked: &'a Arc<Linked>,
     /// The declared type of the value being read, where generated code
     /// cannot know the library's member order (a thrown value).
     declared: Option<&'a crate::value::DescribedTy>,
+    /// Handles already read from these bytes by another reader (a thrown
+    /// value is read twice): one owner per handle id, shared.
+    handles: Option<&'a std::cell::RefCell<std::collections::HashMap<u64, Handle>>>,
 }
 
 impl<'a> Reader<'a> {
-    pub(crate) fn new(buf: &'a [u8], linked: &'a Linked) -> Self {
+    pub(crate) fn new(buf: &'a [u8], linked: &'a Arc<Linked>) -> Self {
         Self {
             buf,
             pos: 0,
             linked,
             declared: None,
+            handles: None,
         }
+    }
+
+    /// Shares the handles read with every reader given the same table.
+    pub(crate) fn with_handles(
+        mut self,
+        handles: &'a std::cell::RefCell<std::collections::HashMap<u64, Handle>>,
+    ) -> Self {
+        self.handles = Some(handles);
+        self
     }
 
     pub(crate) fn with_declared(mut self, ty: Option<&'a crate::value::DescribedTy>) -> Self {
@@ -374,6 +432,41 @@ impl<'a> Reader<'a> {
         Ok(f64::from_bits(u64::from_le_bytes(self.array()?)))
     }
 
+    #[inline]
+    pub fn u64(&mut self) -> Result<u64, DecodeError> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+
+    /// A handle the library issued (released when the last owner drops it).
+    pub fn handle(&mut self) -> Result<Handle, DecodeError> {
+        let id = self.u64()?;
+        if id == 0 {
+            return Err(DecodeError::WrongType {
+                expected: "a handle",
+                got: "0",
+            });
+        }
+        let release = self.linked.release_fn();
+        Ok(match self.handles {
+            Some(handles) => handles
+                .borrow_mut()
+                .entry(id)
+                .or_insert_with(|| Handle::new(id, release))
+                .clone(),
+            None => Handle::new(id, release),
+        })
+    }
+
+    /// A `baml.host.Value` (tag 17 and its token).
+    pub fn host_value(&mut self) -> Result<crate::HostValue, DecodeError> {
+        <crate::HostValue as crate::codec::Decode>::decode(self)
+    }
+
+    /// The qualified name of the library's type `id`.
+    pub fn type_name(&self, id: u32) -> Option<&'a str> {
+        self.linked.described(id).map(|d| d.qualified.as_str())
+    }
+
     /// An element count.
     #[inline]
     pub fn count(&mut self) -> Result<usize, DecodeError> {
@@ -430,6 +523,10 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn linked(&self) -> &'a Linked {
         self.linked
+    }
+
+    pub(crate) fn linked_arc(&self) -> Arc<Linked> {
+        Arc::clone(self.linked)
     }
 
     /// The position, to come back to (used to read a thrown value twice).

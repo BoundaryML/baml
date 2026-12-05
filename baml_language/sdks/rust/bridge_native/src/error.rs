@@ -148,22 +148,62 @@ impl<E> From<SdkError> for Error<E> {
 /// The value a BAML call threw or panicked with, decoded from the library's
 /// self-describing form.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ThrownValue(Arc<Value>);
+pub struct ThrownValue {
+    value: Arc<Value>,
+    /// The call ended `Panicked` (or `Cancelled`, `TimedOut`), not `Threw`.
+    panic: bool,
+    message: Arc<str>,
+    /// The panic as the library wrote it (self-describing), passed back
+    /// unchanged by a callback that forwards it.
+    bytes: Option<Arc<[u8]>>,
+}
 
 impl ThrownValue {
     pub(crate) fn new(value: Value) -> Self {
-        Self(Arc::new(value))
+        let message = value.message().into();
+        Self {
+            value: Arc::new(value),
+            panic: false,
+            message,
+            bytes: None,
+        }
     }
 
-    /// The value, to inspect.
+    pub(crate) fn panic(value: Value, message: &str) -> Self {
+        Self {
+            value: Arc::new(value),
+            panic: true,
+            message: message.into(),
+            bytes: None,
+        }
+    }
+
+    pub(crate) fn with_bytes(mut self, bytes: &[u8]) -> Self {
+        self.bytes = Some(bytes.into());
+        self
+    }
+
+    pub(crate) fn bytes(&self) -> Option<&[u8]> {
+        self.bytes.as_deref()
+    }
+
     pub fn value(&self) -> &Value {
-        &self.0
+        &self.value
+    }
+
+    /// Whether BAML panicked (a callback that forwards it panics too).
+    pub fn is_panic(&self) -> bool {
+        self.panic
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        &self.message
     }
 }
 
 impl fmt::Display for ThrownValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0.class_name() {
+        match self.value.class_name() {
             Some(name) => write!(f, "the thrown BAML `{name}` value"),
             None => write!(f, "the thrown BAML value"),
         }
@@ -324,6 +364,9 @@ pub enum DecodeError {
     HandleClone,
     /// A value of a class or enum the loaded library defines differently
     /// than the SDK was generated for (it is never read as the SDK's type).
+    /// A `baml.host.Value` token this process does not hold (it was let go,
+    /// or another host sent it).
+    DeadHostValue { token: u64 },
     TypeMismatch {
         /// Which type, and how it differs.
         reason: String,
@@ -363,6 +406,12 @@ impl fmt::Display for DecodeError {
             DecodeError::InvalidBigint { len } => write!(f, "invalid bigint ({len} bytes)"),
             DecodeError::NotJson { got } => write!(f, "value has no JSON form: {got}"),
             DecodeError::HandleClone => write!(f, "a handle the value holds could not be cloned"),
+            DecodeError::DeadHostValue { token } => {
+                write!(
+                    f,
+                    "host value token {token} names no value this process holds"
+                )
+            }
             DecodeError::TypeMismatch { reason } => write!(f, "{reason}"),
         }
     }

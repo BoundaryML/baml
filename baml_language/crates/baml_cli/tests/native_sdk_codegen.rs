@@ -8,8 +8,9 @@
 //! Rust keywords, root functions named like the native crate root's own
 //! items (`library_path`, `init_with_path`, ...), deep and recursive classes,
 //! a boxed alias field, every kind of union (literals, classes, lists,
-//! optional, nested, behind an alias, in fields), defaults, throws, and the
-//! things the native back end skips (generics, methods, `json`, callbacks).
+//! optional, nested, behind an alias, in fields), defaults, throws,
+//! callbacks, function values, handle classes, methods, host values, and the
+//! things the native back end skips (generics, `json`).
 #![cfg(unix)]
 #![allow(clippy::missing_panics_doc)]
 
@@ -463,9 +464,8 @@ function sweep_class(x: Sweep) -> Sweep { x }
 "#,
     ),
     (
-        // Unions the library cannot receive as arguments: it picks the
-        // member from the value and refuses a list, map or tuple that
-        // several members accept.
+        // Unions whose value alone does not say the member (two lists, two
+        // maps, two tuples of one length): the SDK names the member.
         "union_skip.baml",
         r#"
 class HoldsLists {
@@ -557,6 +557,36 @@ function opt_u(x: OptU) -> OptU { x }
 function nested_fields(x: NestedFields) -> NestedFields { x }
 function big5(x: 5n) -> 5n { x }
 function nap_for(d: baml.time.Duration) -> int { 1 }
+"#,
+    ),
+    (
+        // Callbacks of every family, function values, handle classes with
+        // methods, host values, host errors.
+        "calls.baml",
+        r#"
+class Tally {
+  n int
+  function zero() -> Tally { Tally { n: 0 } }
+  function add(self, k: int) -> Tally { Tally { n: self.n + k } }
+  function each(self, f: (int) -> int) -> int { f(self.n) }
+}
+class Opaque3 {
+  _secret int
+  function peek(self) -> int { self._secret }
+}
+function cb_int(f: (int) -> int, x: int) -> int { f(x) }
+function cb_never(f: (int, string) -> string throws never, x: int) -> string { f(x, "s") }
+function cb_typed(f: (int) -> int throws Boom, x: int) -> int throws Boom { f(x) }
+function cb_host(f: () -> int throws baml.errors.HostCallable) -> int throws baml.errors.HostCallable { f() }
+function cb_void(f: (int) -> void) -> int { f(1); 1 }
+function cb_union(f: (int | string) -> (int | string)?) -> int { 1 }
+function cb_class(f: (Tally, Opaque3) -> Tally[]) -> int { 1 }
+function cb_two(f: (int) -> int, g: (int) -> string) -> string { g(f(1)) }
+function make_fn(k: int) -> (int) -> int throws never { (x: int) -> int { x + k } }
+function make_fn2() -> (a: Tally, b: map<string, int>) -> Tally? throws never { (a: Tally, b: map<string, int>) -> Tally? { null } }
+function make_opaque(k: int) -> Opaque3 { Opaque3 { _secret: k } }
+function echo_hv(v: baml.host.Value) -> baml.host.Value[] { [v] }
+function w(r: (int) -> int, w: int) -> int { r(w) }
 "#,
     ),
     (
@@ -705,12 +735,7 @@ fn cargo_check(krate: &Path, features: &[&[&str]]) {
 fn native_sdk_of_a_stress_project_compiles_without_warnings() {
     let (krate, log) = generate_native("stress", SOURCES);
     // The native back end says why it leaves things out.
-    for skipped in [
-        "generic",
-        "class methods",
-        "json",
-        "private field `_nanoseconds`",
-    ] {
+    for skipped in ["generic", "json"] {
         assert!(log.contains(skipped), "no `{skipped}` skip warning:\n{log}");
     }
     // ...and which names it spelled differently than the bridge back end.
@@ -759,9 +784,32 @@ fn native_sdk_of_a_stress_project_compiles_without_warnings() {
         "nc4_field",
         "nc4_alone",
         "nc4_throw",
+        "us_list",
+        "us_map",
+        "us_tuple",
+        "us_field",
+        "us_opt",
+        "us_wider",
+        "us_in_list",
+        "us_in_map",
+        "nap_for",
+        "cb_int",
+        "cb_never",
+        "cb_typed",
+        "cb_host",
+        "cb_void",
+        "cb_union",
+        "cb_class",
+        "cb_two",
+        "make_fn",
+        "make_fn2",
+        "make_opaque",
+        "echo_hv",
     ] {
+        // A function with a callback is generic over the closure.
         assert!(
-            lib.contains(&format!("pub fn {f}_sync(")),
+            lib.contains(&format!("pub fn {f}_sync("))
+                || lib.contains(&format!("pub fn {f}_sync<")),
             "`{f}` was not generated:\n{log}"
         );
     }

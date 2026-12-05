@@ -239,6 +239,8 @@ pub(crate) fn analyze_for(
     // Classes a `baml_bridge` type represents: a reference to one is
     // representable though the class itself emits nothing.
     let mut bridged: HashSet<Name> = HashSet::new();
+    // Native handle classes: no serde impls (their fields are never read).
+    let mut native_handles: HashSet<Name> = HashSet::new();
     for (name, class) in &classes {
         // `$`-named types are not representable as Rust identifiers —
         // same filter the function emitter applies.
@@ -258,35 +260,43 @@ pub(crate) fn analyze_for(
             .map(baml_base::Name::as_str)
             .collect();
         let shape = ClassShape::of(class);
+        // On the native back end a class with a private field (a name
+        // starting with `_`) is opaque to the library: it crosses as a
+        // handle, and its fields are never read, so they need no Rust type.
+        let native_handle = native
+            && class_params.is_empty()
+            && (matches!(shape, ClassShape::Opaque)
+                || matches!(shape, ClassShape::Fields(properties)
+                    if properties.iter().any(|p| p.name.as_str().starts_with('_'))))
+            && name.to_string() != "baml.errors.HostCallable";
         if native {
             let reason = match shape {
-                ClassShape::Opaque | ClassShape::Bridged => Some(
-                    "native back end: the class crosses as a handle, which the library cannot carry yet"
-                        .to_string(),
-                ),
-                ClassShape::Fields(_) if !class_params.is_empty() => Some(
+                ClassShape::Bridged
+                    if class.crossing != baml_sdkgen_types::ClassCrossing::HostValue =>
+                {
+                    Some(
+                        "native back end: the class crosses as a stream, prompt or function \
+                         spec, which the library cannot carry"
+                            .to_string(),
+                    )
+                }
+                ClassShape::Opaque | ClassShape::Fields(_) if !class_params.is_empty() => Some(
                     "native back end: generic classes are not supported yet (the library \
                      refuses every class with type parameters)"
                         .to_string(),
                 ),
-                // The library treats a class with a private field (a name
-                // starting with `_`) as opaque: it will cross as a handle.
-                ClassShape::Fields(properties) => properties
-                    .iter()
-                    .find(|p| p.name.as_str().starts_with('_'))
-                    .map(|p| {
-                        format!(
-                            "native back end: the class has a private field `{}`, so the \
-                             library treats it as opaque (a handle), which it cannot carry yet",
-                            p.name
-                        )
-                    }),
-                ClassShape::Media => None,
+                _ => None,
             };
             if let Some(reason) = reason {
                 warnings.push(SkipWarning::new(name, reason));
                 continue;
             }
+        }
+        if native_handle {
+            native_handles.insert((*name).clone());
+            deps.insert(name, Vec::new());
+            alive.insert((*name).clone());
+            continue;
         }
         let properties = match shape {
             ClassShape::Fields(properties) => properties,
@@ -442,7 +452,7 @@ pub(crate) fn analyze_for(
                 .iter()
                 .map(|(name, alias)| (*name, vec![&alias.resolves_to])),
         )
-        .filter(|(name, _)| emitted.contains(*name))
+        .filter(|(name, _)| emitted.contains(*name) && !native_handles.contains(*name))
         .collect();
     let mut serde: HashSet<Name> = serde_candidates
         .iter()

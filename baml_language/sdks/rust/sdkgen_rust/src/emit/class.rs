@@ -85,6 +85,19 @@ pub(crate) fn emit(
         }
     }
 
+    // On the native back end a class the library treats as opaque (an
+    // opaque class, or one with a private field) is a handle.
+    if ctx.analysis.backend == crate::Backend::Native
+        && crate::native::native_opaque(name, ctx.analysis)
+    {
+        let tokens = crate::native::opaque_class(
+            name,
+            class.docstring.as_deref(),
+            &method_tokens,
+            ctx.analysis,
+        );
+        return Ok((tokens, warnings));
+    }
     let tokens = match ClassShape::of(class) {
         ClassShape::Fields(properties) => fields_struct(
             name,

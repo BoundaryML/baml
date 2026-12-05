@@ -18,7 +18,10 @@
 //! dropping one does.
 
 mod check;
+mod dynamic;
 pub mod error;
+mod function;
+pub mod host;
 mod library;
 #[cfg(test)]
 mod tests;
@@ -26,6 +29,8 @@ mod value;
 mod wire;
 
 pub use error::{ArgumentError, DecodeError, EncodeError, Error, SdkError, ThrownValue};
+pub use function::{BamlFunction, CallOptions, FunctionArgs, Handle};
+pub use host::{HostCallable, HostCallback, HostValue, markers};
 // reexports
 pub use indexmap::IndexMap;
 pub use library::{FunctionDecl, Library, LibrarySlot, Program, TypeDecl};
@@ -34,12 +39,37 @@ pub use serde_json;
 pub use value::{Value, decode_dynamic, encode_dynamic};
 pub use wire::{Reader, Writer, tag};
 
-/// The bound generic code over BAML values names. Kept for source
-/// compatibility with `baml_bridge::BamlValue`; the native back end does not
-/// generate generic functions or classes yet.
-pub trait BamlValue {}
+/// The bound generic code over BAML values names (`baml_bridge::BamlValue`).
+/// The native back end generates no generic function or class yet; the one
+/// generic parameter it emits is a callback's error type (the effect of a
+/// callback whose function type declares no `throws`), which the call reads
+/// back from a thrown value, hence the bound.
+pub trait BamlValue: codec::FromDynamic + Send + 'static {}
 
-impl<T: ?Sized> BamlValue for T {}
+impl<T: codec::FromDynamic + Send + 'static> BamlValue for T {}
+
+/// What this process holds for the library, for tests and leak checks:
+/// handles, host-value tokens (and values let go but kept for a result
+/// still being read), and host functions.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+    pub handles: i64,
+    pub host_values: usize,
+    pub host_values_kept: usize,
+    pub host_fns: usize,
+}
+
+#[doc(hidden)]
+pub fn held() -> Held {
+    let (host_values, host_values_kept) = host::host_value_counts();
+    Held {
+        handles: function::live_handle_count(),
+        host_values,
+        host_values_kept,
+        host_fns: host::host_fn_count(),
+    }
+}
 
 /// The canonical BAML language version this crate was released as (the
 /// same value `baml_bridge::get_version` returns).
@@ -97,6 +127,29 @@ pub mod codec {
         fn encode_dynamic(&self, w: &mut Writer<'_>);
     }
 
+    /// The self-describing form, library → host: a value BAML passed to a
+    /// callback, a callback's or a function value's result, a thrown value.
+    /// `Ok(None)` when the value is not of this type (the caller may read
+    /// it again as another type from the same position).
+    pub trait FromDynamic: Sized {
+        fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError>;
+    }
+
+    /// How an error a callback returns crosses back into BAML: a BAML value
+    /// is thrown (reply status 1, self-describing); a host error the
+    /// library made a `baml.errors.HostCallable` for is raised again (status
+    /// 2). Returns the reply status.
+    pub trait Throw {
+        fn throw(&self, w: &mut Writer<'_>) -> u32;
+    }
+
+    impl<T: EncodeDynamic> Throw for T {
+        fn throw(&self, w: &mut Writer<'_>) -> u32 {
+            self.encode_dynamic(w);
+            crate::host::REPLY_THREW
+        }
+    }
+
     /// A union read from its member index (library → host), the index
     /// already taken. A union member that is itself a union (through an
     /// alias) takes a run of the outer union's indexes and decodes here.
@@ -111,11 +164,31 @@ pub mod codec {
     /// member that is itself nullable (`type OIS = (int | string)?`,
     /// `OIS | bool`) carries the presence byte itself: the library describes
     /// it as an optional union, and a `None` inside a member is its null.
+    /// A generated union in the member form (tag 16, host → library): the
+    /// index of its value's member in its own flat member list, and that
+    /// member's typed value. A union arm that is a union itself maps its
+    /// own index to the outer union's.
+    pub trait EncodeMember {
+        fn member(&self) -> u32;
+        fn encode_member_value(&self, w: &mut Writer<'_>);
+    }
+
+    impl<T: EncodeMember + ?Sized> EncodeMember for Box<T> {
+        #[inline]
+        fn member(&self) -> u32 {
+            (**self).member()
+        }
+        #[inline]
+        fn encode_member_value(&self, w: &mut Writer<'_>) {
+            (**self).encode_member_value(w);
+        }
+    }
+
     pub trait Union: Encode + EncodeDynamic + Decode + DecodeMember {
         /// Writes a present value at an optional site.
         fn encode_present(&self, w: &mut Writer<'_>) {
             w.bool(true);
-            self.encode_dynamic(w);
+            self.encode(w);
         }
 
         /// Reads a present value at an optional site (presence byte taken).
