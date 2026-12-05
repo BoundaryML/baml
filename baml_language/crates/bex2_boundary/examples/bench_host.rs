@@ -1,12 +1,15 @@
 //! Rust benchmark host for a library built with `baml pack --native --shared`.
 //!
 //! The library must export `echo_int(x: int) -> int`, `birthday(p: Person) ->
-//! Person` and `nap(ms: int) -> int` (see `hosts/python_ctypes.py` for the
-//! types). Usage:
+//! Person`, `nap(ms: int) -> int` and `apply(f: (int) -> int, x: int) -> int`
+//! (see `hosts/python_ctypes.py` for the types). Usage:
 //!
 //! ```text
-//! bench_host LIB int|person|async SECONDS
+//! bench_host LIB int|person|async|callback SECONDS
 //! ```
+//!
+//! `callback` = `call_sync(apply)` with a host function, one host call
+//! answered with `baml_lib_reply_sync`.
 //!
 //! Prints one JSON line: calls made and nanoseconds per call (one thread,
 //! calls back to back; `async` = `baml_lib_call` then wait on the wake fd and
@@ -58,6 +61,8 @@ mod imp {
     type CallSyncFn =
         unsafe extern "C" fn(u32, u64, *const u8, usize, u64, *mut u8, usize, *mut Res) -> i32;
     type WakeFdFn = unsafe extern "C" fn() -> i32;
+    type ReplySyncFn =
+        unsafe extern "C" fn(u64, u32, *const u8, usize, *mut u8, usize, *mut Res) -> i32;
     type NextEventFn = unsafe extern "C" fn(*mut Ev, *mut u8, usize) -> i32;
 
     fn person_args() -> Vec<u8> {
@@ -122,6 +127,7 @@ mod imp {
             let call_sync: CallSyncFn = *lib.get(b"baml_lib_call_sync").unwrap();
             let wake_fd: WakeFdFn = *lib.get(b"baml_lib_wake_fd").unwrap();
             let next_event: NextEventFn = *lib.get(b"baml_lib_next_event").unwrap();
+            let reply_sync: ReplySyncFn = *lib.get(b"baml_lib_reply_sync").unwrap();
             assert_eq!(
                 init(
                     std::ptr::null(),
@@ -141,9 +147,7 @@ mod imp {
                     .unwrap()
                     .iter()
                     .find(|f| f["name"] == name)
-                    .unwrap()["id"]
-                    .as_u64()
-                    .unwrap()
+                    .map_or(u64::MAX, |f| f["id"].as_u64().unwrap())
             };
             let mut out = vec![0u8; 4096];
             let mut res = Res::default();
@@ -158,7 +162,15 @@ mod imp {
                 v
             };
             let person = person_args();
-            let (echo, bday, nap) = (id("echo_int"), id("birthday"), id("nap"));
+            let (echo, bday, nap, apply) = (id("echo_int"), id("birthday"), id("nap"), id("apply"));
+            // `apply(host function 1, 7)`.
+            let apply_args = {
+                let mut v = vec![1u8, 1u8];
+                v.extend_from_slice(&1u64.to_le_bytes());
+                v.push(1);
+                v.extend_from_slice(&7i64.to_le_bytes());
+                v
+            };
             let fd = wake_fd();
             let mut one = || match what {
                 "int" => {
@@ -207,6 +219,35 @@ mod imp {
                         };
                         libc::poll(&raw mut pfd, 1, 1000);
                     }
+                }
+                "callback" => {
+                    let mut rc = call_sync(
+                        0,
+                        apply,
+                        apply_args.as_ptr(),
+                        apply_args.len(),
+                        0,
+                        out.as_mut_ptr(),
+                        out.len(),
+                        &raw mut res,
+                    );
+                    while rc == 6 {
+                        // One argument, an int: answer it doubled.
+                        let x = i64::from_le_bytes(out[5..13].try_into().unwrap());
+                        let mut answer = vec![2u8];
+                        answer.extend_from_slice(&(x * 2).to_le_bytes());
+                        rc = reply_sync(
+                            res.reply,
+                            0,
+                            answer.as_ptr(),
+                            answer.len(),
+                            out.as_mut_ptr(),
+                            out.len(),
+                            &raw mut res,
+                        );
+                    }
+                    assert_eq!((rc, res.status), (0, 0));
+                    assert_eq!(i64::from_le_bytes(out[..8].try_into().unwrap()), 14);
                 }
                 other => panic!("unknown benchmark {other}"),
             };
