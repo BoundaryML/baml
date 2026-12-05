@@ -409,7 +409,7 @@ unsafe fn call_host(
     //    before every check: a wake that is not for this wait (none should
     //    come) only makes the task check and park again.
     let mut w = worker;
-    let (status, data) = loop {
+    let (status, data, pins) = loop {
         // SAFETY: only this task and its waker touch the flag.
         unsafe { (*task).io_notified.store(false, Ordering::SeqCst) };
         if let Some(r) = slot.take_result() {
@@ -426,6 +426,9 @@ unsafe fn call_host(
             return w;
         }
     };
+    // The handles the host named in the reply stay pinned until the value is
+    // built and stored (the guard unpins as this function returns).
+    let _pins = PinGuard(lib.handles(), pins);
     // 4. Check and build the answer on the live worker; store or throw it
     //    before anything else allocates. Host values in it report to the
     //    running call.
@@ -548,4 +551,15 @@ unsafe fn call_host(
         }
     }
     w
+}
+
+/// Gives back the pins of a host reply's handles when dropped.
+#[cfg(target_arch = "aarch64")]
+struct PinGuard<'a>(&'a crate::handles::HandleTable, Vec<u64>);
+
+#[cfg(target_arch = "aarch64")]
+impl Drop for PinGuard<'_> {
+    fn drop(&mut self) {
+        self.0.unpin(&self.1);
+    }
 }
