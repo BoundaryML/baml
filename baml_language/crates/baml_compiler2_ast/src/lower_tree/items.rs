@@ -246,6 +246,8 @@ impl<'t> Items<'t> {
                 DirectiveKind::TaggedString
                 | DirectiveKind::TracePassthrough
                 | DirectiveKind::InClassOnly
+                | DirectiveKind::TrustMeBro
+                | DirectiveKind::TrustMeBroSuspend
                 | DirectiveKind::Trace => continue,
             };
             directives = directives.with(directive);
@@ -541,6 +543,13 @@ impl<'t> Items<'t> {
         let docstring = self.docstring(func.docs);
         let header_title = self.header_title(func.docs);
         let is_tagged_template_tag = self.has_directive(func.docs, DirectiveKind::TaggedString);
+        let trust_me_bro = if self.has_directive(func.docs, DirectiveKind::TrustMeBroSuspend) {
+            Some(ast::TrustMeBroKind::Suspend)
+        } else if self.has_directive(func.docs, DirectiveKind::TrustMeBro) {
+            Some(ast::TrustMeBroKind::Sync)
+        } else {
+            None
+        };
         let trace_hook = self.trace_hook(func.docs);
         let explicit_trace_passthrough =
             self.has_directive(func.docs, DirectiveKind::TracePassthrough);
@@ -563,6 +572,7 @@ impl<'t> Items<'t> {
             docstring,
             header_title,
             is_tagged_template_tag,
+            trust_me_bro,
             directives,
             trace_hook,
             span,

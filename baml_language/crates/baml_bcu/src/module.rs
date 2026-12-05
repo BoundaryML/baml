@@ -1355,6 +1355,20 @@ impl Validator<'_> {
                 self.validate_operand(value, local_count, capture_count, context)?;
                 self.validate_operand(ctx_op, local_count, capture_count, context)?;
             }
+            Terminator::HeapCall {
+                type_args,
+                args,
+                destination,
+                ..
+            } => {
+                for ta in type_args {
+                    self.validate_operand(ta, local_count, capture_count, context)?;
+                }
+                for arg in args {
+                    self.validate_operand(arg, local_count, capture_count, context)?;
+                }
+                Self::validate_place(destination, local_count, capture_count, context)?;
+            }
         }
         Ok(())
     }
@@ -1525,6 +1539,11 @@ impl Validator<'_> {
                 self.check_template(template, context)?;
                 if let Some(ty) = scoped_ty {
                     self.check_runtime_ty(ty, context)?;
+                }
+            }
+            Rvalue::Heap { args, .. } => {
+                for arg in args {
+                    self.validate_operand(arg, local_count, capture_count, context)?;
                 }
             }
         }

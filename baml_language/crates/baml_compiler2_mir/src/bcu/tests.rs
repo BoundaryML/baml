@@ -30,7 +30,7 @@ use crate::OptLevel;
 
 #[salsa::db]
 #[derive(Clone)]
-struct BridgeTestDb {
+pub(crate) struct BridgeTestDb {
     storage: salsa::Storage<BridgeTestDb>,
     next_file_id: Arc<AtomicU32>,
     roots: Option<SourceRootTable>,
@@ -39,7 +39,7 @@ struct BridgeTestDb {
 }
 
 impl BridgeTestDb {
-    fn new_with_stdlib() -> (Self, Vec<(String, SourceRoot)>) {
+    pub(crate) fn new_with_stdlib() -> (Self, Vec<(String, SourceRoot)>) {
         let mut db = Self {
             storage: salsa::Storage::default(),
             next_file_id: Arc::new(AtomicU32::new(0)),
@@ -179,7 +179,7 @@ impl BridgeTestDb {
         named_roots
     }
 
-    fn add_package(
+    pub(crate) fn add_package(
         &mut self,
         path: impl Into<PathBuf>,
         kind: SourceRootKind,
@@ -209,7 +209,7 @@ impl BridgeTestDb {
         root
     }
 
-    fn add_file(
+    pub(crate) fn add_file(
         &mut self,
         root: SourceRoot,
         path: impl Into<PathBuf>,

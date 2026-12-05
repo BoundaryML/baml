@@ -411,7 +411,10 @@ pub(crate) fn never_continuation<'db>(
     }
     let dead = push_block_like(body, at);
     body.blocks[dead.0].terminator = Some(Terminator::Unreachable);
-    (Place::Local(push_local(lookup, body, RuntimeTy::Never)), dead)
+    (
+        Place::Local(push_local(lookup, body, RuntimeTy::Never)),
+        dead,
+    )
 }
 
 /// Whether `function` is declared to return `never`, once the aliases of

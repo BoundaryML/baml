@@ -48,7 +48,15 @@ class Array<T> {
     /// let rows = baml.Array.filled(3, shared);   // every slot is `shared` itself
     /// rows[0].push(1);                      // rows is now [[1], [1], [1]]
     /// ```
-    rust function filled(length: int, value: T) -> T[] throws never
+    //baml:trust_me_bro
+    function filled(length: int, value: T) -> T[] throws never {
+        `
+            bb0: {
+                _0 = heap.array_filled(copy _1, copy _2);
+                return;
+            }
+        `
+    }
 
     /// Returns an array of `length` elements, where element `i` is `f(i)`.
     ///
@@ -82,7 +90,15 @@ class Array<T> {
 
     /// Returns the number of elements. `O(1)` — the length is stored, not
     /// counted.
-    rust function length(self) -> int throws never
+    //baml:trust_me_bro
+    function length(self) -> int throws never {
+        `
+            bb0: {
+                _0 = len(_1);
+                return;
+            }
+        `
+    }
 
     /// Returns the element at `index`, or `null` if out of bounds.
     ///
@@ -101,12 +117,26 @@ class Array<T> {
     /// [10, 20, 30].at(-1)   // 30
     /// [10, 20, 30].at(99)   // null
     /// ```
-    rust function at(self, index: int) -> T? throws never
+    function at(self, index: int) -> T? throws never {
+        let n = self.length();
+        let i = if (index < 0) { index + n } else { index };
+        if (i < 0 || i >= n) {
+            return null;
+        }
+        self[i]
+    }
 
     /// Appends `item` to the end of the array and returns the new length.
     /// Amortized `O(1)`.
-    //rust:gc
-    rust function push(self, item: T) -> int throws never
+    //baml:trust_me_bro
+    function push(self, item: T) -> int throws never {
+        `
+            bb0: {
+                _0 = heap.array_push(copy _1, copy _2);
+                return;
+            }
+        `
+    }
 
     /// Removes and returns the last element, or `null` if the array is empty.
     /// `O(1)` — the inverse of `push`.
@@ -114,8 +144,15 @@ class Array<T> {
     /// When `T` is nullable, `null` means either "the array was empty" or "the
     /// last element was `null`". Drive a drain loop off `length()` in that
     /// case.
-    //rust:gc
-    rust function pop(self) -> T? throws never
+    //baml:trust_me_bro
+    function pop(self) -> T? throws never {
+        `
+            bb0: {
+                _0 = heap.array_pop(copy _1);
+                return;
+            }
+        `
+    }
 
     /// Removes and returns the element at `index`, or `null` if out of bounds.
     ///
@@ -130,12 +167,27 @@ class Array<T> {
     /// xs.remove_at(-1)  // 30   xs is now [10]
     /// xs.remove_at(99)  // null
     /// ```
-    //rust:gc
-    rust function remove_at(self, index: int) -> T? throws never
+    //baml:trust_me_bro
+    function remove_at(self, index: int) -> T? throws never {
+        `
+            bb0: {
+                _0 = heap.array_remove_at(copy _1, copy _2);
+                return;
+            }
+        `
+    }
 
     /// Returns the elements of `self` followed by the elements of `other`.
     /// Neither input is mutated.
-    rust function concat(self, other: T[]) -> T[] throws never
+    //baml:trust_me_bro
+    function concat(self, other: T[]) -> T[] throws never {
+        `
+            bb0: {
+                _0 = heap.array_concat(copy _1, copy _2);
+                return;
+            }
+        `
+    }
 
     /// Calls `fn` once for each element, left to right.
     function for_each<E>(self, fn: (T) -> void throws E) -> void throws E {
@@ -196,7 +248,15 @@ class Array<T> {
     /// let reversed = arr.reverse();
     /// assert.equal(reversed, [3, 2, 1]);
     /// ```
-    rust function reverse(self) -> T[] throws never
+    //baml:trust_me_bro
+    function reverse(self) -> T[] throws never {
+        `
+            bb0: {
+                _0 = heap.array_reverse(copy _1);
+                return;
+            }
+        `
+    }
 
     // `sort()` is no longer a method of `Array<T>`: it is provided by the
     // `Sortable` interface (`baml/sortable.baml`), blanket-implemented for
@@ -342,7 +402,15 @@ class Array<T> {
     /// [1, 2, 3].slice(-2, 3)     // [2, 3]
     /// [1, 2, 3].slice(2, 1)      // []
     /// ```
-    rust function slice(self, start: int, end: int) -> T[] throws never
+    //baml:trust_me_bro
+    function slice(self, start: int, end: int) -> T[] throws never {
+        `
+            bb0: {
+                _0 = heap.array_slice(copy _1, copy _2, copy _3);
+                return;
+            }
+        `
+    }
 
     /// Joins the elements into one string, separated by `separator`.
     ///
@@ -358,9 +426,17 @@ class Array<T> {
     /// [1, 2, 3].join(",")  // "1,2,3"
     /// [true, false, true].join("||")  // "true||false||true"
     /// ```
-    //rust:gc
-    //rust:async
-    rust function join(self, separator: string) -> string throws never
+    //baml:trust_me_bro
+    function join(self, separator: string) -> string throws never {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call array_join(copy _1, copy _2) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
 
     /// Applies `f` to each element and returns the results, in order.
     ///
@@ -651,8 +727,15 @@ class Array<T> {
     /// The array object is emptied, not replaced, so every other reference to
     /// it observes the empty array too. Rebind to a fresh `[]` to leave the
     /// original alone.
-    //rust:gc
-    rust function clear(self) -> null throws never
+    //baml:trust_me_bro
+    function clear(self) -> null throws never {
+        `
+            bb0: {
+                _0 = heap.array_clear(copy _1);
+                return;
+            }
+        `
+    }
 
     /// Removes and returns the first element, or `null` if the array is empty.
     ///
@@ -667,8 +750,9 @@ class Array<T> {
     /// xs              // [2, 3]
     /// [].shift()      // null
     /// ```
-    //rust:gc
-    rust function shift(self) -> T? throws never
+    function shift(self) -> T? throws never {
+        self.remove_at(0)
+    }
 
     /// Inserts `item` at the front of the array and returns the new length.
     ///
@@ -681,8 +765,11 @@ class Array<T> {
     /// xs.unshift(1)   // 3   (new length)
     /// xs              // [1, 2, 3]
     /// ```
-    //rust:gc
-    rust function unshift(self, item: T) -> int throws never
+    function unshift(self, item: T) -> int throws never {
+        self.insert(item, 0) catch (e) {
+            _ => self.length(),
+        }
+    }
 
     /// Inserts `item` at index `idx` and returns the new length. `O(n)`, since
     /// the elements at `[idx, length())` shift one position right.
@@ -704,8 +791,17 @@ class Array<T> {
     /// xs.insert(9, -1)       // 5   inserts before the last; xs is now [1, 2, 3, 9, 4]
     /// xs.insert(0, 100)      // throws — idx beyond length
     /// ```
-    //rust:gc
-    rust function insert(self, item: T, idx: int) -> int throws root.errors.InvalidArgument
+    //baml:trust_me_bro
+    function insert(self, item: T, idx: int) -> int throws root.errors.InvalidArgument {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call array_insert(copy _1, copy _2, copy _3) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
 
     /// Replaces the elements at `[start, start + count)` with the contents of
     /// `replace`.
@@ -736,9 +832,19 @@ class Array<T> {
     /// xs.splice(-1, 1, [])         // removes the last element: [-1, 0, 9, 9, 9, 3]
     /// xs.splice(99, 0, [])         // throws — start out of range
     /// ```
-    //rust:gc
-    rust function splice(self, start: int, count: int, replace: T[]) -> null
+    //baml:trust_me_bro
+    function splice(self, start: int, count: int, replace: T[]) -> null
         throws root.errors.InvalidArgument
+    {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call array_splice(copy _1, copy _2, copy _3, copy _4) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
 }
 
 /// An insertion-ordered collection of key-value pairs.
@@ -768,15 +874,31 @@ class Array<T> {
 /// the way to tell the two apart.
 class Map<K extends root.Hash & root.ops.Equals, V> {
     /// Returns the number of entries. `O(1)`.
-    rust function length(self) -> int throws never
+    //baml:trust_me_bro
+    function length(self) -> int throws never {
+        `
+            bb0: {
+                _0 = len(_1);
+                return;
+            }
+        `
+    }
 
     /// Returns `true` if the map contains an entry for `key`. `O(1)`.
     ///
     /// Prefer this to `get(key) != null`: a key mapped to `null` is present,
     /// but `get` cannot say so.
-    //rust:gc
-    //rust:async
-    rust function has(self, key: K) -> bool throws never
+    //baml:trust_me_bro
+    function has(self, key: K) -> bool throws never {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call map_has(copy _1, copy _2) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
 
     /// Lazily yields keys in insertion order. The map is read as the iterator
     /// advances; call `collect()` to capture an array. The caller must prevent
@@ -805,7 +927,15 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// another task change the map between the two reads, and pair a key with
     /// a value it never had. The values are not copied: a reference type is
     /// shared with the map.
-    rust function _entries(self) -> unknown[] throws never
+    //baml:trust_me_bro
+    function _entries(self) -> unknown[] throws never {
+        `
+            bb0: {
+                _0 = heap.map_entries(copy _1);
+                return;
+            }
+        `
+    }
 
     /// Lazily yields `(key, value)` pairs in insertion order. Each pair is read
     /// when the iterator advances; creating the iterator does not copy entries.
@@ -817,7 +947,15 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
 
     /// (internal) Reads one insertion-ordered pair, or `null` past the end.
     /// The pair's declared slot types and reference sharing are preserved.
-    rust function _entry_at(self, index: int) -> (K, V)? throws never
+    //baml:trust_me_bro
+    function _entry_at(self, index: int) -> (K, V)? throws never {
+        `
+            bb0: {
+                _0 = heap.map_entry_at(copy _1, copy _2);
+                return;
+            }
+        `
+    }
 
     /// Builds a map from pairs in source order. A repeated key replaces its
     /// value while keeping its first insertion position. Source errors propagate.
@@ -852,9 +990,17 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// m.set("a", 1)         // null  (was absent)
     /// m.set("a", 2)         // 1     (returns the old value)
     /// ```
-    //rust:gc
-    //rust:async
-    rust function set(self, key: K, value: V) -> V? throws never
+    //baml:trust_me_bro
+    function set(self, key: K, value: V) -> V? throws never {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call map_set(copy _1, copy _2, copy _3) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
 
     /// Returns the value for `key`, or `null` if the key is absent. `O(1)`.
     ///
@@ -867,14 +1013,30 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// m.get("a")     // 1
     /// m.get("b")     // null
     /// ```
-    //rust:gc
-    //rust:async
-    rust function get(self, key: K) -> V? throws never
+    //baml:trust_me_bro
+    function get(self, key: K) -> V? throws never {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call map_get(copy _1, copy _2) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
 
     /// Reads `key`, raising `baml.panics.MapKeyNotFound` if it is absent.
-    //rust:gc
-    //rust:async
-    rust function index(self, key: K) -> V throws never
+    //baml:trust_me_bro
+    function index(self, key: K) -> V throws never {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call map_index(copy _1, copy _2) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
 
     /// Removes the entry for `key` and returns its value, or `null` if the key
     /// was absent.
@@ -890,9 +1052,17 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// m.delete("a")     // 1
     /// m.delete("a")     // null  (already gone)
     /// ```
-    //rust:gc
-    //rust:async
-    rust function delete(self, key: K) -> V? throws never
+    //baml:trust_me_bro
+    function delete(self, key: K) -> V? throws never {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call map_delete(copy _1, copy _2) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
 
     /// Returns the value for `key`, inserting `default` first if the key was
     /// absent. Python's
@@ -911,17 +1081,32 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// m.get_or_insert("k", 10)   // 10  (inserted)
     /// m.get_or_insert("k", 99)   // 10  (existing — `99` ignored)
     /// ```
-    //rust:gc
-    //rust:async
-    rust function get_or_insert(self, key: K, default: V) -> V throws never
+    //baml:trust_me_bro
+    function get_or_insert(self, key: K, default: V) -> V throws never {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call map_get_or_insert(copy _1, copy _2, copy _3) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
 
     /// Removes every entry, leaving `length() == 0`.
     ///
     /// The map object is emptied, not replaced, so every other reference to it
     /// observes the empty map too. Rebind to a fresh `{}` to leave the original
     /// alone.
-    //rust:gc
-    rust function clear(self) -> null throws never
+    //baml:trust_me_bro
+    function clear(self) -> null throws never {
+        `
+            bb0: {
+                _0 = heap.map_clear(copy _1);
+                return;
+            }
+        `
+    }
 }
 
 /// Summation for numeric arrays.

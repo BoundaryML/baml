@@ -8,6 +8,7 @@ mod ir;
 mod lower;
 pub mod memory;
 mod optimize;
+pub mod parse;
 pub mod pretty;
 mod reducible;
 mod signature;

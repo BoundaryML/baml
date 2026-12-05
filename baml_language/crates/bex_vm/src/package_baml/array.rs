@@ -241,19 +241,10 @@ pub(super) fn is_primitive_array_values(vm: &BexVm, values: &[Value]) -> bool {
 
 impl BamlClassArray for PackageBamlImpl {
     #[allow(clippy::cast_possible_wrap)]
-    fn length(array: ArrayView<'_>) -> i64 {
-        array.len() as i64
-    }
-
-    #[allow(clippy::cast_possible_wrap)]
     fn push(vm: &mut BexVm, array: &Value, item: &Value) -> Result<i64, VmRustFnError> {
         let mut array = vm.as_array_mut(array)?;
         array.push(*item);
         Ok(array.len() as i64)
-    }
-
-    fn at(array: ArrayView<'_>, index: i64) -> Option<Value> {
-        resolve_index(index, array.len()).map(|i| array[i])
     }
 
     /// Builds a new array of `length` elements, each equal to `value`.
@@ -311,22 +302,6 @@ impl BamlClassArray for PackageBamlImpl {
     fn clear(vm: &mut BexVm, array: &Value) -> Result<(), VmRustFnError> {
         vm.as_array_mut(array)?.clear();
         Ok(())
-    }
-
-    fn shift(vm: &mut BexVm, array: &Value) -> Result<Option<Value>, VmRustFnError> {
-        let mut array = vm.as_array_mut(array)?;
-        Ok(if array.is_empty() {
-            None
-        } else {
-            Some(array.remove(0))
-        })
-    }
-
-    #[allow(clippy::cast_possible_wrap)]
-    fn unshift(vm: &mut BexVm, array: &Value, item: &Value) -> Result<i64, VmRustFnError> {
-        let mut array = vm.as_array_mut(array)?;
-        array.insert(0, *item);
-        Ok(array.len() as i64)
     }
 
     #[allow(clippy::cast_possible_wrap)]

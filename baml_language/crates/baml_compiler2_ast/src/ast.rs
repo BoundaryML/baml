@@ -1838,6 +1838,10 @@ pub struct FunctionDef {
     /// tags (a tag name immediately followed by a backtick literal), and
     /// their first parameter must be `body: (...) -> TaggedString`.
     pub is_tagged_template_tag: bool,
+    /// When this fn is preceded by `//baml:trust_me_bro` or
+    /// `//baml:trust_me_bro(suspend)`, its body is a single literal string
+    /// containing inline MIR.
+    pub trust_me_bro: Option<TrustMeBroKind>,
     /// The `//rust:` directives a rust function is declared with. They feed
     /// Rust binding generation only and stop at the AST.
     pub directives: RustDirectives,
@@ -1845,6 +1849,15 @@ pub struct FunctionDef {
     pub trace_hook: Option<TraceHookDirective>,
     pub span: TextRange,
     pub name_span: TextRange,
+}
+
+/// Kind of `//baml:trust_me_bro` inline-MIR directive attached to a function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrustMeBroKind {
+    /// `//baml:trust_me_bro` — synchronous inline MIR (must not call any suspending op).
+    Sync,
+    /// `//baml:trust_me_bro(suspend)` — inline MIR invoking a suspending op (forbidden in `$init`).
+    Suspend,
 }
 
 /// A `//rust:` directive on a rust function: how its Rust method is bound.

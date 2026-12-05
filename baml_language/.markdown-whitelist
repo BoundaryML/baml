@@ -32,6 +32,7 @@ ARCHITECTURE_MINI.md
 ARCHITECTURE.md
 FUNCTION_SPEC_STREAMING_DESIGN.md
 architecture/test-profiles.md
+crates/baml_builtins2/STDLIB_RUBRIC.md
 
 # Type System Documentation
 TYPE_SYSTEM.md

@@ -192,6 +192,11 @@ pub fn walk_rvalue_places<'a>(rvalue: &'a Rvalue, f: &mut impl FnMut(&'a Place))
         Rvalue::MakeGenericFunctionFromValue { value, .. } => {
             walk_operand_places(value, f);
         }
+        Rvalue::Heap { args, .. } => {
+            for arg in args {
+                walk_operand_places(arg, f);
+            }
+        }
     }
 }
 
@@ -266,7 +271,8 @@ pub fn walk_rvalue_type_slots(rvalue: &Rvalue, f: &mut impl FnMut(u32)) {
         | Rvalue::IsOmitted(_)
         | Rvalue::Take(_)
         | Rvalue::TraceHookSettings { .. }
-        | Rvalue::CurrentPackage => {}
+        | Rvalue::CurrentPackage
+        | Rvalue::Heap { .. } => {}
         Rvalue::MakeBoundMethod { frame, .. } => match frame {
             crate::BoundFrame::Receiver => {}
             crate::BoundFrame::Explicit(type_arg_templates) => {
@@ -336,7 +342,8 @@ pub fn for_each_rvalue_template_mut(rvalue: &mut Rvalue, f: &mut impl FnMut(&mut
         | Rvalue::IsOmitted(_)
         | Rvalue::Take(_)
         | Rvalue::TraceHookSettings { .. }
-        | Rvalue::CurrentPackage => {}
+        | Rvalue::CurrentPackage
+        | Rvalue::Heap { .. } => {}
         Rvalue::MakeBoundMethod { frame, .. } => match frame {
             crate::BoundFrame::Receiver => {}
             crate::BoundFrame::Explicit(type_arg_templates) => {
@@ -380,7 +387,8 @@ pub fn for_each_terminator_template_mut(
         | Terminator::Await { .. }
         | Terminator::Spawn { .. }
         | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => {}
+        | Terminator::Rethrow { .. }
+        | Terminator::HeapCall { .. } => {}
     }
 }
 
@@ -415,7 +423,8 @@ pub fn walk_terminator_type_slots(terminator: &Terminator, f: &mut impl FnMut(u3
         // A spawned plan carries its future's types as values.
         | Terminator::Spawn { .. }
         | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => {}
+        | Terminator::Rethrow { .. }
+        | Terminator::HeapCall { .. } => {}
     }
 }
 
@@ -626,6 +635,12 @@ pub fn rvalue_reads(rvalue: &Rvalue, track_type_slots: bool) -> Resources {
         Rvalue::VirtualFieldAccess { .. } => out.heap = true,
         // The impl registry, which a runtime registration extends.
         Rvalue::SatisfiesBound { .. } => out.heap = true,
+        Rvalue::Heap { op, .. } => {
+            out.heap = true;
+            if op.has_side_effects() {
+                out.order = true;
+            }
+        }
         Rvalue::Use(_)
         | Rvalue::Narrow(_)
         | Rvalue::Widen(_)
@@ -698,7 +713,9 @@ pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> Resource
                 out.order = true;
             }
             // The evaluation may trap, and the trap is an event.
-            if matches!(value, Rvalue::TraceHookSettings { .. }) {
+            if matches!(value, Rvalue::TraceHookSettings { .. })
+                || matches!(value, Rvalue::Heap { op, .. } if op.has_side_effects())
+            {
                 out.heap = true;
                 out.order = true;
             } else if rvalue_can_trap(value) {
@@ -759,7 +776,8 @@ pub fn terminator_clobbers(model: ClobberModel, terminator: &Terminator) -> Reso
         Terminator::Call { destination, .. }
         | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
-        | Terminator::Await { destination, .. } => {
+        | Terminator::Await { destination, .. }
+        | Terminator::HeapCall { destination, .. } => {
             place_writes(destination, &mut out);
             out.heap = true;
             out.order = true;
@@ -831,6 +849,7 @@ pub fn rvalue_allocates_identity(rvalue: &Rvalue) -> bool {
         | Rvalue::MakeGenericFunctionFromValue { .. }
         | Rvalue::LoadType { .. }
         | Rvalue::CurrentPackage => false,
+        Rvalue::Heap { op, .. } => op.has_side_effects() || op.may_gc(),
     }
 }
 
@@ -910,7 +929,8 @@ pub fn rvalue_can_trap(rvalue: &Rvalue) -> bool {
         | Rvalue::LoadType { .. }
         | Rvalue::IsOmitted(_)
         | Rvalue::Take(_)
-        | Rvalue::CurrentPackage => false,
+        | Rvalue::CurrentPackage
+        | Rvalue::Heap { .. } => false,
     }
 }
 

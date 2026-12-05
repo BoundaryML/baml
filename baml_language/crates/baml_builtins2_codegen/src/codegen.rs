@@ -2614,8 +2614,8 @@ mod tests {
             generate_native_trait_for("reflect", &reflect_builtins, &reflect_class_defs);
 
         assert!(
-            output.contains("fn length(array: ArrayView<'_>) -> i64;"),
-            "BamlClassArray should have bare `length` method:\n{output}"
+            output.contains("fn reverse(array: ArrayView<'_>) -> Vec<Value>;"),
+            "BamlClassArray should have bare `reverse` method:\n{output}"
         );
         assert!(
             output.contains("fn to_lower_case(string: &bex_str::BexStr) -> bex_str::BexStr;"),
@@ -2743,7 +2743,7 @@ mod tests {
         );
         let length = builtins
             .iter()
-            .find(|b| b.path == "baml.Array.length")
+            .find(|b| b.path == "baml.String.length")
             .unwrap();
         assert!(
             !NativeEntry::of(length, "baml").reads_type_args,

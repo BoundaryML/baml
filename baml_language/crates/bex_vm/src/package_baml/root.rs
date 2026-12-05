@@ -167,14 +167,6 @@ impl BamlPackageBaml for PackageBamlImpl {
         );
         Ok(subject.is_none_or(bex_vm_types::CleanupSubject::begin))
     }
-
-    /// `baml._trunc_to_int(value)` — saturating truncation toward zero (formerly
-    /// the public `baml.math.trunc`). Rust's `as` cast saturates to the `i64`
-    /// range and maps NaN to `0`; never throws.
-    #[allow(clippy::cast_possible_truncation)]
-    fn _trunc_to_int(value: f64) -> i64 {
-        value as i64
-    }
 }
 
 /// Whether `value`'s runtime type carries a `baml.ToString` override.
@@ -1146,25 +1138,4 @@ fn deep_copy_value_recursive(
             Value::object(new_ptr)
         }
     })
-}
-
-#[cfg(test)]
-mod trunc_to_int_tests {
-    use super::{BamlPackageBaml, PackageBamlImpl};
-
-    /// `_trunc_to_int` must preserve the old `baml.math.trunc` semantics exactly:
-    /// truncate toward zero, saturate to the `i64` range, map NaN to `0`, and
-    /// never throw.
-    #[test]
-    fn trunc_to_int_saturating_semantics() {
-        assert_eq!(PackageBamlImpl::_trunc_to_int(3.7), 3);
-        assert_eq!(PackageBamlImpl::_trunc_to_int(-3.7), -3);
-        assert_eq!(PackageBamlImpl::_trunc_to_int(3.0), 3);
-        assert_eq!(PackageBamlImpl::_trunc_to_int(0.0), 0);
-        assert_eq!(PackageBamlImpl::_trunc_to_int(-0.0), 0);
-        // NaN maps to 0; ±∞ saturate to the i64 bounds (Rust's `as` cast).
-        assert_eq!(PackageBamlImpl::_trunc_to_int(f64::NAN), 0);
-        assert_eq!(PackageBamlImpl::_trunc_to_int(f64::INFINITY), i64::MAX);
-        assert_eq!(PackageBamlImpl::_trunc_to_int(f64::NEG_INFINITY), i64::MIN);
-    }
 }
