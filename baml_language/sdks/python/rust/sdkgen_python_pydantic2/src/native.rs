@@ -549,15 +549,26 @@ pub(crate) fn render_codecs(
     }
     out.push_str("    return None\n\n");
 
-    // Every function type a supported function takes or returns whole.
+    // Every function type a supported function takes or returns whole, with
+    // one site of it (describe name, parameter index or -1 for the result):
+    // the runtime binds it to the describe type at that site, where union
+    // members are in the order the library indexes them (a key sorts them).
     let mut fn_specs: Vec<NFn> = Vec::new();
-    for (fqn, _, _) in &ctx.functions {
+    let mut fn_sites: Vec<(String, Option<usize>)> = Vec::new();
+    for (fqn, dname, _) in &ctx.functions {
         let f = plan.function(fqn).expect("supported");
-        for t in f.params.iter().map(|(_, t)| t).chain([&f.ret]) {
+        let positions = f
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, (_, t))| (Some(i), t))
+            .chain([(None, &f.ret)]);
+        for (pos, t) in positions {
             if let NTy::Function(sig) = t
                 && !fn_specs.contains(sig)
             {
                 fn_specs.push((**sig).clone());
+                fn_sites.push((dname.clone(), pos));
             }
         }
     }
@@ -568,6 +579,7 @@ pub(crate) fn render_codecs(
         out: String::new(),
         n: 0,
         fn_specs: &fn_specs,
+        fn_sites: &fn_sites,
     };
 
     // Class codecs.
@@ -697,6 +709,8 @@ struct Gen<'a> {
     n: usize,
     /// Function types whole parameters and results have (`F{k}`).
     fn_specs: &'a [NFn],
+    /// One site of each (describe name, parameter index or -1).
+    fn_sites: &'a [(String, Option<usize>)],
 }
 
 impl Gen<'_> {
@@ -1081,11 +1095,14 @@ impl Gen<'_> {
             .iter()
             .map(|(n, _)| n.as_deref().map_or_else(|| "None".to_string(), py_string))
             .collect();
+        let (site, pos) = &self.fn_sites[k];
+        let pos = pos.map_or_else(|| "-1".to_string(), |i| i.to_string());
         writeln!(
             self.out,
-            "F{k} = FnSpec(({}), fr{k}, {throws}, fa{k}, {})\n",
+            "F{k} = FnSpec(({}), fr{k}, {throws}, fa{k}, {}, ({}, {pos}))\n",
             py_tuple_items(names.into_iter()),
-            py_string(&NTy::Function(Box::new(sig.clone())).key(&self.ctx.plan))
+            py_string(&NTy::Function(Box::new(sig.clone())).key(&self.ctx.plan)),
+            py_string(site),
         )
         .unwrap();
     }
