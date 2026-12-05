@@ -873,6 +873,12 @@ pub(crate) fn block_on<F: Future>(future: F, deadline: Option<Instant>) -> Optio
         if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
             return Some(out);
         }
+        // After every pending poll, whatever the flag says: a future that
+        // wakes itself before returning `Pending` sets the flag every time,
+        // and the wait below would never be reached.
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            return None;
+        }
         while !signal.woken.swap(false, Ordering::Acquire) {
             match deadline {
                 None => std::thread::park(),

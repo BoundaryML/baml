@@ -514,6 +514,26 @@ impl Future for ThreadSleep {
     }
 }
 
+/// A future that wakes itself and returns `Pending`: `left` more times
+/// (for ever when `None`), then `value`.
+struct SelfWaking {
+    left: Option<u64>,
+    value: i64,
+}
+
+impl Future for SelfWaking {
+    type Output = i64;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i64> {
+        match self.left {
+            Some(0) => return Poll::Ready(self.value),
+            Some(n) => self.left = Some(n - 1),
+            None => {}
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+}
+
 /// A value whose `Drop` panics.
 struct PanicOnDrop;
 impl Drop for PanicOnDrop {
@@ -669,6 +689,34 @@ fn lifetime_cases() {
         matches!(r, Some((true, t)) if t < Duration::from_secs(2)),
         r,
     );
+
+    // A callback future that wakes itself for ever: the sync call still
+    // ends at its deadline.
+    let r = within(10, || {
+        let start = Instant::now();
+        let r = apply_sync_with_options(
+            |_x: i64| SelfWaking { left: None, value: 0 },
+            1,
+            BamlOptions::new().timeout_ms(300),
+        );
+        (is_deadline(&r), start.elapsed())
+    });
+    check(
+        "deadline of a sync call whose async callback wakes itself for ever",
+        matches!(r, Some((true, t)) if t < Duration::from_secs(2)),
+        r,
+    );
+    // One that wakes itself a few thousand times, then finishes before the
+    // deadline: its value, not Cancelled.
+    let r = within(10, || {
+        apply_sync_with_options(
+            |x: i64| SelfWaking { left: Some(5000), value: x + 1 },
+            41,
+            BamlOptions::new().timeout_ms(5000),
+        )
+        .map_err(|e| e.to_string())
+    });
+    check("self-waking callback that finishes keeps its value", r == Some(Ok(42)), r);
 
     // A spawned task's async callback still running when the call returns
     // is answered; the task goes on and calls `g`.
