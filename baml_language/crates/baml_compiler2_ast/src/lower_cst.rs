@@ -327,7 +327,13 @@ pub fn init_test_key_from_path(path: &std::path::Path) -> String {
             }
         })
         .collect();
-    if key != stem || path.extension().is_some_and(|ext| ext != "baml") {
+    // A clean key that already ends like a hashed one is hashed too, so no
+    // clean key equals a hashed one.
+    let looks_hashed = key.len() > 9 && {
+        let (head, tail) = key.split_at(key.len() - 8);
+        head.ends_with('_') && tail.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    if key != stem || looks_hashed || path.extension().is_some_and(|ext| ext != "baml") {
         // FNV-1a: stable across builds and platforms, unlike `DefaultHasher`.
         let full = path.to_string_lossy().replace('\\', "/");
         let hash = full.bytes().fold(0x811c_9dc5_u32, |h, b| {
@@ -699,6 +705,12 @@ mod test_owner_tests {
             .map(|p| init_test_key_from_path(Path::new(p)))
             .collect();
         assert_eq!(keys[0], "a_b");
+        // A file named after another's hashed key does not take that key.
+        let hashed = &keys[2];
+        assert_ne!(
+            init_test_key_from_path(Path::new(&format!("{hashed}.baml"))),
+            *hashed
+        );
         for (i, a) in keys.iter().enumerate() {
             assert!(a.starts_with("a_b"), "{a}");
             for b in &keys[i + 1..] {

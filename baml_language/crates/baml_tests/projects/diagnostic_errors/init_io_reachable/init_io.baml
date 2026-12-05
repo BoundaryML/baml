@@ -148,3 +148,10 @@ const RegisteredCallback = register(
     StoringRegistry {},
     () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } },
 );
+
+// ── Tainted: a lambda called in place calls the callback it is handed ────────
+function apply_inline(f: () -> string) -> string {
+    ((g) -> { g() })(f)
+}
+
+const FromInlineLambda = apply_inline(() -> { baml.env.get_or_panic("HOME") });

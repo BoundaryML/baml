@@ -1,6 +1,6 @@
 ---
 source: crates/baml_test_impact/tests/corpus.rs
-assertion_line: 640
+assertion_line: 645
 expression: "lines.join(\"\\n\")"
 ---
 rwe g0 ns_ai_usage/ai_usage.baml::test:"a client's own call and its delegate's both count"
@@ -5956,13 +5956,13 @@ rwe g0 ns_task_report/task_report.baml::test:"the report names both deadlocks wh
 --- g0 ns_test_block_locals/test_block_locals.baml::test:"test_block_local_union_typed"
 --- g0 ns_test_impact/retain_sites.baml::test:"retain_sites keeps nothing when nothing changed"
 --- g0 ns_test_impact/retain_sites.baml::test:"retain_sites keeps the selected sites and every site it did not analyze"
---- g0 ns_test_runners/runners.baml::test:"fail fast stops at the first failure"
+rw- g0 ns_test_runners/runners.baml::test:"fail fast stops at the first failure"
 rw- g0 ns_test_runners/runners.baml::test:"pass rate tolerates a minority"
---- g0 ns_test_runners/runners.baml::test:"quorum shortfall"
---- g0 ns_test_runners/runners.baml::test:"quorum"
---- g0 ns_test_runners/runners.baml::test:"retry exhausted"
---- g0 ns_test_runners/runners.baml::test:"retry"
---- g0 ns_test_runners/runners.baml::test:"sequential preserves order"
+rw- g0 ns_test_runners/runners.baml::test:"quorum shortfall"
+rw- g0 ns_test_runners/runners.baml::test:"quorum"
+rw- g0 ns_test_runners/runners.baml::test:"retry exhausted"
+rw- g0 ns_test_runners/runners.baml::test:"retry"
+rw- g0 ns_test_runners/runners.baml::test:"sequential preserves order"
 --- g0 ns_throw_context/throw_context.baml::test:"throw_context_alias_in_union_and_container"
 --- g0 ns_throw_context/throw_context.baml::test:"throw_context_alias_union_and_branches"
 --- g0 ns_throw_context/throw_context.baml::test:"throw_context_empty_array"

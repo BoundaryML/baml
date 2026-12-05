@@ -1660,3 +1660,104 @@ async fn run_filtered_names_skips_after_a_verdict_only_failure() {
         "{report:?}"
     );
 }
+
+/// Leaves of `Sequential` testsets hold the run's slots: with one slot, two
+/// such testsets do not run leaves at the same time.
+#[tokio::test]
+async fn run_filtered_sequential_testsets_share_the_slot_budget() {
+    let source = r#"
+        function slow() -> null {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(300));
+            null
+        }
+        testset "one" with testing.Sequential() {
+            test "a" { slow() }
+            test "b" { slow() }
+        }
+        testset "two" with testing.Sequential() {
+            test "c" { slow() }
+            test "d" { slow() }
+        }
+    "#;
+    let started = std::time::Instant::now();
+    let report = scheduled(source, &[], "off", 1).await;
+    assert_eq!(int_field(&report, "passed"), 4, "{report:?}");
+    // Four 300ms leaves, one at a time.
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(1100),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// A testset a custom runner starts after the cutoff does not expand or run
+/// its own runner.
+#[tokio::test]
+async fn run_filtered_skips_a_custom_runner_testset_after_the_cutoff() {
+    let source = format!(
+        r#"{}
+        function Boom() -> testing.TestSetRunner {{
+            (children) -> testing.TestSetReport {{ baml.sys.panic("ran after the cutoff") }}
+        }}
+        testset "manual" with Manual() {{
+            testset "inner" with Boom() {{
+                test "a" {{ assert.is_true(true) }}
+            }}
+        }}
+        test "first" {{
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+            assert.is_true(false)
+        }}
+        "#,
+        manual_runner("pass", 400)
+    );
+    let report = scheduled(
+        &source,
+        &[("root::manual::inner::a", 0.5), ("root::first", 1.0)],
+        "immediate",
+        2,
+    )
+    .await;
+    assert_eq!(
+        names_field(&report, "failed_names"),
+        ["root::first"],
+        "{report:?}"
+    );
+    assert_eq!(
+        names_field(&report, "skipped_names"),
+        ["root::manual::inner::a"],
+        "{report:?}"
+    );
+}
+
+/// A literal test inside a testset with a computed name takes the priority
+/// the change analysis files under `*`.
+#[tokio::test]
+async fn run_filtered_ranks_a_test_under_a_computed_testset_name() {
+    let source = r#"
+        test "first" { assert.is_true(false) }
+        testset `dyn ${1}` {
+            test "inner" { assert.is_true(false) }
+        }
+        test "low" { assert.is_true(true) }
+    "#;
+    let report = scheduled(
+        source,
+        &[
+            ("root::first", 1.0),
+            ("root::*::inner", 0.9),
+            ("root::low", 0.1),
+        ],
+        "tiered",
+        1,
+    )
+    .await;
+    let mut failed = names_field(&report, "failed_names");
+    failed.sort();
+    assert_eq!(failed, ["root::dyn 1::inner", "root::first"], "{report:?}");
+    assert_eq!(
+        names_field(&report, "skipped_names"),
+        ["root::low"],
+        "{report:?}"
+    );
+}

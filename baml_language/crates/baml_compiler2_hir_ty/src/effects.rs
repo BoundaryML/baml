@@ -212,12 +212,15 @@ pub struct BodyAnalysis<'db> {
     /// The same for the calls in the function's parameter defaults, which
     /// live in their own expression arena.
     pub default_call_effects: HashMap<ExprId, Effects<'db>>,
-    /// The parameters running the body certainly calls (or hands to a callee
-    /// that certainly calls them): an under-approximation of the
-    /// [`Hole::Param`]s of `effects`, which also count a callable merely
-    /// handed to code the analysis cannot see (an interface method, a served
-    /// package, a `may_yield` native). For consumers where a false positive
-    /// rejects a valid program ([`callback_arguments`]).
+    /// The parameters running the body calls, directly or through a callee
+    /// the analysis can see: the [`Hole::Param`]s of `effects` less those
+    /// only handed to code it cannot see (an interface method, a served
+    /// package), which may only store them. For [`callback_arguments`], where
+    /// a false positive rejects a valid program.
+    ///
+    /// Not path-sensitive: a call under a branch counts as made, and so does
+    /// one of a value the alias analysis merges with the parameter (a
+    /// factory's result built from it).
     pub called_params: HashSet<Name>,
 }
 
@@ -1041,7 +1044,7 @@ struct Walker<'a, 'db> {
     calls: RefCell<Option<HashMap<(ExprId, FileScopeId), Effects<'db>>>>,
     /// Computing [`BodyAnalysis::called_params`]: a callable handed to code
     /// the analysis cannot see is not counted as called, and a callee's
-    /// parameters count only when it certainly calls them.
+    /// parameters count only when they are in its `called_params`.
     definite: Cell<bool>,
 }
 
@@ -1483,6 +1486,28 @@ impl<'db> Walker<'_, 'db> {
         flows: &mut FlowList<'db>,
         unions: &mut Vec<(usize, usize)>,
     ) {
+        // A lambda called in place: its parameters hold the arguments, so a
+        // call of one inside reaches what the caller passed (and, in the
+        // definite pass, the caller's own parameters).
+        if matches!(self.body.exprs[callee], Expr::Lambda(_))
+            && let Some(inner) = self.index.lambda_scope(self.key(scope, callee))
+        {
+            for (&binding, &class) in &self.class_of {
+                if binding.scope == inner
+                    && let BindingKind::Parameter(index) = binding.kind
+                    && let Some(arg) = args.get(index)
+                {
+                    flows.push((
+                        class,
+                        FlowAt::Value {
+                            expr: arg.expr,
+                            scope,
+                            write: false,
+                        },
+                    ));
+                }
+            }
+        }
         let resolution = self.inference.callee_resolution(callee);
         let mut handed: Vec<ExprId> = args.iter().map(|arg| arg.expr).collect();
         // A method is handed its receiver; a function value read from a field
@@ -2089,7 +2114,7 @@ pub enum Callback {
     Untraced,
 }
 
-/// For each parameter `func` certainly calls
+/// For each parameter `func` calls through code the analysis can see
 /// ([`BodyAnalysis::called_params`]), what the call `call` binds to it. A parameter the plan leaves unbound is an
 /// optional callback left out (`null`), which runs nothing; a call without a
 /// plan (ill-formed) hands over every argument.

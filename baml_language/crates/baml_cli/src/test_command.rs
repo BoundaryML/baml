@@ -663,7 +663,15 @@ impl TestArgs {
         };
         let priorities = match ranking.map(std::thread::JoinHandle::join) {
             None => Vec::new(),
-            Some(Ok(priorities)) => priorities?,
+            Some(Ok(Ok(priorities))) => priorities,
+            // Ranking only orders the run: an error (a revision missing from
+            // the checkout, say) must not stop it.
+            Some(Ok(Err(e))) => {
+                reporter.warning(format_args!(
+                    "test prioritization failed: {e:#}; running tests in registration order"
+                ));
+                Vec::new()
+            }
             Some(Err(_)) => {
                 warn_analysis_panicked(
                     &reporter,
@@ -1109,21 +1117,37 @@ fn attach_priorities(report: &mut TestReport, priorities: &[(String, f64)]) {
         .map(|(id, priority)| (id.as_str(), *priority))
         .collect();
     // As the runtime's `_Schedule.priority_of` reads them: exactly, then a
-    // repeat's `name#<n>` as `name`, then a computed name as `parent::*`.
+    // repeat's `name#<n>` as `name`, then a computed name through a pattern
+    // with `*` segments (`root::*::inner`).
     let lookup = |id: &str| -> f64 {
         by_id
             .get(id)
             .or_else(|| id.rsplit_once('#').and_then(|(base, _)| by_id.get(base)))
-            .or_else(|| {
-                id.rsplit_once("::")
-                    .and_then(|(parent, _)| by_id.get(format!("{parent}::*").as_str()))
-            })
             .copied()
+            .or_else(|| {
+                priorities
+                    .iter()
+                    .filter(|(pattern, _)| pattern.contains('*') && pattern_matches(pattern, id))
+                    .map(|&(_, p)| p)
+                    .reduce(f64::max)
+            })
             .unwrap_or(0.0)
     };
     for test in &mut report.tests {
         test.priority = Some(lookup(test.id.as_str()));
     }
+}
+
+/// Whether the change analysis's id `pattern` names the runtime id `id`,
+/// segment by segment: `*` stands for any one computed name, and `x` also
+/// matches a repeat `x#<n>`. Mirrors `testing._pattern_matches`.
+fn pattern_matches(pattern: &str, id: &str) -> bool {
+    let want: Vec<&str> = pattern.split("::").collect();
+    let have: Vec<&str> = id.split("::").collect();
+    want.len() == have.len()
+        && want.iter().zip(&have).all(|(w, h)| {
+            *w == "*" || w == h || h.strip_prefix(w).is_some_and(|rest| rest.starts_with('#'))
+        })
 }
 
 /// Record the selected `--list` IDs.
@@ -1847,6 +1871,15 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(consume(parsed), (1, 1, 1, 3, true));
+    }
+
+    #[test]
+    fn a_computed_name_pattern_matches_at_any_depth() {
+        assert!(pattern_matches("root::*::inner", "root::dyn 1::inner"));
+        assert!(pattern_matches("root::set::*", "root::set::case 3"));
+        assert!(pattern_matches("root::*::inner", "root::dyn::inner#2"));
+        assert!(!pattern_matches("root::*::inner", "root::dyn::other"));
+        assert!(!pattern_matches("root::*", "root::a::b"));
     }
 
     #[test]

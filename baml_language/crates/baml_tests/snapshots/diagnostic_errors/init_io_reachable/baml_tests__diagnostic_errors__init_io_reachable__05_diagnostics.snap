@@ -1,5 +1,6 @@
 ---
 source: crates/baml_tests/src/generated_tests.rs
+assertion_line: 16319
 ---
 === COMPILER2 DIAGNOSTICS ===
   [type] E0163
@@ -72,4 +73,13 @@ source: crates/baml_tests/src/generated_tests.rs
      ╭─[init_io.baml:124:46]
  124 │ const FromHelperCallback = apply_now(() -> { baml.env.get_or_panic("HOME") });
      ·                                              ─────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `FromInlineLambda` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
+  │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:157:47]
+ 157 │ const FromInlineLambda = apply_inline(() -> { baml.env.get_or_panic("HOME") });
+     ·                                               ─────────────────────
      ╰────

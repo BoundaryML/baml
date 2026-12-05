@@ -570,6 +570,21 @@ function _testset_child(
         test_run: run,
         is_container: true,
         run: () -> ChildReport {
+            // A custom runner can call `run` without asking `admit`: a
+            // testset the cutoff has passed does not expand or run its own
+            // runner.
+            if (!schedule.admits(priority)) {
+                run.unreserve(ts.name);
+                return TestSetReport {
+                    outcome: "skip",
+                    passed: 0,
+                    failed: 0,
+                    total: 0,
+                    failed_names: [],
+                    results: [],
+                    result_names: [],
+                };
+            }
             // A collector that throws has no children to signal, so the
             // testset signals for it, as a runner signals its verdict.
             let expansion_failed = false;
@@ -624,6 +639,21 @@ function _testset_child_selected(
         test_run: run,
         is_container: true,
         run: () -> ChildReport {
+            // A custom runner can call `run` without asking `admit`: a
+            // testset the cutoff has passed does not expand or run its own
+            // runner.
+            if (!schedule.admits(priority)) {
+                run.unreserve(ts.name);
+                return TestSetReport {
+                    outcome: "skip",
+                    passed: 0,
+                    failed: 0,
+                    total: 0,
+                    failed_names: [],
+                    results: [],
+                    result_names: [],
+                };
+            }
             // A collector that throws has no children to signal, so the
             // testset signals for it, as a runner signals its verdict.
             let expansion_failed = false;
@@ -908,23 +938,37 @@ class _Schedule {
                 return p;
             }
         }
-        // A name computed at run time: the change analysis files it under
-        // `parent::*`.
-        if let at: int = name.last_index_of("::") {
-            if let p: float = self.priorities.get(name.slice(0, at) + "::*") {
-                return p;
+        // A name computed at run time: the change analysis files it under a
+        // pattern with a `*` segment (`root::*::inner`).
+        let best = -1.0;
+        for (let key in self.priorities.keys()) {
+            if (key.includes("*") && root._pattern_matches(key, name, false)) {
+                let p = self.priorities.get(key) ?? 0.0;
+                if (p > best) {
+                    best = p;
+                } else {
+                    null
+                }
+            } else {
+                null
             }
+        }
+        if (best >= 0.0) {
+            return best;
         }
         self.testset_priority_of(name)
     }
 
-    /// A testset's priority: its strongest leaf's. Never the exact entry for
-    /// `name`, which is a test's when a test shares the testset's name.
+    /// A testset's priority: its strongest leaf's, counting leaves filed
+    /// under a computed (`*`) segment. Never the exact entry for `name`,
+    /// which is a test's when a test shares the testset's name.
     function testset_priority_of(self, name: string) -> float {
         let prefix = name + "::";
         let best = 0.0;
         for (let key in self.priorities.keys()) {
-            if (key.starts_with(prefix)) {
+            let beneath = key.starts_with(prefix)
+                || (key.includes("*") && root._pattern_matches(key, name, true));
+            if (beneath) {
                 let p = self.priorities.get(key) ?? 0.0;
                 if (p > best) {
                     best = p;
@@ -963,6 +1007,31 @@ class _Schedule {
             null
         })
     }
+}
+
+/// (internal) Whether the change analysis's id `pattern` names the runtime id
+/// `name`: segment by segment (`::`), where `*` stands for any one computed
+/// name and `x` also matches a repeat `x#<n>`. With `beneath`, `pattern` need
+/// only extend `name` (a leaf beneath the testset `name`).
+function _pattern_matches(pattern: string, name: string, beneath: bool) -> bool {
+    let want = pattern.split("::");
+    let have = name.split("::");
+    let fits = if (beneath) {
+        want.length() > have.length()
+    } else {
+        want.length() == have.length()
+    };
+    if (!fits) {
+        return false;
+    }
+    for (let i = 0; i < have.length(); i += 1) {
+        let w = want[i];
+        let h = have[i];
+        if (w != "*" && w != h && !h.starts_with(w + "#")) {
+            return false;
+        }
+    }
+    true
 }
 
 /// (internal) A schedule from the CLI's parallel priority arrays.

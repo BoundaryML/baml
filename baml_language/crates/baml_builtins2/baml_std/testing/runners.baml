@@ -131,7 +131,26 @@ function _run_children_sequential(children: TestSetChild[], fail_fast: bool) -> 
         if (!(child.admit)()) {
             continue;
         }
+        // A leaf holds one of the run's slots while it runs, as under the
+        // parallel dispatcher, so `--max-concurrency` holds across testsets.
+        let run = child.test_run;
+        let leaf = !child.is_container;
+        if (leaf) {
+            run.acquire(child.name, child.priority);
+            // The cutoff may have risen while this leaf waited for a slot.
+            if (!(child.admit)()) {
+                run.release();
+                continue;
+            }
+        } else {
+            null
+        }
         let report = (child.run)();
+        if (leaf) {
+            run.release();
+        } else {
+            null
+        }
         named_results.push((child.name, report));
         let outcome = match (report) {
             let r: TestReport => r.outcome,
