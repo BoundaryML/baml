@@ -24,7 +24,6 @@ use std::collections::HashMap;
 use baml_base::Name;
 use baml_compiler2_hir::item_data::impl_block_data;
 use baml_compiler2_hir_ty::{
-    extern_loc::ClassRef,
     impls::{ResolvedImplFacts, resolve_impl},
     layout,
 };
@@ -32,8 +31,8 @@ use baml_type::interned::{InferInterface, Ty};
 
 use super::inline::{defines, terminator_defines};
 use crate::{
-    AggregateKind, BlockId, Local, MirFunctionBody, Operand, Place, Rvalue, StatementKind,
-    Terminator, TyTemplate, TyTemplateInterface,
+    AggregateKind, BcuLookup, BlockId, Local, MirFunctionBody, Operand, Place, Rvalue,
+    StatementKind, Terminator, TyTemplate, TyTemplateInterface, TypeDefId,
 };
 
 /// The most statements and terminators copied to give each way into a join
@@ -50,14 +49,14 @@ const MAX_TRACE: usize = 64;
 const MAX_COPIES: usize = 8;
 
 /// A class a value is known to be an instance of, with its type arguments.
-pub(super) struct KnownClass<'db> {
-    pub(super) class: ClassRef<'db>,
+pub(super) struct KnownClass {
+    pub(super) class: TypeDefId,
     pub(super) args: Vec<TyTemplate>,
 }
 
 /// Where following a receiver back ended.
-enum Trace<'db> {
-    Known(KnownClass<'db>),
+enum Trace {
+    Known(KnownClass),
     /// At the start of `chain[0]`, which more than one block leads into,
     /// still looking for `local`. `chain` runs from there to the site.
     Join {
@@ -69,7 +68,7 @@ enum Trace<'db> {
 
 /// Each block's predecessors, without repeats. A block's handler is a
 /// successor of it: a throw anywhere in the block continues there.
-fn predecessors(body: &MirFunctionBody<'_>) -> Vec<Vec<BlockId>> {
+fn predecessors(body: &MirFunctionBody) -> Vec<Vec<BlockId>> {
     let mut predecessors: Vec<Vec<BlockId>> = vec![Vec::new(); body.blocks.len()];
     for block in &body.blocks {
         let successors = block
@@ -90,12 +89,12 @@ fn predecessors(body: &MirFunctionBody<'_>) -> Vec<Vec<BlockId>> {
 
 /// Follow `local` back from just before statement `end` of `block` to the
 /// class literal it was built by.
-fn trace<'db>(
-    body: &MirFunctionBody<'db>,
+fn trace(
+    body: &MirFunctionBody,
     predecessors: &[Vec<BlockId>],
     (mut block, mut end): (BlockId, usize),
     mut local: Local,
-) -> Trace<'db> {
+) -> Trace {
     let mut chain = vec![block];
     for _ in 0..MAX_TRACE {
         let statements = &body.blocks[block.0].statements[..end];
@@ -171,14 +170,14 @@ fn trace<'db>(
 ///
 /// May copy blocks to get there (see the module docs), in which case the
 /// copies' size is added to `growth`. The site itself stays where it is.
-pub(super) fn class_of<'db>(
-    body: &mut MirFunctionBody<'db>,
+pub(super) fn class_of(
+    body: &mut MirFunctionBody,
     arity: usize,
     at: (BlockId, usize),
-    receiver: &Operand<'db>,
+    receiver: &Operand,
     growth: &mut usize,
     budget: usize,
-) -> Option<KnownClass<'db>> {
+) -> Option<KnownClass> {
     let (Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))) = receiver else {
         return None;
     };
@@ -219,16 +218,12 @@ pub(super) fn class_of<'db>(
 /// A parameter is written by the caller as well and a captured local by any
 /// closure holding its cell, so neither qualifies. A store into a field of
 /// the instance does not change which instance the local holds.
-fn only_class<'db>(
-    body: &MirFunctionBody<'db>,
-    arity: usize,
-    mut local: Local,
-) -> Option<KnownClass<'db>> {
+fn only_class(body: &MirFunctionBody, arity: usize, mut local: Local) -> Option<KnownClass> {
     for _ in 0..MAX_COPIES {
         if local.0 <= arity || body.locals[local.0].is_captured {
             return None;
         }
-        let mut only: Option<&Rvalue<'db>> = None;
+        let mut only: Option<&Rvalue> = None;
         let mut writes = 0;
         for block in &body.blocks {
             if block.landing.is_some_and(|landing| {
@@ -291,7 +286,7 @@ fn only_class<'db>(
 /// the one of the way that kept `chain` itself. `None` when nothing was
 /// copied.
 fn split(
-    body: &mut MirFunctionBody<'_>,
+    body: &mut MirFunctionBody,
     preds: &[Vec<BlockId>],
     local: Local,
     chain: &[BlockId],
@@ -411,7 +406,7 @@ fn split(
 /// literal or a copy of the local one was built under, and every other
 /// mention of it is after that in the same way or in the chain.
 fn renamable(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     local: Local,
     chain: &[BlockId],
     ways: &[BlockId],
@@ -479,21 +474,21 @@ fn renamable(
 
 /// The checker's view of `class` and `interface`, when both are whole types.
 fn goal<'db>(
-    db: &'db dyn crate::Db,
-    class: &KnownClass<'db>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    class: &KnownClass,
     interface: &TyTemplateInterface,
 ) -> Option<(Ty, InferInterface)> {
     let plain = |template: &TyTemplate| {
         template
             .is_fully_concrete()
-            .then(|| template.to_display_ty())
+            .then(|| lookup.resolve_template(template).to_display_ty())
     };
     let concrete = baml_type::Ty::Class(
-        layout::class_head(db, class.class),
+        lookup.resolve_type_def(class.class)?,
         class.args.iter().map(plain).collect::<Option<_>>()?,
     );
     let interface = InferInterface::new(
-        interface.name.clone(),
+        lookup.resolve_type_def(interface.name)?,
         interface
             .generics
             .iter()
@@ -509,23 +504,22 @@ fn goal<'db>(
 }
 
 /// `class` as a type in the frame its arguments are read in.
-pub(super) fn class_ty(db: &dyn crate::Db, class: &KnownClass<'_>) -> TyTemplate {
-    TyTemplate::class(
-        baml_compiler2_hir_ty::layout::class_head(db, class.class),
-        class.args.clone().into(),
-    )
+pub(super) fn class_ty(class: &KnownClass) -> TyTemplate {
+    TyTemplate::class(class.class, class.args.clone().into())
 }
 
 /// The slot of `class` that `interface`'s field `field` is linked to: the
 /// class field its `implements` block names for it, or the class field of
 /// the same name.
 pub(super) fn field_slot<'db>(
-    db: &'db dyn crate::Db,
-    class: &KnownClass<'db>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    class: &KnownClass,
     interface: &TyTemplateInterface,
     field: &Name,
 ) -> Option<usize> {
-    let (concrete, goal) = goal(db, class, interface)?;
+    let db = lookup.db();
+    let class_ref = lookup.resolve_class(class.class)?;
+    let (concrete, goal) = goal(lookup, class, interface)?;
     let resolved = resolve_impl(db, &concrete, &goal)?;
     let ResolvedImplFacts::Source { block, .. } = resolved.facts else {
         return None;
@@ -536,6 +530,6 @@ pub(super) fn field_slot<'db>(
         .iter()
         .find(|link| link.interface_field == *field)
         .map_or(field, |link| &link.class_field);
-    let slot = layout::class_field_index(db, class.class, class_field)?;
+    let slot = layout::class_field_index(db, class_ref, class_field)?;
     usize::try_from(slot).ok()
 }
