@@ -49,6 +49,11 @@ pub(crate) struct Analysis {
     /// type is `baml_bridge::Json`, which reads a missing key as `null`
     /// only with `serde(default)`.
     json_aliases: HashSet<Name>,
+    /// Which back end the SDK is generated for.
+    pub(crate) backend: crate::Backend,
+    /// The native back end's function and type tables, filled while
+    /// emitting (empty for the bridge back end).
+    pub(crate) native: crate::native::Tables,
 }
 
 impl Analysis {
@@ -181,10 +186,25 @@ impl<'a> ClassShape<'a> {
 
 /// Analyze the pool. Returns the analysis plus one warning per skipped
 /// class or type alias (functions warn separately at emission time).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn analyze(
     pool: &SymbolPool,
     convention: NamingConvention,
 ) -> (Analysis, Vec<SkipWarning>) {
+    analyze_for(pool, convention, crate::Backend::Bridge)
+}
+
+/// [`analyze`] for a back end. The native back end skips, in the same
+/// fixpoint, what its library cannot carry yet: classes that cross as
+/// handles (opaque, streams, specs, prompts, host values), generic classes,
+/// and the recursive `json` alias. It accepts `unknown` fields, which cross
+/// self-describing as `baml_bridge::Value`.
+pub(crate) fn analyze_for(
+    pool: &SymbolPool,
+    convention: NamingConvention,
+    backend: crate::Backend,
+) -> (Analysis, Vec<SkipWarning>) {
+    let native = backend == crate::Backend::Native;
     let mut warnings = Vec::new();
 
     // Deterministic iteration everywhere: sort by Name.
@@ -238,6 +258,36 @@ pub(crate) fn analyze(
             .map(baml_base::Name::as_str)
             .collect();
         let shape = ClassShape::of(class);
+        if native {
+            let reason = match shape {
+                ClassShape::Opaque | ClassShape::Bridged => Some(
+                    "native back end: the class crosses as a handle, which the library cannot carry yet"
+                        .to_string(),
+                ),
+                ClassShape::Fields(_) if !class_params.is_empty() => Some(
+                    "native back end: generic classes are not supported yet (the library \
+                     refuses every class with type parameters)"
+                        .to_string(),
+                ),
+                // The library treats a class with a private field (a name
+                // starting with `_`) as opaque: it will cross as a handle.
+                ClassShape::Fields(properties) => properties
+                    .iter()
+                    .find(|p| p.name.as_str().starts_with('_'))
+                    .map(|p| {
+                        format!(
+                            "native back end: the class has a private field `{}`, so the \
+                             library treats it as opaque (a handle), which it cannot carry yet",
+                            p.name
+                        )
+                    }),
+                ClassShape::Media => None,
+            };
+            if let Some(reason) = reason {
+                warnings.push(SkipWarning::new(name, reason));
+                continue;
+            }
+        }
         let properties = match shape {
             ClassShape::Fields(properties) => properties,
             ClassShape::Opaque => &[],
@@ -259,7 +309,7 @@ pub(crate) fn analyze(
         };
         let mut class_deps = Vec::new();
         let unsupported = properties.iter().find_map(|prop| {
-            field_deps(&prop.ty, &class_params, &mut class_deps)
+            field_deps(&prop.ty, &class_params, native, &mut class_deps)
                 .err()
                 .map(|reason| (prop.name.as_str(), reason))
         });
@@ -315,6 +365,13 @@ pub(crate) fn analyze(
         // The stdlib's recursive `json` alias maps onto `baml_bridge::Json`
         // rather than a Rust `type` of its expansion, so it is always
         // representable and depends on nothing.
+        if crate::translate_ty::is_canonical_json(name) && native {
+            warnings.push(SkipWarning::new(
+                name,
+                "native back end: `json` (a recursive alias) has no form in the library's byte format yet",
+            ));
+            continue;
+        }
         if crate::translate_ty::is_canonical_json(name) {
             deps.insert(name, Vec::new());
             alive.insert((*name).clone());
@@ -330,7 +387,7 @@ pub(crate) fn analyze(
         let mut alias_deps = Vec::new();
         // Aliases carry no type parameters of their own in the current
         // scope, so no TypeVar is ever in scope for their right-hand side.
-        match field_deps(&alias.resolves_to, &[], &mut alias_deps) {
+        match field_deps(&alias.resolves_to, &[], native, &mut alias_deps) {
             Err(reason) => warnings.push(SkipWarning::new(name, reason)),
             Ok(()) => {
                 deps.insert(name, alias_deps);
@@ -473,7 +530,7 @@ pub(crate) fn analyze(
         .collect();
     let scc = compute_sccs(&class_edges);
 
-    let names = RustNames::build(pool, &emitted, convention);
+    let names = RustNames::build_for(pool, &emitted, convention, backend);
 
     // Emitted type names per module, for synthesized-name de-collision.
     let mut type_names_by_leaf: HashMap<Vec<String>, HashSet<String>> = HashMap::new();
@@ -535,6 +592,8 @@ pub(crate) fn analyze(
                 .map(|(name, class)| ((*name).clone(), class.crossing))
                 .collect(),
             json_aliases,
+            backend,
+            native: crate::native::Tables::default(),
         },
         warnings,
     )
@@ -547,7 +606,12 @@ pub(crate) fn analyze(
 /// `translate_ty` — the two must agree, and the emission path re-checks
 /// through `translate_ty` so a disagreement fails codegen loudly rather
 /// than emitting broken code.
-fn field_deps(ty: &Ty, generic_params: &[&str], deps: &mut Vec<Name>) -> Result<(), String> {
+fn field_deps(
+    ty: &Ty,
+    generic_params: &[&str],
+    native: bool,
+    deps: &mut Vec<Name>,
+) -> Result<(), String> {
     match ty {
         Ty::Int
         | Ty::Bigint
@@ -557,26 +621,26 @@ fn field_deps(ty: &Ty, generic_params: &[&str], deps: &mut Vec<Name>) -> Result<
         | Ty::Null
         | Ty::Literal(..)
         | Ty::Uint8Array => Ok(()),
-        Ty::List(inner) => field_deps(inner, generic_params, deps),
+        Ty::List(inner) => field_deps(inner, generic_params, native, deps),
         Ty::Map { key, value, .. } => {
             match key.as_ref() {
                 Ty::String => {}
                 other => return Err(format!("unsupported map key type: {other}")),
             }
-            field_deps(value, generic_params, deps)
+            field_deps(value, generic_params, native, deps)
         }
         Ty::Union(items) => {
             let (arms, _) = crate::unions::strip_null(items);
             match arms.as_slice() {
                 // Pure optionality (or the degenerate all-null union).
                 [] => Ok(()),
-                [only] => field_deps(only, generic_params, deps),
+                [only] => field_deps(only, generic_params, native, deps),
                 arms => {
                     if let Some(reason) = crate::unions::shape_error(arms) {
                         return Err(reason);
                     }
                     for arm in arms {
-                        field_deps(arm, generic_params, deps)?;
+                        field_deps(arm, generic_params, native, deps)?;
                     }
                     Ok(())
                 }
@@ -587,7 +651,7 @@ fn field_deps(ty: &Ty, generic_params: &[&str], deps: &mut Vec<Name>) -> Result<
                 return Err(reason);
             }
             for item in items {
-                field_deps(item, generic_params, deps)?;
+                field_deps(item, generic_params, native, deps)?;
             }
             Ok(())
         }
@@ -597,7 +661,7 @@ fn field_deps(ty: &Ty, generic_params: &[&str], deps: &mut Vec<Name>) -> Result<
         Ty::Class(name, args) => {
             deps.push(name.clone());
             for arg in args {
-                field_deps(arg, generic_params, deps)?;
+                field_deps(arg, generic_params, native, deps)?;
             }
             Ok(())
         }
@@ -609,7 +673,16 @@ fn field_deps(ty: &Ty, generic_params: &[&str], deps: &mut Vec<Name>) -> Result<
         }
         // `baml.json.json` is `baml_bridge::Json`, with or without its
         // alias item in the pool.
-        Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name) => Ok(()),
+        Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name) => {
+            if native {
+                Err(
+                    "native back end: `json` has no form in the library's byte format yet"
+                        .to_string(),
+                )
+            } else {
+                Ok(())
+            }
+        }
         // Alias references: representable iff the alias item itself is
         // emitted.
         Ty::TypeAlias(name) => {
@@ -630,6 +703,8 @@ fn field_deps(ty: &Ty, generic_params: &[&str], deps: &mut Vec<Name>) -> Result<
             }
         }
         Ty::Media(kind) => Err(format!("unsupported type: media ({kind})")),
+        // On the native back end an `unknown` crosses self-describing.
+        Ty::Unknown if native => Ok(()),
         Ty::Unknown => Err("unsupported type: unknown".to_string()),
         Ty::Function { .. } => Err("unsupported type: function".to_string()),
         Ty::Future(..) => Err("unsupported type: future handle".to_string()),

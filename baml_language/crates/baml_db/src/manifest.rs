@@ -180,6 +180,11 @@ pub struct GeneratorManifest {
     /// union. Larger unions use `any`. Go-only; defaults to 3.
     pub max_typed_union_arity: Option<Spanned<i64>>,
 
+    /// How the generated SDK calls BAML: `"bridge"` (the default: an embedded
+    /// engine) or `"native"` (a library built by `baml pack --native
+    /// --shared`). Validated per target by `generate.rs`.
+    pub backend: Option<Spanned<String>>,
+
     #[serde(flatten)]
     pub unknown: IndexMap<String, toml::Value>,
 }

@@ -1,0 +1,287 @@
+//! The load-time check of an SDK against a library.
+//!
+//! The SDK ships a shape string per function and per type (see
+//! `sdkgen_rust/src/native.rs`, `write_shape`). Here they are parsed and
+//! compared structurally with the library's `describe`. Both sides list a
+//! union flat (format 3: members inlined through aliases and optionals,
+//! duplicates dropped, null hoisted to one presence byte), so the two must
+//! be equal. Anything else is a mismatch: the function or type is never
+//! used, and a call or decode that reaches it fails with the reason.
+
+use crate::{library::Linked, value::DescribedTy};
+
+/// A type as the SDK spells it in a shape string.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ShapeTy {
+    Int,
+    Float,
+    Bool,
+    Null,
+    String,
+    Bytes,
+    BigInt,
+    Unknown,
+    /// A literal, as spelled (`"red"`, `7`, `true`).
+    Literal(String),
+    /// A class or enum, by qualified name.
+    Named(String),
+    Optional(Box<ShapeTy>),
+    List(Box<ShapeTy>),
+    Map(Box<ShapeTy>, Box<ShapeTy>),
+    Tuple(Vec<ShapeTy>),
+    Union(Vec<ShapeTy>),
+}
+
+/// A parsed type shape: a class's fields or an enum's variants.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TypeShape {
+    Class(Vec<(String, ShapeTy)>),
+    Enum(Vec<String>),
+}
+
+/// A parsed function shape.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FunctionShape {
+    /// (name, has default, type)
+    pub(crate) params: Vec<(String, bool, ShapeTy)>,
+    pub(crate) returns: ShapeTy,
+}
+
+struct Parser<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(s: &'a str) -> Self {
+        Self {
+            s: s.as_bytes(),
+            i: 0,
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.s.get(self.i).copied()
+    }
+
+    fn eat(&mut self, lit: &str) -> bool {
+        if self.s[self.i..].starts_with(lit.as_bytes()) {
+            self.i += lit.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, lit: &str) -> Option<()> {
+        self.eat(lit).then_some(())
+    }
+
+    fn word(&mut self) -> &'a str {
+        let start = self.i;
+        while let Some(c) = self.peek() {
+            if c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c == b'$' || c == b'@' {
+                self.i += 1;
+            } else {
+                break;
+            }
+        }
+        std::str::from_utf8(&self.s[start..self.i]).unwrap_or("")
+    }
+
+    /// A literal as spelled: a Rust-`Debug` string (quotes included), or a
+    /// number or bool up to the next delimiter.
+    fn literal(&mut self) -> Option<String> {
+        let start = self.i;
+        if self.peek() == Some(b'"') {
+            self.i += 1;
+            while let Some(c) = self.peek() {
+                self.i += 1;
+                match c {
+                    b'\\' => self.i += 1,
+                    b'"' => break,
+                    _ => {}
+                }
+            }
+        } else {
+            while let Some(c) = self.peek() {
+                if b",|>)?[]}".contains(&c) {
+                    break;
+                }
+                self.i += 1;
+            }
+        }
+        std::str::from_utf8(self.s.get(start..self.i)?)
+            .ok()
+            .map(str::to_string)
+    }
+
+    fn ty(&mut self) -> Option<ShapeTy> {
+        let mut t = self.base()?;
+        loop {
+            if self.eat("?") {
+                t = ShapeTy::Optional(Box::new(t));
+            } else if self.eat("[]") {
+                t = ShapeTy::List(Box::new(t));
+            } else {
+                return Some(t);
+            }
+        }
+    }
+
+    fn list(&mut self, sep: &str, close: &str) -> Option<Vec<ShapeTy>> {
+        let mut items = Vec::new();
+        if self.eat(close) {
+            return Some(items);
+        }
+        loop {
+            items.push(self.ty()?);
+            if self.eat(close) {
+                return Some(items);
+            }
+            self.expect(sep)?;
+        }
+    }
+
+    fn base(&mut self) -> Option<ShapeTy> {
+        if self.eat("<") {
+            return self.list("|", ">").map(ShapeTy::Union);
+        }
+        if self.eat("(") {
+            return self.list(",", ")").map(ShapeTy::Tuple);
+        }
+        if self.eat("map<") {
+            let k = self.ty()?;
+            self.expect(",")?;
+            let v = self.ty()?;
+            self.expect(">")?;
+            return Some(ShapeTy::Map(Box::new(k), Box::new(v)));
+        }
+        if self.eat("lit:") {
+            return self.literal().map(ShapeTy::Literal);
+        }
+        if self.eat("@") {
+            return Some(ShapeTy::Named(self.word().to_string()));
+        }
+        Some(match self.word() {
+            "int" => ShapeTy::Int,
+            "float" => ShapeTy::Float,
+            "bool" => ShapeTy::Bool,
+            "null" => ShapeTy::Null,
+            "string" => ShapeTy::String,
+            "bytes" => ShapeTy::Bytes,
+            "bigint" => ShapeTy::BigInt,
+            "unknown" => ShapeTy::Unknown,
+            _ => return None,
+        })
+    }
+
+    fn done(&self) -> bool {
+        self.i == self.s.len()
+    }
+}
+
+/// One type, as a shape spells it.
+pub(crate) fn parse_ty(shape: &str) -> Option<ShapeTy> {
+    let mut p = Parser::new(shape);
+    let ty = p.ty()?;
+    p.done().then_some(ty)
+}
+
+pub(crate) fn parse_function(shape: &str) -> Option<FunctionShape> {
+    let mut p = Parser::new(shape);
+    p.expect("(")?;
+    let mut params = Vec::new();
+    if !p.eat(")") {
+        loop {
+            let has_default = p.eat("?");
+            let name = p.word().to_string();
+            p.expect(":")?;
+            params.push((name, has_default, p.ty()?));
+            if p.eat(")") {
+                break;
+            }
+            p.expect(",")?;
+        }
+    }
+    p.expect("->")?;
+    let returns = p.ty()?;
+    p.done().then_some(FunctionShape { params, returns })
+}
+
+pub(crate) fn parse_type(shape: &str) -> Option<TypeShape> {
+    let mut p = Parser::new(shape);
+    if p.eat("#(") {
+        let mut variants = Vec::new();
+        if !p.eat(")") {
+            loop {
+                variants.push(p.word().to_string());
+                if p.eat(")") {
+                    break;
+                }
+                p.expect(",")?;
+            }
+        }
+        return p.done().then_some(TypeShape::Enum(variants));
+    }
+    p.expect("{")?;
+    let mut fields = Vec::new();
+    if !p.eat("}") {
+        loop {
+            let name = p.word().to_string();
+            p.expect(":")?;
+            fields.push((name, p.ty()?));
+            if p.eat("}") {
+                break;
+            }
+            p.expect(",")?;
+        }
+    }
+    p.done().then_some(TypeShape::Class(fields))
+}
+
+/// Whether the library type `lib` is the SDK's `sdk`. Classes and enums
+/// match by name here; their bodies are checked per type.
+pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
+    use DescribedTy as L;
+    use ShapeTy as S;
+    match (lib, sdk) {
+        (L::Int, S::Int)
+        | (L::Float, S::Float)
+        | (L::Bool, S::Bool)
+        | (L::Null, S::Null)
+        | (L::String, S::String)
+        | (L::Bytes, S::Bytes)
+        | (L::BigInt, S::BigInt)
+        | (L::Dynamic, S::Unknown) => true,
+        (L::Literal(v), S::Literal(s)) => crate::library::literal_spelling(v) == *s,
+        (L::BigIntLiteral(v), S::Literal(s)) => format!("{v}n") == *s,
+        (L::Class(id) | L::Enum(id), S::Named(name)) => linked
+            .described(*id)
+            .is_some_and(|def| def.qualified == *name),
+        (L::Optional(a), S::Optional(b)) | (L::List(a), S::List(b)) => same(a, b, linked),
+        (L::Map(k1, v1), S::Map(k2, v2)) => same(k1, k2, linked) && same(v1, v2, linked),
+        (L::Tuple(a), S::Tuple(b)) | (L::Union(a), S::Union(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y, linked))
+        }
+        _ => false,
+    }
+}
+
+/// The class and enum ids a library type mentions (not through class bodies).
+pub(crate) fn mentions(ty: &DescribedTy, out: &mut Vec<u32>) {
+    match ty {
+        DescribedTy::Class(id) | DescribedTy::Enum(id) => out.push(*id),
+        DescribedTy::Optional(a) | DescribedTy::List(a) => mentions(a, out),
+        DescribedTy::Map(k, v) => {
+            mentions(k, out);
+            mentions(v, out);
+        }
+        DescribedTy::Tuple(items) | DescribedTy::Union(items) => {
+            for t in items {
+                mentions(t, out);
+            }
+        }
+        _ => {}
+    }
+}

@@ -103,7 +103,8 @@ test_crate_exceptions = ["baml_tests"]
 embed_crates = ["bex_project"]
 # The Rust SDK runtime crate keeps the `bridge_rust` folder (mirroring
 # `bridge_python`/`bridge_nodejs`) while the published crate is `baml_bridge`.
-name_exceptions = { "bridge_rust" = "baml_bridge" }
+# Its native back-end counterpart, `bridge_native`, is the crate `baml_native`.
+name_exceptions = { "bridge_rust" = "baml_bridge", "bridge_native" = "baml_native" }
 
 # baml-specific dependency rules
 [[namespaces.dependency_rules]]
