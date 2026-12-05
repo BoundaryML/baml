@@ -101,8 +101,9 @@ function         baml.fs.metadata                 <builtin>/baml/ns_fs/fs.baml:2
 function         baml.fs.rename                   <builtin>/baml/ns_fs/fs.baml:236
 function         baml.fs.canonicalize             <builtin>/baml/ns_fs/fs.baml:241
 function         baml.fs.write_atomic             <builtin>/baml/ns_fs/fs.baml:247
-class            baml.fs.Lock                     <builtin>/baml/ns_fs/fs.baml:253
-function         baml.fs.lock                     <builtin>/baml/ns_fs/fs.baml:262
+function         baml.fs.make_temp_dir            <builtin>/baml/ns_fs/fs.baml:261
+class            baml.fs.Lock                     <builtin>/baml/ns_fs/fs.baml:269
+function         baml.fs.lock                     <builtin>/baml/ns_fs/fs.baml:278
 enum             baml.future.State                <builtin>/baml/ns_future/future.baml:19
 class            baml.future.Future               <builtin>/baml/ns_future/future.baml:26
 class            baml.future.Success              <builtin>/baml/ns_future/future.baml:119

@@ -1,53 +1,6 @@
 // Claude Code CLI internals: prompt assembly, the outcome envelope, the
 // process run, and result normalization.
 
-/// The journal as labeled text. Claude Code's -p mode takes one prompt, so
-/// the conversation folds into it; the CLI's own session state is unused.
-function transcript_text(j: ai.Journal) -> string {
-    let lines: string[] = [];
-    for (let e in j.entries()) {
-        match (e) {
-            // The CLI takes text only: `text()` renders a media block as a
-            // readable `[image]`-style placeholder.
-            let u: ai.events.UserMessage => {
-                lines.push(`user: ${u.text()}`);
-            },
-            let a: ai.events.AssistantMessage => {
-                for (let b in a.content) {
-                    match (b) {
-                        let t: ai.content.Text => {
-                            lines.push(`assistant: ${t.text}`);
-                        },
-                        let c: ai.content.ToolUse => {
-                            let call = baml.json.stringify({
-                                "id": c.id,
-                                "name": c.name,
-                                "args": baml.json.from(c.args),
-                            });
-                            lines.push(`assistant tool_call: ${call}`);
-                        },
-                        _ => { null },
-                    };
-                }
-            },
-            let done: ai.events.ToolCompleted => {
-                lines.push(`tool result id=${done.id} is_error=false: ${done.text()}`);
-            },
-            let failed: ai.events.ToolFailed => {
-                lines.push(
-                    `tool result id=${failed.id} is_error=true: ${failed.message}`,
-                );
-            },
-            _ => { null },
-        };
-    }
-    if (lines.length() == 0) {
-        ""
-    } else {
-        `\n\nConversation so far:\n${lines.join("\n")}`
-    }
-}
-
 /// {outcome: anyOf [T-schema, calls-schema]} — the constrained output that
 /// lets one CLI run return either the final result or BAML tool calls. T's
 /// $defs lift to the envelope root so its $refs stay valid.
@@ -100,37 +53,12 @@ function _type_schema(t: string) -> map<string, unknown> {
 }
 
 /// The envelope protocol, appended to the prompt when BAML tools are active.
-/// The guidance about never repeating a successful call is load-bearing:
-/// each invoke is a fresh CLI process, and the conversation text is the only
-/// memory it has.
 function tool_protocol(tb: ai.tools.Toolbox) -> string {
-    let catalog: json[] = [];
-    for (let t in tb.list()) {
-        catalog.push({
-            "name": t.name,
-            "description": t.description,
-            "parameters": baml.json.from(t.input_schema),
-        });
-    }
-    `
-        \n\nThe output contract is one object with an outcome field. Set outcome
-        to either the final result or a tool request. The tools in the catalog
-        below are NOT installed in your environment — never attempt to invoke
-        them directly; any such attempt fails. The ONLY way to run one is to
-        finish your reply with outcome set to
-        {"calls": [{"id": "<unique id>", "name": "<exact tool name>", "args": {...}}]};
-        the caller executes the calls and re-invokes you with their results in
-        the conversation. If the Conversation so far section shows no tool
-        results yet, your outcome MUST be a calls request — never invent data a
-        tool can provide. After tool results appear in the conversation, use
-        them; the Conversation so far section is authoritative. A tool result
-        with is_error=false means that call already ran — never repeat the same
-        successful tool call. Request only tools that are still necessary, or
-        return the final result.
-
-        Application tool catalog (request via outcome.calls only):
-        ${baml.json.stringify(catalog)}
-    `
+    ai.internal.tool_protocol(
+        tb,
+        "the final result",
+        `{"calls": [{"id": "<unique id>", "name": "<exact tool name>", "args": {...}}]}`,
+    )
 }
 
 /// (internal) Write the whole prompt to the CLI's stdin, then close it so the
@@ -275,9 +203,9 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
         baml.json.schema(input.output_type, naming = baml.json.Naming.Aliased)
     };
     let suffix = if (has_tools) {
-        `${transcript_text(input.journal)}${tool_protocol(input.toolbox)}`
+        `${ai.internal.transcript_text(input.journal)}${tool_protocol(input.toolbox)}`
     } else {
-        transcript_text(input.journal)
+        ai.internal.transcript_text(input.journal)
     };
     let message = stdin_message(prompt, suffix);
 

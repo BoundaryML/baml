@@ -165,6 +165,7 @@ stdlib_packages!(
     "aws",
     "vercel",
     "claude_code",
+    "codex",
 );
 
 /// All builtin `.baml` files, in registration order. Namespaces derived from
@@ -269,6 +270,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("ai", "ns_stream/stream.baml"),
     builtin!("ai", "ns_errors/errors.baml"),
     builtin!("ai", "ns_internal/helpers.baml"),
+    builtin!("ai", "ns_internal/harness.baml"),
     // Provider auth sys-ops (`ai.internal._gcp_*` / `ai.internal._aws_*`),
     // implemented in `crates/sys_auth`.
     builtin!("ai", "ns_internal/auth.baml"),
@@ -314,6 +316,9 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("claude_code", "cli.baml"),
     builtin!("claude_code", "ns_internal/cli.baml"),
     builtin!("claude_code", "ns_internal/content.baml"),
+    builtin!("codex", "cli.baml"),
+    builtin!("codex", "ns_internal/cli.baml"),
+    builtin!("codex", "ns_internal/content.baml"),
     // ai.mcp: MCP servers as ordinary ai tools (part of the ai package).
     builtin!("ai", "ns_mcp/mcp.baml"),
     builtin!("ai", "ns_internal/mcp.baml"),

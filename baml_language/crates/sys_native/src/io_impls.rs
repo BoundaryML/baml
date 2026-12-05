@@ -582,6 +582,15 @@ impl io::IoNamespaceFs for NativeSysOps {
     ) -> SysOpOutput<()> {
         crate::installation::fs_write_atomic(self, &path, content)
     }
+    fn make_temp_dir(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        prefix: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        crate::installation::fs_make_temp_dir(self, prefix)
+    }
     fn lock(
         &self,
         _heap: &Arc<BexHeap>,
