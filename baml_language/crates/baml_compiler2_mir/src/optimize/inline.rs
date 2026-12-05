@@ -599,7 +599,7 @@ fn callee_of<'a, 'db>(
             };
             let type_arguments = args[..*ntypeargs]
                 .iter()
-                .map(|argument| type_argument(interner, body, arity, argument, generics))
+                .map(|argument| type_argument(interner, body, arity, site, argument, generics))
                 .collect();
             let passed = &args[*ntypeargs..];
             declared_callee(
@@ -721,7 +721,9 @@ struct Scope {
 }
 
 struct TypeArgument {
-    template: TyTemplate,
+    /// Template over the caller's frame, when its referenced frame slots are
+    /// not rebound between the `LoadType` and the call site.
+    template: Option<TyTemplate>,
     ty: DeclRuntimeTy,
 }
 
@@ -729,7 +731,7 @@ impl TypeArgument {
     fn concrete<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), ty: crate::RealizedTy) -> Self {
         let decl_ty = lookup.resolve_runtime_ty(&RuntimeTy::from(ty.clone()));
         Self {
-            template: TyTemplate::from(ty),
+            template: Some(TyTemplate::from(ty)),
             ty: decl_ty,
         }
     }
@@ -878,15 +880,11 @@ fn declared_callee<'a, 'db>(
             .iter()
             .map(|argument| argument.as_ref().map(|argument| argument.ty.clone()))
             .collect(),
-        // A copied statement runs in the caller's frame, where a template
-        // may only name a type that reads nothing from the callee's.
+        // A copied statement runs in the caller's frame, where each template
+        // in `frame` is already expressed over the caller's frame.
         frame: type_arguments
             .into_iter()
-            .map(|argument| {
-                argument
-                    .map(|argument| argument.template)
-                    .filter(TyTemplate::is_fully_concrete)
-            })
+            .map(|argument| argument.and_then(|argument| argument.template))
             .collect(),
         reads_frame_types,
         cells: Vec::new(),
@@ -1084,30 +1082,23 @@ fn callable_of<'db>(
 
 /// Whether some path from just after statement `from` to just before
 /// statement `to` (a block and a statement index; the block's length for
-/// its terminator) gives one of `locals` a new cell, without running `from`
-/// again: a path that does has a newer `from` to start at.
+/// its terminator) runs a statement matching `matches_stmt`, without running
+/// `from` again: a path that does has a newer `from` to start at.
 ///
 /// A path may enter `from`'s block again and still not run `from`: a
 /// statement ahead of it throws, and the path leaves by the block's handler.
-fn fresh_cell_between(
+fn statement_between(
     body: &MirFunctionBody,
     from: (BlockId, usize),
     to: (BlockId, usize),
-    locals: &[Local],
+    matches_stmt: impl Fn(&Statement) -> bool,
 ) -> bool {
-    let fresh = |statements: &[Statement]| {
-        statements.iter().any(|statement| {
-            matches!(
-                &statement.kind,
-                StatementKind::FreshCell { local, .. } if locals.contains(local)
-            )
-        })
-    };
+    let any_match = |statements: &[Statement]| statements.iter().any(&matches_stmt);
     let (start, end) = (&body.blocks[from.0.0], &body.blocks[to.0.0]);
     if from.0 == to.0 && from.1 < to.1 {
-        return fresh(&start.statements[from.1 + 1..to.1]);
+        return any_match(&start.statements[from.1 + 1..to.1]);
     }
-    if fresh(&start.statements[from.1 + 1..]) || fresh(&end.statements[..to.1]) {
+    if any_match(&start.statements[from.1 + 1..]) || any_match(&end.statements[..to.1]) {
         return true;
     }
     // A throw or panic anywhere in a block continues at its handler.
@@ -1143,7 +1134,7 @@ fn fresh_cell_between(
     if body
         .blocks
         .iter()
-        .any(|block| after[block.id.0] && before[block.id.0] && fresh(&block.statements))
+        .any(|block| after[block.id.0] && before[block.id.0] && any_match(&block.statements))
     {
         return true;
     }
@@ -1163,10 +1154,52 @@ fn fresh_cell_between(
         return false;
     }
     let before_entering_again = backward(predecessors[from.0.0].clone());
-    fresh(&start.statements[..from.1])
+    any_match(&start.statements[..from.1])
         || body.blocks.iter().any(|block| {
-            after[block.id.0] && before_entering_again[block.id.0] && fresh(&block.statements)
+            after[block.id.0] && before_entering_again[block.id.0] && any_match(&block.statements)
         })
+}
+
+fn fresh_cell_between(
+    body: &MirFunctionBody,
+    from: (BlockId, usize),
+    to: (BlockId, usize),
+    locals: &[Local],
+) -> bool {
+    statement_between(body, from, to, |statement| {
+        matches!(
+            &statement.kind,
+            StatementKind::FreshCell { local, .. } if locals.contains(local)
+        )
+    })
+}
+
+fn bind_type_between(
+    body: &MirFunctionBody,
+    from: (BlockId, usize),
+    to: (BlockId, usize),
+    slots: &[u32],
+) -> bool {
+    if slots.is_empty() {
+        return false;
+    }
+    let matches_bind = |statement: &Statement| {
+        matches!(
+            &statement.kind,
+            StatementKind::Intrinsic {
+                op: crate::IntrinsicOp::BindType(slot),
+                ..
+            } if slots.contains(slot)
+        )
+    };
+    if !body
+        .blocks
+        .iter()
+        .any(|block| block.statements.iter().any(&matches_bind))
+    {
+        return false;
+    }
+    statement_between(body, from, to, matches_bind)
 }
 
 /// The type a call passes in `argument`, as a template over the caller's
@@ -1176,6 +1209,7 @@ fn type_argument<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     body: &MirFunctionBody,
     arity: usize,
+    site: BlockId,
     argument: &Operand,
     generics: &[DeclRuntimeTy],
 ) -> Option<TypeArgument> {
@@ -1186,33 +1220,42 @@ fn type_argument<'db>(
     if local.0 <= arity || super::count_local_defs(body)[local.0] != 1 {
         return None;
     }
-    body.blocks
-        .iter()
-        .flat_map(|block| &block.statements)
-        .find_map(|statement| match &statement.kind {
-            StatementKind::Assign {
-                destination: Place::Local(defined),
-                value:
-                    Rvalue::LoadType {
-                        template,
-                        scoped_ty,
-                    },
-            } if defined == local => {
-                // A copied load can have its template concretized by a prior
-                // inline. In that case, the template is authoritative.
-                let ty = match scoped_ty {
-                    Some(ty) if !template.is_fully_concrete() => lookup.resolve_runtime_ty(ty),
-                    _ => lookup
-                        .resolve_template(template)
-                        .substitute_symbolic(generics),
-                };
-                Some(TypeArgument {
-                    template: template.clone(),
-                    ty,
-                })
-            }
-            _ => None,
-        })
+    body.blocks.iter().find_map(|block| {
+        block
+            .statements
+            .iter()
+            .enumerate()
+            .find_map(|(stmt_idx, statement)| match &statement.kind {
+                StatementKind::Assign {
+                    destination: Place::Local(defined),
+                    value:
+                        Rvalue::LoadType {
+                            template,
+                            scoped_ty,
+                        },
+                } if defined == local => {
+                    // A copied load can have its template concretized by a prior
+                    // inline. In that case, the template is authoritative.
+                    let ty = match scoped_ty {
+                        Some(ty) if !template.is_fully_concrete() => lookup.resolve_runtime_ty(ty),
+                        _ => lookup
+                            .resolve_template(template)
+                            .substitute_symbolic(generics),
+                    };
+                    let mut slots = Vec::new();
+                    template.for_each_type_arg_ref(&mut |slot| {
+                        if !slots.contains(&slot) {
+                            slots.push(slot);
+                        }
+                    });
+                    let to = (site, body.blocks[site.0].statements.len());
+                    let template = (!bind_type_between(body, (block.id, stmt_idx), to, &slots))
+                        .then(|| template.clone());
+                    Some(TypeArgument { template, ty })
+                }
+                _ => None,
+            })
+    })
 }
 
 /// Rewrite the templates of a copied statement or terminator to read `frame`
@@ -1227,19 +1270,25 @@ fn substitute(template: &mut TyTemplate, frame: &[Option<TyTemplate>]) {
     });
 }
 
-/// Whether every template of `body` that reads the frame becomes a whole
-/// type once `frame` is put in its place. One that does not (a projection
-/// the runtime reduces against the frame, or a slot the call does not fill)
-/// keeps the call.
+/// Whether every template of `body` that reads the callee's frame can be
+/// rewritten into a valid template over the caller's frame once `frame` is put
+/// in its place. Every referenced callee slot must be filled by `frame` (so no
+/// callee slot leaks into the caller), and no unreduced associated-type
+/// projection may appear in a substituted template.
 fn substitutes(body: &MirFunctionBody, frame: &[Option<TyTemplate>]) -> bool {
     let mut whole = true;
     let mut check = |template: &mut TyTemplate| {
         let mut reads = false;
-        template.for_each_type_arg_ref(&mut |_| reads = true);
+        let mut all_bound = true;
+        template.for_each_type_arg_ref(&mut |slot| {
+            reads = true;
+            match frame.get(slot as usize).and_then(Option::as_ref) {
+                Some(arg) if !arg.has_projection() => {}
+                _ => all_bound = false,
+            }
+        });
         if reads {
-            let mut replaced = template.clone();
-            substitute(&mut replaced, frame);
-            whole &= replaced.is_fully_concrete();
+            whole &= all_bound && !template.has_projection();
         }
     };
     for block in &body.blocks {
@@ -1268,6 +1317,24 @@ fn substitutes(body: &MirFunctionBody, frame: &[Option<TyTemplate>]) -> bool {
                 let mut reads_frame = false;
                 self_ty.for_each_type_arg_ref(&mut |_| reads_frame = true);
                 if reads_frame {
+                    return false;
+                }
+            }
+            // A callee `LoadType` carrying a scoped symbolic type may only be
+            // copied when substitution makes its template fully concrete (so
+            // `scoped_ty` can be dropped instead of leaking callee type vars).
+            if let StatementKind::Assign {
+                value:
+                    Rvalue::LoadType {
+                        template,
+                        scoped_ty: Some(_),
+                    },
+                ..
+            } = &statement.kind
+            {
+                let mut replaced = template.clone();
+                substitute(&mut replaced, frame);
+                if !replaced.is_fully_concrete() {
                     return false;
                 }
             }
@@ -1352,6 +1419,9 @@ fn body_cost<'db>(
             // A suspension is resumed, cancelled and attributed by frame,
             // and a call to an I/O function is one.
             Terminator::Spawn { .. } | Terminator::Await { .. } | Terminator::Rethrow { .. } => {
+                return None;
+            }
+            Terminator::HeapCall { op, .. } if op.may_suspend() => {
                 return None;
             }
             terminator if super::calls_io_function(lookup, terminator) => return None,
@@ -1697,6 +1767,22 @@ fn splice<'db>(
     let returns_at_its_type = crate::dispatch::place_ty(interner, body.declared(), &destination)
         .is_some_and(|ty| contract::same_type(interner.db(), &ty, &return_decl_ty));
 
+    let has_scoped_param = |ty: &DeclRuntimeTy| {
+        baml_type::contains_ty_where(
+            &baml_type::Ty::from(ty),
+            &|t| matches!(t, baml_type::Ty::TypeVar(param) if param.is_scoped()),
+        )
+    };
+    let callee_symbolic_args: Option<Vec<DeclRuntimeTy>> = (callee.reads_frame_types
+        && callee.type_args.iter().flatten().any(has_scoped_param))
+    .then(|| {
+        callee
+            .type_args
+            .iter()
+            .map(|arg| arg.clone().unwrap_or(DeclRuntimeTy::Unknown))
+            .collect()
+    });
+
     let base = body.blocks.len();
     let block_map: Vec<Option<BlockId>> = (0..callee_body.blocks.len())
         .map(|index| Some(BlockId(base + index)))
@@ -1741,9 +1827,32 @@ fn splice<'db>(
                 });
             }
             if callee.reads_frame_types {
-                memory::for_each_statement_template_mut(&mut statement.kind, &mut |template| {
+                if let StatementKind::Assign {
+                    value:
+                        Rvalue::LoadType {
+                            template,
+                            scoped_ty,
+                        },
+                    ..
+                } = &mut statement.kind
+                {
+                    let new_scoped_ty = callee_symbolic_args.as_ref().and_then(|sym_args| {
+                        let sym = interner
+                            .resolve_template(template)
+                            .substitute_symbolic(sym_args);
+                        has_scoped_param(&sym).then(|| Box::new(interner.intern_runtime_ty(&sym)))
+                    });
                     substitute(template, &callee.frame);
-                });
+                    if template.is_fully_concrete() {
+                        *scoped_ty = None;
+                    } else if new_scoped_ty.is_some() {
+                        *scoped_ty = new_scoped_ty;
+                    }
+                } else {
+                    memory::for_each_statement_template_mut(&mut statement.kind, &mut |template| {
+                        substitute(template, &callee.frame);
+                    });
+                }
             }
         }
         match block.terminator.as_mut() {
@@ -1802,7 +1911,8 @@ fn splice<'db>(
                 if let Terminator::Call { unwind: edge, .. }
                 | Terminator::CallValue { unwind: edge, .. }
                 | Terminator::VirtualCall { unwind: edge, .. }
-                | Terminator::Await { unwind: edge, .. } = terminator
+                | Terminator::Await { unwind: edge, .. }
+                | Terminator::HeapCall { unwind: edge, .. } = terminator
                 {
                     *edge = unwind;
                 }
@@ -2042,6 +2152,7 @@ pub(super) fn terminator_defines(terminator: &Terminator, local: Local) -> bool 
         | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
         | Terminator::Await { destination, .. }
+        | Terminator::HeapCall { destination, .. }
         | Terminator::Spawn {
             future: destination,
             ..

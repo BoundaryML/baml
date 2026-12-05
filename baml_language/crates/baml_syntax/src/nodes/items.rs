@@ -525,6 +525,10 @@ pub enum DirectiveKind {
     /// methods an async GC `rust function` calls on the values it is handed
     /// (BEP-91).
     Dispatches(DispatchMethods),
+    /// `//baml:trust_me_bro`: inline MIR body function (non-suspending).
+    TrustMeBro,
+    /// `//baml:trust_me_bro(suspend)`: inline MIR body function invoking a suspending op.
+    TrustMeBroSuspend,
     /// `//rust:async`: the Rust method of a rust function is async and may
     /// suspend the task.
     RustAsync,
@@ -551,6 +555,8 @@ impl DirectiveKind {
             "tagged_string" => Self::TaggedString,
             "trace_passthrough" => Self::TracePassthrough,
             "in_class_only" => Self::InClassOnly,
+            "trust_me_bro" => Self::TrustMeBro,
+            "trust_me_bro(suspend)" => Self::TrustMeBroSuspend,
             name => {
                 if let Some(methods) = name.strip_prefix("dispatches ") {
                     Self::Dispatches(DispatchMethods::parse(methods)?)

@@ -387,6 +387,17 @@ pub(crate) fn resolved_function<'db>(
     }
 }
 
+/// Whether `func` is `baml.future.__await_any`.
+fn is_stdlib_await_any<'db>(db: &'db dyn baml_compiler2_hir::Db, func: FunctionLoc<'db>) -> bool {
+    func.file(db).source_root(db).kind(db) == baml_base::SourceRootKind::Stdlib
+        && baml_compiler2_hir::file_package::file_package(db, func.file(db)).namespace_path
+            == [Name::new("future")]
+        && baml_compiler2_hir::item_data::function_data(db, func)
+            .name
+            .as_str()
+            == "__await_any"
+}
+
 /// The fully-qualified name of `func` when calling it yields a sysop (its
 /// effects carry [`EffectTag::RustIo`](baml_compiler2_ast::EffectTag::RustIo)),
 /// else `None`. `baml.sync._wait` never runs in `$init`, so it does not carry
@@ -438,15 +449,13 @@ fn builtin_effect_of<'db>(
         Some(sysop) => Some(InitEffect::Io(sysop)),
         None => match baml_compiler2_hir::body::function_body(db, func).as_ref() {
             FunctionBody::Builtin(BuiltinKind::Spawn) => Some(InitEffect::Spawn),
-            FunctionBody::Builtin(BuiltinKind::Vm)
-                if func.file(db).source_root(db).kind(db) == baml_base::SourceRootKind::Stdlib
-                    && baml_compiler2_hir::file_package::file_package(db, func.file(db))
-                        .namespace_path
-                        == [Name::new("future")]
-                    && baml_compiler2_hir::item_data::function_data(db, func)
-                        .name
-                        .as_str()
-                        == "__await_any" =>
+            FunctionBody::Builtin(BuiltinKind::Vm) if is_stdlib_await_any(db, func) => {
+                Some(InitEffect::Await)
+            }
+            FunctionBody::Expr(_)
+                if baml_compiler2_hir::item_data::function_data(db, func).trust_me_bro
+                    == Some(baml_compiler2_ast::TrustMeBroKind::Suspend)
+                    && is_stdlib_await_any(db, func) =>
             {
                 Some(InitEffect::Await)
             }

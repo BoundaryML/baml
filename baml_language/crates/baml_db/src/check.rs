@@ -2214,7 +2214,9 @@ fn tir_type_error_to_diagnostic_id(
 ) -> DiagnosticId {
     use baml_compiler2_hir_ty::diagnostics::TirTypeError;
     match error {
-        TirTypeError::InvalidTraceHook { .. } => DiagnosticId::MalformedAttribute,
+        TirTypeError::InvalidTraceHook { .. } | TirTypeError::InvalidTrustMeBroBody { .. } => {
+            DiagnosticId::MalformedAttribute
+        }
         TirTypeError::TypeMismatch { .. } | TirTypeError::ListPatternNeverMatches { .. } => {
             DiagnosticId::TypeMismatch
         }

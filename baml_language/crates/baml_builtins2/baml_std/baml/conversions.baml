@@ -116,16 +116,33 @@ implement root.ToString for reflect.Tuple {
 /// that override, so the default honors overrides at every depth, just as
 /// `string.from` does. Never throws.
 //baml:dispatches to_string
-//rust:gc
-//rust:async
-rust function _to_string_default<T>(value: T) -> string throws never
+//baml:trust_me_bro
+function _to_string_default<T>(value: T) -> string throws never {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call to_string_default(copy _1) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
 
 /// (internal) `string.from` for an `int`, `float`, `bool` or `null`, with the
 /// same text. The compiler calls it for a template hole or a `string.from` of
 /// one of those types: no package can override how a primitive renders
 /// (E0139), so the generic `baml.ToString` dispatch has nothing to find.
-//rust:gc
-rust function _to_string_primitive(value: int | float | bool | null) -> string throws never
+//baml:trust_me_bro
+function _to_string_primitive(value: int | float | bool | null) -> string throws never {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call to_string_primitive(copy _1) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
 
 /// (internal) Run-once guard for a class's `baml.Cleanup.cleanup` finalizer
 /// (BEP-042 / BEP-093), emitted into the method's MIR prologue as
@@ -139,8 +156,15 @@ rust function _to_string_primitive(value: int | float | bool | null) -> string t
 /// (BEP-042). A non-instance receiver returns `true` defensively; the guard is
 /// only emitted for in-body `implements baml.Cleanup` methods, whose `self` is
 /// always a class instance.
-//rust:gc
-rust function _cleanup_begin(value: unknown) -> bool throws never
+//baml:trust_me_bro
+function _cleanup_begin(value: unknown) -> bool throws never {
+    `
+        bb0: {
+            _0 = heap.cleanup_begin(copy _1);
+            return;
+        }
+    `
+}
 
 /// JSON conversion with an implicit structural default.
 ///
@@ -187,9 +211,17 @@ interface ToJson {
 /// overrides at every depth, just as `baml.json.from` does. Throws
 /// `baml.json.SerializationError` for non-representable values.
 //baml:dispatches to_json
-//rust:gc
-//rust:async
-rust function _to_json_default<T>(value: T) -> root.json.json throws root.json.SerializationError
+//baml:trust_me_bro
+function _to_json_default<T>(value: T) -> root.json.json throws root.json.SerializationError {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call to_json_default(copy _1) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
 
 /// JSON deserialization with an implicit structural default.
 ///
@@ -302,17 +334,43 @@ interface FromLlmOutput {
 
 /// Decode the root structurally while honoring nested FromJson implementations.
 //baml:dispatches from_json
-//rust:gc
-//rust:async
-rust function _from_json_structural_default<T>(j: root.json.json) -> T throws root.json.DecodeError
+//baml:trust_me_bro
+function _from_json_structural_default<T>(j: root.json.json) -> T throws root.json.DecodeError {
+    `
+        let _2: type;
+        bb0: {
+            _2 = load_type(T);
+            _0 = do_not_use_heap_call from_json_structural_default<copy _2>(copy _1) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
 
 /// Compare structurally in one cycle-aware walk, honoring nested Equals overrides.
 //baml:dispatches eq neq
-//rust:gc
-//rust:async
-rust function _equals_structural_default(a: unknown, b: unknown) -> bool throws never
+//baml:trust_me_bro
+function _equals_structural_default(a: unknown, b: unknown) -> bool throws never {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call equals_structural_default(copy _1, copy _2) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
 
 //baml:dispatches cmp
-//rust:gc
-//rust:async
-rust function _compare_structural_default(a: unknown, b: unknown) -> root.ops.Ordering throws never
+//baml:trust_me_bro
+function _compare_structural_default(a: unknown, b: unknown) -> root.ops.Ordering throws never {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call compare_structural_default(copy _1, copy _2) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}

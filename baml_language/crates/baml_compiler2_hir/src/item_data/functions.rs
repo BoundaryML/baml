@@ -38,14 +38,16 @@ pub struct FunctionData {
     pub header_title: Option<String>,
     /// Set when the fn def had a `//baml:tagged_string` marker.
     pub is_tagged_template_tag: bool,
-    /// The `//baml:effects` declaration of an IO `rust function` (BEP-91).
+    /// The `//baml:effects` declaration of an IO `rust function` or `//baml:trust_me_bro` (BEP-91).
     pub effects: Option<ast::EffectTags>,
     /// The `//rust:` directives a rust function is declared with:
     /// `//rust:gc` + `//rust:async` marks one that can call back into BAML code.
     pub directives: ast::RustDirectives,
-    /// For an async GC native: the interface methods it calls on the values
-    /// it is handed.
+    /// For an async GC native or `//baml:trust_me_bro`: the interface methods it calls
+    /// on the values it is handed.
     pub dispatches: Option<ast::DispatchMethods>,
+    /// Set when the fn def had a `//baml:trust_me_bro` or `//baml:trust_me_bro(suspend)` directive.
+    pub trust_me_bro: Option<ast::TrustMeBroKind>,
 }
 
 /// Spans for a `Function`, parallel to [`FunctionData`].
@@ -470,6 +472,7 @@ fn lower<'db>(
             effects: data.effects,
             directives: data.directives,
             dispatches: data.dispatches,
+            trust_me_bro: data.trust_me_bro,
         },
         FunctionSourceMap {
             span: data.span,

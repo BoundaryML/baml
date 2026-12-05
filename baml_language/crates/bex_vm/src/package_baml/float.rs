@@ -2,15 +2,12 @@ use super::{BamlClassFloat, PackageBamlImpl};
 use crate::errors::{VmBamlError, VmRustFnError};
 
 impl BamlClassFloat for PackageBamlImpl {
-    // Note: `is_nan`, `is_infinite`, `is_finite`, `fract`, `ifloor`, `iceil`,
-    // `iround`, `itrunc`, `exp`, `ln`, `log2`, `to_radians`, `to_degrees`, and
-    // the float constants are implemented directly in `float.baml`.
+    // Note: `is_nan`, `is_infinite`, `is_finite`, `abs`, `floor`, `ceil`,
+    // `trunc`, `fract`, `ifloor`, `iceil`, `iround`, `itrunc`, `sqrt`, `exp`,
+    // `ln`, `log2`, `to_radians`, `to_degrees`, and the float constants are
+    // implemented directly in `float.baml`.
 
     // ── Magnitude ─────────────────────────────────────────────────────────────
-
-    fn abs(float: f64) -> f64 {
-        float.abs()
-    }
 
     // No `min` / `max` / `clamp` here: `float` gets them from
     // `baml.ops.Compare`, whose defaults are driven by the total float order
@@ -29,27 +26,11 @@ impl BamlClassFloat for PackageBamlImpl {
 
     // ── Rounding (returns float) ──────────────────────────────────────────────
 
-    fn floor(float: f64) -> f64 {
-        float.floor()
-    }
-
-    fn ceil(float: f64) -> f64 {
-        float.ceil()
-    }
-
     fn round(float: f64) -> f64 {
         float.round()
     }
 
-    fn trunc(float: f64) -> f64 {
-        float.trunc()
-    }
-
     // ── Power / logarithm ─────────────────────────────────────────────────────
-
-    fn sqrt(float: f64) -> f64 {
-        float.sqrt()
-    }
 
     fn pow(float: f64, exp: f64) -> f64 {
         float.powf(exp)

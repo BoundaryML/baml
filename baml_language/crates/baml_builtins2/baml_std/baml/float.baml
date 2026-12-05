@@ -79,7 +79,15 @@ class Float {
     /// (-0.0).abs()           // 0.0
     /// float.nan().abs()      // NaN
     /// ```
-    rust function abs(self) -> float throws never
+    //baml:trust_me_bro
+    function abs(self) -> float throws never {
+        `
+            bb0: {
+                _0 = float_abs copy _1;
+                return;
+            }
+        `
+    }
 
     // `min` / `max` / `clamp` are NOT declared here. They come from
     // `baml.ops.Compare`, which `float` implements — one definition, driven by
@@ -127,7 +135,15 @@ class Float {
     /// (-1.5).floor()   // -2.0
     /// (3.0).floor()    // 3.0
     /// ```
-    rust function floor(self) -> float throws never
+    //baml:trust_me_bro
+    function floor(self) -> float throws never {
+        `
+            bb0: {
+                _0 = float_floor copy _1;
+                return;
+            }
+        `
+    }
 
     /// Returns the smallest integer greater than or equal to `self`, as a
     /// float. The sign of `±0.0` is preserved; NaN and `±inf` pass through.
@@ -138,7 +154,15 @@ class Float {
     /// (3.2).ceil()    // 4.0
     /// (-1.5).ceil()   // -1.0
     /// ```
-    rust function ceil(self) -> float throws never
+    //baml:trust_me_bro
+    function ceil(self) -> float throws never {
+        `
+            bb0: {
+                _0 = float_ceil copy _1;
+                return;
+            }
+        `
+    }
 
     /// Returns the integer nearest to `self`, as a float, with ties rounded
     /// away from zero: `0.5` to `1.0`, `-0.5` to `-1.0`, `1.5` to `2.0`.
@@ -162,7 +186,15 @@ class Float {
     /// (3.7).trunc()    // 3.0
     /// (-3.7).trunc()   // -3.0
     /// ```
-    rust function trunc(self) -> float throws never
+    //baml:trust_me_bro
+    function trunc(self) -> float throws never {
+        `
+            bb0: {
+                _0 = float_trunc copy _1;
+                return;
+            }
+        `
+    }
 
     /// Returns the fractional part of `self`, `self - self.trunc()`.
     ///
@@ -237,7 +269,15 @@ class Float {
     /// (-1.0).sqrt()      // NaN
     /// (0.0).sqrt()       // 0.0
     /// ```
-    rust function sqrt(self) -> float throws never
+    //baml:trust_me_bro
+    function sqrt(self) -> float throws never {
+        `
+            bb0: {
+                _0 = float_sqrt copy _1;
+                return;
+            }
+        `
+    }
 
     /// Returns `self ** exp`, computed in floating point.
     ///
@@ -593,4 +633,12 @@ function _float_to_int(value: float, op: string) -> int throws root.errors.Inval
 /// in practice. User code should prefer the range-checked `float.itrunc()`, or
 /// the float-returning `float.trunc()`; this saturating form is deliberately
 /// not public surface.
-rust function _trunc_to_int(value: float) -> int throws never
+//baml:trust_me_bro
+function _trunc_to_int(value: float) -> int throws never {
+    `
+        bb0: {
+            _0 = float_trunc_to_int copy _1;
+            return;
+        }
+    `
+}

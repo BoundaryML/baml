@@ -217,7 +217,15 @@ class Int {
     /// (1).leading_zeros()  // 63
     /// (-1).leading_zeros() // 0   (all ones)
     /// ```
-    rust function leading_zeros(self) -> int throws never
+    //baml:trust_me_bro
+    function leading_zeros(self) -> int throws never {
+        `
+            bb0: {
+                _0 = int_clz copy _1;
+                return;
+            }
+        `
+    }
 
     /// Returns the number of leading one bits.
     ///
@@ -240,7 +248,15 @@ class Int {
     /// (8).trailing_zeros()  // 3   (binary 1000)
     /// (1).trailing_zeros()  // 0
     /// ```
-    rust function trailing_zeros(self) -> int throws never
+    //baml:trust_me_bro
+    function trailing_zeros(self) -> int throws never {
+        `
+            bb0: {
+                _0 = int_ctz copy _1;
+                return;
+            }
+        `
+    }
 
     /// Returns the number of trailing one bits.
     ///
@@ -277,7 +293,15 @@ class Int {
     /// (7).count_ones()   // 3
     /// (-1).count_ones()  // 64
     /// ```
-    rust function count_ones(self) -> int throws never
+    //baml:trust_me_bro
+    function count_ones(self) -> int throws never {
+        `
+            bb0: {
+                _0 = int_popcnt copy _1;
+                return;
+            }
+        `
+    }
 
     // ─── Parsing ──────────────────────────────────────────────────────────────
 

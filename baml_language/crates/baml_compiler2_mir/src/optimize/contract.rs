@@ -1221,6 +1221,15 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                         return;
                     }
                     crate::UnaryOp::Truthy => None,
+                    crate::UnaryOp::FloatAbs
+                    | crate::UnaryOp::FloatSqrt
+                    | crate::UnaryOp::FloatFloor
+                    | crate::UnaryOp::FloatCeil
+                    | crate::UnaryOp::FloatTrunc
+                    | crate::UnaryOp::FloatTruncToInt => Some(OperandKind::Float),
+                    crate::UnaryOp::IntClz | crate::UnaryOp::IntCtz | crate::UnaryOp::IntPopcnt => {
+                        Some(OperandKind::Int)
+                    }
                 };
                 if let Some(kind) = kind {
                     self.typed_operands(body, site, &name, kind, [operand]);
@@ -1228,6 +1237,15 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                 let result = match op {
                     crate::UnaryOp::Neg(kind) => self.lookup.resolve_runtime_ty(&kind.ty()),
                     crate::UnaryOp::Not | crate::UnaryOp::Truthy => DeclRuntimeTy::Bool,
+                    crate::UnaryOp::FloatAbs
+                    | crate::UnaryOp::FloatSqrt
+                    | crate::UnaryOp::FloatFloor
+                    | crate::UnaryOp::FloatCeil
+                    | crate::UnaryOp::FloatTrunc => DeclRuntimeTy::Float,
+                    crate::UnaryOp::FloatTruncToInt
+                    | crate::UnaryOp::IntClz
+                    | crate::UnaryOp::IntCtz
+                    | crate::UnaryOp::IntPopcnt => DeclRuntimeTy::Int,
                 };
                 self.typed_result(body, site, &name, destination, &result);
             }
@@ -2199,6 +2217,9 @@ fn for_each_statement_operand<'o>(statement: &'o StatementKind, f: &mut impl FnM
                     f(value);
                 }
             }
+            Rvalue::Heap { args, .. } => {
+                args.iter().for_each(f);
+            }
             Rvalue::TraceHookSettings { .. }
             | Rvalue::Uint8Array(_)
             | Rvalue::Discriminant(_)
@@ -2241,6 +2262,12 @@ fn for_each_terminator_operand<'o>(terminator: &'o Terminator, f: &mut impl FnMu
         Terminator::Rethrow { value, context } => {
             f(value);
             f(context);
+        }
+        Terminator::HeapCall {
+            type_args, args, ..
+        } => {
+            type_args.iter().for_each(&mut *f);
+            args.iter().for_each(f);
         }
         Terminator::VirtualCall { .. }
         | Terminator::Goto { .. }

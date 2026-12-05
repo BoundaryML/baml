@@ -1481,6 +1481,15 @@ pub fn display_compact_bytecode(
             | OpCode::ContainerLenLocal
             | OpCode::IsNull
             | OpCode::IntToFloat
+            | OpCode::FloatAbs
+            | OpCode::FloatSqrt
+            | OpCode::FloatFloor
+            | OpCode::FloatCeil
+            | OpCode::FloatTrunc
+            | OpCode::FloatTruncToInt
+            | OpCode::IntClz
+            | OpCode::IntCtz
+            | OpCode::IntPopcnt
             | OpCode::Spawn
             | OpCode::Add
             | OpCode::Sub

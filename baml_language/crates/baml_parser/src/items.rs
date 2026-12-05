@@ -577,7 +577,9 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                         _,
                         DirectiveKind::TaggedString
                         | DirectiveKind::Effects(_)
-                        | DirectiveKind::Dispatches(_),
+                        | DirectiveKind::Dispatches(_)
+                        | DirectiveKind::TrustMeBro
+                        | DirectiveKind::TrustMeBroSuspend,
                     ) => format!("`{text}` can only be attached to function definitions."),
                     DocPart::Directive(_, DirectiveKind::RustAsync | DirectiveKind::RustGc) => {
                         format!("`{text}` can only be attached to a `rust function`.")
@@ -607,7 +609,9 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                         _,
                         DirectiveKind::TaggedString
                         | DirectiveKind::Effects(_)
-                        | DirectiveKind::Dispatches(_),
+                        | DirectiveKind::Dispatches(_)
+                        | DirectiveKind::TrustMeBro
+                        | DirectiveKind::TrustMeBroSuspend,
                     ) => format!("`{text}` can only be attached to function definitions."),
                     DocPart::Directive(_, DirectiveKind::RustAsync | DirectiveKind::RustGc) => {
                         format!("`{text}` can only be attached to a `rust function`.")

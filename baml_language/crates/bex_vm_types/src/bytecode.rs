@@ -1438,6 +1438,16 @@ pub enum OpCode {
     // Appended to preserve discriminants.
     LoadVariant,
     IntToFloat,
+    // Single-instruction scalar unary ops, appended to preserve discriminants.
+    FloatAbs,
+    FloatSqrt,
+    FloatFloor,
+    FloatCeil,
+    FloatTrunc,
+    FloatTruncToInt,
+    IntClz,
+    IntCtz,
+    IntPopcnt,
 }
 
 impl OpCode {
@@ -1600,7 +1610,16 @@ impl OpCode {
             | Self::StoreArrayElementLocal
             | Self::ContainerLenLocal
             | Self::IsNull
-            | Self::IntToFloat => 1,
+            | Self::IntToFloat
+            | Self::FloatAbs
+            | Self::FloatSqrt
+            | Self::FloatFloor
+            | Self::FloatCeil
+            | Self::FloatTrunc
+            | Self::FloatTruncToInt
+            | Self::IntClz
+            | Self::IntCtz
+            | Self::IntPopcnt => 1,
             Self::AllocInstance
             | Self::Call
             | Self::CallExactArgs
@@ -1794,6 +1813,15 @@ impl TryFrom<u8> for OpCode {
             x if x == Self::LoadTupleField as u8 => Ok(Self::LoadTupleField),
             x if x == Self::LoadVariant as u8 => Ok(Self::LoadVariant),
             x if x == Self::IntToFloat as u8 => Ok(Self::IntToFloat),
+            x if x == Self::FloatAbs as u8 => Ok(Self::FloatAbs),
+            x if x == Self::FloatSqrt as u8 => Ok(Self::FloatSqrt),
+            x if x == Self::FloatFloor as u8 => Ok(Self::FloatFloor),
+            x if x == Self::FloatCeil as u8 => Ok(Self::FloatCeil),
+            x if x == Self::FloatTrunc as u8 => Ok(Self::FloatTrunc),
+            x if x == Self::FloatTruncToInt as u8 => Ok(Self::FloatTruncToInt),
+            x if x == Self::IntClz as u8 => Ok(Self::IntClz),
+            x if x == Self::IntCtz as u8 => Ok(Self::IntCtz),
+            x if x == Self::IntPopcnt as u8 => Ok(Self::IntPopcnt),
             _ => Err(byte),
         }
     }
@@ -1926,6 +1954,15 @@ impl std::fmt::Display for OpCode {
             Self::AllocTuple => "ALLOC_TUPLE",
             Self::LoadTupleField => "LOAD_TUPLE_FIELD",
             Self::IntToFloat => "INT_TO_FLOAT",
+            Self::FloatAbs => "FLOAT_ABS",
+            Self::FloatSqrt => "FLOAT_SQRT",
+            Self::FloatFloor => "FLOAT_FLOOR",
+            Self::FloatCeil => "FLOAT_CEIL",
+            Self::FloatTrunc => "FLOAT_TRUNC",
+            Self::FloatTruncToInt => "FLOAT_TRUNC_TO_INT",
+            Self::IntClz => "INT_CLZ",
+            Self::IntCtz => "INT_CTZ",
+            Self::IntPopcnt => "INT_POPCNT",
             Self::AllocMap => "ALLOC_MAP",
             Self::AllocInstance => "ALLOC_INSTANCE",
             Self::InitInstance => "INIT_INSTANCE",
@@ -2027,6 +2064,16 @@ pub enum UnaryOp {
     Neg,
     /// Truthiness coercion (B-1563). Appended to preserve Borsh indices.
     Truthy,
+    /// Single-instruction scalar unary ops. Appended to preserve Borsh indices.
+    FloatAbs,
+    FloatSqrt,
+    FloatFloor,
+    FloatCeil,
+    FloatTrunc,
+    FloatTruncToInt,
+    IntClz,
+    IntCtz,
+    IntPopcnt,
 }
 
 impl std::fmt::Display for BinOp {
@@ -2092,6 +2139,15 @@ impl std::fmt::Display for UnaryOp {
             UnaryOp::Not => "!",
             UnaryOp::Neg => "-",
             UnaryOp::Truthy => "truthy",
+            UnaryOp::FloatAbs => "float_abs",
+            UnaryOp::FloatSqrt => "float_sqrt",
+            UnaryOp::FloatFloor => "float_floor",
+            UnaryOp::FloatCeil => "float_ceil",
+            UnaryOp::FloatTrunc => "float_trunc",
+            UnaryOp::FloatTruncToInt => "float_trunc_to_int",
+            UnaryOp::IntClz => "int_clz",
+            UnaryOp::IntCtz => "int_ctz",
+            UnaryOp::IntPopcnt => "int_popcnt",
         })
     }
 }
@@ -3466,6 +3522,15 @@ impl Bytecode {
                 UnaryOp::Not => OpCode::Not,
                 UnaryOp::Neg => OpCode::Neg,
                 UnaryOp::Truthy => OpCode::Truthy,
+                UnaryOp::FloatAbs => OpCode::FloatAbs,
+                UnaryOp::FloatSqrt => OpCode::FloatSqrt,
+                UnaryOp::FloatFloor => OpCode::FloatFloor,
+                UnaryOp::FloatCeil => OpCode::FloatCeil,
+                UnaryOp::FloatTrunc => OpCode::FloatTrunc,
+                UnaryOp::FloatTruncToInt => OpCode::FloatTruncToInt,
+                UnaryOp::IntClz => OpCode::IntClz,
+                UnaryOp::IntCtz => OpCode::IntCtz,
+                UnaryOp::IntPopcnt => OpCode::IntPopcnt,
             },
 
             // Constant specialization
@@ -4051,6 +4116,24 @@ mod compact_tests {
                 OpCode::LoadVariant,
             ),
             (Instruction::IntToFloat, OpCode::IntToFloat),
+            (Instruction::UnaryOp(UnaryOp::FloatAbs), OpCode::FloatAbs),
+            (Instruction::UnaryOp(UnaryOp::FloatSqrt), OpCode::FloatSqrt),
+            (
+                Instruction::UnaryOp(UnaryOp::FloatFloor),
+                OpCode::FloatFloor,
+            ),
+            (Instruction::UnaryOp(UnaryOp::FloatCeil), OpCode::FloatCeil),
+            (
+                Instruction::UnaryOp(UnaryOp::FloatTrunc),
+                OpCode::FloatTrunc,
+            ),
+            (
+                Instruction::UnaryOp(UnaryOp::FloatTruncToInt),
+                OpCode::FloatTruncToInt,
+            ),
+            (Instruction::UnaryOp(UnaryOp::IntClz), OpCode::IntClz),
+            (Instruction::UnaryOp(UnaryOp::IntCtz), OpCode::IntCtz),
+            (Instruction::UnaryOp(UnaryOp::IntPopcnt), OpCode::IntPopcnt),
         ] {
             let bc = make_bytecode(vec![instruction], Vec::new());
             let op = bc.instruction_to_opcode(&instruction);

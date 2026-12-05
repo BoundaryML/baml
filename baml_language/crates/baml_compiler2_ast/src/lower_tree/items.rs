@@ -290,6 +290,8 @@ impl<'t> Items<'t> {
                 DirectiveKind::TaggedString
                 | DirectiveKind::TracePassthrough
                 | DirectiveKind::InClassOnly
+                | DirectiveKind::TrustMeBro
+                | DirectiveKind::TrustMeBroSuspend
                 | DirectiveKind::Trace
                 | DirectiveKind::Effects(_)
                 | DirectiveKind::Dispatches(_) => continue,
@@ -625,6 +627,13 @@ impl<'t> Items<'t> {
         let docstring = self.docstring(func.docs);
         let header_title = self.header_title(func.docs);
         let is_tagged_template_tag = self.has_directive(func.docs, DirectiveKind::TaggedString);
+        let trust_me_bro = if self.has_directive(func.docs, DirectiveKind::TrustMeBroSuspend) {
+            Some(ast::TrustMeBroKind::Suspend)
+        } else if self.has_directive(func.docs, DirectiveKind::TrustMeBro) {
+            Some(ast::TrustMeBroKind::Sync)
+        } else {
+            None
+        };
         let effects = self.effect_tags(func.docs);
         let dispatches = self.dispatch_methods(func.docs);
         for (directive, count) in self.payload_directive_counts(func.docs) {
@@ -636,10 +645,13 @@ impl<'t> Items<'t> {
             }
         }
         // A native that can call back into BAML code (`//rust:gc` + `//rust:async`)
-        // says what it calls back for; one that cannot has nothing to say.
+        // says what it calls back for; `//baml:trust_me_bro` inline-MIR wrappers may
+        // also declare `//baml:dispatches`; no other function has anything to say.
         let may_yield =
             directives.has(ast::RustDirective::Gc) && directives.has(ast::RustDirective::Async);
-        if may_yield != dispatches.is_some() {
+        if (may_yield && dispatches.is_none())
+            || (!may_yield && trust_me_bro.is_none() && dispatches.is_some())
+        {
             self.diags
                 .push(LoweringDiagnostic::MayYieldWithoutDispatches {
                     span: name_span,
@@ -673,6 +685,7 @@ impl<'t> Items<'t> {
             docstring,
             header_title,
             is_tagged_template_tag,
+            trust_me_bro,
             directives,
             effects,
             dispatches,

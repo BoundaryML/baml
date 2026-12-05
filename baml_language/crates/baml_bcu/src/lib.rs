@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 //! Pure, target-independent, Salsa-free wire format for BAML compilation units.
 //!
 //! This crate owns the serialized representations of BAML package artifacts —

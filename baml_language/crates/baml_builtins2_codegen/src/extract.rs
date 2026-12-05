@@ -330,7 +330,12 @@ fn extract_from_class(
         .collect();
 
     for method in &class_def.methods {
-        let Some(pipeline) = extract_builtin_pipeline(method) else {
+        let class_segment = class_name.to_string();
+        let path = format!(
+            "{namespace_prefix}.{class_segment}.{}",
+            method.name.as_str()
+        );
+        let Some((pipeline, vm_usage, may_yield)) = extract_builtin_binding(method, &path) else {
             continue;
         };
 
@@ -347,11 +352,6 @@ fn extract_from_class(
             }
         }
 
-        let class_segment = class_name.to_string();
-        let path = format!(
-            "{namespace_prefix}.{class_segment}.{}",
-            method.name.as_str()
-        );
         let fn_name = path_to_fn_name(&path);
 
         let has_self = method
@@ -359,8 +359,6 @@ fn extract_from_class(
             .first()
             .map(|p| p.name.as_str() == "self")
             .unwrap_or(false);
-
-        let (vm_usage, may_yield) = rust_binding(method);
 
         let throws = extract_throws(method);
 
@@ -526,7 +524,8 @@ fn extract_from_free_function(
     vm_builtins: &mut Vec<NativeBuiltin>,
     io_builtins: &mut Vec<NativeBuiltin>,
 ) {
-    let Some(pipeline) = extract_builtin_pipeline(func_def) else {
+    let path = format!("{namespace_prefix}.{}", func_def.name.as_str());
+    let Some((pipeline, vm_usage, may_yield)) = extract_builtin_binding(func_def, &path) else {
         return;
     };
 
@@ -536,9 +535,7 @@ fn extract_from_free_function(
         .map(|param| param.name.as_str().to_string())
         .collect();
 
-    let path = format!("{namespace_prefix}.{}", func_def.name.as_str());
     let fn_name = path_to_fn_name(&path);
-    let (vm_usage, may_yield) = rust_binding(func_def);
 
     let throws = extract_throws(func_def);
 
@@ -583,11 +580,119 @@ fn extract_from_free_function(
     }
 }
 
-/// The pipeline of a `rust function`, or `None` for any other function.
-fn extract_builtin_pipeline(func: &FunctionDef) -> Option<BuiltinPipeline> {
+/// The pipeline, VM usage, and yield capability of a native stdlib function.
+///
+/// Covers both `rust function` declarations and `//baml:trust_me_bro` stdlib
+/// functions that lower via `HeapOp` on Cranelift while keeping legacy
+/// `bex_vm` / `sys_ops` trait generation byte-for-byte identical.
+fn extract_builtin_binding(
+    func: &FunctionDef,
+    path: &str,
+) -> Option<(BuiltinPipeline, VmUsage, bool)> {
     match &func.body {
-        Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)) => Some(BuiltinPipeline::Vm),
-        Some(FunctionBodyDef::Builtin(BuiltinKind::Io)) => Some(BuiltinPipeline::Io),
+        Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)) => {
+            let (vm_usage, may_yield) = rust_binding(func);
+            Some((BuiltinPipeline::Vm, vm_usage, may_yield))
+        }
+        Some(FunctionBodyDef::Builtin(BuiltinKind::Io)) => {
+            let (vm_usage, may_yield) = rust_binding(func);
+            Some((BuiltinPipeline::Io, vm_usage, may_yield))
+        }
+        _ if func.trust_me_bro.is_some() => legacy_trust_me_bro_binding(path),
+        _ => None,
+    }
+}
+
+/// DELETE WHEN `bex_vm` IS REMOVED (along with the rest of `baml_builtins2_codegen`).
+///
+/// Legacy `bex_vm` / `sys_ops` binding metadata for stdlib functions migrated
+/// from `rust function` to `//baml:trust_me_bro` inline MIR heap ops.
+fn legacy_trust_me_bro_binding(path: &str) -> Option<(BuiltinPipeline, VmUsage, bool)> {
+    match path {
+        // Legacy IO sys-ops (`//rust:async` without `//rust:gc`).
+        "baml.future._task_report"
+        | "baml.future._task_stack"
+        | "baml.host._call_host_value"
+        | "baml.sync._wait"
+        | "baml.sync._wait_permit"
+        | "baml.sys._sleep"
+        | "baml.sys.collect_garbage" => Some((BuiltinPipeline::Io, VmUsage::None, false)),
+
+        // Legacy VM natives with `//rust:gc` + `//rust:async` (`may_yield = true`).
+        "baml.Array.join"
+        | "baml.Map.has"
+        | "baml.Map.set"
+        | "baml.Map.get"
+        | "baml.Map.index"
+        | "baml.Map.delete"
+        | "baml.Map.get_or_insert"
+        | "baml._to_string_default"
+        | "baml._to_json_default"
+        | "baml._from_json_structural_default"
+        | "baml._equals_structural_default"
+        | "baml._compare_structural_default"
+        | "baml._hash_structural_default"
+        | "baml._rust_sort"
+        | "baml.future.__await_any"
+        | "baml.json._decode"
+        | "baml.json._stringify"
+        | "baml.json._from"
+        | "baml.json._to"
+        | "baml.ops.equals_equals"
+        | "baml.ops.__dispatch_binary" => Some((BuiltinPipeline::Vm, VmUsage::MutRef, true)),
+
+        // Legacy VM natives with `//rust:gc` (`may_yield = false`).
+        "baml.Array.push"
+        | "baml.Array.pop"
+        | "baml.Array.remove_at"
+        | "baml.Array.clear"
+        | "baml.Array.insert"
+        | "baml.Array.splice"
+        | "baml.Map.clear"
+        | "baml.Uint8Array.sort"
+        | "baml._to_string_primitive"
+        | "baml._cleanup_begin"
+        | "baml.deep_copy"
+        | "baml._is_primitive_array"
+        | "baml.errors.Context._to_string_impl"
+        | "baml.errors.StackTrace._to_string_impl"
+        | "baml.errors.UnknownError._preserve_context"
+        | "baml.future.Future.state"
+        | "baml.spawn.CancelToken.new"
+        | "baml.spawn.CancelToken.any"
+        | "baml.spawn.CancelToken.cancel"
+        | "baml.spawn.CancelToken.is_cancelled"
+        | "baml.sync._held"
+        | "baml.sync._enter"
+        | "baml.sync._exit"
+        | "baml.sync.Semaphore.new"
+        | "baml.sync.Semaphore.capacity"
+        | "baml.sync.Semaphore.active_count"
+        | "baml.sync.Semaphore.queued_count"
+        | "baml.sync.Semaphore._admit"
+        | "baml.sync.Permit.release"
+        | "baml.sync._admitted" => Some((BuiltinPipeline::Vm, VmUsage::MutRef, false)),
+
+        // Legacy VM natives without directives (`VmUsage::None`, `may_yield = false`).
+        "baml.Array.filled"
+        | "baml.Array.concat"
+        | "baml.Array.reverse"
+        | "baml.Array.slice"
+        | "baml.Map._entries"
+        | "baml.Map._entry_at"
+        | "baml.future.Future.cancel"
+        | "baml.future.Future._id"
+        | "baml.String.length"
+        | "baml.String.byte_length"
+        | "baml.String.chars"
+        | "baml.String.slice"
+        | "baml.String.to_utf8"
+        | "baml.String.from_utf8"
+        | "baml.Uint8Array.concat"
+        | "baml.Uint8Array.slice"
+        | "baml.Uint8Array.zeroes"
+        | "baml.Uint8Array._to_string_impl" => Some((BuiltinPipeline::Vm, VmUsage::None, false)),
+
         _ => None,
     }
 }
@@ -978,16 +1083,16 @@ mod tests {
             assert_eq!(b.pipeline, BuiltinPipeline::Vm, "{} should be Vm", b.path);
         }
 
-        let array_length = vm_builtins
+        let array_reverse = vm_builtins
             .iter()
-            .find(|b| b.path == "baml.Array.length")
-            .expect("missing Array.length");
-        assert_eq!(array_length.fn_name, "baml_array_length");
-        assert!(array_length.receiver.is_some());
-        assert_eq!(array_length.params.len(), 0);
+            .find(|b| b.path == "baml.Array.reverse")
+            .expect("missing Array.reverse");
+        assert_eq!(array_reverse.fn_name, "baml_array_reverse");
+        assert!(array_reverse.receiver.is_some());
+        assert_eq!(array_reverse.params.len(), 0);
         // Infallible builtin declares `throws never` -> `Some([])` (otherwise
         // codegen would wrap it in a spurious `Result`).
-        assert_eq!(array_length.throws, throws(&[]));
+        assert_eq!(array_reverse.throws, throws(&[]));
 
         // Concrete-error throws: `Uint8Array.from_hex` rejects malformed input
         // with `InvalidArgument`. Pin this so a regression in throws extraction
@@ -1037,7 +1142,7 @@ mod tests {
             .expect("missing baml._to_string_primitive");
         assert_eq!(to_string_primitive.vm_usage, VmUsage::MutRef);
 
-        assert_eq!(array_length.vm_usage, VmUsage::None);
+        assert_eq!(array_reverse.vm_usage, VmUsage::None);
         assert_eq!(trunc_to_int.vm_usage, VmUsage::None);
 
         let string_split = vm_builtins
