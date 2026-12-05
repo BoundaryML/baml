@@ -841,6 +841,13 @@ pub(crate) fn encode_dynamic(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> T
 /// them are read; any other declared type stays `None` (the error is then
 /// `Error::Runtime`, with the value kept).
 fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
+    thrown_at(ty, "", ctx)
+}
+
+/// [`thrown`] at a position inside the thrown value: `path` walks the
+/// declared throws type (`e` a list element, `v` a map value, `tN.` tuple
+/// slot N), where a union names its member too.
+fn thrown_at(ty: &Ty, path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
     let analysis = ctx.analysis;
     let tables = &analysis.native;
     let read = |tag: TokenStream, value: TokenStream| {
@@ -914,7 +921,7 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
         }
         Ty::Unknown => quote! { ::std::option::Option::Some(::baml_bridge::decode_dynamic(r)?) },
         Ty::List(inner) => {
-            let item = thrown(inner, ctx)?;
+            let item = thrown_at(inner, &format!("{path}e"), ctx)?;
             quote! {
                 if r.u8()? == ::baml_bridge::tag::LIST {
                     let __n = r.count()?;
@@ -937,7 +944,8 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
             let count = items.len();
             let reads = items
                 .iter()
-                .map(|item| thrown(item, ctx))
+                .enumerate()
+                .map(|(i, item)| thrown_at(item, &format!("{path}t{i}."), ctx))
                 .collect::<Option<Vec<_>>>()?;
             let parts: Vec<_> = (0..count).map(|i| quote::format_ident!("__t{i}")).collect();
             let values: Vec<_> = (0..count).map(|i| quote::format_ident!("__v{i}")).collect();
@@ -969,7 +977,7 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
             }
         }
         Ty::Map { value, .. } => {
-            let item = thrown(value, ctx)?;
+            let item = thrown_at(value, &format!("{path}v"), ctx)?;
             quote! {
                 if r.u8()? == ::baml_bridge::tag::MAP {
                     let __n = r.count()?;
@@ -994,7 +1002,7 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
             if unions::strip_null(items).1 && !unions::strip_null(items).0.is_empty() =>
         {
             let (arms, _) = unions::strip_null(items);
-            let inner = thrown(&Ty::Union(arms.into()), ctx)?;
+            let inner = thrown_at(&Ty::Union(arms.into()), path, ctx)?;
             quote! {
                 {
                     let __start = r.position();
@@ -1011,14 +1019,14 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
         Ty::Union(items) => {
             let (arms, _) = unions::strip_null(items);
             match arms.as_slice() {
-                [only] => return thrown(only, ctx),
+                [only] => return thrown_at(only, path, ctx),
                 arms => {
                     let union_enum = ctx.unions.lookup(ctx.leaf, arms)?;
                     let tries = union_enum.arms.iter().filter_map(|arm| {
                         let variant = idents::ident(&arm.variant);
                         Some(match &arm.kind {
                             UnionArmKind::Payload(arm_ty) => {
-                                let read = thrown(arm_ty, ctx)?;
+                                let read = thrown_at(arm_ty, path, ctx)?;
                                 quote! {
                                     r.seek(__start);
                                     let __read = #read;
@@ -1038,9 +1046,10 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
                             }
                         })
                     });
+                    let at = path;
                     let path = union_path(union_enum, ctx);
                     let member =
-                        thrown_member(union_enum, arms, &quote! { __BamlThrownUnion }, ctx);
+                        thrown_member(union_enum, arms, &quote! { __BamlThrownUnion }, at, ctx);
                     quote! {
                         {
                             type __BamlThrownUnion = #path;
@@ -1069,6 +1078,7 @@ fn thrown_member(
     union_enum: &UnionEnum,
     _arms: &[Ty],
     path: &TokenStream,
+    at: &str,
     ctx: &TyCtx<'_>,
 ) -> TokenStream {
     let analysis = ctx.analysis;
@@ -1122,7 +1132,7 @@ fn thrown_member(
         if r.u8()? == ::baml_bridge::tag::MEMBER {
             let __index = r.u32()?;
             #[allow(unreachable_patterns)]
-            break match r.member_arm(__index, &[#(#tables),*])? {
+            break match r.member_arm(__index, #at, &[#(#tables),*])? {
                 #(#cases)*
                 _ => ::std::option::Option::None,
             };
