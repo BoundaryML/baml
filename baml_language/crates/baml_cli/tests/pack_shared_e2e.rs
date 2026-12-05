@@ -250,6 +250,7 @@ const OK: i32 = 0;
 const TOO_SMALL: i32 = 1;
 const EMPTY: i32 = 2;
 const UNKNOWN_CALL: i32 = 4;
+const UNKNOWN_HANDLE: i32 = 5;
 
 const RETURNED: u32 = 0;
 const THREW: u32 = 1;
@@ -6910,18 +6911,41 @@ fn shared_function_value_released_while_decoding() {
 #[ignore = "run by shared_function_value_released_while_decoding"]
 fn child_released_while_decoding() {
     let h = Host::load(&pack_shared("boundary_hv_decode_delay", HV_SRC), true);
+    let start = h.live_handles();
+    // Released after the call was accepted, while the worker is held at the
+    // start of decoding: the target is pinned, so the call runs.
     let f = handle_of(&h.returned("make_uv", h.sync("make_uv", &[])));
     let args = uv_args(9_300);
     // SAFETY: valid argument buffer.
     let c = unsafe { (h.call_fn)(1, f, args.as_ptr(), args.len(), 0) };
     assert_ne!(c, 0);
-    // The worker is now held at the start of decoding.
     thread::sleep(Duration::from_millis(100));
     assert_eq!(h.release(f), OK);
     let r = h.wait(c, Duration::from_secs(60));
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    // A sync call through a function value released from another thread
+    // while the call decodes (held by the same hook).
+    let f = handle_of(&h.returned("make_uv", h.sync("make_uv", &[])));
+    let h2 = Arc::clone(&h);
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(h2.release(f), OK);
+    });
+    let r = h.call_value_sync(f, &uv_args(9_302));
+    releaser.join().unwrap();
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    // Already released when the call is submitted: refused as before, and
+    // the token in its arguments is still counted (plain arguments: a
+    // released handle has no signature to read a member form against).
+    let f = handle_of(&h.returned("make_uv", h.sync("make_uv", &[])));
+    assert_eq!(h.release(f), OK);
+    let plain = hv(W::new().u32(2).u8(2).i64(7), 9_301).bytes();
+    // SAFETY: valid argument buffer.
+    let c = unsafe { (h.call_fn)(1, f, plain.as_ptr(), plain.len(), 0) };
+    let r = h.wait(c, Duration::from_secs(60));
     assert_eq!(r.0, REFUSED, "{}", text(&r));
-    assert!(text(&r).contains("released"), "{}", text(&r));
-    h.collect_until_dropped(&[(9_300, 1)]);
+    h.collect_until_dropped(&[(9_300, 1), (9_301, 1), (9_302, 1)]);
+    assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
 }
 
 /// A panic reply carrying `baml.panics.Exit { code }` ends the call Exited
@@ -7180,5 +7204,40 @@ fn shared_many_reply_handles_released_at_once() {
         .insert(1703, Arc::new(move |_| assert_eq!(h3.release(t), OK)));
     let r = h.run("tk_apply", &host_fn_arg(W::new(), 1703).bytes());
     let _ = h.violation(&r);
+    assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
+}
+
+/// After `baml_lib_call` returns a call id the host may release every handle
+/// the call named, its target included: a function value released right
+/// after the call, while the only worker is busy, still runs; cancelled
+/// before it is decoded, the pin goes and the arguments are counted.
+#[test]
+fn shared_function_value_target_released_after_call() {
+    let (h, _one) = pins_host();
+    let start = h.live_handles();
+    for (i, cancel) in [false, true].into_iter().enumerate() {
+        let token = 9_400 + i as u64;
+        let f = handle_of(&h.returned("make_uv", h.sync("make_uv", &[])));
+        let busy = h.call("spin", &W::new().arg().i64(1_000_000_000).bytes());
+        thread::sleep(Duration::from_millis(50));
+        let args = hv(W::new().u32(2).u8(2).i64(7), token).bytes();
+        // SAFETY: valid argument buffer.
+        let c = unsafe { (h.call_fn)(1, f, args.as_ptr(), args.len(), 0) };
+        assert_ne!(c, 0);
+        assert_eq!(h.release(f), OK);
+        assert_eq!(h.release(f), UNKNOWN_HANDLE, "a second release");
+        if cancel {
+            assert_eq!(h.cancel(c), OK);
+        }
+        let _ = h.wait(busy, Duration::from_secs(120));
+        let r = h.wait(c, Duration::from_secs(60));
+        if cancel {
+            assert_eq!(r.0, CANCELLED, "{}", text(&r));
+        } else {
+            assert_eq!(r.0, RETURNED, "{}", text(&r));
+            assert_eq!(h.dyn_dec(&mut Rd::new(&r.1)), json!(1));
+        }
+        h.collect_until_dropped(&[(token, 1)]);
+    }
     assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
 }
