@@ -13,6 +13,7 @@ use btel_settings::artifact::{ArtifactTelemetry, InitialFailureAction, InitialFa
 use crate::{BexEngine, EngineError, RuntimeCompiler};
 
 const BOUNDARY_API_KEY: &str = "BOUNDARY_API_KEY";
+const BAML_TELEMETRY_SHUTDOWN_TIMEOUT: &str = "BAML_TELEMETRY_SHUTDOWN_TIMEOUT";
 
 mod environment;
 
@@ -301,6 +302,9 @@ impl TelemetryRecording {
             authentication,
             target: Some(target),
         });
+        if let Some(timeout) = telemetry_shutdown_timeout() {
+            delivery.shutdown_timeout = timeout;
+        }
         let mut recording = Self::cloud(
             RecordingConfig::default(),
             btel_bcs::CloudPublisherConfig::default(),
@@ -392,6 +396,9 @@ impl TelemetryRecording {
             ),
             target: Some(target),
         });
+        if let Some(timeout) = telemetry_shutdown_timeout() {
+            delivery.shutdown_timeout = timeout;
+        }
         let mut recording = Self::cloud(
             RecordingConfig::default(),
             btel_bcs::CloudPublisherConfig::default(),
@@ -906,6 +913,44 @@ impl TelemetryRecording {
         #[cfg(feature = "telemetry_diagnostics")]
         runtime.on_overage(warn_host);
         Ok((runtime, delivery))
+    }
+}
+
+/// `BAML_TELEMETRY_SHUTDOWN_TIMEOUT` retunes the cloud delivery drain bound
+/// (`DeliveryConfig::shutdown_timeout`) for recordings resolved from the
+/// environment or an artifact policy. Unset keeps the default; an invalid
+/// value warns and is ignored so a typo can never fail a run.
+fn telemetry_shutdown_timeout() -> Option<std::time::Duration> {
+    let raw = baml_env::os_var(BAML_TELEMETRY_SHUTDOWN_TIMEOUT)?;
+    let text = raw.to_string_lossy().into_owned();
+    match parse_shutdown_timeout(&text) {
+        Some(duration) => Some(duration),
+        None => {
+            warn_host(&format!(
+                "ignoring invalid {BAML_TELEMETRY_SHUTDOWN_TIMEOUT}: expected a number with a unit of ms, s or m, or `0` (for example `15s`)"
+            ));
+            None
+        }
+    }
+}
+
+/// The `<number><ms|s|m>` duration syntax `--shutdown-timeout` accepts
+/// (`500ms`, `15s`, `2m`), without its `none`: an unbounded drain is the
+/// failure this variable exists to bound. A bare `0` means drop pending
+/// uploads as soon as draining starts, as TELEMETRY.md documents.
+fn parse_shutdown_timeout(raw: &str) -> Option<std::time::Duration> {
+    let text = raw.trim().to_ascii_lowercase();
+    if text == "0" {
+        return Some(std::time::Duration::ZERO);
+    }
+    let split = text.find(|c: char| !c.is_ascii_digit())?;
+    let (digits, unit) = text.split_at(split);
+    let amount: u64 = digits.parse().ok()?;
+    match unit {
+        "ms" => Some(std::time::Duration::from_millis(amount)),
+        "s" => Some(std::time::Duration::from_secs(amount)),
+        "m" => Some(std::time::Duration::from_secs(amount.checked_mul(60)?)),
+        _ => None,
     }
 }
 
