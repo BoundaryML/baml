@@ -20,14 +20,22 @@ streams, media...) that the native library cannot carry yet.
 from __future__ import annotations
 
 import asyncio
+import atexit
+import contextvars
 import ctypes
 import enum
+import functools
 import json
+import logging
 import os
+import queue
 import select
+import signal
 import struct
 import sys
 import threading
+import time
+import traceback
 import typing
 import weakref
 from collections.abc import Mapping
@@ -186,7 +194,15 @@ class BamlPyHandle(_Placeholder):
 
 
 class BamlOpaque(_Placeholder):
-    pass
+    """A value the library holds for the host (a file, a socket, a cancel
+    token, a capability of the runtime): the host keeps a handle to it and
+    passes it back, and never reads into it. Only the library makes one;
+    the handle is released when the object is collected, or earlier with
+    `release(obj)` from this module (a method name here could clash with
+    the class's own BAML methods, such as `File.close`)."""
+
+    def __repr__(self):
+        return f"<{type(self).__name__}>"
 
 
 class BamlStream(_Placeholder):
@@ -249,9 +265,12 @@ def define_function(fqn, mode="sync", *args, **kwargs):
 
     unavailable.__name__ = kwargs.get("binding_name", fqn.rpartition(".")[2])
     params = kwargs.get("type_params")
-    # `f[T]` for a free generic function; a method stays a plain function
-    # (a class body keeps functions as methods, not other callables).
-    if params and "." not in kwargs.get("binding_qualname", ""):
+    # `f[T]` for a free generic function and a static method (its binding is
+    # wrapped in `staticmethod`, which hands back any object). An instance
+    # method (`self` first) stays a plain function: a pydantic class body
+    # takes no other callable, so it cannot be subscripted.
+    instance = bool(args) and isinstance(args[0], list) and args[0][:1] == ["self"]
+    if params and not instance:
         return generic(unavailable, tuple(params))
     return unavailable
 
@@ -306,7 +325,11 @@ _I64_MAX = (1 << 63) - 1
 # Statuses of a finished call.
 RETURNED, THREW, PANICKED, EXITED, CANCELLED, TIMED_OUT, REFUSED = range(7)
 _OK, _TOO_SMALL, _EMPTY, _ALREADY = 0, 1, 2, 3
-_EVENT_FINISHED = 1
+_HOST_CALL, _UNKNOWN_REPLY, _WRONG_REPLY = 6, 7, 8
+_EVENT_FINISHED, _EVENT_HOST_CALL, _EVENT_HOST_FN_DROPPED, _EVENT_UNHANDLED = 1, 2, 3, 4
+_REPLY_RETURNED, _REPLY_THREW, _REPLY_HOST_ERROR, _REPLY_PANIC = 0, 1, 2, 3
+_EVENT_HOST_VALUE_DROPPED = 5
+_TAG_HOST_VALUE = 17
 # The byte format this runtime reads (`"format"` in describe).
 _FORMAT = 5
 
@@ -413,6 +436,17 @@ def e_any(v, w):
         return
     if v is None:
         w.append(0)
+    elif t is NativeHandle:
+        if v.type_id is None:
+            w.append(12)
+            w += _U64p(v._baml_handle.live(f"this {v.class_name}"))
+            w.append(v.kind)
+        else:
+            w.append(10)
+            w += _U32p(v.type_id)
+            w += _U64p(v._baml_handle.live(f"this {v.class_name}"))
+    elif t is HostValue:
+        w += host_value_bytes(v)
     elif t is bool:
         w.append(1)
         w.append(1 if v else 0)
@@ -534,7 +568,740 @@ def d_any(b, p):
         name, p = d_str(b, p)
         variant, p = d_str(b, p)
         return _state.enum_by_name(name, variant), p
+    if tag == 17:
+        return host_value_of(_U64u(b, p)[0]), p + 8
+    if tag == 12:
+        # A handle with no listed class: a function value (kind 0), a future
+        # (1) or an object (2). Owned, so it is released when collected.
+        hid = _U64u(b, p)[0]
+        kind = b[p + 8]
+        if kind == 0:
+            return NativeClosure(_UNTYPED_FN, hid), p + 9
+        return NativeHandle("future" if kind == 1 else "object", None, hid, kind), p + 9
     raise ValueError(f"unknown self-describing tag {tag}")
+
+
+# ----------------------------------------------------------------------------
+# Handles: values the library holds for the host
+# ----------------------------------------------------------------------------
+
+_U64 = struct.Struct("<Q")
+_U64p = _U64.pack
+_U64u = _U64.unpack_from
+# Set at interpreter exit: the process is going away, so nothing is released
+# one by one any more (the library's memory goes with the process).
+_exiting = False
+
+
+def _at_exit():
+    global _exiting
+    _exiting = True
+
+
+atexit.register(_at_exit)
+
+
+class HandleRef:
+    """One handle the library issued, owned by one Python object. Released
+    with `baml_lib_release` when the object is collected (from whatever
+    thread drops it: the call is thread-safe) or closed; never at
+    interpreter exit, nor in a forked child. A call that sends it pins it
+    until the call ends (an async call's arguments are read on a library
+    worker after `baml_lib_call` returns): a close meanwhile takes effect
+    when the last call that sent it has ended."""
+
+    __slots__ = ("id", "state", "pins", "closed", "__weakref__")
+
+    def __init__(self, hid, state):
+        self.id = hid
+        self.state = state
+        self.pins = 0
+        self.closed = False
+
+    def close(self):
+        with _pin_lock:
+            self.closed = True
+            if self.pins:
+                return
+            st, self.state = self.state, None
+        if st is not None and not _exiting and not st.broken:
+            st.release(self.id)
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001 - a finalizer must not raise
+            pass
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        # A copy of the Python object shares the library's object (as two
+        # references to it would).
+        return self
+
+    def __reduce__(self):
+        raise TypeError("a value the BAML library holds (a handle) cannot be pickled")
+
+    def live(self, what):
+        """The handle id, pinned for the call being encoded. The check and
+        the pin are one step under the lock: a `close` on another thread
+        either comes first (refused here) or waits for this pin to go, so
+        the runtime never names a handle after releasing it."""
+        with _pin_lock:
+            if self.closed or self.state is None:
+                raise ArgError(f"{what} was closed: its handle is released")
+            if self.state is not _state:
+                raise ArgError(f"{what} belongs to another load of the library")
+            self.pins += 1
+        _plist("refs").append(self)
+        return self.id
+
+
+# Every shared counter and table is updated under a lock: the runtime does not
+# rely on the global interpreter lock (free-threaded Python has none). The
+# locks are re-entrant: any allocation can start a garbage collection, which
+# can run a finalizer that makes a BAML call on this thread, and that call
+# takes the same locks. Every section leaves the tables consistent at each
+# allocation, and objects a section lets go of are dropped after it (their
+# finalizers run outside the lock).
+_pin_lock = threading.RLock()
+
+
+def _unpin(refs):
+    for ref in refs:
+        with _pin_lock:
+            ref.pins -= 1
+            last = ref.closed and not ref.pins
+        if last:
+            ref.close()
+
+
+def _take_pins():
+    return _take("refs")
+
+
+def handle_obj(cls, hid):
+    """An instance of the generated class `cls` that owns the handle `hid`:
+    a `BamlOpaque` subclass, or a pydantic class with a private field (whose
+    fields the library does not give: only the handle crosses)."""
+    o = object.__new__(cls)
+    ref = HandleRef(hid, _state)
+    if not issubclass(cls, BamlOpaque):
+        if cls not in _field_guarded:
+            _guard_fields(cls)
+        object.__setattr__(o, "__dict__", {})
+        object.__setattr__(o, "__pydantic_fields_set__", set())
+        object.__setattr__(o, "__pydantic_extra__", None)
+        object.__setattr__(o, "__pydantic_private__", {"_baml_handle": ref})
+    else:
+        object.__setattr__(o, "_baml_handle", ref)
+    return o
+
+
+class NativeFieldUnavailableError(NativeUnavailableError, AttributeError):
+    """A field of a class with a private field: such a value crosses as a
+    handle on the native back end, and the library does not give its
+    fields. An `AttributeError` too, so `hasattr` and `getattr` with a
+    default behave as for any missing attribute."""
+
+
+_field_guarded = set()
+
+
+def _guard_fields(cls):
+    """A class with a private field crosses as a handle: its instances from
+    the library have no field values. Reading one raises a clear error
+    (never None or a stale value). Set at run time, so type checkers see
+    the generated class unchanged."""
+    fields = set(getattr(cls, "model_fields", {}))
+    previous = cls.__dict__.get("__getattr__")
+    inherited = getattr(cls, "__getattr__", None)
+
+    def __getattr__(self, item):
+        if item in fields:
+            try:
+                private = object.__getattribute__(self, "__pydantic_private__")
+            except AttributeError:
+                private = None
+            if private and "_baml_handle" in private:
+                raise NativeFieldUnavailableError(
+                    f"{cls.__name__}.{item} is not available with the native back end: "
+                    f"{cls.__name__} has a private field, so it crosses as a handle and the "
+                    "library does not give its fields"
+                )
+        if previous is not None:
+            return previous(self, item)
+        if inherited is not None:
+            return inherited(self, item)
+        raise AttributeError(item)
+
+    setattr(cls, "__getattr__", __getattr__)
+    _field_guarded.add(cls)
+
+
+class NativeHandle:
+    """A value the library holds, of an opaque class the SDK has no class
+    for (reached only through `unknown`, a thrown value or a function
+    type): it can be passed back, and its handle is released when it is
+    collected."""
+
+    __slots__ = ("class_name", "type_id", "kind", "_baml_handle", "__weakref__")
+
+    def __init__(self, class_name, type_id, hid, kind=2):
+        self.class_name = class_name
+        self.type_id = type_id
+        self.kind = kind  # tag 12's kind: 1 a future, 2 an object
+        self._baml_handle = HandleRef(hid, _state)
+
+    def __repr__(self):
+        return f"<{self.class_name}>"
+
+
+def any_handle(v, qn):
+    """The handle id of a value the library returned for opaque class `qn`
+    (a generated class's instance or a `NativeHandle`), pinned for the call."""
+    if isinstance(v, NativeHandle):
+        if v.class_name != qn:
+            bad_value(f"a {qn}", v)
+        return v._baml_handle.live(f"this {qn}")
+    ref = handle_ref(v)
+    if ref is None:
+        raise ArgError(
+            f"{qn} crosses as a handle: only a value the library returned can be sent back "
+            "(one built in Python has no handle)"
+        )
+    return ref.live(f"this {qn}")
+
+
+def handle_ref(v):
+    if not isinstance(v, BamlOpaque):
+        priv = getattr(v, "__pydantic_private__", None) or {}
+        return priv.get("_baml_handle")
+    try:
+        return object.__getattribute__(v, "_baml_handle")
+    except AttributeError:
+        return None
+
+
+def handle_of(v, cls):
+    """The handle id an instance of `cls` holds. Only an object the library
+    returned holds one: an instance built in Python has nothing to send."""
+    if not isinstance(v, cls):
+        bad_value(f"a {cls.__name__}", v)
+    ref = handle_ref(v)
+    if ref is None:
+        raise ArgError(
+            f"{cls.__name__} crosses as a handle: only a value the library returned can be "
+            "sent back (one built in Python has no handle)"
+        )
+    return ref.live(f"this {cls.__name__}")
+
+
+def release(v):
+    """Lets go of the handle a value the library returned holds (also done
+    when the value is collected)."""
+    if isinstance(v, NativeClosure):
+        ref = v._ref
+    elif isinstance(v, NativeHandle):
+        ref = v._baml_handle
+    else:
+        ref = handle_ref(v)
+    if ref is not None:
+        ref.close()
+
+
+# ----------------------------------------------------------------------------
+# Function types: host functions and function values
+# ----------------------------------------------------------------------------
+
+
+class FnSpec:
+    """A function type the library checks every value against: its
+    parameter names (Python spellings; None for an unnamed one), how a
+    host function's result and thrown value are written (self-describing),
+    and how a function value's arguments are written (a count, then each
+    argument self-describing)."""
+
+    __slots__ = ("names", "ret", "throws", "args", "key", "sites")
+
+    def __init__(self, names, ret, throws, args, key, sites=None):
+        self.names = names
+        self.ret = ret
+        # A writer, None when the type declares no `throws` (any value is
+        # taken, as `unknown`), or False for `throws never`.
+        self.throws = throws
+        self.args = args
+        self.key = key
+        # Every site of this function type: a function's describe name and a
+        # parameter index (-1 for the result). The runtime binds the type to
+        # the describe type at the first site the library exports, where
+        # union members are in the order the library indexes them (a key
+        # sorts them: two function types that differ only in member order
+        # share a key).
+        self.sites = sites
+        if sites is not None:
+            _FN_SPECS.append(self)
+
+
+_FN_SPECS = []
+
+
+class NativeClosure:
+    """A BAML function value the library returned: `await f(...)` runs it as
+    an async call, `f.call_sync(...)` blocks, as today's `BamlClosure`.
+    Arguments go by position or by the function type's parameter names.
+    The handle is released when the object is collected."""
+
+    __slots__ = ("_ref", "_spec", "__weakref__")
+
+    def __init__(self, spec, hid):
+        self._spec = spec
+        self._ref = HandleRef(hid, _state)
+
+    def _encode(self, args, kwargs):
+        names = self._spec.names
+        if names is None:
+            # A function value that came through `unknown` (tag 12) has no
+            # declared type the library can check calls against.
+            raise NativeUnavailableError(
+                "a BAML function value that came through `unknown` can be released, not called, "
+                "by the native library (it calls only function values of an exact declared type)"
+            )
+        if len(args) > len(names):
+            raise TypeError(
+                f"got {len(args)} positional arguments but this BAML closure accepts {len(names)}"
+            )
+        values = list(args) + [_MISSING] * (len(names) - len(args))
+        for k, v in kwargs.items():
+            if v is UNSET:
+                continue
+            try:
+                i = names.index(k)
+            except ValueError:
+                raise TypeError(f"unexpected keyword argument {k!r}") from None
+            if values[i] is not _MISSING:
+                raise TypeError(f"multiple values for argument {k!r}")
+            values[i] = v
+        for i, v in enumerate(values):
+            if v is _MISSING:
+                # As today: a BAML `InvalidArgument`.
+                missing_argument("BAML closure", names[i] or f"arg{i}")
+        w = bytearray()
+        try:
+            self._spec.args(values, w)
+        except ArgError as e:
+            raise TypeError(f"BAML closure: invalid argument: {e}") from None
+        return bytes(w)
+
+    def _prepare(self, args, kwargs):
+        opts = start(kwargs.pop("_baml", None))
+        try:
+            data = self._encode(args, kwargs)
+            hid = self._ref.live("this BAML closure")
+        except BaseException:
+            # Nothing reaches the library: let go of what the arguments
+            # registered (host functions, pins, host values).
+            _drop_pending()
+            raise
+        return data, opts, hid
+
+    async def __call__(self, *args, **kwargs):
+        data, opts, hid = self._prepare(args, kwargs)
+        st = _state or ensure()
+        return await st.run_async(1, hid, data, opts, "BAML closure", st.fn_result(self._spec))
+
+    def call_sync(self, *args, **kwargs):
+        data, opts, hid = self._prepare(args, kwargs)
+        st = _state or ensure()
+        return st.run_sync(1, hid, data, opts, "BAML closure", st.fn_result(self._spec))
+
+    def __repr__(self):
+        return "<BamlClosure>"
+
+
+BamlClosure = NativeClosure
+
+
+class _FnResult:
+    """How a call through a function value reads what it gets back: the
+    result and a thrown value against the function type's declared
+    `returns` and `throws` (union positions may come as tag 16)."""
+
+    __slots__ = ("st", "returns", "throws")
+
+    def __init__(self, st, returns, throws):
+        self.st = st
+        self.returns = returns
+        self.throws = throws
+
+    def __call__(self, b):
+        return self.st.decode_at(self.returns, b, 0)[0]
+
+
+# A function value that came through `unknown` (tag 12): no declared type.
+_UNTYPED_FN = None  # set below, once FnSpec exists
+
+
+def closure(spec, hid):
+    return NativeClosure(spec, hid)
+
+
+class _HostFn:
+    """A Python callable passed for a function-typed parameter: what the
+    library calls it by (its id), and where it runs. `loop` is the event
+    loop of the async call that passed it (its host calls run there, as
+    tasks), or None for a sync call (they run on the calling thread while
+    the call runs, else on a thread of their own). `ctx` is the context at
+    the call."""
+
+    __slots__ = ("fn", "spec", "loop", "ctx", "name")
+
+    def __init__(self, fn, spec):
+        self.fn = fn
+        self.spec = spec
+        self.loop = None
+        self.ctx = None
+        self.name = getattr(fn, "__qualname__", None) or type(fn).__name__
+
+
+_host_ids = iter(range(1, 1 << 62))
+# What the arguments (or a reply) being encoded on this thread registered,
+# until the call (or reply) is accepted or refused: host function ids,
+# pinned handles, host value sends.
+# One attribute holding the three lists, so a call takes them with one
+# thread-local lookup (each lookup costs about 0.15 us).
+_pending = threading.local()
+_SLOT = {"ids": 0, "refs": 1, "tokens": 2}
+_NOTHING = ((), (), ())
+
+
+# A stack of frames, one per call (or reply) being encoded on this thread:
+# a BAML call made while another call's arguments are encoded (by user code
+# an encoder runs, such as an int subclass's __int__) gets a frame of its
+# own, so it never takes, binds or drops what the outer call registered.
+def _stack():
+    st = getattr(_pending, "s", None)
+    if st is None:
+        st = _pending.s = []
+    return st
+
+
+def _begin():
+    """A new frame: called once per call (`start`) and per reply (`_answer`)
+    before anything is encoded. None until something is registered in it
+    (most calls register nothing)."""
+    _stack().append(None)
+
+
+def _plist(name):
+    st = _stack()
+    if not st:
+        st.append(None)
+    f = st[-1]
+    if f is None:
+        f = st[-1] = [None, None, None]
+    i = _SLOT[name]
+    xs = f[i]
+    if xs is None:
+        xs = f[i] = []
+    return xs
+
+
+def _take(name):
+    st = getattr(_pending, "s", None)
+    if not st:
+        return ()
+    f = st[-1]
+    if f is None:
+        return ()
+    i = _SLOT[name]
+    xs = f[i]
+    if not xs:
+        return ()
+    f[i] = None
+    return xs
+
+
+def _take_reply():
+    """(pinned handles, host value sends) of the reply being encoded: its
+    frame is taken."""
+    st = getattr(_pending, "s", None)
+    f = st.pop() if st else None
+    if f is None:
+        return (), ()
+    return f[1] or (), f[2] or ()
+
+
+def _take_all():
+    """(host function ids, pinned handles, host value sends) the call's
+    arguments registered: its frame is taken."""
+    st = getattr(_pending, "s", None)
+    f = st.pop() if st else None
+    if f is None:
+        return _NOTHING
+    return f[0] or (), f[1] or (), f[2] or ()
+
+
+def _drop_pending():
+    """The arguments of a call were refused before the call started: the
+    host functions they registered never reach the library, the handles
+    they pinned are let go, and their host value sends are not counted."""
+    ids, refs, _tokens = _take_all()
+    _unpin(refs)
+    st = _state
+    if ids and st is not None:
+        for hid in ids:
+            st.host_fns.pop(hid, None)
+
+
+def _mark():
+    """Where this frame's lists are: a union member that fails after
+    registering something rolls back to it (`_rollback`)."""
+    st = getattr(_pending, "s", None)
+    if not st:
+        return (0, 0, 0)
+    f = st[-1]
+    if f is None:
+        return (0, 0, 0)
+    return (len(f[0] or ()), len(f[1] or ()), len(f[2] or ()))
+
+
+def _rollback(m):
+    stack = getattr(_pending, "s", None)
+    if not stack:
+        return
+    if stack[-1] is None:
+        return
+    ids, refs, tokens = (x if x is not None else [] for x in stack[-1])
+    st = _state
+    for hid in ids[m[0]:]:
+        if st is not None:
+            st.host_fns.pop(hid, None)
+    del ids[m[0]:]
+    _unpin(refs[m[1]:])
+    del refs[m[1]:]
+    del tokens[m[2]:]
+
+
+def enc_fn(v, w, spec):
+    """A function-typed parameter: a function value the library returned
+    (kind 0, its handle; the library checks it was issued under this type),
+    or a Python callable, which becomes a host function (kind 1)."""
+    if type(v) is NativeClosure:
+        w.append(0)
+        w += _U64p(v._ref.live("this BAML closure"))
+        return
+    if isinstance(v, type) or not callable(v):
+        # A class is callable, but today's back end refuses one here.
+        bad_value("a callable", v)
+    st = _state or ensure()
+    with _host_lock:
+        hid = next(_host_ids)
+    st.host_fns[hid] = _HostFn(v, spec)
+    _plist("ids").append(hid)
+    w.append(1)
+    w += _U64p(hid)
+
+
+# ----------------------------------------------------------------------------
+# Host values (`baml.host.Value`) and host errors
+# ----------------------------------------------------------------------------
+
+
+class HostValue(BamlPyHandle):
+    """A value the host owns that BAML holds (`baml.host.Value`), such as the
+    `_handle` of a `baml.errors.HostCallable`: as today, only one BAML gave
+    you can be sent; `.value` is the Python object it stands for."""
+
+    __slots__ = ("token", "value")
+
+    def __repr__(self):
+        return f"<baml.host.Value {self.value!r}>"
+
+
+_host_tokens = iter(range(1, 1 << 62))
+_host_lock = threading.RLock()
+
+
+def _send_host_value(obj, token=None):
+    """Tag 17 and the token for `obj` (a new token when None). The send is
+    counted only when the library accepts the bytes (`_commit_tokens`): it
+    makes one object per accepted send and reports each when it frees it."""
+    if token is None:
+        with _host_lock:
+            token = next(_host_tokens)
+    _plist("tokens").append((token, obj))
+    return b"\x11" + _U64p(token)
+
+
+def _commit_tokens(st, sends):
+    """Counts sends the library is about to be handed (before the call, so
+    a drop notice can never come first)."""
+    with _host_lock:
+        for token, obj in sends:
+            entry = st.host_values.get(token)
+            if entry is None:
+                st.host_values[token] = [obj, 1]
+            else:
+                entry[1] += 1
+
+
+def _uncommit_tokens(st, sends):
+    """The library did not take the bytes (a refused call or reply)."""
+    dead = []
+    with _host_lock:
+        for token, _ in sends:
+            _forget_token(st, token, dead)
+    dead.clear()  # outside the lock: their finalizers may call BAML
+
+
+def _forget_token(st, token, dead):
+    """One drop of `token`; the object goes to `dead` when it was the last,
+    for the caller to let go of after it releases the lock."""
+    entry = st.host_values.get(token)
+    if entry is not None:
+        entry[1] -= 1
+        if entry[1] <= 0:
+            dead.append(st.host_values.pop(token))
+
+
+def _host_value_dropped(st, token):
+    """`HOST_VALUE_DROPPED`: applied at once unless bytes received before it
+    are still undecoded (they may name the token); then it waits for those,
+    and only those (the payloads open when the notice was read)."""
+    dead = []
+    with _host_lock:
+        st.dseq += 1
+        if st.open_seqs and min(st.open_seqs) < st.dseq:
+            st.deferred_drops.append((st.dseq, token))
+        else:
+            _forget_token(st, token, dead)
+    dead.clear()
+
+
+def host_value_bytes(v):
+    """A `baml.host.Value` argument: tag 17 and its token. Only one BAML gave
+    (a `HostValue`) can be sent, as today."""
+    if type(v) is not HostValue:
+        raise ArgError("baml.host.Value is built only by BAML; pass the instance you received")
+    return _send_host_value(v.value, v.token)
+
+
+def host_value_of(token):
+    st = _state or ensure()
+    with _host_lock:
+        entry = st.host_values.get(token)
+    hv = object.__new__(HostValue)
+    object.__setattr__(hv, "token", token)
+    object.__setattr__(hv, "value", entry[0] if entry is not None else None)
+    return hv
+
+
+def _host_error_bytes(exc):
+    """A host error reply (status 2): `HostCallable`'s message, class name,
+    language and traceback, then the exception object as a host value."""
+    w = bytearray()
+    # As today (pyo3's `PyErr` display): `<qualified class name>: <str>`.
+    try:
+        shown = str(exc)
+    except BaseException:  # noqa: BLE001 - as pyo3 writes it
+        shown = "<exception str() failed>"
+    try:
+        qualname = type(exc).__qualname__
+        if not isinstance(qualname, str):
+            raise TypeError
+    except BaseException:  # noqa: BLE001 - a class with no usable name
+        qualname = "<unknown exception type>"
+    try:
+        name = type(exc).__name__
+        if not isinstance(name, str):
+            raise TypeError
+    except BaseException:  # noqa: BLE001
+        name = qualname
+    message = f"{qualname}: {shown}"
+    for text in (message, name, "python"):
+        b = text.encode("utf-8", "backslashreplace")
+        w += _U32p(len(b))
+        w += b
+    tb = None
+    if exc.__traceback__ is not None:
+        try:
+            tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        except Exception:  # noqa: BLE001 - the traceback is best effort
+            tb = None
+    if tb is None:
+        w.append(0)
+    else:
+        b = tb.encode("utf-8", "backslashreplace")
+        w.append(1)
+        w += _U32p(len(b))
+        w += b
+    w += _send_host_value(exc)
+    return bytes(w)
+
+
+def _host_exception(value):
+    """The Python exception a thrown `baml.errors.HostCallable` (decoded)
+    stands for, if it is one of this process's host errors."""
+    if _class_name(value) != "baml.errors.HostCallable":
+        return None
+    handle = getattr(value, "field_handle", None) if not isinstance(value, NativeObject) else value.fields.get("_handle")
+    if handle is None and hasattr(type(value), "model_fields"):
+        for name, f in type(value).model_fields.items():
+            if f.alias == "_handle":
+                handle = getattr(value, name, None)
+    obj = getattr(handle, "value", None)
+    return obj if isinstance(obj, BaseException) else None
+
+
+# ----------------------------------------------------------------------------
+# Failures nobody awaited (as today's `set_unhandled_spawn_error_handler`)
+# ----------------------------------------------------------------------------
+
+
+def default_unhandled_spawn_error_handler(error: BaseException, cancelled: bool) -> None:
+    """Print the error of a spawned task that nothing observed, and end the
+    process unless the task was cancelled (as today's back end does)."""
+    traceback.print_exception(error)
+    if not cancelled:
+        sys.stderr.flush()
+        if os.name == "nt":
+            os.kill(os.getpid(), signal.SIGTERM)
+        else:
+            os._exit(1)
+
+
+_unhandled_spawn_error_handler = default_unhandled_spawn_error_handler
+
+
+def set_unhandled_spawn_error_handler(handler):
+    """Choose what happens when a BAML `spawn { ... }` task ends with an
+    error that nothing observed: `handler(error, cancelled)`. Returns the
+    handler it replaces; None restores the default, which ends the process.
+    The library reports such a failure once its collector finds the task's
+    future unreachable, so possibly long after the call returned. The
+    handler runs on the thread that reads the library's events: it must
+    return soon."""
+    global _unhandled_spawn_error_handler
+    previous = _unhandled_spawn_error_handler
+    _unhandled_spawn_error_handler = default_unhandled_spawn_error_handler if handler is None else handler
+    return previous
+
+
+def _report_unhandled(status, data):
+    try:
+        if status == THREW:
+            value = d_any(data, 0)[0]
+            raise _host_exception(value) or BamlError(value, class_name=_class_name(value))
+        raise_status(status, data, "spawned task")
+    except BaseException as error:  # noqa: BLE001 - every failure is reported
+        try:
+            _unhandled_spawn_error_handler(error, False)
+        except BaseException:  # noqa: BLE001 - the handler failed: report both
+            traceback.print_exception(error)
+            traceback.print_exc()
 
 
 # ----------------------------------------------------------------------------
@@ -586,16 +1353,6 @@ class _Slot:
         self.buf = ctypes.create_string_buffer(_SLOT_CAP)
         self.res = _Result()
         self.pres = ctypes.pointer(self.res)
-
-
-class _Waiter:
-    """A sync call waiting on the event pump (a sync call with a timeout)."""
-
-    __slots__ = ("event", "result")
-
-    def __init__(self):
-        self.event = threading.Event()
-        self.result = None
 
 
 def _set_result(fut, r):
@@ -651,6 +1408,20 @@ class _State:
         lib.baml_lib_wake_fd.restype = ctypes.c_int32
         lib.baml_lib_next_event.argtypes = [ctypes.POINTER(_Event), u8p, sz]
         lib.baml_lib_next_event.restype = ctypes.c_int32
+        lib.baml_lib_reply_sync.argtypes = [
+            ctypes.c_uint64,
+            ctypes.c_uint32,
+            u8p,
+            sz,
+            u8p,
+            sz,
+            ctypes.POINTER(_Result),
+        ]
+        lib.baml_lib_reply_sync.restype = ctypes.c_int32
+        lib.baml_lib_host_reply.argtypes = [ctypes.c_uint64, ctypes.c_uint32, u8p, sz]
+        lib.baml_lib_host_reply.restype = ctypes.c_int32
+        lib.baml_lib_release.argtypes = [ctypes.c_uint64]
+        lib.baml_lib_release.restype = ctypes.c_int32
 
         cfg = _Config(ctypes.sizeof(_Config), workers, max_calls)
         err, n = ctypes.create_string_buffer(4096), sz()
@@ -687,15 +1458,46 @@ class _State:
         self._next_event = lib.baml_lib_next_event
         self.fd = lib.baml_lib_wake_fd()
         self.slots = [_Slot() for _ in range(4)]
-        self.pending = {}  # call id -> Future | _Waiter
+        self.pending = {}  # call id -> Future
         self.early = {}  # call id -> (status, bytes), finished before it was registered
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.drain_lock = threading.Lock()
         self.ev = _Event()
         self.pev = ctypes.pointer(self.ev)
         self.evbuf = ctypes.create_string_buffer(4096)
         self.loops = weakref.WeakSet()
-        self.abandoned = set()  # call ids whose waiter gave up
+        # call id -> (result decoder, pinned handles) of calls whose waiter
+        # gave up: the result is decoded and dropped when it arrives.
+        self.abandoned = {}
+        self.decoders = {}  # call id -> result decoder, while it runs
+        # The order of decoding (see `_open`).
+        self.dseq = 0
+        self.open_seqs = {}
+        self.deferred_drops = []
+        # Daemon threads for host calls of calls that returned (`_submit`).
+        self.pool = None
+        self.pool_threads = 0
+        self.pool_idle = 0
+        self.pool_queued = 0
+        self.call_task_adds = 0
+        self._reply_sync = lib.baml_lib_reply_sync
+        self._host_reply = lib.baml_lib_host_reply
+        self.release = lib.baml_lib_release
+        self.host_fns = {}  # host function id -> _HostFn
+        # Host values (`baml.host.Value`): token -> [Python object, number of
+        # times sent and not yet dropped by the library].
+        self.host_values = {}
+        # call id -> set of asyncio tasks running its host calls, cancelled
+        # with it (and kept alive until they end).
+        self.call_tasks = {}
+        self.host_lock = threading.RLock()
+        self.pump_thread = None
+        # call id -> (event loop, context) of each async call in flight: a
+        # host call runs on the loop, in a copy of the context, of the call
+        # that is running it (not of the call that passed the function).
+        self.running = {}
+        # Host-call tasks this runtime cancelled (with their call).
+        self._cancelled_tasks = weakref.WeakSet()
 
         self.codecs = codecs
         self.class_qn = {}  # host class -> describe name
@@ -706,6 +1508,10 @@ class _State:
         self.host_names = None  # host class / enum -> describe name (lazy)
         self.type_by_name = {}  # describe name -> describe type
         self.bad = {}  # describe name of a class or enum -> what differs
+        # Function types in full, by FnSpec, bound from each one's own site
+        # when the library loads (`_bind`).
+        self.fn_types = {}
+        self.fn_results = {}  # FnSpec -> _FnResult
         # An exported function's declared throws type, by function id: under
         # a union of two or more members a thrown value names its member
         # (tag 16).
@@ -720,8 +1526,30 @@ class _State:
         from another version of the program) is not used: the functions that
         reach it raise, with what differs; the rest of the library works."""
         global _state_sd_class, _state_sd_enum
-        funcs = {f["name"]: f for f in self.describe["functions"]}
         by_name = {t["qualified_name"]: t for t in self.types}
+        funcs = {}
+        for f in self.describe["functions"]:
+            # A method is matched by its class's qualified name: `describe`
+            # names it `<class>.<method>` with the class's bare name, which
+            # leaves out the namespace (`Greeter.create` for
+            # `methods_on_classes.Greeter`).
+            owner = f.get("method_of")
+            if owner is not None and owner < len(self.types):
+                funcs[self.types[owner]["qualified_name"] + "." + f["name"].rpartition(".")[2]] = f
+            else:
+                funcs[f["name"]] = f
+        # Each function type in full, from the first of its own sites the
+        # library exports (see FnSpec.sites).
+        self.fn_types, self.fn_results = {}, {}
+        for spec in _FN_SPECS:
+            for name, pos in spec.sites:
+                f = funcs.get(name)
+                if f is None:
+                    continue
+                t = f["returns"] if pos < 0 else (f["params"][pos]["type"] if pos < len(f["params"]) else None)
+                if t is not None and t.get("kind") == "function" and "params" in t and self.ckey(t) == spec.key:
+                    self.fn_types[spec] = t
+                    break
         if c.FUNCS and not any(name in funcs for name in c.FUNCS):
             raise RuntimeError(
                 f"the BAML library {self.path} was not built from this program: "
@@ -799,6 +1627,16 @@ class _State:
             if why is not None:
                 self.fids[i] = -1
                 self.why[i] = _STALE + why
+        # An exported function's result decoder carries its declared throws
+        # type, which `raise_call` and `_discard` read a thrown value against
+        # (under a union the library names the member, tag 16).
+        for i, fid in enumerate(self.fids):
+            r = getattr(c, f"r{i}", None)
+            if r is not None and fid >= 0:
+                try:
+                    r.throws = self.throws_by_fid.get(fid)
+                except AttributeError:
+                    pass
         # Published last: a function is usable once every table is bound.
         for i, fid in enumerate(self.fids):
             c._OK[i] = fid >= 0
@@ -981,6 +1819,10 @@ class _State:
             return "unknown"
         if k == "never":
             return "null"
+        if k == "function" and "params" in t:
+            # A whole parameter's or result's function type, in full.
+            ps = ",".join(self.ckey(x) for x in t["params"])
+            return f"fn({ps})->{self.ckey(t['returns'])}!{self.ckey(t['throws'])}"
         return k
 
     # -- host classes for self-described values --------------------------------
@@ -1014,6 +1856,10 @@ class _State:
         if dec is not None:
             return dec(b, p)
         t = self.types[tid]
+        if t.get("kind") == "opaque":
+            # A handle of a class the SDK has no codec for: still read its
+            # 8 bytes, and own the handle (released when collected).
+            return NativeHandle(t["qualified_name"], tid, _U64u(b, p)[0]), p + 8
         fields = {}
         for f in t.get("fields", ()):
             fields[f["name"]], p = self.decode_typed(f["type"], b, p)
@@ -1123,6 +1969,8 @@ class _State:
         if k == "union":
             i = _U32u(b, p)[0]
             return self.decode_typed(t["members"][i], b, p + 4)
+        if k == "host_value":
+            return host_value_of(_U64u(b, p + 1)[0]), p + 9
         return d_any(b, p)
 
     def instance_by_name(self, qn, fields):
@@ -1277,7 +2125,11 @@ class _State:
             for it, x in zip(items, v):
                 self.encode_typed(it, x, w)
         elif k == "class":
-            self.encode_instance(self.types[t["id"]], v, w)
+            ct = self.types[t["id"]]
+            if ct.get("kind") == "opaque":
+                w += _U64p(any_handle(v, ct["qualified_name"]))
+            else:
+                self.encode_instance(ct, v, w)
         elif k == "enum":
             vt = self.types[t["id"]]
             name = v.name if isinstance(v, enum.Enum) else v
@@ -1287,6 +2139,8 @@ class _State:
                 raise ArgError(f"{v!r} is not a variant of {vt['qualified_name']}") from None
         elif k in ("union", "unknown", "interface"):
             e_any(v, w)
+        elif k == "host_value":
+            w += host_value_bytes(v)
         else:
             raise ArgError(f"{type(v).__name__} cannot cross as {k}")
 
@@ -1319,187 +2173,735 @@ class _State:
 
     def fail_all(self, why):
         """The event pump cannot go on: fail every waiting call, and every
-        later call at once, instead of letting them hang."""
+        later call at once, instead of letting them hang. Says why, once."""
+        first = self.broken is None
         self.broken = why
+        if first:
+            try:
+                print(f"baml: the BAML library cannot be used any more: {why}", file=sys.stderr)
+            except Exception:  # noqa: BLE001
+                pass
         with self.lock:
             pending, self.pending = self.pending, {}
         for target in pending.values():
             err = RuntimeError(f"the BAML library cannot be used: {why}")
-            if type(target) is _Waiter:
-                target.result = err
-                target.event.set()
-            else:
-                try:
-                    target.get_loop().call_soon_threadsafe(_set_exception, target, err)
-                except RuntimeError:
-                    pass
+            try:
+                target.get_loop().call_soon_threadsafe(_set_exception, target, err)
+            except RuntimeError:
+                pass
 
     def unavailable(self, fi, fqn):
         raise NativeUnavailableError(f"`{fqn}` is not available on the native back end: {self.why[fi]}")
 
-    def call_sync(self, fi, args, opts, fqn):
-        if self.broken:
-            raise RuntimeError(f"the BAML library cannot be used: {self.broken}")
+    # -- calls -------------------------------------------------------------------
+
+    def call_sync(self, fi, args, opts, fqn, dec=None):
         fid = self.fids[fi]
         if fid < 0:
+            _drop_pending()
             self.unavailable(fi, fqn)
+        return self.run_sync(0, fid, args, opts, fqn, dec)
+
+    def call_async(self, fi, args, opts, fqn, dec=None):
+        fid = self.fids[fi]
+        if fid < 0:
+            _drop_pending()
+            self.unavailable(fi, fqn)
+        return self.run_async(0, fid, args, opts, fqn, dec)
+
+    # -- the order of decoding ------------------------------------------------------
+    #
+    # A host value's object is forgotten when its last `HOST_VALUE_DROPPED`
+    # arrives, but bytes received before that notice (a result, host-call
+    # arguments) may still name the token and be decoded later, on another
+    # thread. Each such payload holds an "open" sequence number from the
+    # moment it is received (for a sync call: from the moment it starts)
+    # until it is decoded; a drop notice that arrives while an older payload
+    # is open waits for it (`_host_value_dropped`).
+
+    def _open(self):
+        with _host_lock:
+            self.dseq += 1
+            s = self.dseq
+            self.open_seqs[s] = True
+            return s
+
+    def _close(self, s):
+        if s is None:
+            return
+        dead = []
+        with _host_lock:
+            self.open_seqs.pop(s, None)
+            if self.deferred_drops:
+                # A drop waits only for payloads that were open when it was
+                # read: those have smaller numbers than the drop's own.
+                low = min(self.open_seqs) if self.open_seqs else None
+                waiting, self.deferred_drops = self.deferred_drops, []
+                for item in waiting:
+                    if low is None or item[0] < low:
+                        _forget_token(self, item[1], dead)
+                    else:
+                        self.deferred_drops.append(item)
+        dead.clear()
+
+    def _bind_host_fns(self, loop, ids):
+        """Host functions the arguments just registered belong to this call:
+        they run on its event loop (async) or its thread (sync), in the
+        context it was made in (when the call that runs them has returned)."""
+        if ids:
+            ctx = contextvars.copy_context()
+            for hid in ids:
+                h = self.host_fns.get(hid)
+                if h is not None:
+                    h.loop = loop
+                    h.ctx = ctx
+
+    def run_sync(self, kind, target, args, opts, fqn, dec=None):
+        """A call on this thread. Host calls the library hands back here (a
+        Python function passed to this call, or to an earlier one, that the
+        call's code calls) run on this thread before the call goes on. The
+        result is decoded (`dec`) before this returns."""
+        if self.broken:
+            _drop_pending()
+            raise RuntimeError(f"the BAML library cannot be used: {self.broken}")
+        timeout = 0
         if opts is not None:
-            _check_options(opts)
-            if opts.get("timeout_ms") is not None:
-                return self._call_sync_timeout(fid, args, opts["timeout_ms"], fqn)
-        cf = self._cffi
-        if cf is not None:
-            return cf.call_sync(self, fid, args, fqn)
+            try:
+                opts = _as_opts(opts)
+                timeout = _deadline(opts)
+            except _ExpiredDeadline:
+                _drop_pending()
+                raise_status(TIMED_OUT, b"", fqn, timeout_ms=opts.timeout)
+            except BaseException:
+                _drop_pending()
+                raise
+        if self.pump_thread is None:
+            # Failures nobody awaited, late host calls and drop notices need
+            # a reader also in a program with no event loop.
+            self._ensure_pump_thread()
+        ids, pins, tokens = _take_all()
+        self._bind_host_fns(None, ids)
+        if tokens:
+            _commit_tokens(self, tokens)
+        call = _SyncCall(self._open())
+        try:
+            loop = self._cffi.loop if self._cffi is not None else self._ctypes_loop
+            status, data, cid = loop(self, kind, target, args, timeout, call)
+            if status:
+                self.raise_call(status, data, fqn, cid, opts, dec=dec)
+            return dec(data) if dec is not None else data
+        except _NotAccepted:
+            if tokens:
+                _uncommit_tokens(self, tokens)
+            raise RuntimeError("the BAML library refused the call (it is not initialized)") from None
+        finally:
+            self._close(call.seq)
+            if pins:
+                _unpin(pins)
+
+    def _ctypes_loop(self, st, kind, target, args, timeout, call):
         try:
             slot = self.slots.pop()
         except IndexError:
             slot = _Slot()
-        res = slot.res
-        rc = self._call_sync(0, fid, args, len(args), 0, slot.buf, _SLOT_CAP, slot.pres)
-        status, n = res.status, res.len
-        if rc == _OK:
-            data = slot.buf[:n]
-        elif rc == _TOO_SMALL:
-            big = ctypes.create_string_buffer(n)
-            rc2 = self._take(res.call, big, n, None)
-            if rc2 != _OK:
-                self.slots.append(slot)
-                raise RuntimeError(f"baml_lib_take failed ({rc2})")
-            data = big.raw
-        else:
+        try:
+            res = slot.res
+            rc = self._call_sync(kind, target, args, len(args), timeout, slot.buf, _SLOT_CAP, slot.pres)
+            if rc < 0:
+                raise _NotAccepted()
+            while True:
+                if rc == _OK or rc == _HOST_CALL:
+                    data = slot.buf[: res.len]
+                elif rc == _TOO_SMALL:
+                    n = res.len
+                    big = ctypes.create_string_buffer(n)
+                    key = res.reply if res.kind == _EVENT_HOST_CALL else res.call
+                    rc2 = self._take(key, big, n, None)
+                    if rc2 != _OK:
+                        raise RuntimeError(f"baml_lib_take failed ({rc2})")
+                    data = big.raw
+                else:
+                    raise RuntimeError(f"baml_lib_call_sync failed ({rc})")
+                if res.kind != _EVENT_HOST_CALL:
+                    return res.status, data, res.call
+                status, answer, tokens, rpins = self.run_host_call_here(res.host_fn, res.call, data, call)
+                if tokens:
+                    _commit_tokens(self, tokens)
+                # The library runs the call again: bytes it hands back from
+                # here on are covered (see `run_host_call_here`).
+                self._close(call.seq)
+                call.seq = self._open()
+                try:
+                    rc = self._reply_sync(res.reply, status, answer, len(answer), slot.buf, _SLOT_CAP, slot.pres)
+                finally:
+                    # Accepted, the library keeps the reply's handles until it
+                    # has read it ("Handles in accepted bytes"); refused, it
+                    # never reads them.
+                    if rpins:
+                        _unpin(rpins)
+                if rc in (_UNKNOWN_REPLY, _WRONG_REPLY) and tokens:
+                    _uncommit_tokens(self, tokens)
+                if rc < 0 or rc in (_UNKNOWN_REPLY, _WRONG_REPLY):
+                    raise RuntimeError(f"baml_lib_reply_sync failed ({rc})")
+        finally:
             self.slots.append(slot)
-            raise RuntimeError(f"baml_lib_call_sync failed ({rc})")
-        self.slots.append(slot)
-        if status:
-            raise_status(status, data, fqn, fid=fid)
-        return data
 
-    def _start(self, fid, args, target):
-        """Starts an async call and registers who waits for it. The library
-        may queue the result, and another thread may read it, before the id
-        is known here: those results wait in `early`."""
+    def raise_call(self, status, data, fqn, cid, opts, asynchronous=False, dec=None):
+        """Raises what a finished call's status means: a Python exception a
+        host function raised and BAML code passed on comes back as itself."""
+        if status == THREW:
+            # Decoded once (a handle in it is owned by one object). A Python
+            # exception a callback raised (a host error), which BAML code
+            # passed on: the caller gets the same object back, as today.
+            value = self.decode_at(getattr(dec, "throws", None), data, 0)[0]
+            exc = _host_exception(value)
+            if exc is not None:
+                raise exc
+            raise BamlError(value, class_name=_class_name(value))
+        timeout = opts.timeout if opts is not None else None
+        raise_status(status, data, fqn, asynchronous=asynchronous, timeout_ms=timeout)
+
+    def _start(self, kind, target, args, timeout, waiter, where, dec):
+        """Starts an async call and registers who waits for it, where its
+        host calls run, and how its result is decoded (also when nobody
+        waits any more: what it holds is then released). The lock is held
+        across `baml_lib_call`, so the event reader (which takes it) finds
+        the call registered: a host call can come before the id is returned
+        here. A result queued and read before that waits in `early`."""
         if self.broken:
             raise RuntimeError(f"the BAML library cannot be used: {self.broken}")
-        cid = self._call(0, fid, args, len(args), 0)
-        if cid == 0:
-            raise RuntimeError("the BAML library is not initialized")
         with self.lock:
+            cid = self._call(kind, target, args, len(args), timeout)
+            if cid == 0:
+                raise _NotAccepted()
             r = self.early.pop(cid, None)
             if r is None:
-                self.pending[cid] = target
+                self.pending[cid] = waiter
+                self.running[cid] = where
+                self.decoders[cid] = dec
         return cid, r
 
-    def _abandon(self, cid):
-        """Forgets a call whose waiter gave up (a timeout, a cancellation):
-        its late result is dropped when it arrives, not kept."""
+    def _abandon(self, cid, pins=()):
+        """Forgets a call whose waiter gave up (a cancellation): its late
+        result is decoded and dropped when it arrives (so the handles in it
+        are released), and the host calls it is running are cancelled."""
         with self.lock:
             waiting = self.pending.pop(cid, None) is not None
-            early = self.early.pop(cid, None) is not None
-            # Remember the id only while its result can still arrive: one the
-            # pump already delivered (to a waiter that was then cancelled)
-            # never comes back, and would stay in the set forever.
-            if waiting and not early:
-                self.abandoned.add(cid)
+            early = self.early.pop(cid, None)
+            self.running.pop(cid, None)
+            dec = self.decoders.pop(cid, None)
+            if waiting and early is None:
+                self.abandoned[cid] = (dec, pins)
+                pins = ()
+        if early is not None:
+            status, data, seq = early.take()
+            self._discard(status, data, dec, seq)
+        if pins:
+            _unpin(pins)
         self._cancel(cid)
+        self._cancel_tasks(cid)
 
-    def _call_sync_timeout(self, fid, args, timeout_ms, fqn):
-        # The timeout ends the wait, not the work: code that only computes
-        # keeps running on a library worker until it ends (cancellation stops
-        # a call where it next waits).
-        _check_timeout(timeout_ms)
-        waiter = _Waiter()
-        cid, r = self._start(fid, args, waiter)
-        if r is None:
-            import time
+    def _cancel_tasks(self, cid):
+        tasks = self.call_tasks.get(cid)
+        if tasks:
+            for t in list(tasks):
+                self._cancelled_tasks.add(t)
+                t.get_loop().call_soon_threadsafe(t.cancel)
 
-            deadline = time.monotonic() + timeout_ms / 1000
-            while not waiter.event.is_set():
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    self._abandon(cid)
-                    msg = f"{fqn}: timed out after {timeout_ms} ms"
-                    raise BamlTimeoutError(self.cancelled_value(msg), class_name=_CANCELLED)
-                select.select([self.fd], [], [], min(left, 0.05))
-                self.drain(None, block=True)
-            r = waiter.result
-        if isinstance(r, BaseException):
-            raise r
-        status, data = r
-        if status:
-            raise_status(status, data, fqn, fid=fid)
-        return data
+    def _discard_with(self, dec, status, data, seq):
+        self._discard(status, data, dec, seq)
 
-    async def call_async(self, fi, args, opts, fqn):
+    def _discard(self, status, data, dec, seq):
+        """A result nobody will read: decoded and dropped, so what it holds
+        (handles, host values) is released."""
+        try:
+            if status == RETURNED and dec is not None:
+                dec(data)
+            elif status == THREW:
+                self.decode_at(getattr(dec, "throws", None), data, 0)
+            elif status == PANICKED:
+                d_any(data, 0)
+        except Exception:  # noqa: BLE001 - only releasing
+            pass
+        finally:
+            self._close(seq)
+
+    async def run_async(self, kind, target, args, opts, fqn, dec=None):
         """Every async call runs on a library worker and its result comes
-        through the event pump, so the event loop never runs BAML code."""
+        through the event pump, so the event loop never runs BAML code.
+        Host calls come through the pump too and run on this loop."""
         if self.broken:
+            _drop_pending()
             raise RuntimeError(f"the BAML library cannot be used: {self.broken}")
-        fid = self.fids[fi]
-        if fid < 0:
-            self.unavailable(fi, fqn)
-        timeout_ms = None
+        timeout = 0
         if opts is not None:
-            _check_options(opts)
-            timeout_ms = opts.get("timeout_ms")
-            if timeout_ms is not None:
-                _check_timeout(timeout_ms)
+            try:
+                opts = _as_opts(opts)
+                timeout = _deadline(opts)
+            except _ExpiredDeadline:
+                _drop_pending()
+                raise_status(TIMED_OUT, b"", fqn, asynchronous=True, timeout_ms=opts.timeout)
+            except BaseException:
+                _drop_pending()
+                raise
         loop = asyncio.get_running_loop()
         if loop not in self.loops:
             self.attach(loop)
+        ids, pins, tokens = _take_all()
+        self._bind_host_fns(loop, ids)
+        if tokens:
+            _commit_tokens(self, tokens)
         fut = loop.create_future()
-        cid, r = self._start(fid, args, fut)
+        try:
+            cid, r = self._start(kind, target, args, timeout, fut, (loop, contextvars.copy_context()), dec)
+        except BaseException as e:
+            _unpin(pins)
+            if tokens:
+                _uncommit_tokens(self, tokens)
+            if isinstance(e, _NotAccepted):
+                raise RuntimeError("the BAML library is not initialized") from None
+            raise
+        # The call has an id: the library keeps the handles its arguments
+        # name until it has read them ("Handles in accepted bytes").
+        if pins:
+            _unpin(pins)
+            pins = ()
         if r is not None:
             fut.set_result(r)
-        timer = None
-        if timeout_ms is not None:
-            timer = loop.call_later(timeout_ms / 1000, self._time_out, cid, fut, timeout_ms, fqn)
         try:
-            status, data = await fut
-        except asyncio.CancelledError:
-            # Host cancellation (task.cancel, TaskGroup, asyncio.timeout) or
-            # `timeout_ms`: ask the library to stop the call where it next
-            # waits, and drop its late result.
-            self._abandon(cid)
+            status, data, seq = (await fut).take()
+        except GeneratorExit:
+            # The task was destroyed while it waited (its loop closed): the
+            # call is abandoned, its pins let go; a result already set on the
+            # future is released when the future is collected (`_Payload`).
+            self._abandon(cid, pins)
             raise
+        except asyncio.CancelledError:
+            # Host cancellation (task.cancel, TaskGroup, asyncio.timeout): ask
+            # the library to stop the call where it next waits. A result that
+            # already arrived is decoded and dropped (releasing what it
+            # holds); a later one is, when it comes. The call may still be
+            # reading its arguments: its handles stay pinned until its end.
+            if fut.done() and not fut.cancelled() and fut.exception() is None:
+                st_, data_, seq_ = fut.result().take()
+                self._discard(st_, data_, dec, seq_)
+                _unpin(pins)
+                self._cancel_tasks(cid)
+            else:
+                self._abandon(cid, pins)
+            raise
+        if pins:
+            _unpin(pins)
+        try:
+            if status in (CANCELLED, TIMED_OUT):
+                # The library ended the call: its running callbacks with it.
+                self._cancel_tasks(cid)
+            if status:
+                self.raise_call(status, data, fqn, cid, opts, asynchronous=True, dec=dec)
+            return dec(data) if dec is not None else data
         finally:
-            if timer is not None:
-                timer.cancel()
-        if status:
-            raise_status(status, data, fqn, asynchronous=True, fid=fid)
-        return data
+            self._close(seq)
 
-    def _time_out(self, cid, fut, timeout_ms, fqn):
-        # As today's SDK: an async call that runs out of time raises
-        # `asyncio.CancelledError` whose `reason` is the cancellation.
-        if not fut.done():
-            reason = BamlTimeoutError(self.cancelled_value(f"{fqn}: timed out after {timeout_ms} ms"), class_name=_CANCELLED)
-            err = asyncio.CancelledError(str(reason))
-            err.reason = reason
-            fut.set_exception(err)
+    # -- host functions ------------------------------------------------------------
+
+    def _host_args(self, data, spec):
+        """A host call's arguments, each read against the declared type of
+        its parameter in the callback's function type."""
+        ft = self.fn_types.get(spec)
+        params = ft["params"] if ft is not None else ()
+        n = _U32u(data, 0)[0]
+        p = 4
+        args = []
+        for j in range(n):
+            x, p = self.decode_at(params[j] if j < len(params) else None, data, p)
+            args.append(x)
+        return args
+
+    def fn_result(self, spec):
+        """The result decoder of a call through a function value of type
+        `spec`: its result and thrown value read against the declared
+        types."""
+        r = self.fn_results.get(spec)
+        if r is None:
+            ft = self.fn_types.get(spec)
+            r = _FnResult(self, ft["returns"] if ft else None, ft["throws"] if ft else None)
+            self.fn_results[spec] = r
+        return r
+
+    def _answer(self, h, cid, value=_MISSING, exc=None):
+        """The reply to a host call: (status, bytes, host value sends). It
+        never fails: whatever goes wrong while building it (the text, the
+        traceback, the encoding) still gives a reply: (status, bytes, host
+        value sends, pinned handles). The sender lets go of the pins once the
+        reply function returned: the library keeps the handles of a reply it
+        accepted until it has read it ("Handles in accepted bytes")."""
+        _begin()
+        try:
+            status, data = self._reply(h, value, exc)
+        except BaseException as e:  # noqa: BLE001 - a reply always goes out
+            _unpin(_take_pins())
+            _take("tokens")
+            try:
+                status, data = _REPLY_HOST_ERROR, _host_error_bytes(exc if exc is not None else e)
+            except BaseException:  # noqa: BLE001 - the last resort
+                _take("tokens")
+                w = bytearray()
+                e_any("a Python callback failed, and its error could not be described", w)
+                status, data = _REPLY_THREW, bytes(w)
+        pins, tokens = _take_reply()
+        return status, data, tokens, pins
+
+    def _reply(self, h, value, exc):
+        """As today's back end:
+        - a value is written against the function type's result type; one
+          that does not fit is sent as itself, and the library ends the call
+          with `baml.panics.HostContractViolation`; one that cannot be
+          written at all is that contract violation, sent by this side;
+        - a `BamlPanic` a nested BAML call raised stays that panic: the
+          bytes it came in are sent back as a panic reply;
+        - a `BamlError`, or a `BamlPanic` built in Python, is thrown as its
+          value, against the declared throws type when it fits, else as
+          itself (a contract violation);
+        - any other exception (and `BamlError(None)`) is a host error: the
+          library builds `baml.errors.HostCallable`, with the exception as a
+          host value, so BAML code can catch it and the caller gets the same
+          object back."""
+        w = bytearray()
+        m = _mark()
+        if exc is None:
+            try:
+                h.spec.ret(value, w)
+                return _REPLY_RETURNED, bytes(w)
+            except Exception as e:  # noqa: BLE001 - not of the declared type
+                why = e
+                w = bytearray()
+                _rollback(m)
+            try:
+                e_any(value, w)
+                return _REPLY_RETURNED, bytes(w)
+            except Exception:  # noqa: BLE001 - no BAML value at all
+                _rollback(m)
+                message = f"the callable's return value does not inhabit its declared type: result: {why}"
+                panic = self._violation(message)
+                if panic is not None:
+                    return _REPLY_PANIC, panic
+                return _REPLY_HOST_ERROR, _host_error_bytes(TypeError(message))
+        if isinstance(exc, BamlPanic):
+            raw = _panic_raw(exc)
+            if raw is not None:
+                return _REPLY_PANIC, raw
+        if isinstance(exc, (BamlError, BamlPanic)) and exc.value is not None:
+            for write in (h.spec.throws, e_any):
+                if not write:
+                    continue
+                try:
+                    write(exc.value, w)
+                    return _REPLY_THREW, bytes(w)
+                except Exception:  # noqa: BLE001 - try the next form
+                    w = bytearray()
+                    _rollback(m)
+        return _REPLY_HOST_ERROR, _host_error_bytes(exc)
+
+    def _violation(self, message):
+        """A `baml.panics.HostContractViolation` with `message`, as a tag 10
+        instance; None when the library does not list the class (then the
+        reply is a host error: a panic is never sent as a bare string)."""
+        return self.panic_bytes("baml.panics.HostContractViolation", {"message": message})
+
+    def panic_bytes(self, qn, fields):
+        """A `baml.panics` instance as a tag 10 value, from describe; None
+        when the library does not list the class."""
+        t = self.type_by_name.get(qn)
+        if t is None or t.get("kind") != "class":
+            return None
+        w = bytearray(b"\x0a")
+        w += _U32p(t["id"])
+        try:
+            self.encode_instance(t, fields, w)
+        except Exception:  # noqa: BLE001 - fields the library's class does not have
+            return None
+        return bytes(w)
+
+    def _host_fn(self, hid):
+        h = self.host_fns.get(hid)
+        if h is None:
+            raise RuntimeError(f"host function {hid} is not known (it was released)")
+        return h
+
+    def run_host_call_here(self, hid, cid, data, call=None):
+        """A host call `baml_lib_call_sync` handed back to this thread: a
+        plain function runs here; a coroutine function runs to completion on
+        an event loop of its own, on another thread (this thread may be
+        inside a running loop), in this thread's context. For a sync call
+        (`call`), its window closes once the arguments are decoded: while
+        the callback runs, the call waits for the reply and the library
+        hands back no bytes of it, so host value drops need not wait."""
+        h = self.host_fns.get(hid) or _HostFn(None, _NO_SPEC)
+        try:
+            if h.fn is None:
+                raise RuntimeError(f"host function {hid} is not known (it was released)")
+            try:
+                args = self._host_args(data, h.spec)
+            finally:
+                if call is not None:
+                    self._close(call.seq)
+                    call.seq = None
+            v = h.fn(*args)
+            if asyncio.iscoroutine(v):
+                v = _run_coroutine_elsewhere(v, contextvars.copy_context())
+        except BaseException as e:  # noqa: BLE001 - every failure is the callback's
+            return self._answer(h, cid, exc=e)
+        return self._answer(h, cid, v)
+
+    def _send_reply(self, reply, status, answer, tokens, pins=()):
+        """Answers a host-call event. The host values the reply sends are
+        counted first, and uncounted when the library did not take it; its
+        handles are let go of once `host_reply` returned (accepted, the
+        library keeps them until it has read the reply)."""
+        if tokens:
+            _commit_tokens(self, tokens)
+        try:
+            rc = self._host_reply(reply, status, answer, len(answer))
+        finally:
+            if pins:
+                _unpin(pins)
+        if rc != _OK and tokens:
+            _uncommit_tokens(self, tokens)
+
+    def _on_host_call(self, ev, data):
+        """A host-call event, read by the event reader in order: the call
+        runs elsewhere (async), or has returned (a task it started calls
+        back). Its arguments are decoded on the loop or thread that runs it,
+        so they hold an open sequence number until then."""
+        hid, reply, cid = ev.host_fn, ev.reply, ev.call
+        h = self.host_fns.get(hid)
+        with self.lock:
+            where = self.running.get(cid)
+        if where is None and h is not None and h.loop is not None:
+            # The call has returned: the loop and context of the call that
+            # passed the function.
+            where = (h.loop, h.ctx)
+        p = _Payload(self, 0, data, functools.partial(self._host_call_lost, h, hid, reply, cid))
+        if h is not None and where is not None:
+            # A loop object is user code: whatever it raises sends this host
+            # call to a thread, never out of the event reader.
+            try:
+                if where[0].is_running():
+                    where[0].call_soon_threadsafe(self._dispatch_on_loop, h, reply, cid, p, where[1])
+                    return
+            except Exception:  # noqa: BLE001 - closed meanwhile, or a loop that fails
+                pass
+        try:
+            self._submit(self._dispatch_on_thread, h, hid, reply, cid, p)
+        except BaseException as e:  # noqa: BLE001 - one host call, not the pump
+            _, _, seq = p.take()
+            try:
+                self._send_reply(reply, *self._answer(h or _HostFn(None, _NO_SPEC), cid, exc=e))
+            finally:
+                self._close(seq)
+
+    def _host_call_lost(self, h, hid, reply, cid, _status, data, seq):
+        """A host call whose arguments were posted to an event loop that
+        closed before running it: what the arguments name is released, and
+        the call gets a host error instead of waiting for ever."""
+        try:
+            if h is not None:
+                try:
+                    self._host_args(data, h.spec)
+                except Exception:  # noqa: BLE001 - only releasing
+                    pass
+        finally:
+            self._close(seq)
+        err = RuntimeError(f"host function {hid}: its event loop closed before it ran")
+        self._send_reply(reply, *self._answer(h or _HostFn(None, _NO_SPEC), cid, exc=err))
+
+    def _submit(self, fn, *args):
+        """Runs `fn(*args)` on one of a bounded set of daemon threads (late
+        host calls). The process does not wait for them at exit: a callback
+        still running then is abandoned, as today's back end abandons it."""
+        with self.host_lock:
+            if self.pool is None:
+                self.pool = queue.SimpleQueue()
+            self.pool.put((fn, args))
+            self.pool_queued += 1
+            start = self.pool_queued > self.pool_idle and self.pool_threads < _POOL_MAX
+            if start:
+                self.pool_threads += 1
+        if start:
+            try:
+                threading.Thread(target=self._pool_worker, name="baml-native-callback", daemon=True).start()
+            except BaseException:
+                with self.host_lock:
+                    self.pool_threads -= 1
+                raise
+
+    def _pool_worker(self):
+        q = self.pool
+        while True:
+            with self.host_lock:
+                self.pool_idle += 1
+            item = q.get()
+            with self.host_lock:
+                self.pool_idle -= 1
+                self.pool_queued -= 1
+            try:
+                item[0](*item[1])
+            except BaseException:  # noqa: BLE001 - the dispatchers answer their own failures
+                traceback.print_exc()
+            item = None
+
+    def _dispatch_on_thread(self, h, hid, reply, cid, p):
+        """A host call of a call that has returned (or whose loop is gone),
+        on a pool thread: in the context of the call that passed it."""
+        _, data, seq = p.take()
+        try:
+            if h is None:
+                out = self._answer(
+                    _HostFn(None, _NO_SPEC), cid, exc=RuntimeError(f"host function {hid} is not known (it was released)")
+                )
+            else:
+
+                def run():
+                    return self.run_host_call_here(hid, cid, data)
+
+                out = h.ctx.copy().run(run) if h.ctx is not None else run()
+        except BaseException as e:  # noqa: BLE001 - a reply always goes out
+            out = self._answer(h or _HostFn(None, _NO_SPEC), cid, exc=e)
+        finally:
+            self._close(seq)
+        self._send_reply(reply, *out)
+
+    def _dispatch_on_loop(self, h, reply, cid, p, call_ctx):
+        """On the event loop of the call that is running the function: a
+        task named `_dispatch` runs it in a copy of that call's context, as
+        today's back end does; the call's cancellation cancels it."""
+        _, data, seq = p.take()
+        try:
+            args = self._host_args(data, h.spec)
+        except BaseException as e:  # noqa: BLE001
+            self._send_reply(reply, *self._answer(h, cid, exc=e))
+            return
+        finally:
+            self._close(seq)
+        replied = []
+
+        async def _dispatch():
+            out = None
+            try:
+                try:
+                    v = h.fn(*args)
+                    if asyncio.iscoroutine(v):
+                        v = await v
+                except asyncio.CancelledError as e:
+                    me = asyncio.current_task()
+                    cancelling = getattr(me, "cancelling", None)
+                    if me in self._cancelled_tasks or (cancelling is not None and cancelling()):
+                        # The task was cancelled (the call it serves, or this
+                        # task): the call ends cancelled.
+                        replied.append(True)
+                        self._cancel(cid)
+                        raise
+                    # The callback raised CancelledError itself: a host error,
+                    # which BAML code can catch, as today.
+                    out = self._answer(h, cid, exc=e)
+                except BaseException as e:  # noqa: BLE001 - every failure is the callback's
+                    out = self._answer(h, cid, exc=e)
+                else:
+                    out = self._answer(h, cid, v)
+            finally:
+                if not replied:
+                    if out is None:
+                        out = self._answer(h, cid, exc=RuntimeError("the callback task ended without a result"))
+                    replied.append(True)
+                    self._send_reply(reply, *out)
+
+        loop = asyncio.get_running_loop()
+        ctx = call_ctx.copy() if call_ctx is not None else contextvars.copy_context()
+        try:
+            task = ctx.run(loop.create_task, _dispatch())
+        except BaseException as e:  # noqa: BLE001 - a task factory that fails ends the call with it
+            self._send_reply(reply, *self._answer(h, cid, exc=e))
+            return
+        tasks = self.call_tasks.setdefault(cid, set())
+        tasks.add(task)
+        self.call_task_adds += 1
+        if self.call_task_adds % 256 == 0:
+            self._prune_call_tasks()
+
+        def done(t, cid=cid):
+            if not replied and t.cancelled():
+                # Cancelled before it ran (a task factory can do that): no
+                # reply will come, so the call ends cancelled.
+                self._cancel(cid)
+            s = self.call_tasks.get(cid)
+            if s is not None:
+                s.discard(t)
+                if not s:
+                    self.call_tasks.pop(cid, None)
+
+        task.add_done_callback(done)
+
+    def _prune_call_tasks(self):
+        """Drops entries of tasks that are done or whose loop closed before
+        their done callback ran (that callback never runs then)."""
+        for cid, tasks in list(self.call_tasks.items()):
+            for t in list(tasks):
+                try:
+                    gone = t.done() or t.get_loop().is_closed()
+                except Exception:  # noqa: BLE001
+                    gone = True
+                if gone:
+                    tasks.discard(t)
+            if not tasks:
+                self.call_tasks.pop(cid, None)
+
+    def _ensure_pump_thread(self):
+        if self.pump_thread is None:
+            with self.host_lock:
+                if self.pump_thread is None:
+                    self.pump_thread = threading.Thread(target=self._pump_thread, name="baml-native-events", daemon=True)
+                    self.pump_thread.start()
 
     def attach(self, loop):
         try:
             loop.add_reader(self.fd, self.drain, loop)
         except NotImplementedError:
-            # A loop without readers (Windows' proactor): a thread waits on
-            # the descriptor instead.
-            threading.Thread(target=self._pump_thread, daemon=True).start()
+            # A loop without readers (Windows' proactor): the event thread
+            # reads instead.
+            self._ensure_pump_thread()
         self.loops.add(loop)
+        # A new loop (each `asyncio.run` makes one): forget tasks of loops
+        # that closed before their done callbacks ran.
+        if self.call_tasks:
+            self._prune_call_tasks()
 
     def _pump_thread(self):
-        while not self.broken:
-            select.select([self.fd], [], [], 1.0)
-            self.drain(None, block=True)
+        """The event reader of a program with no event loop (and for late
+        host calls). Waits with `selectors` (any descriptor number); if it
+        stops for any reason, the library is marked unusable, loudly."""
+        import selectors
+
+        try:
+            sel = selectors.DefaultSelector()
+            sel.register(self.fd, selectors.EVENT_READ)
+            while not self.broken:
+                sel.select(1.0)
+                self.drain(None, block=True)
+        except BaseException as e:  # noqa: BLE001 - never die silently
+            if not self.broken:
+                self.fail_all(f"the event thread stopped: {e!r}")
+                traceback.print_exc()
 
     def drain(self, loop, block=False):
-        """Pops every queued event and hands each result to its waiter. Runs
-        in a loop's reader callback (`loop` set) or in a sync waiter."""
+        """Pops every queued event and hands each to whom it is for. Runs
+        in a loop's reader callback (`loop` set) or the event thread."""
         if not self.drain_lock.acquire(blocking=block):
             return
         try:
             self._drain(loop)
         except Exception as e:  # noqa: BLE001 - a pump that stops must not strand its calls
             self.fail_all(f"the event pump stopped: {e!r}")
+            traceback.print_exc()
             if loop is not None:
                 try:
                     loop.remove_reader(self.fd)
@@ -1523,29 +2925,143 @@ class _State:
             if rc != _OK:
                 self.fail_all(f"the event pump stopped: baml_lib_next_event returned {rc}")
                 return
-            if ev.kind != _EVENT_FINISHED:
-                continue  # a kind this runtime does not know (partial results, later)
+            kind = ev.kind
+            if kind == _EVENT_HOST_CALL:
+                self._on_host_call(ev, buf[: ev.len])
+                continue
+            if kind == _EVENT_HOST_VALUE_DROPPED:
+                _host_value_dropped(self, ev.host_fn)
+                continue
+            if kind == _EVENT_HOST_FN_DROPPED:
+                # The library let go of the closure: the Python function is
+                # released once no host call to it is still running (those
+                # hold it themselves), with the handles its replies pinned.
+                self.host_fns.pop(ev.host_fn, None)
+                continue
+            if kind == _EVENT_UNHANDLED:
+                _report_unhandled(ev.status, buf[: ev.len])
+                continue
+            if kind != _EVENT_FINISHED:
+                continue  # a kind this runtime does not know
             cid = ev.call
+            status, data = ev.status, buf[: ev.len]
+            gone = None
+            early = False
             with self.lock:
+                self.running.pop(cid, None)
                 target = self.pending.pop(cid, None)
+                dec = self.decoders.pop(cid, None)
                 if target is None:
-                    if cid in self.abandoned:
-                        self.abandoned.discard(cid)
-                    else:
-                        self.early[cid] = (ev.status, buf[: ev.len])
-                    continue
-            r = (ev.status, buf[: ev.len])
-            if type(target) is _Waiter:
-                target.result = r
-                target.event.set()
-            elif target.get_loop() is loop:
-                if not target.done():
-                    target.set_result(r)
+                    gone = self.abandoned.pop(cid, None)
+                    if gone is None:
+                        self.early[cid] = _Payload(self, status, data, functools.partial(self._discard_with, None))
+                        early = True
+            if early:
+                continue
+            if gone is not None:
+                # Nobody waits: decode and drop, releasing what it holds.
+                dec, pins = gone
+                self._discard(status, data, dec, None)
+                if pins:
+                    _unpin(pins)
+                continue
+            r = _Payload(self, status, data, functools.partial(self._discard_with, dec))
+            if target.get_loop() is loop:
+                _set_result_or_discard(self, target, r, dec)
             else:
                 try:
-                    target.get_loop().call_soon_threadsafe(_set_result, target, r)
-                except RuntimeError:
-                    pass  # its loop is closed
+                    target.get_loop().call_soon_threadsafe(_set_result_or_discard, self, target, r, dec)
+                except Exception:  # noqa: BLE001 - its loop is closed (or fails): one result, not the reader
+                    _set_result_or_discard(self, None, r, dec)
+
+
+class _NotAccepted(Exception):
+    """The library did not take the call (not initialized)."""
+
+
+_POOL_MAX = min(32, (os.cpu_count() or 4) * 2)
+
+
+class _SyncCall:
+    """A sync call in flight: its open sequence number while the library
+    runs it (None while one of its callbacks runs)."""
+
+    __slots__ = ("seq",)
+
+    def __init__(self, seq):
+        self.seq = seq
+
+
+class _Payload:
+    """Bytes the library handed over that are not decoded yet: a result or a
+    host call's arguments. It holds an open sequence number (host value drop
+    notices read after it wait for it) and owns the handles and host values
+    the bytes name. `take()` hands them to the code that decodes them, which
+    closes the number. A payload collected without being taken (the event
+    loop it was posted to closed before running it, a task destroyed while
+    its result waited, a queue dropped at exit) runs `lost` then, which
+    decodes and drops it (releasing what it names) and closes the number."""
+
+    __slots__ = ("status", "data", "seq", "lost")
+
+    def __init__(self, st, status, data, lost):
+        self.status = status
+        self.data = data
+        self.lost = lost
+        self.seq = st._open()
+
+    def take(self):
+        self.lost = None
+        return self.status, self.data, self.seq
+
+    def __del__(self):
+        lost, self.lost = self.lost, None
+        if lost is not None and not _exiting:
+            try:
+                lost(self.status, self.data, self.seq)
+            except BaseException:  # noqa: BLE001 - a finalizer must not raise
+                pass
+
+
+def _set_result_or_discard(st, fut, r, dec):
+    """Hands a result (a `_Payload`) to its waiter; one nobody waits for any
+    more (the awaiting task was cancelled, which cancels the future) is
+    decoded and dropped, releasing what it holds."""
+    if fut is None or fut.done():
+        status, data, seq = r.take()
+        st._discard(status, data, dec, seq)
+    else:
+        fut.set_result(r)
+
+
+def _run_coroutine_elsewhere(coro, ctx):
+    """Runs a coroutine a host function returned during a sync call to
+    completion on an event loop of its own, on a thread of its own, in a
+    copy of the call's context (as today's back end does)."""
+    out = []
+
+    def main():
+        try:
+            run = (ctx.copy() if ctx is not None else contextvars.copy_context()).run
+            out.append((True, run(asyncio.run, coro)))
+        except BaseException as e:  # noqa: BLE001
+            out.append((False, e))
+
+    t = threading.Thread(target=main, name="baml-native-callback", daemon=True)
+    t.start()
+    t.join()
+    ok, v = out[0]
+    if not ok:
+        raise v
+    return v
+
+
+def _no_write(v, w):
+    raise ArgError("no function type")
+
+
+_NO_SPEC = FnSpec((), _no_write, None, _no_write, "")
+_UNTYPED_FN = FnSpec(None, _no_write, None, _no_write, "function")
 
 
 class _Mismatch(Exception):
@@ -1564,14 +3080,67 @@ _CANCELLED = "baml.panics.Cancelled"
 _OPTIONS = frozenset(("trace", "cancel", "timeout_ms"))
 
 
+class _Opts:
+    """`_baml`, checked and taken when the call starts, before its arguments
+    are encoded (as today): the deadline's clock starts then too."""
+
+    __slots__ = ("opts", "t0", "timeout")
+
+    def __init__(self, opts, timeout):
+        self.opts = opts
+        self.timeout = timeout
+        self.t0 = time.monotonic()
+
+    def get(self, key, default=None):
+        return self.opts.get(key, default)
+
+
+def start(opts):
+    """Called once per call, before its arguments are encoded: checks the
+    options and opens the call's pending frame (`_begin`)."""
+    if opts is not None and type(opts) is not _Opts:
+        opts = _as_opts(opts)
+    st = getattr(_pending, "s", None)
+    if st is None:
+        st = _pending.s = []
+    st.append(None)  # the call's frame (`_begin`)
+    return opts
+
+
+def _as_opts(opts):
+    if opts is None or type(opts) is _Opts:
+        return opts
+    _check_options(opts)
+    t = opts.get("timeout_ms")
+    if t is not None:
+        _check_timeout(t)
+    return _Opts(opts, t)
+
+
+def _deadline(opts):
+    """The call's deadline for the library, in ms (0: none), from what is
+    left of `timeout_ms` since the call started. A deadline that has
+    already passed (`timeout_ms=0`, or encoding took longer) fails the call
+    before it runs, as today (`_ExpiredDeadline`)."""
+    if opts.timeout is None:
+        return 0
+    left = opts.timeout - (time.monotonic() - opts.t0) * 1000.0
+    if opts.timeout == 0 or left <= 0:
+        raise _ExpiredDeadline()
+    return max(1, int(left))
+
+
+class _ExpiredDeadline(Exception):
+    pass
+
+
 def _check_options(opts):
-    """`_baml` options, checked as today's SDK checks them. `timeout_ms` ends
-    the wait, not the work: when it runs out the call raises, and the
-    library is asked to cancel it, which stops it where it next waits (code
-    that only computes keeps running on a library worker until it ends).
-    `trace` is accepted and ignored (tracing is not wired to the native
-    library). A `cancel` token needs handles, which the library does not
-    have yet."""
+    """`_baml` options, checked as today's SDK checks them. `timeout_ms` is
+    the call's deadline in the library: the call ends TimedOut where it
+    next waits (sleep, I/O, await, a host call); code that only computes
+    runs on. `trace` is accepted and ignored (tracing is not wired to the
+    native library). A `cancel` token is a BAML `CancelToken`, which the
+    call API of the library does not take."""
     if not isinstance(opts, dict):
         raise TypeError("_baml must be a dictionary or None")
     unknown = opts.keys() - _OPTIONS
@@ -1704,33 +3273,52 @@ class _Cffi:
     def __init__(self, ffi, lib):
         self.ffi = ffi
         self.call = lib.baml_lib_call_sync
+        self.reply = lib.baml_lib_reply_sync
         self.take = lib.baml_lib_take
         self.slots = []
 
-    def call_sync(self, st, fid, args, fqn):
+    def loop(self, st, kind, target, args, timeout, call):
+        """`baml_lib_call_sync` and its host calls: (status, bytes, call id)."""
         ffi = self.ffi
         try:
             out, res = self.slots.pop()
         except IndexError:
             out, res = ffi.new("uint8_t[]", _SLOT_CAP), ffi.new("baml_lib_result *")
-        rc = self.call(0, fid, args, len(args), 0, out, _SLOT_CAP, res)
-        status, n = res.status, res.len
-        if rc == _OK:
-            data = ffi.buffer(out, n)[:]
-        elif rc == _TOO_SMALL:
-            big = ffi.new("uint8_t[]", n)
-            rc2 = self.take(res.call, big, n, ffi.NULL)
-            if rc2 != _OK:
-                self.slots.append((out, res))
-                raise RuntimeError(f"baml_lib_take failed ({rc2})")
-            data = ffi.buffer(big, n)[:]
-        else:
+        try:
+            rc = self.call(kind, target, args, len(args), timeout, out, _SLOT_CAP, res)
+            if rc < 0:
+                raise _NotAccepted()
+            while True:
+                n = res.len
+                if rc == _OK or rc == _HOST_CALL:
+                    data = ffi.buffer(out, n)[:]
+                elif rc == _TOO_SMALL:
+                    big = ffi.new("uint8_t[]", n)
+                    key = res.reply if res.kind == _EVENT_HOST_CALL else res.call
+                    rc2 = self.take(key, big, n, ffi.NULL)
+                    if rc2 != _OK:
+                        raise RuntimeError(f"baml_lib_take failed ({rc2})")
+                    data = ffi.buffer(big, n)[:]
+                else:
+                    raise RuntimeError(f"baml_lib_call_sync failed ({rc})")
+                if res.kind != _EVENT_HOST_CALL:
+                    return res.status, data, res.call
+                status, answer, tokens, rpins = st.run_host_call_here(res.host_fn, res.call, data, call)
+                if tokens:
+                    _commit_tokens(st, tokens)
+                st._close(call.seq)
+                call.seq = st._open()
+                try:
+                    rc = self.reply(res.reply, status, answer, len(answer), out, _SLOT_CAP, res)
+                finally:
+                    if rpins:
+                        _unpin(rpins)
+                if rc in (_UNKNOWN_REPLY, _WRONG_REPLY) and tokens:
+                    _uncommit_tokens(st, tokens)
+                if rc < 0 or rc in (_UNKNOWN_REPLY, _WRONG_REPLY):
+                    raise RuntimeError(f"baml_lib_reply_sync failed ({rc})")
+        finally:
             self.slots.append((out, res))
-            raise RuntimeError(f"baml_lib_call_sync failed ({rc})")
-        self.slots.append((out, res))
-        if status:
-            raise_status(status, data, fqn, fid=fid)
-        return data
 
 
 def _load_cffi(path):
@@ -1746,6 +3334,8 @@ def _load_cffi(path):
         " uint64_t host_fn; } baml_lib_result;"
         "int32_t baml_lib_call_sync(uint32_t, uint64_t, const uint8_t *, size_t, uint64_t, uint8_t *, size_t,"
         " baml_lib_result *);"
+        "int32_t baml_lib_reply_sync(uint64_t, uint32_t, const uint8_t *, size_t, uint8_t *, size_t,"
+        " baml_lib_result *);"
         "int32_t baml_lib_take(uint64_t, uint8_t *, size_t, size_t *);"
     )
     return _Cffi(ffi, ffi.dlopen(path))
@@ -1756,7 +3346,7 @@ def _check_timeout(timeout_ms):
         raise ValueError("timeout_ms must be an integer in 0…2147483647 or None")
 
 
-def raise_status(status, data, fqn, asynchronous=False, fid=None):
+def raise_status(status, data, fqn, asynchronous=False, timeout_ms=None, fid=None):
     """Turns a finished call's status into the exception today's SDK raises.
     A thrown value is read against the function's declared throws type
     (`fid`), so a union member it names (tag 16) is read."""
@@ -1766,12 +3356,32 @@ def raise_status(status, data, fqn, asynchronous=False, fid=None):
         raise BamlError(value, class_name=_class_name(value))
     if status == PANICKED:
         value, _ = d_any(data, 0)
-        raise BamlPanic(value, class_name=_class_name(value))
+        cname = _class_name(value)
+        # A cancellation a nested call let through (a callback that did not
+        # catch it) is the Cancelled panic: raised as a cancellation, as today.
+        cls = BamlCancelledError if cname == _CANCELLED else BamlPanic
+        panic = cls(value, class_name=cname)
+        # The bytes it came in: a callback it passes through sends them back
+        # unchanged (a PANIC reply), so the caller sees the same panic.
+        _mark_panic(panic, bytes(data))
+        if cls is BamlCancelledError and asynchronous:
+            err = asyncio.CancelledError(str(panic))
+            err.reason = panic
+            raise err
+        raise panic
     if status in (CANCELLED, TIMED_OUT):
         cls = BamlCancelledError if status == CANCELLED else BamlTimeoutError
-        what = "cancelled" if status == CANCELLED else "timed out"
-        value = _state.cancelled_value(f"{fqn}: {what}") if _state else what
+        what = "cancelled" if status == CANCELLED else (
+            "timed out" if timeout_ms is None else f"timed out after {timeout_ms} ms"
+        )
+        message = f"{fqn}: {what}"
+        value = _state.cancelled_value(message) if _state else what
         reason = cls(value, class_name=_CANCELLED)
+        # A callback that lets it through ends the outer call with the
+        # Cancelled panic, as today's back end does (a PANIC reply).
+        raw = _state.panic_bytes(_CANCELLED, {"message": message}) if _state else None
+        if raw is not None:
+            _mark_panic(reason, raw)
         if asynchronous:
             err = asyncio.CancelledError(str(reason))
             err.reason = reason
@@ -1787,6 +3397,24 @@ def raise_status(status, data, fqn, asynchronous=False, fid=None):
         msg = bytes(data).decode(errors="replace")
         raise BamlRefusedError(f"{fqn}: {msg}")
     raise RuntimeError(f"{fqn}: unknown call status {status}")
+
+
+def _mark_panic(panic, raw):
+    """`raw`: the bytes of the panic, sent back as they are when a callback
+    lets it through; only while the user has not changed it (its value or
+    its args), else today's back end sends the changed value."""
+    panic._baml_bytes = raw
+    panic._baml_seen = (panic._value, panic.args)
+
+
+def _panic_raw(exc):
+    raw = getattr(exc, "_baml_bytes", None)
+    if raw is None:
+        return None
+    seen = getattr(exc, "_baml_seen", None)
+    if seen is None or seen[0] is not getattr(exc, "_value", None) or seen[1] != exc.args:
+        return None
+    return raw
 
 
 def _class_name(value):
@@ -1812,7 +3440,10 @@ _state: typing.Optional[_State] = None
 _load_error: typing.Optional[BaseException] = None
 _state_sd_class: dict = {}
 _state_sd_enum: dict = {}
-_init_lock = threading.Lock()
+# Re-entrant: loading allocates, and a collection there can run a finalizer
+# that makes the first BAML call on this thread (`_loading` refuses it).
+_init_lock = threading.RLock()
+_loading = threading.local()
 
 
 def _after_fork_in_child():
@@ -1843,19 +3474,26 @@ def init(path=None, *, workers=0, max_calls=0):
 def _load(path, workers, max_calls):
     """Under `_init_lock`."""
     global _state, _load_error
+    if getattr(_loading, "on", False):
+        # A finalizer the collector ran while this thread loads the library.
+        raise RuntimeError("a BAML call was made while this thread loads the BAML library (from a finalizer)")
     if _load_error is not None:
         raise RuntimeError(f"the BAML library failed to load earlier: {_load_error}") from _load_error
     from . import _baml_codecs
 
-    path = path or os.environ.get("BAML_NATIVE_LIBRARY") or _default_library_path()
+    _loading.on = True
     try:
-        _state = _State(path, workers, max_calls, _baml_codecs)
-    except _OpenFailed:
-        raise
-    except BaseException as e:
-        # Anything after the open is repeated as the cause of later calls.
-        _load_error = e
-        raise
+        path = path or os.environ.get("BAML_NATIVE_LIBRARY") or _default_library_path()
+        try:
+            _state = _State(path, workers, max_calls, _baml_codecs)
+        except _OpenFailed:
+            raise
+        except BaseException as e:
+            # Anything after the open is repeated as the cause of later calls.
+            _load_error = e
+            raise
+    finally:
+        _loading.on = False
     return _state
 
 
@@ -1872,14 +3510,88 @@ def prepare(fi, fqn):
     """Called by a function's argument encoder until the function is known
     to be usable: loads the library, binds the tables, and says a function
     is not available before its arguments are read."""
-    st = ensure()
-    if st.fids[fi] < 0:
-        st.unavailable(fi, fqn)
+    try:
+        st = ensure()
+        if st.fids[fi] < 0:
+            st.unavailable(fi, fqn)
+    except BaseException:
+        _drop_pending()  # the frame `start` opened
+        raise
 
 
-def call_sync(fi, args, opts, fqn):
-    return (_state or ensure()).call_sync(fi, args, opts, fqn)
+def call_sync(fi, args, opts, fqn, dec=None):
+    return (_state or ensure()).call_sync(fi, args, opts, fqn, dec)
 
 
-def call_async(fi, args, opts, fqn):
-    return (_state or ensure()).call_async(fi, args, opts, fqn)
+def method(fi, mode, fqn, names, npos, instance, py_name):
+    """The binding of a method the library runs (`Class.method`, `self`
+    first for an instance method): the same argument rules as a free
+    function's generated body. The first `npos` parameters may be given by
+    position; every parameter may be given by name; an omitted one is
+    UNSET (its default, or `InvalidArgument` when it has none)."""
+
+    def bind(args, kwargs):
+        opts = kwargs.pop("_baml", None)
+        if len(args) > npos:
+            raise TypeError(f"{py_name}() takes {npos} positional argument(s) but {len(args)} were given")
+        values = list(args) + [UNSET] * (len(names) - len(args))
+        extra = {}
+        for k, v in kwargs.items():
+            try:
+                i = names.index(k)
+            except ValueError:
+                extra[k] = v
+                continue
+            if i < len(args):
+                raise TypeError(f"{py_name}() got multiple values for argument {k!r}")
+            values[i] = v
+        if extra:
+            unknown_arguments(fqn, extra)
+        return values, opts
+
+    if mode == "async":
+        if instance:
+
+            async def bound(self, *args, **kwargs):
+                values, opts = bind(args, kwargs)
+                c = _codecs()
+                opts = start(opts)
+                return await call_async(fi, getattr(c, f"a{fi}")(self, *values), opts, fqn, getattr(c, f"r{fi}"))
+
+        else:
+
+            async def bound(*args, **kwargs):
+                values, opts = bind(args, kwargs)
+                c = _codecs()
+                opts = start(opts)
+                return await call_async(fi, getattr(c, f"a{fi}")(*values), opts, fqn, getattr(c, f"r{fi}"))
+
+    elif instance:
+
+        def bound(self, *args, **kwargs):
+            values, opts = bind(args, kwargs)
+            c = _codecs()
+            opts = start(opts)
+            return call_sync(fi, getattr(c, f"a{fi}")(self, *values), opts, fqn, getattr(c, f"r{fi}"))
+
+    else:
+
+        def bound(*args, **kwargs):
+            values, opts = bind(args, kwargs)
+            c = _codecs()
+            opts = start(opts)
+            return call_sync(fi, getattr(c, f"a{fi}")(*values), opts, fqn, getattr(c, f"r{fi}"))
+
+    bound.__name__ = py_name
+    bound.__qualname__ = py_name
+    return bound
+
+
+def _codecs():
+    from . import _baml_codecs
+
+    return _baml_codecs
+
+
+def call_async(fi, args, opts, fqn, dec=None):
+    return (_state or ensure()).call_async(fi, args, opts, fqn, dec)

@@ -29,7 +29,9 @@ use std::{
 };
 
 use baml_base::Literal;
-use baml_sdkgen_types::{DTy, NTy, Name, NativePlan, SymbolPool, describe_name};
+use baml_sdkgen_types::{
+    DTy, NFn, NThrows, NTy, Name, NativeCaps, NativePlan, SymbolPool, describe_name,
+};
 
 use crate::{
     emit::{
@@ -58,11 +60,10 @@ pub(crate) struct NativeCtx {
 
 impl NativeCtx {
     pub(crate) fn build(pool: &SymbolPool) -> Self {
-        let plan = NativePlan::build(pool);
+        // Python implements everything the library has.
+        let plan = NativePlan::build(pool, NativeCaps::ALL);
         let mut functions = Vec::new();
         let mut function_index = BTreeMap::new();
-        let mut keys: Vec<&Name> = pool.keys().collect();
-        keys.sort();
         let mut local = HashMap::new();
         for (name, symbol) in pool {
             local.insert(name.to_string(), name.is_local());
@@ -72,11 +73,11 @@ impl NativeCtx {
                 }
             }
         }
-        for name in keys {
-            let fqn = name.to_string();
-            if let Ok(f) = plan.function(&fqn) {
+        // Free functions and methods, by FQN (methods as `<class>.<name>`).
+        for (fqn, f) in &plan.functions {
+            if let Ok(f) = f {
                 function_index.insert(fqn.clone(), functions.len());
-                functions.push((fqn, describe_name(name), f.params.len()));
+                functions.push((fqn.clone(), f.describe_name.clone(), f.params.len()));
             }
         }
         let class_index = plan
@@ -260,15 +261,48 @@ pub(crate) fn render_function(f: &PyFunction, ctx: &NativeCtx) -> Option<String>
     );
     Some(match f.mode {
         SyncAsync::Sync => format!(
-            "def {name}({params}):\n{check}    return _baml_c.r{fi}(_baml_rt.call_sync({fi}, _baml_c.a{fi}({args}), _baml, {fqn}))\n",
+            "def {name}({params}):\n{check}    _baml = _baml_rt.start(_baml)\n    return _baml_rt.call_sync({fi}, _baml_c.a{fi}({args}), _baml, {fqn}, _baml_c.r{fi})\n",
             name = f.py_name,
             params = params.join(", "),
         ),
         SyncAsync::Async => format!(
-            "async def {name}({params}):\n{check}    return _baml_c.r{fi}(await _baml_rt.call_async({fi}, _baml_c.a{fi}({args}), _baml, {fqn}))\n",
+            "async def {name}({params}):\n{check}    _baml = _baml_rt.start(_baml)\n    return await _baml_rt.call_async({fi}, _baml_c.a{fi}({args}), _baml, {fqn}, _baml_c.r{fi})\n",
             name = f.py_name,
             params = params.join(", "),
         ),
+    })
+}
+
+/// The class-body line of a method the library can run, replacing its
+/// `_define_function(...)` binding. `None` when it cannot run natively.
+pub(crate) fn render_method(
+    m: &crate::emit::method::PyMethodBinding,
+    ctx: &NativeCtx,
+) -> Option<String> {
+    use crate::emit::method::MethodKind;
+    let fi = *ctx.function_index.get(&m.baml_fqn)?;
+    let names: Vec<String> = m
+        .required_args
+        .iter()
+        .map(|a| py_string(&a.name))
+        .chain(m.optional_args.iter().map(|a| py_string(&a.name)))
+        .collect();
+    let mode = match m.mode {
+        SyncAsync::Sync => "sync",
+        SyncAsync::Async => "async",
+    };
+    let instance = matches!(m.kind, MethodKind::Instance);
+    let inner = format!(
+        "_baml_rt.method({fi}, \"{mode}\", {fqn}, ({names}), {npos}, {inst}, {name})",
+        fqn = py_string(&m.baml_fqn),
+        names = py_tuple_items(names.into_iter()),
+        npos = m.required_args.len(),
+        inst = if instance { "True" } else { "False" },
+        name = py_string(&m.py_name),
+    );
+    Some(match m.kind {
+        MethodKind::Static => format!("    {} = staticmethod({inner})", m.py_name),
+        MethodKind::Instance => format!("    {} = {inner}", m.py_name),
     })
 }
 
@@ -317,7 +351,7 @@ pub(crate) fn render_codecs(
          import importlib\n\
          from enum import Enum as _Enum\n\n\
          from . import _baml_native as _rt\n\
-         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    NOFIELD, class_arg, d_any, is_int, is_mapping, is_str, missing_field,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u,\n)\n\n\
+         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    NOFIELD, class_arg, d_any, is_int, is_mapping, is_str, missing_field,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u, _U64p, _U64u,\n    FnSpec, closure, enc_fn, handle_obj, handle_of, HostValue, host_value_bytes, host_value_of,\n)\n\n\
          # Per function: True once the library is loaded, its tables are bound\n\
          # and the library can run it (the runtime sets it).\n_OK = []\n\n\
          _new = object.__new__\n_osa = object.__setattr__\n_BOOL = {True: b\"\\x01\", False: b\"\\x00\"}\n",
@@ -397,6 +431,9 @@ pub(crate) fn render_codecs(
     for i in 0..plan.classes.len() {
         writeln!(out, "P_c{i} = None").unwrap();
     }
+    for (i, h) in plan.handles.iter().enumerate() {
+        writeln!(out, "H{i} = None  # {h}\nP_h{i} = None").unwrap();
+    }
     out.push_str("SD_CLASS = {}\nSD_ENUM = {}\n\n");
 
     // _bind_classes
@@ -413,6 +450,9 @@ pub(crate) fn render_codecs(
             format!("E{i}_V"),
             format!("P_e{i}"),
         ]);
+    }
+    for i in 0..plan.handles.len() {
+        globals.extend([format!("H{i}"), format!("P_h{i}")]);
     }
     for chunk in globals.chunks(8) {
         writeln!(out, "    global {}", chunk.join(", ")).unwrap();
@@ -486,23 +526,88 @@ pub(crate) fn render_codecs(
         )
         .unwrap();
     }
+    for (i, h) in plan.handles.iter().enumerate() {
+        let Some((leaf, pc)) = classes.get(h) else {
+            continue;
+        };
+        writeln!(
+            out,
+            "    H{i} = getattr(m({}), {})",
+            module_path_expression(leaf),
+            py_string(&pc.py_name)
+        )
+        .unwrap();
+        // Self-described (through `unknown`, a function type's arguments
+        // and results, a thrown value): tag 10, its type id, then the
+        // handle; decoded by type id like any class.
+        writeln!(
+            out,
+            "    t = by_name.get({})\n    if t is not None and t.get(\"kind\") == \"opaque\":\n        P_h{i} = b\"\\x0a\" + _U32p(t[\"id\"])\n        SD_CLASS[H{i}] = (P_h{i}, e_h{i})\n        st.class_dec[t[\"id\"]] = d_h{i}",
+            py_string(&describe_name(h))
+        )
+        .unwrap();
+    }
     out.push_str("    return None\n\n");
+
+    // Every function type a supported function takes or returns whole, with
+    // every site of it (describe name, parameter index or -1 for the result):
+    // the runtime binds it to the describe type at the first site the
+    // library exports, where union members are in the order the library
+    // indexes them (a key sorts them).
+    let mut fn_specs: Vec<NFn> = Vec::new();
+    let mut fn_sites: Vec<Vec<(String, Option<usize>)>> = Vec::new();
+    for (fqn, dname, _) in &ctx.functions {
+        let f = plan.function(fqn).expect("supported");
+        let positions = f
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, (_, t))| (Some(i), t))
+            .chain([(None, &f.ret)]);
+        for (pos, t) in positions {
+            if let NTy::Function(sig) = t {
+                match fn_specs.iter().position(|s| s == &**sig) {
+                    Some(k) => fn_sites[k].push((dname.clone(), pos)),
+                    None => {
+                        fn_specs.push((**sig).clone());
+                        fn_sites.push(vec![(dname.clone(), pos)]);
+                    }
+                }
+            }
+        }
+    }
 
     let mut g = Gen {
         ctx,
         classes: &classes,
         out: String::new(),
         n: 0,
+        fn_specs: &fn_specs,
+        fn_sites: &fn_sites,
     };
 
     // Class codecs.
     for (i, c) in plan.classes.iter().enumerate() {
         g.class_codec(i, c);
     }
-    // Union encoders.
+    // Opaque classes: the handle, in the typed form.
+    for i in 0..plan.handles.len() {
+        writeln!(
+            g.out,
+            "def e_h{i}(v, w):\n    w += _U64p(handle_of(v, H{i}))\n\ndef d_h{i}(b, p):\n    return handle_obj(H{i}, _U64u(b, p)[0]), p + 8\n"
+        )
+        .unwrap();
+    }
+    // Union encoders (self-describing: function types' values, `unknown`).
     for i in 0..plan.unions.len() {
         g.union_encoder(i);
     }
+    // Function types: how a host function's result and thrown value are
+    // written, and a function value's arguments.
+    for (k, sig) in fn_specs.iter().enumerate() {
+        g.fn_spec(k, sig);
+    }
+
     // Union decoders, one table per occurrence.
     let mut occurrences: BTreeMap<usize, Vec<DTy>> = BTreeMap::new();
     for shapes in plan.class_fields.values() {
@@ -606,6 +711,10 @@ struct Gen<'a> {
     out: String,
     /// Counter for local variable names within one function.
     n: usize,
+    /// Function types whole parameters and results have (`F{k}`).
+    fn_specs: &'a [NFn],
+    /// One site of each (describe name, parameter index or -1).
+    fn_sites: &'a [Vec<(String, Option<usize>)>],
 }
 
 impl Gen<'_> {
@@ -931,7 +1040,80 @@ impl Gen<'_> {
             }
             NTy::Union(i) => self.line(ind, &format!("s_u{i}({expr}, w)")),
             NTy::Any => self.line(ind, &format!("e_any({expr}, w)")),
+            NTy::Handle(n) => {
+                let i = self.handle_idx(n);
+                self.line(ind, &format!("w += _U64p(handle_of({expr}, H{i}))"));
+            }
+            NTy::Function(sig) => {
+                let k = self.fn_idx(sig);
+                self.line(ind, &format!("enc_fn({expr}, w, F{k})"));
+            }
+            // Tag 17 and the token, in typed positions too.
+            NTy::HostValue => self.line(ind, &format!("w += host_value_bytes({expr})")),
         }
+    }
+
+    fn handle_idx(&self, n: &Name) -> usize {
+        self.ctx
+            .plan
+            .handles
+            .iter()
+            .position(|h| h == n)
+            .expect("a handle class of the plan")
+    }
+
+    fn fn_idx(&self, sig: &NFn) -> usize {
+        self.fn_specs
+            .iter()
+            .position(|s| s == sig)
+            .expect("a function type of the plan")
+    }
+
+    /// `F{k}`: a function type's writers. A host function's result and
+    /// thrown value, and a function value's arguments, are self-describing.
+    fn fn_spec(&mut self, k: usize, sig: &NFn) {
+        self.n = 0;
+        writeln!(self.out, "def fr{k}(v, w):").unwrap();
+        self.sd(&sig.ret, "v", 1);
+        self.out.push('\n');
+        let throws = match &sig.throws {
+            NThrows::Undeclared => "None".to_string(),
+            NThrows::Never => "False".to_string(),
+            NThrows::Ty(t) => {
+                self.n = 0;
+                writeln!(self.out, "def ft{k}(v, w):").unwrap();
+                self.sd(t, "v", 1);
+                self.out.push('\n');
+                format!("ft{k}")
+            }
+        };
+        self.n = 0;
+        writeln!(self.out, "def fa{k}(xs, w):").unwrap();
+        self.line(1, &format!("w += _U32p({})", sig.params.len()));
+        for (j, (_, t)) in sig.params.iter().enumerate() {
+            self.sd(t, &format!("xs[{j}]"), 1);
+        }
+        self.out.push('\n');
+        let names: Vec<String> = sig
+            .params
+            .iter()
+            .map(|(n, _)| n.as_deref().map_or_else(|| "None".to_string(), py_string))
+            .collect();
+        let sites: Vec<String> = self.fn_sites[k]
+            .iter()
+            .map(|(site, pos)| {
+                let pos = pos.map_or_else(|| "-1".to_string(), |i| i.to_string());
+                format!("({}, {pos})", py_string(site))
+            })
+            .collect();
+        writeln!(
+            self.out,
+            "F{k} = FnSpec(({}), fr{k}, {throws}, fa{k}, {}, ({}))\n",
+            py_tuple_items(names.into_iter()),
+            py_string(&NTy::Function(Box::new(sig.clone())).key(&self.ctx.plan)),
+            py_tuple_items(sites.into_iter()),
+        )
+        .unwrap();
     }
 
     /// A tuple, or a list, of `n` items (as today's back end takes them).
@@ -1064,6 +1246,17 @@ impl Gen<'_> {
             }
             NTy::Union(i) => self.line(ind, &format!("s_u{i}({expr}, w)")),
             NTy::Any => self.line(ind, &format!("e_any({expr}, w)")),
+            NTy::Handle(n) => {
+                let i = self.handle_idx(n);
+                self.line(
+                    ind,
+                    &format!("w += P_h{i}; w += _U64p(handle_of({expr}, H{i}))"),
+                );
+            }
+            // Function types are only whole parameters and results: never
+            // self-described.
+            NTy::Function(_) => self.line(ind, "raise ArgError(\"a function cannot cross here\")"),
+            NTy::HostValue => self.line(ind, &format!("w += host_value_bytes({expr})")),
         }
     }
 
@@ -1157,8 +1350,10 @@ impl Gen<'_> {
                 let kinds = if exact { "tuple" } else { "(tuple, list)" };
                 format!("isinstance({v}, {kinds}) and len({v}) == {}", items.len())
             }
-            NTy::Union(_) => return None,
+            NTy::Union(_) | NTy::Function(_) => return None,
             NTy::Any => "True".into(),
+            NTy::Handle(n) => format!("isinstance({v}, H{})", self.handle_idx(n)),
+            NTy::HostValue => format!("isinstance({v}, HostValue)"),
         })
     }
 
@@ -1168,6 +1363,9 @@ impl Gen<'_> {
         let keys: Vec<String> = members.iter().map(|m| m.key(&self.ctx.plan)).collect();
         writeln!(self.out, "def s_u{i}(v, w):  # {}", keys.join(" | ")).unwrap();
         self.line(1, "p0 = len(w)");
+        // A member that fails after registering a host function, pinning a
+        // handle or sending a host value rolls back to here too.
+        self.line(1, "m0 = _rt._mark()");
         self.line(1, "first = None");
         let lists = members.iter().filter(|m| matches!(m, NTy::List(_))).count();
         let maps = members.iter().filter(|m| matches!(m, NTy::Map(..))).count();
@@ -1196,6 +1394,7 @@ impl Gen<'_> {
                 self.line(2, "except MISMATCH as e:");
                 self.line(3, "if isinstance(e, UnicodeError): raise");
                 self.line(3, "del w[p0:]");
+                self.line(3, "_rt._rollback(m0)");
                 self.line(3, "if first is None: first = e");
             }
         }
@@ -1273,6 +1472,29 @@ impl Gen<'_> {
                     NTy::Any => {
                         let v = self.var("a");
                         self.line(ind, &format!("{v}, p = d_any(b, p)"));
+                        v
+                    }
+                    NTy::Handle(n) => {
+                        let i = self.handle_idx(n);
+                        let v = self.var("h");
+                        self.line(
+                            ind,
+                            &format!("{v} = handle_obj(H{i}, _U64u(b, p)[0]); p += 8"),
+                        );
+                        v
+                    }
+                    NTy::HostValue => {
+                        let v = self.var("hv");
+                        self.line(
+                            ind,
+                            &format!("{v} = host_value_of(_U64u(b, p + 1)[0]); p += 9"),
+                        );
+                        v
+                    }
+                    NTy::Function(sig) => {
+                        let k = self.fn_idx(sig);
+                        let v = self.var("fv");
+                        self.line(ind, &format!("{v} = closure(F{k}, _U64u(b, p)[0]); p += 8"));
                         v
                     }
                     // Containers and unions are never leaves.
@@ -1373,11 +1595,17 @@ impl Gen<'_> {
             // TypeError; anything user code raises (a property, a nested
             // BAML call), a lone surrogate's UnicodeEncodeError and a
             // missing argument's BamlError pass through unchanged.
+            // Nothing reaches the library: what the arguments registered
+            // (host functions, pinned handles, host values) is let go.
             self.line(1, "except ArgError as e:");
+            self.line(2, "_rt._drop_pending()");
             self.line(
                 2,
                 &format!("raise bad_argument({}, e) from None", py_string(fqn)),
             );
+            self.line(1, "except BaseException:");
+            self.line(2, "_rt._drop_pending()");
+            self.line(2, "raise");
         }
         self.line(1, "return bytes(w)");
         self.out.push('\n');
@@ -1534,10 +1762,10 @@ mod tests {
         let sdk = generate(&pool());
         let root = file(&sdk, "__init__.py");
         assert!(root.contains(
-            "def birthday_sync(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_c.r0(_baml_rt.call_sync(0, _baml_c.a0(p), _baml, \"user.birthday\"))\n"
+            "def birthday_sync(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    _baml = _baml_rt.start(_baml)\n    return _baml_rt.call_sync(0, _baml_c.a0(p), _baml, \"user.birthday\", _baml_c.r0)\n"
         ));
         assert!(root.contains(
-            "async def birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_c.r0(await _baml_rt.call_async(0, _baml_c.a0(p), _baml, \"user.birthday\"))\n"
+            "async def birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    _baml = _baml_rt.start(_baml)\n    return await _baml_rt.call_async(0, _baml_c.a0(p), _baml, \"user.birthday\", _baml_c.r0)\n"
         ));
         // Defaulted parameters are keyword-only and omitted as UNSET.
         assert!(root.contains(
@@ -1587,9 +1815,9 @@ mod tests {
         let codecs = file(&sdk, "_baml_codecs.py");
         // Members in order; one whose contents do not fit is rolled back.
         assert!(codecs.contains(
-            "def s_u0(v, w):  # int | string\n    p0 = len(w)\n    first = None\n    if (type(v) is int or is_int(v)):\n        try:\n            w.append(2)\n"
+            "def s_u0(v, w):  # int | string\n    p0 = len(w)\n    m0 = _rt._mark()\n    first = None\n    if (type(v) is int or is_int(v)):\n        try:\n            w.append(2)\n"
         ), "{codecs}");
-        assert!(codecs.contains("        except MISMATCH as e:\n            if isinstance(e, UnicodeError): raise\n            del w[p0:]\n"), "{codecs}");
+        assert!(codecs.contains("        except MISMATCH as e:\n            if isinstance(e, UnicodeError): raise\n            del w[p0:]\n            _rt._rollback(m0)\n"), "{codecs}");
         // The result union reads through a decoder the runtime builds from
         // the library's layout in `describe`.
         assert!(codecs.contains("u1, p = UD[0](b, p)"));

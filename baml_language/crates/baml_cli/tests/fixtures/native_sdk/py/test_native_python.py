@@ -114,17 +114,21 @@ def test_timeout_ms_sync_and_async():
     assert nap_sync(1, _baml={"timeout_ms": 5000}) == 1
 
 
-def test_a_timeout_ends_the_wait_and_frees_the_late_result():
+def test_a_computing_call_keeps_its_value_past_its_deadline():
+    # The deadline is the library's: as today's back end, it ends a call
+    # where it waits, and a call that only computes runs to its end.
+    assert spin_sync(2_000_000, _baml={"timeout_ms": 1}) == 2_000_000
+    assert asyncio.run(spin(2_000_000, _baml={"timeout_ms": 1})) == 2_000_000
+
+
+def test_a_deadline_that_has_passed_fails_before_the_call():
     from baml_sdk import _baml_native as rt
 
     st = rt.ensure()
-    for _ in range(5):
-        with pytest.raises(BamlTimeoutError):
-            spin_sync(20_000_000, _baml={"timeout_ms": 1})
-    # The computing calls end on their own; their late results are dropped.
-    deadline = time.monotonic() + 20
-    while (st.abandoned or st.early) and time.monotonic() < deadline:
-        nap_sync(5, _baml={"timeout_ms": 30_000})
+    with pytest.raises(BamlTimeoutError):
+        spin_sync(10, _baml={"timeout_ms": 0})
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(spin(10, _baml={"timeout_ms": 0}))
     assert not st.early and not st.abandoned
 
 
@@ -373,3 +377,24 @@ def test_a_stopped_event_pump_fails_waiting_and_later_calls():
         asyncio.run(main())
     finally:
         st.broken = None  # let the other tests of this process go on
+
+
+def test_a_function_type_is_read_from_any_site_the_library_exports():
+    # v2 leaves out site_a_cb and site_a_fn, the first sites of two function
+    # types; site_b_cb and site_b_fn share them and must still read the
+    # member the library names (tag 16) at their union positions.
+    import os
+    v2 = os.environ.get("BAML_NATIVE_LIBRARY_V2")
+    if not v2:
+        pytest.skip("BAML_NATIVE_LIBRARY_V2 (the library packed from the changed program) not set")
+    code = (
+        "import baml_sdk as s\n"
+        "seen = []\n"
+        "assert s.site_b_cb_sync(lambda m: seen.append(dict(m)) or 1) == 2\n"
+        "assert seen == [{'k': 2}, {'s': 'v'}], seen\n"
+        "f = s.site_b_fn_sync()\n"
+        "assert dict(f.call_sync(True)) == {'k': 2} and dict(f.call_sync(False)) == {'s': 'w'}\n"
+        "print('ok')\n"
+    )
+    r = _run(code, v2)
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr

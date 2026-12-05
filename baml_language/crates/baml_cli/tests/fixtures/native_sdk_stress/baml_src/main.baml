@@ -69,6 +69,13 @@ function refused_optional(x: (map<string, int> | map<string, string>)?) -> int {
 function refused_wider(x: (int, int) | (string, string) | bool) -> int { 1 }
 function refused_in_list(x: (string[] | int[])[]) -> int { 1 }
 function refused_in_map(x: map<string, string[] | int[]>) -> int { 1 }
+// The same unions given back: a host that names the member (tag 16) sends
+// them, and the result shows the member it named.
+function pick_lists(x: string[] | int[]) -> string[] | int[] { x }
+function pick_maps(x: map<string, int> | map<string, string>) -> map<string, int> | map<string, string> { x }
+function pick_tuples(x: (int, string) | (string, int)) -> (int, string) | (string, int) { x }
+function pick_field(x: HoldsLists) -> HoldsLists { x }
+function pick_in_list(x: (string[] | int[])[]) -> (string[] | int[])[] { x }
 // Only returned: kept, since a result carries its member index.
 function returns_lists(b: bool) -> string[] | int[] {
   if (b) { ["a"] } else { [1] }
@@ -86,6 +93,7 @@ type Rec = int | Rec[]
 function recursive(x: Rec) -> Rec { x }
 function with_duration(d: baml.time.Duration) -> int { 1 }
 function with_secret(s: Secret) -> string { s.name }
+function make_secret(n: string) -> Secret { Secret { name: n, _token: "t" } }
 
 // Names the generated code uses, or the host languages define.
 function under(_c: int, _rt: int, _baml_c: int, _baml_rt: int, _baml_UNSET: int, _baml_extra: int) -> int { _c + _rt + _baml_c + _baml_rt + _baml_UNSET + _baml_extra }

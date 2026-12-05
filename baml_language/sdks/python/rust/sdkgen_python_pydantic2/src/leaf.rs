@@ -1314,6 +1314,7 @@ fn build_method_line_views(
     methods: &[PyMethodBinding],
     class_py_name: &str,
     class_wire_generic_params: &[String],
+    native: Option<&crate::native::NativeCtx>,
 ) -> Vec<MethodLineView> {
     let mut out = Vec::with_capacity(methods.len());
     let mut prev_root: Option<&str> = None;
@@ -1324,7 +1325,11 @@ fn build_method_line_views(
             Some(p) => p == root,
         };
         out.push(MethodLineView {
-            line: render_method_binding(m, class_py_name, class_wire_generic_params),
+            line: native
+                .and_then(|ctx| crate::native::render_method(m, ctx))
+                .unwrap_or_else(|| {
+                    render_method_binding(m, class_py_name, class_wire_generic_params)
+                }),
             tight_to_prev,
         });
         prev_root = Some(root);
@@ -1403,11 +1408,13 @@ fn render_symbol(
                     &c.static_methods,
                     &c.py_name,
                     &c.wire_generic_params,
+                    native,
                 ),
                 instance_methods: build_method_line_views(
                     &c.instance_methods,
                     &c.py_name,
                     &c.wire_generic_params,
+                    native,
                 ),
             }
             .render()
@@ -1861,8 +1868,14 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
     }
 
     if let Some(ctx) = body.native.as_deref()
-        && body.symbols.iter().any(|(s, _)| {
-            matches!(s, EmittedSymbol::Function(f) if ctx.function_index.contains_key(&f.baml_fqn))
+        && body.symbols.iter().any(|(s, _)| match s {
+            EmittedSymbol::Function(f) => ctx.function_index.contains_key(&f.baml_fqn),
+            EmittedSymbol::Class(c) => c
+                .static_methods
+                .iter()
+                .chain(&c.instance_methods)
+                .any(|m| ctx.function_index.contains_key(&m.baml_fqn)),
+            _ => false,
         })
     {
         out.push('\n');

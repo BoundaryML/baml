@@ -92,18 +92,8 @@ def test_names_that_collide():
 @pytest.mark.parametrize(
     "fn, why",
     [
-        (s.refused_lists_sync, "two list members"),
-        (s.refused_maps_sync, "two map members"),
-        (s.refused_tuples_sync, "two tuple members"),
-        (s.refused_field_sync, "two list members"),
-        (s.refused_optional_sync, "two map members"),
-        (s.refused_wider_sync, "two tuple members"),
-        (s.refused_in_list_sync, "two list members"),
-        (s.refused_in_map_sync, "two list members"),
         (s.generic_ident_sync, "type parameter"),
         (s.recursive_sync, "recursive alias"),
-        (s.with_duration_sync, "private field"),
-        (s.with_secret_sync, "private field"),
     ],
 )
 def test_unavailable_functions_say_why(fn, why):
@@ -112,9 +102,58 @@ def test_unavailable_functions_say_why(fn, why):
 
 
 def test_unavailable_async_binding_raises_when_awaited():
-    coro = s.refused_lists([])
+    coro = s.generic_ident(1)
     with pytest.raises(NativeUnavailableError):
         asyncio.run(coro)
+
+
+def test_unions_of_two_lists_maps_or_tuples_pick_as_today():
+    # Two list, map or same-length tuple members: sent self-describing, the
+    # library picks the member by today's rule, and refuses what today
+    # refuses (an empty container fits both alike). Expected values taken
+    # from today's back end.
+    assert s.refused_lists_sync(["a"]) == 1 and s.refused_lists_sync([1]) == 1
+    assert s.pick_lists_sync(["a"]) == ["a"] and s.pick_lists_sync([1, 2]) == [1, 2]
+    assert s.pick_maps_sync({"k": 1}) == {"k": 1} and s.pick_maps_sync({"k": "v"}) == {"k": "v"}
+    assert s.pick_tuples_sync((1, "a")) == (1, "a") and s.pick_tuples_sync(("a", 1)) == ("a", 1)
+    assert s.pick_tuples_sync([1, "a"]) == (1, "a")
+    assert s.pick_field_sync(s.HoldsLists(v=[3])).v == [3]
+    assert s.pick_field_sync(s.HoldsLists(v=["x"])).v == ["x"]
+    assert s.pick_in_list_sync([["a"], [1]]) == [["a"], [1]]
+    assert s.refused_optional_sync(None) == 1 and s.refused_optional_sync({"k": "v"}) == 1
+    assert s.refused_wider_sync(True) == 1 and s.refused_wider_sync(("a", "b")) == 1
+    assert s.refused_in_map_sync({"k": [1]}) == 1
+    for bad in ([], [1.5], [1, "a"]):
+        with pytest.raises(TypeError):
+            s.pick_lists_sync(bad)
+    for f, bad in ((s.pick_maps_sync, {}), (s.pick_tuples_sync, ("a", "b")), (s.pick_in_list_sync, [[]])):
+        with pytest.raises(TypeError):
+            f(bad)
+
+
+def test_values_that_cross_as_handles_come_only_from_the_library():
+    # `baml.time.Duration` and a class with a private field cross as
+    # handles: one built in Python has none to send.
+    with pytest.raises(TypeError, match="only a value the library returned"):
+        s.with_secret_sync(s.Secret(name="n", field_token="t"))
+
+
+
+def test_fields_of_a_handle_value_raise_a_clear_error():
+    # A class with a private field crosses as a handle: reading one of its
+    # public fields on the value the library returned says so, and never
+    # gives None or a stale value. It can still be sent back.
+    from baml_sdk._baml_native import NativeUnavailableError
+
+    x = s.make_secret_sync("n")
+    with pytest.raises(NativeUnavailableError, match="not available with the native back end"):
+        x.name
+    with pytest.raises(AttributeError):
+        x.name
+    assert not hasattr(x, "name")
+    assert s.with_secret_sync(x) == "n"
+    # One built in Python still has its fields.
+    assert s.Secret(name="m", field_token="t").name == "m"
 
 
 def test_bigint_literals_are_checked_on_the_host():

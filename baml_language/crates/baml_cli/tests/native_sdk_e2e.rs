@@ -13,6 +13,8 @@
 //! when told where they are, and says so when it skips:
 //! - `BAML_NATIVE_E2E_PYTHON`: a Python with pydantic, pytest and
 //!   pytest-asyncio (cffi optional; `BAML_NATIVE_NO_CFFI=1` forces ctypes);
+//!   `BAML_NATIVE_E2E_PYRIGHT_PYTHON` optionally names the one pyright
+//!   runs with (it needs `baml_bridge` for today's package to resolve);
 //! - `BAML_NATIVE_E2E_NODE_MODULES`: a `node_modules` with koffi, vitest and
 //!   typescript.
 //!
@@ -149,7 +151,10 @@ fn project() -> &'static Project {
             .replace(
                 "function with_default(a: int, b: int = 10)",
                 "function with_default(b: int, a: int = 10)",
-            );
+            )
+            // The first site of each shared function type is left out.
+            .replace("function site_a_cb(", "function site_gone_cb(")
+            .replace("function site_a_fn(", "function site_gone_fn(");
         assert_ne!(changed, main);
         fs::write(v2.join("baml_src/main.baml"), changed).unwrap();
         let lib_v2 = v2.join(lib.file_name().unwrap());
@@ -333,15 +338,26 @@ fn native_python_stress_project() {
     .unwrap();
     // The SDK tests' pyright settings (`sdk_tests/codegen/src/templates/pyproject.toml`),
     // on the native package and on today's (bridge) package of the same
-    // project: the native one may not have more errors.
+    // project: the native one may not have more errors. Imports resolve
+    // against `BAML_NATIVE_E2E_PYRIGHT_PYTHON` when set (a Python with
+    // `baml_bridge` installed, so today's package is checked as its users
+    // see it), else the test Python.
+    let pyright_python =
+        std::env::var("BAML_NATIVE_E2E_PYRIGHT_PYTHON").unwrap_or_else(|_| python.clone());
     let pyright_errors = |dir: &Path| -> u64 {
         fs::write(
             dir.join("pyproject.toml"),
             "[tool.pyright]\ninclude = [\"baml_sdk\"]\nexclude = [\".venv\", \"test_*.py\"]\nreportUnnecessaryTypeIgnoreComment = true\n",
         )
         .unwrap();
-        let out = Command::new(&python)
-            .args(["-m", "pyright", "--outputjson", "--pythonpath", &python])
+        let out = Command::new(&pyright_python)
+            .args([
+                "-m",
+                "pyright",
+                "--outputjson",
+                "--pythonpath",
+                &pyright_python,
+            ])
             .current_dir(dir)
             .output()
             .expect("run pyright");
