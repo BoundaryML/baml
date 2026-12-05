@@ -296,3 +296,107 @@ class DurBox {
 function throw_duration(ms: int) -> int throws DurBox {
   throw DurBox { d: baml.time.Duration.from_milliseconds(ms) }
 }
+
+// ── errors let through a callback, at a site with another throws union ──
+
+class ErrA {
+  a int
+}
+
+class ErrB {
+  b string
+}
+
+class ErrC {
+  c bool
+}
+
+function inner_ab(which: int) -> int throws ErrB | ErrA {
+  match (which) {
+    0 => throw ErrA { a: 11 },
+    _ => throw ErrB { b: "bee" }
+  }
+}
+
+function inner_num(which: int) -> int throws int | float {
+  match (which) {
+    0 => throw 7,
+    _ => throw 2.5
+  }
+}
+
+// The callback's union lists the members in the other order.
+function outer_ab(cb: (int) -> int throws ErrA | ErrB, which: int) -> string {
+  let r = {
+    let v = cb(which);
+    `ok ${v}`
+  } catch (e) {
+    ErrA => `ErrA ${e.a}`,
+    ErrB => `ErrB ${e.b}`,
+  };
+  r
+}
+
+// One member only: the plain form.
+function outer_a(cb: (int) -> int throws ErrA, which: int) -> string {
+  let r = {
+    let v = cb(which);
+    `ok ${v}`
+  } catch (e) {
+    ErrA => `ErrA ${e.a}`,
+  };
+  r
+}
+
+// Another union, lacking ErrB.
+function outer_ac(cb: (int) -> int throws ErrA | ErrC, which: int) -> string {
+  let r = {
+    let v = cb(which);
+    `ok ${v}`
+  } catch (e) {
+    ErrA => `ErrA ${e.a}`,
+    ErrC => `ErrC ${e.c}`,
+  };
+  r
+}
+
+function outer_num(cb: (int) -> int throws float | int, which: int) -> string {
+  let r = {
+    let v = cb(which);
+    `ok ${v}`
+  } catch (e) {
+    float => `float ${e}`,
+    int => `int ${e}`,
+  };
+  r
+}
+
+// A callback with no declared throws: the error is the caller's effect.
+function outer_any(cb: (int) -> int, which: int) -> string {
+  let r = {
+    let v = cb(which);
+    `ok ${v}`
+  } catch (e) {
+    ErrA => `ErrA ${e.a}`,
+    ErrB => `ErrB ${e.b}`,
+    int => `int ${e}`,
+    float => `float ${e}`,
+  };
+  r
+}
+
+// A host-error callback: a forwarded BAML throw is outside its throws type.
+function outer_host(cb: (int) -> int throws baml.errors.HostCallable, which: int) -> string {
+  let r = {
+    let v = cb(which);
+    `ok ${v}`
+  } catch (e) {
+    _ => "caught " + e.class_name,
+  };
+  r
+}
+
+// These give the callbacks' unions a Rust type.
+function mention_ab(x: ErrA | ErrB) -> int { 0 }
+function mention_ac(x: ErrA | ErrC) -> int { 0 }
+function mention_num(x: float | int) -> int { 0 }

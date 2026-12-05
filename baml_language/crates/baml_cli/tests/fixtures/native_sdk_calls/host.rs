@@ -314,6 +314,85 @@ fn error_cases() {
     );
 }
 
+fn ab(e: ErrBOrErrA) -> ErrAOrErrB {
+    match e {
+        ErrBOrErrA::ErrA(a) => ErrAOrErrB::ErrA(a),
+        ErrBOrErrA::ErrB(b) => ErrAOrErrB::ErrB(b),
+    }
+}
+
+fn num(e: IntOrFloat) -> FloatOrInt {
+    match e {
+        IntOrFloat::Int(i) => FloatOrInt::Int(i),
+        IntOrFloat::Float(f) => FloatOrInt::Float(f),
+    }
+}
+
+fn thrown<E: std::fmt::Debug>(r: Result<i64, rt::Error<E>>) -> Result<i64, E> {
+    match r {
+        Ok(v) => Ok(v),
+        Err(rt::Error::Thrown { value, .. }) => Err(*value),
+        Err(e) => panic!("not a throw: {e:?}"),
+    }
+}
+
+/// An error from a nested call (`inner_*` throws `ErrB | ErrA`, `int |
+/// float`) let through a callback whose declared throws lists the members
+/// in the other order, has one member, is another union, is the caller's
+/// effect, or is `HostCallable`: BAML catches the member it was.
+fn forward_cases() {
+    for (w, want_ab, want_num) in [(0, "ErrA 11", "int 7"), (1, "ErrB bee", "float 2.5")] {
+        let r = outer_ab_sync(|x: i64| thrown(inner_ab_sync(x)).map_err(ab), w);
+        check(&format!("forwarded union, other order, sync, {want_ab}"), r.as_deref().ok() == Some(want_ab), &r);
+        let r = outer_num_sync(|x: i64| thrown(inner_num_sync(x)).map_err(num), w);
+        check(&format!("forwarded int | float as float | int, sync, {want_num}"), r.as_deref().ok() == Some(want_num), &r);
+        let r = outer_any_sync(|x: i64| inner_ab_sync(x), w);
+        check(&format!("forwarded Error at an effect site, {want_ab}"), r.as_deref().ok() == Some(want_ab), &r);
+        let r = outer_any_sync(|x: i64| inner_num_sync(x), w);
+        check(&format!("forwarded Error at an effect site, {want_num}"), r.as_deref().ok() == Some(want_num), &r);
+        let r = outer_host_sync(|x: i64| inner_ab_sync(x), w);
+        check(
+            &format!("forwarded throw outside a HostCallable site is a contract violation (w={w})"),
+            panic_class(&r).as_deref() == Some("baml.panics.HostContractViolation"),
+            &r,
+        );
+        let r = futures::executor::block_on(outer_ab(
+            |x: i64| async move { thrown(inner_ab(x).await).map_err(ab) },
+            w,
+        ));
+        check(&format!("forwarded union, other order, async, {want_ab}"), r.as_deref().ok() == Some(want_ab), &r);
+        let r = futures::executor::block_on(outer_num(
+            |x: i64| async move { thrown(inner_num(x).await).map_err(num) },
+            w,
+        ));
+        check(&format!("forwarded int | float as float | int, async, {want_num}"), r.as_deref().ok() == Some(want_num), &r);
+        let r = futures::executor::block_on(outer_any(|x: i64| async move { inner_ab(x).await }, w));
+        check(&format!("forwarded Error at an effect site, async, {want_ab}"), r.as_deref().ok() == Some(want_ab), &r);
+    }
+    let r = outer_a_sync(
+        |x: i64| -> Result<i64, ErrA> {
+            match thrown(inner_ab_sync(x)) {
+                Ok(v) => Ok(v),
+                Err(ErrBOrErrA::ErrA(a)) => Err(a),
+                Err(other) => panic!("{other:?}"),
+            }
+        },
+        0,
+    );
+    check("forwarded member at a one-member site", r.as_deref().ok() == Some("ErrA 11"), &r);
+    let r = outer_ac_sync(
+        |x: i64| -> Result<i64, ErrAOrErrC> {
+            match thrown(inner_ab_sync(x)) {
+                Ok(v) => Ok(v),
+                Err(ErrBOrErrA::ErrA(a)) => Err(ErrAOrErrC::ErrA(a)),
+                Err(other) => panic!("{other:?}"),
+            }
+        },
+        0,
+    );
+    check("forwarded member at another union's site", r.as_deref().ok() == Some("ErrA 11"), &r);
+}
+
 fn function_value_cases() {
     let add = make_adder_sync(10).unwrap();
     check("function value sync", add.call_sync((5,)).ok() == Some(15), ());
@@ -952,6 +1031,7 @@ fn main() {
 
     sync_cases();
     error_cases();
+    forward_cases();
     function_value_cases();
     handle_cases();
     method_cases();
