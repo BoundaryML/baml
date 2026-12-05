@@ -44,7 +44,7 @@ use crate::{
     },
     decode::{HostCtx, decode_arguments, decode_callable_arguments},
     encode::Encoder,
-    handles::{HandleTable, Origin, visit_handles},
+    handles::{HandleTable, Origin, Pinned, visit_handles},
     hostvalue::{Pins, report_unkept, report_unkept_fn},
     program::{Program, static_str},
     scan,
@@ -257,7 +257,7 @@ impl ReplySlot {
 struct ReplyState {
     /// The answer: status, bytes, and the handles in them the library
     /// pinned until the task reads them.
-    result: Option<(u32, Vec<u8>, Vec<u64>)>,
+    result: Option<(u32, Vec<u8>, Pinned)>,
     /// The task stopped waiting (cancelled, or the deadline passed).
     abandoned: bool,
 }
@@ -277,7 +277,7 @@ impl ReplySlot {
 
     /// The host's answer, when it has come.
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-    pub fn take_result(&self) -> Option<(u32, Vec<u8>, Vec<u64>)> {
+    pub fn take_result(&self) -> Option<(u32, Vec<u8>, Pinned)> {
         self.lock().result.take()
     }
 
@@ -293,8 +293,8 @@ impl ReplySlot {
         runtime: &Arc<bex2_heap::Runtime>,
         status: u32,
         bytes: &[u8],
-        pins: Vec<u64>,
-    ) -> Result<(), Vec<u64>> {
+        pins: Pinned,
+    ) -> Result<(), Pinned> {
         let mut st = self.lock();
         if st.abandoned {
             return Err(pins);
@@ -871,7 +871,7 @@ impl Library {
         );
         let accepted_sig = self.accepted_sig(&target);
         // Decoded later on a worker: pin the handles in the arguments.
-        let pinned = self.pin_arg_handles(&target, accepted_sig, args);
+        let pinned = self.pin_call(&target, accepted_sig, Some(args));
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
@@ -951,8 +951,9 @@ impl Library {
             },
         );
         let accepted_sig = self.accepted_sig(&target);
-        // Decoded before `call_sync` returns: nothing to pin.
-        let pinned = Vec::new();
+        // The arguments are decoded before `call_sync` returns: only the
+        // target is pinned (another thread may release it meanwhile).
+        let pinned = self.pin_call(&target, accepted_sig, None);
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
@@ -1063,22 +1064,38 @@ impl Library {
     /// one), so the host may release them as soon as the reply function
     /// returns: the task reads the reply later. Panic and host-error replies
     /// hold none the library takes.
-    fn pin_reply_handles(&self, slot: &ReplySlot, status: u32, bytes: &[u8]) -> Vec<u64> {
+    fn pin_reply_handles(&self, slot: &ReplySlot, status: u32, bytes: &[u8]) -> Pinned {
         if status > 1 || !self.program.carries_handles(slot.reply_type(status)) {
-            return Vec::new();
+            return Pinned::default();
         }
         let found = scan::reply_tokens(&self.program, status, slot.reply_type(status), bytes);
         self.handles.pin(found.handles)
     }
 
-    /// Pins the handles in the arguments of an async call (when its types
-    /// can hold one): the call decodes them later, on a worker.
-    fn pin_arg_handles(
+    /// Pins the handles a call names outside its decoded result: those in
+    /// the arguments of an async call (when its types can hold one; the call
+    /// decodes them later, on a worker), and a function value target (the
+    /// library resolves it later, on a worker or after a wait), so the host
+    /// may release them once the call function returned. One pin for both:
+    /// the call reads them as bytes accepted at that moment. Given back once
+    /// the arguments are decoded or dropped.
+    fn pin_call(
         &self,
         target: &Target,
         accepted_sig: Option<&FnSig>,
-        args: &[u8],
-    ) -> Vec<u64> {
+        args: Option<&[u8]>,
+    ) -> Pinned {
+        let mut ids = args.map_or_else(Vec::new, |args| {
+            self.arg_handles(target, accepted_sig, args)
+        });
+        if let Target::Callable(h) = target {
+            ids.push(*h);
+        }
+        self.handles.pin(ids)
+    }
+
+    /// The handles in the arguments of a call (when its types can hold one).
+    fn arg_handles(&self, target: &Target, accepted_sig: Option<&FnSig>, args: &[u8]) -> Vec<u64> {
         let found = match target {
             Target::Export(_, id) if self.program.args_carry_handles(*id) => {
                 scan::export_arg_tokens(&self.program, *id, args)
@@ -1092,7 +1109,7 @@ impl Library {
             }
             Target::Export(..) => return Vec::new(),
         };
-        self.handles.pin(found.handles)
+        found.handles
     }
 
     /// Reports what a scan found in bytes the library accepted and will not
@@ -1957,9 +1974,11 @@ struct Request {
     /// when the call was accepted, which the arguments are scanned against
     /// if they are never decoded (the handle may be released meanwhile).
     accepted_sig: Option<&'static FnSig>,
-    /// Handles in the arguments pinned when the call was accepted, given
-    /// back once the arguments are decoded or dropped.
-    pinned: Vec<u64>,
+    /// Handles pinned when the call was accepted (those in the arguments,
+    /// and a function value target), given back once the arguments are
+    /// decoded (the target then resolved) or dropped; and when the call was
+    /// accepted, which the target and arguments are read as of.
+    pinned: Pinned,
 }
 
 impl Request {
@@ -2026,7 +2045,7 @@ impl ServiceCall for Request {
         let (v, origin) = self
             .lib
             .handles
-            .get_with_origin(handle)
+            .get_with_origin(handle, self.pinned.at)
             .ok_or_else(|| format!("unknown or released handle {handle:#x}"))?;
         // A function value carries no signature at run time: the library only
         // calls one whose exact declared type it issued the handle under.
@@ -2110,6 +2129,7 @@ impl ServiceCall for Request {
         let host = HostCtx {
             sink: Arc::clone(&self.lib.events),
             call: self.call,
+            at: self.pinned.at,
         };
         let target = match self.target {
             Target::Export(_, id) => Ok(id),
@@ -2136,7 +2156,7 @@ impl ServiceCall for Request {
                     if layout.closure || layout.bound {
                         let v = lib
                             .handles
-                            .get(handle)
+                            .get(handle, host.at)
                             .ok_or("the handle was released while the call started")?;
                         let first = if layout.bound {
                             // The receiver of a live bound method (read before any allocation).

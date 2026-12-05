@@ -19,9 +19,9 @@
 //!   (two loaded libraries differ) and the number of its successful init
 //!   (each init of one library differs, for 2^24 inits). An id from another
 //!   library, or from before a shutdown and init, matches no slot.
-//! - `counter` changes each time a slot is released, so a stale id is
-//!   refused, never resolved to another object. A slot whose counter would
-//!   wrap is retired instead of reused.
+//! - `counter` changes each time a slot is freed, so a stale id is refused,
+//!   never resolved to another object. A slot whose counter would wrap is
+//!   retired instead of reused.
 //! - at most 2^24 - 1 handles are live at once; past that, values that cross
 //!   as handles are refused.
 //!
@@ -33,6 +33,13 @@
 //! the bytes were decoded or dropped. Pins never allocate under the lock (the
 //! caller builds the id list first), and a pinned slot stays `used`, so the
 //! collector's visitor still sees and updates it.
+//!
+//! A handle whose release is pending resolves only for bytes accepted before
+//! the release: every pin and every deferred release takes the next number of
+//! one clock (under the lock), the bytes keep their pin's number
+//! ([`Accepted`]), and a pending slot resolves for a reader whose number is
+//! lower than its release's. Anything that names the id after the release
+//! (new bytes, a new reply, a new target) is refused, as for a freed slot.
 
 use std::{ffi::c_void, sync::Mutex};
 
@@ -49,6 +56,8 @@ struct Slot {
     /// The host released the handle while it was pinned: the slot is freed
     /// when the last pin goes.
     release_pending: bool,
+    /// The clock's number at that release.
+    released_at: u64,
 }
 
 const INDEX_BITS: u32 = 24;
@@ -80,6 +89,36 @@ struct Inner {
     slots: Vec<Slot>,
     free: Vec<u32>,
     live: usize,
+    /// Numbers pins and deferred releases, in the order they happen.
+    clock: u64,
+}
+
+/// When the bytes being read were accepted: the number of the pin taken for
+/// them, or [`Accepted::NOW`] for bytes read as they are named (nothing was
+/// pinned for them). A handle whose release is pending resolves only for
+/// bytes accepted before that release.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Accepted(u64);
+
+impl Accepted {
+    pub const NOW: Self = Self(0);
+}
+
+/// The handles pinned for one piece of accepted bytes, and when they were
+/// accepted.
+#[derive(Default, Debug)]
+pub struct Pinned {
+    ids: Vec<u64>,
+    pub at: Accepted,
+}
+
+impl Slot {
+    /// Whether id `counter` names this slot for bytes accepted at `at`.
+    fn resolves(&self, counter: u16, at: Accepted) -> bool {
+        self.used
+            && self.counter == counter
+            && (!self.release_pending || (at != Accepted::NOW && self.released_at > at.0))
+    }
 }
 
 /// The library's handle table.
@@ -142,6 +181,7 @@ impl HandleTable {
             slot.origin = origin;
             slot.pins = 0;
             slot.release_pending = false;
+            slot.released_at = 0;
             let counter = slot.counter;
             return Some(self.id(counter, index as usize));
         }
@@ -157,20 +197,23 @@ impl HandleTable {
             origin,
             pins: 0,
             release_pending: false,
+            released_at: 0,
         });
         Some(self.id(1, index))
     }
 
-    /// The value and issuing type of a live handle (worker only, as `get`).
-    pub fn get_with_origin(&self, handle: u64) -> Option<(Value, Origin)> {
+    /// The value and issuing type of a live handle, for bytes accepted at
+    /// `at` (worker only, as `get`).
+    pub fn get_with_origin(&self, handle: u64, at: Accepted) -> Option<(Value, Origin)> {
         let (index, counter) = self.split(handle)?;
         let t = self.lock();
         let slot = t.slots.get(index)?;
-        (slot.used && slot.counter == counter).then_some((slot.value, slot.origin))
+        slot.resolves(counter, at)
+            .then_some((slot.value, slot.origin))
     }
 
-    /// The declared type a live handle was issued under (Rust data only: any
-    /// thread may ask).
+    /// The declared type a live handle was issued under, its release pending
+    /// or not (Rust data only: any thread may ask).
     pub fn origin(&self, handle: u64) -> Option<Origin> {
         let (index, counter) = self.split(handle)?;
         let t = self.lock();
@@ -178,16 +221,18 @@ impl HandleTable {
         (slot.used && slot.counter == counter).then_some(slot.origin)
     }
 
-    /// The value a live handle names. Call only on a `RUNNING_BAML` worker,
-    /// and store the result into a GC root before the next allocation.
-    pub fn get(&self, handle: u64) -> Option<Value> {
+    /// The value a live handle names, for bytes accepted at `at`. Call only
+    /// on a `RUNNING_BAML` worker, and store the result into a GC root before
+    /// the next allocation.
+    pub fn get(&self, handle: u64, at: Accepted) -> Option<Value> {
         let (index, counter) = self.split(handle)?;
         let t = self.lock();
         let slot = t.slots.get(index)?;
-        (slot.used && slot.counter == counter).then_some(slot.value)
+        slot.resolves(counter, at).then_some(slot.value)
     }
 
-    /// Whether a handle is live (any thread; reads no heap memory).
+    /// Whether a host may name a handle now: live and not released (any
+    /// thread; reads no heap memory).
     pub fn contains(&self, handle: u64) -> bool {
         let Some((index, counter)) = self.split(handle) else {
             return false;
@@ -195,7 +240,7 @@ impl HandleTable {
         let t = self.lock();
         t.slots
             .get(index)
-            .is_some_and(|s| s.used && s.counter == counter)
+            .is_some_and(|s| s.resolves(counter, Accepted::NOW))
     }
 
     /// Forgets a handle (any thread). Returns `false` for an unknown or
@@ -213,8 +258,12 @@ impl HandleTable {
         }
         if slot.pins > 0 {
             // Bytes the library accepted still name it: freed when they are
-            // read or dropped (`unpin`).
+            // read or dropped (`unpin`). Bytes accepted from now on do not
+            // resolve it.
             slot.release_pending = true;
+            t.clock += 1;
+            let now = t.clock;
+            t.slots[index].released_at = now;
             return true;
         }
         Self::free_slot(&mut t, index);
@@ -238,15 +287,18 @@ impl HandleTable {
 
     /// Pins the slots of `handles` (ids found in bytes the library accepted
     /// and reads later), so a release meanwhile is deferred. Returns the ids
-    /// pinned, to give to [`Self::unpin`]; an unknown, stale or already
-    /// released id is skipped (the decoder refuses it, as before). Any
-    /// thread; reads no heap memory and allocates nothing under the lock.
-    pub fn pin(&self, handles: Vec<u64>) -> Vec<u64> {
+    /// pinned, to give to [`Self::unpin`], and when the bytes were accepted,
+    /// for reading them; an unknown, stale or already released id is skipped
+    /// (the decoder refuses it). Any thread; reads no heap memory and
+    /// allocates nothing under the lock.
+    pub fn pin(&self, handles: Vec<u64>) -> Pinned {
         if handles.is_empty() {
-            return handles;
+            return Pinned::default();
         }
         let mut pinned = handles;
         let mut t = self.lock();
+        t.clock += 1;
+        let at = Accepted(t.clock);
         pinned.retain(|&h| {
             let Some((index, counter)) = self.split(h) else {
                 return false;
@@ -259,17 +311,17 @@ impl HandleTable {
                 _ => false,
             }
         });
-        pinned
+        Pinned { ids: pinned, at }
     }
 
     /// Gives back pins taken by [`Self::pin`]; a slot whose release was
     /// deferred is freed with its last pin. Any thread.
-    pub fn unpin(&self, pinned: &[u64]) {
-        if pinned.is_empty() {
+    pub fn unpin(&self, pinned: &Pinned) {
+        if pinned.ids.is_empty() {
             return;
         }
         let mut t = self.lock();
-        for &h in pinned {
+        for &h in &pinned.ids {
             let Some((index, counter)) = self.split(h) else {
                 continue;
             };
@@ -313,42 +365,52 @@ mod tests {
     fn a_pinned_release_is_deferred() {
         let t = HandleTable::new(3);
         let a = t.insert(Value::int(1), Origin::UNKNOWN).unwrap();
-        let pins = t.pin(vec![a, a, 12345]);
-        assert_eq!(pins, vec![a, a]);
+        let first = t.pin(vec![a, a, 12345]);
+        assert_eq!(first.ids, vec![a, a]);
+        let second = t.pin(vec![a]);
         assert!(t.release(a));
-        // Released for the host (a second release is refused), still alive.
+        // Released for the host (a second release is refused), still alive
+        // for the bytes accepted before the release.
         assert!(!t.release(a));
-        assert_eq!(t.get(a), Some(Value::int(1)));
+        assert_eq!(t.get(a, first.at), Some(Value::int(1)));
+        assert_eq!(t.get(a, second.at), Some(Value::int(1)));
         assert_eq!(t.live(), 1);
-        // New bytes cannot pin a released handle.
-        assert!(t.pin(vec![a]).is_empty());
-        t.unpin(&pins[..1]);
+        // Anything naming it after the release is refused: new bytes cannot
+        // pin it or read it, and it is no longer a target.
+        let late = t.pin(vec![a]);
+        assert!(late.ids.is_empty());
+        assert_eq!(t.get(a, late.at), None);
+        assert_eq!(t.get(a, Accepted::NOW), None);
+        assert_eq!(t.get_with_origin(a, Accepted::NOW).map(|(v, _)| v), None);
+        assert!(!t.contains(a));
+        t.unpin(&first);
         assert_eq!(t.live(), 1);
-        t.unpin(&pins[1..]);
+        assert_eq!(t.get(a, second.at), Some(Value::int(1)));
+        t.unpin(&second);
         assert_eq!(t.live(), 0);
-        assert_eq!(t.get(a), None);
+        assert_eq!(t.get(a, second.at), None);
         // Unpinning a stale id does nothing.
-        t.unpin(&pins);
+        t.unpin(&first);
         let b = t.insert(Value::int(2), Origin::UNKNOWN).unwrap();
         assert_ne!(a, b);
-        assert_eq!(t.get(a), None);
+        assert_eq!(t.get(a, Accepted::NOW), None);
     }
 
     #[test]
     fn stale_and_unknown_handles_are_refused() {
         let t = HandleTable::new(1);
         let a = t.insert(Value::int(1), Origin::UNKNOWN).unwrap();
-        assert_eq!(t.get(a), Some(Value::int(1)));
+        assert_eq!(t.get(a, Accepted::NOW), Some(Value::int(1)));
         assert!(t.release(a));
         assert!(!t.release(a));
-        assert_eq!(t.get(a), None);
+        assert_eq!(t.get(a, Accepted::NOW), None);
         // The slot is reused under a new generation; the old id stays dead.
         let b = t.insert(Value::int(2), Origin::UNKNOWN).unwrap();
         assert_ne!(a, b);
-        assert_eq!(t.get(a), None);
-        assert_eq!(t.get(b), Some(Value::int(2)));
-        assert_eq!(t.get(0), None);
-        assert_eq!(t.get(u64::MAX), None);
+        assert_eq!(t.get(a, Accepted::NOW), None);
+        assert_eq!(t.get(b, Accepted::NOW), Some(Value::int(2)));
+        assert_eq!(t.get(0, Accepted::NOW), None);
+        assert_eq!(t.get(u64::MAX, Accepted::NOW), None);
         assert!(!t.release(12345));
         assert_eq!(t.live(), 1);
     }
@@ -366,9 +428,9 @@ mod id_tests {
         let b = second.insert(Value::int(2), Origin::UNKNOWN).unwrap();
         // Same slot, same counter: only the tag differs.
         assert_eq!(a & 0xff_ffff_ffff, b & 0xff_ffff_ffff);
-        assert_eq!(second.get(a), None);
+        assert_eq!(second.get(a, Accepted::NOW), None);
         assert!(!second.release(a));
-        assert_eq!(second.get(b), Some(Value::int(2)));
+        assert_eq!(second.get(b, Accepted::NOW), Some(Value::int(2)));
     }
 
     #[test]
@@ -385,7 +447,7 @@ mod id_tests {
         assert!(t.release(last));
         let next = t.insert(Value::int(-1), Origin::UNKNOWN).unwrap();
         assert_eq!(next & 0xff_ffff, 2, "index of the second slot");
-        assert_eq!(t.get(first), None);
-        assert_eq!(t.get(last), None);
+        assert_eq!(t.get(first, Accepted::NOW), None);
+        assert_eq!(t.get(last, Accepted::NOW), None);
     }
 }
