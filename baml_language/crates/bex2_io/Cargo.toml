@@ -1,0 +1,43 @@
+[package]
+name = "bex2_io"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = [ "rlib", "staticlib" ]
+
+[features]
+default = [  ]
+checks = [ "bex2_heap/checks", "bex2_scheduler/checks" ]
+
+[lints]
+workspace = true
+
+[package.metadata.ci]
+wasm_support = false
+
+[dependencies]
+baml_heap2_types = { workspace = true }
+bex2_heap = { workspace = true }
+bex2_scheduler = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+num-bigint = { workspace = true }
+reqwest = { workspace = true, features = [ "rustls" ] }
+rustls = { workspace = true, features = [ "aws_lc_rs", "std" ] }
+tokio = { workspace = true, features = [
+  "rt",
+  "sync",
+  "fs",
+  "net",
+  "process",
+  "io-util",
+  "time",
+] }
+tokio-tungstenite = { workspace = true, features = [ "connect", "rustls-tls-native-roots" ] }

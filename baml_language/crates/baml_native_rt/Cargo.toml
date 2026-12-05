@@ -9,10 +9,13 @@ homepage = { workspace = true }
 documentation = { workspace = true }
 repository = { workspace = true }
 license = { workspace = true }
-description = "BEP-092 Rust native runtime API types and glue shims (stub)"
+description = "BEP-092 Rust native runtime API types and glue shims"
 
 [lib]
 doctest = false
+
+[dependencies]
+baml_heap2_types = { workspace = true }
 
 [lints]
 workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "baml_heap2_types_macros"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Procedural macros behind baml_heap2_types's object layouts"
+
+[lib]
+proc-macro = true
+
+[package.metadata.ci]
+wasm_support = false
+
+[lints]
+workspace = true
+
+[dependencies]
+proc-macro2 = { workspace = true }
+quote = { workspace = true }
+syn = { workspace = true }

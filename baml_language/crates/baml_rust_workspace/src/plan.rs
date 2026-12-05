@@ -157,6 +157,10 @@ impl PlannedTy {
 pub enum PlannedTypeDef {
     Class {
         path: TypePath,
+        /// Canonical BAML package name registered in `bex2_runtime`'s type registry.
+        runtime_pkg: String,
+        /// Canonical dotted `namespace.name` (without `vendor/<pkg>` prefix) registered in `bex2_runtime`.
+        runtime_name: String,
         is_rust_class: bool,
         is_panic: bool,
         /// `Some(fields)` iff `C::Owned` should be generated.
@@ -164,6 +168,10 @@ pub enum PlannedTypeDef {
     },
     Enum {
         path: TypePath,
+        /// Canonical BAML package name registered in `bex2_runtime`'s type registry.
+        runtime_pkg: String,
+        /// Canonical dotted `namespace.name` registered in `bex2_runtime`.
+        runtime_name: String,
         variants: Vec<String>,
     },
 }
@@ -253,6 +261,9 @@ pub struct PlannedRustFn {
     /// True iff this is a static/instance method on a `rust class` whose non-GC return
     /// type is the enclosing `rust class` itself (returns `Self` in owned mode).
     pub returns_own_rust_class: bool,
+    /// When `returns_own_rust_class` is true, the canonical `(runtime_pkg, runtime_name)`
+    /// key of the enclosing `rust class` for `box_rust_class`.
+    pub own_rust_class_runtime_key: Option<(String, String)>,
     /// In-scope generic type parameter names (passed as `Type<'s>` args under `//rust:gc`).
     pub type_param_names: Vec<String>,
     /// Regular parameters (for a plain class `self` method, `this` is param 0;
@@ -322,6 +333,8 @@ pub fn build_plan(
 enum RawTypeInfo {
     LocalClass {
         path: TypePath,
+        runtime_pkg: String,
+        runtime_name: String,
         is_rust_class: bool,
         is_panic: bool,
         generic_param_count: u32,
@@ -329,10 +342,14 @@ enum RawTypeInfo {
     },
     LocalEnum {
         path: TypePath,
+        runtime_pkg: String,
+        runtime_name: String,
         variants: Vec<String>,
     },
     ImportedClass {
         path: TypePath,
+        runtime_pkg: String,
+        runtime_name: String,
         dep_idx: usize,
         is_rust_class: bool,
         is_panic: bool,
@@ -341,6 +358,8 @@ enum RawTypeInfo {
     },
     ImportedEnum {
         path: TypePath,
+        runtime_pkg: String,
+        runtime_name: String,
         variants: Vec<String>,
     },
 }
@@ -439,6 +458,8 @@ impl<'a> Planner<'a> {
         for (local_idx, def) in self.bcu.type_defs.locals().iter().enumerate() {
             let td_id = TypeDefId::new(u32::try_from(local_idx).expect("TypeDefId fits u32"));
             let path = local_type_path(def);
+            let runtime_pkg = self.pkg_name.to_string();
+            let runtime_name = path.display_dotted();
             match &def.decl {
                 LocalTypeDecl::Class(cls) => {
                     let is_rust_class = cls.rust.is_some();
@@ -453,6 +474,8 @@ impl<'a> Planner<'a> {
                         path.clone(),
                         RawTypeInfo::LocalClass {
                             path,
+                            runtime_pkg,
+                            runtime_name,
                             is_rust_class,
                             is_panic: cls.is_panic,
                             generic_param_count: cls.generic_param_count,
@@ -467,8 +490,15 @@ impl<'a> Planner<'a> {
                         .iter()
                         .map(|v| v.name.as_str().to_string())
                         .collect();
-                    self.raw_types
-                        .insert(path.clone(), RawTypeInfo::LocalEnum { path, variants });
+                    self.raw_types.insert(
+                        path.clone(),
+                        RawTypeInfo::LocalEnum {
+                            path,
+                            runtime_pkg,
+                            runtime_name,
+                            variants,
+                        },
+                    );
                 }
                 LocalTypeDecl::Interface(_) | LocalTypeDecl::RecursiveTypeAlias { .. } => {}
             }
@@ -477,9 +507,11 @@ impl<'a> Planner<'a> {
         // 2. All imported types from `dep_metas` (including every visible `is_panic` class)
         //    and map every `bcu.type_defs.imports()` `TypeDefId` to its `TypePath`.
         for (dep_idx, meta) in self.dep_metas.iter().enumerate() {
+            let runtime_pkg = dep_package_name(&self.bcu.dependencies[dep_idx], meta);
             for (ns, items) in &meta.rows.types {
                 for (name, exported) in items {
                     let path = self.imported_type_path(dep_idx, ns, name);
+                    let runtime_name = dotted_ns_name(ns, name);
                     match exported {
                         ExportedType::Class {
                             body,
@@ -500,6 +532,8 @@ impl<'a> Planner<'a> {
                                 path.clone(),
                                 RawTypeInfo::ImportedClass {
                                     path,
+                                    runtime_pkg: runtime_pkg.clone(),
+                                    runtime_name,
                                     dep_idx,
                                     is_rust_class,
                                     is_panic: *is_panic,
@@ -511,8 +545,15 @@ impl<'a> Planner<'a> {
                         ExportedType::Enum { variants, .. } => {
                             let variants =
                                 variants.iter().map(|v| v.as_str().to_string()).collect();
-                            self.raw_types
-                                .insert(path.clone(), RawTypeInfo::ImportedEnum { path, variants });
+                            self.raw_types.insert(
+                                path.clone(),
+                                RawTypeInfo::ImportedEnum {
+                                    path,
+                                    runtime_pkg: runtime_pkg.clone(),
+                                    runtime_name,
+                                    variants,
+                                },
+                            );
                         }
                         ExportedType::TypeAlias { .. } | ExportedType::Interface { .. } => {}
                     }
@@ -580,6 +621,8 @@ impl<'a> Planner<'a> {
             match info {
                 RawTypeInfo::LocalClass {
                     path,
+                    runtime_pkg,
+                    runtime_name,
                     is_rust_class,
                     is_panic,
                     fields,
@@ -600,6 +643,8 @@ impl<'a> Planner<'a> {
                         path.clone(),
                         PlannedTypeDef::Class {
                             path,
+                            runtime_pkg,
+                            runtime_name,
                             is_rust_class,
                             is_panic,
                             owned_fields,
@@ -608,6 +653,8 @@ impl<'a> Planner<'a> {
                 }
                 RawTypeInfo::ImportedClass {
                     path,
+                    runtime_pkg,
+                    runtime_name,
                     dep_idx,
                     is_rust_class,
                     is_panic,
@@ -629,16 +676,35 @@ impl<'a> Planner<'a> {
                         path.clone(),
                         PlannedTypeDef::Class {
                             path,
+                            runtime_pkg,
+                            runtime_name,
                             is_rust_class,
                             is_panic,
                             owned_fields,
                         },
                     );
                 }
-                RawTypeInfo::LocalEnum { path, variants }
-                | RawTypeInfo::ImportedEnum { path, variants } => {
-                    self.common_types
-                        .insert(path.clone(), PlannedTypeDef::Enum { path, variants });
+                RawTypeInfo::LocalEnum {
+                    path,
+                    runtime_pkg,
+                    runtime_name,
+                    variants,
+                }
+                | RawTypeInfo::ImportedEnum {
+                    path,
+                    runtime_pkg,
+                    runtime_name,
+                    variants,
+                } => {
+                    self.common_types.insert(
+                        path.clone(),
+                        PlannedTypeDef::Enum {
+                            path,
+                            runtime_pkg,
+                            runtime_name,
+                            variants,
+                        },
+                    );
                 }
             }
         }
@@ -1321,7 +1387,9 @@ impl<'a> Planner<'a> {
                 let bare_scalar = !is_rust_class_self_method
                     && !returns_own_rust_class
                     && matches!(throws, ThrowsPlan::Never)
-                    && params.iter().all(|p| p.ty.is_ffi_scalar())
+                    && params.iter().all(|p| {
+                        matches!(p.ty, PlannedTy::Int | PlannedTy::Float | PlannedTy::Bool)
+                    })
                     && return_ty.is_ffi_scalar();
                 CallMode::OwnedSync { bare_scalar }
             }
@@ -1329,6 +1397,11 @@ impl<'a> Planner<'a> {
 
         // Under GC mode, `returns_own_rust_class` is false (returns `Root<'s, C::Instance>`).
         let returns_own_rust_class = !mode.is_gc() && returns_own_rust_class;
+        let own_rust_class_runtime_key = if returns_own_rust_class {
+            enclosing_rust_class.map(|cls| (self.pkg_name.to_string(), cls.display_dotted()))
+        } else {
+            None
+        };
 
         Ok(PlannedRustFn {
             name: fn_name,
@@ -1337,6 +1410,7 @@ impl<'a> Planner<'a> {
             mode,
             is_rust_class_self_method,
             returns_own_rust_class,
+            own_rust_class_runtime_key,
             type_param_names: sig.type_param_names.clone(),
             params,
             return_ty,
@@ -1459,6 +1533,20 @@ fn local_type_path(def: &LocalTypeDef) -> TypePath {
             .collect(),
         def.name.as_str().to_string(),
     )
+}
+
+fn dotted_ns_name(ns: &[Name], name: &Name) -> String {
+    if ns.is_empty() {
+        name.as_str().to_string()
+    } else {
+        let mut s = String::new();
+        for seg in ns {
+            s.push_str(seg.as_str());
+            s.push('.');
+        }
+        s.push_str(name.as_str());
+        s
+    }
 }
 
 fn dep_package_name(loc: &Locator, meta: &BcuMeta) -> String {

@@ -95,10 +95,10 @@ name = "baml"
 # `fmt` is the formatter, `baml_fmt`, and its browser build, `baml_fmt_wasm`.
 # `syntax` is the typed syntax tree (`baml_syntax`, `baml_syntax_macros`) and
 # `parser` the lexer+parser that builds it; both are foundational, like `baml_type`.
-approved_prefixes = ["compiler", "builtins", "builtins2", "compiler2", "type", "query", "fmt", "syntax", "parser", "native", "rust"]
+approved_prefixes = ["compiler", "builtins", "builtins2", "compiler2", "heap2", "type", "query", "fmt", "syntax", "parser", "native", "rust"]
 # The type provider crate: `hir_ty` is one name (rust-analyzer's crate of
 # the same shape), not a prefix + word.
-approved_suffixes = ["artifact", "bcu", "compiler2_hir_ty", "mir_linker", "project_root", "test_support"]
+approved_suffixes = ["artifact", "bcu", "compiler2_hir_ty", "cranelift", "heap2_types_macros", "mir_linker", "project_root", "test_support"]
 test_crate_exceptions = ["baml_tests"]
 embed_crates = ["bex_project"]
 # The Rust SDK runtime crate keeps the `bridge_rust` folder (mirroring
@@ -183,6 +183,105 @@ pattern = "baml_linker*"
 allowed_crates = ["baml_compiler2_emit", "baml_db", "baml_linker"]
 reason = "Only emit, baml_db, and baml_linker may depend on baml_linker* crates (not baml_bcu or frontend crates)."
 
+# Clean-room Cranelift AOT compiler & `bex2_*` runtime isolation:
+# `baml_cranelift` is forbidden from depending on `baml_compiler*`, `salsa`,
+# `bex_*`, `baml_linker*` (enforced by the rules above) as well as
+# `baml_builtins2*`, `sys_*`, and `btel_*` (enforced below), and `baml_*`
+# crates must not depend on any `bex2_*` runtime implementation crates.
+[[namespaces.dependency_rules]]
+pattern = "bex2_*"
+allowed_crates = []
+regular_deps_only = true
+reason = "baml_* crates must not depend on bex2_* runtime implementation crates (use baml_heap2_types)."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_builtins2*"
+allowed_prefixes = ["compiler2", "builtins2"]
+allowed_crates = ["baml_db", "baml_ide", "baml_cli"]
+reason = "Only compiler2, builtins2, baml_db, baml_ide, and baml_cli may depend on baml_builtins2* (forbidden for baml_cranelift)."
+
+[[namespaces.dependency_rules]]
+pattern = "sys_*"
+allowed_crates = ["baml_compiler2_hir_ty", "baml_query_btel", "baml_cli", "baml_exec", "baml_pack_host"]
+reason = "baml_* crates (including baml_cranelift) must not depend on sys_* crates."
+
+[[namespaces.dependency_rules]]
+pattern = "btel_*"
+allowed_crates = ["baml_query_btel", "baml_cli", "baml_exec", "baml_pack_host"]
+reason = "baml_* crates (including baml_cranelift) must not depend on btel_* crates."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_db"
+allowed_crates = ["baml_cli", "baml_fmt", "baml_ide", "baml_lsp", "baml_lsp_server", "baml_compiler2_metrics", "baml_test_support"]
+reason = "baml_cranelift must not depend on baml_db."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_cli"
+allowed_crates = []
+reason = "Library crates (including baml_cranelift) must not depend on baml_cli."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_ide"
+allowed_crates = ["baml_cli", "baml_lsp", "baml_lsp_server"]
+reason = "baml_cranelift must not depend on baml_ide."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_exec"
+allowed_crates = ["baml_cli", "baml_pack_host"]
+reason = "baml_cranelift must not depend on baml_exec."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_pack_host"
+allowed_crates = []
+reason = "Library crates (including baml_cranelift) must not depend on baml_pack_host."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_parser"
+allowed_prefixes = ["compiler", "compiler2"]
+allowed_crates = ["baml_builtins2_codegen", "baml_cli", "baml_db", "baml_fmt", "baml_ide"]
+reason = "baml_cranelift must not depend on baml_parser."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_fmt*"
+allowed_prefixes = ["fmt"]
+allowed_crates = ["baml_cli", "baml_lsp"]
+reason = "baml_cranelift must not depend on baml_fmt*."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_lsp*"
+allowed_crates = ["baml_cli", "baml_lsp_server"]
+reason = "baml_cranelift must not depend on baml_lsp*."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_query_*"
+allowed_crates = ["baml_cli", "baml_query_btel"]
+reason = "baml_cranelift must not depend on baml_query_*."
+
+# `baml_cranelift` may consume pure wire crates `baml_base`, `baml_type`,
+# `baml_bcu`, and `baml_mir_linker`.
+[[namespaces.dependency_rules]]
+pattern = "baml_base"
+allowed_prefixes = ["compiler", "compiler2", "builtins2", "type", "parser"]
+allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_fmt", "baml_ide", "baml_linker", "baml_linker_types", "baml_lsp", "baml_mir_linker", "baml_rust_workspace", "baml_sdkgen_types"]
+reason = "Unlisted crates must not depend on baml_base."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_type"
+allowed_prefixes = ["compiler", "compiler2", "builtins2", "heap2", "type"]
+allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_exec", "baml_ide", "baml_linker", "baml_linker_types", "baml_mir_linker", "baml_rust_workspace", "baml_sdkgen_types"]
+reason = "Unlisted crates must not depend on baml_type."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_bcu"
+allowed_prefixes = ["compiler2"]
+allowed_crates = ["baml_cli", "baml_cranelift", "baml_db", "baml_mir_linker", "baml_rust_workspace"]
+reason = "Unlisted crates must not depend on baml_bcu."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_mir_linker"
+allowed_crates = ["baml_cli", "baml_compiler2_emit", "baml_cranelift", "baml_db"]
+reason = "Unlisted crates must not depend on baml_mir_linker."
+
 
 # tools namespace configuration
 [[namespaces]]
@@ -208,6 +307,37 @@ name_exceptions = { "google-cloud-auth" = "forked_google_cloud_auth" }
 name = "bex"
 approved_prefixes = ["events", "prof"]
 link_crates = ["baml_type", "sys_types"]
+
+# bex2 multi-worker AOT runtime namespace configuration
+[[namespaces]]
+name = "bex2"
+# Approved crates: bex2_heap, bex2_scheduler, bex2_runtime, bex2_io, bex2_telemetry
+
+[[namespaces.dependency_rules]]
+pattern.select = "baml_*"
+pattern.exclude = ["baml_heap2", "baml_heap2_types", "baml_type"]
+allowed_crates = []
+reason = "bex2_* runtime crates must stay independent of baml_* compiler/IR crates (only baml_heap2* and baml_type)."
+
+[[namespaces.dependency_rules]]
+pattern = "bex_*"
+allowed_crates = []
+reason = "bex2_* must not depend on legacy bex_* crates."
+
+[[namespaces.dependency_rules]]
+pattern = "sys_*"
+allowed_crates = []
+reason = "bex2_* must not depend on legacy sys_* crates."
+
+[[namespaces.dependency_rules]]
+pattern = "btel_*"
+allowed_crates = ["bex2_telemetry"]
+reason = "Only bex2_telemetry may depend on btel_* crates."
+
+[[namespaces.dependency_rules]]
+pattern = "salsa"
+allowed_crates = []
+reason = "bex2_* must never depend on salsa."
 
 # Btel telemetry pipeline crates. The producer starts with `btel_types`;
 # transport, processing, and publication crates will join this family later.

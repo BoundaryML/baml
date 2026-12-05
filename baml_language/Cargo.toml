@@ -86,6 +86,7 @@ baml_artifact = { path = "crates/baml_artifact" }
 baml_bcu = { path = "crates/baml_bcu" }
 baml_rust_workspace = { path = "crates/baml_rust_workspace" }
 baml_native_rt = { path = "crates/baml_native_rt" }
+baml_cranelift = { path = "crates/baml_cranelift" }
 baml_mir_linker = { path = "crates/baml_mir_linker" }
 baml_linker = { path = "crates/baml_linker" }
 baml_linker_types = { path = "crates/baml_linker_types" }
@@ -129,10 +130,17 @@ baml_project_root = { path = "crates/baml_project_root" }
 baml_path = { path = "crates/baml_path" }
 baml_db = { path = "crates/baml_db" }
 baml_fmt = { path = "crates/baml_fmt" }
+baml_heap2 = { path = "crates/baml_heap2" }
+baml_heap2_types = { path = "crates/baml_heap2_types" }
+baml_heap2_types_macros = { path = "crates/baml_heap2_types_macros" }
 baml_ide = { path = "crates/baml_ide" }
 baml_lsp = { path = "crates/baml_lsp" }
 baml_lsp_server = { path = "crates/baml_lsp_server", default-features = false }
 baml_release = { path = "crates/baml_release" }
+bex2_heap = { path = "crates/bex2_heap" }
+bex2_io = { path = "crates/bex2_io" }
+bex2_runtime = { path = "crates/bex2_runtime" }
+bex2_scheduler = { path = "crates/bex2_scheduler" }
 baml_tests = { path = "crates/baml_tests" }
 baml_test_support = { path = "crates/baml_test_support" }
 baml_version = { path = "crates/baml_version" }
@@ -197,6 +205,12 @@ cc = "1.2"
 clap = { version = "4.4.6", features = [ "cargo", "derive" ] }
 console = "0.16"
 console_error_panic_hook = "0.1"
+cranelift-codegen = "0.138"
+cranelift-frontend = "0.138"
+cranelift-module = "0.138"
+cranelift-native = "0.138"
+cranelift-object = "0.138"
+target-lexicon = "0.13"
 miette = { version = "7.6", default-features = false, features = [ "fancy-no-syscall" ] }
 owo-colors = "4"
 crossbeam-channel = { version = "0.5" }
@@ -248,6 +262,7 @@ proc-macro2 = { version = "1" }
 prost = "0.14"
 prost-build = "0.14.1"
 protoc-bin-vendored = "3"
+ptr_meta = "0.3.2"
 pulldown-cmark = { version = "0.13", default-features = false }
 quote = { version = "1" }
 rayon = { version = "1.10" }
@@ -569,3 +584,7 @@ inherits = "release"
 # the earlier size-focused release configuration. Release now prioritizes speed
 # with opt-level=3; artifact size budgets are tracked in `.cargo/size-gate.toml`.
 # wasm32 has no unwinding and behaves as `abort` regardless of the panic setting.
+
+[patch.crates-io]
+cranelift-codegen = { path = "vendor/cranelift-codegen" }
+cranelift-codegen-meta = { path = "vendor/cranelift-codegen-meta" }
