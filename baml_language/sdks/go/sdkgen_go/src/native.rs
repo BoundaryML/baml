@@ -37,7 +37,7 @@ use crate::{
     packages::GoPackages,
     render_go_doc_comment, render_go_literal_value, render_projected_go_type,
     rendering::{GeneratorIdent, GoImports},
-    types::{GoCallbackReturn, GoFunctionKey, GoLiteral, GoTy, GoTypeProjection},
+    types::{GoCallbackReturn, GoCallbackThrows, GoFunctionKey, GoLiteral, GoTy, GoTypeProjection},
 };
 
 /// Whether unions inside self-describing values the host sends (a host
@@ -560,7 +560,7 @@ fn narrower_than_erased(ty: &GoTy) -> bool {
 }
 
 /// Where a union site's path starts.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum SiteRoot {
     /// The result of function `index` (manifest order).
     Func(usize),
@@ -1843,7 +1843,29 @@ impl<'a> NativeRenderer<'a> {
                 // A value thrown with baml_go.Throw as the declared Go type
                 // crosses as the declared throws type.
                 let thrown_go = self.go_type(thrown, owner);
-                let stmt = self.dyn_stmt(thrown, owner, "t.Value", "0", 4, Some(&place.step("x")));
+                let throws_place = place.step("x");
+                let first_site = self.sites.len();
+                let stmt = self.dyn_stmt(thrown, owner, "t.Value", "0", 4, Some(&throws_place));
+                if matches!(
+                    key.throws(),
+                    GoCallbackThrows::Values {
+                        host_callable: true,
+                        ..
+                    }
+                ) {
+                    // The declared union also has baml.errors.HostCallable,
+                    // which Go raises as an error and never writes as a
+                    // member: the site lists it so it maps onto the
+                    // library's union.
+                    for site in &mut self.sites[first_site..] {
+                        if site.root == throws_place.root
+                            && site.path == throws_place.path
+                            && let Some(members) = &mut site.members
+                        {
+                            members.push("class:baml.errors.HostCallable".to_string());
+                        }
+                    }
+                }
                 let _ = write!(
                     body,
                     "\t\t\tif t, ok := err.(*baml_go.ThrownValue[{thrown_go}]); ok {{\n{stmt}\t\t\t\tif err := w.Err(); err != nil {{\n\t\t\t\t\treturn w.ContractViolation({NATIVE}.Program, \"the callable's thrown value does not inhabit its declared type: \"+err.Error())\n\t\t\t\t}}\n\t\t\t\treturn {LIB}.ReplyThrew\n\t\t\t}}\n"
@@ -3324,7 +3346,7 @@ fn quoted(items: &[String]) -> String {
 /// function directly (not through a class, whose encoder owns its sites).
 fn contains_encode_site(ty: &GoTy) -> bool {
     match ty {
-        GoTy::TypedUnion(_) | GoTy::Function(_) => true,
+        GoTy::TypedUnion(_) | GoTy::DynamicUnion { .. } | GoTy::Function(_) => true,
         GoTy::List(inner) | GoTy::Optional(inner) => contains_encode_site(inner),
         GoTy::Map { key, value } => contains_encode_site(key) || contains_encode_site(value),
         GoTy::Tuple(key) => key.slots().iter().any(contains_encode_site),

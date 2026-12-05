@@ -136,6 +136,20 @@ function pass_host_error(f: (int) -> int throws baml.errors.HostCallable, x: int
   f(x)
 }
 
+// A callback that throws one of two values or raises a Go error.
+class OtherError {
+  code int
+}
+
+function pass_values_or_host(f: (k: int) -> int throws MyError | OtherError | baml.errors.HostCallable, k: int) -> int throws MyError | OtherError | baml.errors.HostCallable {
+  f(k)
+}
+
+// A union Go spells as any (four members), inside a list.
+function count_wide(xs: (int[] | string[] | bool | float)[]) -> int {
+  xs.length()
+}
+
 // A callback without a throws clause: a Go panic is catchable.
 function call_open(f: (int) -> int, x: int) -> string {
   let r = {

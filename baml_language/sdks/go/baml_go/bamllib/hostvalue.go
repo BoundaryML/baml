@@ -30,6 +30,14 @@ type hostVal struct {
 	value any
 	key   any // the identity it is found by (nil: none)
 	count int64
+	// retired numbers the count's latest fall to zero: a token sent again
+	// and dropped again is forgotten for its latest one only.
+	retired uint64
+}
+
+// retirement is a token whose count fell to zero (the fall's number).
+type retirement struct {
+	token, seq uint64
 }
 
 type hostValues struct {
@@ -38,12 +46,13 @@ type hostValues struct {
 	byToken map[uint64]*hostVal
 	byKey   map[any]uint64
 
-	gen     atomic.Uint64
-	active  [2]atomic.Int64
-	fresh   []uint64 // reached zero since the last flip
-	waiting []uint64 // reached zero before the last flip: wait for its readers
-	parity  uint64   // the generation parity `waiting` waits for
-	pending atomic.Bool
+	gen       atomic.Uint64
+	active    [2]atomic.Int64
+	fresh     []retirement // reached zero since the last flip
+	waiting   []retirement // reached zero before the last flip: wait for its readers
+	parity    uint64       // the generation parity `waiting` waits for
+	retireSeq uint64
+	pending   atomic.Bool
 }
 
 // epochRead is a registered reader (its generation).
@@ -127,7 +136,9 @@ func (h *hostValues) drop(token uint64) {
 		v.count--
 		if v.count <= 0 {
 			v.count = 0
-			h.fresh = append(h.fresh, token)
+			h.retireSeq++
+			v.retired = h.retireSeq
+			h.fresh = append(h.fresh, retirement{token, v.retired})
 			h.pending.Store(true)
 		}
 	}
@@ -140,33 +151,32 @@ func (h *hostValues) sweep() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.waiting) > 0 && h.active[h.parity].Load() == 0 {
-		for _, token := range h.waiting {
-			if v := h.byToken[token]; v != nil && v.count == 0 {
-				delete(h.byToken, token)
-				if v.key != nil && h.byKey[v.key] == token {
-					delete(h.byKey, v.key)
-				}
-			}
-		}
-		h.waiting = nil
+		h.forgetWaiting()
 	}
 	if len(h.waiting) == 0 && len(h.fresh) > 0 {
 		g := h.gen.Add(1) - 1
 		h.parity = g & 1
 		h.waiting, h.fresh = h.fresh, nil
 		if h.active[h.parity].Load() == 0 {
-			for _, token := range h.waiting {
-				if v := h.byToken[token]; v != nil && v.count == 0 {
-					delete(h.byToken, token)
-					if v.key != nil && h.byKey[v.key] == token {
-						delete(h.byKey, v.key)
-					}
-				}
-			}
-			h.waiting = nil
+			h.forgetWaiting()
 		}
 	}
 	h.pending.Store(len(h.waiting)+len(h.fresh) > 0)
+}
+
+// forgetWaiting forgets the tokens of `waiting` still at zero since that
+// fall (one sent again and dropped again waits for its newer fall's
+// readers). Called with mu held.
+func (h *hostValues) forgetWaiting() {
+	for _, e := range h.waiting {
+		if v := h.byToken[e.token]; v != nil && v.count == 0 && v.retired == e.seq {
+			delete(h.byToken, e.token)
+			if v.key != nil && h.byKey[v.key] == e.token {
+				delete(h.byKey, v.key)
+			}
+		}
+	}
+	h.waiting = nil
 }
 
 // count is the number of tokens held (for tests).

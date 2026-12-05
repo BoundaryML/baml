@@ -215,6 +215,40 @@ func TestCallbackGoErrorIsAHostCallable(t *testing.T) {
 	}
 }
 
+// A callback whose throws clause admits two values and
+// baml.errors.HostCallable: it returns, throws either value, or raises a Go
+// error.
+func TestCallbackThrowsValuesOrHostCallable(t *testing.T) {
+	ctx := context.Background()
+	got, err := baml_sdk.PassValuesOrHost(ctx, func(_ context.Context, k int64) (int64, error) {
+		return k + 1, nil
+	}, 4)
+	if err != nil || got != 5 {
+		t.Fatalf("PassValuesOrHost = %v, %v", got, err)
+	}
+	_, err = baml_sdk.PassValuesOrHost(ctx, func(_ context.Context, k int64) (int64, error) {
+		return 0, baml_go.Throw(baml_sdk.NewMyErrorOrOtherErrorFromOtherError(baml_sdk.OtherError{Code: k}))
+	}, 6)
+	if failure := bamlError(t, err); failure.ClassName != "user.OtherError" {
+		t.Fatalf("thrown OtherError = %#v", failure)
+	}
+	_, err = baml_sdk.PassValuesOrHost(ctx, func(context.Context, int64) (int64, error) {
+		return 0, errors.New("boom")
+	}, 1)
+	if failure := bamlError(t, err); failure.ClassName != "baml.errors.HostCallable" {
+		t.Fatalf("raised Go error = %#v", failure)
+	}
+}
+
+// An empty list inside a list of a union Go spells as any names its member,
+// as it does as a direct argument.
+func TestEmptyListInsideAListOfAWideUnion(t *testing.T) {
+	got, err := baml_sdk.CountWide(context.Background(), []any{[]int64{}, []string{"a"}, true, 1.5})
+	if err != nil || got != 4 {
+		t.Fatalf("CountWide = %v, %v", got, err)
+	}
+}
+
 func TestCallbackPanics(t *testing.T) {
 	ctx := context.Background()
 	// No throws clause: a panic is a HostCallable BAML code can catch.
