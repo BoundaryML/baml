@@ -202,7 +202,7 @@ fn assert_clean_panic(output: &baml_tests::engine::TestOutput, expected_class: &
 /// The canonical B-613 repro: a `StackOverflow` panic unwinds out of a function
 /// whose `throws` clause is a 2+-member union. Before the fix the engine
 /// re-typed the escaping panic against the declared union (via
-/// `find_matching_member`, which never matches a `baml.panics.*` value) and
+/// `find_matching_member`, which never matches a panic value) and
 /// leaked an internal `EngineError::TypeMismatch` naming `QualifiedTypeName`.
 /// It must instead surface the clean `baml.panics.StackOverflow`.
 #[tokio::test]
@@ -287,7 +287,7 @@ function main() -> int {
 /// Guard against over-bypassing: a *genuine* in-contract error (a real
 /// `baml.errors.ParseError` thrown and left uncaught) escaping a 2-member union
 /// `throws` must still get its proper union-metadata wrapping — the panic
-/// bypass only fires for `baml.panics.*` values, not for declared throws.
+/// bypass only fires for panic values (`Class.is_panic`), not for declared throws.
 #[tokio::test]
 async fn genuine_in_contract_throw_still_wrapped_through_union() {
     let output = baml_test!(

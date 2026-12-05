@@ -1080,6 +1080,7 @@ dependency's `{partner}`)"
                 fields,
                 required_methods,
                 default_methods,
+                in_class_only,
                 ..
             }) = baml_compiler2_hir_ty::package_interface::mounted_type_row(
                 db,
@@ -1131,10 +1132,11 @@ dependency's `{partner}`)"
                 }
             }
             let out_of_body = block.origin == baml_compiler2_ast::ImplOrigin::OutOfBody;
-            if out_of_body && !fields.is_empty() {
+            if out_of_body && (*in_class_only || !fields.is_empty()) {
                 mounted_structural.push((
-                    TirTypeError::OutOfBodyImplementsFieldInterface {
+                    TirTypeError::OutOfBodyImplementsInClassOnlyInterface {
                         interface: source.interface.name.clone(),
+                        in_class_only: *in_class_only,
                     },
                     baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation::InterfaceTarget,
                 ));
@@ -2426,8 +2428,8 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::GenericSysOpMethodInInterfaceImpl { .. } => {
             DiagnosticId::GenericSysOpMethodInInterfaceImpl
         }
-        TirTypeError::OutOfBodyImplementsFieldInterface { .. } => {
-            DiagnosticId::OutOfBodyImplementsFieldInterface
+        TirTypeError::OutOfBodyImplementsInClassOnlyInterface { .. } => {
+            DiagnosticId::OutOfBodyImplementsInClassOnlyInterface
         }
         TirTypeError::UnknownInterfaceMember { .. } => DiagnosticId::UnknownInterfaceMember,
         TirTypeError::MissingInterfaceField { .. } => DiagnosticId::MissingInterfaceField,

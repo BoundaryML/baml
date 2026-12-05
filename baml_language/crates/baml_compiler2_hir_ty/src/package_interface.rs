@@ -1243,6 +1243,7 @@ fn lower_class_export<'db>(
             &crate::lower::class_generic_frame(db, class_loc),
             &crate::lower::class_generic_bounds(db, class_loc),
         ),
+        is_panic: crate::layout::class_is_panic(db, crate::extern_loc::ClassRef::Source(class_loc)),
     }
 }
 
@@ -1387,6 +1388,7 @@ fn lower_interface_export<'db>(
         fields,
         required_methods,
         default_methods,
+        in_class_only: data.in_class_only,
     }
 }
 

@@ -335,6 +335,7 @@ impl ItemTreeBuilder {
                 fields,
                 associated_types: i.associated_types.clone(),
                 methods: method_ids,
+                in_class_only: i.in_class_only,
                 docstring: i.docstring.clone(),
                 span: i.span,
             },

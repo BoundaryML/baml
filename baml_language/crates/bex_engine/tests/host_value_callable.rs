@@ -1146,6 +1146,112 @@ async fn host_thrown_panic_stays_a_panic_whatever_the_callable_declares() {
     drop(exits);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_thrown_user_panic_bypasses_throws_never_while_user_error_triggers_contract_violation()
+{
+    let source = r#"
+        class MyPanic {
+            code: int,
+            implements baml.errors.Panic {}
+        }
+
+        class MyError {
+            code: int,
+        }
+
+        function run(f: () -> int throws never) -> int throws never {
+            return f();
+        }
+    "#;
+
+    let throws_user_panic = register_host_callable(|_items| {
+        FakeReturn::Throw(BexExternalValue::Instance {
+            class_name: "MyPanic".to_string(),
+            type_args: vec![],
+            fields: IndexMap::from([("code".to_string(), BexExternalValue::Int(99))]),
+        })
+    });
+    let throws_user_error = register_host_callable(|_items| {
+        FakeReturn::Throw(BexExternalValue::Instance {
+            class_name: "MyError".to_string(),
+            type_args: vec![],
+            fields: IndexMap::from([("code".to_string(), BexExternalValue::Int(400))]),
+        })
+    });
+
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+
+    // User-defined panic bypasses `throws never` and surfaces cleanly as MyPanic (is_panic = true).
+    let panic_res = engine
+        .call_function(
+            "run",
+            vec![callable(
+                &throws_user_panic,
+                &[],
+                WireTy::int(),
+                WireTy::Never,
+            )],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await;
+    match panic_res {
+        Err(EngineError::UnhandledThrow {
+            value, is_panic, ..
+        }) => {
+            assert!(
+                is_panic,
+                "user panic thrown from host callback must be a panic"
+            );
+            match value.as_ref() {
+                BexExternalValue::Instance {
+                    class_name, fields, ..
+                } => {
+                    assert_eq!(class_name, "user.MyPanic");
+                    assert_eq!(fields.get("code"), Some(&BexExternalValue::Int(99)));
+                }
+                other => panic!("expected MyPanic instance, got {other:?}"),
+            }
+        }
+        other => panic!("expected UnhandledThrow(MyPanic), got {other:?}"),
+    }
+
+    // Non-panic MyError violates `throws never` and becomes HostContractViolation.
+    let err_res = engine
+        .call_function(
+            "run",
+            vec![callable(
+                &throws_user_error,
+                &[],
+                WireTy::int(),
+                WireTy::Never,
+            )],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await;
+    match err_res {
+        Err(EngineError::UnhandledThrow {
+            value, is_panic, ..
+        }) => {
+            assert!(is_panic, "HostContractViolation must be a panic");
+            match value.as_ref() {
+                BexExternalValue::Instance { class_name, .. } => {
+                    assert_eq!(class_name, "baml.panics.HostContractViolation");
+                }
+                other => panic!("expected HostContractViolation, got {other:?}"),
+            }
+        }
+        other => panic!("expected UnhandledThrow(HostContractViolation), got {other:?}"),
+    }
+
+    drop((throws_user_panic, throws_user_error));
+}
+
 // ============================================================================
 // Wrong-return-type path: host returns String where int is declared.
 //         This is a typed-contract violation — surfaces as a
@@ -1988,7 +2094,7 @@ async fn host_callable_throw_normalized_as_unknown_error_preserves_context() {
         .await;
 
     match result {
-        Err(EngineError::UnhandledThrow { value, trace }) => {
+        Err(EngineError::UnhandledThrow { value, trace, .. }) => {
             let BexExternalValue::Instance {
                 class_name, fields, ..
             } = value.as_ref()
