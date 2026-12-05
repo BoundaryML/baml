@@ -24,6 +24,15 @@
 //!   wrap is retired instead of reused.
 //! - at most 2^24 - 1 handles are live at once; past that, values that cross
 //!   as handles are refused.
+//!
+//! Handles named in accepted bytes: when the library accepts bytes it reads
+//! later (an async call's arguments, a host reply), it pins the slot of every
+//! handle in them ([`HandleTable::pin`]). A release of a pinned slot is
+//! deferred: the host's id stops being releasable at once, but the slot (and
+//! its object) stays until the last pin goes ([`HandleTable::unpin`]), when
+//! the bytes were decoded or dropped. Pins never allocate under the lock (the
+//! caller builds the id list first), and a pinned slot stays `used`, so the
+//! collector's visitor still sees and updates it.
 
 use std::{ffi::c_void, sync::Mutex};
 
@@ -35,6 +44,11 @@ struct Slot {
     counter: u16,
     used: bool,
     origin: Origin,
+    /// Pins from accepted bytes that name this handle and are not read yet.
+    pins: u32,
+    /// The host released the handle while it was pinned: the slot is freed
+    /// when the last pin goes.
+    release_pending: bool,
 }
 
 const INDEX_BITS: u32 = 24;
@@ -126,6 +140,8 @@ impl HandleTable {
             slot.value = value;
             slot.used = true;
             slot.origin = origin;
+            slot.pins = 0;
+            slot.release_pending = false;
             let counter = slot.counter;
             return Some(self.id(counter, index as usize));
         }
@@ -139,6 +155,8 @@ impl HandleTable {
             counter: 1,
             used: true,
             origin,
+            pins: 0,
+            release_pending: false,
         });
         Some(self.id(1, index))
     }
@@ -190,10 +208,24 @@ impl HandleTable {
         let Some(slot) = t.slots.get_mut(index) else {
             return false;
         };
-        if !slot.used || slot.counter != counter {
+        if !slot.used || slot.counter != counter || slot.release_pending {
             return false;
         }
+        if slot.pins > 0 {
+            // Bytes the library accepted still name it: freed when they are
+            // read or dropped (`unpin`).
+            slot.release_pending = true;
+            return true;
+        }
+        Self::free_slot(&mut t, index);
+        true
+    }
+
+    /// Frees slot `index` (used, unpinned) under the lock.
+    fn free_slot(t: &mut Inner, index: usize) {
+        let slot = &mut t.slots[index];
         slot.used = false;
+        slot.release_pending = false;
         slot.value = Value::NULL;
         // A counter that would wrap retires the slot: an old id must never
         // name a new object.
@@ -202,7 +234,56 @@ impl HandleTable {
         if reuse.is_some() {
             t.free.push(u32::try_from(index).expect("index fits u32"));
         }
-        true
+    }
+
+    /// Pins the slots of `handles` (ids found in bytes the library accepted
+    /// and reads later), so a release meanwhile is deferred. Returns the ids
+    /// pinned, to give to [`Self::unpin`]; an unknown, stale or already
+    /// released id is skipped (the decoder refuses it, as before). Any
+    /// thread; reads no heap memory and allocates nothing under the lock.
+    pub fn pin(&self, handles: Vec<u64>) -> Vec<u64> {
+        if handles.is_empty() {
+            return handles;
+        }
+        let mut pinned = handles;
+        let mut t = self.lock();
+        pinned.retain(|&h| {
+            let Some((index, counter)) = self.split(h) else {
+                return false;
+            };
+            match t.slots.get_mut(index) {
+                Some(slot) if slot.used && slot.counter == counter && !slot.release_pending => {
+                    slot.pins = slot.pins.saturating_add(1);
+                    true
+                }
+                _ => false,
+            }
+        });
+        pinned
+    }
+
+    /// Gives back pins taken by [`Self::pin`]; a slot whose release was
+    /// deferred is freed with its last pin. Any thread.
+    pub fn unpin(&self, pinned: &[u64]) {
+        if pinned.is_empty() {
+            return;
+        }
+        let mut t = self.lock();
+        for &h in pinned {
+            let Some((index, counter)) = self.split(h) else {
+                continue;
+            };
+            let Some(slot) = t.slots.get_mut(index) else {
+                continue;
+            };
+            if !slot.used || slot.counter != counter || slot.pins == 0 {
+                continue;
+            }
+            slot.pins -= 1;
+            if slot.pins == 0 && slot.release_pending {
+                Self::free_slot(&mut t, index);
+            }
+        }
     }
 
     pub fn live(&self) -> usize {
@@ -227,6 +308,31 @@ pub unsafe fn visit_handles(ctx: *const c_void, visitor: &mut dyn RootVisitor) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pinned_release_is_deferred() {
+        let t = HandleTable::new(3);
+        let a = t.insert(Value::int(1), Origin::UNKNOWN).unwrap();
+        let pins = t.pin(vec![a, a, 12345]);
+        assert_eq!(pins, vec![a, a]);
+        assert!(t.release(a));
+        // Released for the host (a second release is refused), still alive.
+        assert!(!t.release(a));
+        assert_eq!(t.get(a), Some(Value::int(1)));
+        assert_eq!(t.live(), 1);
+        // New bytes cannot pin a released handle.
+        assert!(t.pin(vec![a]).is_empty());
+        t.unpin(&pins[..1]);
+        assert_eq!(t.live(), 1);
+        t.unpin(&pins[1..]);
+        assert_eq!(t.live(), 0);
+        assert_eq!(t.get(a), None);
+        // Unpinning a stale id does nothing.
+        t.unpin(&pins);
+        let b = t.insert(Value::int(2), Origin::UNKNOWN).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(t.get(a), None);
+    }
 
     #[test]
     fn stale_and_unknown_handles_are_refused() {
