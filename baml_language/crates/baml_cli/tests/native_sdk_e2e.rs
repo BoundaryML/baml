@@ -151,7 +151,10 @@ fn project() -> &'static Project {
             .replace(
                 "function with_default(a: int, b: int = 10)",
                 "function with_default(b: int, a: int = 10)",
-            );
+            )
+            // The first site of each shared function type is left out.
+            .replace("function site_a_cb(", "function site_gone_cb(")
+            .replace("function site_a_fn(", "function site_gone_fn(");
         assert_ne!(changed, main);
         fs::write(v2.join("baml_src/main.baml"), changed).unwrap();
         let lib_v2 = v2.join(lib.file_name().unwrap());

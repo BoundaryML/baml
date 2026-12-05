@@ -181,3 +181,27 @@ function throw_empty_list(k: int) -> int throws int[] | string[] {
 function throw_nested(k: int) -> int throws (int | string)[] {
   throw [1, "a"]
 }
+
+// Two exports with one function type each way (a callback type and a
+// function-value result type with a union of two maps): the library packed
+// from the changed program (v2) leaves out the `_a` ones, so the SDK must
+// read the function type from the `_b` site.
+function site_a_cb(f: (map<string, int> | map<string, string>) -> int) -> int {
+  f({"k": 1})
+}
+
+function site_b_cb(f: (map<string, int> | map<string, string>) -> int) -> int {
+  f({"k": 2}) + f({"s": "v"})
+}
+
+function site_a_fn() -> (bool) -> map<string, int> | map<string, string> throws never {
+  (num: bool) -> map<string, int> | map<string, string> {
+    if (num) { {"k": 1} } else { {"s": "v"} }
+  }
+}
+
+function site_b_fn() -> (bool) -> map<string, int> | map<string, string> throws never {
+  (num: bool) -> map<string, int> | map<string, string> {
+    if (num) { {"k": 2} } else { {"s": "w"} }
+  }
+}
