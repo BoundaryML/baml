@@ -52,44 +52,29 @@ impl BamlNamespaceOps for PackageBamlImpl {
         EqualsDriver::new(*a, *b).drive(vm)
     }
 
-    // Binary-operator dispatch drivers — see [`drive_binary_op`]. The compiler
-    // emits these only when a single `implement` can't be pinned at compile time
-    // (an operand erased to a union / interface-existential / type variable), so
-    // the impl is selected from the operands' runtime types.
-    fn __union_add(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_ADD, "add", *a, *b)
-    }
-    fn __union_sub(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_SUBTRACT, "sub", *a, *b)
-    }
-    fn __union_mul(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_MULTIPLY, "mul", *a, *b)
-    }
-    fn __union_div(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_DIVIDE, "div", *a, *b)
-    }
-    fn __union_rem(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_REMAINDER, "rem", *a, *b)
-    }
-    fn __union_bit_and(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_BIT_AND, "bit_and", *a, *b)
-    }
-    fn __union_bit_or(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_BIT_OR, "bit_or", *a, *b)
-    }
-    fn __union_bit_xor(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_BIT_XOR, "bit_xor", *a, *b)
-    }
-    fn __union_shl(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_SHIFT_LEFT, "shl", *a, *b)
-    }
-    fn __union_shr(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_SHIFT_RIGHT, "shr", *a, *b)
-    }
-    fn __union_neg(vm: &mut BexVm, a: &Value) -> NativeCallResult {
-        // Negation is single dispatch on `a` (`Negate` has no `Rhs`), so the
-        // interface request carries no args.
-        dispatch_op(vm, crate::lang_items::BAML_OPS_NEGATE, "neg", vec![*a], &[])
+    // Open-world binary-operator dispatch fallback — see [`drive_binary_op`].
+    // Emitted only when the right-hand operand's concrete type is not
+    // statically known as a closed union (closed rhs lowers directly to
+    // `Terminator::VirtualCall` on `baml.ops.<Iface><Rhs>`).
+    fn __dispatch_binary(vm: &mut BexVm, op_tag: i64, a: &Value, b: &Value) -> NativeCallResult {
+        let (iface, method) = match op_tag {
+            0 => (crate::lang_items::BAML_OPS_ADD, "add"),
+            1 => (crate::lang_items::BAML_OPS_SUBTRACT, "sub"),
+            2 => (crate::lang_items::BAML_OPS_MULTIPLY, "mul"),
+            3 => (crate::lang_items::BAML_OPS_DIVIDE, "div"),
+            4 => (crate::lang_items::BAML_OPS_REMAINDER, "rem"),
+            5 => (crate::lang_items::BAML_OPS_BIT_AND, "bit_and"),
+            6 => (crate::lang_items::BAML_OPS_BIT_OR, "bit_or"),
+            7 => (crate::lang_items::BAML_OPS_BIT_XOR, "bit_xor"),
+            8 => (crate::lang_items::BAML_OPS_SHIFT_LEFT, "shl"),
+            9 => (crate::lang_items::BAML_OPS_SHIFT_RIGHT, "shr"),
+            _ => {
+                return NativeCallResult::from(VmInternalError::UnresolvedVirtualCall {
+                    method: format!("baml.ops.__dispatch_binary(op_tag={op_tag})"),
+                });
+            }
+        };
+        drive_binary_op(vm, iface, method, *a, *b)
     }
 }
 

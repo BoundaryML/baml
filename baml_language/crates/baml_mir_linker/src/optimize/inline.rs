@@ -106,13 +106,19 @@ pub(crate) fn inline_funcs(
         .map(|(_, lf)| {
             let mir = &lf.body;
             FuncInlineMeta {
-                is_io_builtin: matches!(
-                    mir.kind,
+                is_io_builtin: match &mir.kind {
                     MirFunctionKind::Builtin {
                         kind: BuiltinKind::Io,
                         ..
-                    }
-                ),
+                    } => true,
+                    MirFunctionKind::Bytecode(body) => body.blocks.iter().any(|bb| {
+                        matches!(
+                            bb.terminator,
+                            Some(Terminator::HeapCall { op, .. }) if op.may_suspend()
+                        )
+                    }),
+                    MirFunctionKind::Builtin { .. } => false,
+                },
                 is_traced: is_traced(mir),
             }
         })
@@ -362,7 +368,7 @@ fn callee_of<'a>(
                 let defs = defs_cache.get_or_insert_with(|| count_local_defs(body));
                 args[..ntypeargs]
                     .iter()
-                    .map(|arg| type_argument(body, defs, arity, arg))
+                    .map(|arg| type_argument(body, defs, arity, site, arg))
                     .collect()
             };
             let passed = &args[ntypeargs..];
@@ -490,10 +496,7 @@ fn declared_callee<'a>(
         return None;
     }
 
-    let frame: Vec<Option<TyTemplate>> = type_arguments
-        .into_iter()
-        .map(|arg| arg.filter(TyTemplate::is_fully_concrete))
-        .collect();
+    let frame: Vec<Option<TyTemplate>> = type_arguments;
     let type_args: Vec<Option<RuntimeTy>> = frame
         .iter()
         .map(|opt| {
@@ -662,26 +665,19 @@ fn callable_of(
     None
 }
 
-fn fresh_cell_between(
+fn statement_between(
     body: &MirFunctionBody,
     from: (BlockId, usize),
     to: (BlockId, usize),
-    locals: &[Local],
+    matches_stmt: impl Fn(&Statement) -> bool,
 ) -> bool {
-    let has_fresh = |stmts: &[Statement]| {
-        stmts.iter().any(|stmt| {
-            matches!(
-                &stmt.kind,
-                StatementKind::FreshCell { local, .. } if locals.contains(local)
-            )
-        })
-    };
+    let has_match = |stmts: &[Statement]| stmts.iter().any(&matches_stmt);
 
     let (start, end) = (&body.blocks[from.0.0], &body.blocks[to.0.0]);
     if from.0 == to.0 && from.1 < to.1 {
-        return has_fresh(&start.statements[from.1 + 1..to.1]);
+        return has_match(&start.statements[from.1 + 1..to.1]);
     }
-    if has_fresh(&start.statements[from.1 + 1..]) || has_fresh(&end.statements[..to.1]) {
+    if has_match(&start.statements[from.1 + 1..]) || has_match(&end.statements[..to.1]) {
         return true;
     }
 
@@ -713,13 +709,56 @@ fn fresh_cell_between(
     let before = reach(preds[to.0.0].clone(), &|b| preds[b.0].clone());
     body.blocks
         .iter()
-        .any(|block| after[block.id.0] && before[block.id.0] && has_fresh(&block.statements))
+        .any(|block| after[block.id.0] && before[block.id.0] && has_match(&block.statements))
+}
+
+fn fresh_cell_between(
+    body: &MirFunctionBody,
+    from: (BlockId, usize),
+    to: (BlockId, usize),
+    locals: &[Local],
+) -> bool {
+    statement_between(body, from, to, |stmt| {
+        matches!(
+            &stmt.kind,
+            StatementKind::FreshCell { local, .. } if locals.contains(local)
+        )
+    })
+}
+
+fn bind_type_between(
+    body: &MirFunctionBody,
+    from: (BlockId, usize),
+    to: (BlockId, usize),
+    slots: &[u32],
+) -> bool {
+    if slots.is_empty() {
+        return false;
+    }
+    let matches_bind = |stmt: &Statement| {
+        matches!(
+            &stmt.kind,
+            StatementKind::Intrinsic {
+                op: IntrinsicOp::BindType(slot),
+                ..
+            } if slots.contains(slot)
+        )
+    };
+    if !body
+        .blocks
+        .iter()
+        .any(|block| block.statements.iter().any(&matches_bind))
+    {
+        return false;
+    }
+    statement_between(body, from, to, matches_bind)
 }
 
 fn type_argument(
     body: &MirFunctionBody,
     defs: &[usize],
     arity: usize,
+    site: BlockId,
     argument: &Operand,
 ) -> Option<TyTemplate> {
     let (Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))) = argument else {
@@ -728,16 +767,29 @@ fn type_argument(
     if defs[local.0] != 1 || local.0 <= arity {
         return None;
     }
-    body.blocks
-        .iter()
-        .flat_map(|block| &block.statements)
-        .find_map(|stmt| match &stmt.kind {
-            StatementKind::Assign {
-                destination: Place::Local(defined),
-                value: Rvalue::LoadType { template, .. },
-            } if defined == local => Some(template.clone()),
-            _ => None,
-        })
+    body.blocks.iter().find_map(|block| {
+        block
+            .statements
+            .iter()
+            .enumerate()
+            .find_map(|(stmt_idx, stmt)| match &stmt.kind {
+                StatementKind::Assign {
+                    destination: Place::Local(defined),
+                    value: Rvalue::LoadType { template, .. },
+                } if defined == local => {
+                    let mut slots = Vec::new();
+                    template.for_each_type_arg_ref(&mut |slot| {
+                        if !slots.contains(&slot) {
+                            slots.push(slot);
+                        }
+                    });
+                    let to = (site, body.blocks[site.0].statements.len());
+                    (!bind_type_between(body, (block.id, stmt_idx), to, &slots))
+                        .then(|| template.clone())
+                }
+                _ => None,
+            })
+    })
 }
 
 fn substitute_template(template: &mut TyTemplate, frame: &[Option<TyTemplate>]) {
@@ -758,15 +810,17 @@ fn tests_a_frame_type(test: &TypeTest) -> bool {
     reads
 }
 
-fn template_substitutes_concrete(template: &TyTemplate, frame: &[Option<TyTemplate>]) -> bool {
+fn template_substitutes(template: &TyTemplate, frame: &[Option<TyTemplate>]) -> bool {
     let mut reads = false;
-    template.for_each_type_arg_ref(&mut |_| reads = true);
-    if !reads {
-        return true;
-    }
-    let mut replaced = template.clone();
-    substitute_template(&mut replaced, frame);
-    replaced.is_fully_concrete()
+    let mut all_bound = true;
+    template.for_each_type_arg_ref(&mut |slot| {
+        reads = true;
+        match frame.get(slot as usize).and_then(Option::as_ref) {
+            Some(arg) if !arg.has_projection() => {}
+            _ => all_bound = false,
+        }
+    });
+    !reads || (all_bound && !template.has_projection())
 }
 
 fn substitutes(body: &MirFunctionBody, frame: &[Option<TyTemplate>]) -> bool {
@@ -795,9 +849,24 @@ fn substitutes(body: &MirFunctionBody, frame: &[Option<TyTemplate>]) -> bool {
                     return false;
                 }
             }
+            if let StatementKind::Assign {
+                value:
+                    Rvalue::LoadType {
+                        template,
+                        scoped_ty: Some(_),
+                    },
+                ..
+            } = &stmt.kind
+            {
+                let mut replaced = template.clone();
+                substitute_template(&mut replaced, frame);
+                if !replaced.is_fully_concrete() {
+                    return false;
+                }
+            }
             let mut whole = true;
             for_each_statement_template(&stmt.kind, &mut |template| {
-                if whole && !template_substitutes_concrete(template, frame) {
+                if whole && !template_substitutes(template, frame) {
                     whole = false;
                 }
             });
@@ -813,7 +882,7 @@ fn substitutes(body: &MirFunctionBody, frame: &[Option<TyTemplate>]) -> bool {
             }
             let mut whole = true;
             for_each_terminator_template(term, &mut |template| {
-                if whole && !template_substitutes_concrete(template, frame) {
+                if whole && !template_substitutes(template, frame) {
                     whole = false;
                 }
             });
@@ -880,6 +949,9 @@ fn body_cost(
         let term = block.terminator.as_ref()?;
         match term {
             Terminator::Spawn { .. } | Terminator::Await { .. } | Terminator::Rethrow { .. } => {
+                return None;
+            }
+            Terminator::HeapCall { op, .. } if op.may_suspend() => {
                 return None;
             }
             t if calls_io_function(meta, t) => return None,
@@ -1160,9 +1232,24 @@ fn splice(
                 });
             }
             if callee.reads_frame_types {
-                for_each_statement_template_mut(&mut stmt.kind, &mut |tmpl| {
-                    substitute_template(tmpl, &callee.frame);
-                });
+                if let StatementKind::Assign {
+                    value:
+                        Rvalue::LoadType {
+                            template,
+                            scoped_ty,
+                        },
+                    ..
+                } = &mut stmt.kind
+                {
+                    substitute_template(template, &callee.frame);
+                    if template.is_fully_concrete() {
+                        *scoped_ty = None;
+                    }
+                } else {
+                    for_each_statement_template_mut(&mut stmt.kind, &mut |tmpl| {
+                        substitute_template(tmpl, &callee.frame);
+                    });
+                }
             }
         }
 
@@ -1199,7 +1286,8 @@ fn splice(
                 if let Terminator::Call { unwind: edge, .. }
                 | Terminator::CallValue { unwind: edge, .. }
                 | Terminator::VirtualCall { unwind: edge, .. }
-                | Terminator::Await { unwind: edge, .. } = term
+                | Terminator::Await { unwind: edge, .. }
+                | Terminator::HeapCall { unwind: edge, .. } = term
                 {
                     *edge = unwind;
                 }

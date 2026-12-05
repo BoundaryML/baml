@@ -741,6 +741,24 @@ impl MirBuilder {
         }
     }
 
+    /// Consume the builder's declared locals (for `//baml:trust_me_bro` inline MIR).
+    pub(crate) fn take_locals(&mut self) -> Vec<LocalDecl> {
+        std::mem::take(&mut self.locals)
+    }
+
+    /// Consume the builder and wrap a parsed `MirFunctionBody` (for `//baml:trust_me_bro`).
+    pub(crate) fn build_from_body<'db>(
+        mut self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        layout: baml_type::CallLayout,
+        body: MirFunctionBody,
+    ) -> MirFunction {
+        self.blocks = body.blocks;
+        self.locals = body.locals;
+        self.captures = body.captures;
+        self.build(lookup, layout)
+    }
+
     /// Consume the builder and produce the MIR function.
     ///
     /// Panics if:

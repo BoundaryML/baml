@@ -21,7 +21,7 @@ mod lower;
 mod remap;
 mod resolve;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use baml_base::{Name, SourceFile, SourceRoot, SourceRootKind};
 use baml_bcu::mir as bcu_mir;

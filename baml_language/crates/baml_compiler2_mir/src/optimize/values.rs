@@ -138,6 +138,30 @@ fn fold(value: &Rvalue) -> Option<Constant> {
             (UnaryOp::Neg(_), Constant::Float(value)) if value.is_finite() => {
                 Some(Constant::Float(-value))
             }
+            (UnaryOp::FloatAbs, Constant::Float(value)) if value.is_finite() => {
+                Some(Constant::Float(value.abs()))
+            }
+            (UnaryOp::FloatSqrt, Constant::Float(value)) if value.is_finite() => {
+                let res = value.sqrt();
+                res.is_finite().then_some(Constant::Float(res))
+            }
+            (UnaryOp::FloatFloor, Constant::Float(value)) if value.is_finite() => {
+                Some(Constant::Float(value.floor()))
+            }
+            (UnaryOp::FloatCeil, Constant::Float(value)) if value.is_finite() => {
+                Some(Constant::Float(value.ceil()))
+            }
+            (UnaryOp::FloatTrunc, Constant::Float(value)) if value.is_finite() => {
+                Some(Constant::Float(value.trunc()))
+            }
+            (UnaryOp::FloatTruncToInt, Constant::Float(value)) if value.is_finite() =>
+            {
+                #[allow(clippy::cast_possible_truncation)]
+                int(*value as i64)
+            }
+            (UnaryOp::IntClz, Constant::Int(value)) => int(i64::from(value.leading_zeros())),
+            (UnaryOp::IntCtz, Constant::Int(value)) => int(i64::from(value.trailing_zeros())),
+            (UnaryOp::IntPopcnt, Constant::Int(value)) => int(i64::from(value.count_ones())),
             (UnaryOp::Truthy, value) => Some(Constant::Bool(match value {
                 Constant::Null => false,
                 Constant::Bool(value) => *value,
@@ -454,6 +478,10 @@ pub(super) fn materialize_operand_prefixes(body: &mut MirFunctionBody) {
             | Terminator::Await {
                 destination: Place::Local(local),
                 ..
+            }
+            | Terminator::HeapCall {
+                destination: Place::Local(local),
+                ..
             },
         ) = &block.terminator
             && defs[local.0] == 1
@@ -653,6 +681,53 @@ mod tests {
                 Some(Constant::Float(value)) if value.to_bits() == expected.to_bits()
             ));
         }
+    }
+
+    #[test]
+    fn scalar_unary_ops_fold_cleanly_and_guard_nonfinite_floats() {
+        let unary = |op, c| Rvalue::UnaryOp {
+            op,
+            operand: Operand::Constant(c),
+        };
+        assert!(matches!(
+            fold(&unary(UnaryOp::FloatAbs, Constant::Float(-3.5))),
+            Some(Constant::Float(v)) if v.to_bits() == 3.5_f64.to_bits()
+        ));
+        assert!(matches!(
+            fold(&unary(UnaryOp::FloatSqrt, Constant::Float(9.0))),
+            Some(Constant::Float(v)) if v.to_bits() == 3.0_f64.to_bits()
+        ));
+        assert!(fold(&unary(UnaryOp::FloatSqrt, Constant::Float(-1.0))).is_none());
+        assert!(fold(&unary(UnaryOp::FloatAbs, Constant::Float(f64::NAN))).is_none());
+        assert!(matches!(
+            fold(&unary(UnaryOp::FloatFloor, Constant::Float(-1.5))),
+            Some(Constant::Float(v)) if v.to_bits() == (-2.0_f64).to_bits()
+        ));
+        assert!(matches!(
+            fold(&unary(UnaryOp::FloatCeil, Constant::Float(-1.5))),
+            Some(Constant::Float(v)) if v.to_bits() == (-1.0_f64).to_bits()
+        ));
+        assert!(matches!(
+            fold(&unary(UnaryOp::FloatTrunc, Constant::Float(-3.7))),
+            Some(Constant::Float(v)) if v.to_bits() == (-3.0_f64).to_bits()
+        ));
+        assert_eq!(
+            fold(&unary(UnaryOp::FloatTruncToInt, Constant::Float(-3.7))),
+            Some(Constant::Int(-3))
+        );
+        assert!(fold(&unary(UnaryOp::FloatTruncToInt, Constant::Float(f64::NAN))).is_none());
+        assert_eq!(
+            fold(&unary(UnaryOp::IntClz, Constant::Int(1))),
+            Some(Constant::Int(63))
+        );
+        assert_eq!(
+            fold(&unary(UnaryOp::IntCtz, Constant::Int(8))),
+            Some(Constant::Int(3))
+        );
+        assert_eq!(
+            fold(&unary(UnaryOp::IntPopcnt, Constant::Int(7))),
+            Some(Constant::Int(3))
+        );
     }
 
     #[test]

@@ -158,6 +158,30 @@ fn fold(value: &Rvalue) -> Option<Constant> {
             (UnaryOp::Neg(_), Constant::Float(value)) if value.is_finite() => {
                 Some(Constant::Float(-value))
             }
+            (UnaryOp::FloatAbs, Constant::Float(value)) if value.is_finite() => {
+                Some(Constant::Float(value.abs()))
+            }
+            (UnaryOp::FloatSqrt, Constant::Float(value)) if value.is_finite() => {
+                let res = value.sqrt();
+                res.is_finite().then_some(Constant::Float(res))
+            }
+            (UnaryOp::FloatFloor, Constant::Float(value)) if value.is_finite() => {
+                Some(Constant::Float(value.floor()))
+            }
+            (UnaryOp::FloatCeil, Constant::Float(value)) if value.is_finite() => {
+                Some(Constant::Float(value.ceil()))
+            }
+            (UnaryOp::FloatTrunc, Constant::Float(value)) if value.is_finite() => {
+                Some(Constant::Float(value.trunc()))
+            }
+            (UnaryOp::FloatTruncToInt, Constant::Float(value)) if value.is_finite() =>
+            {
+                #[allow(clippy::cast_possible_truncation)]
+                int(*value as i64)
+            }
+            (UnaryOp::IntClz, Constant::Int(value)) => int(i64::from(value.leading_zeros())),
+            (UnaryOp::IntCtz, Constant::Int(value)) => int(i64::from(value.trailing_zeros())),
+            (UnaryOp::IntPopcnt, Constant::Int(value)) => int(i64::from(value.count_ones())),
             (UnaryOp::Truthy, value) => Some(Constant::Bool(match value {
                 Constant::Null => false,
                 Constant::Bool(value) => *value,
@@ -462,6 +486,10 @@ pub(super) fn materialize_operand_prefixes(body: &mut MirFunctionBody) {
                 ..
             }
             | Terminator::Await {
+                destination: Place::Local(local),
+                ..
+            }
+            | Terminator::HeapCall {
                 destination: Place::Local(local),
                 ..
             },

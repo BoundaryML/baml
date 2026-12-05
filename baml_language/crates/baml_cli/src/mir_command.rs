@@ -711,6 +711,9 @@ impl Stats {
                 self.make_virtual_function += 1;
                 self.operands(type_args);
             }
+            Rvalue::Heap { args, .. } => {
+                self.operands(args);
+            }
             Rvalue::TraceHookSettings { .. }
             | Rvalue::Uint8Array(_)
             | Rvalue::Discriminant(_)
@@ -755,6 +758,12 @@ impl Stats {
             | Terminator::Spawn { plan: operand, .. }
             | Terminator::Throw { value: operand } => self.operands([operand]),
             Terminator::Rethrow { value, context } => self.operands([value, context]),
+            Terminator::HeapCall {
+                type_args, args, ..
+            } => {
+                self.operands(type_args);
+                self.operands(args);
+            }
             Terminator::Goto { .. }
             | Terminator::Return
             | Terminator::Unreachable

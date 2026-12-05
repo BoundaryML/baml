@@ -423,66 +423,22 @@ implement Remainder<bigint> for int {
 
 // ==== operator dispatch drivers ====
 
-/// (internal) Runtime double dispatch for `a + b`: picks the `baml.ops.Add`
-/// impl from *both* operands' runtime types — `a`'s selects the implementing
-/// type, `b`'s the `Rhs` — and tail-calls its `add`.
+/// (internal) Open-world runtime double dispatch for binary operators
+/// (`+ - * / % & | ^ << >>`) when the right-hand operand's concrete type
+/// is not statically known as a closed union (e.g. dynamic codegen or
+/// open interface/type-variable pairs).
 ///
-/// The compiler emits a `__union_<op>` call for a binary operator whose
-/// operands' static types are erased to an abstract form (a union, an
-/// interface-existential, or a type variable), where the `implement` rule can
-/// only be chosen from the operands' *runtime* types — double dispatch a static
-/// call cannot express. Primitive operands keep their fast path and a
-/// statically-pinned pair calls the impl directly; only the abstract case lands
-/// here.
-///
-/// `unknown` in and out costs nothing: the type checker has already proved
-/// every runtime operand pair is implemented — an unresolved dispatch is an
-/// internal error, not a user one — and supplies the real operand types, while
-/// the caller re-applies the statically-computed result type to what comes
-/// back.
-///
-/// The four drivers below (`__union_sub`, `__union_mul`, `__union_div`,
-/// `__union_rem`) and the unary `__union_neg` work exactly the same way, each
-/// against its own interface.
-///
-/// # Panics
-///
-/// - Whatever the resolved `add` raises — for a `bigint` pair, for instance,
-///   `baml.panics.AllocFailure`.
-//rust:gc
-//rust:async
-rust function __union_add(a: unknown, b: unknown) -> unknown throws never
-
-/// (internal) Runtime double dispatch for `a - b` through `baml.ops.Subtract`.
-/// See `baml.ops.__union_add` for why these drivers exist and what the
-/// `unknown` parameters and result mean.
-//rust:gc
-//rust:async
-rust function __union_sub(a: unknown, b: unknown) -> unknown throws never
-
-/// (internal) Runtime double dispatch for `a * b` through `baml.ops.Multiply`.
-/// See `baml.ops.__union_add`.
-//rust:gc
-//rust:async
-rust function __union_mul(a: unknown, b: unknown) -> unknown throws never
-
-/// (internal) Runtime double dispatch for `a / b` through `baml.ops.Divide`.
-/// See `baml.ops.__union_add`.
-//rust:gc
-//rust:async
-rust function __union_div(a: unknown, b: unknown) -> unknown throws never
-
-/// (internal) Runtime double dispatch for `a % b` through `baml.ops.Remainder`.
-/// See `baml.ops.__union_add`.
-//rust:gc
-//rust:async
-rust function __union_rem(a: unknown, b: unknown) -> unknown throws never
-
-/// (internal) Unary `-a`: single dispatch on `a`'s runtime type through
-/// `baml.ops.Negate`.
-///
-/// `Negate` takes no `Rhs`, so unlike the binary drivers this resolves from one
-/// operand only. See `baml.ops.__union_add` for the rest of the contract.
-//rust:gc
-//rust:async
-rust function __union_neg(a: unknown) -> unknown throws never
+/// `op_tag` identifies the operator:
+/// 0=Add, 1=Subtract, 2=Multiply, 3=Divide, 4=Remainder,
+/// 5=BitAnd, 6=BitOr, 7=BitXor, 8=ShiftLeft, 9=ShiftRight.
+//baml:trust_me_bro
+function __dispatch_binary(op_tag: int, a: unknown, b: unknown) -> unknown throws never {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call dispatch_binary_op(copy _1, copy _2, copy _3) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}

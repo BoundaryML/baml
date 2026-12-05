@@ -48,7 +48,15 @@ class String {
     /// "😀".length()     // 1
     /// "".length()       // 0
     /// ```
-    rust function length(self) -> int throws never
+    //baml:trust_me_bro
+    function length(self) -> int throws never {
+        `
+            bb0: {
+                _0 = heap.string_len(copy _1);
+                return;
+            }
+        `
+    }
 
     /// Alias for `length()`.
     function char_count(self) -> int throws never {
@@ -81,7 +89,15 @@ class String {
     /// "héllo".byte_length()  // 6
     /// "😀".byte_length()     // 4
     /// ```
-    rust function byte_length(self) -> int throws never
+    //baml:trust_me_bro
+    function byte_length(self) -> int throws never {
+        `
+            bb0: {
+                _0 = heap.string_byte_len(copy _1);
+                return;
+            }
+        `
+    }
 
     /// Returns the lowercase equivalent of this string.
     ///
@@ -230,7 +246,15 @@ class String {
     /// "é😀".chars()    // ["é", "😀"]
     /// "".chars()       // []
     /// ```
-    rust function chars(self) -> string[] throws never
+    //baml:trust_me_bro
+    function chars(self) -> string[] throws never {
+        `
+            bb0: {
+                _0 = heap.string_chars(copy _1);
+                return;
+            }
+        `
+    }
 
     /// Splits the string into lines, on either `\n` or `\r\n`.
     ///
@@ -271,7 +295,15 @@ class String {
     /// "😀hello".slice(0, 1)       // "😀"
     /// "😀hello".slice(1, 4)       // "hel"
     /// ```
-    rust function slice(self, start: int, end: int) -> string throws never
+    //baml:trust_me_bro
+    function slice(self, start: int, end: int) -> string throws never {
+        `
+            bb0: {
+                _0 = heap.string_slice(copy _1, copy _2, copy _3);
+                return;
+            }
+        `
+    }
 
     /// Replaces the first occurrence of `search`.
     ///
@@ -354,7 +386,15 @@ class String {
     /// "hello".at(-1)  // "o"
     /// "hi".at(99)     // null
     /// ```
-    rust function at(self, index: int) -> string? throws never
+    function at(self, index: int) -> string? throws never {
+        let len = self.length();
+        let i = if (index < 0) { len + index } else { index };
+        if (i < 0 || i >= len) {
+            null
+        } else {
+            self.slice(i, i + 1)
+        }
+    }
 
     /// Returns the Unicode code point of the character at `index`, as an `int`.
     ///
@@ -393,7 +433,24 @@ class String {
     /// "hi".repeat(0)   // ""
     /// "hi".repeat(-1)  // ""
     /// ```
-    rust function repeat(self, count: int) -> string throws never
+    function repeat(self, count: int) -> string throws never {
+        if (count <= 0 || self.byte_length() == 0) {
+            return "";
+        }
+        let result = "";
+        let chunk = self._as_string();
+        let remaining = count;
+        while (remaining > 0) {
+            if (remaining % 2 == 1) {
+                result = result + chunk;
+            }
+            remaining = remaining / 2;
+            if (remaining > 0) {
+                chunk = chunk + chunk;
+            }
+        }
+        result
+    }
 
     /// Replaces every occurrence of `search`.
     ///
@@ -684,7 +741,15 @@ class String {
     /// "é".to_utf8()      // [0xC3, 0xA9]
     /// "".to_utf8()       // []
     /// ```
-    rust function to_utf8(self) -> uint8array throws never
+    //baml:trust_me_bro
+    function to_utf8(self) -> uint8array throws never {
+        `
+            bb0: {
+                _0 = heap.string_to_utf8(copy _1);
+                return;
+            }
+        `
+    }
 
     /// Decodes UTF-8 bytes into a string, rejecting anything malformed.
     ///
@@ -706,7 +771,17 @@ class String {
     /// string.from_utf8(b"\xC3\xA9")          // "é"
     /// string.from_utf8(b"\xFF")              // throws — 0xFF is invalid UTF-8
     /// ```
-    rust function from_utf8(utf8: uint8array) -> string throws root.errors.InvalidArgument
+    //baml:trust_me_bro
+    function from_utf8(utf8: uint8array) -> string throws root.errors.InvalidArgument {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call string_from_utf8(copy _1) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
 
     /// Returns the string's Unicode code points as `int`s.
     ///

@@ -8,10 +8,17 @@
 class Type {
     /// Return the runtime type value for the type argument `T`.
     ///
-    /// Direct calls are folded to a single `LoadType` instruction; first-class
-    /// values invoke the native implementation.
-    //rust:gc
-    rust function of<T>() -> root.Type throws never
+    /// Lowers directly to `Rvalue::LoadType` for both direct calls and
+    /// first-class function values.
+    //baml:trust_me_bro
+    function of<T>() -> root.Type throws never {
+        `
+            bb0: {
+                _0 = load_type(T);
+                return;
+            }
+        `
+    }
 
     /// Return the concrete runtime type of `value`, never a literal type.
     ///

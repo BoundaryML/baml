@@ -573,7 +573,12 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                     DocPart::Directive(_, DirectiveKind::TracePassthrough) => {
                         TRACE_PASSTHROUGH_MISPLACED.to_string()
                     }
-                    DocPart::Directive(_, DirectiveKind::TaggedString) => {
+                    DocPart::Directive(
+                        _,
+                        DirectiveKind::TaggedString
+                        | DirectiveKind::TrustMeBro
+                        | DirectiveKind::TrustMeBroSuspend,
+                    ) => {
                         format!("`{text}` can only be attached to function definitions.")
                     }
                     DocPart::Directive(_, DirectiveKind::RustAsync | DirectiveKind::RustGc) => {
@@ -600,7 +605,12 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                     DocPart::Directive(_, DirectiveKind::TracePassthrough) => {
                         TRACE_PASSTHROUGH_MISPLACED.to_string()
                     }
-                    DocPart::Directive(_, DirectiveKind::TaggedString) => {
+                    DocPart::Directive(
+                        _,
+                        DirectiveKind::TaggedString
+                        | DirectiveKind::TrustMeBro
+                        | DirectiveKind::TrustMeBroSuspend,
+                    ) => {
                         format!("`{text}` can only be attached to function definitions.")
                     }
                     DocPart::Directive(_, DirectiveKind::RustAsync | DirectiveKind::RustGc) => {

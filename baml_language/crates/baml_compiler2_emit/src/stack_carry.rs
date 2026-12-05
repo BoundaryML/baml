@@ -811,6 +811,7 @@ fn simulate_terminator_stack(
             // RETHROW consumes the value and its context when unwinding.
             sim.pop_n(2)
         }
+        Terminator::HeapCall { .. } => false,
     }
 }
 
@@ -948,6 +949,7 @@ fn simulate_rvalue_pull_stack(
         } | Rvalue::MakeVirtualBoundMethod { .. }
             | Rvalue::MakeVirtualFunction { .. }
             | Rvalue::VirtualFieldAccess { .. }
+            | Rvalue::Heap { .. }
     ) {
         return false;
     }
@@ -1289,6 +1291,7 @@ impl PullSink for StackCarryPullSink<'_> {
                         | Rvalue::MakeVirtualBoundMethod { .. }
                         | Rvalue::MakeVirtualFunction { .. }
                         | Rvalue::VirtualFieldAccess { .. }
+                        | Rvalue::Heap { .. }
                 ) {
                     return Err(());
                 }
